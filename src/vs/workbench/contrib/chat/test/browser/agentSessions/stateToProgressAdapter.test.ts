@@ -35,6 +35,7 @@ import { getComputerUseActivationAnswers, withComputerUseActivationCard, withCom
 import { createShellAuthenticationRequest } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
 import { ConfirmationOptionKind, McpAuthRequiredReason } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostResourceUriMapper, toAgentHostContentUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { DebugPausedLocationNoteDisplayKind, DebugSessionAttachmentDisplayKind, DebugSessionConsoleAttachmentDisplayKind, DebugVariableAttachmentDisplayKind, toDebugSessionAttachmentMeta, toDebugVariableAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { parseWorkPresentation } from '../../../../../../platform/agentHost/common/workPresentation.js';
 import { buildSubagentChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, createErrorResponsePart, MessageAttachmentKind, MessageKind, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolCallConfirmationReason, ToolResultContentType, TurnState, ResponsePartKind, readUsageInfoMeta, withMessageHiddenFromTranscript, withMessageRequestHiddenFromTranscript, withMessageSystemInitiatedLabel, type ActiveTurn, type ChatInputAnswer, type ICompletedToolCall, type ToolCallPendingConfirmationState, type ToolCallRunningState, type Turn, type ToolCallResponsePart, ToolCallCancellationReason, type Message, type ToolResultContent } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -600,6 +601,114 @@ suite('stateToProgressAdapter', () => {
 		assert.deepStrictEqual(restored?.map(({ kind, name, value }) => ({ kind, name, value })), [
 			{ kind: 'generic', name: 'notes.bin', value: 'not base64' },
 			{ kind: 'generic', name: 'screenshot.png', value: 'screenshot.png' },
+		]);
+	});
+
+	test('restores debug session and debug variable attachments with and without _meta and hides companion snapshots', () => {
+		const sessionMeta = toDebugSessionAttachmentMeta({
+			debugSessionId: 'debug-1',
+			sessionType: 'node',
+			sessionState: 'stopped',
+			requestType: 'launch',
+			hasConsoleOutput: true,
+		});
+		const variableMeta = toDebugVariableAttachmentMeta({
+			expression: 'count',
+			value: '42',
+			type: 'number',
+		});
+
+		const restored = messageAttachmentsToVariableData([
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'Launch Server',
+				displayKind: DebugSessionAttachmentDisplayKind,
+				modelRepresentation: 'Debug session "Launch Server" (id: debug-1, type: node, request: launch, state: stopped)',
+				_meta: sessionMeta,
+			},
+			{
+				type: MessageAttachmentKind.Resource,
+				uri: URI.file('/session/attachments/console.log').toString(),
+				label: 'Launch Server debug-console.log',
+				displayKind: DebugSessionConsoleAttachmentDisplayKind,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'Replay Session',
+				displayKind: DebugSessionAttachmentDisplayKind,
+				modelRepresentation: 'Debug session "Replay Session" (id: debug-2, type: python, state: running)',
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'count',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "count" of type number with value: 42',
+				_meta: variableMeta,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'replayedVar',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "replayedVar" with value: ok',
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'app.ts',
+				displayKind: DebugPausedLocationNoteDisplayKind,
+				modelRepresentation: 'The debugger is currently paused at this location: /workspace/app.ts:10',
+			},
+		], 'local')?.variables;
+
+		assert.deepStrictEqual(restored?.map(v => ({
+			kind: v.kind,
+			id: v.id,
+			name: v.name,
+			value: v.value,
+			debugSessionId: v.kind === 'debugSession' ? v.debugSessionId : undefined,
+			sessionType: v.kind === 'debugSession' ? v.sessionType : undefined,
+			expression: v.kind === 'debugVariable' ? v.expression : undefined,
+			type: v.kind === 'debugVariable' ? v.type : undefined,
+		})), [
+			{
+				kind: 'debugSession',
+				id: 'debug-session:debug-1',
+				name: 'Launch Server',
+				value: 'Debug session "Launch Server" (id: debug-1, type: node, request: launch, state: stopped)',
+				debugSessionId: 'debug-1',
+				sessionType: 'node',
+				expression: undefined,
+				type: undefined,
+			},
+			{
+				kind: 'debugSession',
+				id: 'debug-session:Replay Session',
+				name: 'Replay Session',
+				value: 'Debug session "Replay Session" (id: debug-2, type: python, state: running)',
+				debugSessionId: '',
+				sessionType: 'debug',
+				expression: undefined,
+				type: undefined,
+			},
+			{
+				kind: 'debugVariable',
+				id: 'debug-variable:count',
+				name: 'count',
+				value: '42',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: 'count',
+				type: 'number',
+			},
+			{
+				kind: 'debugVariable',
+				id: 'debug-variable:replayedVar',
+				name: 'replayedVar',
+				value: 'Debug variable "replayedVar" with value: ok',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: 'replayedVar',
+				type: undefined,
+			},
 		]);
 	});
 

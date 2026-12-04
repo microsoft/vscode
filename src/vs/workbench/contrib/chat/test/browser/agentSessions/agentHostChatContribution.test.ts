@@ -9,7 +9,7 @@ import sinon from 'sinon';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { getAgentHostChatId } from '../../../../../../platform/agentHost/common/agentHostChatIdentity.js';
 import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
-import { encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
+import { decodeBase64, encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CancellationError, isCancellationError, transformErrorForSerialization, transformErrorFromSerialization } from '../../../../../../base/common/errors.js';
@@ -93,6 +93,7 @@ import { getComputerUseActivationAnswers, withComputerUseActivationCard, withCom
 import { agentModelConfigurationReportKey } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { getElementAttachmentCorrelationId, toElementAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/agentElementAttachments.js';
 import { BrowserViewAttachmentDisplayKind, BrowserViewAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/browserViewAttachments.js';
+import { DebugPausedLocationNoteDisplayKind, DebugSessionAttachmentDisplayKind, DebugSessionAttachmentMetadataKey, DebugSessionConsoleAttachmentDisplayKind, DebugVariableAttachmentDisplayKind, DebugVariableAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
 import { AgentHookOutcome, AgentSystemNotificationKind, AgentSystemNotificationSeverity, AgentSystemNotificationWorkspaceKind, toAgentSystemNotificationMeta } from '../../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
 import { toAgentWorkspaceContinuationMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentWorkspaceContinuationMeta.js';
 import { toAgentMergeMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
@@ -211,7 +212,7 @@ import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chat
 import { ChatModel, ChatResponseModel, IntendedModelSlot, Response, reviveSerializableInputState, type ChatRequestModel, type IChatModel, type IChatModelInputState, type IChatPendingRequest, type IChatRequestModeInfo, type IChatRequestModel, type IChatResponseModel, type IInputModel } from '../../../common/model/chatModel.js';
 import { ModelSelectionReason } from '../../../common/modelSelection.js';
 import { convertBufferToScreenshotVariable } from '../../../browser/attachments/chatScreenshotContext.js';
-import { AgentHostCompletionReferenceKind, ChatPasteAttachmentMetadata, createChatReferenceVariableEntry, isChatReferenceVariableEntry, toAgentHostCompletionVariableEntry, type IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
+import { AgentHostCompletionReferenceKind, ChatPasteAttachmentMetadata, createChatReferenceVariableEntry, isChatReferenceVariableEntry, toAgentHostCompletionVariableEntry, type IDebugSessionVariableEntry, type IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { INLINE_ATTACHMENT_ANCHOR, projectInlineAttachments } from '../../../common/attachments/chatInlineAttachments.js';
 import { messageAttachmentsToVariableData, SHELL_AUTHENTICATION_QUESTION_ID } from '../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { AgentHostSessionReferenceAttachmentDisplayKind, AgentHostSessionReferenceAttachmentMetadataKey, AgentHostSessionReferenceTrajectoryAttachmentDisplayKind, toSessionReferenceModelRepresentation } from '../../../browser/agentSessions/agentHost/agentHostSessionReferenceAttachment.js';
@@ -4195,6 +4196,111 @@ suite('AgentHostChatContribution', () => {
 				serverSeq: 1,
 				origin: undefined,
 			});
+		}
+
+		for (const includeStructuredContext of [false, true]) {
+			test(`sends restored debug session drafts with ${includeStructuredContext ? 'structured context and ' : ''}console output`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables);
+				const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/debug-console-draft' });
+				const source = URI.file('/workspace/app.js');
+				const consoleOutput = 'Server started\nError: boom';
+				const expectedSummary = [
+					'Debug session "Launch App" (id: sess-1, type: node, request: launch, state: stopped)',
+					...(includeStructuredContext ? [
+						'Stopped: exception\nError: boom',
+						`Call stack:\n- [Main] run (${source.fsPath}:12:3)`,
+						`Breakpoints:\n- ${source.fsPath}:12 (enabled)`,
+						'Watch expressions:\n- count',
+						'Variables (Local):\n- count (number): 2',
+					] : []),
+					'Debug console output is attached as a read-only snapshot file: Launch App debug-console.log',
+				].join('\n\n');
+				const { inputModel, inputState } = createDraftInputModel({
+					attachments: [],
+					mode: { id: 'agent', kind: ChatModeKind.Agent },
+					selectedModel: undefined,
+					inputText: '',
+					selections: [],
+					contrib: {},
+				});
+				const requests = [upcastPartial<IChatRequestModel>({ id: 'req-1' })];
+				chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+					sessionResource,
+					inputModel,
+					getRequests: () => requests,
+					startEditingSession: () => { },
+					onDidChangePendingRequests: Event.None,
+					getPendingRequests: () => [],
+				}));
+
+				const { turnPromise, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+				fire(chatTurnComplete(turnId!, 1000));
+				await turnPromise;
+
+				const debugSession: IDebugSessionVariableEntry = {
+					kind: 'debugSession',
+					id: 'debug-session:sess-1',
+					name: 'Launch App',
+					fullName: 'Launch App',
+					icon: Codicon.debug,
+					debugSessionId: 'sess-1',
+					sessionName: 'Launch App',
+					sessionType: 'node',
+					sessionState: 'stopped',
+					requestType: 'launch',
+					value: 'Debug session "Launch App"',
+					...(includeStructuredContext ? {
+						stoppedDetails: { reason: 'exception', text: 'Error: boom' },
+						callStack: [{ threadName: 'Main', frameName: 'run', uri: source, line: 12, column: 3 }],
+						breakpoints: [{ uri: source, line: 12, enabled: true }],
+						watches: [{ name: 'count' }],
+						scopes: [{ name: 'Local', variables: [{ name: 'count', value: '2', type: 'number' }] }],
+					} : {}),
+					consoleOutput,
+				};
+				inputModel.setState({ attachments: [debugSession] });
+				await timeout(500);
+
+				const draft = agentHostService.dispatchedActions.flatMap(entry => entry.action.type === ActionType.ChatDraftChanged ? [entry.action.draft] : []).at(-1);
+				assert.ok(draft);
+				inputModel.setState({ attachments: [] });
+				await timeout(500);
+				fire({ type: ActionType.ChatDraftChanged, draft });
+				const restored = inputState.get()?.attachments.find(variable => variable.kind === 'debugSession');
+				assert.ok(restored && restored.kind === 'debugSession');
+
+				requests.push(upcastPartial<IChatRequestModel>({ id: 'req-2' }));
+				const nextTurn = chatAgentService.registeredAgents.get('agent-host-copilot')!.impl.invoke(
+					makeRequest({ sessionResource, requestId: 'req-2', variables: { variables: [restored] } }), () => { }, [], CancellationToken.None,
+				);
+				await timeout(10);
+				const action = agentHostService.turnActions.at(-1)?.action;
+				if (action?.type !== ActionType.ChatTurnStarted) {
+					assert.fail('Expected the restored draft turn to start');
+				}
+				fire(action);
+				fire(chatTurnComplete(action.turnId, 1000));
+				await nextTurn;
+
+				const draftSnapshot = draft.attachments?.find(attachment => attachment.displayKind === DebugSessionAttachmentDisplayKind);
+				const sentSnapshot = action.message.attachments?.find(attachment => attachment.displayKind === DebugSessionAttachmentDisplayKind);
+				const sentConsole = action.message.attachments?.find(attachment => attachment.displayKind === DebugSessionConsoleAttachmentDisplayKind);
+				assert.deepStrictEqual({
+					consoleAttachment: draft.attachments?.find(attachment => attachment.displayKind === DebugSessionConsoleAttachmentDisplayKind)?.type,
+					draftSummary: draftSnapshot?.type === MessageAttachmentKind.Simple ? draftSnapshot.modelRepresentation : undefined,
+					restoredSummary: restored.modelDescription,
+					restoredConsole: restored.consoleOutput,
+					sentSummary: sentSnapshot?.type === MessageAttachmentKind.Simple ? sentSnapshot.modelRepresentation : undefined,
+					sentConsole: sentConsole?.type === MessageAttachmentKind.EmbeddedResource ? decodeBase64(sentConsole.data).toString() : undefined,
+				}, {
+					consoleAttachment: MessageAttachmentKind.EmbeddedResource,
+					draftSummary: expectedSummary,
+					restoredSummary: expectedSummary,
+					restoredConsole: consoleOutput,
+					sentSummary: expectedSummary,
+					sentConsole: consoleOutput,
+				});
+			}));
 		}
 
 		for (const creation of ['deferred', 'not-found', 'eager']) {
@@ -18788,6 +18894,158 @@ suite('AgentHostChatContribution', () => {
 				_meta: { [BrowserViewAttachmentMetadataKey]: { browserId: 'page-1', browserUri: browserUri.toString() } },
 			});
 		}));
+
+		for (const kind of agentHostConnectionKinds) {
+			test(`debug session attachment converts URIs to host space and emits a console snapshot file (${kind.name})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+				agentHostService.resourceUris = kind.resourceUris;
+				const hostFile = URI.file('/workspace/src/app.ts');
+				const clientFile = kind.toClient(hostFile);
+				const consoleOutput = 'Server started\nError: boom';
+
+				const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+					message: 'why did this fail?',
+					variables: {
+						variables: [
+							upcastPartial({
+								kind: 'debugSession',
+								id: 'debug-session:sess-1',
+								name: 'Launch App',
+								debugSessionId: 'sess-1',
+								sessionName: 'Launch App',
+								sessionType: 'node',
+								sessionState: 'stopped',
+								requestType: 'launch',
+								value: 'fallback',
+								stoppedDetails: { reason: 'exception', text: 'Error: boom' },
+								callStack: [{ threadName: 'Main', frameName: 'run', uri: clientFile, line: 12, column: 3 }],
+								breakpoints: [{ uri: clientFile, line: 12, enabled: true }],
+								consoleOutput,
+							}),
+						],
+					},
+				});
+				fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
+				await turnPromise;
+
+				const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
+				const attachments = turnAction.message.attachments ?? [];
+				const primary = attachments[0];
+				const consoleSnapshot = attachments[1];
+				assert.deepStrictEqual({
+					count: attachments.length,
+					primaryType: primary?.type,
+					primaryDisplayKind: primary?.displayKind,
+					primaryContainsHostPath: primary?.type === MessageAttachmentKind.Simple && primary.modelRepresentation?.includes(hostFile.fsPath),
+					primaryMentionsSnapshotFile: primary?.type === MessageAttachmentKind.Simple && primary.modelRepresentation?.includes('Launch App debug-console.log'),
+					primaryMeta: primary?._meta,
+					consoleType: consoleSnapshot?.type,
+					consoleDisplayKind: consoleSnapshot?.displayKind,
+					consoleLabel: consoleSnapshot?.label,
+					consoleContentType: consoleSnapshot?.type === MessageAttachmentKind.EmbeddedResource ? consoleSnapshot.contentType : undefined,
+					consoleDecoded: consoleSnapshot?.type === MessageAttachmentKind.EmbeddedResource ? decodeBase64(consoleSnapshot.data).toString() : undefined,
+				}, {
+					count: 2,
+					primaryType: MessageAttachmentKind.Simple,
+					primaryDisplayKind: DebugSessionAttachmentDisplayKind,
+					primaryContainsHostPath: true,
+					primaryMentionsSnapshotFile: true,
+					primaryMeta: {
+						[DebugSessionAttachmentMetadataKey]: {
+							debugSessionId: 'sess-1',
+							sessionType: 'node',
+							sessionState: 'stopped',
+							requestType: 'launch',
+							hasConsoleOutput: true,
+						},
+					},
+					consoleType: MessageAttachmentKind.EmbeddedResource,
+					consoleDisplayKind: DebugSessionConsoleAttachmentDisplayKind,
+					consoleLabel: 'Launch App debug-console.log',
+					consoleContentType: 'text/plain',
+					consoleDecoded: consoleOutput,
+				});
+
+				const replayedVariables = messageAttachmentsToVariableData(attachments, 'test', undefined, kind.resourceUris)?.variables;
+				assert.deepStrictEqual(replayedVariables?.map(v => ({ kind: v.kind, id: v.id, name: v.name })), [
+					{ kind: 'debugSession', id: 'debug-session:sess-1', name: 'Launch App' },
+				]);
+			}));
+
+			test(`debug variable and paused location preserve debugger context in host space (${kind.name})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+				agentHostService.resourceUris = kind.resourceUris;
+				const hostFile = URI.file('/workspace/src/main.ts');
+				const clientFile = kind.toClient(hostFile);
+
+				const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+					message: 'explain this variable',
+					variables: {
+						variables: [
+							upcastPartial({
+								kind: 'file',
+								id: `debug-paused-location:${clientFile.toString()}:10`,
+								name: 'main.ts',
+								value: { uri: clientFile, range: new Range(10, 1, 11, 1) },
+								modelDescription: 'The debugger is currently paused at this location',
+							}),
+							upcastPartial({
+								kind: 'debugVariable',
+								id: 'debug-variable:total',
+								name: 'total',
+								fullName: 'total',
+								value: '99',
+								expression: 'total',
+								type: 'number',
+								modelDescription: 'Debug variable "total" of type number with value: 99',
+							}),
+						],
+					},
+				});
+				fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
+				await turnPromise;
+
+				const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
+				const attachments = turnAction.message.attachments ?? [];
+				assert.deepStrictEqual(attachments.map(a => ({
+					type: a.type,
+					displayKind: a.displayKind,
+					uri: a.type === MessageAttachmentKind.Resource ? a.uri : undefined,
+					modelRepresentation: a.type === MessageAttachmentKind.Simple ? a.modelRepresentation : undefined,
+					_meta: a._meta,
+				})), [
+					{
+						type: MessageAttachmentKind.Resource,
+						displayKind: 'selection',
+						uri: hostFile.toString(),
+						modelRepresentation: undefined,
+						_meta: undefined,
+					},
+					{
+						type: MessageAttachmentKind.Simple,
+						displayKind: DebugPausedLocationNoteDisplayKind,
+						uri: undefined,
+						modelRepresentation: `The debugger is currently paused at this location: ${hostFile.fsPath}:10`,
+						_meta: undefined,
+					},
+					{
+						type: MessageAttachmentKind.Simple,
+						displayKind: DebugVariableAttachmentDisplayKind,
+						uri: undefined,
+						modelRepresentation: 'Debug variable "total" of type number with value: 99',
+						_meta: {
+							[DebugVariableAttachmentMetadataKey]: { expression: 'total', value: '99', type: 'number' },
+						},
+					},
+				]);
+
+				const replayedVariables = messageAttachmentsToVariableData(attachments, 'test', undefined, kind.resourceUris)?.variables;
+				assert.deepStrictEqual(replayedVariables?.map(v => ({ kind: v.kind, name: v.name })), [
+					{ kind: 'file', name: 'main.ts' },
+					{ kind: 'debugVariable', name: 'total' },
+				]);
+			}));
+		}
 
 		test('preserves _meta from variable entry on outgoing attachment', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
