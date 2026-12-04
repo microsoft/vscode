@@ -723,7 +723,8 @@ class LiveHost {
 			// An applied steer: NAP's own message, shown as the assistant's, its note for the model only.
 			const steers = events.filter(e => e.type === 'user.message' && (e.data as { source?: string }).source === 'next-action-prediction');
 			const napEvents = () => host.agent.observer.telemetry.map(t => [t.name, ...['generation_trigger', 'outcome', 'reason', 'configured_by'].map(k => t.properties[k] ?? '')].join(' '));
-			assert.ok(steers.length > 0, `NAP applied a steer. NAP's events: ${napEvents().join('; ')}`);
+			const offeredSteers = () => host.agent.observer.opened.flatMap(o => host.agent.observer.changes(o.sessionId)).flatMap(c => c.suggestions).filter(x => x.kind === 'steer').map(x => `${x.applied ? 'applied' : 'offered'}: ${x.text}`);
+			assert.ok(steers.length > 0, `NAP applied a steer. NAP's steers in ${attempts} runs: ${[...new Set(offeredSteers())].join('; ') || 'none'}. NAP's events: ${napEvents().join('; ')}`);
 			// It starts its own turn, as the user's steering does, with NAP's text alone, from the assistant rather than the user.
 			const steerTurns = actions.flatMap(a => a.type === ActionType.ChatTurnStarted && isNextActionPredictionSteerMessage(a.message._meta) ? [a.message] : []);
 			assert.deepStrictEqual(steerTurns.map(m => ({ text: m.text, origin: m.origin.kind })), steers.map(e => ({ text: (e.data as { content: string }).content, origin: MessageKind.Agent })), 'Each applied steer starts a turn labeled the assistant\'s');
