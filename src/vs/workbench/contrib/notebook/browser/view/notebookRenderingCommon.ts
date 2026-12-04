@@ -72,6 +72,7 @@ export interface INotebookCellList extends ICoordinatesConverter {
 	getViewZoneLayoutInfo(viewZoneId: string): { height: number; top: number } | null;
 	domElementOfElement(element: ICellViewModel): HTMLElement | null;
 	focusView(): void;
+	notifyWebviewFocused(): void;
 	triggerScrollFromMouseWheelEvent(browserEvent: IMouseWheelEvent): void;
 	updateElementHeight2(element: ICellViewModel, size: number, anchorElementIndex?: number | null): void;
 	domFocus(): void;

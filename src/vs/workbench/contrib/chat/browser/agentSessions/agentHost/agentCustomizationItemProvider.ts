@@ -48,7 +48,7 @@ import { ChatModeKind } from '../../../common/constants.js';
 import { localize } from '../../../../../../nls.js';
 import { getAgentHostPluginEnablementActions } from '../../agentPluginActions.js';
 import { CUSTOM_AGENT_HOOK_ITEM_KEY_PREFIX, type ICustomizationHookItem, type ICustomizationSkillItem } from '../../aiCustomization/aiCustomizationItemSource.js';
-import { getMcpCustomizationSource } from '../../aiCustomization/mcpCustomizationSource.js';
+import { getMcpCustomizationSource } from './mcpCustomizationSource.js';
 
 
 const REMOTE_HOST_GROUP = 'remote-host';

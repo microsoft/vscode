@@ -90,6 +90,11 @@ export interface ISessionsListModelService {
 	readonly pinnedSectionIds: IObservable<readonly string[]>;
 	pinSection(sectionId: string): void;
 	unpinSection(sectionId: string): void;
+	/**
+	 * Pins `sectionId` in the place of `formerSectionId` among the pinned headers, when that is pinned and `sectionId` is not,
+	 * such as a section whose id changed. `formerSectionId` stays pinned.
+	 */
+	adoptSectionPin(formerSectionId: string, sectionId: string): void;
 
 	getInboxState(session: ISession, reader?: IReader): SessionInboxState | undefined;
 	readonly highPrioritySessionIds: IObservable<ReadonlySet<string>>;
@@ -541,6 +546,14 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 		const pinned = this._pinnedSectionIds.get();
 		if (pinned.includes(sectionId)) {
 			this.setPinnedSectionIds(pinned.filter(id => id !== sectionId));
+		}
+	}
+
+	adoptSectionPin(formerSectionId: string, sectionId: string): void {
+		const pinned = this._pinnedSectionIds.get();
+		const index = pinned.indexOf(formerSectionId);
+		if (index !== -1 && !pinned.includes(sectionId)) {
+			this.setPinnedSectionIds([...pinned.slice(0, index + 1), sectionId, ...pinned.slice(index + 1)]);
 		}
 	}
 
