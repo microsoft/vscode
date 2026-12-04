@@ -18,6 +18,7 @@ import { TerminalIconPicker } from '../../../../contrib/terminal/browser/termina
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { IconPicker } from '../../browser/iconPicker.js';
 import { WorkbenchIconSelectBox } from '../../browser/iconSelectBox.js';
+import { DEFAULT_ICON } from '../../common/userDataProfileIcons.js';
 
 suite('Shared IconPicker', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -120,6 +121,22 @@ suite('Shared IconPicker', () => {
 		assert.strictEqual(await result, undefined);
 	});
 
+	test('searches names, aliases, tags, categories, and descriptions for deduplicated codicons', async () => {
+		const harness = setup();
+		const result = harness.picker.pickIcons();
+		const input = harness.grid().querySelector<HTMLInputElement>('input')!;
+		for (const value of ['add', 'repo-create', 'COMBINE', 'action', 'create new item']) {
+			input.value = value;
+			input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+			assert.ok(harness.grid().querySelector('[role="option"][aria-label="add"]'), `Missing add for ${value}`);
+		}
+		input.value = 'repo-create';
+		input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+		assert.strictEqual(harness.grid().querySelectorAll('.icon-select-id-label .highlight').length, 0);
+		input.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+		assert.strictEqual((await result)?.id, 'add');
+	});
+
 	for (const [key, keyCode] of [['Enter', 13], [' ', 32], ['Escape', 27]] as const) {
 		test(`${key} on the reset button does not select the active icon`, async () => {
 			const harness = setup();
@@ -189,6 +206,46 @@ suite('Shared IconPicker', () => {
 			inputBoxStyles: defaultInputBoxStyles,
 		}));
 		assert.strictEqual(box.domNode.querySelector('.icon-select-reset'), null);
+	});
+
+	test('workbench icon selectors search codicon metadata and keep non-codicon names searchable', () => {
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const box = disposables.add(instantiationService.createInstance(WorkbenchIconSelectBox, {
+			icons: [Codicon.add, { id: 'custom-icon' }],
+			inputBoxStyles: defaultInputBoxStyles,
+		}));
+		const input = box.domNode.querySelector<HTMLInputElement>('input')!;
+		const results: string[][] = [];
+		for (const value of ['repo-create', 'combine', 'custom-icon', 'no matching icon']) {
+			input.value = value;
+			input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+			results.push([...box.domNode.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.ariaLabel!));
+		}
+		assert.deepStrictEqual(results, [['add'], ['add'], ['custom-icon'], []]);
+	});
+
+	test('searches metadata through registered icon aliases', () => {
+		const registry = getIconRegistry();
+		const alias = registry.registerIcon('test-profile-icon-alias', DEFAULT_ICON);
+		disposables.add(toDisposable(() => registry.deregisterIcon(alias.id)));
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const box = disposables.add(instantiationService.createInstance(WorkbenchIconSelectBox, {
+			icons: [DEFAULT_ICON, alias, { id: 'custom-icon' }],
+			inputBoxStyles: defaultInputBoxStyles,
+		}));
+		const input = box.domNode.querySelector<HTMLInputElement>('input')!;
+		const results: string[][] = [];
+		for (const value of ['preferences', 'gear', 'custom-icon', 'no matching icon']) {
+			input.value = value;
+			input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+			results.push([...box.domNode.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.ariaLabel!));
+		}
+		assert.deepStrictEqual(results, [
+			[DEFAULT_ICON.id, alias.id],
+			[DEFAULT_ICON.id, alias.id],
+			['custom-icon'],
+			[],
+		]);
 	});
 
 	test('search updates do not repeatedly grow the custom picker', async () => {

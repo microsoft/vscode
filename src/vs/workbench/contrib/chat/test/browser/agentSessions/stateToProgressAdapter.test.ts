@@ -1722,11 +1722,10 @@ suite('stateToProgressAdapter', () => {
 		});
 
 		test('restores the Auto selection reason with the routing part', () => {
-			const reason = 'Auto selected gpt-5.4-mini to prioritize cost efficiency, alongside model fit for this task.';
 			const turn = createTurn({
 				usage: {
 					model: 'gpt-5.4-mini',
-					_meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: reason } },
+					_meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: 'Auto selected gpt-5.4-mini to prioritize cost efficiency, alongside model fit for this task.' } },
 				},
 			});
 			const lookup = makeLookup('agent-host-copilot:', { 'gpt-5.4-mini': 'GPT-5.4 mini' });
@@ -1737,8 +1736,25 @@ suite('stateToProgressAdapter', () => {
 			if (response.type !== 'response') { return; }
 
 			assert.deepStrictEqual(response.parts, [
-				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason } },
+				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason: 'Auto selected GPT-5.4 mini to prioritize cost efficiency, alongside model fit for this task.' } },
 			]);
+		});
+
+		test('the Auto selection reason names the model it picked by its display name', () => {
+			const reasonFor = (chosenModel: string, name: string | undefined, selectionReason: string) =>
+				usageInfoToAutoModeResolution({ model: chosenModel, _meta: { autoModeResolved: { chosenModel, selectionReason } } }, name)?.resolved?.reason;
+
+			assert.deepStrictEqual({
+				endsTheSentence: reasonFor('gpt-6.1-terra', 'GPT-6.1 Terra', 'Copilot Fusion selected gpt-6.1-terra.'),
+				besideLongerIds: reasonFor('gpt-5', 'GPT-5', 'Auto selected gpt-5 over gpt-5-mini and gpt-5.4 for its fit.'),
+				alreadyNamed: reasonFor('o3', 'OpenAI/o3', 'Auto selected OpenAI/o3 for its fit.'),
+				unknownModel: reasonFor('raptor-mini', undefined, 'Auto selected raptor-mini for its fit.'),
+			}, {
+				endsTheSentence: 'Copilot Fusion selected GPT-6.1 Terra.',
+				besideLongerIds: 'Auto selected GPT-5 over gpt-5-mini and gpt-5.4 for its fit.',
+				alreadyNamed: 'Auto selected OpenAI/o3 for its fit.',
+				unknownModel: 'Auto selected raptor-mini for its fit.',
+			});
 		});
 
 		test('drops a routing part that never resolved from restored history', () => {

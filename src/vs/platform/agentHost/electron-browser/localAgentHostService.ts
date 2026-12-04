@@ -8,7 +8,7 @@ import type { CancellationToken } from '../../../base/common/cancellation.js';
 import { Emitter, Event, Relay } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals } from '../../../base/common/objects.js';
-import { constObservable, IObservable, ISettableObservable, observableValue, observableFromEvent } from '../../../base/common/observable.js';
+import { constObservable, derived, IObservable, ISettableObservable, observableValue, observableFromEvent } from '../../../base/common/observable.js';
 import { mark } from '../../../base/common/performance.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
 import { URI } from '../../../base/common/uri.js';
@@ -36,7 +36,7 @@ import { getAgentHostClientType } from '../common/agentHostClientInfo.js';
 import { AGENT_HOST_CLIENT_PROXY_CHANNEL, AgentHostClientProxyChannel } from '../common/agentHostClientProxyChannel.js';
 import { LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../common/agentHostResourceService.js';
 import { identityAgentHostResourceUriMapper } from '../common/agentHostUri.js';
-import { supportsAgentHostPluginManagement } from '../common/meta/agentHostCustomizationManagementMeta.js';
+import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement } from '../common/meta/agentHostCustomizationManagementMeta.js';
 import type { OtlpExportLogsParams } from '../common/state/protocol/channels-otlp/notifications.js';
 import { AgentHostStartupTelemetry } from '../common/agentHostStartupTelemetry.js';
 import { reviveConnectionDiagnosticError } from '../common/connectionDiagnostics.js';
@@ -242,6 +242,31 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 
 	private readonly _authenticationPending: ISettableObservable<boolean> = observableValue('authenticationPending', true);
 	readonly authenticationPending: IObservable<boolean> = this._authenticationPending;
+	private _connectionGeneration = 0;
+	/** Increments with each established connection; `undefined` while not connected. */
+	private readonly _connection = observableValue<number | undefined>(this, undefined);
+	/** Follows the count over the management channel of the current connection while observed. */
+	private readonly _remoteDeviceCountWatch = derived(this, reader => {
+		if (this._connection.read(reader) === undefined) {
+			return undefined;
+		}
+		const watch = reader.store.add(new DisposableStore());
+		const count = observableValue<number>(this, 0);
+		const management = this._getManagementService();
+		// Listening first lets the initial count be followed by every later change.
+		watch.add(management.onDidChangeRemoteDeviceCount(value => count.set(value, undefined)));
+		management.getRemoteDeviceCount().then(value => {
+			if (!watch.isDisposed) {
+				count.set(value, undefined);
+			}
+		}, error => {
+			if (!watch.isDisposed) {
+				this._logService.warn(`${LOG_PREFIX} Failed to read the number of connected devices`, error);
+			}
+		});
+		return count;
+	});
+	readonly remoteDeviceCount: IObservable<number> = derived(this, reader => this._remoteDeviceCountWatch.read(reader)?.read(reader) ?? 0);
 	private _authenticationSettled = false;
 	private readonly _noopRootState: IAgentSubscription<RootState> = {
 		value: undefined,
@@ -398,6 +423,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		}
 		if (state === AgentHostClientState.Connected) {
 			this._managementConnection.connected();
+			this._connection.set(++this._connectionGeneration, undefined);
 			this._startupTelemetry?.protocolConnected();
 			if (!this._didConnectInitially) {
 				this._didConnectInitially = true;
@@ -407,6 +433,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 			this._onAgentHostStart.fire();
 		} else if (state === AgentHostClientState.Reconnecting || state === AgentHostClientState.Incompatible || state === AgentHostClientState.Closed) {
 			this._clientStore.clear();
+			this._connection.set(undefined, undefined);
 			if (state === AgentHostClientState.Reconnecting) {
 				this._managementConnection.reconnecting();
 			} else {
@@ -652,7 +679,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._getManagementService().willResumeWorkingChatsAfterShutdown(turnIds, restart);
 	}
 
-	private async _getPluginManagementClient(): Promise<AgentHostProtocolClient> {
+	private async _getPluginManagementClient(catalog = false): Promise<AgentHostProtocolClient> {
 		this.startAgentHost();
 		const client = this._requireClient();
 		while (client.connectionState !== AgentHostClientState.Connected) {
@@ -666,8 +693,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 				store.dispose();
 			}
 		}
-		if (!supportsAgentHostPluginManagement(client.initializeResult.get())) {
-			throw new Error('Local agent host does not support plugin management.');
+		if (!(catalog ? supportsAgentHostCatalogManagement(client.initializeResult.get()) : supportsAgentHostPluginManagement(client.initializeResult.get()))) {
+			throw new Error(catalog ? 'Local agent host does not support customization catalog management.' : 'Local agent host does not support plugin management.');
 		}
 		return client;
 	}
@@ -741,28 +768,28 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return client.refreshPluginMarketplaces!(provider, session, name, chat);
 	}
 
-	searchCustomizationMarketplace(provider: string, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {
-		return this._getManagementService().searchCustomizationMarketplace(provider, session, request);
+	async searchCustomizationMarketplace(provider: string, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {
+		return (await this._getPluginManagementClient(true)).searchCustomizationMarketplace!(provider, session, request);
 	}
 
-	listCustomizationInstallations(provider: string, session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
-		return this._getManagementService().listCustomizationInstallations(provider, session);
+	async listCustomizationInstallations(provider: string, session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
+		return (await this._getPluginManagementClient(true)).listCustomizationInstallations!(provider, session);
 	}
 
-	prepareCustomizationInstallation(provider: string, session: URI, request: IAgentCustomizationInstallationRequest | { readonly installationId: string }): Promise<IAgentCustomizationInstallationPreparation> {
-		return this._getManagementService().prepareCustomizationInstallation(provider, session, request);
+	async prepareCustomizationInstallation(provider: string, session: URI, request: IAgentCustomizationInstallationRequest | { readonly installationId: string }): Promise<IAgentCustomizationInstallationPreparation> {
+		return (await this._getPluginManagementClient(true)).prepareCustomizationInstallation!(provider, session, request);
 	}
 
-	applyCustomizationInstallation(provider: string, request: IAgentCustomizationInstallationApplyRequest): Promise<IAgentCustomizationInstallationApplyResult | undefined> {
-		return this._getManagementService().applyCustomizationInstallation(provider, request);
+	async applyCustomizationInstallation(provider: string, request: IAgentCustomizationInstallationApplyRequest): Promise<IAgentCustomizationInstallationApplyResult | undefined> {
+		return (await this._getPluginManagementClient(true)).applyCustomizationInstallation!(provider, request);
 	}
 
-	recoverCustomizationInstallations(provider: string, session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
-		return this._getManagementService().recoverCustomizationInstallations(provider, session);
+	async recoverCustomizationInstallations(provider: string, session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
+		return (await this._getPluginManagementClient(true)).recoverCustomizationInstallations!(provider, session);
 	}
 
-	addMcpServerConfiguration(provider: string, name: string, config: IMcpServerConfiguration): Promise<void> {
-		return this._getManagementService().addMcpServerConfiguration(provider, name, config);
+	async addMcpServerConfiguration(provider: string, name: string, config: IMcpServerConfiguration): Promise<void> {
+		return (await this._getPluginManagementClient(true)).addMcpServerConfiguration!(provider, name, config);
 	}
 
 	resolveSessionConfig(params: IAgentResolveSessionConfigParams): Promise<ResolveSessionConfigResult> {

@@ -240,7 +240,12 @@ export function cloudSandboxTaskWebUrl(taskId: string): URI {
 
 /** A task page as VS Code shares it with GitHub Mobile, tagged so the app can tell where it was opened from. */
 export function cloudSandboxTaskMobileUrl(webUrl: URI): URI {
-	return webUrl.with({ query: 'source=vscode' });
+	return webUrl.with({ query: webUrl.query ? `${webUrl.query}&source=vscode` : 'source=vscode' });
+}
+
+/** The task page of a session that an environment mirrors to Mission Control, showing that session. */
+export function environmentSessionTaskWebUrl(task: ICloudSandboxEnvironmentSessionTask): URI {
+	return cloudSandboxTaskWebUrl(task.taskId).with({ query: new URLSearchParams({ session_id: task.sessionId }).toString() });
 }
 
 /** Whether a default-titled task has remained queued and unmodified for at least 24 hours. */
@@ -431,6 +436,14 @@ export interface ICloudSandboxSessionFeedConnection {
 	readonly frame_schema_version: 1;
 }
 
+/** The task of a session that an environment mirrors to Mission Control. */
+export interface ICloudSandboxEnvironmentSessionTask {
+	/** The task whose GitHub page shows the session. */
+	readonly taskId: string;
+	/** The session's ID in Mission Control, which differs from its ID on its agent host. */
+	readonly sessionId: string;
+}
+
 /** Account identity and control-plane APIs for sandbox credentials, discovery, and persisted history. */
 export interface ICloudSandboxApiService {
 	readonly _serviceBrand: undefined;
@@ -497,6 +510,12 @@ export interface ICloudSandboxApiService {
 
 	/** Resolve one task's execution when opening it, reusing a previously learned binding. */
 	resolveSession(taskId: string, token: CancellationToken): Promise<ICloudSandboxDiscoveredSession>;
+
+	/**
+	 * Find the task of a session that an environment, such as this computer shared as a GitHub environment, mirrors to
+	 * Mission Control, by the session's resource on its agent host. `undefined` until Mission Control lists the session.
+	 */
+	findEnvironmentSessionTask(environmentId: string, backendSession: string, token: CancellationToken): Promise<ICloudSandboxEnvironmentSessionTask | undefined>;
 
 	/** Reserve or renew an unsubmitted task for the draft's repository or default compute scope. */
 	reserveSession(request: ICloudSandboxReserveSessionRequest, token: CancellationToken): Promise<ICloudSandboxReservedSession>;
