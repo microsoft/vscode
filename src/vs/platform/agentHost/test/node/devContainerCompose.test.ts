@@ -67,10 +67,12 @@ suite('Dev Container Compose project', () => {
 		});
 	});
 
-	test('finds a Compose file that names the project with a JSON document or a quoted key', async () => {
+	test('finds a Compose file that names the project with a JSON document, a quoted key or a block scalar', async () => {
 		const get = (dockerComposeFile: string) => getDevContainerComposeProjectName(workspaceFolder, configPath, dockerComposeFile, {}, async () => 'name: devcontainer\nservices: {}\n');
 		await writeFile(join(workspaceFolder, '.devcontainer', 'compose.json'), '{\n  "name": "devcontainer",\n  "services": { "app": { "image": "image", "name": "other" } }\n}\n');
 		await writeFile(join(workspaceFolder, '.devcontainer', 'quoted.yml'), '"name": devcontainer\nservices:\n  app:\n    image: image\n');
+		await writeFile(join(workspaceFolder, '.devcontainer', 'folded.yml'), 'name: >-\r\n\r\n  devcontainer\r\nservices:\r\n  app:\r\n    image: image\r\n');
+		await writeFile(join(workspaceFolder, '.devcontainer', 'nextLine.yml'), 'name:\n  devcontainer\nservices: {}\n');
 		// Like the CLI, ignores files it cannot parse.
 		await writeFile(join(workspaceFolder, '.devcontainer', 'invalid.yml'), '"name": devcontainer\nservices: {\n');
 		await writeFile(join(workspaceFolder, '.devcontainer', 'nested.yml'), 'services:\n  app:\n    "name": devcontainer\n');
@@ -78,11 +80,15 @@ suite('Dev Container Compose project', () => {
 		assert.deepStrictEqual({
 			json: await get('compose.json'),
 			quoted: await get('quoted.yml'),
+			folded: await get('folded.yml'),
+			nextLine: await get('nextLine.yml'),
 			invalid: await get('invalid.yml'),
 			nested: await get('nested.yml'),
 		}, {
 			json: 'devcontainer',
 			quoted: 'devcontainer',
+			folded: 'devcontainer',
+			nextLine: 'devcontainer',
 			invalid: defaultName,
 			nested: defaultName,
 		});

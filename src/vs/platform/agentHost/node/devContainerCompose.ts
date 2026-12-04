@@ -46,8 +46,9 @@ function toComposeProjectName(name: string): string {
 
 /** Reads the top-level name of a Compose file or configuration. */
 function getComposeName(source: string): string | undefined {
-	// Avoids parsing the whole document when it has a plain `name:` line, since the parser lacks, e.g., anchors and tags.
-	const line = /^name:[^\r\n]*/m.exec(source)?.[0];
+	// Avoids parsing the whole document when it has a top-level `name:` line, since the parser lacks, e.g., anchors and
+	// tags. Includes the indented lines that continue it, e.g., of a block scalar.
+	const line = /^name:[^\r\n]*(?:\r?\n(?:[ \t][^\r\n]*)?)*/m.exec(source)?.[0];
 	const errors: YamlParseError[] = [];
 	const node = parseYaml(line ?? source, errors);
 	if (line === undefined && errors.length) {
