@@ -260,6 +260,7 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 	private _sources: readonly IModelRouterModelSource[] | undefined;
 	/** Each router as it was last read in a form that can be registered, by name, with the file it was read from. */
 	private readonly _lastRead = new Map<string, { readonly source: IModelRouterModelSource; readonly uri: URI }>();
+	private _restoredLastRead = false;
 
 	constructor(
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
@@ -273,7 +274,6 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
-		this._restoreLastRead();
 		this._register(Event.any<unknown>(
 			Event.filter(this._configurationService.onDidChangeConfiguration, event => event.affectsConfiguration(ModelRouterEnabledSettingId)),
 			this._chatEntitlementService.onDidChangeSentiment,
@@ -300,6 +300,10 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		const userHome = this._pathService.userHome({ preferLocal: true });
 		const store = new DisposableStore();
 		this._folders = [userModelRouterFolder(userHome), joinPath(this._copilotHomeService.home, MODEL_ROUTER_FOLDER)];
+		if (!this._restoredLastRead) {
+			this._restoredLastRead = true;
+			this._restoreLastRead();
+		}
 		this._reader = store.add(new UserModelRouterSource(this._folders, userHome, this._fileService, this._logService));
 		store.add(this._reader.onDidChange(() => this._rescan.schedule()));
 		this._reading.value = store;
@@ -358,38 +362,59 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		for (const [name, entry] of read) {
 			this._lastRead.set(name, entry);
 		}
-		this._saveLastRead();
+		this._saveLastRead(read, gone);
 		this._sources = [...sources.values()];
 		this._updateConnections(new Set(gone));
 	}
 
 	/** Starts from the routers an earlier window read, so that one whose file has errors now is still registered, and one whose file is gone is removed. */
 	private _restoreLastRead(): void {
-		let stored: unknown;
-		try {
-			stored = JSON.parse(this._storageService.get(LAST_READ_STORAGE_KEY, StorageScope.APPLICATION, '[]'));
-		} catch {
-			return;
-		}
-		for (const entry of Array.isArray(stored) ? stored : []) {
-			if (!isStoredModelRouter(entry)) {
-				continue;
-			}
+		for (const { entry, uri } of this._readStored()) {
 			// Read again: a version that this build does not read as that router is not registered.
 			const { router } = parseModelRouter(entry.content, entry.fileName);
-			if (router?.name !== entry.name) {
-				continue;
-			}
-			try {
-				this._lastRead.set(entry.name, { source: toModelRouterModelSource(router, entry.fileName, entry.content), uri: URI.parse(entry.uri, true) });
-			} catch {
-				// A file that can't be told is not kept.
+			const earlier = this._lastRead.get(entry.name);
+			if (router?.name === entry.name && (!earlier || this._comesBefore(uri, earlier.uri))) {
+				this._lastRead.set(entry.name, { source: toModelRouterModelSource(router, entry.fileName, entry.content), uri });
 			}
 		}
 	}
 
-	private _saveLastRead(): void {
-		const stored = [...this._lastRead].map(([name, { source, uri }]): IStoredModelRouter => ({ name, uri: uri.toString(), fileName: source.definition.fileName, content: source.definition.content }));
+	/** The routers that windows keep, of the files in the folders read now: one kept from other folders, as of another Copilot home, is not one of these routers. */
+	private _readStored(): { readonly entry: IStoredModelRouter; readonly uri: URI }[] {
+		let stored: unknown;
+		try {
+			stored = JSON.parse(this._storageService.get(LAST_READ_STORAGE_KEY, StorageScope.APPLICATION, '[]'));
+		} catch {
+			return [];
+		}
+		const result: { readonly entry: IStoredModelRouter; readonly uri: URI }[] = [];
+		for (const entry of Array.isArray(stored) ? stored : []) {
+			if (!isStoredModelRouter(entry)) {
+				continue;
+			}
+			let uri: URI;
+			try {
+				uri = URI.parse(entry.uri, true);
+			} catch {
+				continue;
+			}
+			if (this._folders.some(folder => this._uriIdentityService.extUri.isEqual(this._uriIdentityService.extUri.dirname(uri), folder))) {
+				result.push({ entry, uri });
+			}
+		}
+		return result;
+	}
+
+	/**
+	 * Keeps the routers this read found, and forgets the ones it found gone. A version this window only kept
+	 * from before is not written: another window may have read, and kept, a newer one.
+	 */
+	private _saveLastRead(read: ReadonlyMap<string, { readonly source: IModelRouterModelSource; readonly uri: URI }>, gone: readonly string[]): void {
+		const changed = new Set([...read.keys(), ...gone]);
+		const stored = this._readStored().map(({ entry }) => entry).filter(entry => !changed.has(entry.name));
+		for (const [name, { source, uri }] of read) {
+			stored.push({ name, uri: uri.toString(), fileName: source.definition.fileName, content: source.definition.content });
+		}
 		if (stored.length) {
 			this._storageService.store(LAST_READ_STORAGE_KEY, JSON.stringify(stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		} else {

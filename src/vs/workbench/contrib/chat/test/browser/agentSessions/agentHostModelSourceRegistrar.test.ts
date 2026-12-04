@@ -770,7 +770,7 @@ suite('AgentHostModelRouterRegistrar', () => {
 	const routerText = (guidance: string, name?: string) => [...(name ? [`name: ${name}`] : []), 'version: 1', 'description: Test.', 'routes:', '  - name: feature', '    model: claude-sonnet', '    when: Building.', `    guidance: ${guidance}`, ''].join('\n');
 
 	/** A host, a connection to it, and the user's folders, with `daily` in them. The registrar starts when asked to. */
-	async function createRouterRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly enabled?: boolean; readonly publishAfterConfirming?: boolean; readonly ignoresCase?: boolean; readonly storage?: InMemoryStorageService } = {}) {
+	async function createRouterRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly enabled?: boolean; readonly publishAfterConfirming?: boolean; readonly ignoresCase?: boolean; readonly storage?: InMemoryStorageService; readonly copilotHome?: URI } = {}) {
 		const disposables = store.add(new DisposableStore());
 		const fileService = disposables.add(new FileService(new NullLogService()));
 		const provider = disposables.add(new UnreliableFileSystemProvider());
@@ -784,7 +784,7 @@ suite('AgentHostModelRouterRegistrar', () => {
 		let currentConnection = connection;
 		const write = (name: string, text: string, inFolder = folder) => fileService.writeFile(joinPath(inFolder, name), VSBuffer.fromString(text));
 		await write('daily.model-router.yaml', routerText('Plan first.'));
-		const copilotHome: ICopilotHomeService = { _serviceBrand: undefined, home: joinPath(home, '.copilot'), source: 'userHome' };
+		const copilotHome: ICopilotHomeService = { _serviceBrand: undefined, home: options.copilotHome ?? joinPath(home, '.copilot'), source: 'userHome' };
 		const onDidChangeConnections = disposables.add(new Emitter<void>());
 		let connected = true;
 		const start = async () => {
@@ -928,6 +928,31 @@ suite('AgentHostModelRouterRegistrar', () => {
 			onceGone: [`remove ${DAILY_ID}`],
 			afterwards: [],
 		});
+	}));
+
+	test('a window opened while a router\'s file has errors registers the newest version any window read, and only for a file in the folders it reads', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const invalid = 'version: 2\n';
+		const copilotFolder = joinPath(home, '.copilot', 'model-routers');
+		// Two windows read the router. Only one of them reads its next version before the file has errors.
+		const ahead = await createRouterRegistrar({ storage });
+		const behind = await createRouterRegistrar({ storage });
+		await ahead.write('review.model-router.yaml', routerText('Review first.'), copilotFolder);
+		await ahead.start();
+		await behind.start();
+		await ahead.write('daily.model-router.yaml', routerText('Plan again.'));
+		await settle();
+		await ahead.write('daily.model-router.yaml', invalid);
+		await settle();
+		await behind.write('daily.model-router.yaml', invalid);
+		await settle();
+		// The next window reads another Copilot home, while the file in the earlier one is still there.
+		const next = await createRouterRegistrar({ storage, copilotHome: joinPath(home, '.other') });
+		await next.write('daily.model-router.yaml', invalid);
+		await next.write('review.model-router.yaml', routerText('Review first.'), copilotFolder);
+		await next.start();
+
+		assert.deepStrictEqual(next.requests(), [`register ${DAILY_ID}: Plan again.`]);
 	}));
 
 	test('a router whose file gives it another name is removed under the old name and registered under the new one', () => runWithFakedTimers({ startTime: 0 }, async () => {
