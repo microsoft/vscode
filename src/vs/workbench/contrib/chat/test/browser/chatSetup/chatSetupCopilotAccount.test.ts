@@ -81,8 +81,8 @@ suite('Microsoft Copilot resource setup UI', () => {
 			refused: undefined as ProtectedResourceMetadata | undefined,
 			consentError: undefined as Error | undefined, finishDiscoveryOnCredential: false, progress: false,
 			cancelProgress: undefined as (() => void) | undefined,
-			/** The service choices as handed to the dialog service, whose first button is the default one. */
-			prompts: [] as (Pick<IPrompt<unknown>, 'type' | 'message' | 'detail' | 'cancelButton'> & { readonly buttons: readonly string[] })[],
+			/** The service choices as handed to the dialog service, which stacks the buttons in this order; the first is the default one. */
+			prompts: [] as (Pick<IPrompt<unknown>, 'type' | 'message' | 'detail' | 'cancelButton' | 'custom'> & { readonly buttons: readonly string[] })[],
 			/** While set, the service choice stays open until its token is cancelled, and is answered only then. */
 			promptStaysOpen: false,
 			defaultAccount: null as IDefaultAccount | null, accountKept: true, remembered: [] as { id: string; service: CopilotServiceKind }[], forgotten: 0, started: 0, deliveredBeforeInstall: undefined as number | undefined,
@@ -216,7 +216,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 			},
 			prompt: async <T>(prompt: IPrompt<T>) => {
 				const buttons = prompt.buttons ?? [];
-				state.prompts.push({ type: prompt.type, message: prompt.message, detail: prompt.detail, buttons: buttons.map(button => button.label), cancelButton: prompt.cancelButton });
+				state.prompts.push({ type: prompt.type, message: prompt.message, detail: prompt.detail, buttons: buttons.map(button => button.label), cancelButton: prompt.cancelButton, custom: prompt.custom });
 				if (state.promptStaysOpen) {
 					void promptShown.complete();
 					assert.ok(prompt.token);
@@ -577,7 +577,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 				remembered: f.state.remembered, linked: f.state.linked,
 			}, {
 				success: true, completed: true, calls: ['signIn', 'install'],
-				choices: [{ type: undefined, message: 'Choose a Copilot Service', detail: 'Your Microsoft account can use more than one Copilot service.', buttons: ['GitHub Copilot', 'Microsoft 365 Copilot'], cancelButton: true }],
+				choices: [{ type: 'none', message: 'Choose a Copilot Service', detail: 'Your Microsoft account can use more than one Copilot service.', buttons: ['GitHub Copilot', 'Microsoft 365 Copilot'], cancelButton: true, custom: { alignment: 'vertical' } }],
 				delivered: [discovery, services[pick]].map(resource => ({
 					resource: resource.resource, scopes: resource.scopes_supported, token: 'synthetic', expiresIn: 120,
 					accountId: '["microsoft","opaque-account",null]',

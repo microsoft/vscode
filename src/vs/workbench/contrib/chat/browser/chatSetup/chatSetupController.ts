@@ -483,14 +483,16 @@ export class ChatSetupController extends Disposable {
 	}
 
 	private async chooseCopilotService(resources: readonly ProtectedResourceMetadata[], token: CancellationToken): Promise<ProtectedResourceMetadata | undefined> {
-		// The first button is the default one; each platform places it by its own convention.
+		// Stacked, the buttons keep this order on every platform, the two services together; the first is the default one.
 		const gitHubFirst = [...resources].sort(reverseOrder(compareBy(resource => copilotServiceForResource(resource.resource) === 'github', booleanComparator)));
 		const { result } = await this.dialogService.prompt<ProtectedResourceMetadata>({
+			type: 'none',
 			message: localize('chooseCopilotService', "Choose a Copilot Service"),
 			detail: localize('chooseCopilotServiceDetail', "Your Microsoft account can use more than one Copilot service."),
 			buttons: gitHubFirst.map(resource => ({ label: resource.resource_name ?? resource.resource, run: () => resource })),
 			cancelButton: true,
-			// Closes a dialog drawn in the window. A native one stays open until it is answered.
+			custom: { alignment: 'vertical' },
+			// Closes the dialog when setup is cancelled or the agent host exits.
 			token,
 		});
 		return token.isCancellationRequested ? undefined : result;
