@@ -112,6 +112,13 @@ interface ICachedAuthToken extends IAgentHostAuthCredential {
 	readonly resource: string;
 }
 
+interface ICacheAuthentication {
+	readonly generation: number;
+	readonly params: AuthenticateParams;
+	readonly providers: readonly IAgent[];
+	revocation?: Promise<AuthenticateResult>;
+}
+
 const authenticationCacheKey = 'agentHost.authentication';
 
 function isCachedAuthToken(value: unknown): value is ICachedAuthToken {
@@ -153,6 +160,7 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 	private _localCredentialPolicyGeneration = 0;
 	private readonly _cacheOperations = new Sequencer();
 	private _cacheRecovery: Promise<boolean> | undefined;
+	private _cacheAuthentication: ICacheAuthentication | undefined;
 	private _cacheGeneration = 0;
 	private _cacheNeedsClear = false;
 	private readonly _onDidChangeSessionCredentials = this._register(new Emitter<void>());
@@ -180,6 +188,11 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 				const next = JSON.stringify([_cache.isEnabled(), _cache.getResource().resource]);
 				if (next !== configuration) {
 					configuration = next;
+					const authentication = this._cacheAuthentication;
+					if (authentication?.generation === this._cacheGeneration) {
+						authentication.revocation = this.authenticate({ ...authentication.params, token: '' }, authentication.providers);
+						void authentication.revocation.catch(() => this._logService.error('[AgentHostAuthenticationService] Could not revoke the pending cached authentication.'));
+					}
 					this._cacheGeneration++;
 					if (!_cache.isEnabled() && !this._cacheNeedsClear) {
 						return;
@@ -266,14 +279,25 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 			await this._writeCache(undefined, generation);
 			return false;
 		}
-		const result = await this.authenticate({
-			resource, token: cached.token, scopes: cached.scopes, accountId: cached.accountId,
-			expiresIn: getRemainingTimeInSeconds(cached.expiresAt),
-		}, providers);
-		if (!result.authenticated) {
-			await this._writeCache(undefined, generation + 1);
+		const authentication: ICacheAuthentication = {
+			generation: generation + 1,
+			params: {
+				resource, token: cached.token, scopes: cached.scopes, accountId: cached.accountId,
+				expiresIn: getRemainingTimeInSeconds(cached.expiresAt),
+			},
+			providers: [...providers],
+		};
+		this._cacheAuthentication = authentication;
+		try {
+			const result = await this.authenticate(authentication.params, authentication.providers);
+			if (!result.authenticated) {
+				await this._writeCache(undefined, generation + 1);
+			}
+			return result.authenticated && cache.isEnabled() && generation + 1 === this._cacheGeneration;
+		} finally {
+			this._cacheAuthentication = undefined;
+			await authentication.revocation;
 		}
-		return result.authenticated && cache.isEnabled() && generation + 1 === this._cacheGeneration;
 	}
 
 	private _getCacheableCredential(): IStoredAuthToken | undefined {

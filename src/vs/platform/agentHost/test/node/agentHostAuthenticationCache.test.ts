@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { DeferredPromise, Sequencer, timeout } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -121,6 +121,67 @@ suite('AgentHostAuthenticationCache', () => {
 			settledBeforeAuthentication, results: await Promise.all(recoveries), reads: first.storage.reads,
 		}, { settledBeforeAuthentication: 0, results: [true, true], reads: 1 });
 	});
+
+	test('disabling during cached provider authentication revokes the pending credential', async () => {
+		const first = create(true);
+		await first.service.authenticate(credential, [first.provider]);
+		const second = create(true, first.storage);
+		const entered = new DeferredPromise<void>();
+		const accepted = new DeferredPromise<void>();
+		const authentication = new Sequencer();
+		let providerToken: string | undefined;
+		second.provider.authenticate = (_resource, token) => authentication.queue(async () => {
+			if (token) {
+				await entered.complete();
+				await accepted.p;
+			}
+			providerToken = token || undefined;
+			return true;
+		});
+		const recovery = second.service.recoverCachedAuthentication([second.provider]);
+		await entered.p;
+		await second.configure(false);
+		await accepted.complete();
+		const recovered = await recovery;
+		const replay = create();
+		await second.service.replay(replay.provider);
+		assert.deepStrictEqual({
+			recovered, cached: first.storage.value !== undefined,
+			token: second.service.getAuthToken(credential), providerToken, replayed: replay.calls,
+		}, { recovered: false, cached: false, token: undefined, providerToken: undefined, replayed: [] });
+	});
+
+	for (const beforeDisable of [true, false]) {
+		test(`connected authentication ${beforeDisable ? 'before' : 'after'} disabling supersedes cached provider authentication`, async () => {
+			const first = create(true);
+			await first.service.authenticate(credential, [first.provider]);
+			const second = create(true, first.storage);
+			const entered = new DeferredPromise<void>();
+			const accepted = new DeferredPromise<void>();
+			const authentication = new Sequencer();
+			let providerToken: string | undefined;
+			second.provider.authenticate = (_resource, token) => authentication.queue(async () => {
+				if (token === credential.token) {
+					await entered.complete();
+					await accepted.p;
+				}
+				providerToken = token || undefined;
+				return true;
+			});
+			const recovery = second.service.recoverCachedAuthentication([second.provider]);
+			await entered.p;
+			const connect = () => second.service.authenticate({ ...credential, token: 'new-client-token' }, [second.provider]);
+			const connectedBeforeDisable = beforeDisable ? connect() : undefined;
+			await second.configure(false);
+			const connected = connectedBeforeDisable ?? connect();
+			await accepted.complete();
+			const [recovered, result] = await Promise.all([recovery, connected]);
+			assert.deepStrictEqual({
+				recovered, result, cached: first.storage.value !== undefined,
+				token: second.service.getAuthToken(credential), providerToken,
+			}, { recovered: false, result: { authenticated: true }, cached: false, token: 'new-client-token', providerToken: 'new-client-token' });
+		});
+	}
 
 	for (const state of ['missing', 'expired', 'malformed', 'rejected'] as const) {
 		test(`${state} credentials cannot authenticate a clientless host`, async () => {
