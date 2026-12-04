@@ -45,6 +45,7 @@ sectionCopy:
 Use elevation to show which surface owns the next action while keeping the underlying work recognizable. Choose a working relationship before styling depth; visual lift does not determine paint order or modality.
 
 <a id="elevation-tiers"></a>
+<a id="surface-hierarchy"></a>
 ## Choose the surface relationship
 
 Apply [Elevation is encoded](principles.design.md#5-elevation-is-encoded-not-eyeballed) by choosing the least intrusive relationship that supports the task:
@@ -88,6 +89,7 @@ Preserve the component's border and radius. In high contrast, a solid contour mu
 Let the outer overlapping surface own the shared shadow. Rows and contained groups do not need independent lift.
 
 <a id="elevation-anatomy-caption"></a>
+<a id="construction-studies"></a>
 ### Surface construction study
 
 The numbered cues pair fill and text, define the boundary, and separate the overlay from its receiving surface. Only the outer overlay casts a shadow.
@@ -101,10 +103,14 @@ Anchor local help to its source and reserve window-level placement for window-le
 Transparency and blur are optional materials, not prerequisites for elevation.
 
 <a id="elevation-scenarios"></a>
+<a id="product-scenarios"></a>
 ## Apply elevation to real tasks
 
 Use the following relationships to shorten the path from finding something to acting on it.
 
+<a id="elevation-navigation"></a>
+<a id="relationship-summaries"></a>
+<a id="navigation-relationship"></a>
 ### Navigate without losing the editor
 
 Peer regions remain available together. The editor leads; navigation and tools support it without becoming independent floating layers.
@@ -113,6 +119,8 @@ Keep Explorer and Terminal beside the editor for repeated navigation and checkin
 
 Use `sideBar.background`, `editor.background`, and `panel.background` for their actual regions. Preserve resize sashes and the active editor's focus indicator.
 
+<a id="elevation-inspection"></a>
+<a id="inspection-relationship"></a>
 ### Inspect a symbol in place
 
 The overlay stays visually connected to the content it explains. The underlying document remains recognizable and in place.
@@ -121,6 +129,8 @@ Place a hover near the symbol it explains, avoiding relevant code where possible
 
 Reuse `editorHoverWidget.background`, `editorHoverWidget.foreground`, `editorHoverWidget.border`, and the shared `lg` shadow. Keep content hoverable and dismissible without requiring precise pointer movement across a gap.
 
+<a id="elevation-picker"></a>
+<a id="picker-relationship"></a>
 ### Jump to another file or command
 
 One temporary choice surface sits above the workspace. Its shadow separates the choice from the work without suggesting a permanent layout region.
@@ -129,6 +139,8 @@ Quick Open and the Command Palette use window-level placement and an `xl` shadow
 
 Reuse Quick Input with its keyboard navigation, filtering, Escape, and focus restoration. Do not dim the workspace merely to emphasize a picker.
 
+<a id="elevation-decision"></a>
+<a id="decision-relationship"></a>
 ### Resolve a decision before continuing
 
 The dialog and backdrop signal an unavailable underlying task. This relationship requires modal behavior, not just modal styling.
@@ -138,6 +150,7 @@ Use the dialog service for decisions such as closing an unsaved file. It keeps f
 Reuse the complete dialog, not one styling layer. Native dialogs retain platform styling; a completed background task normally needs a notification, not modal interruption.
 
 <a id="elevation-shadows"></a>
+<a id="shadow-scale"></a>
 ## Use the existing shadow scale
 
 Reuse the `--vscode-shadow-*` scale in [workbench styles](../../../../src/vs/workbench/browser/media/style.css). These CSS recipes are not distances, z-index values, or theme-color IDs.
@@ -187,6 +200,7 @@ These are implemented treatments, not a requirement to make every surface look i
 Preserve component-owned differences in shadow ownership, theme fallbacks, corners, and high-contrast suppression. Shared-component changes need checks of normal, high-contrast, native, and embedded uses.
 
 <a id="elevation-role"></a>
+<a id="elevation-by-role"></a>
 ## Compose a reusable surface
 
 Choose radius by [surface family](shape.design.md#round-by-surface-role), not shadow size. Preserve existing component geometry, including notification containers, instead of forcing a universal radius.
@@ -198,6 +212,7 @@ Both overlays extend beyond a scroll container; raising the descendant's z-index
 
 A modal's child surface must retain that modal's ownership.
 
+<a id="implementation"></a>
 ### Use the owning component or service
 
 Prefer the existing component or service over a hand-built overlay. Its positioning, keyboard behavior, and lifecycle matter as much as its CSS.

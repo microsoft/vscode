@@ -9,19 +9,13 @@ references:
     description: "The user-override test exposes clipped or lost content when line, paragraph, letter, and word spacing change; its test values are not default type tokens."
 presentation: "typography"
 specimens:
-  sampleText: "Code with precision, collaborate with or orchestrate a team of agents, and continue your work wherever you are."
-  baseline: "Workbench baseline: {fontSize} text with {lineHeight} line-height. Individual widgets can override this."
   composition:
-    - - "fontSize.heading2"
-      - "Review your workspace"
-    - - "fontSize.body1"
-      - $text: "Hierarchy in practice"
-    - - "fontSize.body2"
-      - "Supporting description · body2"
-    - - "fontSize.label1"
-      - "Section label · label1"
-    - - "fontSize.label3"
-      - "Metadata badge · label3"
+    tokens:
+      - "fontSize.heading2"
+      - "fontSize.body1"
+      - "fontSize.body2"
+      - "fontSize.label1"
+      - "fontSize.label3"
 tokenDomain: true
 sectionCopy:
   composition:
@@ -45,6 +39,27 @@ Apply [One thing leads](principles.design.md#4-one-thing-leads-the-rest-supports
 
 In a new composition, identify the leading content, sustained reading, and compact context. If it feels crowded, reconsider grouping and available space before shrinking text.
 
+### Heading sample
+
+Review your workspace
+
+<a id="hierarchy-in-practice"></a>
+### Primary reading sample
+
+The heading leads, supporting text stays readable, and compact labels identify context without competing.
+
+### Supporting text sample
+
+Supporting description · body2
+
+### Section label sample
+
+Section label · label1
+
+### Metadata sample
+
+Metadata badge · label3
+
 <a id="typography-styles"></a>
 <a id="typography-role-guidance"></a>
 ## UI type roles
@@ -57,6 +72,11 @@ Choose by purpose, even when two roles share a size:
 
 Headings use semibold; body and labels use regular. [Registrations](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts) own sizes and weights; this ramp does not mandate restyling existing widgets.
 
+<a id="typography-sample-text"></a>
+### Sample text
+
+Code with precision, collaborate with or orchestrate a team of agents, and continue your work wherever you are.
+
 <a id="typography-emphasis"></a>
 <a id="typography-weight-guidance"></a>
 ## Weight and emphasis
@@ -65,10 +85,6 @@ Use semibold to emphasize text without changing its role size. Ordinary text rem
 
 The shared UI ramp has no intermediate weight such as 500. Preserve inherited and relative weight expressions unless intentionally changing their behavior.
 
-## Hierarchy in practice
-
-The heading leads, supporting text stays readable, and compact labels identify context without competing.
-
 <a id="typography-metrics"></a>
 <a id="typography-reading-guidance"></a>
 ## Reading metrics
@@ -76,6 +92,11 @@ The heading leads, supporting text stays readable, and compact labels identify c
 Preserve the component's line-height and tracking. The registry defines no shared role-specific scale for these metrics.
 
 The specimen shows the workbench baseline, not a prescription for every text surface.
+
+<a id="typography-baseline"></a>
+### Baseline specimen
+
+Workbench baseline: {fontSize} text with {lineHeight} line-height. Individual widgets can override this.
 
 <a id="typography-families"></a>
 ## Font families

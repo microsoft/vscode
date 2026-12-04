@@ -9,63 +9,49 @@ specimens:
     control: "button"
     summary: "Related actions in light and dark themes."
   spacing:
+    patternsFile: "src/vs/sessions/contrib/automations/browser/media/automationDialog.css"
+    responsiveFile: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
     patterns:
       - id: "association"
-        heading: "Keep a label and its icon together"
-        context: "Automations · owner label"
         rules:
-          - file: "src/vs/sessions/contrib/automations/browser/media/automationDialog.css"
-            selector: ".automation-owner-label"
+          - selector: ".automation-owner-label"
             properties:
               - "gap"
       - id: "field"
-        heading: "Keep a field close to its label"
-        context: "Automations · prompt section"
         rules:
-          - file: "src/vs/sessions/contrib/automations/browser/media/automationDialog.css"
-            selector: ".automation-prompt-section"
+          - selector: ".automation-prompt-section"
             properties:
               - "gap"
       - id: "siblings"
-        heading: "Give sibling controls a steady rhythm"
-        context: "Automations · provider tools"
         rules:
-          - file: "src/vs/sessions/contrib/automations/browser/media/automationDialog.css"
-            selector: ".automation-provider-tools"
+          - selector: ".automation-provider-tools"
             properties:
               - "gap"
       - id: "inset"
-        heading: "Let the surface own its inset"
-        context: "Agent settings · setting row"
         rules:
-          - file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
-            selector: ".agent-global-configuration-settings-row"
+          - selector: ".agent-global-configuration-settings-row"
+            file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
             properties:
               - "padding"
               - "gap"
       - id: "sections"
-        heading: "Use a larger break for a new section"
-        context: "Agent settings · sections"
         rules:
-          - file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
-            selector: ".agent-global-configuration-settings-section"
+          - selector: ".agent-global-configuration-settings-section"
+            file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
             properties:
               - "margin-top"
-          - file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
-            selector: ".agent-global-configuration-settings-section h2"
+          - selector: ".agent-global-configuration-settings-section h2"
+            file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
             properties:
               - "margin"
     responsive:
-      - file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
-        selector: ".agent-global-configuration-settings-content"
+      - selector: ".agent-global-configuration-settings-content"
         properties:
           - "padding"
-      - file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
-        selector: ".agent-global-configuration-settings.narrow .agent-global-configuration-settings-content"
+      - selector: ".agent-global-configuration-settings.narrow .agent-global-configuration-settings-content"
         properties:
           - "padding"
-      - file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
-        selector: ".agent-global-configuration-settings.narrow .agent-global-configuration-settings-row"
+      - selector: ".agent-global-configuration-settings.narrow .agent-global-configuration-settings-row"
         properties:
           - "flex-wrap"
 tokenDomain: true
@@ -115,14 +101,17 @@ Choose padding, gap, or margin according to who owns the relationship. Account f
 
 Keep control size, text line-height, tree indentation, and overlay offsets with their owning components.
 
+<a id="padding-ownership"></a>
 ### Padding inside a surface
 
 The container owns the content inset. Align repeated rows to the same edge; keep the outer gutter separate from each control’s internal padding.
 
+<a id="gap-ownership"></a>
 ### Gap between siblings
 
 The layout owns the interval between children. Use row and column gaps for wrapping groups; let the component keep its own hit target.
 
+<a id="margin-ownership"></a>
 ### Margin outside an element
 
 Use it for a contextual separation such as the start of a new section. Account for adjacent margins and the parent layout before adding more.
@@ -131,6 +120,31 @@ Use it for a contextual separation such as the start of a new section. Account f
 ## Choose a spacing pattern
 
 Reuse the component's layout first. For a new composition, choose the relationship below before selecting a step from the ramp.
+
+<a id="spacing-pattern-association"></a>
+### Keep a label and its icon together
+
+A small gap makes the icon read as part of the label, not a separate action group. If interactive, preserve its usable target.
+
+<a id="spacing-pattern-field"></a>
+### Keep a field close to its label
+
+Use a smaller interval inside a field than between independent groups. Read the label and its content as one unit.
+
+<a id="spacing-pattern-siblings"></a>
+### Give sibling controls a steady rhythm
+
+Equivalent controls use equal spacing. When the row wraps, choose row and column gaps deliberately rather than adding margins to each child.
+
+<a id="spacing-pattern-inset"></a>
+### Let the surface own its inset
+
+Give repeated rows the same content edge. Separate the label block from the trailing control without adding space between every line of text.
+
+<a id="spacing-pattern-sections"></a>
+### Use a larger break for a new section
+
+Keep a heading close to its description and give the next section more room. Space communicates grouping before another divider is needed.
 
 <a id="spacing-product"></a>
 ## Spacing between controls
@@ -151,26 +165,6 @@ Keep spacing within a field smaller than spacing between fields after wrapping. 
 Select padding, margin, and gap values from [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts). The same ramp supports horizontal and vertical relationships.
 
 Follow [CSS spacing guidance](../../../instructions/design-tokens.instructions.md#spacing) for token application and existing on-scale literals.
-
-## Keep a label and its icon together
-
-A small gap makes the icon read as part of the label, not a separate action group. If interactive, preserve its usable target.
-
-## Keep a field close to its label
-
-Use a smaller interval inside a field than between independent groups. Read the label and its content as one unit.
-
-## Give sibling controls a steady rhythm
-
-Equivalent controls use equal spacing. When the row wraps, choose row and column gaps deliberately rather than adding margins to each child.
-
-## Let the surface own its inset
-
-Give repeated rows the same content edge. Separate the label block from the trailing control without adding space between every line of text.
-
-## Use a larger break for a new section
-
-Keep a heading close to its description and give the next section more room. Space communicates grouping before another divider is needed.
 
 <a id="spacing-review"></a>
 ## Build and review

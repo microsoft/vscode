@@ -9,13 +9,6 @@ references:
     description: "Explains text-contrast thresholds and exceptions for large text and inactive controls, helping evaluate rendered foreground/background pairs rather than swatches."
 presentation: "foundations"
 specimens:
-  roles:
-    - - "Text and icons"
-      - "Readable content, supporting information, and recognizable status"
-    - - "Surfaces"
-      - "Neutral structure, editable areas, and restrained accent"
-    - - "Boundaries"
-      - "Focus, separation, and messages that need attention"
   previews:
     surfaces:
       - "icon-label"
@@ -62,6 +55,18 @@ Component colors, such as button.background, can be customized independently. Re
 
 The same color can have different values in light, dark, and high-contrast themes. Tokens with the same value today may intentionally diverge later.
 
+### Text and icons
+
+Readable content, supporting information, and recognizable status.
+
+### Surfaces
+
+Neutral structure, editable areas, and restrained accent.
+
+### Boundaries
+
+Focus, separation, and messages that need attention.
+
 <a id="colors-surfaces"></a>
 ## Let neutrals establish hierarchy
 
@@ -83,18 +88,22 @@ Validation messages use the inputValidation colors for their background, foregro
 
 Don’t use semantic colors for decoration or categories. Existing editor, Git, terminal, and testing colors remain tied to their component context.
 
+<a id="error-feedback"></a>
 ### Error
 
 Explain what went wrong and how to recover
 
+<a id="warning-feedback"></a>
 ### Warning
 
 Explain the risk before someone makes a mistake
 
+<a id="information-feedback"></a>
 ### Information
 
 Give useful context without implying a problem
 
+<a id="success-feedback"></a>
 ### Success
 
 Confirm what completed; don’t use green for an ordinary action

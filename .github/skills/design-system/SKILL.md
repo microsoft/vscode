@@ -29,7 +29,7 @@ Use author, update, review, or audit when guidance itself is in scope. A prose e
 ## Shared contract
 
 - **Placement.** Shared guidance belongs in `foundations/` or `patterns/`; reusable component contracts live beside their implementation. Follow [authoring conventions](references/authoring-conventions.md).
-- **Metadata.** Each specification declares `title` and `kind` in front matter. Set `isDraft: true` for visible, provisional guidance; omit it or use `false` for established guidance. Superseded guidance redirects through `replacedBy`.
+- **Metadata.** Each specification declares `title` and `kind` in front matter. Set `isDraft: true` for visible, provisional guidance; omit it or use `false` for established guidance. Superseded guidance redirects through `replacedBy`. Front matter holds only identity, selections, labels, and source bindings; prose belongs in Markdown.
 - **Ownership.** Code and tests own implemented values, APIs, and behavior. Specifications explain intent, usage, and scoped exceptions. Edit a rule once and link to its owner.
 - **Composition.** Optional presentation metadata lets external viewers render guidance and examples from product-owned sources. Documentation remains useful as Markdown and does not depend on viewer implementation, installation, or validation.
 - **Curation.** Component specifications are optional and focus on design-system primitives (reusable building blocks), including composed controls. `kind: "component"` identifies them; fixtures supply examples, not classification.

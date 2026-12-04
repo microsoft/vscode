@@ -24,7 +24,7 @@ isDraft: true
 
 `kind` is `foundation`, `pattern`, or `component`. `isDraft` is an optional boolean: `true` keeps guidance visible and explicitly provisional; `false` or omission means it is not a draft. Use `replacedBy` to retire a specification in favor of an existing, non-retired specification. A redirect cannot also be a draft.
 
-The stable filename supplies the default topic ID. Use an explicit `id` only to preserve a demonstrated existing topic identity; document that compatibility reason. `order` is optional and only needed to preserve editorial placement. Search aliases, `replacedBy` redirects, and references belong with the owning specification, not in a second catalog.
+The stable filename supplies the default topic ID. Use an explicit `id` only to preserve a demonstrated existing topic identity; document that compatibility reason. `order` is optional and only needed to preserve editorial placement. Search aliases, `replacedBy` redirects, and references belong with the owning specification, not in a second catalog. Validation rejects any other top-level front matter key; explanations and captions belong in Markdown.
 
 Do not create a specification for every implementation folder. Derive component topics solely from code-local specifications with `kind: "component"`. This includes composed controls and specifications without fixtures.
 
@@ -36,13 +36,15 @@ The supported product discovery command is:
 node .github/skills/design-system/scripts/validate.mts --list
 ```
 
-It returns specification paths, titles, kinds, and readiness without loading every body. The command without `--list` validates front matter, placement, IDs, deprecated redirects, and configured source paths without a viewer.
+It returns specification paths, titles, kinds, and readiness. The command without `--list` validates front matter, placement, IDs, deprecated redirects, configured source paths, and shared example markers without a viewer.
 
 Repository search and direct Markdown reading also work without running discovery. External readers own their compatibility support and refresh behavior.
 
 ## Compose only deliberate presentation
 
 Plain Markdown guidance needs no presentation, specimens, or renderer-specific anchors. Read the [optional composition rules](visual-topic-authoring.md#optional-renderer-composition) only when intentionally adding or changing those bindings.
+
+Any topic may add Markdown images or shared fixture examples without selecting a specialized presentation. Keep the example's lesson understandable without its visual.
 
 A prose edit normally changes only the owning Markdown. Change front matter or anchors when the selected sections or examples change.
 

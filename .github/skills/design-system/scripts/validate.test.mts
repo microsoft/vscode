@@ -145,6 +145,42 @@ test('rejects bindings that are misplaced, unsupported, or duplicate chapter str
 	}
 });
 
+test('allows shared fixture examples in each topic kind and checks their Markdown placement', async () => {
+	const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'design-examples-')));
+	try {
+		await createCheckout(root);
+		const files = [
+			[`${designRoot}/foundations/example.design.md`, 'foundation'],
+			[`${designRoot}/patterns/example-pattern.design.md`, 'pattern'],
+			['src/vs/base/ui/example-component.design.md', 'component']
+		] as const;
+		for (const [file, kind] of files) {
+			await writeSpec(root, file, { title: 'Example', kind, examples: { actions: 'baseUI/Buttons' } },
+				'# Example\n\n## Usage\n\nActions stay together.\n\n<!-- design-example: actions -->');
+		}
+		const specs = await discoverDesignSpecs(root);
+		assert.deepStrictEqual(files.map(([file]) => specs.find(spec => spec.path === file)?.examples),
+			files.map(() => ({ actions: 'baseUI/Buttons' })));
+		const [file, kind] = files[0];
+		for (const [examples, body] of [
+			[{ actions: 'baseUI/Buttons' }, '# Example\n\n## Usage\n\nNo marker.'],
+			[{ actions: 'baseUI/Buttons' }, '# Example\n\n<!-- design-example: actions -->\n<!-- design-example: actions -->'],
+			[{ actions: 'baseUI/Buttons' }, '# Example\n\n```\n<!-- design-example: actions -->\n```']
+		] as const) {
+			await writeSpec(root, file, { title: 'Example', kind, examples }, body);
+			await assert.rejects(discoverDesignSpecs(root), /one matching Markdown design-example marker/);
+		}
+		await writeSpec(root, file, { title: 'Example', kind, examples: { actions: '../outside' } }, '# Example');
+		await assert.rejects(discoverDesignSpecs(root), /must map kebab-case IDs to fixture groups/);
+		await writeSpec(root, file, { title: 'Example', kind, examples: {} }, '# Example');
+		await assert.rejects(discoverDesignSpecs(root), /must map kebab-case IDs to fixture groups/);
+		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n## Usage\n\n<!-- design-example: actions -->');
+		await assert.rejects(discoverDesignSpecs(root), /one matching Markdown design-example marker/);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
 test('validates draft flags and replacement links and rejects ambiguous metadata', async () => {
 	const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'design-metadata-')));
 	try {
@@ -164,6 +200,7 @@ test('validates draft flags and replacement links and rejects ambiguous metadata
 			[{ isDraft: 'true' }, /'isDraft' must be a boolean/],
 			[{ isDraft: null }, /'isDraft' must be a boolean/],
 			[{ status: 'deprecated' }, /use 'isDraft' instead of 'status'/],
+			[{ summary: 'Use the modal pattern.' }, /front matter 'summary' is not supported/],
 			[{ replacedBy: 'missing' }, /replacement 'missing'/],
 			[{ kind: 'primitive' }, /kind 'primitive' is not valid under pattern/]
 		];

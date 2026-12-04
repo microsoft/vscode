@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { execFileSync } from 'node:child_process';
-import { open, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +42,7 @@ interface DesignSpec {
 	readonly order?: number;
 	readonly hidden?: boolean;
 	readonly component?: ComponentBindings;
+	readonly examples?: Record<string, string>;
 	readonly presentation?: SpecPresentation;
 	readonly specimens?: Record<string, ExampleValue>;
 	readonly sectionCopy?: Record<string, ExampleValue>;
@@ -220,6 +221,45 @@ async function exampleBindings(root: string, metadata: Record<string, unknown>, 
 	return result;
 }
 
+const frontMatterKeys = new Set([
+	'title', 'kind', 'isDraft', 'order', 'id', 'hidden', 'aliases', 'replacedBy', 'references',
+	'component', 'examples', 'presentation', 'specimens', 'sectionCopy', 'tokenDomain'
+]);
+
+async function sharedExamples(root: string, value: unknown, file: string): Promise<Record<string, string> | undefined> {
+	if (value !== undefined && (!isRecord(value) || !Object.keys(value).length || Object.entries(value).some(([id, group]) =>
+		!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || typeof group !== 'string' || !/^[\w-]+(?:\/[\w-]+)*$/.test(group)))) {
+		throw new Error(`${file}: 'examples' must map kebab-case IDs to fixture groups`);
+	}
+	const bindings = value ?? {};
+	const source = (await readFile(path.join(root, file), 'utf8')).replace(/^(?:\uFEFF)?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
+	const markers: string[] = [];
+	let fence = '';
+	let comment = false;
+	for (const line of source.split(/\r?\n/)) {
+		const delimiter = !comment && /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+		if (delimiter) {
+			if (!fence) {
+				fence = delimiter;
+			} else if (delimiter[0] === fence[0] && delimiter.length >= fence.length) {
+				fence = '';
+			}
+			continue;
+		}
+		const marker = !fence && !comment && /^\s*<!--\s*design-example:\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*-->\s*$/.exec(line);
+		if (marker) {
+			markers.push(marker[1]);
+		} else if (!fence && (comment || /^\s*<!--/.test(line))) {
+			comment = !line.includes('-->');
+		}
+	}
+	if (new Set(markers).size !== markers.length || markers.length !== Object.keys(bindings).length
+		|| markers.some(id => !Object.hasOwn(bindings, id))) {
+		throw new Error(`${file}: each example needs one matching Markdown design-example marker`);
+	}
+	return value === undefined ? undefined : Object.fromEntries(Object.entries(bindings).map(([id, group]) => [id, String(group)]));
+}
+
 async function readSpec(root: string, file: string, expectedKind: (typeof specRoots)[number]['kind']): Promise<DesignSpec> {
 	const metadata = await readFrontMatter(path.join(root, file));
 	const title = requiredString(metadata, 'title', file);
@@ -232,6 +272,10 @@ async function readSpec(root: string, file: string, expectedKind: (typeof specRo
 	}
 	if (metadata.status !== undefined) {
 		throw new Error(`${file}: use 'isDraft' instead of 'status'`);
+	}
+	const unknownKey = Object.keys(metadata).find(key => !frontMatterKeys.has(key));
+	if (unknownKey !== undefined) {
+		throw new Error(`${file}: front matter '${unknownKey}' is not supported; move its copy into Markdown`);
 	}
 	const isDraftValue = metadata.isDraft;
 	if (isDraftValue !== undefined && typeof isDraftValue !== 'boolean') {
@@ -276,6 +320,7 @@ async function readSpec(root: string, file: string, expectedKind: (typeof specRo
 		order: typeof orderValue === 'number' ? orderValue : undefined,
 		hidden: typeof hiddenValue === 'boolean' ? hiddenValue : undefined,
 		component: await componentBindings(root, metadata, file, expectedKind),
+		examples: await sharedExamples(root, metadata.examples, file),
 		presentation,
 		specimens: await exampleBindings(root, metadata, 'specimens', file),
 		sectionCopy: await exampleBindings(root, metadata, 'sectionCopy', file),
