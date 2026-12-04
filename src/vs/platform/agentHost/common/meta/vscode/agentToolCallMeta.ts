@@ -71,7 +71,7 @@ export interface IToolCallMeta {
 	 */
 	readonly subagentChatUri?: string;
 	/** The turn of {@link subagentChatUri}'s chat that holds the decision of a `modelRouterDecision` call. */
-	readonly subagentChatTurnId?: string;
+	readonly 'vscode.subagentChatTurnId'?: string;
 	/** Originating MCP server name, when the call came from an MCP server. */
 	readonly mcpServerName?: string;
 	/**
@@ -117,7 +117,7 @@ const toolCallMetaKeys = [
 	'vscode.terminalWorkingDirectory',
 	'vscode.terminalEnvironment',
 	'vscode.mcpServerDisplayName',
-	'agentHost.sandboxBypass', 'toolKind', 'language', 'subagentDescription', 'subagentAgentName', 'subagentChatUri', 'subagentChatTurnId',
+	'agentHost.sandboxBypass', 'toolKind', 'language', 'subagentDescription', 'subagentAgentName', 'subagentChatUri', 'vscode.subagentChatTurnId',
 	'mcpServerName', 'mcpToolName', 'autoApproveBySetting', 'toolSearchCandidates', 'progressMessage', 'fusionPhase',
 ] as const;
 
@@ -275,7 +275,7 @@ export function readToolCallMeta(source: IHasToolCallMeta): IToolCallMeta {
 	if (typeof meta.subagentDescription === 'string') { result.subagentDescription = meta.subagentDescription; }
 	if (typeof meta.subagentAgentName === 'string') { result.subagentAgentName = meta.subagentAgentName; }
 	if (typeof meta.subagentChatUri === 'string') { result.subagentChatUri = meta.subagentChatUri; }
-	if (typeof meta.subagentChatTurnId === 'string') { result.subagentChatTurnId = meta.subagentChatTurnId; }
+	if (typeof meta['vscode.subagentChatTurnId'] === 'string') { result['vscode.subagentChatTurnId'] = meta['vscode.subagentChatTurnId']; }
 	if (typeof meta.mcpServerName === 'string') { result.mcpServerName = meta.mcpServerName; }
 	const rawMcpServerDisplayName = meta['vscode.mcpServerDisplayName'];
 	const mcpServerDisplayName = typeof rawMcpServerDisplayName === 'string' ? rawMcpServerDisplayName.trim() : undefined;

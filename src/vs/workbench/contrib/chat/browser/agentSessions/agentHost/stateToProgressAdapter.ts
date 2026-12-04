@@ -98,8 +98,8 @@ export interface IModelRouterDecisionRef {
 export function readModelRouterDecision(responseParts: readonly ResponsePart[]): IModelRouterDecisionRef | undefined {
 	for (const part of responseParts) {
 		if (part.kind === ResponsePartKind.ToolCall && isModelRouterDecisionPart(part)) {
-			const { subagentChatUri, subagentChatTurnId } = readToolCallMeta(part.toolCall);
-			return subagentChatUri ? { chat: subagentChatUri, turnId: subagentChatTurnId } : undefined;
+			const meta = readToolCallMeta(part.toolCall);
+			return meta.subagentChatUri ? { chat: meta.subagentChatUri, turnId: meta['vscode.subagentChatTurnId'] } : undefined;
 		}
 	}
 	return undefined;

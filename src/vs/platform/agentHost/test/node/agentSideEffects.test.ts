@@ -4313,7 +4313,7 @@ suite('AgentSideEffects', () => {
 				const chats = stateManager.getSessionState(sessionUri.toString())?.chats.filter(chat => chat.origin?.kind === ChatOriginKind.Tool) ?? [];
 				assert.deepStrictEqual({
 					chats: chats.map(chat => ({ title: chat.title, parent: chat.origin?.kind === ChatOriginKind.Tool ? chat.origin.chat : undefined, interactivity: chat.interactivity, status: chat.status, turns: stateManager.getChatState(chat.resource)?.turns.map(turn => turn.id) })),
-					named: named.map(meta => [meta.subagentChatUri === chats[0]?.resource, meta.subagentChatTurnId]),
+					named: named.map(meta => [meta.subagentChatUri === chats[0]?.resource, meta['vscode.subagentChatTurnId']]),
 					toldAgent: agent.clientToolCallCompleteCalls,
 				}, {
 					chats: [{ title: 'Daily routing decisions', parent: defaultChatUri, interactivity: ChatInteractivity.ReadOnly, status: SessionStatus.Idle | SessionStatus.IsRead, turns: ['modelRouterDecision:turn-1:0', 'modelRouterDecision:turn-2:0'] }],

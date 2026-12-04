@@ -81,7 +81,7 @@ export class ModelRouterDecisionsContribution extends Disposable implements IAge
  * the catalog records under the first of them, and each names its own decision's turn of that chat.
  */
 function decisionToolCallActions(turnId: string, toolCallId: string, decision: IAgentTurnModelDecision, chat: URI, decisionTurnId: string): (IToolCallStartAction | IToolCallReadyAction | IToolCallCompleteAction)[] {
-	const base = { turnId, toolCallId, _meta: toToolCallMeta({ toolKind: 'modelRouterDecision', subagentDescription: decision.outcome, subagentChatUri: chat, subagentChatTurnId: decisionTurnId }) };
+	const base = { turnId, toolCallId, _meta: toToolCallMeta({ toolKind: 'modelRouterDecision', subagentDescription: decision.outcome, subagentChatUri: chat, 'vscode.subagentChatTurnId': decisionTurnId }) };
 	const title = localize('modelRouterDecision.title', "{0}: {1}", decision.label, decision.outcome);
 	return [
 		{ ...base, type: ActionType.ChatToolCallStart, toolName: 'model_router_decision', displayName: localize('modelRouterDecision.name', "Model Router Decision") },

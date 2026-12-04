@@ -3724,7 +3724,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			this._requestReveal.clear();
 			return;
 		}
-		if (!this.visible) {
+		// A page of older history can arrive in steps: the steps after the one with the request would scroll past it.
+		if (!this.visible || pending.loadingOlderHistory) {
 			return;
 		}
 		const request = pending.viewModel.getItems().find(item => isRequestVM(item) && item.id === pending.requestId);
