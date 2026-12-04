@@ -945,38 +945,99 @@ export function isDevContainerDuplicateMountError(errorText: string, target: str
 }
 
 /**
- * Cause of a `devcontainer up` failure that the failed command doesn't identify, e.g., a mount error of `docker run`
- * or a configuration error without a failed command. Reported instead of the error message.
+ * Cause of a `devcontainer up` failure, reported instead of the CLI's error, which can contain local values. The error
+ * message only shows the CLI's command line, not the command that failed or its output.
  */
-export type DevContainerUpErrorCause = 'duplicateMount' | 'volume' | 'mount' | 'daemon' | 'config' | 'lifecycle' | 'feature' | 'other';
+export type DevContainerUpErrorCause = 'duplicateMount' | 'volume' | 'mount' | 'daemon' | 'config' | 'lifecycle' | 'feature'
+	| 'disk' | 'memory' | 'credentials' | 'network' | 'registry' | 'platform' | 'gpu' | 'port' | 'nameConflict' | 'runtime'
+	| 'noContainer' | 'build' | 'compose' | 'noResult' | 'other';
+
+/** Which configuration error a `devcontainer up` failure with the cause `config` is, see `getDevContainerUpConfigErrorCause`. */
+export type DevContainerUpConfigErrorCause = 'configNotFound' | 'configInvalid' | 'noConfig' | 'composeNoWorkspace' | 'dockerfileNotFound'
+	| 'serviceNotFound' | 'composeConfig' | 'noImage' | 'buildKit' | 'secrets' | 'envVarName';
 
 const upErrorLifecyclePattern = /\b(?:initialize|onCreate|updateContent|postCreate|postStart|postAttach)Command\b.*\bfailed\.$/;
-const upErrorConfigPattern = /^(?:Dev container config \(.*\) (?:not found|is missing one of|must contain a JSON object literal)|No dev container config and no workspace found|A Dev Container using Docker Compose requires a workspace folder|Dockerfile \(.*\) not found|Service '.*' configured in devcontainer\.json not found|An error occurred retrieving the Docker Compose configuration|No image information specified|--platform or --push require BuildKit|Failed to read\/parse secrets)|can not be resolved because no environment variable name is given/m;
+const upErrorConfigPatterns: [DevContainerUpConfigErrorCause, RegExp][] = [
+	['configNotFound', /^Dev container config \(.*\) not found/m],
+	['configInvalid', /^Dev container config \(.*\) (?:is missing one of|must contain a JSON object literal)/m],
+	['noConfig', /^No dev container config and no workspace found/m],
+	['composeNoWorkspace', /^A Dev Container using Docker Compose requires a workspace folder/m],
+	['dockerfileNotFound', /^Dockerfile \(.*\) not found/m],
+	['serviceNotFound', /^Service '.*' configured in devcontainer\.json not found/m],
+	['composeConfig', /^An error occurred retrieving the Docker Compose configuration/m],
+	['noImage', /^No image information specified/m],
+	['buildKit', /^--platform or --push require BuildKit/m],
+	['secrets', /^Failed to read\/parse secrets/m],
+	['envVarName', /can not be resolved because no environment variable name is given/m],
+];
 const upErrorTextPatterns: [DevContainerUpErrorCause, RegExp][] = [
 	['feature', /^Cannot use the '.*' Feature since it was reported to be problematic|Legacy feature '.*' not supported|Failure resolving Features|Feature '.*' (?:in 'overrideFeatureInstallOrder' )?could not be processed|Failed to download package for|Digest did not match for|Failed to compute Feature installation order|cannot be read for Feature|Feature ".*" \(.*\) failed to install!/m],
 	['duplicateMount', /Duplicate mount point|duplicate mount destination/i],
 	['daemon', /Cannot connect to the Docker daemon|Is the docker daemon running|failed to connect to the docker API|error during connect|permission denied while trying to connect to the Docker daemon|Cannot connect to Podman|unable to connect to Podman/i],
 	['volume', /invalid mount config for type "volume"|error while mounting volume|external volume .* not found|refers to undefined volume|invalid volume specification|no such volume|volume .* is in use/i],
 	['mount', /invalid mount|bind source path does not exist|error (?:while )?mounting|Mounts denied|trying to mount a directory onto a file/i],
+	['disk', /no space left on device|\bENOSPC\b|not enough space on the disk/i],
+	['memory', /\bOOMKilled\b|cannot allocate memory|out of memory|\bexit(?:ed with)? code:? 137\b/i],
+	// Docker's credential helper, e.g., one configured for Docker Desktop that is not available in WSL.
+	['credentials', /error getting credentials|error (?:storing|saving) credentials/i],
+	['network', /\bdial tcp\b|\bi\/o timeout\b|TLS handshake timeout|Client\.Timeout exceeded|connection reset by peer|\bno such host\b|proxyconnect tcp|\bx509: |tls: failed to verify certificate|unable to get local issuer certificate|self[- ]signed certificate|net\/http: request canceled|network is unreachable|Temporary failure (?:in name resolution|resolving)|Could not resolve host|\b(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b/i],
+	['platform', /exec format error|no matching manifest for|no match for platform in manifest|does not match the specified platform/i],
+	// BuildKit wraps errors such as the above in "failed to resolve source metadata".
+	['registry', /pull access denied|requested access to the resource is denied|\bunauthorized: |": (?:unauthorized|denied)\b|no basic auth credentials|manifest unknown|manifest for \S+ not found|repository does not exist|toomanyrequests|pull rate limit|failed to resolve source metadata|failed to authorize|failed to fetch (?:anonymous|oauth) token|Could not resolve image due to policy/i],
+	['gpu', /could not select device driver .* with capabilities: \[\[gpu\]\]|nvidia-container-cli: /i],
+	['port', /port is already allocated|address already in use|ports are not available|Only one usage of each socket address/i],
+	['nameConflict', /is already in use by container/i],
+	// Wraps errors such as the above.
+	['runtime', /OCI runtime (?:create|exec|start) failed|failed to create (?:shim )?task\b/i],
+];
+// Generic descriptions of steps that fail with errors such as the above.
+const upErrorDescriptionPatterns: [DevContainerUpErrorCause, RegExp][] = [
+	['noContainer', /^The expected container does not exist\./],
+	['build', /^An error occurred building the (?:image|Docker Compose images)\./],
+	['compose', /^An error occurred starting Docker Compose up\./],
 ];
 
 /**
  * Classifies a failed `devcontainer up` from the CLI's error result and output. Lifecycle and configuration errors,
- * which the CLI's description identifies, take precedence over errors in the output of the commands they run.
+ * which the CLI's description identifies, take precedence over errors in the output of the commands they run. Errors
+ * in the output take precedence over the step that failed, e.g., a network error over the image build. `noResult`
+ * reports that the CLI exited without a result, e.g., because it couldn't start, crashed or was killed.
  */
 export function getDevContainerUpErrorCause(result: { readonly description?: unknown; readonly message?: unknown } | undefined, output = ''): DevContainerUpErrorCause {
-	const description = typeof result?.description === 'string' ? result.description : '';
-	const message = typeof result?.message === 'string' ? result.message : '';
+	const { description, message } = getUpErrorResultText(result);
 	if (upErrorLifecyclePattern.test(description)) {
 		return 'lifecycle';
 	}
-	if (upErrorConfigPattern.test(`${description}\n${message}`)) {
+	if (getDevContainerUpConfigErrorCause(result)) {
 		return 'config';
 	}
 	// Command lines, including the Dev Containers extension's log of the CLI invocation, can contain arguments such as mounts.
+	// Looking up an image in its registry before pulling it and looking up registry credentials log errors that aren't fatal.
 	const text = `${description}\n${message}\n${output}`.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split(/\r?\n/)
-		.filter(line => !/^\s*(?:\[\d+ ms\]\s*)?(?:Start: |Stop \(\d+ ms\): |Running Dev Containers CLI: )/.test(line))
+		.filter(line => !/^\s*(?:\[\d+ ms\]\s*)?(?:Start: |Stop \(\d+ ms\): |Running Dev Containers CLI: |Error fetching image details: |\[httpOci\] )/.test(line))
 		.map(line => line.replace(new RegExp(`${failedCommandPattern}.*`), '$1'))
 		.join('\n');
-	return upErrorTextPatterns.find(([, pattern]) => pattern.test(text))?.[0] || 'other';
+	return upErrorTextPatterns.find(([, pattern]) => pattern.test(text))?.[0]
+		|| upErrorDescriptionPatterns.find(([, pattern]) => pattern.test(description))?.[0]
+		|| (result ? 'other' : 'noResult');
+}
+
+/**
+ * Classifies the configuration error of a failed `devcontainer up` from the CLI's error result, reported instead of the
+ * error, which can contain paths and names. Undefined unless `getDevContainerUpErrorCause` returns `config`.
+ */
+export function getDevContainerUpConfigErrorCause(result: { readonly description?: unknown; readonly message?: unknown } | undefined): DevContainerUpConfigErrorCause | undefined {
+	const { description, message } = getUpErrorResultText(result);
+	if (upErrorLifecyclePattern.test(description)) {
+		return undefined;
+	}
+	const text = `${description}\n${message}`;
+	return upErrorConfigPatterns.find(([, pattern]) => pattern.test(text))?.[0];
+}
+
+function getUpErrorResultText(result: { readonly description?: unknown; readonly message?: unknown } | undefined): { description: string; message: string } {
+	return {
+		description: typeof result?.description === 'string' ? result.description : '',
+		message: typeof result?.message === 'string' ? result.message : '',
+	};
 }
