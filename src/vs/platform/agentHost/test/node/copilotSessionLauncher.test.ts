@@ -525,9 +525,10 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 		choice: { service: 'm365', accountId: 'selected', host: 'https://m365.example', accountName: 'account', resource: 'https://m365.example' },
 	};
 
-	function setup(workingDirectory = testWorkingDirectory) {
+	function setup(workingDirectory = testWorkingDirectory, autoTierOverride?: string) {
 		const calls: string[] = [];
 		const storage: (boolean | undefined)[] = [];
+		const capi: NonNullable<CreateSessionOptions['github']>['capi'][] = [];
 		const selected = { account: context as CopilotAccountContext };
 		const workspace = toCopilotWorkspace(workingDirectory);
 		const virtualSessionFs = workspace.kind === 'virtual'
@@ -535,6 +536,7 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 		const session = upcastPartial<CopilotSession>({
 			sessionId: 'account-chat', on: () => () => { },
 			disconnect: async () => { calls.push('disconnect'); },
+			setAutoTier: async tier => { calls.push(`tier:${tier}`); return upcastPartial<Awaited<ReturnType<CopilotSession['setAutoTier']>>>({ status: 'pending' }); },
 			rpc: upcastPartial<CopilotSession['rpc']>({
 				agent: upcastPartial<CopilotSession['rpc']['agent']>({ list: async () => { calls.push('agents'); return { agents: [] }; } }),
 				options: { update: async () => ({ success: true }) },
@@ -545,8 +547,8 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 		});
 		const client = returningSession(session);
 		const { createSession, resumeSession } = client;
-		client.createSession = config => { calls.push('create'); storage.push(config?.state?.enableCrossSessionStore); return createSession(config); };
-		client.resumeSession = (id, config) => { calls.push('resume'); storage.push(config?.state?.enableCrossSessionStore); return resumeSession(id, config); };
+		client.createSession = config => { calls.push('create'); storage.push(config?.state?.enableCrossSessionStore); capi.push(config?.github?.capi); return createSession(config); };
+		client.resumeSession = (id, config) => { calls.push('resume'); storage.push(config?.state?.enableCrossSessionStore); capi.push(config?.github?.capi); return resumeSession(id, config); };
 		client.deleteSession = async () => { calls.push('delete'); };
 		const { resolve } = client.rpc.managedSettings;
 		client.rpc.managedSettings.resolve = request => {
@@ -563,18 +565,18 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 				calls.push(authenticated === session && account === context ? 'authenticate' : 'authenticate another session or account');
 			},
 		});
-		const launcher = createTestLauncher(undefined, undefined, undefined, undefined, undefined, undefined, undefined, accounts);
+		const launcher = createTestLauncher(undefined, { [CopilotCliConfigKey.AutoModeTierOverride]: autoTierOverride }, undefined, undefined, undefined, undefined, undefined, accounts);
 		const base = {
 			client, sessionId: session.sessionId, workingDirectory, workspace, virtualSessionFs, isEphemeral: true, resolvedAgentName: undefined,
 			snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
 			activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
 			githubCredentials: CopilotGitHubSessionCredentials.fromClientAuthentication(undefined),
 		};
-		const plan = (kind: 'create' | 'resume', microsoft = true): CopilotSessionLaunchPlan => {
+		const plan = (kind: 'create' | 'resume', microsoft = true, model?: ModelSelection): CopilotSessionLaunchPlan => {
 			const credentials = { ...base, accountContext: microsoft ? context : undefined };
-			return kind === 'create' ? { ...credentials, kind, model: undefined } : { ...credentials, kind, fallback: { model: undefined } };
+			return kind === 'create' ? { ...credentials, kind, model } : { ...credentials, kind, fallback: { model } };
 		};
-		return { calls, storage, selected, client, accounts, launcher, plan };
+		return { calls, storage, capi, selected, session, client, accounts, launcher, plan };
 	}
 
 	for (const scenario of ['create', 'resume', 'virtual-create', 'virtual-resume'] as const) {
@@ -636,6 +638,61 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 				await assert.rejects(launching, failure);
 			}
 			assert.deepStrictEqual(f.calls, emptyHistory ? ['policy', 'resume', 'create', 'authenticate', 'agents'] : ['policy', 'resume']);
+		});
+	}
+
+	const auto: ModelSelection = { id: 'auto', config: { tier: 'balance' } };
+
+	test('a session that is signed in after it opens gets its Auto tier after the sign-in, and any other session when it opens', async () => {
+		const launch = async (kind: 'create' | 'resume', microsoft: boolean, autoTierOverride?: string, resolvedAgentName?: string) => {
+			const f = setup(testWorkingDirectory, autoTierOverride);
+			const { resumeSession } = f.client;
+			let agentFound = !resolvedAgentName;
+			f.client.resumeSession = async (id, config) => {
+				const session = await resumeSession(id, config);
+				if (!agentFound) {
+					agentFound = true;
+					throw Object.assign(new Error(`Custom agent '${resolvedAgentName}' not found`), { code: -32603 });
+				}
+				return session;
+			};
+			store.add(await f.launcher.launch({ ...f.plan(kind, microsoft, auto), resolvedAgentName }, testRuntime));
+			return { calls: f.calls, capi: f.capi };
+		};
+		const launched = {
+			microsoftCreate: await launch('create', true),
+			microsoftReopen: await launch('resume', true, 'intelligence'),
+			microsoftReopenWithoutItsAgent: await launch('resume', true, 'intelligence', 'removed'),
+			otherCreate: await launch('create', false),
+			otherReopen: await launch('resume', false, 'intelligence'),
+		};
+		// Fusion without its default tier leaves an Efficiency override to the runtime, which a reopen asks for once the session is open.
+		setAdvertisedAutoModeTiers(['efficiency', 'hydrafusion'], true);
+		try {
+			assert.deepStrictEqual({
+				...launched,
+				microsoftReopenLeftToRuntime: await launch('resume', true, 'efficiency'),
+				otherReopenLeftToRuntime: await launch('resume', false, 'efficiency'),
+			}, {
+				microsoftCreate: { calls: ['policy', 'create', 'authenticate', 'tier:balance', 'agents'], capi: [undefined] },
+				microsoftReopen: { calls: ['policy', 'resume', 'authenticate', 'tier:intelligence', 'agents'], capi: [undefined] },
+				microsoftReopenWithoutItsAgent: { calls: ['policy', 'resume', 'resume', 'authenticate', 'tier:intelligence', 'agents'], capi: [undefined, undefined] },
+				otherCreate: { calls: ['policy', 'create', 'agents'], capi: [{ autoTier: 'balance' }] },
+				otherReopen: { calls: ['policy', 'resume', 'agents'], capi: [{ autoTier: 'intelligence' }] },
+				microsoftReopenLeftToRuntime: { calls: ['policy', 'resume', 'authenticate', 'agents', 'tier:null'], capi: [undefined] },
+				otherReopenLeftToRuntime: { calls: ['policy', 'resume', 'agents', 'tier:null'], capi: [undefined] },
+			});
+		} finally {
+			setAdvertisedAutoModeTiers(undefined);
+		}
+	});
+
+	for (const kind of ['create', 'resume'] as const) {
+		test(`a session whose Auto tier is refused after the sign-in is disconnected, and deleted only when it is new: ${kind}`, async () => {
+			const f = setup(testWorkingDirectory, 'intelligence');
+			f.session.setAutoTier = async () => { f.calls.push('tier'); throw new Error('Tier refused'); };
+			await assert.rejects(f.launcher.launch(f.plan(kind, true, auto), testRuntime), /Tier refused/);
+			assert.deepStrictEqual(f.calls, ['policy', kind, 'authenticate', 'tier', 'disconnect', ...(kind === 'create' ? ['delete'] : [])]);
 		});
 	}
 });
