@@ -167,6 +167,9 @@ interface IGitHubRelease {
  * @returns a stream with the asset as file
  */
 export function fetchGithub(repo: string, options: IGitHubAssetOptions): Stream {
+	if (!/^[a-f0-9]{64}$/.test(options.checksumSha256)) {
+		throw new Error(`Missing or invalid SHA-256 for GitHub release asset ${repo}@${options.version}`);
+	}
 	const cleanRepo = repo.replace(/^\/|\/$/g, '');
 	return fetchUrls(`/repos/${cleanRepo}/releases/tags/v${options.version}`, {
 		base: 'https://api.github.com',
