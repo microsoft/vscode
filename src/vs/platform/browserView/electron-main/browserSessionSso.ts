@@ -10,7 +10,7 @@ import { IBrowserWebSso, mergeRequestCookies, removeRequestCookies, WebSsoCookie
 
 /**
  * Adds operating system sign-in credentials to sign-in navigations of an Electron session: headers, and cookies in the
- * `Cookie` header. Added headers are removed from every other request, and added cookies from the redirects of the
+ * `Cookie` header. Added headers are removed from other navigations, and added cookies from the redirects of the
  * request that received them.
  */
 export class BrowserSessionSso {
@@ -24,7 +24,7 @@ export class BrowserSessionSso {
 		private readonly isEnabled: () => boolean,
 		private readonly logService: ILogService,
 	) {
-		electronSession.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+		electronSession.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'], types: ['mainFrame', 'subFrame'] }, (details, callback) => {
 			void this.handle(details, callback);
 		});
 		electronSession.webRequest.onCompleted(details => this.finish(details.id));
@@ -63,8 +63,7 @@ export class BrowserSessionSso {
 				}
 			}
 		}
-		if (!this.isEnabled() || !this.ssoService.isEligible(details.webContentsId)
-			|| (details.resourceType !== 'mainFrame' && details.resourceType !== 'subFrame')) {
+		if (!this.isEnabled() || !this.ssoService.isEligible(details.webContentsId)) {
 			callback({ requestHeaders: headers });
 			return;
 		}

@@ -32,7 +32,6 @@ export class BrowserWebSso extends Disposable implements IBrowserWebSso {
 		@ILifecycleMainService private readonly lifecycleMainService: ILifecycleMainService,
 	) {
 		super();
-		this._register(toDisposable(() => this.views.clear()));
 	}
 
 	/** Starts adding credentials to the sign-in requests of eligible views in an Electron session, while `isEnabled` holds. */

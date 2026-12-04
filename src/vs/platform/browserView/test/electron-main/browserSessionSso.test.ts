@@ -27,7 +27,20 @@ suite('BrowserSessionSso', () => {
 		let enabled = true;
 		let eligible = true;
 		const webRequest = upcastPartial<Electron.WebRequest>({
-			onBeforeSendHeaders: (...args: [BeforeHandler | null] | [Electron.WebRequestFilter, BeforeHandler | null]) => { before = (args.length === 2 ? args[1] : args[0]) ?? undefined; },
+			onBeforeSendHeaders: (...args: [BeforeHandler | null] | [Electron.WebRequestFilter, BeforeHandler | null]) => {
+				if (args.length === 2) {
+					const [filter, listener] = args;
+					before = listener ? (details, callback) => {
+						if (!filter.types || filter.types.some(type => type === details.resourceType)) {
+							listener(details, callback);
+						} else {
+							callback({ requestHeaders: details.requestHeaders });
+						}
+					} : undefined;
+				} else {
+					before = args[0] ?? undefined;
+				}
+			},
 			onBeforeRedirect: (...args: [RedirectHandler | null] | [Electron.WebRequestFilter, RedirectHandler | null]) => { redirected = (args.length === 2 ? args[1] : args[0]) ?? undefined; },
 			onCompleted: () => { },
 			onErrorOccurred: () => { },

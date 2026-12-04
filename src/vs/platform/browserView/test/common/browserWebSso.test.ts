@@ -5,11 +5,25 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { describeSignInRequest, formatHResult, formatSsoUrlPatterns, getEntraSsoCookieHeaders, getProofOfPossessionHeaders, isProofOfPossessionCookieList, isWindowsWebSsoRequest, matchesSsoUrlPatterns, mergeRequestCookies, parseSsoUrlPatterns, removeRequestCookies } from '../../common/browserWebSso.js';
+import { describeSignInRequest, formatHResult, formatSsoUrlPatterns, getEntraSsoCookieHeaders, getProofOfPossessionCredentials, isBrowserViewSsoEligible, isProofOfPossessionCookieList, isWindowsWebSsoRequest, matchesSsoUrlPatterns, mergeRequestCookies, parseSsoUrlPatterns, removeRequestCookies } from '../../common/browserWebSso.js';
+import { BrowserViewStorageScope } from '../../common/browserView.js';
 
 suite('Browser Web SSO', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 	const url = 'https://login.microsoftonline.com/common/oauth2/authorize?sso_nonce=a%2Bb%3D';
+
+	test('limits OS credentials to user-owned views with persistent storage', () => {
+		assert.deepStrictEqual(Object.values(BrowserViewStorageScope).map(scope => ({
+			scope,
+			user: isBrowserViewSsoEligible({ type: 'user' }, scope),
+			agent: isBrowserViewSsoEligible({ type: 'agent', sessionId: 'session' }, scope),
+		})), [
+			{ scope: BrowserViewStorageScope.Global, user: true, agent: false },
+			{ scope: BrowserViewStorageScope.Workspace, user: true, agent: false },
+			{ scope: BrowserViewStorageScope.Ephemeral, user: false, agent: false },
+			{ scope: BrowserViewStorageScope.Agent, user: false, agent: false },
+		]);
+	});
 
 	test('matches only HTTPS sign-in URLs within the reported origins and paths', () => {
 		const patterns = parseSsoUrlPatterns([
@@ -44,7 +58,7 @@ suite('Browser Web SSO', () => {
 	});
 
 	test('converts Windows proof-of-possession cookies to headers and cookies for the request domain', () => {
-		assert.deepStrictEqual(getProofOfPossessionHeaders(url, [
+		assert.deepStrictEqual(getProofOfPossessionCredentials(url, [
 			{ name: 'x-ms-RefreshTokenCredential', data: 'prt; path=/; domain=login.microsoftonline.com; secure; httponly' },
 			{ name: 'x-ms-DeviceCredential', data: 'device' },
 			{ name: 'DIDC', data: 'didc; domain=.microsoftonline.com' },

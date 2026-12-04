@@ -12,7 +12,7 @@ import { ILifecycleMainService } from '../../lifecycle/electron-main/lifecycleMa
 import { ILogService } from '../../log/common/log.js';
 import { NullTelemetryService } from '../../telemetry/common/telemetryUtils.js';
 import { UtilityProcess } from '../../utilityProcess/electron-main/utilityProcess.js';
-import { formatHResult, getProofOfPossessionHeaders, IPlatformWebSsoOutcome, IPlatformWebSsoProvider, isProofOfPossessionCookieList, IWindowsWebSsoRequest, WindowsWebSsoResponse } from '../common/browserWebSso.js';
+import { formatHResult, getProofOfPossessionCredentials, IPlatformWebSsoOutcome, IPlatformWebSsoProvider, isProofOfPossessionCookieList, IWindowsWebSsoRequest, WindowsWebSsoResponse } from '../common/browserWebSso.js';
 
 const requestTimeoutMs = 5000;
 const startTimeoutMs = 10000;
@@ -142,7 +142,7 @@ export class WindowsWebSsoProvider extends Disposable implements IPlatformWebSso
 					this.settle(message.id, new Error(`${message.stage} failed with HRESULT ${formatHResult(message.hresult)} after ${message.durationMs}ms.`));
 				} else {
 					this.settle(message.id, {
-						result: getProofOfPossessionHeaders(request.url, message.cookies),
+						result: getProofOfPossessionCredentials(request.url, message.cookies),
 						details: `GetCookieInfoForUri ${formatHResult(message.hresult)} returned ${message.cookies.length} cookie(s) in ${message.durationMs}ms`,
 					});
 				}

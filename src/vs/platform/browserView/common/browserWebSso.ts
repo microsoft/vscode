@@ -6,6 +6,7 @@
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { IDisposable } from '../../../base/common/lifecycle.js';
 import { isObject } from '../../../base/common/types.js';
+import { BrowserViewStorageScope, IBrowserViewOwner } from './browserView.js';
 
 /** Validated web SSO request headers, keyed by lowercase header name. */
 export type WebSsoHeaders = Readonly<Record<string, string>>;
@@ -20,17 +21,17 @@ export interface IWebSsoCredentials {
 }
 
 /** Credentials accepted from an operating system response, with credential-free reasons for rejected entries. */
-export interface IWebSsoHeaderResult extends IWebSsoCredentials {
+export interface IWebSsoCredentialsResult extends IWebSsoCredentials {
 	readonly rejected: readonly string[];
 }
 
 /** The outcome of one platform SSO request, with credential-free details for diagnostics. */
 export interface IPlatformWebSsoOutcome {
-	readonly result: IWebSsoHeaderResult;
+	readonly result: IWebSsoCredentialsResult;
 	readonly details: string;
 }
 
-/** Obtains SSO headers from one platform API. */
+/** Obtains SSO credentials from one platform API. */
 export interface IPlatformWebSsoProvider extends IDisposable {
 	acquire(url: string, token: CancellationToken): Promise<IPlatformWebSsoOutcome>;
 }
@@ -42,12 +43,16 @@ export const BrowserOsSingleSignOnSettingId = 'workbench.browser.osSingleSignOn.
  * Obtains Microsoft Entra web single sign-on credentials from the operating system for sign-in navigations in the integrated browser.
  */
 export interface IBrowserWebSso {
-	registerView(webContentsId: number, isEligible: () => boolean): IDisposable;
 	isEligible(webContentsId: number | undefined): boolean;
 	/** Whether `url` is a sign-in URL that the operating system reports as handling single sign-on. */
 	isSsoUrl(url: string): Promise<boolean>;
 	/** Returns validated credentials for the complete request URL, or none when the OS has no credentials for it. */
 	acquireSsoCredentials(url: string, token: CancellationToken): Promise<IWebSsoCredentials>;
+}
+
+/** Only persistent, user-owned views may acquire operating system credentials. */
+export function isBrowserViewSsoEligible(owner: IBrowserViewOwner, scope: BrowserViewStorageScope): boolean {
+	return owner.type === 'user' && (scope === BrowserViewStorageScope.Global || scope === BrowserViewStorageScope.Workspace);
 }
 
 const maxHeaderValueLength = 131072;
@@ -117,9 +122,9 @@ export interface IProofOfPossessionCookie {
  * cookies named `x-ms-*` become headers, and the others are sent as cookies. A cookie restricted to a domain that
  * does not include the request host is rejected.
  */
-export function getProofOfPossessionHeaders(url: string, cookies: readonly IProofOfPossessionCookie[]): IWebSsoHeaderResult {
+export function getProofOfPossessionCredentials(url: string, cookies: readonly IProofOfPossessionCookie[]): IWebSsoCredentialsResult {
 	const host = new URL(url).hostname;
-	const builder = new WebSsoHeaderBuilder();
+	const builder = new WebSsoCredentialsBuilder();
 	for (const cookie of cookies) {
 		const [value, ...attributes] = cookie.data.split(';').map(part => part.trim());
 		const domains = attributes.filter(attribute => /^domain=/i.test(attribute)).map(attribute => attribute.slice('domain='.length).toLowerCase().replace(/^\./, ''));
@@ -140,8 +145,8 @@ export function getProofOfPossessionHeaders(url: string, cookies: readonly IProo
  * Converts the `sso_cookies` JSON returned by the Microsoft Enterprise SSO plug-in for macOS to request headers,
  * like Chromium's `SSOServiceEntraAuthControllerDelegate`.
  */
-export function getEntraSsoCookieHeaders(ssoCookiesJson: string): IWebSsoHeaderResult {
-	const builder = new WebSsoHeaderBuilder();
+export function getEntraSsoCookieHeaders(ssoCookiesJson: string): IWebSsoCredentialsResult {
+	const builder = new WebSsoCredentialsBuilder();
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(ssoCookiesJson);
@@ -176,7 +181,7 @@ export function getEntraSsoCookieHeaders(ssoCookiesJson: string): IWebSsoHeaderR
 	return builder.result;
 }
 
-class WebSsoHeaderBuilder {
+class WebSsoCredentialsBuilder {
 	private readonly headers: Record<string, string> = {};
 	private readonly cookies: Record<string, string> = {};
 	private readonly rejected: string[] = [];
@@ -219,7 +224,7 @@ class WebSsoHeaderBuilder {
 		this.rejected.push(`${/^[\w-]{1,64}$/.test(name) ? name : '<invalid name>'}: ${reason}`);
 	}
 
-	get result(): IWebSsoHeaderResult {
+	get result(): IWebSsoCredentialsResult {
 		return { headers: this.headers, cookies: this.cookies, rejected: this.rejected };
 	}
 }

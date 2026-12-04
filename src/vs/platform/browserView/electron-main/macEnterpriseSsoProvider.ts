@@ -251,7 +251,7 @@ export class MacEnterpriseSsoProvider extends Disposable implements IPlatformWeb
 	private readonly delegateClass: bigint;
 	private readonly completions = new MessageChannel();
 
-	private constructor(
+	constructor(
 		private readonly runtime: ObjectiveCRuntime,
 		private readonly logService: ILogService,
 	) {
@@ -286,6 +286,9 @@ export class MacEnterpriseSsoProvider extends Disposable implements IPlatformWeb
 		const request = runtime.withAutoreleasePool(() => {
 			const nsUrl = runtime.object1(runtime.cls('NSURL'), 'URLWithString:', runtime.string(url));
 			const provider = runtime.object1(runtime.cls('ASAuthorizationSingleSignOnProvider'), 'authorizationProviderWithIdentityProviderURL:', nsUrl);
+			if (provider && !runtime.bool(provider, 'canPerformAuthorization')) {
+				return undefined;
+			}
 			const ssoRequest = runtime.object(provider, 'createRequest');
 			if (!provider || !ssoRequest) {
 				throw new Error(`AuthenticationServices did not create a single sign-on request (provider ${runtime.className(provider)}).`);
@@ -309,6 +312,9 @@ export class MacEnterpriseSsoProvider extends Disposable implements IPlatformWeb
 			runtime.call1(controller, 'setPresentationContextProvider:', delegate);
 			return { controller, delegate, provider };
 		});
+		if (!request) {
+			return { result: { headers: {}, cookies: {}, rejected: [] }, details: 'No macOS SSO extension can perform authorization for this URL' };
+		}
 		const pending: IPendingRequest = { ...request, started: Date.now(), result: new DeferredPromise(), store: new DisposableStore() };
 		this.pending.set(String(request.delegate), pending);
 		pending.store.add(token.onCancellationRequested(() => this.abandon(pending, new CancellationError())));

@@ -32,7 +32,7 @@ import { formatBrowserViewAccessibility } from './browserViewAccessibility.js';
 import { ISandboxNetworkRestrictions } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { isMacintosh, isWindows } from '../../../base/common/platform.js';
-import { BrowserOsSingleSignOnSettingId } from '../common/browserWebSso.js';
+import { BrowserOsSingleSignOnSettingId, isBrowserViewSsoEligible } from '../common/browserWebSso.js';
 import { BrowserWebSso } from './browserWebSso.js';
 
 export const IBrowserViewMainService = createDecorator<IBrowserViewMainService>('browserViewMainService');
@@ -486,9 +486,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			view.emulator.setBaseUserAgent(windowConfiguration.userAgent);
 		}
 		let webSsoRegistration: IDisposable | undefined;
-		if (this._webSso && !browserSession.network) {
+		if (this._webSso && !browserSession.network
+			&& (browserSession.storageScope === BrowserViewStorageScope.Global || browserSession.storageScope === BrowserViewStorageScope.Workspace)) {
 			browserSession.enableOsWebSso(this._webSso);
-			webSsoRegistration = this._webSso.registerView(view.webContents.id, () => this.browserViews.get(id) === view);
+			webSsoRegistration = this._webSso.registerView(view.webContents.id, () => isBrowserViewSsoEligible(view.owner, browserSession.storageScope));
 		}
 
 		Event.once(view.onDidClose)(() => {

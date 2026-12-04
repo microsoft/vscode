@@ -54,6 +54,7 @@ import { matchesSomeScheme, Schemas } from '../../../../../base/common/network.j
 import { BrowserNavigationFeatures } from './browserNavigationFeatures.js';
 import { IEditorOptions, ViewColumn } from '../../../../../platform/editor/common/editor.js';
 import { IExternalUriOpenContext } from '../../../../../platform/opener/common/opener.js';
+import { isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 
 const CONTEXT_BROWSER_EDITOR_OPEN = new RawContextKey<boolean>('browserEditorOpen', false, localize('browser.editorOpen', "Whether any browser editor is currently open"));
 
@@ -1038,11 +1039,12 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		[BrowserOsSingleSignOnSettingId]: {
 			type: 'boolean',
 			default: false,
+			included: isWindows || isMacintosh,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
 			markdownDescription: localize(
 				{ comment: ['This is the description for a setting.'], key: 'browser.osSingleSignOn.enabled' },
-				"When enabled, the Integrated Browser signs in to Microsoft Entra sites with the work or school account of the operating system, on Windows and macOS. Requires a restart."
+				"When enabled, user-owned Integrated Browser tabs using global or workspace storage sign in to Microsoft Entra sites with the work or school account of the operating system, on Windows and macOS. Does not apply to agent-owned tabs, ephemeral storage, or remote networks. Requires a restart."
 			),
 		},
 		[BrowserDimOverlaySettingId]: {
