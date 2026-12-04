@@ -7,13 +7,18 @@ import assert from 'assert';
 import { stub } from 'sinon';
 import { isSafari } from '../../../../../base/browser/browser.js';
 import { $, Dimension, EventType, ModifierKeyEmitter, reset, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
+import { DataTransfers } from '../../../../../base/browser/dnd.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Menu } from '../../../../../base/browser/ui/menu/menu.js';
 import { defaultMenuStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { timeout } from '../../../../../base/common/async.js';
+import { UriList } from '../../../../../base/common/dataTransfer.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { stringify } from '../../../../../base/common/marshalling.js';
+import { Mimes } from '../../../../../base/common/mime.js';
+import { isWindows } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -24,6 +29,8 @@ import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { CodeDataTransfers } from '../../../../../platform/dnd/browser/dnd.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../../../platform/telemetry/test/common/testTelemetryService.js';
 import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
@@ -256,12 +263,12 @@ suite('MultiEditorTabsControl', () => {
 		};
 	}
 
-	/** Drags the tab at `tabIndex` and releases it outside the window, which opens a new window for the dragged editors. */
-	async function dragTabOutOfWindow(tabIndex: number): Promise<void> {
+	/** Drags the tab at `tabIndex` and releases it outside the window. */
+	async function dragTabOutOfWindow(tabIndex: number, dataTransfer = new DataTransfer(), altKey = false): Promise<void> {
 		const tab = container.querySelectorAll('.tabs-container > .tab')[tabIndex];
 		// Not over a window of the workbench, which tests that dispatch drag events over it may have left behind
 		mainWindow.dispatchEvent(new DragEvent(EventType.DRAG_LEAVE));
-		tab.dispatchEvent(new DragEvent(EventType.DRAG_START, { dataTransfer: new DataTransfer(), bubbles: true }));
+		tab.dispatchEvent(new DragEvent(EventType.DRAG_START, { dataTransfer, altKey, bubbles: true }));
 		tab.dispatchEvent(new DragEvent(EventType.DRAG_END, { dataTransfer: new DataTransfer(), bubbles: true, screenX: 100000, screenY: 100000 }));
 		await timeout(0);
 	}
@@ -281,6 +288,63 @@ suite('MultiEditorTabsControl', () => {
 
 		assert.deepStrictEqual(newWindowTransfers, ['veto: Cannot leave']);
 	});
+
+	for (const multiSelected of [false, true]) {
+		test(`drag preview and payload for ${multiSelected ? 'multi-selected tabs' : 'a single tab'} with Alt toggling new-window mode`, async () => {
+			const activeEditor = model.getEditorByIndex(0)!;
+			model.setSelection(activeEditor, multiSelected ? [model.getEditorByIndex(1)!] : []);
+
+			const tab = container.querySelector('.tabs-container > .tab')!;
+			const label = multiSelected ? 'file0.txt + 1' : 'file0.txt';
+			const resources = model.selectedEditors.map(editor => editor.resource!);
+			const resourceUris = resources.map(resource => resource.toString());
+			const labelService = instantiationService.get(ILabelService);
+			const standardPayload = {
+				text: resources.map(resource => labelService.getUriLabel(resource, { noPrefix: true })).join(isWindows ? '\r\n' : '\n'),
+				downloadUrl: `${Mimes.binary}:file0.txt:${resourceUris[0]}`,
+				uriList: resourceUris[0],
+			};
+
+			for (const { dragToOpenWindow, altKey, newWindow } of [
+				{ dragToOpenWindow: true, altKey: false, newWindow: true },
+				{ dragToOpenWindow: true, altKey: true, newWindow: false },
+				{ dragToOpenWindow: false, altKey: false, newWindow: false },
+				{ dragToOpenWindow: false, altKey: true, newWindow: true },
+			]) {
+				partOptions = { ...partOptions, dragToOpenWindow };
+				const dataTransfer = new DataTransfer();
+				const setDragImage = stub(dataTransfer, 'setDragImage');
+				await dragTabOutOfWindow(0, dataTransfer, altKey);
+
+				const context = `dragToOpenWindow=${dragToOpenWindow}, Alt=${altKey}`;
+				assert.strictEqual(setDragImage.callCount, 1, context);
+				const [image] = setDragImage.firstCall.args;
+				assert.deepStrictEqual({
+					preview: image === tab ? 'tab' : {
+						text: image.textContent,
+						dragImage: image.classList.contains('monaco-drag-image'),
+						newWindow: image.classList.contains('editor-new-window-drag-image'),
+					},
+					resources: dataTransfer.getData(DataTransfers.RESOURCES),
+					editors: dataTransfer.getData(CodeDataTransfers.EDITORS),
+					internalUriList: dataTransfer.getData(DataTransfers.INTERNAL_URI_LIST),
+					standardPayload: {
+						text: dataTransfer.getData(DataTransfers.TEXT),
+						downloadUrl: dataTransfer.getData(DataTransfers.DOWNLOAD_URL),
+						uriList: dataTransfer.getData(Mimes.uriList),
+					},
+				}, {
+					preview: newWindow
+						? { text: `${label}\nDrop outside VS Code to open in a new window`, dragImage: true, newWindow: true }
+						: multiSelected ? { text: label, dragImage: true, newWindow: false } : 'tab',
+					resources: JSON.stringify(resourceUris),
+					editors: stringify(resources.map(resource => ({ resource, options: {} }))),
+					internalUriList: UriList.create(resources),
+					standardPayload: newWindow ? { text: '', downloadUrl: '', uriList: '' } : standardPayload,
+				}, context);
+			}
+		});
+	}
 
 	test('modern tab scrollbars overlay the top edge without changing header or body geometry', async () => {
 		const group = connectedGroup();
