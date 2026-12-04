@@ -1795,7 +1795,7 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 	}
 
 	if (attachment.type === MessageAttachmentKind.Resource) {
-		if (isSessionReferenceTrajectoryAttachment(attachment) || isDebugSessionConsoleAttachment(attachment)) {
+		if (isSessionReferenceTrajectoryAttachment(attachment)) {
 			return undefined;
 		}
 		const uri = resourceUris.fromAgentHost(URI.parse(attachment.uri, attachment.displayKind === 'skill'));
@@ -1893,8 +1893,14 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 	}
 
 	const modelRepresentation = attachment.type === MessageAttachmentKind.Simple ? attachment.modelRepresentation : undefined;
-	if (isDebugPausedLocationNoteAttachment(attachment)) {
-		return undefined;
+	if (isDebugPausedLocationNoteAttachment(attachment) && modelRepresentation !== undefined) {
+		return {
+			kind: 'generic',
+			id: `debug-paused-location-note:${generateUuid()}`,
+			name: attachment.label,
+			value: modelRepresentation,
+			_meta: attachment._meta,
+		};
 	}
 	if (isDebugSessionAttachment(attachment) && modelRepresentation !== undefined) {
 		const metadata = getDebugSessionAttachmentMetadata(attachment);
@@ -1919,7 +1925,7 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 		const metadata = getDebugVariableAttachmentMetadata(attachment);
 		return {
 			kind: 'debugVariable',
-			id: metadata ? `debug-variable:${metadata.expression}` : `debug-variable:${attachment.label}`,
+			id: metadata?.id ?? `debug-variable:${generateUuid()}`,
 			name: attachment.label,
 			fullName: attachment.label,
 			icon: Codicon.debug,

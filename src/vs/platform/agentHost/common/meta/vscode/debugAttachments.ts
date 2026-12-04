@@ -23,6 +23,7 @@ export interface IDebugSessionAttachmentMetadata {
 }
 
 export interface IDebugVariableAttachmentMetadata {
+	readonly id?: string;
 	readonly expression: string;
 	readonly value: string;
 	readonly type?: string;
@@ -71,6 +72,7 @@ export function getDebugSessionAttachmentMetadata(attachment: { readonly _meta?:
 export function toDebugVariableAttachmentMeta(metadata: IDebugVariableAttachmentMetadata): Record<string, IDebugVariableAttachmentMetadata> {
 	return {
 		[DebugVariableAttachmentMetadataKey]: {
+			...(metadata.id !== undefined ? { id: metadata.id } : {}),
 			expression: metadata.expression,
 			value: metadata.value,
 			...(metadata.type !== undefined ? { type: metadata.type } : {}),
@@ -90,7 +92,11 @@ export function getDebugVariableAttachmentMetadata(attachment: { readonly _meta?
 	if (metadata.type !== undefined && !isString(metadata.type)) {
 		return undefined;
 	}
+	if (metadata.id !== undefined && !isString(metadata.id)) {
+		return undefined;
+	}
 	return {
+		...(metadata.id !== undefined ? { id: metadata.id } : {}),
 		expression: metadata.expression,
 		value: metadata.value,
 		...(metadata.type !== undefined ? { type: metadata.type } : {}),

@@ -604,7 +604,7 @@ suite('stateToProgressAdapter', () => {
 		]);
 	});
 
-	test('restores debug session and debug variable attachments with and without _meta and hides companion snapshots', () => {
+	test('restores debug session, console, paused-location note, and distinct debug variables', () => {
 		const sessionMeta = toDebugSessionAttachmentMeta({
 			debugSessionId: 'debug-1',
 			sessionType: 'node',
@@ -613,6 +613,7 @@ suite('stateToProgressAdapter', () => {
 			hasConsoleOutput: true,
 		});
 		const variableMeta = toDebugVariableAttachmentMeta({
+			id: 'debug-variable:scope-1',
 			expression: 'count',
 			value: '42',
 			type: 'number',
@@ -647,6 +648,13 @@ suite('stateToProgressAdapter', () => {
 			},
 			{
 				type: MessageAttachmentKind.Simple,
+				label: 'count',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "count" with value: 7',
+				_meta: toDebugVariableAttachmentMeta({ id: 'debug-variable:scope-2', expression: 'count', value: '7' }),
+			},
+			{
+				type: MessageAttachmentKind.Simple,
 				label: 'replayedVar',
 				displayKind: DebugVariableAttachmentDisplayKind,
 				modelRepresentation: 'Debug variable "replayedVar" with value: ok',
@@ -661,9 +669,9 @@ suite('stateToProgressAdapter', () => {
 
 		assert.deepStrictEqual(restored?.map(v => ({
 			kind: v.kind,
-			id: v.id,
+			id: v.id.startsWith('debug-paused-location-note:') ? 'debug-paused-location-note' : v.kind === 'debugVariable' && v.name === 'replayedVar' ? 'legacy-variable' : v.id,
 			name: v.name,
-			value: v.value,
+			value: URI.isUri(v.value) ? v.value.toString() : v.value,
 			debugSessionId: v.kind === 'debugSession' ? v.debugSessionId : undefined,
 			sessionType: v.kind === 'debugSession' ? v.sessionType : undefined,
 			expression: v.kind === 'debugVariable' ? v.expression : undefined,
@@ -680,6 +688,16 @@ suite('stateToProgressAdapter', () => {
 				type: undefined,
 			},
 			{
+				kind: 'file',
+				id: URI.file('/session/attachments/console.log').toString(),
+				name: 'Launch Server debug-console.log',
+				value: URI.file('/session/attachments/console.log').toString(),
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: undefined,
+				type: undefined,
+			},
+			{
 				kind: 'debugSession',
 				id: 'debug-session:Replay Session',
 				name: 'Replay Session',
@@ -691,7 +709,7 @@ suite('stateToProgressAdapter', () => {
 			},
 			{
 				kind: 'debugVariable',
-				id: 'debug-variable:count',
+				id: 'debug-variable:scope-1',
 				name: 'count',
 				value: '42',
 				debugSessionId: undefined,
@@ -701,12 +719,32 @@ suite('stateToProgressAdapter', () => {
 			},
 			{
 				kind: 'debugVariable',
-				id: 'debug-variable:replayedVar',
+				id: 'debug-variable:scope-2',
+				name: 'count',
+				value: '7',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: 'count',
+				type: undefined,
+			},
+			{
+				kind: 'debugVariable',
+				id: 'legacy-variable',
 				name: 'replayedVar',
 				value: 'Debug variable "replayedVar" with value: ok',
 				debugSessionId: undefined,
 				sessionType: undefined,
 				expression: 'replayedVar',
+				type: undefined,
+			},
+			{
+				kind: 'generic',
+				id: 'debug-paused-location-note',
+				name: 'app.ts',
+				value: 'The debugger is currently paused at this location: /workspace/app.ts:10',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: undefined,
 				type: undefined,
 			},
 		]);

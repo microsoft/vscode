@@ -13,7 +13,7 @@ import { formatDebugSessionSnapshot } from '../../../chat/common/attachments/cha
 import { IDebugService, State } from '../../common/debug.js';
 import { Scope, StackFrame, Thread, Variable } from '../../common/debugModel.js';
 import { Source } from '../../common/debugSource.js';
-import { ReplEvaluationInput } from '../../common/replModel.js';
+import { ReplEvaluationInput, ReplOutputElement } from '../../common/replModel.js';
 import { createTestSession } from './callStack.test.js';
 import { createMockDebugModel, mockUriIdentityService } from './mockDebugModel.js';
 
@@ -159,6 +159,25 @@ suite('Debug - Chat Integration', () => {
 
 		const entry = await createDebugSessionEntry(session, debugService);
 		assert.deepStrictEqual(entry.consoleOutput, 'Server started');
+	});
+
+	test('debug console snapshot records repetitions without expanding them', async () => {
+		const model = createMockDebugModel(disposables);
+		const session = disposables.add(createTestSession(model, 'App'));
+		session.setConfiguration({ resolved: { type: 'node', name: 'App', request: 'launch' }, unresolved: undefined });
+		model.addSession(session);
+		session.appendToRepl({ output: 'Repeated output\n', sev: 1 });
+		const output = session.getReplElements()[0];
+		assert.ok(output instanceof ReplOutputElement);
+		output.count = 1_000_000_000;
+
+		const debugService = {
+			getModel: () => model,
+			getViewModel: () => ({ focusedSession: session, focusedThread: undefined, focusedStackFrame: undefined }),
+		} as unknown as IDebugService;
+
+		const entry = await createDebugSessionEntry(session, debugService);
+		assert.strictEqual(entry.consoleOutput, 'Repeated output (repeated 1000000000 times)');
 	});
 
 	test('debug session snapshot caps the total formatted content', () => {

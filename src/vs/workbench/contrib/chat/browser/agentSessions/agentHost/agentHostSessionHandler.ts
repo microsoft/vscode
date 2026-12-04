@@ -8779,6 +8779,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				{
 					...v._meta,
 					...toDebugVariableAttachmentMeta({
+						id: v.id,
 						expression: v.expression,
 						value: v.value,
 						...(v.type !== undefined ? { type: v.type } : {}),
@@ -8817,6 +8818,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return this._toSimpleAttachment(v.name, v.value, v._meta, undefined, referenceRange);
 		}
 		if (v.kind === 'generic') {
+			if (v.id.startsWith('debug-paused-location-note:') && typeof v.value === 'string') {
+				return this._toSimpleAttachment(v.name, v.value, v._meta, DebugPausedLocationNoteDisplayKind, referenceRange);
+			}
 			const detail = readAttachmentDetail(v);
 			if (detail) {
 				const displayKind = detail.type.replaceAll('_', '-');

@@ -2314,7 +2314,7 @@ export class DebugSessionAttachmentWidget extends AbstractChatAttachmentWidget {
 		const type = this._session?.configuration.type || this._attachment.sessionType;
 		if (this._session) {
 			const stateLabel = this._getLiveStateLabel(this._session);
-			return localize('chat.debugSessionAttachment.hoverLive', "Debug session: {0} ({1}, {2})", name, type, stateLabel);
+			return localize('chat.debugSessionAttachment.hoverLive', "Debug session snapshot: {0} ({1}). Current session state: {2}", name, type, stateLabel);
 		}
 		if (this._options.supportsDeletion) {
 			return localize('chat.debugSessionAttachment.hoverEnded', "Debug session \"{0}\" has ended. The captured snapshot will still be attached.", name);
@@ -2329,7 +2329,7 @@ export class DebugSessionAttachmentWidget extends AbstractChatAttachmentWidget {
 			iconPath: Codicon.debug,
 		});
 		const ariaLabel = this._session
-			? localize('chat.debugSessionAttachment.ariaLive', "Attached debug session, {0}, {1}", name, this._getLiveStateLabel(this._session))
+			? localize('chat.debugSessionAttachment.ariaLive', "Attached debug session snapshot, {0}. Current session state: {1}", name, this._getLiveStateLabel(this._session))
 			: localize('chat.debugSessionAttachment.ariaSnapshot', "Attached debug session snapshot, {0}", name);
 		this.element.ariaLabel = this.appendDeletionHint(ariaLabel);
 	}

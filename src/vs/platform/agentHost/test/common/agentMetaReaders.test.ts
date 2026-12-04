@@ -871,11 +871,12 @@ suite('Agent host _meta readers', () => {
 					null,
 					{ expression: 'x' },
 					{ expression: 'x', value: '1', type: 123 },
+					{ expression: 'x', value: '1', id: 123 },
 				].map(value => getDebugVariableAttachmentMetadata(attachment({ 'vscode.agentHost.debugVariable': value }))),
 			}, {
 				isVariable: true,
 				readValid: meta,
-				readInvalid: [undefined, undefined, undefined, undefined],
+				readInvalid: [undefined, undefined, undefined, undefined, undefined],
 			});
 		});
 	});

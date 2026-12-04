@@ -428,7 +428,9 @@ function collectConsoleOutput(session: IDebugSession): string | undefined {
 	let totalChars = 0;
 	for (let i = elements.length - 1; i >= 0; i--) {
 		const element = elements[i];
-		const text = (element instanceof ReplOutputElement ? element.toString(true) : element.toString()).trimEnd();
+		const text = (element instanceof ReplOutputElement
+			? `${element.value.trimEnd()}${element.sourceData ? ` ${element.sourceData.source.name}` : ''}${element.count > 1 ? ` (repeated ${element.count} times)` : ''}`
+			: element.toString()).trimEnd();
 		if (!text) {
 			continue;
 		}

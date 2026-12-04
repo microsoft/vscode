@@ -19010,6 +19010,28 @@ suite('AgentHostChatContribution', () => {
 				assert.deepStrictEqual(replayedVariables?.map(v => ({ kind: v.kind, id: v.id, name: v.name })), [
 					{ kind: 'debugSession', id: 'debug-session:sess-1', name: 'Launch App' },
 				]);
+
+				const consoleUri = URI.file('/session/attachments/console.log');
+				const materialized = messageAttachmentsToVariableData([
+					primary,
+					{ type: MessageAttachmentKind.Resource, uri: consoleUri.toString(), label: consoleSnapshot.label, displayKind: DebugSessionConsoleAttachmentDisplayKind },
+				], 'test', undefined, kind.resourceUris);
+				assert.ok(materialized);
+				const resent = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+					sessionResource: URI.from({ scheme: 'agent-host-copilot', path: '/new-debug-console-restored' }),
+					variables: materialized,
+				});
+				resent.fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session: resent.session, turnId: resent.turnId } as ChatAction);
+				await resent.turnPromise;
+				const resentAttachments = (agentHostService.turnActions.at(-1)?.action as ITurnStartedAction).message.attachments ?? [];
+				assert.deepStrictEqual(resentAttachments.map(a => ({
+					type: a.type,
+					uri: a.type === MessageAttachmentKind.Resource ? a.uri : undefined,
+					text: a.type === MessageAttachmentKind.Simple ? a.modelRepresentation : undefined,
+				})), [
+					{ type: MessageAttachmentKind.Simple, uri: undefined, text: primary.type === MessageAttachmentKind.Simple ? primary.modelRepresentation : undefined },
+					{ type: MessageAttachmentKind.Resource, uri: consoleUri.toString(), text: undefined },
+				]);
 			}));
 
 			test(`debug variable and paused location preserve debugger context in host space (${kind.name})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -19038,6 +19060,13 @@ suite('AgentHostChatContribution', () => {
 								expression: 'total',
 								type: 'number',
 								modelDescription: 'Debug variable "total" of type number with value: 99',
+							}),
+							upcastPartial({
+								kind: 'debugVariable',
+								id: 'debug-variable:other-total',
+								name: 'total',
+								value: '7',
+								expression: 'total',
 							}),
 						],
 					},
@@ -19074,7 +19103,16 @@ suite('AgentHostChatContribution', () => {
 						uri: undefined,
 						modelRepresentation: 'Debug variable "total" of type number with value: 99',
 						_meta: {
-							[DebugVariableAttachmentMetadataKey]: { expression: 'total', value: '99', type: 'number' },
+							[DebugVariableAttachmentMetadataKey]: { id: 'debug-variable:total', expression: 'total', value: '99', type: 'number' },
+						},
+					},
+					{
+						type: MessageAttachmentKind.Simple,
+						displayKind: DebugVariableAttachmentDisplayKind,
+						uri: undefined,
+						modelRepresentation: 'Debug variable "total" with value: 7',
+						_meta: {
+							[DebugVariableAttachmentMetadataKey]: { id: 'debug-variable:other-total', expression: 'total', value: '7' },
 						},
 					},
 				]);
@@ -19082,7 +19120,29 @@ suite('AgentHostChatContribution', () => {
 				const replayedVariables = messageAttachmentsToVariableData(attachments, 'test', undefined, kind.resourceUris)?.variables;
 				assert.deepStrictEqual(replayedVariables?.map(v => ({ kind: v.kind, name: v.name })), [
 					{ kind: 'file', name: 'main.ts' },
+					{ kind: 'generic', name: 'main.ts' },
 					{ kind: 'debugVariable', name: 'total' },
+					{ kind: 'debugVariable', name: 'total' },
+				]);
+				assert.ok(replayedVariables);
+				assert.deepStrictEqual(replayedVariables.filter(v => v.kind === 'debugVariable').map(v => v.id), ['debug-variable:total', 'debug-variable:other-total']);
+				const resent = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+					sessionResource: URI.from({ scheme: 'agent-host-copilot', path: '/new-debug-restored' }),
+					variables: { variables: replayedVariables },
+				});
+				resent.fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session: resent.session, turnId: resent.turnId } as ChatAction);
+				await resent.turnPromise;
+				const resentAttachments = (agentHostService.turnActions.at(-1)?.action as ITurnStartedAction).message.attachments ?? [];
+				assert.deepStrictEqual(resentAttachments.map(a => ({
+					type: a.type,
+					displayKind: a.displayKind,
+					uri: a.type === MessageAttachmentKind.Resource ? a.uri : undefined,
+					text: a.type === MessageAttachmentKind.Simple ? a.modelRepresentation : undefined,
+				})), [
+					{ type: MessageAttachmentKind.Resource, displayKind: 'selection', uri: hostFile.toString(), text: undefined },
+					{ type: MessageAttachmentKind.Simple, displayKind: DebugPausedLocationNoteDisplayKind, uri: undefined, text: `The debugger is currently paused at this location: ${hostFile.fsPath}:10` },
+					{ type: MessageAttachmentKind.Simple, displayKind: DebugVariableAttachmentDisplayKind, uri: undefined, text: 'Debug variable "total" of type number with value: 99' },
+					{ type: MessageAttachmentKind.Simple, displayKind: DebugVariableAttachmentDisplayKind, uri: undefined, text: 'Debug variable "total" with value: 7' },
 				]);
 			}));
 		}
