@@ -105,8 +105,7 @@ import { ChangesSummaryWidget } from './changesSummaryWidget.js';
 import { ChangesStatsWidget, IChangesStats } from '../../../browser/changesStatsWidget.js';
 import { Menus } from '../../sessions/browser/menus.js';
 import { ISessionsHostLayoutService } from '../../../services/sessions/browser/sessionsHostLayoutService.js';
-import { CreatePullRequestContextView, CreatePullRequestFormOpeners } from './createPullRequestContextView.js';
-import { ICreatePullRequestFormContent } from './createPullRequestWidget.js';
+import { CreatePullRequestContextView, CreatePullRequestFormOpeners, ICreatePullRequestFormSnapshot } from './createPullRequestContextView.js';
 import { CreatePullRequestChatRequest } from './createPullRequestChatRequest.js';
 import { isSessionPullRequestOperation, ISessionPullRequestOperation } from '../../sessions/common/pullRequestCreation.js';
 import { BaseBranchCandidatesState, getBaseBranchSubmenuActions, getBaseBranchSubmenuOptions } from './changesBaseBranchPicker.js';
@@ -490,21 +489,22 @@ class ChangesWorkbenchButtonBarWidget extends Disposable implements IChangesButt
 		const workspaceFoldersObs = observableFromEvent(workspaceContextService.onDidChangeWorkspaceFolders, () =>
 			workspaceContextService.getWorkspace().folders);
 
-		const windowId = dom.getWindowId(dom.getWindow(container));
-		const openPullRequestForm = (op: ISessionPullRequestOperation, initialContent?: ICreatePullRequestFormContent) => {
+		const openPullRequestForm = (op: ISessionPullRequestOperation, restore?: ICreatePullRequestFormSnapshot) => {
 			const state = changes.stateObs.read(undefined);
 			const session = sessionObs.read(undefined);
 			// The chat whose changes the form was opened from, even if the user switches chats meanwhile.
 			const chat = chatObs.read(undefined);
+			// The button is shown by now, so this is its window rather than the one it was rendered in.
+			const windowId = dom.getWindowId(dom.getWindow(container));
 			createPullRequestContextView.show(container, op.pullRequestCreation, {
 				chat: chat?.resource,
 				branchName: state?.branchName,
 				baseBranchName: state?.baseBranchName,
 				artifactIntegrations: artifactIntegrationsEnabledObs.read(undefined),
-				initialContent,
+				restore,
 				sendToChat: session ? options => createPullRequestChatRequest.send(session, options, op.pullRequestCreation, chat) : undefined,
 				onRestoreFocus: () => buttonBar.buttons[0]?.focus(),
-				reopen: formOpeners ? content => formOpeners.open(op.pullRequestCreation, windowId, content) : undefined,
+				reopen: formOpeners ? snapshot => formOpeners.open(op.pullRequestCreation, windowId, snapshot) : undefined,
 			}, options => {
 				if (!options.draft) {
 					unlockChatPetCreatePullRequestAchievement(op.id, chatPetService);
@@ -517,7 +517,7 @@ class ChangesWorkbenchButtonBarWidget extends Disposable implements IChangesButt
 				const op = changes.changesetOperationsObs.read(reader).find((op): op is ISessionPullRequestOperation =>
 					op.scopes.includes(SessionChangesetOperationScope.Changeset) && !excludedOperationIds.has(op.id) && isSessionPullRequestOperation(op));
 				if (op) {
-					reader.store.add(formOpeners.register(op.pullRequestCreation, windowId, content => openPullRequestForm(op, content)));
+					reader.store.add(formOpeners.register(op.pullRequestCreation, container, snapshot => openPullRequestForm(op, snapshot)));
 				}
 			}));
 		}

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationError } from '../../../../../../base/common/errors.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AuthRequiredReason } from '../../../../../../platform/agentHost/common/state/protocol/notifications.js';
 import type { ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -29,11 +30,17 @@ export class AgentHostOperationSignIn {
 	async signIn(connection: IAgentConnection, resources: readonly ProtectedResourceMetadata[], isCurrent: () => boolean): Promise<void> {
 		const customization = this._remoteAddress ? this._connectionCustomizations.get(this._remoteAddress) : undefined;
 		for (const resource of resources) {
-			await this._authentication.request(resource, {
+			const outcome = await this._authentication.request(resource, {
 				logPrefix: '[AgentHost]',
 				isCurrent,
 				authenticate: request => authenticateWithConnectionCustomization(connection, request, customization, isCurrent, AuthRequiredReason.Required),
 			});
+			// Closing the sign-in dialog ends signing in: no dialog opens for the remaining resources, and the caller does not
+			// take it for a sign-in. A sign-in that forwarded no new credential continues; the operation then tells whether the
+			// host has what it needs.
+			if (outcome === 'dismissed') {
+				throw new CancellationError();
+			}
 		}
 	}
 }

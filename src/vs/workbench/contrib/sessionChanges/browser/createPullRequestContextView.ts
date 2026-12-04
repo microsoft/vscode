@@ -22,15 +22,40 @@ import { CreatePullRequestFocusedContext } from '../../sessions/common/changes.j
 import { CreatePullRequestPreferences } from '../../sessions/common/createPullRequestPreferences.js';
 import { CreatePullRequestWidget, ICreatePullRequestFormContent, ICreatePullRequestWidgetOptions } from './createPullRequestWidget.js';
 
-export interface ICreatePullRequestContextViewOptions extends Pick<ICreatePullRequestWidgetOptions, 'chat' | 'branchName' | 'baseBranchName' | 'artifactIntegrations' | 'initialDraft' | 'initialContent' | 'sendToChat'> {
+/** The chat and branches a form's content was written for. Content is never restored for another chat or branch. */
+export interface ICreatePullRequestFormContext {
+	readonly chat: string | undefined;
+	readonly branchName: string | undefined;
+	readonly baseBranchName: string | undefined;
+}
+
+/** A form's content together with the chat and branches it was written for. */
+export interface ICreatePullRequestFormSnapshot extends ICreatePullRequestFormContext {
+	readonly content: ICreatePullRequestFormContent;
+}
+
+function getFormContext(options: Pick<ICreatePullRequestWidgetOptions, 'chat' | 'branchName' | 'baseBranchName'> | undefined): ICreatePullRequestFormContext {
+	return { chat: options?.chat?.toString(), branchName: options?.branchName, baseBranchName: options?.baseBranchName };
+}
+
+function isSameFormContext(a: ICreatePullRequestFormContext, b: ICreatePullRequestFormContext): boolean {
+	return a.chat === b.chat && a.branchName === b.branchName && a.baseBranchName === b.baseBranchName;
+}
+
+export interface ICreatePullRequestContextViewOptions extends Pick<ICreatePullRequestWidgetOptions, 'chat' | 'branchName' | 'baseBranchName' | 'artifactIntegrations' | 'initialDraft' | 'sendToChat'> {
 	readonly onHide?: () => void;
 	readonly onRestoreFocus?: () => void;
 	/**
-	 * Opens the form again with its content, where its button is rendered now. Used when the owner of this view is
-	 * disposed while the form is signing in, such as when signing in renders the button again: the form opens again
-	 * once signing in succeeds.
+	 * Content to open the form with, such as that of a form opened again after signing in. The form does not open when
+	 * it was written for another chat or branch than those of these options.
 	 */
-	readonly reopen?: (content: ICreatePullRequestFormContent) => void;
+	readonly restore?: ICreatePullRequestFormSnapshot;
+	/**
+	 * Opens the form again with its content, where its button is rendered now. Used when signing in from the form, or
+	 * from the notification of a creation that needed it, succeeds after the owner of this view was disposed, such as
+	 * when signing in renders the button again.
+	 */
+	readonly reopen?: (snapshot: ICreatePullRequestFormSnapshot) => void;
 }
 
 /**
@@ -38,27 +63,37 @@ export interface ICreatePullRequestContextViewOptions extends Pick<ICreatePullRe
  * title bar's buttons: a form whose button is rendered again opens again from the button that replaced it.
  */
 export class CreatePullRequestFormOpeners {
-	private readonly openers = new WeakMap<ISessionPullRequestCreation, Map<number, (content: ICreatePullRequestFormContent) => void>>();
+	private readonly openers = new WeakMap<ISessionPullRequestCreation, { readonly container: HTMLElement; readonly open: (snapshot: ICreatePullRequestFormSnapshot) => void }[]>();
 
-	/** Registers how the window with `windowId` opens the form for `creation`, replacing an earlier registration. */
-	register(creation: ISessionPullRequestCreation, windowId: number, open: (content: ICreatePullRequestFormContent) => void): IDisposable {
-		let byWindow = this.openers.get(creation);
-		if (!byWindow) {
-			byWindow = new Map();
-			this.openers.set(creation, byWindow);
+	/** Registers how the button rendered in `container` opens the form for `creation`. */
+	register(creation: ISessionPullRequestCreation, container: HTMLElement, open: (snapshot: ICreatePullRequestFormSnapshot) => void): IDisposable {
+		let entries = this.openers.get(creation);
+		if (!entries) {
+			entries = [];
+			this.openers.set(creation, entries);
 		}
-		byWindow.set(windowId, open);
-		const registered = byWindow;
+		const entry = { container, open };
+		entries.push(entry);
+		const registered = entries;
 		return toDisposable(() => {
-			if (registered.get(windowId) === open) {
-				registered.delete(windowId);
+			const index = registered.indexOf(entry);
+			if (index >= 0) {
+				registered.splice(index, 1);
 			}
 		});
 	}
 
-	/** Opens the form for `creation` in the window with `windowId`, if that window shows its operation. */
-	open(creation: ISessionPullRequestCreation, windowId: number, content: ICreatePullRequestFormContent): void {
-		this.openers.get(creation)?.get(windowId)?.(content);
+	/** Opens the form for `creation` from the latest button that shows its operation in the window with `windowId`, if any. */
+	open(creation: ISessionPullRequestCreation, windowId: number, snapshot: ICreatePullRequestFormSnapshot): void {
+		// A button is rendered before it is added to its window, so its window is only known once it is shown.
+		const entries = this.openers.get(creation) ?? [];
+		for (let index = entries.length - 1; index >= 0; index--) {
+			const { container, open } = entries[index];
+			if (container.isConnected && dom.getWindowId(dom.getWindow(container)) === windowId) {
+				open(snapshot);
+				return;
+			}
+		}
 	}
 }
 
@@ -66,12 +101,7 @@ export class CreatePullRequestContextView extends Disposable {
 	private readonly view = this._register(new MutableDisposable());
 	private readonly formContextView: ContextViewHandler;
 	private readonly preferences: CreatePullRequestPreferences;
-	private readonly savedContent = new WeakMap<ISessionPullRequestCreation, {
-		readonly chat: string | undefined;
-		readonly branchName: string | undefined;
-		readonly baseBranchName: string | undefined;
-		readonly content: ICreatePullRequestFormContent;
-	}>();
+	private readonly savedContent = new WeakMap<ISessionPullRequestCreation, ICreatePullRequestFormSnapshot>();
 	private disposing = false;
 
 	constructor(
@@ -91,11 +121,15 @@ export class CreatePullRequestContextView extends Disposable {
 	}
 
 	show(anchor: HTMLElement, creation: ISessionPullRequestCreation, options?: ICreatePullRequestContextViewOptions, onCreated?: (options: ISessionPullRequestOptions) => void): void {
+		const context = getFormContext(options);
+		if (options?.restore && !isSameFormContext(options.restore, context)) {
+			// The chat or branch changed since the content was written, so it is neither offered nor opened unasked.
+			return;
+		}
 		this.close();
 		const saved = this.savedContent.get(creation);
 		// Content generated from one chat's conversation is not restored for another chat.
-		const initialContent = options?.initialContent
-			?? (saved?.chat === options?.chat?.toString() && saved?.branchName === options?.branchName && saved?.baseBranchName === options?.baseBranchName ? saved?.content : undefined);
+		const initialContent = options?.restore?.content ?? (saved && isSameFormContext(saved, context) ? saved.content : undefined);
 		this.savedContent.delete(creation);
 		const previouslyFocused = dom.getActiveElement();
 		let widget: CreatePullRequestWidget;
@@ -104,6 +138,7 @@ export class CreatePullRequestContextView extends Disposable {
 		let preserveContent = true;
 		let submittedContent: ICreatePullRequestFormContent | undefined;
 		let contentToReopen: ICreatePullRequestFormContent | undefined;
+		const reopen = (content: ICreatePullRequestFormContent) => options?.reopen?.({ ...context, content });
 		const view = this.formContextView.showContextView({
 			getAnchor: () => anchor,
 			anchorAlignment: AnchorAlignment.RIGHT,
@@ -124,12 +159,7 @@ export class CreatePullRequestContextView extends Disposable {
 					onDismiss: () => this.close(),
 					onWillCreate: () => {
 						submittedContent = widget.getFormContent();
-						this.savedContent.set(creation, {
-							chat: options?.chat?.toString(),
-							branchName: options?.branchName,
-							baseBranchName: options?.baseBranchName,
-							content: submittedContent,
-						});
+						this.savedContent.set(creation, { ...context, content: submittedContent });
 						this.close();
 					},
 					onCreated: (options, message) => {
@@ -145,10 +175,13 @@ export class CreatePullRequestContextView extends Disposable {
 							this.close();
 						}
 					},
-					onDetachedError: error => this.reportDetachedError(error),
+					onDetachedError: error => {
+						const submitted = submittedContent;
+						this.reportDetachedError(error, submitted ? () => reopen(submitted) : undefined);
+					},
 					onDetachedSignIn: () => {
 						if (contentToReopen) {
-							options?.reopen?.(contentToReopen);
+							reopen(contentToReopen);
 						}
 					},
 					onDidSendToChat: () => {
@@ -185,12 +218,7 @@ export class CreatePullRequestContextView extends Disposable {
 					contentToReopen = widget.getFormContent();
 				}
 				if (preserveContent && !widget.isSubmitting) {
-					this.savedContent.set(creation, {
-						chat: options?.chat?.toString(),
-						branchName: options?.branchName,
-						baseBranchName: options?.baseBranchName,
-						content: widget.getFormContent(),
-					});
+					this.savedContent.set(creation, { ...context, content: widget.getFormContent() });
 				}
 				if (restoreFocus) {
 					if (dom.isHTMLElement(previouslyFocused) && previouslyFocused.isConnected) {
@@ -216,15 +244,18 @@ export class CreatePullRequestContextView extends Disposable {
 		super.dispose();
 	}
 
-	/** Reports a failure after the form closed; one that signing in resolves offers to sign in, after which Create PR restores the form's content. */
-	private reportDetachedError(error: Error): void {
+	/**
+	 * Reports a failure after the form closed. One that signing in resolves offers to sign in, and the form then opens
+	 * again with what was submitted, even when signing in rendered its button again.
+	 */
+	private reportDetachedError(error: Error, reopenSubmitted: (() => void) | undefined): void {
 		if (!(error instanceof SessionPullRequestSignInRequiredError)) {
 			this.notificationService.error(error);
 			return;
 		}
 		this.notificationService.prompt(Severity.Error, error.message, [{
 			label: localize('createPR.signIn', "Sign In"),
-			run: () => error.signIn().catch(signInError => {
+			run: () => error.signIn().then(() => reopenSubmitted?.(), signInError => {
 				if (!isCancellationError(signInError)) {
 					this.notificationService.error(signInError);
 				}
