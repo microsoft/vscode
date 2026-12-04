@@ -903,6 +903,17 @@ suite('AgentHostModelRouterRegistrar', () => {
 		});
 	}));
 
+	test('a router that the first folder gets too is registered from there', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const { fileService, write, start, requests } = await createRouterRegistrar();
+		await fileService.del(joinPath(folder, 'daily.model-router.yaml'));
+		await write('daily.model-router.yaml', routerText('Plan in the other folder.'), joinPath(home, '.copilot', 'model-routers'));
+		await start();
+		await write('daily.model-router.yaml', routerText('Plan first.'));
+		await settle();
+
+		assert.deepStrictEqual(requests(), [`register ${DAILY_ID}: Plan in the other folder.`, `register ${DAILY_ID}: Plan first.`]);
+	}));
+
 	test('a host that was reconnecting gets the routers the user changed and removed meanwhile', () => runWithFakedTimers({ startTime: 0 }, async () => {
 		// A host that is reconnecting has no connection, or keeps one that is not available.
 		const results = [];

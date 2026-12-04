@@ -37,6 +37,16 @@ const RESCAN_DELAY_MS = 200;
 /** How long a removal waits for a registration that was under way when its router was removed. */
 const LATE_REMOVAL_MS = 60_000;
 
+/** What the file that a router was read from holds, once the folders no longer list the router from it. */
+const enum RouterFileState {
+	/** The file was removed, or holds a router of another name. */
+	Gone,
+	/** The file has errors or could not be read. */
+	Unreadable,
+	/** The file holds the router, which a file of the same name in an earlier folder now comes before. */
+	Same,
+}
+
 /** A model router in the user's folders, which this window registers with agent hosts as a model source. */
 interface IModelRouterModelSource {
 	/**
@@ -266,21 +276,20 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 				read.set(file.name, { source, uri: file.uri });
 			}
 		}
-		// A router that is no longer read from its file keeps its last version, unless that file is gone.
-		// Another file of the same name, which the folders list once the first no longer has the name, does not replace it.
+		// A router that is no longer read from its file keeps its last version while that file can't be read as a router:
+		// another file of its name, which the folders list meanwhile, does not replace it.
 		const gone: string[] = [];
 		for (const [name, last] of this._lastRead) {
 			const now = read.get(name);
 			if (now && isEqual(now.uri, last.uri)) {
 				continue;
 			}
-			if (await this._isGone(name, last.uri)) {
-				if (!now) {
-					gone.push(name);
-				}
-			} else {
+			const state = await this._readState(name, last.uri);
+			if (state === RouterFileState.Unreadable || (state === RouterFileState.Same && !now)) {
 				read.delete(name);
 				sources.set(name, last.source);
+			} else if (!now) {
+				gone.push(name);
 			}
 		}
 		for (const [name, { source }] of read) {
@@ -300,21 +309,21 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		this._updateConnections(new Set(gone));
 	}
 
-	/**
-	 * Whether the router `name`, which was read from `uri` and is no longer read from there, is gone from that
-	 * file: the file was removed, or now holds a router of another name. A file that cannot be read, or that has errors, says
-	 * nothing of its router: an edit with errors can change the name too.
-	 */
-	private async _isGone(name: string, uri: URI): Promise<boolean> {
+	/** What the file that the router `name` was read from holds now. A file that can't be read says nothing of its router. */
+	private async _readState(name: string, uri: URI): Promise<RouterFileState> {
 		let content: string;
 		try {
 			content = (await this._fileService.readFile(uri, { limits: { size: MODEL_ROUTER_MAX_FILE_BYTES } })).value.toString();
 		} catch (error) {
-			return toFileOperationResult(error) === FileOperationResult.FILE_NOT_FOUND;
+			return toFileOperationResult(error) === FileOperationResult.FILE_NOT_FOUND ? RouterFileState.Gone : RouterFileState.Unreadable;
 		}
 		// Read here, since the folders do not list a file whose name another file already has.
 		const { router } = parseModelRouter(content, basename(uri));
-		return router !== undefined && router.name !== name;
+		if (!router) {
+			// An edit with errors can change the name too.
+			return RouterFileState.Unreadable;
+		}
+		return router.name === name ? RouterFileState.Same : RouterFileState.Gone;
 	}
 
 	/** Brings every host in step with the routers. `removed` names the routers the user just removed. */
