@@ -67,6 +67,41 @@ suite('ListWidget', function () {
 		assert.strictEqual(document.activeElement, list.getHTMLElement());
 	});
 
+	test('Tab respects the checked radio and its position in a group', () => {
+		const unchecked = $('input', { type: 'radio', name: 'options' });
+		const checked = $<HTMLInputElement>('input', { type: 'radio', name: 'options' });
+		checked.checked = true;
+		const list = createListWithRowControls(unchecked, checked);
+
+		tabFromList(list);
+		assert.strictEqual(document.activeElement, checked);
+
+		const button = $('button', {}, 'Middle action');
+		checked.before(button);
+		tabFromList(list);
+		assert.strictEqual(document.activeElement, button);
+
+		checked.disabled = true;
+		tabFromList(list);
+		assert.strictEqual(document.activeElement, unchecked);
+
+		checked.disabled = false;
+		const collapsed = $('details', {}, $('summary', {}, 'More options'));
+		checked.before(collapsed);
+		collapsed.append(checked);
+		tabFromList(list);
+		assert.strictEqual(document.activeElement, unchecked);
+	});
+
+	test('Tab treats same-name radios with separate form owners as separate groups', () => {
+		const unchecked = $('input', { type: 'radio', name: 'options' });
+		const checked = $('input', { type: 'radio', name: 'options', checked: true });
+		const list = createListWithRowControls($('form', {}, unchecked), $('form', {}, checked));
+
+		tabFromList(list);
+		assert.strictEqual(document.activeElement, unchecked);
+	});
+
 	test('Page up and down', async function () {
 		const element = document.createElement('div');
 		element.style.height = '200px';

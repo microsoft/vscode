@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IDragAndDropData } from '../../dnd.js';
-import { Dimension, EventHelper, getActiveElement, getWindow, isActiveElement, isEditableElement, isHTMLElement, isMouseEvent, isSVGElement } from '../../dom.js';
+import { Dimension, EventHelper, getActiveElement, getShadowRoot, getWindow, isActiveElement, isEditableElement, isHTMLElement, isHTMLInputElement, isMouseEvent, isSVGElement } from '../../dom.js';
 import { createStyleSheet } from '../../domStylesheets.js';
 import { asCssValueWithDefault } from '../../cssValue.js';
 import { DomEmitter } from '../../event.js';
@@ -653,6 +653,10 @@ class DOMFocusController<T> implements IDisposable {
 				continue;
 			}
 
+			if (isHTMLInputElement(candidate) && candidate.type === 'radio' && this.hasTabbableCheckedRadioPeer(candidate)) {
+				continue;
+			}
+
 			// The browser rejects focus on hidden, disabled, and inert controls.
 			candidate.focus();
 			if (getActiveElement() === activeElement) {
@@ -663,6 +667,24 @@ class DOMFocusController<T> implements IDisposable {
 			e.stopPropagation();
 			return;
 		}
+	}
+
+	private hasTabbableCheckedRadioPeer(radio: HTMLInputElement): boolean {
+		if (radio.checked || !radio.name) {
+			return false;
+		}
+
+		// A radio group shares its name, form owner, and DOM tree.
+		const root = getShadowRoot(radio) ?? radio.ownerDocument;
+		// eslint-disable-next-line no-restricted-syntax -- a checked peer can be outside the focused row
+		const checkedRadios = root.querySelectorAll<HTMLInputElement>('input[type="radio"]:checked');
+		return Array.from(checkedRadios).some(checked => checked.name === radio.name
+			&& checked.form === radio.form
+			&& checked.tabIndex >= 0
+			&& !checked.matches(':disabled')
+			&& !checked.closest('[inert]')
+			&& checked.checkVisibility({ visibilityProperty: true })
+			&& getWindow(checked).getComputedStyle(checked).getPropertyValue('interactivity') !== 'inert');
 	}
 
 	dispose() {
