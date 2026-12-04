@@ -25,7 +25,7 @@ import { IAgentConnection, IAgentHostService } from '../../../../../../platform/
 import { readAgentSandboxCertificate } from '../../../../../../platform/agentHost/common/meta/agentSandboxCertificate.js';
 import { readAgentSandboxDiagnostics, readAgentSandboxLocalNetworkRequired } from '../../../../../../platform/agentHost/common/meta/agentSandboxDiagnostics.js';
 import { readSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
-import { readHostSandboxProfile, setHostSandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import { assignHostSandboxProfile, readHostSandboxProfile, setHostSandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { isSessionConfigWritable, validateChatPickerConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
@@ -35,7 +35,7 @@ import { CommandsRegistry } from '../../../../../../platform/commands/common/com
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
-import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
+import { updateSandboxProfile } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
@@ -595,11 +595,9 @@ export class AgentHostSandboxNotification extends Disposable {
 			await this._configurationService.updateValue(key, true, ConfigurationTarget.USER);
 			return;
 		}
-		const library = readSandboxProfiles(this._storageService);
-		const saved = library.find(p => p.id === profileId);
+		const updated = updateSandboxProfile(this._storageService, current.profile.id, saved => ({ ...saved, settings: { ...saved.settings, [key]: true } }));
 		const connections = new Set([connection]);
-		if (saved) {
-			writeSandboxProfiles(this._storageService, library.map(p => p === saved ? { ...p, settings: { ...p.settings, [key]: true } } : p));
+		if (updated) {
 			for (const info of this._connectionsService.connections) {
 				if (info.connection) {
 					connections.add(info.connection);
@@ -609,7 +607,13 @@ export class AgentHostSandboxNotification extends Disposable {
 		for (const host of connections) {
 			const assigned = readHostSandboxProfile(host);
 			if (assigned && assigned.id === profileId) {
-				setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true } });
+				// Send the whole saved profile, so a host with an older copy catches up with this machine's other
+				// settings too. A profile that is only on the host has nothing else to send, so only its setting changes.
+				if (updated) {
+					assignHostSandboxProfile(host, updated);
+				} else {
+					setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true }, updatedAt: Date.now() });
+				}
 			}
 		}
 	}

@@ -48,9 +48,9 @@ export interface IAgentsWindowWorkspaceHandoff {
 	 */
 	readonly remote?: IAgentsWindowRemoteWorkspace;
 	/**
-	 * The multi-root workspace of the editor window. Where workspaces are enabled, a non-draft intent selects it instead
-	 * of {@link folderUri}: a workspace file selects that workspace, adding it when it isn't known yet; an untitled
-	 * workspace selects its folders.
+	 * The multi-root workspace of the editor window. A non-draft intent selects it instead of {@link folderUri}: where
+	 * workspaces are enabled, a workspace file selects that workspace, adding it when it isn't known yet; otherwise, and
+	 * for an untitled workspace, it selects the workspace's folders.
 	 */
 	readonly workspace?: IAgentsWindowWorkspaceFolders;
 	readonly preferDevContainer: boolean;
@@ -382,16 +382,17 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 	}
 
 	/**
-	 * What to select for the editor window's workspace where workspaces are enabled: the workspace of its file, also of
-	 * one folder, as the file is now and kept as a known workspace, with its first folder as the selected one; the
-	 * folders of an untitled workspace, or of a workspace file that can't be read.
+	 * What to select for the editor window's workspace: where workspaces are enabled, the workspace of its file, also of
+	 * one folder, as the file is now and kept as a known workspace, with its first folder as the selected one; otherwise
+	 * its folders, as for an untitled workspace or a workspace file that can't be read.
 	 */
 	private async _resolveWorkspaceSelection(workspace: IAgentsWindowWorkspaceFolders, token: CancellationToken): Promise<IWorkspaceSelection | undefined> {
-		if (!this.sessionWorkspacesService.enabled.get() || workspace.folders.length === 0) {
+		if (workspace.folders.length === 0) {
 			return undefined;
 		}
 		const folders: IWorkspaceSelection | undefined = workspace.folders.length > 1 ? { folderUri: workspace.folders[0], folders: workspace.folders } : undefined;
-		if (!workspace.file) {
+		// A session works in several folders also where workspaces are disabled; only the workspace of the file needs them
+		if (!workspace.file || !this.sessionWorkspacesService.enabled.get()) {
 			return folders;
 		}
 		// A superseded handoff adds nothing. Once started, adding the workspace is the effect of opening the Agents

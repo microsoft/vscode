@@ -13300,6 +13300,22 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('hides the comparison header with its last archived participant and shows it again on rollback', () => {
+			const { attempt1, attempt2, judge, synthesis, container, list } = renderComparison();
+			const hasHeader = () => !!container.querySelector('.session-comparison-group');
+			for (const participant of [attempt1, attempt2, judge]) {
+				participant.isArchived.set(true, undefined);
+			}
+			list.update();
+			const partial = hasHeader();
+			synthesis.isArchived.set(true, undefined);
+			list.update();
+			const allArchived = hasHeader();
+			synthesis.isArchived.set(false, undefined);
+			list.update();
+			assert.deepStrictEqual({ partial, allArchived, rolledBack: hasHeader() }, { partial: true, allArchived: false, rolledBack: true });
+		});
+
 		test('uses the group toolbar instead of a custom comparison archive button', () => {
 			const { attempt1, attempt2, judge, synthesis, container, list } = renderComparison(undefined, 'all', new Set(['attempt-2']));
 			attempt1.status.set(SessionStatus.Completed, undefined);

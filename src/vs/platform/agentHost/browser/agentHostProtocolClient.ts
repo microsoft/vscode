@@ -5,6 +5,9 @@
 
 // Protocol client for communicating with an agent host process.
 
+import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, UninstallPluginExtensionMethod, pluginInstallationsResultValidator, pluginMarketplaceItemsResultValidator, pluginMarketplaceResultValidator, pluginMarketplacesResultValidator, refreshPluginMarketplacesResultValidator, removePluginMarketplaceResultValidator, type IAgentHostCustomizationManagementCommandMap, type IAgentHostCustomizationManagementService } from '../common/agentHostCustomizationManagement.js';
+import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement } from '../common/meta/agentHostCustomizationManagementMeta.js';
+import { AddMcpServerConfigurationMethod, ApplyCustomizationInstallationMethod, ListCustomizationInstallationsMethod, PrepareCustomizationInstallationMethod, RecoverCustomizationInstallationsMethod, SearchCustomizationMarketplaceMethod, applyCatalogResultValidator, catalogInstallationsResultValidator, prepareCatalogResultValidator, searchCatalogResultValidator, type IAgentHostCatalogManagementCommandMap, type IAgentHostCatalogManagementService } from '../common/agentHostCatalogManagement.js';
 import { supportsSandboxCertificateInstallation, supportsSandboxCertificateRefresh, supportsSandboxCertificateRemoval, supportsSandboxCertificateRotation } from '../common/meta/agentSandboxCertificate.js';
 import { InstallSandboxCertificateExtensionMethod, RefreshSandboxCertificateExtensionMethod, RemoveSandboxCertificateExtensionMethod, RotateSandboxCertificateExtensionMethod } from '../common/sandboxCertificateProtocol.js';
 import { CheckSandboxRequirementsExtensionMethod, RestartAgentHostExtensionMethod, supportsAgentHostRestart, supportsSandboxRequirements, VerifySandboxRequirementsExtensionMethod } from '../common/sandboxRequirementsProtocol.js';
@@ -30,7 +33,7 @@ import { serializeChatWorkspace, withCreateChatWorkspaceMeta } from '../common/m
 import { supportsAgentHostSideChatWithoutContext, withSideChatWithoutContext } from '../common/meta/agentHostSideChatMeta.js';
 import { withoutAgentPermissionFeedback } from '../common/meta/agentPermissionResponseMeta.js';
 import { AGENT_HOST_CREATE_SESSION_IMPORT_CHUNK_CHARS, serializeCreateSessionImport, splitCreateSessionImportChunks, StageCreateSessionImportChunkExtensionMethod, supportsAgentHostCreateSessionImport, withCreateSessionImportMeta, withStagedCreateSessionImportMeta } from '../common/meta/agentHostCreateSessionImportMeta.js';
-import { vArray, vEnum, vObj, vOptionalProp, vString, vUnknown } from '../../../base/common/validation.js';
+import { vArray, vEnum, vObj, vOptionalProp, vString, vUnknown, type IValidator } from '../../../base/common/validation.js';
 import { AgentHostChannelScheduler } from '../common/agentHostChannelDelivery.js';
 import { AgentHostChannelSubscription, agentHostStateChannelPolicy, agentHostStateReceiveLimits, readAcceptedChannelFlowControl } from '../common/agentHostChannel.js';
 import { countsAgainstWindow } from '../common/state/protocol/window-exempt.generated.js';
@@ -2660,6 +2663,144 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				: { kind: ChatMoveDestinationKind.NewSession },
 		});
 		return URI.parse(result.session);
+	}
+
+	private async _requestCatalogManagement<M extends keyof IAgentHostCatalogManagementCommandMap>(
+		method: M, params: IAgentHostCatalogManagementCommandMap[M]['params'],
+		validator?: IValidator<IAgentHostCatalogManagementCommandMap[M]['result']>,
+	): Promise<IAgentHostCatalogManagementCommandMap[M]['result']> {
+		if (!supportsAgentHostCatalogManagement(this.initializeResult.get())) {
+			throw new Error('Agent Host does not support customization catalog management.');
+		}
+		const result = await this._sendExtensionRequest(method, params);
+		if (!validator) {
+			return result;
+		}
+		const validated = validator.validate(method === ApplyCustomizationInstallationMethod ? result ?? undefined : result);
+		if (validated.error) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Invalid ${method} response: ${validated.error.message}`);
+		}
+		return validated.content;
+	}
+
+	get searchCustomizationMarketplace(): IAgentHostCatalogManagementService['searchCustomizationMarketplace'] | undefined {
+		return !supportsAgentHostCatalogManagement(this.initializeResult.get()) ? undefined : (provider, session, request) =>
+			this._requestCatalogManagement(SearchCustomizationMarketplaceMethod, { provider, session: session.toString(), request }, searchCatalogResultValidator);
+	}
+
+	private async _listCatalogInstallations(method: typeof ListCustomizationInstallationsMethod | typeof RecoverCustomizationInstallationsMethod, provider: string, session: URI) {
+		const installations = await this._requestCatalogManagement(method, { provider, session: session.toString() }, catalogInstallationsResultValidator);
+		return installations.map(installation => {
+			if (installation.kind !== 'skill' || !installation.targetUri) {
+				return installation.kind === 'skill' ? { ...installation, targetUri: undefined } : installation;
+			}
+			return { ...installation, targetUri: this._toClientUri(URI.parse(installation.targetUri, true)) };
+		});
+	}
+
+	get listCustomizationInstallations(): IAgentHostCatalogManagementService['listCustomizationInstallations'] | undefined {
+		return !supportsAgentHostCatalogManagement(this.initializeResult.get()) ? undefined : (provider, session) =>
+			this._listCatalogInstallations(ListCustomizationInstallationsMethod, provider, session);
+	}
+
+	get recoverCustomizationInstallations(): IAgentHostCatalogManagementService['recoverCustomizationInstallations'] | undefined {
+		return !supportsAgentHostCatalogManagement(this.initializeResult.get()) ? undefined : (provider, session) =>
+			this._listCatalogInstallations(RecoverCustomizationInstallationsMethod, provider, session);
+	}
+
+	get prepareCustomizationInstallation(): IAgentHostCatalogManagementService['prepareCustomizationInstallation'] | undefined {
+		return !supportsAgentHostCatalogManagement(this.initializeResult.get()) ? undefined : (provider, session, request) =>
+			this._requestCatalogManagement(PrepareCustomizationInstallationMethod, { provider, session: session.toString(), request }, prepareCatalogResultValidator);
+	}
+
+	get applyCustomizationInstallation(): IAgentHostCatalogManagementService['applyCustomizationInstallation'] | undefined {
+		return !supportsAgentHostCatalogManagement(this.initializeResult.get()) ? undefined : (provider, request) =>
+			this._requestCatalogManagement(ApplyCustomizationInstallationMethod, { provider, request }, applyCatalogResultValidator);
+	}
+
+	get addMcpServerConfiguration(): IAgentHostCatalogManagementService['addMcpServerConfiguration'] | undefined {
+		return !supportsAgentHostCatalogManagement(this.initializeResult.get()) ? undefined : (provider, name, config) =>
+			this._requestCatalogManagement(AddMcpServerConfigurationMethod, { provider, name, config });
+	}
+
+	private _pluginManagementScope(provider: string, session?: URI, chat?: URI) {
+		return { provider, ...(session ? { session: session.toString() } : {}), ...(chat ? { chat: chat.toString() } : {}) };
+	}
+
+	private async _requestPluginManagement<M extends keyof IAgentHostCustomizationManagementCommandMap>(
+		method: M, params: IAgentHostCustomizationManagementCommandMap[M]['params'],
+		validator?: IValidator<IAgentHostCustomizationManagementCommandMap[M]['result']>,
+	): Promise<IAgentHostCustomizationManagementCommandMap[M]['result']> {
+		if (!supportsAgentHostPluginManagement(this.initializeResult.get())) {
+			throw new Error('Agent Host does not support plugin management.');
+		}
+		const result = await this._sendExtensionRequest(method, params);
+		if (validator) {
+			const validated = validator.validate(result);
+			if (validated.error) {
+				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Invalid ${method} response: ${validated.error.message}`);
+			}
+			return validated.content;
+		}
+		return result;
+	}
+
+	get installPlugin(): IAgentHostCustomizationManagementService['installPlugin'] | undefined {
+		return !supportsAgentHostPluginManagement(this.initializeResult.get()) ? undefined : (provider, request, session, chat) =>
+			this._requestPluginManagement(InstallPluginExtensionMethod, { ...this._pluginManagementScope(provider, session, chat), ...request });
+	}
+
+	get listPluginInstallations(): IAgentHostCustomizationManagementService['listPluginInstallations'] | undefined {
+		return !supportsAgentHostPluginManagement(this.initializeResult.get()) ? undefined : async (provider, session, chat) => {
+			const plugins = await this._requestPluginManagement(ListPluginInstallationsExtensionMethod, this._pluginManagementScope(provider, session, chat), pluginInstallationsResultValidator);
+			return plugins.map(plugin => {
+				if (!plugin.resource) {
+					return { ...plugin, resource: undefined };
+				}
+				let resource: URI;
+				try {
+					resource = URI.parse(plugin.resource, true);
+				} catch {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Invalid plugin installation resource URI');
+				}
+				return { ...plugin, resource: this._toClientUri(resource) };
+			});
+		};
+	}
+
+	get uninstallPlugin(): IAgentHostCustomizationManagementService['uninstallPlugin'] | undefined {
+		return !supportsAgentHostPluginManagement(this.initializeResult.get()) ? undefined : (provider, request, session, chat) =>
+			this._requestPluginManagement(UninstallPluginExtensionMethod, { ...this._pluginManagementScope(provider, session, chat), ...request });
+	}
+
+	get setPluginEnabled(): IAgentHostCustomizationManagementService['setPluginEnabled'] | undefined {
+		return !supportsAgentHostPluginManagement(this.initializeResult.get()) ? undefined : (provider, plugin, enabled, scope, session, chat) =>
+			this._requestPluginManagement(SetPluginEnabledExtensionMethod, { ...this._pluginManagementScope(provider, session, chat), plugin, enabled, scope });
+	}
+
+	get listPluginMarketplaces(): IAgentHostCustomizationManagementService['listPluginMarketplaces'] | undefined {
+		return !supportsAgentHostPluginManagement(this.initializeResult.get()) ? undefined : (provider, session, chat) =>
+			this._requestPluginManagement(ListPluginMarketplacesExtensionMethod, this._pluginManagementScope(provider, session, chat), pluginMarketplacesResultValidator);
+	}
+
+	get addPluginMarketplace(): IAgentHostCustomizationManagementService['addPluginMarketplace'] | undefined {
+		return !supportsAgentHostPluginManagement(this.initializeResult.get()) ? undefined : (provider, session, source, chat) =>
+			this._requestPluginManagement(AddPluginMarketplaceExtensionMethod, { ...this._pluginManagementScope(provider, session, chat), source }, pluginMarketplaceResultValidator);
+	}
+
+	get browsePluginMarketplace(): IAgentHostCustomizationManagementService['browsePluginMarketplace'] | undefined {
+		return !supportsAgentHostPluginManagement(this.initializeResult.get()) ? undefined : (provider, session, name, chat) =>
+			this._requestPluginManagement(BrowsePluginMarketplaceExtensionMethod, { ...this._pluginManagementScope(provider, session, chat), name }, pluginMarketplaceItemsResultValidator);
+	}
+
+	get removePluginMarketplace(): IAgentHostCustomizationManagementService['removePluginMarketplace'] | undefined {
+		return !supportsAgentHostPluginManagement(this.initializeResult.get()) ? undefined : (provider, session, name, force, chat) =>
+			this._requestPluginManagement(RemovePluginMarketplaceExtensionMethod, { ...this._pluginManagementScope(provider, session, chat), session: session.toString(), name, force }, removePluginMarketplaceResultValidator);
+	}
+
+	get refreshPluginMarketplaces(): IAgentHostCustomizationManagementService['refreshPluginMarketplaces'] | undefined {
+		return !supportsAgentHostPluginManagement(this.initializeResult.get()) ? undefined : (provider, session, name, chat) =>
+			this._requestPluginManagement(RefreshPluginMarketplacesExtensionMethod, { ...this._pluginManagementScope(provider, session, chat), session: session.toString(), name }, refreshPluginMarketplacesResultValidator);
 	}
 
 	async listAgentExtensions(session?: URI, chat?: URI): Promise<IAgentExtensionInventory> {

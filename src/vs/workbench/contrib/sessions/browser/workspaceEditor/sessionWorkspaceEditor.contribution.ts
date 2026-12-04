@@ -35,6 +35,10 @@ import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId,
 import { EditorWindowSessionsContext, SessionsViewGroupingContext } from '../views/sessionsView.js';
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../views/sessionsListHelpers.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { KeyCode } from '../../../../../base/common/keyCodes.js';
+import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { KeybindingsRegistry, KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { SessionWorkspaceEditorColorsVisibleContext } from '../../common/contextkeys.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
@@ -64,6 +68,16 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 	EditorPaneDescriptor.create(SessionWorkspaceEditor, SessionWorkspaceEditor.ID, localize('workspaceEditor.label', "Workspace Editor")),
 	[new SyncDescriptor(SessionWorkspaceEditorInput)],
 );
+
+// Escape in the Workspace editor's colors closes them, not the editor's modal, which takes Escape before the colors see it
+KeybindingsRegistry.registerCommandAndKeybindingRule({
+	id: 'sessions.workspaceEditor.hideColors',
+	weight: KeybindingWeight.WorkbenchContrib + 20,
+	when: SessionWorkspaceEditorColorsVisibleContext,
+	primary: KeyCode.Escape,
+	// The colors are the context view shown
+	handler: accessor => accessor.get(IContextViewService).hideContextView(),
+});
 
 AccessibleViewRegistry.register(new SessionWorkspaceEditorAccessibilityHelp());
 AccessibleViewRegistry.register(new SessionGroupEditorAccessibilityHelp());

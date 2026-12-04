@@ -369,6 +369,89 @@ suite('Sessions - Account Menu', () => {
 		assert.deepStrictEqual(executedCommands, [CHAT_SETUP_ACTION_ID]);
 	});
 
+	test('signs out only the account its confirmation named', async () => {
+		const command = CommandsRegistry.getCommand('workbench.action.agenticSignOut');
+		assert.ok(command);
+		const account = (providerId: string, accountName: string): IDefaultAccount => ({ authenticationProvider: { id: providerId, name: providerId, enterprise: false }, accountName, sessionId: 'session', enterprise: false });
+		const named = account('microsoft', 'Alex');
+		const cases: Record<string, { confirmed: boolean; afterDialog: IDefaultAccount | null }> = {
+			unchanged: { confirmed: true, afterDialog: named },
+			anotherName: { confirmed: true, afterDialog: account('microsoft', 'Sam') },
+			sameNameOfAnotherProvider: { confirmed: true, afterDialog: account('github', 'Alex') },
+			noDefaultAccount: { confirmed: true, afterDialog: null },
+			notConfirmed: { confirmed: false, afterDialog: named },
+		};
+
+		const signOuts: Record<string, number> = {};
+		for (const [name, { confirmed, afterDialog }] of Object.entries(cases)) {
+			let current: IDefaultAccount | null = named;
+			signOuts[name] = 0;
+			const defaultAccountService = {
+				getDefaultAccount: async () => current,
+				get currentDefaultAccount() { return current; },
+				signOut: async () => { signOuts[name]++; },
+			};
+			const dialogService = {
+				confirm: async () => {
+					current = afterDialog;
+					return { confirmed };
+				},
+			};
+			const accessor = {
+				get: (id: unknown) => id === IDefaultAccountService ? defaultAccountService : dialogService,
+			} as ServicesAccessor;
+
+			await command.handler(accessor);
+		}
+
+		assert.deepStrictEqual(signOuts, {
+			unchanged: 1,
+			anotherName: 0,
+			sameNameOfAnotherProvider: 0,
+			noDefaultAccount: 0,
+			notConfirmed: 0,
+		});
+	});
+
+	test('names both accounts in the Sign Out confirmation of a Microsoft account with a linked GitHub account, and signs it out when confirmed', async () => {
+		const command = CommandsRegistry.getCommand('workbench.action.agenticSignOut');
+		assert.ok(command);
+		const microsoftAccount: IDefaultAccount = { authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false }, accountName: 'alex@contoso.com', sessionId: 'microsoft-session', enterprise: false };
+		const gitHubAccount: IDefaultAccount = { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, accountName: 'alex_contoso', sessionId: 'github-session', enterprise: false };
+		const accounts: Record<string, IDefaultAccount> = {
+			linked: { ...microsoftAccount, linkedGitHubAccount: gitHubAccount },
+			unlinked: microsoftAccount,
+			gitHub: gitHubAccount,
+		};
+
+		const outcomes: Record<string, { detail: string | undefined; signOuts: number }> = {};
+		for (const [name, account] of Object.entries(accounts)) {
+			outcomes[name] = { detail: undefined, signOuts: 0 };
+			const defaultAccountService = {
+				getDefaultAccount: async () => account,
+				currentDefaultAccount: account,
+				signOut: async () => { outcomes[name].signOuts++; },
+			};
+			const dialogService = {
+				confirm: async (confirmation: { readonly detail?: string }) => {
+					outcomes[name].detail = confirmation.detail;
+					return { confirmed: true };
+				},
+			};
+			const accessor = {
+				get: (id: unknown) => id === IDefaultAccountService ? defaultAccountService : dialogService,
+			} as ServicesAccessor;
+
+			await command.handler(accessor);
+		}
+
+		assert.deepStrictEqual(outcomes, {
+			linked: { detail: `This will sign out 'alex@contoso.com' and the linked GitHub account 'alex_contoso' from the Agents window.`, signOuts: 1 },
+			unlinked: { detail: `This will sign out 'alex@contoso.com' from the Agents window.`, signOuts: 1 },
+			gitHub: { detail: `This will sign out 'alex_contoso' from the Agents window.`, signOuts: 1 },
+		});
+	});
+
 	test('omits the redundant signed-out summary', () => {
 		assert.deepStrictEqual({
 			signedOut: shouldShowAccountPanelSummary({ source: 'copilot', kind: 'prominent' }, false, false),

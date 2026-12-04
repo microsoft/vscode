@@ -1096,14 +1096,35 @@ suite('CloudAutomationStore', () => {
 	});
 
 	for (const resolvedAccount of [null, { ...account, enterprise: true }]) {
-		test(`read refresh still rejects an initialized ${resolvedAccount ? 'enterprise' : 'signed-out'} account`, async () => {
+		test(`refresh quietly skips an initialized ${resolvedAccount ? 'enterprise' : 'signed-out'} account`, async () => {
 			const initialAccount = new DeferredPromise<IDefaultAccount | null>();
-			const { provider, api, set } = setup(new NullLogService(), undefined, undefined, initialAccount);
+			const warnings: string[] = [];
+			const logService = new class extends NullLogService {
+				override warn(message: string): void { warnings.push(message); }
+				override error(message: string): void { warnings.push(message); }
+			}();
+			const { provider, api, set } = setup(logService, undefined, undefined, initialAccount);
 			await set(CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, true);
 			const refresh = provider.refresh();
 			await initialAccount.complete(resolvedAccount);
-			await assert.rejects(refresh, /Sign in to GitHub.com and enable cloud automations/);
-			assert.deepStrictEqual({ state: provider.catalogueState.get(), calls: api.calls }, { state: 'unavailable', calls: [] });
+			await refresh;
+			await provider.refresh({ background: true });
+			await provider.refresh();
+			assert.deepStrictEqual({
+				state: provider.catalogueState.get(),
+				history: provider.historyState.get(),
+				reason: provider.unavailableReason.get(),
+				refreshing: provider.isRefreshing.get(),
+				calls: api.calls,
+				warnings,
+			}, {
+				state: 'unavailable',
+				history: 'unavailable',
+				reason: 'Sign in to GitHub.com and enable cloud automations before continuing.',
+				refreshing: false,
+				calls: [],
+				warnings: [],
+			});
 		});
 	}
 

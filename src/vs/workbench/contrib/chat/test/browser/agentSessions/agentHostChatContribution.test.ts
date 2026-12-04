@@ -101,7 +101,7 @@ import { toRemoteSessionMessageMetadata } from '../../../../../../platform/agent
 import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type SessionAction, type ChatAction as AgentHostChatAction, type TerminalAction, type INotification, type IToolCallConfirmedAction, type ITurnStartedAction, type ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
 import { AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError, type DispatchActionParams, type IStateSnapshot, type JsonRpcRequest, type ProtocolMessage } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
-import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo, type ResponsePart } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CompletionItemKind as AhpCompletionItemKind, type CompletionsParams, type CompletionsResult, type CreateChatParams, type InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { sessionReducer, chatReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
@@ -1600,6 +1600,7 @@ async function startTurn(
 		modeInstructions: IChatAgentRequest['modeInstructions'];
 		agentId: string;
 		beforeInvoke: () => void;
+		progress: (parts: IChatProgress[]) => void;
 	}>,
 ) {
 	const agentId = overrides?.agentId ?? 'agent-host-copilot';
@@ -1635,7 +1636,7 @@ async function startTurn(
 			agentHostMessageOrigin: overrides?.agentHostMessageOrigin,
 			modeInstructions: overrides?.modeInstructions,
 		}),
-		(parts) => collected.push(parts),
+		overrides?.progress ?? (parts => collected.push(parts)),
 		[],
 		overrides?.cancellationToken ?? CancellationToken.None,
 	);
@@ -5042,6 +5043,46 @@ suite('AgentHostChatContribution', () => {
 				model: 'agent-host-copilot:opus-4.7',
 			});
 		});
+
+		test('applies a remote agent to a live input with unsent edits and publishes them with it', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const { sessionHandler, agentHostService, chatService } = createContribution(disposables);
+			const backendSession = AgentSession.uri('copilot', 'remote-agent-dirty');
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/remote-agent-dirty' });
+			seedDraftSession(agentHostService, backendSession, 'Remote Agent');
+			const { inputModel, inputState } = createDraftInputModel({
+				attachments: [],
+				mode: { id: 'agent', kind: ChatModeKind.Agent },
+				selectedModel: undefined,
+				inputText: '',
+				selections: [],
+				contrib: {},
+			});
+			chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+				sessionResource,
+				inputModel,
+				onDidChangePendingRequests: Event.None,
+				getPendingRequests: () => [],
+			}));
+			const chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+			disposables.add(toDisposable(() => chatSession.dispose()));
+			agentHostService.dispatchedActions.length = 0;
+
+			inputModel.setState({ inputText: 'still typing' });
+			fireRemoteDraft(agentHostService, backendSession, {
+				text: 'stale text',
+				origin: { kind: MessageKind.User },
+				agent: { uri: 'agent://reviewer' },
+			});
+			await timeout(500);
+
+			assert.deepStrictEqual({
+				input: { text: inputState.get()?.inputText, mode: inputState.get()?.mode.id },
+				published: agentHostService.dispatchedActions.flatMap(entry => entry.action.type === ActionType.ChatDraftChanged ? [entry.action.draft] : []),
+			}, {
+				input: { text: 'still typing', mode: 'agent://reviewer' },
+				published: [{ text: 'still typing', origin: { kind: MessageKind.User }, agent: { uri: 'agent://reviewer' } }],
+			});
+		}));
 
 		for (const kind of agentHostConnectionKinds) {
 			test(`round trips inline skill and command drafts and clears peers on send (${kind.name})`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -23673,6 +23714,44 @@ suite('AgentHostChatContribution', () => {
 			});
 		});
 
+		test('carries the notice label of a queued system-initiated message to the host', async () => {
+			const { sessionHandler, agentHostService, chatService } = createContribution(disposables);
+			const backendSession = AgentSession.uri('copilot', 'queued-notice');
+			agentHostService.sessionStates.set(backendSession.toString(), {
+				...createSessionState({
+					resource: backendSession.toString(), provider: 'copilot', title: 'Test',
+					status: SessionStatus.InProgress, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+				}),
+				lifecycle: SessionLifecycle.Ready,
+				activeTurn: createActiveTurn('active-turn', { text: 'Working', origin: { kind: MessageKind.User } }, '2025-01-01T00:00:00.000Z'),
+			});
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/queued-notice' });
+			const chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+			disposables.add(toDisposable(() => chatSession.dispose()));
+			const pendingRequests: IChatPendingRequest[] = [];
+			const chatModel = createPendingChatModel(sessionResource, pendingRequests);
+			chatService.setSession(sessionResource, chatModel.model);
+			agentHostService.dispatchedActions.length = 0;
+
+			pendingRequests.push({
+				request: upcastPartial<IChatRequestModel>({ id: 'notice', message: { text: 'Linear is now connected. Continue with the previous request.', parts: [] } }),
+				kind: ChatRequestQueueKind.Queued,
+				sendOptions: { isSystemInitiated: true, systemInitiatedLabel: 'Linear is now connected' },
+			});
+			chatModel.firePendingRequestsChanged();
+
+			assert.deepStrictEqual(agentHostService.dispatchedActions.filter(dispatch => dispatch.action.type === ActionType.ChatPendingMessageSet).map(dispatch => dispatch.action), [{
+				type: ActionType.ChatPendingMessageSet,
+				kind: PendingMessageKind.Queued,
+				id: 'notice',
+				message: {
+					text: 'Linear is now connected. Continue with the previous request.',
+					origin: { kind: MessageKind.SystemNotification },
+					_meta: { 'vscode.chat.systemInitiatedLabel': 'Linear is now connected' },
+				},
+			}]);
+		});
+
 		test('hydrates queued messages from the protocol instead of clearing them when attaching', async () => {
 			const { sessionHandler, agentHostService, chatService } = createContribution(disposables);
 
@@ -26281,6 +26360,193 @@ suite('AgentHostChatContribution', () => {
 				lifecycle: SessionLifecycle.Ready,
 				activeTurn,
 			};
+		}
+
+		for (const [mode, approved] of [['live', true], ['live', false], ['restored', true], ['restored', false], ['readvertised', true], ['nested-readvertised', true]] as const) {
+			test(`observes metadata-free tool-owned read-only chats and routes ${approved ? 'approval' : 'denial'} (${mode})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService, instantiationService } = createContribution(disposables);
+				const backend = AgentSession.uri('copilot', `tool-owned-approval-${mode}`);
+				const sessionResource = URI.parse(`agent-host-copilot:/tool-owned-approval-${mode}`);
+				const parentChat = buildDefaultChatUri(backend.toString());
+				const nested = mode === 'nested-readvertised';
+				const childChat = `ahp-chat:/synthetic-tool-child-${mode}`;
+				const confirmationChat = nested ? `ahp-chat:/synthetic-tool-grandchild-${mode}` : childChat;
+				const parentToolCallId = 'phase-call';
+				const childToolCallId = 'mcp-confirmation';
+				const nestedToolCallId = 'nested-task-call';
+				const modifiedAt = new Date().toISOString();
+				const pendingToolCall = {
+					status: ToolCallStatus.PendingConfirmation,
+					toolCallId: childToolCallId,
+					toolName: 'computer_use',
+					displayName: 'Computer use',
+					invocationMessage: 'Use computer',
+					confirmationTitle: 'Allow computer use?',
+					contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'mcp-server' },
+				} satisfies ToolCallState;
+				const childTurn = createActiveTurn('child-turn', { text: 'Continue the task', origin: { kind: MessageKind.User } }, modifiedAt);
+				const confirmationTurn = nested
+					? createActiveTurn('grandchild-turn', { text: 'Continue the nested task', origin: { kind: MessageKind.User } }, modifiedAt)
+					: childTurn;
+				if (nested) {
+					childTurn.responseParts.push({
+						kind: ResponsePartKind.ToolCall,
+						toolCall: {
+							toolCallId: nestedToolCallId,
+							toolName: 'task',
+							displayName: 'Task',
+							invocationMessage: 'Run nested task',
+							status: ToolCallStatus.Running,
+							confirmed: ToolCallConfirmationReason.NotNeeded,
+						},
+					});
+					confirmationTurn.responseParts.push({ kind: ResponsePartKind.ToolCall, toolCall: pendingToolCall });
+				} else {
+					childTurn.responseParts.push({ kind: ResponsePartKind.ToolCall, toolCall: pendingToolCall });
+				}
+				const childSummary = {
+					resource: childChat,
+					title: 'Tool-owned worker',
+					status: SessionStatus.InProgress,
+					modifiedAt,
+					origin: { kind: ChatOriginKind.Tool, chat: parentChat, toolCallId: parentToolCallId },
+					interactivity: ChatInteractivity.ReadOnly,
+				} as const;
+				const grandchildSummary = {
+					resource: confirmationChat,
+					title: 'Nested worker',
+					status: SessionStatus.InProgress,
+					modifiedAt,
+					origin: { kind: ChatOriginKind.Tool, chat: childChat, toolCallId: nestedToolCallId },
+					interactivity: ChatInteractivity.ReadOnly,
+				} as const;
+				agentHostService.chatStates.set(childChat, {
+					...createChatState(childSummary),
+					activeTurn: childTurn,
+				});
+				if (nested) {
+					agentHostService.chatStates.set(confirmationChat, {
+						...createChatState(grandchildSummary),
+						activeTurn: confirmationTurn,
+					});
+				}
+				const confirmationRequest = {
+					id: 'mcp-confirmation-request',
+					kind: SessionInputRequestKind.ToolConfirmation,
+					chat: confirmationChat,
+					turnId: confirmationTurn.id,
+					toolCall: pendingToolCall,
+				} as const;
+				const sessionState = createSessionState({
+					resource: backend.toString(), provider: 'copilot', title: 'Parent', status: SessionStatus.InProgress,
+					createdAt: modifiedAt, modifiedAt,
+				});
+				sessionState.defaultChat = parentChat;
+				agentHostService.sessionStates.set(backend.toString(), sessionState);
+				const model = disposables.add(instantiationService.createInstance(ChatModel, undefined, {
+					initialLocation: ChatAgentLocation.Chat, canUseTools: true, resource: sessionResource, disableBackgroundKeepAlive: true,
+				}));
+				const request = model.addRequest({ text: 'Start a worker', parts: [] }, { variables: [] }, 0);
+				const acceptProgress = (parts: IChatProgress[]) => {
+					for (const part of parts) {
+						model.acceptResponseProgress(request, part);
+					}
+				};
+
+				let liveTurn: Awaited<ReturnType<typeof startTurn>> | undefined;
+				if (mode === 'restored') {
+					const parentTurn = createActiveTurn(request.id, { text: 'Start a worker', origin: { kind: MessageKind.User } }, modifiedAt);
+					parentTurn.responseParts.push({
+						kind: ResponsePartKind.ToolCall,
+						toolCall: {
+							toolCallId: parentToolCallId,
+							toolName: 'workflow_phase',
+							displayName: 'Run phase',
+							invocationMessage: 'Running phase',
+							status: ToolCallStatus.Running,
+							confirmed: ToolCallConfirmationReason.NotNeeded,
+						},
+					});
+					agentHostService.sessionStates.set(backend.toString(), {
+						...sessionState,
+						lifecycle: SessionLifecycle.Ready,
+						chats: nested ? [childSummary, grandchildSummary] : [childSummary],
+						inputNeeded: [confirmationRequest],
+						activeTurn: parentTurn,
+					});
+					const chatSession = disposables.add(await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None));
+					await timeout(0);
+					acceptProgress(chatSession.progressObs?.get() ?? []);
+				} else {
+					liveTurn = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource, progress: acceptProgress });
+					liveTurn.fire(chatToolCallStart(liveTurn.turnId, parentToolCallId, 'workflow_phase', 'Run phase'));
+					liveTurn.fire(chatToolCallReady(liveTurn.turnId, parentToolCallId, 'Running phase', { confirmed: ToolCallConfirmationReason.NotNeeded }));
+					agentHostService.fireAction({
+						channel: backend.toString(),
+						action: { type: ActionType.SessionInputNeededSet, request: confirmationRequest },
+						serverSeq: 89,
+						origin: undefined,
+					});
+					await timeout(0);
+					agentHostService.fireAction({
+						channel: backend.toString(),
+						action: { type: ActionType.SessionChatAdded, summary: childSummary },
+						serverSeq: 90,
+						origin: undefined,
+					});
+					if (nested) {
+						agentHostService.fireAction({
+							channel: backend.toString(),
+							action: { type: ActionType.SessionChatAdded, summary: grandchildSummary },
+							serverSeq: 91,
+							origin: undefined,
+						});
+					}
+					await timeout(0);
+				}
+
+				const decisions = () => agentHostService.dispatchedActions.flatMap(({ channel, action }) =>
+					action.type === ActionType.ChatToolCallConfirmed ? [{ channel, turnId: action.turnId, toolCallId: action.toolCallId, approved: action.approved }] : []);
+				const prompts = () => request.response?.response.value.filter(part => part.kind === 'toolInvocation')
+					.filter(tool => tool.state.get().type === IChatToolInvocation.StateKind.WaitingForConfirmation) ?? [];
+				const state = () => ({ prompts: prompts().map(tool => tool.toolCallId), decisions: decisions() });
+				const pending = { prompts: [childToolCallId], decisions: [] };
+				assert.deepStrictEqual(state(), pending);
+				if (mode === 'readvertised' || nested) {
+					if (nested) {
+						agentHostService.fireAction({
+							channel: backend.toString(), action: { type: ActionType.SessionChatRemoved, chat: confirmationChat }, serverSeq: 92, origin: undefined,
+						});
+						await timeout(0);
+					}
+					agentHostService.fireAction({
+						channel: backend.toString(), action: { type: ActionType.SessionChatRemoved, chat: childChat }, serverSeq: 93, origin: undefined,
+					});
+					await timeout(0);
+					assert.deepStrictEqual(state(), { prompts: [], decisions: [] });
+					agentHostService.fireAction({
+						channel: backend.toString(), action: { type: ActionType.SessionChatAdded, summary: childSummary }, serverSeq: 94, origin: undefined,
+					});
+					if (nested) {
+						agentHostService.fireAction({
+							channel: backend.toString(), action: { type: ActionType.SessionChatAdded, summary: grandchildSummary }, serverSeq: 95, origin: undefined,
+						});
+					}
+					await timeout(0);
+					assert.deepStrictEqual(state(), pending);
+				}
+				const [invocation] = prompts();
+				IChatToolInvocation.confirmWith(invocation, approved
+					? { type: ToolConfirmKind.UserAction }
+					: { type: ToolConfirmKind.Denied, source: 'user' });
+				await timeout(0);
+
+				assert.deepStrictEqual(decisions(), [{ channel: confirmationChat, turnId: confirmationTurn.id, toolCallId: childToolCallId, approved }]);
+				if (liveTurn) {
+					liveTurn.fire(chatTurnComplete(liveTurn.turnId, 100));
+					await liveTurn.turnPromise;
+				}
+			}));
 		}
 
 		for (const restored of [false, true]) {

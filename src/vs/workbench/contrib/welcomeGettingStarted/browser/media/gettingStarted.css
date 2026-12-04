@@ -1211,7 +1211,7 @@
 	text-align: start;
 }
 
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer[data-welcome-sign-in="compactCard"] > .footer > .agents-banner {
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer:is([data-welcome-sign-in="compactCard"], [data-welcome-sign-in="compactModelsCard"]) > .footer > .agents-banner {
 	align-items: center;
 	padding-block: var(--vscode-spacing-size120);
 }

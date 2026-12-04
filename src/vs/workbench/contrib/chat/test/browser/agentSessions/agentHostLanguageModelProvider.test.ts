@@ -55,7 +55,7 @@ suite('AgentHostLanguageModelProvider', () => {
 		]);
 	});
 	for (const kind of agentHostConnectionKinds) {
-		test(`a model router's row carries its file, its routes and whether it switches, and a host that sends only its file still gets a router row: ${kind.name}`, async () => {
+		test(`a model router's row carries its file when it has one, its routes and whether it switches, and a host that sends only its file still gets a router row: ${kind.name}`, async () => {
 			const provider = store.add(new AgentHostLanguageModelProvider('agent-host-copilotcli', 'copilotcli', undefined, uri => kind.resourceUris.fromAgentHost(uri)));
 			const file = URI.file('/routers/daily.model-router.yaml');
 			// As it arrives over the wire.
@@ -66,6 +66,8 @@ suite('AgentHostLanguageModelProvider', () => {
 				// A router is one by what its row carries, not by how this host names it.
 				makeModel('opaque-router-id', wire(withAgentModelRouterSwitchingMeta(withAgentModelRouterRoutesMeta(row, routes), 'auto'))),
 				makeModel('router-from-a-host-that-sends-only-its-file', wire(row)),
+				// A router a client registered with the host has no file there.
+				makeModel('router-a-client-registered', wire(withAgentModelRouterRoutesMeta(createModelRouterModelMeta('A router.', undefined), routes))),
 				// A way of switching this window does not know is not shown.
 				makeModel('router-from-a-newer-host', wire({ ...row, 'vscode.chat.modelRouterSwitching': 'mid-turn' })),
 				makeModel('not-a-router'),
@@ -75,6 +77,7 @@ suite('AgentHostLanguageModelProvider', () => {
 			assert.deepStrictEqual(infos.map(({ metadata }) => [metadata.id, metadata.detailsResource && URI.revive(metadata.detailsResource).toString(), metadata.modelRouterRoutes, metadata.modelRouterSwitching]), [
 				['opaque-router-id', clientFile, routes, 'auto'],
 				['router-from-a-host-that-sends-only-its-file', clientFile, [], undefined],
+				['router-a-client-registered', undefined, routes, undefined],
 				['router-from-a-newer-host', clientFile, [], undefined],
 				['not-a-router', undefined, undefined, undefined],
 			]);
