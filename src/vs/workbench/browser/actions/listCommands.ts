@@ -218,6 +218,12 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	}
 });
 
+/**
+ * Adjusts the selection after Shift+Arrow moved the focus away from `previousFocus`. When the
+ * previously focused item is not selected, for example because a plain arrow key moved the focus
+ * away from the selection, a new selection starts from it. Otherwise the selection grows to the
+ * newly focused item, or shrinks when the focus moves back into the selection.
+ */
 function expandMultiSelection(focused: WorkbenchListWidget, previousFocus: unknown): void {
 
 	// List
@@ -226,7 +232,9 @@ function expandMultiSelection(focused: WorkbenchListWidget, previousFocus: unkno
 
 		const focus = list.getFocus() ? list.getFocus()[0] : undefined;
 		const selection = list.getSelection();
-		if (selection && typeof focus === 'number' && selection.indexOf(focus) >= 0) {
+		if (typeof previousFocus === 'number' && typeof focus === 'number' && selection.indexOf(previousFocus) < 0) {
+			list.setSelection(previousFocus === focus ? [focus] : [previousFocus, focus]);
+		} else if (selection && typeof focus === 'number' && selection.indexOf(focus) >= 0) {
 			list.setSelection(selection.filter(s => s !== previousFocus));
 		} else {
 			if (typeof focus === 'number') {
@@ -248,7 +256,9 @@ function expandMultiSelection(focused: WorkbenchListWidget, previousFocus: unkno
 		const selection = list.getSelection();
 		const fakeKeyboardEvent = new KeyboardEvent('keydown', { shiftKey: true });
 
-		if (selection && selection.indexOf(focus) >= 0) {
+		if (previousFocus !== undefined && focus !== undefined && selection.indexOf(previousFocus) < 0) {
+			list.setSelection([previousFocus, focus], fakeKeyboardEvent);
+		} else if (selection && selection.indexOf(focus) >= 0) {
 			list.setSelection(selection.filter(s => s !== previousFocus), fakeKeyboardEvent);
 		} else {
 			list.setSelection(selection.concat(focus), fakeKeyboardEvent);
