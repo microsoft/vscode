@@ -12,7 +12,7 @@ import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { HoverStyle, IHoverLifecycleOptions } from '../../../../../base/browser/ui/hover/hover.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
-import { InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
+import { InputBox } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { DomScrollableElement } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { ITableRenderer, ITableVirtualDelegate } from '../../../../../base/browser/ui/table/table.js';
 import { Action, IAction } from '../../../../../base/common/actions.js';
@@ -113,8 +113,6 @@ interface IFolderRow {
 	readonly isDefault: boolean;
 	/** Whether the row offers Set as Default: any folder but the default. */
 	readonly canSetDefault: boolean;
-	/** Whether the folder can be removed: a workspace keeps at least one folder once it exists. */
-	readonly canRemove: boolean;
 }
 
 /** What the folders table's actions do, which the widget owns. */
@@ -238,11 +236,8 @@ class FolderActionsColumnRenderer implements ITableRenderer<IFolderRow, IFolderA
 		if (row.canSetDefault) {
 			template.actionBar.push(template.elementDisposables.add(new Action(SET_DEFAULT_FOLDER_ACTION_ID, localize('workspaceEditor.setDefault', "Set as Default"), undefined, true, async () => this.actions.setDefault(row.folder))), { icon: false, label: true });
 		}
-		const remove = template.elementDisposables.add(new Action(REMOVE_FOLDER_ACTION_ID, localize('workspaceEditor.removeFolder', "Remove Folder"), ThemeIcon.asClassName(Codicon.closeSmall), row.canRemove, async () => this.actions.remove(row.folder)));
-		if (!row.canRemove) {
-			remove.tooltip = localize('workspaceEditor.removeLastFolder', "Remove Folder (a workspace needs at least one folder)");
-		}
-		template.actionBar.push(remove, { icon: true, label: false });
+		// Removing the last folder disables Create and Save, as a workspace needs one
+		template.actionBar.push(template.elementDisposables.add(new Action(REMOVE_FOLDER_ACTION_ID, localize('workspaceEditor.removeFolder', "Remove Folder"), ThemeIcon.asClassName(Codicon.closeSmall), true, async () => this.actions.remove(row.folder))), { icon: true, label: false });
 	}
 
 	disposeTemplate(template: IFolderActionsTemplate): void {
@@ -316,8 +311,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Recreate File, which the notice offers only for a file that is gone, not for one that cannot be read. */
 	private readonly recreateButton: Button;
 	private readonly nameInput: InputBox;
-	/** What the name still needs, under the Name field. */
-	private readonly nameMessage: HTMLElement;
 	private readonly iconButton: HTMLElement;
 	/** The color button, after the icon in the Name field, which opens the colors. */
 	private readonly colorButton: HTMLElement;
@@ -330,7 +323,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private focusColor: () => void = () => { };
 	private readonly foldersTable: WorkbenchTable<IFolderRow>;
 	private readonly addFolderButton: Button;
-	private readonly foldersMessage: HTMLElement;
 	private readonly tableContainer: HTMLElement;
 	/** Row actions as wide as a row's widest, Set as Default and Remove Folder, which the actions column is measured by. */
 	private readonly folderActionsProbe: HTMLElement;
@@ -403,33 +395,24 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			}
 		}));
 
-		// Name: its error shows under it, as the Folders' does, rather than in a popup shown only while it has focus
-		const nameRow = this.renderRow(body, localize('workspaceEditor.name', "Name"), this.isNew);
+		// Name, which a new and an existing workspace or group need alike: Create and Save stay disabled, with no error shown,
+		// until it has one
+		const nameRow = this.renderRow(body, localize('workspaceEditor.name', "Name"));
 		this.nameInput = this._register(new InputBox(nameRow, undefined, {
 			inputBoxStyles: defaultInputBoxStyles,
 			placeholder: this.isGroup ? localize('workspaceEditor.groupNamePlaceholder', "Group name") : localize('workspaceEditor.namePlaceholder', "Workspace name"),
-			ariaLabel: this.withHelpHint(this.isGroup ? (this.isNew ? localize('workspaceEditor.groupNameRequiredAria', "Group Name, required") : localize('workspaceEditor.groupNameAria', "Group Name")) : this.isNew ? localize('workspaceEditor.nameRequiredAria', "Workspace Name, required") : localize('workspaceEditor.nameAria', "Workspace Name")),
-			validationOptions: {
-				validation: () => {
-					const error = this.nameError;
-					return error ? { content: error, type: MessageType.ERROR } : null;
-				},
-			},
+			ariaLabel: this.withHelpHint(this.isGroup ? localize('workspaceEditor.groupNameRequiredAria', "Group Name, required") : localize('workspaceEditor.nameRequiredAria', "Workspace Name, required")),
 		}));
-		this.nameMessage = DOM.append(nameRow, DOM.$('.session-workspace-editor-name-message', { id: 'session-workspace-editor-name-message', role: 'status' }));
-		this.nameInput.inputElement.setAttribute('aria-describedby', `${this.missingMessage.id} ${this.nameMessage.id}`);
+		this.nameInput.inputElement.setAttribute('aria-describedby', this.missingMessage.id);
 		this.nameInput.value = this.model.name;
 		this._register(this.nameInput.onDidChange(value => {
 			if (value !== this.model.name) {
 				this.model.setName(value);
-				this.validateName();
 				this.updateSubmitButton();
 				this.nameApply.schedule();
 			}
 		}));
-		if (this.isNew) {
-			this.nameInput.inputElement.setAttribute('aria-required', 'true');
-		}
+		this.nameInput.inputElement.setAttribute('aria-required', 'true');
 		this._register(DOM.addDisposableListener(this.nameInput.inputElement, DOM.EventType.BLUR, () => this.flushName()));
 		this._register(DOM.addStandardDisposableListener(this.nameInput.inputElement, DOM.EventType.KEY_DOWN, event => {
 			if (event.equals(KeyCode.Enter)) {
@@ -481,8 +464,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.renderColors(this.colors, nameRow);
 		this._register(toDisposable(() => this.hideColors()));
 
-		// Folders
-		const foldersRow = this.renderRow(body, localize('workspaceEditor.folders', "Folders"), this.isNew);
+		// Folders, which a new and an existing workspace need alike: Create and Save stay disabled until it has one
+		const foldersRow = this.renderRow(body, localize('workspaceEditor.folders', "Folders"));
 		// A group has no folders
 		foldersRow.hidden = this.isGroup;
 		DOM.append(foldersRow, DOM.$('.session-workspace-editor-description', undefined, localize('workspaceEditor.foldersDescription', "Sessions of this workspace work in its folders, starting in its default folder.")));
@@ -520,7 +503,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 							? localize('workspaceEditor.defaultFolderAria', "{0} on {1}, default folder", path, host)
 							: localize('workspaceEditor.folderAria', "{0} on {1}", path, host);
 					},
-					getWidgetAriaLabel: () => this.isNew ? localize('workspaceEditor.foldersRequiredAria', "Folders, required") : localize('workspaceEditor.foldersAria', "Folders"),
+					getWidgetAriaLabel: () => localize('workspaceEditor.foldersRequiredAria', "Folders, required"),
 				},
 				identityProvider: { getId: (row: IFolderRow) => row.folder.toString() },
 			}));
@@ -531,7 +514,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		const probe = this._register(FolderActionsColumnRenderer.createActionBar(this.folderActionsProbe));
 		probe.push(this._register(new Action(SET_DEFAULT_FOLDER_ACTION_ID, localize('workspaceEditor.setDefault', "Set as Default"))), { icon: false, label: true });
 		probe.push(this._register(new Action(REMOVE_FOLDER_ACTION_ID, localize('workspaceEditor.removeFolder', "Remove Folder"), ThemeIcon.asClassName(Codicon.closeSmall))), { icon: true, label: false });
-		this.foldersMessage = DOM.append(foldersRow, DOM.$('.session-workspace-editor-message', { role: 'status' }));
 		const addFolder = this.addFolderButton = this._register(new Button(DOM.append(foldersRow, DOM.$('.session-workspace-editor-add-folder')), { ...defaultButtonStyles, secondary: true }));
 		addFolder.label = localize('workspaceEditor.addFolder', "Add Folder...");
 		this._register(addFolder.onDidClick(() => void this.addFolders()));
@@ -617,13 +599,11 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			: localize('workspaceEditor.nameAriaWithHelpCommand', "{0}, run the command Open Accessibility Help for accessibility help", label);
 	}
 
-	private renderRow(body: HTMLElement, label: string, required?: boolean): HTMLElement {
+	/** A row of a required field, marked so; the field says it is required to screen readers. */
+	private renderRow(body: HTMLElement, label: string): HTMLElement {
 		const row = DOM.append(body, DOM.$('.session-workspace-editor-row'));
 		const labelElement = DOM.append(row, DOM.$('.session-workspace-editor-label', undefined, label));
-		if (required) {
-			// The controls say they are required to screen readers
-			DOM.append(labelElement, DOM.$('span.session-workspace-editor-required', { 'aria-hidden': 'true' }, '*'));
-		}
+		DOM.append(labelElement, DOM.$('span.session-workspace-editor-required', { 'aria-hidden': 'true' }, '*'));
 		return row;
 	}
 
@@ -649,30 +629,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Whether what the editor edits can be saved: a group needs a name, a workspace also a folder. */
 	private get isValid(): boolean {
 		return this.isGroup ? this.model.name.trim().length > 0 : this.model.isValid;
-	}
-
-	/**
-	 * What an existing workspace's or group's name needs: Save stays disabled, and it keeps its saved name, until it has
-	 * one. A new one shows no error: Create stays disabled until it has a name.
-	 */
-	private get nameError(): string | undefined {
-		if (this.isNew || this.model.name.trim() || !this.applied) {
-			return undefined;
-		}
-		return this.isGroup
-			? localize('workspaceEditor.groupNameRequiredKept', "A group needs a name. It keeps the name '{0}' until you give it one.", this.applied.name)
-			: localize('workspaceEditor.nameRequiredKept', "A workspace needs a name. It keeps the name '{0}' until you give it one.", this.applied.name);
-	}
-
-	/** Shows the name's error under the Name field, which marks it invalid to screen readers. */
-	private validateName(): void {
-		this.nameInput.validate();
-		const message = this.nameError ?? '';
-		if (this.nameMessage.textContent !== message) {
-			this.nameMessage.textContent = message;
-			this.scrollable.scanDomNode();
-			this._onDidChangeContentHeight.fire();
-		}
 	}
 
 	/** Creates the new workspace or group, or saves what the user changed, once it has what it needs, and closes the editor. */
@@ -716,8 +672,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		if (!this.saving) {
 			this.applied = current;
 		}
-		// An empty name says which name the workspace keeps
-		this.validateName();
 		if (changed) {
 			this.renderDraft();
 		}
@@ -731,7 +685,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.saving = undefined;
 		const changed = this.model.rebase(saving, current);
 		this.applied = current;
-		this.validateName();
 		if (changed && !this._store.isDisposed) {
 			this.renderDraft();
 		}
@@ -740,7 +693,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Shows each field as the draft has it, after a change that the user did not make in the editor. */
 	private renderDraft(): void {
 		this.nameInput.value = this.model.name;
-		this.validateName();
+		this.updateSubmitButton();
 		this.renderIconButton();
 		this.updateColors();
 		this.renderFolders();
@@ -1063,11 +1016,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			// One folder needs no tag
 			isDefault: index === 0 && folders.length > 1,
 			canSetDefault: index > 0,
-			canRemove: this.isNew || folders.length > 1,
 		})));
 		this.tableContainer.classList.toggle('empty', folders.length === 0);
-		// A new workspace shows no error: Create stays disabled until it has a folder
-		this.foldersMessage.textContent = folders.length || this.isNew ? '' : localize('workspaceEditor.foldersRequired', "Add a folder: a workspace needs at least one.");
 		this.updateSubmitButton();
 		this.layoutFolders();
 		this.scrollable.scanDomNode();
@@ -1165,7 +1115,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private syncName(): void {
 		if (!this.model.nameEdited && this.nameInput.value !== this.model.name) {
 			this.nameInput.value = this.model.name;
-			this.validateName();
 		}
 	}
 

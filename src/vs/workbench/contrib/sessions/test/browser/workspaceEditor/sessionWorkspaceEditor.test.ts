@@ -195,7 +195,6 @@ suite('SessionWorkspaceEditor', () => {
 		widget.layout(new Dimension(640, 600));
 		const state = () => ({
 			folders: Array.from(container.querySelectorAll('.monaco-list-row'), row => `${posixLabel(row.querySelector('.session-workspace-editor-path-label')?.textContent)}${(row.querySelector('.session-workspace-editor-default-tag') as HTMLElement).hidden ? '' : ' (default)'}`),
-			message: container.querySelector('.session-workspace-editor-message')?.textContent,
 		});
 		const typeName = (value: string) => {
 			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
@@ -254,9 +253,9 @@ suite('SessionWorkspaceEditor', () => {
 		await widget.flush();
 
 		assert.deepStrictEqual({ initial, withFolder, callsBeforeCreate, calls, closes }, {
-			initial: { folders: [], message: '', create: 'disabled', reason: 'A workspace needs a name. Add a folder: a workspace needs at least one.' },
+			initial: { folders: [], create: 'disabled', reason: 'A workspace needs a name. Add a folder: a workspace needs at least one.' },
 			// Adding a folder names the workspace after it
-			withFolder: { folders: [`${home}/work/vscode`], message: '', create: 'enabled', reason: '' },
+			withFolder: { folders: [`${home}/work/vscode`], create: 'enabled', reason: '' },
 			callsBeforeCreate: [],
 			calls: ['create {"name":"Agents","folders":["/work/vscode"]}'],
 			closes: 1,
@@ -268,11 +267,8 @@ suite('SessionWorkspaceEditor', () => {
 			const { container, widget, calls, typeName, button } = createWidget(target);
 			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
 			const create = button('Create');
-			// What the user sees: the errors, a group's Folders row, with its message, being hidden; Name marked invalid; Create
+			// What the user sees: Name marked invalid; Create
 			const shown = () => [
-				...Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-name-message, .session-workspace-editor-message'))
-					.filter(message => !message.closest('[hidden]') && message.textContent)
-					.map(message => message.textContent),
 				...input.getAttribute('aria-invalid') ? ['Name invalid'] : [],
 				...create.classList.contains('disabled') ? [] : ['Create enabled'],
 			];
@@ -341,12 +337,13 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('an existing workspace saves the changes the user made only on Save, a custom color once picked, and keeps its last folder', async () => {
-		const { container, widget, calls, state, save } = createWidget({ kind: 'edit', workspace: agents });
+	test('an existing workspace saves the changes the user made only on Save, a custom color once picked; removing its last folder disables Save, as it disables Create', async () => {
+		const { container, widget, calls, state, save, button } = createWidget({ kind: 'edit', workspace: agents }, [vscode]);
 		let closes = 0;
 		disposables.add(widget.onDidRequestClose(() => closes++));
 		const initial = state();
 		const action = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-folder-actions .action-label')).find(candidate => candidate.textContent === label || candidate.getAttribute('aria-label') === label)!;
+		const submit = () => ({ save: `${button('Save').textContent}${button('Save').classList.contains('disabled') ? ' (disabled)' : ''}`, reason: container.querySelector('.session-workspace-editor-submit-reason')?.textContent });
 
 		action('Set as Default').click();
 		await widget.flush();
@@ -366,18 +363,26 @@ suite('SessionWorkspaceEditor', () => {
 		const lastFolder = { ...state(), remove: `${lastRemove.getAttribute('aria-label')}${lastRemove.classList.contains('disabled') ? ' (disabled)' : ''}` };
 		lastRemove.click();
 		await widget.flush();
+		const noFolder = { ...state(), ...submit() };
+		await save();
+		const closesWithoutFolder = closes;
+		button('Add Folder...').click();
+		await timeout(0);
+		await widget.flush();
 		const callsBeforeSave = [...calls];
 		await save();
 
 		assert.deepStrictEqual({
-			initial, defaultSet, lastFolder,
+			initial, defaultSet, lastFolder, noFolder, closesWithoutFolder,
 			// Sorted, as Windows puts Save first
 			buttons: Array.from(container.querySelectorAll('.session-workspace-editor-footer .monaco-button'), candidate => candidate.textContent).sort(),
 			callsBeforeSave, calls, closes,
 		}, {
-			initial: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`], message: '' },
-			defaultSet: { folders: [`${home}/work/vscode-docs (default)`, `${home}/work/vscode`], message: '' },
-			lastFolder: { folders: [`${home}/work/vscode`], message: '', remove: 'Remove Folder (a workspace needs at least one folder) (disabled)' },
+			initial: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`] },
+			defaultSet: { folders: [`${home}/work/vscode-docs (default)`, `${home}/work/vscode`] },
+			lastFolder: { folders: [`${home}/work/vscode`], remove: 'Remove Folder' },
+			noFolder: { folders: [], save: 'Save (disabled)', reason: 'Add a folder: a workspace needs at least one.' },
+			closesWithoutFolder: 0,
 			buttons: ['Cancel', 'Save'],
 			callsBeforeSave: [],
 			calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode"],"color":"#ff8800"}'],
@@ -409,8 +414,8 @@ suite('SessionWorkspaceEditor', () => {
 		await save();
 
 		assert.deepStrictEqual({ followed, final: view(), callsBeforeSave, calls }, {
-			followed: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`], message: '', name: 'Agents Team', color: 'Green' },
-			final: { folders: [`${home}/work/vscode (default)`, `${home}/work/extra`], message: '', name: 'Agents Mine', color: 'Red' },
+			followed: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`], name: 'Agents Team', color: 'Green' },
+			final: { folders: [`${home}/work/vscode (default)`, `${home}/work/extra`], name: 'Agents Mine', color: 'Red' },
 			callsBeforeSave: [],
 			// The folders are as the file has them now
 			calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Agents Mine"}'],
@@ -735,7 +740,7 @@ suite('SessionWorkspaceEditor', () => {
 				icon: { role: 'button', tabindex: '0', hasPopup: 'listbox', label: 'Workspace Icon: folder', hover: 'Change Icon' },
 				color: { role: 'button', tabindex: '0', hasPopup: 'dialog', label: 'Workspace Color: Green', hover: 'Change Color' },
 				hoversShareGroup: true,
-				rows: [['Name'], ['Folders', 'Sessions of this workspace work in its folders, starting in its default folder.']],
+				rows: [['Name*'], ['Folders*', 'Sessions of this workspace work in its folders, starting in its default folder.']],
 				enterOpensPicker: true,
 				spaceOpensPicker: true,
 			},
@@ -745,7 +750,7 @@ suite('SessionWorkspaceEditor', () => {
 				color: { role: 'button', tabindex: '0', hasPopup: 'dialog', label: 'Group Color: Magenta', hover: 'Change Color' },
 				hoversShareGroup: true,
 				// A group has no folders
-				rows: [['Name']],
+				rows: [['Name*']],
 				enterOpensPicker: true,
 				spaceOpensPicker: true,
 			},
@@ -844,10 +849,10 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('an empty name shows its error under the field, also without focus, and disables Save; closing the editor discards the changes', async () => {
+	test('the New and Edit dialogs of a workspace, and of a group, are alike but for Create and Save: the same required fields, no error for a missing name, which disables Create and Save and says why to screen readers, and closing discards the changes', async () => {
 		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
 		const run = async (target: SessionWorkspaceEditorTarget) => {
-			const { instantiationService, calls, notices } = createWidget(target);
+			const { instantiationService, calls, notices } = createWidget(target, [vscode]);
 			const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 			disposables.add(toDisposable(() => container.remove()));
 			const editor = disposables.add(instantiationService.createInstance(SessionWorkspaceEditor, upcastPartial<IEditorGroup>({})));
@@ -856,40 +861,52 @@ suite('SessionWorkspaceEditor', () => {
 			await editor.setInput(editorInput, undefined, {}, CancellationToken.None);
 			editor.layout(new Dimension(640, 600));
 			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
-			input.value = '  ';
-			input.dispatchEvent(new Event('input'));
-			const describedBy = input.getAttribute('aria-describedby')?.split(' ').map(id => container.querySelector(`#${id}`)?.textContent).filter(text => !!text);
-			const submit = container.querySelector<HTMLElement>('.session-workspace-editor-footer .monaco-button:not(.secondary)')!;
-			const shown = { message: container.querySelector('.session-workspace-editor-name-message')?.textContent, describedBy, invalid: input.getAttribute('aria-invalid'), submit: `${submit.textContent}${submit.classList.contains('disabled') ? ' (disabled)' : ''}` };
+			const typeName = (value: string) => {
+				input.value = value;
+				input.dispatchEvent(new Event('input'));
+			};
+			// A new workspace or group gets what an existing one has: a folder, which names the workspace, or a name
+			if (target.kind === 'new') {
+				Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === 'Add Folder...')!.click();
+				await timeout(0);
+			} else if (target.kind === 'newGroup') {
+				typeName('Release');
+			}
+			const view = () => ({
+				fields: Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-row'), row => row.hidden ? undefined : row.querySelector('.session-workspace-editor-label')?.textContent).filter(label => !!label),
+				nameRequired: input.getAttribute('aria-required'),
+				invalid: input.getAttribute('aria-invalid'),
+				// Sorted, as Windows puts Create and Save first
+				buttons: Array.from(container.querySelectorAll('.session-workspace-editor-footer .monaco-button'), button => `${button.textContent}${button.classList.contains('disabled') ? ' (disabled)' : ''}`).sort(),
+				reason: container.querySelector('.session-workspace-editor-submit-reason')?.textContent,
+			});
+			const complete = view();
+			typeName('  ');
+			const withoutName = view();
 			pickColor(container, 'Blue');
-			// The editor closes, as Close and Escape close it
+			// The editor closes, as Cancel, Close and Escape close it
 			editor.clearInput();
 			editorInput.dispose();
 			await editorInput.whenClosed();
-			return { shown, calls, notices };
+			return { complete, withoutName, calls, notices };
 		};
+		const alike = (submit: string, fields: string[], reason: string) => ({
+			complete: { fields, nameRequired: 'true', invalid: null, buttons: ['Cancel', submit], reason: '' },
+			withoutName: { fields, nameRequired: 'true', invalid: null, buttons: ['Cancel', `${submit} (disabled)`], reason },
+			calls: [],
+			notices: [],
+		});
 
 		assert.deepStrictEqual({
-			workspace: await run({ kind: 'edit', workspace: agents }),
-			group: await run({ kind: 'group', group: release }),
-			// A new workspace shows no error
-			new: await run({ kind: 'new' }),
+			newWorkspace: await run({ kind: 'new' }),
+			editWorkspace: await run({ kind: 'edit', workspace: agents }),
+			newGroup: await run({ kind: 'newGroup' }),
+			editGroup: await run({ kind: 'group', group: release }),
 		}, {
-			workspace: {
-				shown: { message: 'A workspace needs a name. It keeps the name \'Agents\' until you give it one.', describedBy: ['A workspace needs a name. It keeps the name \'Agents\' until you give it one.'], invalid: 'true', submit: 'Save (disabled)' },
-				calls: [],
-				notices: [],
-			},
-			group: {
-				shown: { message: 'A group needs a name. It keeps the name \'Release\' until you give it one.', describedBy: ['A group needs a name. It keeps the name \'Release\' until you give it one.'], invalid: 'true', submit: 'Save (disabled)' },
-				calls: [],
-				notices: [],
-			},
-			new: {
-				shown: { message: '', describedBy: [], invalid: null, submit: 'Create (disabled)' },
-				calls: [],
-				notices: [],
-			},
+			newWorkspace: alike('Create', ['Name*', 'Folders*'], 'A workspace needs a name.'),
+			editWorkspace: alike('Save', ['Name*', 'Folders*'], 'A workspace needs a name.'),
+			newGroup: alike('Create', ['Name*'], 'A group needs a name.'),
+			editGroup: alike('Save', ['Name*'], 'A group needs a name.'),
 		});
 	});
 

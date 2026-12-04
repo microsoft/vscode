@@ -35,19 +35,6 @@
 	color: var(--vscode-descriptionForeground);
 }
 
-.session-workspace-editor-message,
-.session-workspace-editor-name-message {
-	color: var(--vscode-errorForeground);
-
-	&:empty {
-		display: none;
-	}
-}
-
-.session-workspace-editor-name-message {
-	margin-top: var(--vscode-spacing-size40);
-}
-
 /* A workspace whose file is missing: what is wrong, and how to repair it */
 .session-workspace-editor-missing {
 	display: flex;
