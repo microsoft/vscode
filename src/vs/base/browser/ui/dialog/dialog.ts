@@ -415,7 +415,7 @@ export class Dialog extends Disposable {
 				}
 				if (mnemonic.key && mnemonics.get(mnemonic.key) === index) {
 					const buttonElement = button instanceof ButtonWithDropdown ? button.primaryButton.element
-						: button instanceof ButtonWithDescription ? button.element.querySelector<HTMLElement>('.monaco-button') ?? button.element
+						: button instanceof ButtonWithDescription ? button.buttonElement
 							: button.element;
 					renderButtonMnemonic(buttonElement, mnemonic);
 					buttonElement.setAttribute('aria-keyshortcuts', `Alt+${mnemonic.key.toLocaleUpperCase()}`);
