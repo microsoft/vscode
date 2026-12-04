@@ -11068,19 +11068,19 @@ suite('AgentHostChatContribution', () => {
 			]);
 			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, { languageModels });
 			const { turnPromise, collected, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables);
-			const reason = 'Auto selected gpt-5.4-mini based on combined routing signals.';
 
 			fire({
 				type: 'chat/usage',
 				session,
 				turnId,
-				usage: { model: 'gpt-5.4-mini', _meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: reason } } },
+				usage: { model: 'gpt-5.4-mini', _meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: 'Auto selected gpt-5.4-mini based on combined routing signals.' } } },
 			} as ChatAction);
 			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
 			await turnPromise;
 
+			// The routing service names the model by its id; the row names it as the footer does.
 			assert.deepStrictEqual(collected.flat().filter(part => part.kind === 'autoModeResolution'), [
-				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason } },
+				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason: 'Auto selected GPT-5.4 mini based on combined routing signals.' } },
 			]);
 		}));
 
