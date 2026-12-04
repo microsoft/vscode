@@ -960,7 +960,14 @@ export class AppearanceCombinedPanel extends AppearancePanel {
 	}
 
 	private createMore(row: AppearancePresetRow, property: AppearanceCustomizationProperty, section: HTMLElement, label: string, hover: string): HTMLButtonElement {
-		const more = row.addButton(label, hover, 'appearance-more', () => this.toggle(property));
+		const more = row.addButton(label, hover, 'appearance-more', e => {
+			this.toggle(property);
+			// After a click, typing and the OS emoji picker go to the search; from the keyboard (a click with no click
+			// count), focus stays on the disclosure button
+			if (e.detail > 0 && this.expanded === 'icon') {
+				this.search?.focus();
+			}
+		});
 		appendIcon(more, Codicon.ellipsis);
 		more.setAttribute('aria-controls', section.id);
 		return more;

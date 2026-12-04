@@ -1059,7 +1059,7 @@ suite('AppearanceCustomization', () => {
 			});
 		});
 
-		test('More expands one section at a time below the rows, and Up and Down move between the rows and into the section', () => {
+		test('More expands one section at a time below the rows, a click on More Icons focuses its search, and Up and Down move between the rows and into the section', () => {
 			const { openMenu, query, colorRow, iconRow, more, sections, focused } = combined({ appearance: { icon: undefined, color: '#123456' } });
 			const menu = openMenu();
 			menu.trigger(0);
@@ -1080,22 +1080,26 @@ suite('AppearanceCustomization', () => {
 			const outOfColor = focused();
 
 			click(more('icon')!, true);
-			const icon = { ...sections(), search: !!query('.icon-select-input-container input') };
+			const icon = { ...sections(), search: !!query('.icon-select-input-container input'), focused: focused() };
 			press(iconRow()[0], 'ArrowDown', 40);
 			const intoIcon = focused();
 			press(query('.icon-select-input-container input')!, 'ArrowUp', 38);
 			const outOfIcon = focused();
 
 			click(more('icon')!, true);
-			const collapsed = sections();
+			const collapsed = { ...sections(), focused: focused() };
+			// From the keyboard, focus stays on the disclosure button
+			click(more('icon')!);
+			const keyboard = { iconExpanded: sections().iconExpanded, focused: focused() };
 			menu.dispose();
-			assert.deepStrictEqual({ opened, down, up, downFromMore, color, intoColor, outOfColor, icon, intoIcon, outOfIcon, collapsed }, {
+			assert.deepStrictEqual({ opened, down, up, downFromMore, color, intoColor, outOfColor, icon, intoIcon, outOfIcon, collapsed, keyboard }, {
 				opened: 'color 0', down: 'icon 2', up: 'color 2', downFromMore: 'icon 9',
 				color: { divider: true, color: true, icon: false, colorExpanded: 'true', iconExpanded: 'false', hex: '#123456' },
 				intoColor: 'hex', outOfColor: 'icon 0',
-				icon: { divider: true, color: false, icon: true, colorExpanded: 'false', iconExpanded: 'true', search: true },
+				icon: { divider: true, color: false, icon: true, colorExpanded: 'false', iconExpanded: 'true', search: true, focused: 'search' },
 				intoIcon: 'search', outOfIcon: 'icon 0',
-				collapsed: { divider: false, color: false, icon: false, colorExpanded: 'false', iconExpanded: 'false' },
+				collapsed: { divider: false, color: false, icon: false, colorExpanded: 'false', iconExpanded: 'false', focused: 'icon 9' },
+				keyboard: { iconExpanded: 'true', focused: 'icon 9' },
 			});
 		});
 
@@ -1157,7 +1161,7 @@ suite('AppearanceCustomization', () => {
 		});
 
 		test('a native Appearance item opens the combined panel on its own; the icon entry point focuses the icon row, and Escape returns to the target', async () => {
-			const { controller, options, target, panel, iconRow, more, sections, focused, summaries } = combined();
+			const { controller, options, target, panel, more, sections, focused, summaries } = combined();
 			const [action] = controller.createMenuActions(() => options).map(action => store.add(action));
 			await action.run();
 			const fromMenu = { property: panel()?.dataset.appearanceProperty, focus: focused() };
@@ -1167,14 +1171,14 @@ suite('AppearanceCustomization', () => {
 			store.add(controller.show({ ...options, initialControl: 'icon' }));
 			const fromIcon = focused();
 			click(more('icon')!, true);
-			const expanded = { ...sections(), open: !!panel(), focusInRow: iconRow().includes(dom.getActiveElement() as HTMLButtonElement) };
+			const expanded = { ...sections(), open: !!panel(), focus: focused() };
 			press(panel()!, 'Escape', 27);
 			assert.deepStrictEqual({ fromMenu, afterMenu, fromIcon, expanded, open: !!panel(), focus: dom.getActiveElement() === target, summaries: summaries.map(summary => summary.layout) }, {
 				// With the default appearance, focus starts on the checked Reset to Default of the row
 				fromMenu: { property: 'combined', focus: `color ${palette.length}` },
 				afterMenu: { open: false, focus: true },
 				fromIcon: `icon ${presetIcons.length}`,
-				expanded: { divider: true, color: false, icon: true, colorExpanded: 'false', iconExpanded: 'true', open: true, focusInRow: true },
+				expanded: { divider: true, color: false, icon: true, colorExpanded: 'false', iconExpanded: 'true', open: true, focus: 'search' },
 				open: false, focus: true, summaries: ['combined', 'combined'],
 			});
 		});
