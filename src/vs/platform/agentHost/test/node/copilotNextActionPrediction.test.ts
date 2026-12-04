@@ -450,6 +450,27 @@ suite('CopilotNextActionPrediction', () => {
 		}
 	});
 
+	test('a message sent while a steer is being edited, not from it, ends the edit first: the runtime would count it as the steer\'s', async () => {
+		const session = new FakeSession();
+		const { bridge, changed } = createBridge(session);
+		const steer = (id: string, revision: number) => changed.fire({ epoch: 1, revision, cause: 'suggested', suggestionId: id, suggestions: [suggestion(id, { kind: 'steer' })] });
+		steer('s', 1);
+		bridge.report({ suggestionId: 's', action: 'taken' });
+		// A message queued before the edit goes when the turn ends.
+		await bridge.beforeSend(undefined);
+		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'taken'], ['s', 'dismissed']]);
+		assert.strictEqual(bridge.beforeSend(undefined), undefined);
+		// The edited steer's own send keeps it, and an edit the window cleared itself isn't ended again.
+		steer('s2', 2);
+		bridge.report({ suggestionId: 's2', action: 'taken' });
+		assert.strictEqual(bridge.beforeSend({ id: 's2' }), undefined);
+		steer('s3', 3);
+		bridge.report({ suggestionId: 's3', action: 'taken' });
+		bridge.report({ suggestionId: 's3', action: 'dismissed' });
+		assert.strictEqual(bridge.beforeSend(undefined), undefined);
+		assert.deepStrictEqual(session.reports.slice(2).map(r => [r.suggestionId, r.action]), [['s2', 'taken'], ['s3', 'taken'], ['s3', 'dismissed']]);
+	});
+
 	test('a window without its own grant cannot forward ordinary chat drafts or a reconnect draft', () => {
 		const session = new FakeSession();
 		const hub = disposables.add(new CopilotNextActionPredictionHub());

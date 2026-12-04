@@ -19999,7 +19999,10 @@ Use the attached image as context.
 			});
 			await session.send('Run the tests', undefined, 'turn-1', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { id: 'r', acceptedChars: 4 });
 			await session.sendSteering({ id: 'steer-1', message: { text: 'Only the parser', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's' } } });
-			assert.deepStrictEqual(order, ['taken r 4', 'send ', 'taken s undefined', 'send ']);
+			// The runtime doesn't count a message a person didn't send, so it neither reports nor ends a take.
+			await session.send('Continue', undefined, 'turn-2', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'system', undefined, { id: 'r2' });
+			await session.sendSteering({ id: 'steer-2', message: { text: 'And the lexer', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's2' } } }, undefined, { kind: 'automation', id: 'nightly' });
+			assert.deepStrictEqual(order, ['taken r 4', 'send ', 'taken s undefined', 'send ', 'send ', 'send ']);
 		});
 
 		test('a Next Action Prediction setting the user resets mid-session is cleared with null, and nothing is written at launch', async () => {

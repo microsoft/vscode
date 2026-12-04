@@ -216,8 +216,11 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private _focusedAt: (clientId: string) => number | undefined = () => undefined;
 
 	private readonly _used = new Map<string, Promise<unknown>>();
-	/** The suggestion a client last reported `taken`, until the next send: the runtime attributes that message to it. */
-	private _taken: string | undefined;
+	/**
+	 * The suggestion a client last reported `taken`, until the next send: the runtime attributes that message to it, and
+	 * counts any next message as the send of a steer taken to edit.
+	 */
+	private _taken: { readonly id: string; readonly steer: boolean } | undefined;
 	/** The agent's questions the runtime said it answers itself (`pendingAutoAnswer`), by tool call id: since when. */
 	private readonly _autoAnswered = new Map<string, number>();
 	private _autoAnswerTimeoutMs: number | undefined;
@@ -438,7 +441,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (r.action === 'used' && requestId) {
 			this._used.set(requestId, p);
 		} else if (r.action === 'taken') {
-			this._taken = r.suggestionId;
+			this._taken = { id: r.suggestionId, steer: this._snapshot.suggestions.some(s => s.id === r.suggestionId && s.kind === 'steer') };
+		} else if (r.action === 'dismissed' && r.suggestionId === this._taken?.id) {
+			this._taken = undefined;
 		}
 	}
 
@@ -450,17 +455,24 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	/**
 	 * Called right before each message the host sends the runtime. For one sent from a suggestion the user took, `taken`
 	 * reaches the runtime first, unless a client reported that take since the last send (a steer taken to edit), and the
-	 * runtime attributes the message to it. Resolves once reported, or after a second; undefined when there is nothing to
-	 * wait for.
+	 * runtime attributes the message to it. A message that isn't from a steer still being edited, such as one queued
+	 * before it, ends that edit first: the runtime would count it as the steer's send. Resolves once reported, or after a
+	 * second; undefined when there is nothing to wait for.
 	 */
 	beforeSend(take: INextActionSuggestionTake | undefined): Promise<void> | undefined {
 		const taken = this._taken;
 		this._taken = undefined;
-		if (!take || take.id === taken) {
+		if (take && take.id === taken?.id) {
 			return undefined;
 		}
-		const report = this._reportInteraction({ suggestionId: take.id, action: 'taken', ...(take.acceptedChars !== undefined ? { acceptedChars: take.acceptedChars } : {}) });
-		return raceTimeout(report, ATTRIBUTION_REPORT_TIMEOUT_MS).then(() => undefined);
+		const reports: Promise<unknown>[] = [];
+		if (taken?.steer) {
+			reports.push(this._reportInteraction({ suggestionId: taken.id, action: 'dismissed' }));
+		}
+		if (take) {
+			reports.push(this._reportInteraction({ suggestionId: take.id, action: 'taken', ...(take.acceptedChars !== undefined ? { acceptedChars: take.acceptedChars } : {}) }));
+		}
+		return reports.length ? raceTimeout(Promise.all(reports), ATTRIBUTION_REPORT_TIMEOUT_MS).then(() => undefined) : undefined;
 	}
 
 	/** Answer handlers await this before returning, so `used` reaches the runtime first; it gives up after a second. */

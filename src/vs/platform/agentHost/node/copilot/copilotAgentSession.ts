@@ -8189,7 +8189,8 @@ export class CopilotAgentSession extends Disposable {
 					// The message is still recorded as the user sent it.
 					const sdkPrompt = this._withPromptContextFallback(prompt);
 					const sent = sdkPrompt !== prompt ? { prompt: sdkPrompt, displayPrompt: displayPrompt ?? prompt } : { prompt, ...(displayPrompt ? { displayPrompt } : {}) };
-					const reported = this._nextActionPrediction?.beforeSend(nextActionSuggestion);
+					// Next Action Prediction counts only a person's messages.
+					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(nextActionSuggestion) : undefined;
 					if (reported) {
 						await reported;
 					}
@@ -8945,7 +8946,7 @@ export class CopilotAgentSession extends Disposable {
 						this._logService.info(`[Copilot:${this.sessionId}] Steering message was withdrawn or cleared before it was sent: id=${steeringMessage.id}`);
 						return undefined;
 					}
-					const reported = this._nextActionPrediction?.beforeSend(readNextActionSuggestion(steeringMessage.message._meta));
+					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(readNextActionSuggestion(steeringMessage.message._meta)) : undefined;
 					if (reported) {
 						await reported;
 						if (this._pendingSteeringFlips.get(steeringMessage.id) !== pending) {
