@@ -225,6 +225,69 @@ suite('AgentHostClientForwarding', () => {
 		});
 	});
 
+	test('starts the client\'s keyboxd before describing it, only when GnuPG uses it, as forwarded connections cannot start it', async () => {
+		const logs: string[] = [];
+		const logService = new class extends NullLogService {
+			override warn(message: string): void {
+				logs.push(`warn: ${message}`);
+			}
+		}();
+		let commonConf = '';
+		const noKeyboxd = { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('gpg-connect-agent: error sending standard options: No Keybox daemon running\n') };
+		const keyboxdResults: IClientForwardingHostCommandResult[] = [{ code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }, noKeyboxd, noKeyboxd];
+		const events: unknown[] = [];
+		const host = new class extends mock<IClientForwardingHost>() {
+			override readonly platform = 'linux';
+			override readonly environment = {};
+			override async readFile() {
+				return Buffer.from(commonConf);
+			}
+			override async run(command: string, args: readonly string[]): Promise<IClientForwardingHostCommandResult | undefined> {
+				if (command === 'gpgconf') {
+					return { code: 0, stdout: Buffer.from('homedir:/home/user/.gnupg\nagent-extra-socket:/run/user/1000/gnupg/S.gpg-agent.extra\nkeyboxd-socket:/run/user/1000/gnupg/S.keyboxd\n'), stderr: Buffer.alloc(0) };
+				}
+				events.push([command, ...args].join(' '));
+				if (args[0] !== '--keyboxd') {
+					return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+				}
+				await timeout(0);
+				const result = keyboxdResults.shift();
+				events.push(`keyboxd started with exit code ${result?.code}`);
+				return result;
+			}
+		}();
+		const service = store.add(new class extends AgentHostClientForwardingMainService {
+			protected override _getHost() {
+				return Promise.resolve(host);
+			}
+		}(new TestConfigurationService(), new class extends mock<INativeEnvironmentService>() { }(), logService));
+		events.push(await service.describe());
+		commonConf = 'use-keyboxd\n';
+		for (let i = 0; i < 3; i++) {
+			events.push(await service.describe());
+		}
+		assert.deepStrictEqual({ events, logs }, {
+			events: [
+				'gpg-connect-agent updatestartuptty /bye',
+				{ sshAgent: false, gpgAgent: true, keyboxd: false },
+				'gpg-connect-agent updatestartuptty /bye',
+				'gpg-connect-agent --keyboxd /bye',
+				'keyboxd started with exit code 0',
+				{ sshAgent: false, gpgAgent: true, keyboxd: true },
+				'gpg-connect-agent updatestartuptty /bye',
+				'gpg-connect-agent --keyboxd /bye',
+				'keyboxd started with exit code 1',
+				{ sshAgent: false, gpgAgent: true, keyboxd: true },
+				'gpg-connect-agent updatestartuptty /bye',
+				'gpg-connect-agent --keyboxd /bye',
+				'keyboxd started with exit code 1',
+				{ sshAgent: false, gpgAgent: true, keyboxd: true },
+			],
+			// Once until the reason changes or connecting to it succeeds, as each client that connects describes it.
+			logs: ['warn: [AgentHostClientForwarding] Failed to start the keyboxd to forward: gpg-connect-agent --keyboxd failed with exit code 1: gpg-connect-agent: error sending standard options: No Keybox daemon running'],
+		});
+	});
+
 	test('forwards what clients offer to the processes the agent host starts, which get the environment before a client connects', async () => {
 		const folder = await mkdtemp(join(tmpdir(), 'vscode-ah-fwd-test-'));
 		// Isolated from the machine's Git configuration, whose helpers could prompt.
