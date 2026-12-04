@@ -60,6 +60,7 @@ import { IAgentHostProxyResolver } from '../../../node/agentHostProxyResolver.js
 import { IAgentSdkDownloader } from '../../../node/agentSdkDownloader.js';
 import { CodexAgent, toCodexModelSelectionId } from '../../../node/codex/codexAgent.js';
 import { CodexAppServerClient, type ICodexAppServerTransport } from '../../../node/codex/codexAppServerClient.js';
+import { mapAgentMessageDelta } from '../../../node/codex/codexMapAppServerEvents.js';
 import { CodexSubagentTurnTracker } from '../../../node/codex/codexSubagentTurnTracker.js';
 import { CodexTurnDiffTracker } from '../../../node/codex/codexTurnDiffTracker.js';
 import { ICodexProxyService } from '../../../node/codex/codexProxyService.js';
@@ -5697,6 +5698,7 @@ async function startNativeTurn(disposables: Pick<DisposableStore, 'add'>, id: st
 	peer.disposables.add(connection.client.onNotification('turn/completed', params => agent['_dispatchTurnCompleted'](params)));
 	peer.disposables.add(connection.client.onNotification('item/started', params => agent['_dispatchByThread'](params.threadId, session => agent['_handleItemStarted'](session, params))));
 	peer.disposables.add(connection.client.onNotification('item/completed', params => agent['_dispatchItemCompleted'](params)));
+	peer.disposables.add(connection.client.onNotification('item/agentMessage/delta', params => agent['_dispatchByThread'](params.threadId, session => mapAgentMessageDelta(session.mapState, agent['_withHostTurnId'](session, params)))));
 	const session = AgentSession.uri('codex', id);
 	const chat = URI.parse(buildDefaultChatUri(session));
 	const folder = URI.file(`/workspace/${id}`);
@@ -5878,6 +5880,47 @@ suite('CodexAgent early subagent events', () => {
 			completed: 1,
 			resumed: [{ toolCallId: harness.started.toolCallId, message: { text: 'Edit the file', origin: { kind: MessageKind.User } } }],
 		});
+	});
+
+	test('keeps a buffered subagent reply in its original visible turn', async () => {
+		const harness = await startCompletedChild('buffered-child-reply');
+		const threadId = harness.childThreadId;
+		const turnId = 'child-turn-2';
+		harness.startTurn(turnId);
+		harness.startUserMessage(turnId, 'assignment', 'Run the command');
+		await timeout(0);
+		harness.signals.length = 0;
+
+		const command = {
+			type: 'commandExecution', id: 'cmd', command: 'echo old', cwd: harness.folder.fsPath, processId: null,
+			source: 'agent', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null,
+		};
+		harness.peer.push({ method: 'item/started', params: { threadId, turnId, startedAtMs: 0, item: command } });
+		harness.startAgentMessage(turnId, 'old-reply', 'Old reply:');
+		harness.peer.push({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'old-reply', delta: ' streamed text' } });
+		harness.startUserMessage(turnId, 'follow-up', 'Follow up');
+		harness.startAgentMessage(turnId, 'new-reply', 'New reply');
+		harness.peer.push({ method: 'item/completed', params: { threadId, turnId, completedAtMs: 1, item: { ...command, status: 'completed', aggregatedOutput: 'old\n', exitCode: 0, durationMs: 1 } } });
+		await timeout(0);
+
+		const events = harness.signals.flatMap(signal => {
+			if (signal.kind === 'subagent_completed' || signal.kind === 'subagent_resumed') {
+				return [signal.kind];
+			}
+			if (signal.kind !== 'action' || !signal.parentToolCallId) {
+				return [];
+			}
+			const { action } = signal;
+			if (action.type === ActionType.ChatToolCallComplete) {
+				return ['tool complete'];
+			}
+			if (action.type === ActionType.ChatDelta) {
+				return [action.content];
+			}
+			return action.type === ActionType.ChatResponsePart && action.part.kind === ResponsePartKind.Markdown
+				? [action.part.content.trim()] : [];
+		});
+		assert.deepStrictEqual(events, ['tool complete', 'Old reply:', ' streamed text', 'subagent_completed', 'subagent_resumed', 'New reply']);
 	});
 
 	test('keeps subagent usage and model calls with their visible turns across a queued follow-up', async () => {

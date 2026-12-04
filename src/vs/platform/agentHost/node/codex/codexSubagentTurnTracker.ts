@@ -12,7 +12,7 @@ export type CodexSubagentTurnEvent =
 	| { readonly kind: 'completed' };
 
 type PendingSubagentEvent =
-	| { readonly kind: 'message'; readonly text: string }
+	| { readonly kind: 'message'; readonly text: string; readonly beforeMessageActions: readonly (SessionAction | ChatAction)[] }
 	| { readonly kind: 'action'; readonly action: SessionAction | ChatAction; readonly modelCallId?: string };
 
 /**
@@ -36,14 +36,16 @@ export class CodexSubagentTurnTracker {
 	 * Native user-message delivery, rather than the parent's send tool, starts a visible child turn.
 	 * Returns `undefined` for the skipped opening echo, or the published events (possibly none while
 	 * an open tool still blocks the new turn) when the follow-up is accepted.
+	 * Actions already buffered for the preceding visible turn are released immediately before
+	 * that turn closes and the follow-up turn opens.
 	 */
-	onUserMessage(text: string): readonly CodexSubagentTurnEvent[] | undefined {
+	onUserMessage(text: string, beforeMessageActions: readonly (SessionAction | ChatAction)[] = []): readonly CodexSubagentTurnEvent[] | undefined {
 		const initialPromptToSkip = this._initialPromptToSkip;
 		this._initialPromptToSkip = undefined;
 		if (initialPromptToSkip !== undefined && initialPromptToSkip === text) {
 			return undefined;
 		}
-		this._pendingEvents.push({ kind: 'message', text });
+		this._pendingEvents.push({ kind: 'message', text, beforeMessageActions: [...beforeMessageActions] });
 		return this._flush();
 	}
 
@@ -92,6 +94,9 @@ export class CodexSubagentTurnTracker {
 				}
 				events.push(event);
 				continue;
+			}
+			for (const action of event.beforeMessageActions) {
+				events.push({ kind: 'action', action });
 			}
 			if (this._active) {
 				events.push({ kind: 'completed' });

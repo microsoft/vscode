@@ -3480,8 +3480,11 @@ export class CodexAgent extends Disposable implements IAgent {
 		const subagent = session.threadId ? this._subagentsByThreadId.get(session.threadId) : undefined;
 		if (subagent) {
 			const prompt = parseCodexDelegation(text)?.input ?? text;
-			const events = subagent.turnTracker.onUserMessage(prompt);
+			// Keep replies buffered before this prompt on the preceding visible turn.
+			const deferredResponseActions = subagent.session.mapState.deferredResponseActions;
+			const events = subagent.turnTracker.onUserMessage(prompt, deferredResponseActions);
 			if (events !== undefined) {
+				deferredResponseActions.length = 0;
 				// Later usage may be mapped while the follow-up still waits for an open tool.
 				subagent.session.mapState.turnTokenUsageBaseline = undefined;
 				this._publishSubagentTurnEvents(subagent, events);
