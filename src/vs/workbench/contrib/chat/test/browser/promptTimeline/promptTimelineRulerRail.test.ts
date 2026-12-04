@@ -12,6 +12,43 @@ import { PromptTimelineRulerRail } from '../../../browser/promptTimeline/promptT
 suite('PromptTimelineRulerRail', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('collapses shortly after the pointer leaves instead of using the scroll linger', async () => {
+		const rail = store.add(new PromptTimelineRulerRail());
+		document.body.appendChild(rail.domNode);
+		store.add(toDisposable(() => rail.domNode.remove()));
+		rail.setTicks([{
+			requestId: '0',
+			allRequestIds: ['0'],
+			text: 'Prompt',
+			ariaLabel: 'Prompt',
+			timestamp: 0,
+			count: 1,
+		}]);
+		const marks = rail.domNode.querySelector('.prompt-timeline-ruler-marks')!;
+		marks.dispatchEvent(new MouseEvent('mouseenter', { clientY: 10 }));
+		marks.dispatchEvent(new MouseEvent('mouseleave'));
+		await new Promise(resolve => setTimeout(resolve, 250));
+
+		assert.deepStrictEqual({ engaged: rail.domNode.classList.contains('engaged') }, { engaged: false });
+	});
+
+	test('shows the ruler when hovering the scrollbar lane', () => {
+		const rail = store.add(new PromptTimelineRulerRail());
+		document.body.appendChild(rail.domNode);
+		store.add(toDisposable(() => rail.domNode.remove()));
+		rail.setTicks([{
+			requestId: '0',
+			allRequestIds: ['0'],
+			text: 'Prompt',
+			ariaLabel: 'Prompt',
+			timestamp: 0,
+			count: 1,
+		}]);
+		rail.domNode.dispatchEvent(new MouseEvent('mouseenter', { clientY: 10 }));
+
+		assert.deepStrictEqual({ engaged: rail.domNode.classList.contains('engaged') }, { engaged: true });
+	});
+
 	test('preserves unchanged mark content and keyboard focus while updating diff stats', () => {
 		const rail = store.add(new PromptTimelineRulerRail());
 		document.body.appendChild(rail.domNode);
