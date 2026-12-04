@@ -166,6 +166,7 @@ export const defaultExtensionConfig: MermaidExtensionConfig = {
 	showControls: ShowControlsMode.OnHoverOrFocus,
 	resizable: true,
 	maxHeight: '',
+	interactiveEditing: false,
 };
 
 export function loadExtensionConfig(): MermaidExtensionConfig {
