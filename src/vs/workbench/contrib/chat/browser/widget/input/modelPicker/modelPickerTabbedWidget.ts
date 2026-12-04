@@ -1412,7 +1412,7 @@ export class TabbedModelPicker extends Disposable {
 		const hasDetails = (!isHydraFusionModel(model) || !!ownTierLabel) && !fusionWithoutConfiguration;
 		// A router's warning, or else its description, is shown on the row as well as in its details: as a
 		// second line in its tab, and in the tooltip of a search result, which stays on one line.
-		const fileDescription = model.metadata.detailsResource ? model.metadata.tooltip : undefined;
+		const fileDescription = isModelRouter(model) ? model.metadata.tooltip : undefined;
 		const fileLine = getModelRouterWarning(model) ?? fileDescription;
 		const descriptionLine = providerLabel ? undefined : fileLine;
 		return {
@@ -1525,12 +1525,12 @@ export class TabbedModelPicker extends Disposable {
 		const cardOptions: IModelCardOptions = {
 			model,
 			// A model router's details also list its routes, say whether it switches between them, and link to where it is changed.
-			renderAdditionalSections: routerFile
+			renderAdditionalSections: isModelRouter(model)
 				? card => this.instantiationService.createInstance(ModelRouterDetails, card, {
 					routes: model.metadata.modelRouterRoutes ?? [],
 					switching: model.metadata.modelRouterSwitching,
 					definitionFile: routerFile,
-					editRouter: editModelRouter && (() => editModelRouter(routerFile)),
+					editRouter: editModelRouter && routerFile && (() => editModelRouter(routerFile)),
 					onWillOpenDefinitionFile: () => this.hide(),
 				})
 				: undefined,

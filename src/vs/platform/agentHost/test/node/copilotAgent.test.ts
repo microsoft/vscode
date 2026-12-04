@@ -164,7 +164,9 @@ import { getCopilotAutoTier, getCopilotCustomAgents, getCopilotAgentSelectionNam
 import { getSdkCustomAgentName } from '../../node/copilot/copilotPluginConverters.js';
 import { autoModeTiers, getAdvertisedAutoModeTierSupport, setAdvertisedAutoModeTiers } from '../../common/autoModeTiers.js';
 import { modelConfigurationSourceKey } from '../../common/agentModelConfiguration.js';
+import { MODEL_ROUTER_MODEL_SOURCE_FORMAT, readModelRouterDescription } from '../../common/modelRouter.js';
 import { ModelRouterEnabledConfigKey } from '../../common/modelRouterConfig.js';
+import { modelRouterFileModelId } from '../../node/copilot/copilotModelRouterCatalog.js';
 import { ShellManager } from '../../node/copilot/copilotShellTools.js';
 import { registerPendingEditContentProvider } from '../../node/copilot/pendingEditContentStore.js';
 import { SessionDatabase } from '../../node/sessionDatabase.js';
@@ -4222,6 +4224,36 @@ suite('CopilotAgent', () => {
 			registered: [[sourceModel.id]],
 			listedWhileDraining: false,
 			reselect: 'modelSourceUnavailable',
+		});
+	});
+
+	test('a model router a client registers as a model source is listed under its own model id, after the host\'s routers', async () => {
+		const userHome = URI.file('/registered-router-home');
+		const fileService = createInMemoryFileService(disposables, Schemas.file);
+		const router = (description: string) => `version: 1\ndescription: ${description}\nroutes:\n  - model: model-a\n    when: A.\n  - model: model-b\n    when: B.\n`;
+		await fileService.writeFile(joinPath(userHome, '.agents', 'model-routers', 'daily.model-router.yaml'), VSBuffer.fromString(router('On the host.')));
+		const client = new TestCopilotClient([], [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }]);
+		const agent = createTestAgent(disposables, { copilotClient: client, sessionDataService: disposables.add(new TestSessionDataService()), rootConfig: { [ModelRouterEnabledConfigKey]: true }, userHome, fileService });
+		afterTest(() => disposeAgent(agent));
+		await agent.authenticate('https://api.github.com', 'token');
+		await agent.refreshModels();
+		const source = (name: string, draining?: boolean) => ({ id: `routers/${name}`, format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: `${name}.model-router.yaml`, content: router('From a client.') }, ...(draining ? { draining } : {}) });
+		const routers = () => agent.models.get().filter(model => readModelRouterDescription(model) !== undefined).map(model => [model.id, readModelRouterDescription(model), model.modelSourceId]);
+
+		agent.setModelSources([source('daily'), source('review')]);
+		const dailyId = modelRouterFileModelId({ name: 'daily', modelSourceId: 'routers/daily' });
+		const reviewId = modelRouterFileModelId({ name: 'review', modelSourceId: 'routers/review' });
+		await waitForState(agent.models, models => models.some(model => model.id === reviewId));
+		const registered = routers();
+		// The source's last contributor left: it routes no new turn, and holds up no running one.
+		agent.setModelSources([source('daily'), source('review', true)]);
+		await waitForState(agent.models, models => !models.some(model => model.id === reviewId));
+		await agent.whenModelSourceIdle('routers/review', CancellationToken.None);
+
+		assert.deepStrictEqual({ registered, draining: routers() }, {
+			// The client's `daily` does not take the id of the host's own `daily`.
+			registered: [['model-router:daily', 'On the host.', undefined], [dailyId, 'From a client.', 'routers/daily'], [reviewId, 'From a client.', 'routers/review']],
+			draining: [['model-router:daily', 'On the host.', undefined], [dailyId, 'From a client.', 'routers/daily']],
 		});
 	});
 
@@ -25181,6 +25213,54 @@ suite('CopilotAgent', () => {
 					launches: { guidanceInSystemPrompt: false, resumed: 1 },
 					sends: [7, 1],
 				});
+			});
+
+			test('a router a client registered holds its model source while a turn it routed runs, and fails a turn once it is gone', async () => {
+				const h = await createRoutedAgent('router-registered');
+				await h.agent.chats.warmChat!(h.chat, h.context);
+				const source = { id: 'laptop/team', format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'team.model-router.yaml', content: routerFile('Plan on the laptop.') } };
+				const modelId = modelRouterFileModelId({ name: 'team', modelSourceId: source.id });
+				h.agent.setModelSources([source]);
+				const routed = await h.send('turn-1', modelId.slice('model-router:'.length));
+				// The window that registered the router left while the turn runs: the host removes the source once the turn ends.
+				h.agent.setModelSources([{ ...source, draining: true }]);
+				let idle = false;
+				const whenIdle = h.agent.whenModelSourceIdle(source.id, CancellationToken.None).then(() => { idle = true; });
+				await new Promise(resolve => setTimeout(resolve, 0));
+				const idleWhileRunning = idle;
+				h.sdkSessions.at(-1)!.emit({ id: 'idle', timestamp: '2025-01-01T00:00:00.000Z', parentId: null, type: 'session.idle', data: {} } as SessionEventPayload<'session.idle'>);
+				await whenIdle;
+				h.agent.setModelSources([]);
+				const afterRemoval = await h.agent.resolveTurnModel(h.chat, { turnId: 'turn-2', selection: { id: modelId }, text: 'build it', previousTurns: [] }, h.context, CancellationToken.None)
+					.then(() => 'routed', (error: Error) => getErrorCode(error));
+				// The same turn on a router of the host that is gone keeps the chat's model, as before.
+				const hostRouterGone = await h.agent.resolveTurnModel(h.chat, { turnId: 'turn-3', selection: { id: 'model-router:gone' }, text: 'build it', previousTurns: [] }, h.context, CancellationToken.None);
+				assert.deepStrictEqual({
+					told: routed.told, idleWhileRunning, afterRemoval, hostRouterGone: hostRouterGone.selection,
+					formats: h.agent.getDescriptor().capabilities?.modelSourceRegistration?.formats.map(info => info.format),
+				}, {
+					told: 'Plan on the laptop.', idleWhileRunning: false, afterRemoval: 'modelSourceUnavailable', hostRouterGone: undefined,
+					// Advertised because routers are turned on for this host.
+					formats: ['code.visualstudio.com/byok-endpoints@1', 'code.visualstudio.com/model-router@1'],
+				});
+			});
+
+			test('a router a client registered that is gone fails a turn before the models are listed, and one that leaves meanwhile fails it afterwards', async () => {
+				const modelsListed = new DeferredPromise<void>();
+				const h = await createRoutedAgent('router-registered-leaves', modelsListed.p);
+				const source = { id: 'laptop/team', format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'team.model-router.yaml', content: routerFile('Plan on the laptop.') } };
+				const modelId = modelRouterFileModelId({ name: 'team', modelSourceId: source.id });
+				const route = (turnId: string) => h.agent.resolveTurnModel(h.chat, { turnId, selection: { id: modelId }, text: 'build it', previousTurns: [] }, h.context, CancellationToken.None)
+					.then(() => 'routed', (error: Error) => getErrorCode(error));
+				// The host is still listing its models, which a turn whose router is gone does not wait for.
+				const gone = await raceTimeout(route('turn-1'), 100) ?? 'waited for the models';
+				h.agent.setModelSources([source]);
+				const leaving = route('turn-2');
+				// Routing has found the router and waits for the models. The router's window leaves before they are listed.
+				await timeout(50);
+				h.agent.setModelSources([]);
+				modelsListed.complete();
+				assert.deepStrictEqual({ gone, leaving: await leaving }, { gone: 'modelSourceUnavailable', leaving: 'modelSourceUnavailable' });
 			});
 		});
 

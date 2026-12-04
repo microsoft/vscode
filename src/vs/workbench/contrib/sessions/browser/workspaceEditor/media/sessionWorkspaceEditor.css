@@ -90,27 +90,75 @@
 	}
 }
 
-/* Icon: the workspace's icon, which opens the icon picker, and what it is for */
-.session-workspace-editor-icon-container {
+/* Name: the icon button, then the name, in one field with the input's border, focus ring and error border */
+.monaco-inputbox.session-workspace-editor-name-field {
 	display: flex;
-	align-items: center;
-	gap: var(--vscode-spacing-size40);
+
+	> .ibwrapper {
+		flex: 1;
+		min-width: 0;
+	}
 }
 
-.session-workspace-editor-icon {
+/* Icon and Color: squares at the start of the Name field, each with a line after it. Each is 24px square inside its line, a text field's height inside its border, as aspect-ratio cannot follow the height the row stretches it to */
+.session-workspace-editor-icon,
+.session-workspace-editor-color-button {
 	display: inline-flex;
-	padding: var(--vscode-spacing-size20);
-	border-radius: var(--vscode-cornerRadius-small);
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	align-self: stretch;
+	box-sizing: border-box;
+	width: calc(var(--vscode-spacing-size240) + var(--vscode-strokeThickness));
+	min-height: var(--vscode-spacing-size240);
+	border-inline-end: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, var(--vscode-menu-separatorBackground, transparent)));
 	cursor: pointer;
 
-	&:hover {
+	&:hover,
+	&[aria-expanded='true'] {
 		background-color: var(--vscode-toolbar-hoverBackground);
-		outline: var(--vscode-strokeThickness) dashed var(--vscode-toolbar-hoverOutline);
 	}
 
 	&:focus-visible {
 		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		outline-offset: calc(-1 * var(--vscode-strokeThickness));
 	}
+}
+
+.session-workspace-editor-icon {
+	border-start-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+	border-end-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+}
+
+/* The color button, and the popup of the colors while it is open */
+.session-workspace-editor-color-anchor {
+	display: flex;
+	flex-shrink: 0;
+	align-self: stretch;
+}
+
+.session-workspace-editor-colors {
+	padding: var(--vscode-spacing-size60);
+	border: var(--vscode-strokeThickness) solid var(--vscode-menu-border, var(--vscode-widget-border, transparent));
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-menu-background);
+	color: var(--vscode-menu-foreground);
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow);
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-colors {
+	border-color: var(--vscode-contrastBorder);
+	box-shadow: none;
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) :is(.session-workspace-editor-icon, .session-workspace-editor-color-button):not(:focus-visible, [aria-expanded='true']):hover {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-color-button:not(:focus-visible)[aria-expanded='true'] {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
 
 /* Color: the swatches, the custom color last among them */
@@ -156,6 +204,15 @@
 	}
 }
 
+/* A custom color's dot, on its swatch and on the color button, ringed so that any color shows */
+.session-workspace-editor-custom-dot {
+	box-sizing: border-box;
+	width: 8px;
+	height: 8px;
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-descriptionForeground));
+	border-radius: var(--vscode-cornerRadius-circle);
+}
+
 /* The custom color, a split button: one box around its dot, a swatch, and the palette, with a line between them */
 .session-workspace-editor-custom-split {
 	display: inline-flex;
@@ -173,14 +230,6 @@
 	> .session-workspace-editor-swatch.custom {
 		border-start-end-radius: 0;
 		border-end-end-radius: 0;
-	}
-
-	.session-workspace-editor-custom-dot {
-		box-sizing: border-box;
-		width: 8px;
-		height: 8px;
-		border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-descriptionForeground));
-		border-radius: var(--vscode-cornerRadius-circle);
 	}
 
 	> .session-workspace-editor-custom-palette {
