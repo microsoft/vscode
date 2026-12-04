@@ -12,9 +12,6 @@ const _allApiProposals = {
 	agentEditorComments: {
 		proposal: 'https://raw.githubusercontent.com/microsoft/vscode/main/src/vscode-dts/vscode.proposed.agentEditorComments.d.ts',
 	},
-	agentSessionsWorkspace: {
-		proposal: 'https://raw.githubusercontent.com/microsoft/vscode/main/src/vscode-dts/vscode.proposed.agentSessionsWorkspace.d.ts',
-	},
 	agentsWindowConfiguration: {
 		proposal: 'https://raw.githubusercontent.com/microsoft/vscode/main/src/vscode-dts/vscode.proposed.agentsWindowConfiguration.d.ts',
 	},
@@ -569,6 +566,9 @@ const _allApiProposals = {
 	},
 	workbenchMode: {
 		proposal: 'https://raw.githubusercontent.com/microsoft/vscode/main/src/vscode-dts/vscode.proposed.workbenchMode.d.ts',
+	},
+	workspaceEditUndoStops: {
+		proposal: 'https://raw.githubusercontent.com/microsoft/vscode/main/src/vscode-dts/vscode.proposed.workspaceEditUndoStops.d.ts',
 	},
 	workspaceFolderLocations: {
 		proposal: 'https://raw.githubusercontent.com/microsoft/vscode/main/src/vscode-dts/vscode.proposed.workspaceFolderLocations.d.ts',

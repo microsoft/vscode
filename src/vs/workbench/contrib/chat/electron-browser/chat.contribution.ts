@@ -14,6 +14,7 @@ import { ipcRenderer } from '../../../../base/parts/sandbox/electron-browser/glo
 import { localize } from '../../../../nls.js';
 import { registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
@@ -37,6 +38,7 @@ import '../browser/aiCustomization/copilotCanvases.contribution.js';
 import '../browser/chatManagement/modelRouters.contribution.js';
 import './codexCustomizationSettings.contribution.js';
 import './agentSessions/computerUseHelperApp.contribution.js';
+import './agentSessions/agentsMode.contribution.js';
 import './actions/chatAppWindowScreenshotActions.js';
 import { AgentSessionProviders, getAgentSessionProviderName } from '../browser/agentSessions/agentSessions.js';
 import { IAgentSessionsService } from '../browser/agentSessions/agentSessionsService.js';
@@ -54,7 +56,7 @@ import { OpenModelRoutersFolderAction } from './actions/openModelRoutersFolderAc
 import { registerChatExportZipAction } from './actions/chatExportZip.js';
 import { registerExportAgentTracesDbAction } from './actions/exportAgentTracesDb.js';
 import { registerInstallDictationModelAction } from './actions/installDictationModelAction.js';
-import { confirmSessionShutdown, getChatUnattendedRestartBlocker, getEffectiveSessionShutdownReason, shouldWarnForInFlightSessionShutdown, shouldWarnForSessionShutdown } from './chatLifecycle.js';
+import { confirmSessionShutdown, getChatUnattendedRestartBlocker, getEffectiveSessionShutdownReason, hasChatWorkThatStops, type IChatShutdownWork, shouldWarnForChatShutdown, willLocalAgentHostResumeWorkingChats } from './chatLifecycle.js';
 import { HoldToVoiceChatInChatViewAction, InlineVoiceChatAction, KeywordActivationContribution, QuickVoiceChatAction, ReadChatResponseAloud, StartVoiceChatAction, StopListeningAction, StopListeningAndSubmitAction, StopReadAloud, StopReadChatItemAloud, VoiceChatInChatViewAction } from './actions/voiceChatActions.js';
 import { AgentsLauncherAction, OpenWorkspaceInAgentsWindowAction, OpenWorkspaceInAgentsContribution, OpenAgentsWindowAction, OpenChatSessionInAgentsWindowAction, CopilotHarnessIntroductionContribution, ToggleOpenInAgentsWindowTitleBarAction, OpenWorkspaceInAgentsWindowChatTitleAction, OpenWorkspaceInAgentsWindowTitleBarAction, ResetCopilotHarnessIntroductionAction } from './agentSessions/agentSessionsActions.js';
 import { AgentsWindowInvitationContribution } from './agentSessions/agentsWindowInvitation.js';
@@ -197,11 +199,13 @@ class ChatLifecycleHandler extends Disposable {
 		@INativeHostService private readonly nativeHostService: INativeHostService,
 		@IChatService private readonly chatService: IChatService,
 		@IUnattendedRestartService unattendedRestartService: IUnattendedRestartService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IAgentHostService private readonly agentHostService: IAgentHostService,
 	) {
 		super();
 
 		this._register(lifecycleService.onBeforeShutdown(e => {
-			e.veto(this.shouldVetoShutdown(e.reason), 'veto.chat');
+			e.veto(this.shouldVetoShutdown(e.reason, e.willRestart === true), 'veto.chat');
 		}));
 
 		this._register(unattendedRestartService.registerParticipant({
@@ -209,30 +213,26 @@ class ChatLifecycleHandler extends Disposable {
 		}));
 
 		this._register(extensionService.onWillStop(e => {
-			e.veto(this.hasSessionThatWillStop(ShutdownReason.CLOSE), localize('chatRequestInProgress', "A session is in progress."));
+			e.veto(!this.chatEntitlementService.sentiment.hidden && hasChatWorkThatStops(this.getShutdownWork(), ShutdownReason.CLOSE, false), localize('chatRequestInProgress', "A session is in progress."));
 		}));
 	}
 
-	private hasSessionThatWillStop(reason: ShutdownReason): boolean {
-		if (this.chatEntitlementService.sentiment.hidden) {
-			return false; // AI features are disabled
-		}
-
-		if (shouldWarnForInFlightSessionShutdown(this.chatService.getPendingRequestSessionTypes(), reason)) {
-			return true;
-		}
-
-		return this.agentSessionsService.model.sessions.some(session => shouldWarnForSessionShutdown(session, reason));
+	private getShutdownWork(): IChatShutdownWork {
+		return {
+			inFlightRequests: this.chatService.getInFlightRequests(),
+			sessions: this.agentSessionsService.model.sessions,
+		};
 	}
 
-	private async shouldVetoShutdown(reason: ShutdownReason): Promise<boolean> {
-		if (this.environmentService.enableSmokeTestDriver) {
+	private async shouldVetoShutdown(reason: ShutdownReason, willRestart: boolean): Promise<boolean> {
+		if (this.environmentService.enableSmokeTestDriver || this.chatEntitlementService.sentiment.hidden) {
 			return false;
 		}
 
 		const windowCount = reason === ShutdownReason.CLOSE ? await this.nativeHostService.getWindowCount() : 0;
 		const effectiveReason = getEffectiveSessionShutdownReason(reason, windowCount, isMacintosh);
-		if (!this.hasSessionThatWillStop(effectiveReason)) {
+		const work = this.getShutdownWork();
+		if (!await shouldWarnForChatShutdown(work, effectiveReason, () => willLocalAgentHostResumeWorkingChats(this.configurationService, this.agentHostService, work.inFlightRequests, willRestart))) {
 			return false;
 		}
 

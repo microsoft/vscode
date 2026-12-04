@@ -295,10 +295,10 @@ export class MobileDiffView extends Disposable {
 
 		// Header content
 		this.titleEl.textContent = fileName;
-		// Render +N / -N as styled spans so they pick up the same accent
-		// colours as the changes-list (`mobile-changes-row-added` /
-		// `mobile-changes-row-removed`). The previous flat textContent
-		// rendered everything as foreground colour.
+		// Render +N / -N as styled spans so they pick up the added / removed
+		// accent colours (`mobile-changes-row-added` /
+		// `mobile-changes-row-removed`). A flat textContent would render
+		// everything as foreground colour.
 		DOM.clearNode(this.subtitleEl);
 		if (!diff.identical) {
 			if (diff.added) {

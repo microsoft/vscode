@@ -12,9 +12,9 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
-import { AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, TERMINAL_AUTO_APPROVE_SETTING_ID, TERMINAL_IGNORE_DEFAULT_AUTO_APPROVE_RULES_SETTING_ID, URL_AUTO_APPROVE_SETTING_ID } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
+import { AgentHostDefaultUrlAllowRulesConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, TERMINAL_AUTO_APPROVE_SETTING_ID, TERMINAL_IGNORE_DEFAULT_AUTO_APPROVE_RULES_SETTING_ID, URL_AUTO_APPROVE_SETTING_ID } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
-import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotLocalMemoryEnabledSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotModelCapabilityOverridesSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, AgentHostCopilotSdkLogLevelSettingId, AgentHostOpus48PromptEnabledSettingId, CopilotSearchSubagentEnabledSettingId, CopilotSearchSubagentGrepNudgeSettingId, CopilotSearchSubagentModelSettingId, CopilotExploreAgentEnabledSettingId, AgentHostShellToolInitScriptEnabledSettingId, CopilotStabilityOrderedPromptEnabledSettingId, CopilotSecurityReviewSecretDetectionEnabledSettingId, CopilotClaudeAdvisorEnabledSettingId, CopilotCliConfigKey, CopilotLocalIndexEnabledSettingId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
+import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotLocalMemoryEnabledSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotModelCapabilityOverridesSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, AgentHostCopilotSdkLogLevelSettingId, AgentHostOpus48PromptEnabledSettingId, CopilotSearchSubagentEnabledSettingId, CopilotSearchSubagentGrepNudgeSettingId, CopilotSearchSubagentModelSettingId, CopilotExploreAgentEnabledSettingId, AgentHostShellToolInitScriptEnabledSettingId, CopilotAdaptivePromptCacheEnabledSettingId, CopilotSecurityReviewSecretDetectionEnabledSettingId, CopilotClaudeAdvisorEnabledSettingId, CopilotCliConfigKey, CopilotLocalIndexEnabledSettingId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import type { ClientAnnotationsAction, INotification, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { ConfigPropertySchema, RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -113,7 +113,7 @@ function makeRootStateWithSchema(properties: Record<string, ConfigPropertySchema
 const fullSchema: Record<string, ConfigPropertySchema> = {
 	[CopilotCliConfigKey.CopilotSdkLogLevel]: { type: 'string', title: 'Copilot SDK Log Level' },
 	[CopilotCliConfigKey.Opus48Prompt]: { type: 'boolean', title: 'Opus 4.8 Agent Prompt' },
-	[CopilotCliConfigKey.StabilityOrderedPrompt]: { type: 'boolean', title: 'Stability-Ordered System Prompt' },
+	[CopilotCliConfigKey.AdaptivePromptCache]: { type: 'boolean', title: 'Adaptive Prompt Cache' },
 	[CopilotCliConfigKey.SecurityReviewSecretDetection]: { type: 'boolean', title: 'Security Review Secret Detection' },
 	[CopilotCliConfigKey.ProgressUpdatesPrompt]: { type: 'boolean', title: 'Progress Updates Prompt' },
 	[CopilotCliConfigKey.ProgressUpdatesPromptDefaultControlled]: { type: 'boolean', title: 'Progress Updates Prompt Default Control' },
@@ -271,6 +271,35 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 		]);
 	});
 
+	test('names the URL allow rules that come from registered defaults rather than the user', async () => {
+		const results = [];
+		const configured = { 'https://user.test': true };
+		// The last case changes the setting while the push is in flight: both values must come from the same reading.
+		for (const [initial, duringPush] of [[undefined, undefined], [configured, configured], [undefined, configured]]) {
+			let userValue = initial;
+			const configurationService = new class extends TestConfigurationService {
+				override inspect<T>(key: string): IConfigurationValue<T> {
+					const inspected = super.inspect<T>(key);
+					return key === URL_AUTO_APPROVE_SETTING_ID ? { ...inspected, defaultValue: { 'https://default.test': true } as T, userValue: userValue as T | undefined } : inspected;
+				}
+			}();
+			const { agentHostService } = setup(disposables, {}, null, configurationService);
+			agentHostService.setRootState(makeRootStateWithSchema({
+				[AgentHostDefaultUrlAllowRulesConfigKey]: { type: 'array', title: 'Default URL Allow Rules' },
+				[SessionConfigKey.Permissions]: { type: 'object', title: 'Permissions' },
+			}));
+			userValue = duringPush;
+			await flush();
+			results.push(agentHostService.dispatchedActions.map(({ action }) => (action as IRootConfigChangedAction).config));
+		}
+		const fromDefaults = [{ [SessionConfigKey.Permissions]: { allow: ['WebFetch(default.test)'], ask: [], deny: [] }, [AgentHostDefaultUrlAllowRulesConfigKey]: ['WebFetch(default.test)'] }];
+		assert.deepStrictEqual(results, [
+			fromDefaults,
+			[{ [SessionConfigKey.Permissions]: { allow: ['WebFetch(user.test)'], ask: [], deny: [] }, [AgentHostDefaultUrlAllowRulesConfigKey]: [] }],
+			fromDefaults,
+		]);
+	});
+
 	test('syncs only configured global terminal rules, excluding defaults and workspace rules', async () => {
 		const results = [];
 		for (const globalRules of [undefined, { git: true, rm: false, echo: null, '/^npm test$/': { approve: true, matchCommandLine: true } }]) {
@@ -406,7 +435,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 		const { agentHostService } = setup(disposables, {
 			[AgentHostCopilotSdkLogLevelSettingId]: 'trace',
 			[AgentHostOpus48PromptEnabledSettingId]: true,
-			[CopilotStabilityOrderedPromptEnabledSettingId]: true,
+			[CopilotAdaptivePromptCacheEnabledSettingId]: true,
 			[CopilotSecurityReviewSecretDetectionEnabledSettingId]: true,
 			[AgentHostCopilotProgressUpdatesPromptSettingId]: true,
 			[CopilotClaudeAdvisorEnabledSettingId]: true,
@@ -433,7 +462,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 		assert.deepStrictEqual(merged, {
 			[CopilotCliConfigKey.CopilotSdkLogLevel]: 'trace',
 			[CopilotCliConfigKey.Opus48Prompt]: true,
-			[CopilotCliConfigKey.StabilityOrderedPrompt]: true,
+			[CopilotCliConfigKey.AdaptivePromptCache]: true,
 			[CopilotCliConfigKey.SecurityReviewSecretDetection]: true,
 			[CopilotCliConfigKey.ProgressUpdatesPrompt]: true,
 			[CopilotCliConfigKey.ProgressUpdatesPromptDefaultControlled]: false,
@@ -802,7 +831,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 		agentHostService.setRootState(makeRootStateWithSchema(fullSchema, {
 			[CopilotCliConfigKey.CopilotSdkLogLevel]: 'trace',
 			[CopilotCliConfigKey.Opus48Prompt]: true,
-			[CopilotCliConfigKey.StabilityOrderedPrompt]: false,
+			[CopilotCliConfigKey.AdaptivePromptCache]: false,
 			[CopilotCliConfigKey.SecurityReviewSecretDetection]: false,
 			[CopilotCliConfigKey.ProgressUpdatesPrompt]: false,
 			[CopilotCliConfigKey.ProgressUpdatesPromptDefaultControlled]: true,

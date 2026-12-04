@@ -76,7 +76,7 @@ Changes to `workbench.editor.tabActionReserveSpace` immediately invalidate cache
 
 Automatic reveal includes the complete shoulder and rounds fractional layout bounds outward so the selected action is not clipped. Reveal and clipping use the same viewport, excluding a sticky Add Tab control. The terminal editor tab reserves its shoulder margin even when Add Tab follows it in the DOM. Manual scrolling can still move part of the selected tab, including its action, offscreen. In that case a stationary cap and shoulder finish the visible outline; their stroke is aligned with the document separator, and the clipping mask falls back to `editor.background` when the theme does not define a tab-strip background.
 
-By default, the connected design uses `editor.background` for the active tab so the selected tab and editor body read as one document well. The strip and inactive tabs use `editorGroupHeader.connectedTabsBackground`, and their hover fill is derived from `foreground` over that background. Explicit tab fill, label, and action color customizations from `tab.*`, `modernTab.*`, and `modernEditorTab.*` override those defaults for connected and pill tabs alike; editor-specific Modern UI colors take precedence over shared Modern UI colors, which take precedence over legacy colors. In the main workbench, the outside stroke, shoulders, and strip separator use `modernPanel.border`, matching connected pane tabs, with `editorGroupHeader.tabsBorder` and `tab.border` as fallbacks. Explicit `tab.border` or `editorGroupHeader.tabsBorder` customizations take precedence. Upper wrapped and separate pinned rows change only the tab shape, not its color precedence.
+By default, the connected design uses `editor.background` for the active tab so the selected tab and editor body read as one document well. The strip and inactive tabs use `editorGroupHeader.connectedTabsBackground`, and their hover fill is derived from `foreground` over that background. Explicit tab fill, label, and action color customizations from `tab.*`, `modernTab.*`, and `modernEditorTab.*` override those defaults for connected and pill tabs alike; editor-specific Modern UI colors take precedence over shared Modern UI colors, which take precedence over legacy colors. In the main workbench, the outside stroke, shoulders, and strip separator use `modernPanel.border`, matching connected pane tabs, with `editorGroupHeader.tabsBorder` and `tab.border` as fallbacks. Explicit `tab.border` or `editorGroupHeader.tabsBorder` customizations take precedence. Pane tab outlines can be customized independently of their frames with `panelTitle.connectedTabsBorder` for the Panel and `sideBarTitle.connectedTabsBorder` for both side bars, including in high contrast themes and top/bottom Activity Bar positions. Upper wrapped and separate pinned rows change only the tab shape, not its color precedence.
 
 When a Modern UI editor tab reserves an action column, including the connected label layout, its action container stays transparent. In regular themes, explicit `modernEditorTab.*ActionBackground` customizations color the rounded action button on hover or focus; without an override, it uses `toolbar.hoverBackground`. High-contrast themes retain their outline-based action indicators. Unreserved Pill actions retain their overlay background and fade; Connected action containers stay transparent in both reservation modes.
 
@@ -98,7 +98,7 @@ In high contrast, the connected boundary uses `focusBorder` for the active edito
 windows. Editor windows require `workbench.experimental.modernUI`; the Agents
 window already uses its own modern design. The treatment applies to quick input
 (including the Command Palette), custom menus and pickers, hovers, custom dialogs,
-spotlight callouts, the notification center, and settled notification toasts. It also applies in
+spotlight callouts, floating comment cards, the notification center, and settled notification toasts. It also applies in
 auxiliary editor windows. Native OS menus/dialogs, rich quick-input overlays,
 editor backgrounds, panels, session cards, chat inputs, and web windows are unchanged.
 
@@ -202,12 +202,14 @@ After transpiling, run it with
 | `surface.border` | Shared frame border and default for region-specific frame borders | `foreground` at 15% alpha composited over `surface.background`, producing an opaque color in dark and light themes; `contrastBorder` in high contrast themes |
 | `editor.border` | Border of the editor surface in the modern layout | `surface.border` |
 | `modernPanel.border` | Outer border of the floating panel surface | `surface.border` |
+| `panelTitle.connectedTabsBorder` | Outline and separator of connected panel tabs | `modernPanel.border`, or `contrastBorder` in high contrast themes |
+| `sideBarTitle.connectedTabsBorder` | Outline and separator of connected tabs in both side bars | `modernSideBar.border`, then `modernPanel.border`; `modernSideBar.border`, then `contrastBorder` in high contrast themes |
 | `modernSash.gripForeground` | Color of the resting resize grip dots between top-level workbench parts | `foreground` at 40% alpha in dark and light themes; opaque `foreground` in high contrast themes |
 | `modernTab.activeBackground` | Background of active Modern UI tabs | `list.inactiveSelectionBackground` |
 | `modernTab.activeForeground` | Foreground of active Modern UI tabs | `list.inactiveSelectionForeground`, then `foreground` |
 | `modernTab.hoverBackground` | Background of hovered Modern UI tabs | `list.hoverBackground` |
 | `modernTab.hoverForeground` | Foreground of hovered Modern UI tabs | `list.hoverForeground`, then `foreground` |
-| `editorGroupHeader.connectedTabsBackground` | Background of connected tabs in editor group title headers | `editorGroupHeader.tabsBackground` |
+| `editorGroupHeader.connectedTabsBackground` | Background of connected tab strips in editor group and pane headers | `editorGroupHeader.tabsBackground` |
 | `modernEditorTab.activeBackground` | Background of active Modern UI editor tabs | `modernTab.activeBackground` |
 | `modernEditorTab.activeActionBackground` | Opaque background of actions on active Modern UI editor tabs | `modernEditorTab.activeBackground` composited over `editor.background` |
 | `modernEditorTab.activeForeground` | Foreground of active Modern UI editor tabs | `modernTab.activeForeground` |

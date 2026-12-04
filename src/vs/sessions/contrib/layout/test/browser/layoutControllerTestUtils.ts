@@ -554,6 +554,9 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		override activeSessionPullRequestCIObs = constObservable(new class extends mock<GitHubPullRequestCIModel>() {
 			override readonly checks = harness.ciChecksObs;
 		}());
+		override getSessionPullRequest(): ReturnType<IGitHubService['getSessionPullRequest']> {
+			return { pullRequestObs: constObservable(undefined), pullRequestCIObs: this.activeSessionPullRequestCIObs, pullRequestReviewThreadsObs: constObservable(undefined) };
+		}
 	});
 	instaService.stub(ILifecycleService, new class extends mock<ILifecycleService>() {
 		// Resolves only when a test opts in via `activateAux`, so the desktop
@@ -589,6 +592,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 			}
 		}
 		override hasFocus(_part: Parts): boolean { return false; }
+		override focusPart(_part: Parts, _targetWindow?: Window): void { }
 		override getSize(part: Parts): IDimension {
 			return harness.partSizes.get(part) ?? { width: 0, height: 0 };
 		}

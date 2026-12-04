@@ -173,7 +173,7 @@ export class WorkerBasedDocumentDiffProvider implements IDocumentDiffProvider, I
 			diffAlgorithm: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The diff algorithm that was requested, to compare algorithms.' };
 			ignoreTrimWhitespace: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether leading/trailing whitespace changes were ignored.' };
 			validity: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the diff reproduces the modified text (valid, invalid, unverified, or notChecked if not sampled), to measure how often an algorithm produces incorrect diffs. Includes verification time in timeMs when checked. This is the validity of the shown diff, which was computed by diffBackend.' };
-			fallback: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether a fallback backend computed the shown diff instead of the preferred @vscode/diff backend, and why (none, error, invalid), to measure how often a backend fails. error without a diffBackend means that no backend could compute a diff. Includes the time of the failed attempts in timeMs.' };
+			fallback: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether a fallback backend computed the shown diff instead of the preferred @vscode/diff backend, and why (none, load, compute, invalid), to measure how often a backend fails. failed means that no backend could compute a diff (diffBackend none). Includes the time of the failed attempts in timeMs.' };
 			diffBackend: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The backend that computed the shown diff (wasm or ts for @vscode/diff, or legacy), none if no backend could compute a diff (e.g. @vscode/diff could not be loaded), or unknown without a result, to measure how often each backend is used.' };
 
 			comment: 'This event gives insight about the performance of the new diff algorithm.';
@@ -184,7 +184,7 @@ export class WorkerBasedDocumentDiffProvider implements IDocumentDiffProvider, I
 			diffAlgorithm,
 			ignoreTrimWhitespace: options.ignoreTrimWhitespace,
 			validity: result?.validity ?? 'notChecked',
-			fallback: failed ? 'error' : result?.fallback ?? 'none',
+			fallback: failed ? 'failed' : result?.fallback ?? 'none',
 			diffBackend: failed ? 'none' : result?.backend ?? 'unknown',
 		});
 	}

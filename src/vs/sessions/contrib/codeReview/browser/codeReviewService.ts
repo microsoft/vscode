@@ -347,14 +347,12 @@ export class CodeReviewService extends Disposable implements ICodeReviewService 
 				}
 				const line = pullRequestRange.endLineNumber;
 				const startLine = pullRequestRange.startLineNumber === line ? undefined : pullRequestRange.startLineNumber;
-				const pendingReview = pullRequestRef.object.reviews.get()?.find(review => review.state === 'PENDING');
 				return {
 					pullRequest,
 					commitId: details.headSha,
 					path: context.path,
 					startLine,
 					line,
-					pendingReview: pendingReview ? { id: pendingReview.id, nodeId: pendingReview.nodeId } : undefined,
 				};
 			} finally {
 				pullRequestRef.dispose();
@@ -380,7 +378,7 @@ export class CodeReviewService extends Disposable implements ICodeReviewService 
 		const { owner, repo, number } = target.pullRequest;
 		const pullRequestRef = this._gitHubService.createPullRequestModelReference(owner, repo, number);
 		try {
-			await pullRequestRef.object.postReviewComment(body, target.commitId, target.path, target.line, target.startLine, target.pendingReview);
+			await pullRequestRef.object.postReviewComment(body, target.commitId, target.path, target.line, target.startLine);
 		} finally {
 			pullRequestRef.dispose();
 		}

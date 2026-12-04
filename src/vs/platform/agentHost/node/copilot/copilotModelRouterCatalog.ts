@@ -3,35 +3,61 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { createHash } from 'crypto';
 import { RunOnceScheduler, raceCancellation } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, MutableDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { basename, dirname, extUriBiasedIgnorePathCase, isEqual } from '../../../../base/common/resources.js';
+import { equals } from '../../../../base/common/objects.js';
 import type { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { FileChangeType, FileOperationResult, IFileService, toFileOperationResult, type FileChangesEvent } from '../../../files/common/files.js';
 import { ILogService } from '../../../log/common/log.js';
-import { MODEL_ROUTER_MAX_FILE_BYTES, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterDiagnosticSeverity, parseModelRouter, type IModelRouter, type IModelRouterDiagnostic, type IModelRouterParseResult, type ModelRouterSkippedRoute, type ModelRouterUnusableModel } from '../../common/modelRouter.js';
+import type { IAgentModelSource } from '../../common/agent.js';
+import { MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, modelRouterModelId, modelRouterNameFromFileName, ModelRouterDiagnosticSeverity, parseModelRouter, type IModelRouter, type IModelRouterDefinition, type IModelRouterDiagnostic, type IModelRouterParseResult, type ModelRouterSkippedRoute, type ModelRouterUnusableModel } from '../../common/modelRouter.js';
 
-export type ModelRouterScope = 'user' | 'workspace' | 'plugin';
+export type ModelRouterScope = 'user' | 'workspace' | 'plugin' | 'client';
 
 export interface IModelRouterFile {
-	readonly uri: URI;
+	/** The router's file on this host. A router a client registered has none. */
+	readonly uri: URI | undefined;
 	readonly scope: ModelRouterScope;
 	readonly name: string;
 	/** Undefined when the file has errors. */
 	readonly router: IModelRouter | undefined;
 	readonly diagnostics: readonly IModelRouterDiagnostic[];
+	/** The registered model source a client's router came from. */
+	readonly modelSourceId?: string;
+}
+
+/**
+ * The model id of a router's row. A router in the host's folders is known by its name. One a
+ * client registered is known by its model source, so it never takes the id of a router in the
+ * host's folders, or of another source's router, that has the same name. It keeps its id while
+ * its source is registered again or its definition changes.
+ */
+export function modelRouterFileModelId(file: Pick<IModelRouterFile, 'name' | 'modelSourceId'>): string {
+	return modelRouterModelId(file.modelSourceId === undefined
+		? file.name
+		: `${REGISTERED_MODEL_ROUTER_KEY_PREFIX}${createHash('sha256').update(JSON.stringify([file.modelSourceId, MODEL_ROUTER_MODEL_SOURCE_FORMAT])).digest('hex').slice(0, 16)}`);
+}
+
+/** Starts the key, in its model id, of a router a client registered. No router name has a `~`. */
+const REGISTERED_MODEL_ROUTER_KEY_PREFIX = 'source~';
+
+/** Whether a model id selects a router that a client registered as a model source, whether or not that source is still registered. */
+export function isRegisteredModelRouterModelId(modelId: string): boolean {
+	return modelId.startsWith(modelRouterModelId(REGISTERED_MODEL_ROUTER_KEY_PREFIX));
 }
 
 export interface IModelRouterSnapshot {
-	/** Every router file found, valid or not, in precedence order with one file per name. */
+	/** Every router found, valid or not, in precedence order with one router per model id. */
 	readonly files: readonly IModelRouterFile[];
 }
 
-/** Where routers come from. v1 reads only the user's folders; workspace and plugin sources can be added later. */
+/** Where routers come from: the user's folders, and the routers clients registered. Workspace and plugin sources can be added later. */
 export interface IModelRouterSource extends IDisposable {
 	readonly scope: ModelRouterScope;
 	readonly onDidChange: Event<void>;
@@ -151,6 +177,68 @@ export class UserModelRouterSource extends Disposable implements IModelRouterSou
 }
 
 /**
+ * Reads a model router that a client registered as a model source: an
+ * {@link IModelRouterDefinition}. Throws, with a message for the user, when the definition is
+ * not a router file or the router has errors. Every client of the host can read a definition,
+ * so one that carries anything but a router file is declined.
+ */
+export function readRegisteredModelRouter(source: Pick<IAgentModelSource, 'id' | 'definition'>): IModelRouterFile {
+	const { fileName, content } = source.definition;
+	if (typeof fileName !== 'string' || typeof content !== 'string' || modelRouterNameFromFileName(fileName) === undefined
+		|| /[\\/]/.test(fileName) || Object.keys(source.definition).some(key => key !== 'fileName' && key !== 'content')) {
+		throw new Error(localize('modelRouter.source.invalid', "The model router definition is not valid."));
+	}
+	const { router, diagnostics } = parseModelRouter(content, fileName);
+	const file: IModelRouterFile = { uri: undefined, scope: 'client', name: router?.name ?? modelRouterNameFromFileName(fileName)!, router, diagnostics, modelSourceId: source.id };
+	if (!router) {
+		throw new Error(localize({ key: 'modelRouter.source.errors', comment: ['{0} is the name of a model router file', '{1} is the first error found in it'] }, "{0} has errors: {1}", fileName, firstModelRouterError(file) ?? ''));
+	}
+	return file;
+}
+
+/** The routers clients registered with the host as model sources. */
+export class RegisteredModelRouterSource extends Disposable implements IModelRouterSource {
+	readonly scope = 'client';
+
+	private readonly _onDidChange = this._register(new Emitter<void>());
+	readonly onDidChange = this._onDidChange.event;
+
+	private _sources: readonly Pick<IAgentModelSource, 'id' | 'definition'>[] = [];
+	private _files: readonly IModelRouterFile[] = [];
+
+	constructor(
+		sources: readonly IAgentModelSource[],
+		@ILogService private readonly _logService: ILogService,
+	) {
+		super();
+		this.set(sources);
+	}
+
+	/** Replaces the registered routers. A source that is going away is left out, so no new turn routes with it. */
+	set(sources: readonly IAgentModelSource[]): void {
+		const next = sources.filter(source => !source.draining).map(({ id, definition }) => ({ id, definition }));
+		if (equals(next, this._sources)) {
+			return;
+		}
+		this._sources = next;
+		this._files = next.flatMap(source => {
+			try {
+				return [readRegisteredModelRouter(source)];
+			} catch (error) {
+				// The host declines a router it cannot read, so this is a registration that changed underneath it.
+				this._logService.warn(`[ModelRouter] The registered router ${source.id} is ignored`, error);
+				return [];
+			}
+		});
+		this._onDidChange.fire();
+	}
+
+	async read(): Promise<readonly IModelRouterFile[]> {
+		return this._files;
+	}
+}
+
+/**
  * The model routers on this host. It rescans when a source changes, and a newer scan
  * always wins, so a slow scan never publishes stale routers.
  */
@@ -181,13 +269,20 @@ export class CopilotModelRouterCatalog extends Disposable {
 		return this._snapshot;
 	}
 
-	/** The snapshot after the latest scan, following any scan that starts in the meantime. */
+	/**
+	 * The snapshot after the latest scan, following any scan that starts in the meantime.
+	 * `undefined` when cancelled, or when the catalog was disposed, as it is when routers are turned off.
+	 */
 	async whenSettled(token: CancellationToken = CancellationToken.None): Promise<IModelRouterSnapshot | undefined> {
 		while (!token.isCancellationRequested) {
 			// A change already seen should be in the result, so don't wait out the rescan delay.
 			this._rescan.flush();
 			const generation = this._generation;
 			const snapshot = await raceCancellation(this._scan, token);
+			// A scan that was still running when the catalog was disposed is not what the host offers anymore.
+			if (this._store.isDisposed) {
+				return undefined;
+			}
 			if (snapshot === undefined || (generation === this._generation && !this._rescan.isScheduled())) {
 				return snapshot;
 			}
@@ -208,7 +303,7 @@ export class CopilotModelRouterCatalog extends Disposable {
 
 	private async _read(): Promise<IModelRouterSnapshot> {
 		const files: IModelRouterFile[] = [];
-		const names = new Set<string>();
+		const modelIds = new Set<string>();
 		for (const source of this._sources) {
 			let read: readonly IModelRouterFile[];
 			try {
@@ -218,8 +313,9 @@ export class CopilotModelRouterCatalog extends Disposable {
 				continue;
 			}
 			for (const file of read) {
-				if (!names.has(file.name)) {
-					names.add(file.name);
+				const modelId = modelRouterFileModelId(file);
+				if (!modelIds.has(modelId)) {
+					modelIds.add(modelId);
 					files.push(file);
 				}
 			}
@@ -235,8 +331,7 @@ export class CopilotModelRouterCatalog extends Disposable {
  * user's folders; workspace routers will resolve against the chat's own workspace.
  */
 export function findModelRouter(snapshot: IModelRouterSnapshot | undefined, _chat: URI, modelId: string): IModelRouterFile | undefined {
-	const name = modelRouterNameFromModelId(modelId);
-	return name === undefined ? undefined : snapshot?.files.find(file => file.name === name);
+	return snapshot?.files.find(file => modelRouterFileModelId(file) === modelId);
 }
 
 /** The first error in a router file, for notices. */

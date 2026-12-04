@@ -36,6 +36,7 @@ import { createShellAuthenticationRequest } from '../../../../../../platform/age
 import { ConfirmationOptionKind, McpAuthRequiredReason } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostResourceUriMapper, toAgentHostContentUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
+import { parseWorkPresentation } from '../../../../../../platform/agentHost/common/workPresentation.js';
 import { buildSubagentChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, createErrorResponsePart, MessageAttachmentKind, MessageKind, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolCallConfirmationReason, ToolResultContentType, TurnState, ResponsePartKind, readUsageInfoMeta, withMessageHiddenFromTranscript, withMessageRequestHiddenFromTranscript, withMessageSystemInitiatedLabel, type ActiveTurn, type ChatInputAnswer, type ICompletedToolCall, type ToolCallPendingConfirmationState, type ToolCallRunningState, type Turn, type ToolCallResponsePart, ToolCallCancellationReason, type Message, type ToolResultContent } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ChatTranscriptContextAttachmentDisplayKind, IChatRequestTranscriptContextVariableEntry, toChatTranscriptContextAttachmentMeta } from '../../../common/attachments/chatVariableEntries.js';
 import { ChatRequestOriginKind } from '../../../common/chatRequestOrigin.js';
@@ -287,6 +288,25 @@ suite('stateToProgressAdapter', () => {
 		]);
 	});
 
+	test('the notice of a failed Fusion routing keeps the host\'s text and names its fallback model for the logo', () => {
+		const notice = (fusionFallbackModel?: string) => {
+			const part = systemNotificationToChatPart('Copilot Fusion routing failed; continuing with claude-opus-5.5', 'local', toAgentSystemNotificationMeta({
+				kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded', fusionFallbackModel,
+			}));
+			return part?.kind === 'systemNotification' ? { content: part.content.value, model: part.model } : part;
+		};
+		assert.deepStrictEqual({ named: notice('claude-opus-5.5'), unnamed: notice() }, {
+			named: { content: 'Copilot Fusion routing failed; continuing with claude-opus-5.5', model: { id: 'claude-opus-5.5', name: 'claude-opus-5.5' } },
+			// A host that does not name the fallback model.
+			unnamed: { content: 'Copilot Fusion routing failed; continuing with claude-opus-5.5', model: undefined },
+		});
+	});
+
+	test('a model router decision\'s details fold under a summary and stay out of the completed steps', () => {
+		const detail = systemNotificationToChatPart({ markdown: 'Routes offered (2)\n\n- **quick**: Small edits.' }, 'local', toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }));
+		assert.deepStrictEqual(detail?.kind === 'systemNotification' ? { collapsible: detail.collapsible, alwaysVisible: detail.alwaysVisible } : detail, { collapsible: true, alwaysVisible: true });
+	});
+
 	test('Fusion selections from other hosts are not shown, including their workflow hint', () => {
 		assert.deepStrictEqual([
 			'Using Single: one solver will work on your request.',
@@ -333,7 +353,10 @@ suite('stateToProgressAdapter', () => {
 	test('Fusion activity advances past shown milestones but yields to actual response content', () => {
 		const milestone = { kind: ResponsePartKind.SystemNotification, content: 'Main pass failed', _meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress }) } as const;
 		const selected = { kind: ResponsePartKind.SystemNotification, content: 'Selected Single workflow', _meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'selected' }) } as const;
+		const routerDecision: ToolCallResponsePart = { kind: ResponsePartKind.ToolCall, toolCall: createToolCallState({ _meta: toToolCallMeta({ toolKind: 'modelRouterDecision' }) }) };
 		assert.deepStrictEqual([
+			// The routing row shows a model router's decision, so its tool call is not response content.
+			getAgentHostActivityProgressId([routerDecision, milestone]),
 			getAgentHostActivityProgressId([]),
 			getAgentHostActivityProgressId([milestone]),
 			getAgentHostActivityProgressId([milestone, milestone]),
@@ -343,7 +366,7 @@ suite('stateToProgressAdapter', () => {
 			getAgentHostActivityProgressId([milestone, { kind: ResponsePartKind.Markdown, id: 'answer', content: 'Final answer' }]),
 			getAgentHostActivityProgressId([selected, { kind: ResponsePartKind.Markdown, id: 'answer', content: 'Final answer' }]),
 			getAgentHostActivityProgressId([{ kind: ResponsePartKind.SystemNotification, content: 'Other notification' }]),
-		], ['agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', 'agentHost.chatActivity:fusion:2', 'agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', undefined, undefined, undefined]);
+		], ['agentHost.chatActivity:fusion:1', 'agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', 'agentHost.chatActivity:fusion:2', 'agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', undefined, undefined, undefined]);
 	});
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -1087,6 +1110,33 @@ suite('stateToProgressAdapter', () => {
 			}, { source: source.toString(), chat: chat.toString(), owner: 'other-host' });
 		});
 
+		for (const kind of agentHostConnectionKinds) {
+			test(`a successful present_work call shows its presentation in place of the call, with its media in client space (${kind.name})`, () => {
+				const mermaid = { type: 'mermaid', source: '```inner```' };
+				const input = JSON.stringify({ title: 'Faster list', solution: 'Batch height reads.', media: [{ type: 'image', path: '/work/after.png' }, mermaid] });
+				const turn = createTurn({
+					responseParts: [
+						{ kind: ResponsePartKind.ToolCall, toolCall: createCompletedToolCall({ toolCallId: 'presented', toolName: 'mcp__vscode__present_work', toolInput: input }) },
+						{ kind: ResponsePartKind.ToolCall, toolCall: createCompletedToolCall({ toolCallId: 'failed', toolName: 'present_work', toolInput: input, success: false }) },
+					],
+				});
+				const response = rawTurnsToHistory(URI.parse('copilot:/presentation'), [turn], 'agent-host-copilot', 'local', undefined, undefined, undefined, kind.resourceUris)[1];
+				assert.strictEqual(response.type, 'response');
+				if (response.type !== 'response') {
+					return;
+				}
+				const clientInput = JSON.stringify({ title: 'Faster list', solution: 'Batch height reads.', media: [{ type: 'image', path: kind.toClient(URI.file('/work/after.png')).toString() }, mermaid] }, undefined, 2);
+				assert.deepStrictEqual(response.parts.map(part => part.kind === 'toolInvocationSerialized'
+					? { call: part.toolCallId, hidden: part.presentation === ToolInvocationPresentation.Hidden }
+					: part.kind === 'markdownContent' ? { markdown: part.content.value } : part.kind), [
+					{ call: 'presented', hidden: true },
+					{ markdown: `\n\n\`\`\`\`vscode-presentation\n${clientInput}\n\`\`\`\`\n\n` },
+					{ call: 'failed', hidden: false },
+				]);
+				assert.strictEqual(parseWorkPresentation(clientInput).error, undefined);
+			});
+		}
+
 		test('thread coordination tools restore deterministic target-session chips', () => {
 			const createLink = 'agent-host-session://codex/created-thread';
 			const createChatLink = 'agent-host-session://codex/source-thread?chat=peer';
@@ -1672,11 +1722,10 @@ suite('stateToProgressAdapter', () => {
 		});
 
 		test('restores the Auto selection reason with the routing part', () => {
-			const reason = 'Auto selected gpt-5.4-mini to prioritize cost efficiency, alongside model fit for this task.';
 			const turn = createTurn({
 				usage: {
 					model: 'gpt-5.4-mini',
-					_meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: reason } },
+					_meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: 'Auto selected gpt-5.4-mini to prioritize cost efficiency, alongside model fit for this task.' } },
 				},
 			});
 			const lookup = makeLookup('agent-host-copilot:', { 'gpt-5.4-mini': 'GPT-5.4 mini' });
@@ -1687,8 +1736,25 @@ suite('stateToProgressAdapter', () => {
 			if (response.type !== 'response') { return; }
 
 			assert.deepStrictEqual(response.parts, [
-				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason } },
+				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason: 'Auto selected GPT-5.4 mini to prioritize cost efficiency, alongside model fit for this task.' } },
 			]);
+		});
+
+		test('the Auto selection reason names the model it picked by its display name', () => {
+			const reasonFor = (chosenModel: string, name: string | undefined, selectionReason: string) =>
+				usageInfoToAutoModeResolution({ model: chosenModel, _meta: { autoModeResolved: { chosenModel, selectionReason } } }, name)?.resolved?.reason;
+
+			assert.deepStrictEqual({
+				endsTheSentence: reasonFor('gpt-6.1-terra', 'GPT-6.1 Terra', 'Copilot Fusion selected gpt-6.1-terra.'),
+				besideLongerIds: reasonFor('gpt-5', 'GPT-5', 'Auto selected gpt-5 over gpt-5-mini and gpt-5.4 for its fit.'),
+				alreadyNamed: reasonFor('o3', 'OpenAI/o3', 'Auto selected OpenAI/o3 for its fit.'),
+				unknownModel: reasonFor('raptor-mini', undefined, 'Auto selected raptor-mini for its fit.'),
+			}, {
+				endsTheSentence: 'Copilot Fusion selected GPT-6.1 Terra.',
+				besideLongerIds: 'Auto selected GPT-5 over gpt-5-mini and gpt-5.4 for its fit.',
+				alreadyNamed: 'Auto selected OpenAI/o3 for its fit.',
+				unknownModel: 'Auto selected raptor-mini for its fit.',
+			});
 		});
 
 		test('drops a routing part that never resolved from restored history', () => {
@@ -2971,7 +3037,7 @@ suite('stateToProgressAdapter', () => {
 			}), Array(4).fill([undefined, undefined]));
 		});
 
-		test('uses MCP icons for metadata without changing tool source in live calls and history', () => {
+		test('identifies MCP tools from server metadata in live calls and history', () => {
 			const running = createToolCallState({ toolName: 'search_tools', _meta: { mcpServerName: 'Azure', toolKind: 'search' } });
 			const pending = { ...running, status: ToolCallStatus.PendingConfirmation as const, confirmationTitle: 'Allow?' };
 			const completed = createCompletedToolCall({ ...running, status: ToolCallStatus.Completed });
@@ -2983,7 +3049,7 @@ suite('stateToProgressAdapter', () => {
 			assert.deepStrictEqual(invocations.map(invocation => ({
 				source: invocation.source,
 				icon: getCompactCodicon(getToolInvocationIcon(invocation.toolId, invocation)).id,
-			})), invocations.map(() => ({ source: ToolDataSource.Internal, icon: Codicon.mcpCompact.id })));
+			})), invocations.map(() => ({ source: ToolDataSource.AgentHostMcp, icon: Codicon.mcpCompact.id })));
 		});
 
 		test('uses the protocol MCP contributor even without optional metadata', () => {
@@ -2993,8 +3059,8 @@ suite('stateToProgressAdapter', () => {
 				toolCallStateToInvocation(running),
 				completedToolCallToSerialized(completed, undefined, URI.file('/'), 'other-host'),
 			].map(invocation => [invocation.icon, invocation.source]), [
-				[Codicon.mcp, ToolDataSource.Internal],
-				[Codicon.mcp, ToolDataSource.Internal],
+				[Codicon.mcp, ToolDataSource.AgentHostMcp],
+				[Codicon.mcp, ToolDataSource.AgentHostMcp],
 			]);
 		});
 
@@ -3034,6 +3100,20 @@ suite('stateToProgressAdapter', () => {
 				},
 				toolSpecificData: undefined,
 			});
+		});
+
+		test('isolate_session confirmation hides its raw input, as its message names the folders', () => {
+			const toolSpecificData = ['isolate_session', 'copilot_session__isolate_session'].map(toolName => toolCallStateToInvocation({
+				toolCallId: `tc-${toolName}`,
+				toolName,
+				displayName: toolName,
+				invocationMessage: 'Move /work/lib to a new worktree for this chat?',
+				status: ToolCallStatus.PendingConfirmation,
+				confirmationTitle: 'Move to a New Worktree?',
+				toolInput: '{"folders":["/work/lib"]}',
+			}).toolSpecificData);
+
+			assert.deepStrictEqual(toolSpecificData, [undefined, undefined]);
 		});
 
 		test('renders ask-user tools as waiting progress that hides after completion', () => {
@@ -3962,7 +4042,7 @@ suite('stateToProgressAdapter', () => {
 			assert.strictEqual(streaming.state.get().type, IChatToolInvocation.StateKind.Executing);
 		});
 
-		test('keeps the MCP origin when metadata arrives after streaming starts', () => {
+		test('keeps the MCP origin and source when metadata arrives after streaming starts', () => {
 			const toolName = 'issue_read';
 			const invocation = toolCallStateToStreamingInvocation({
 				toolCallId: 'tc-mcp',
@@ -3980,8 +4060,10 @@ suite('stateToProgressAdapter', () => {
 			invocation.transitionFromStreaming(toolCallStateToPreparedInvocation(running), undefined, undefined);
 			const runningOrigin = invocation.originMessage;
 			const runningIcon = getToolInvocationIcon(invocation.toolId, invocation);
+			const runningSource = invocation.source;
 			invocation.requestConfirmation(toolCallStateToPreparedInvocation({
 				...running,
+				_meta: undefined,
 				status: ToolCallStatus.PendingConfirmation,
 				confirmationTitle: 'Allow tool from GitHub?',
 			}));
@@ -3991,32 +4073,36 @@ suite('stateToProgressAdapter', () => {
 			assert.deepStrictEqual({
 				runningOrigin,
 				runningIcon,
+				runningSource,
 				pendingOrigin,
 				pendingIcon: getToolInvocationIcon(invocation.toolId, invocation),
 				completedOrigin: invocation.toJSON().originMessage,
 				completedIcon: invocation.toJSON().icon,
+				completedSource: invocation.toJSON().source,
 				invocationMessage: invocation.invocationMessage,
 				pastTenseMessage: invocation.pastTenseMessage,
 			}, {
 				runningOrigin: 'GitHub (MCP Server)',
 				runningIcon: Codicon.mcp,
+				runningSource: ToolDataSource.AgentHostMcp,
 				pendingOrigin: 'GitHub (MCP Server)',
 				pendingIcon: Codicon.mcp,
 				completedOrigin: 'GitHub (MCP Server)',
 				completedIcon: Codicon.mcp,
+				completedSource: ToolDataSource.AgentHostMcp,
 				invocationMessage: 'Read issue',
 				pastTenseMessage: 'Read issue',
 			});
 		});
 
-		test('updates the MCP icon when metadata arrives during streaming, running or completion', () => {
+		test('updates MCP source and icon when metadata arrives during the tool lifecycle', () => {
 			const streamingCall = { toolCallId: 'late', toolName: 'search_tools', displayName: 'Search', status: ToolCallStatus.Streaming as const };
 			const metadata = { mcpServerName: 'Azure', toolKind: 'search' };
 			const streaming = toolCallStateToStreamingInvocation(streamingCall, undefined);
-			const icons: string[] = [];
+			const streamingUpdates: [string, string][] = [];
 			store.add(autorun(reader => {
 				streaming.state.read(reader);
-				icons.push(getCompactCodicon(getToolInvocationIcon(streaming.toolId, streaming)).id);
+				streamingUpdates.push([streaming.source.type, getCompactCodicon(getToolInvocationIcon(streaming.toolId, streaming)).id]);
 			}));
 			updateStreamingToolInvocation(streaming, { ...streamingCall, _meta: metadata }, 'local');
 			const running = createToolCallState({ toolCallId: 'late', toolName: 'search_tools' });
@@ -4028,15 +4114,15 @@ suite('stateToProgressAdapter', () => {
 			const completedInvocation = toolCallStateToInvocation(running);
 			finalizeToolInvocation(completedInvocation, createCompletedToolCall({ ...running, _meta: metadata, status: ToolCallStatus.Completed }));
 			assert.deepStrictEqual({
-				streaming: icons,
-				running: getToolInvocationIcon(runningInvocation.toolId, runningInvocation),
-				pending: getToolInvocationIcon(pendingInvocation.toolId, pendingInvocation),
-				completed: completedInvocation.toJSON().icon,
+				streaming: streamingUpdates,
+				running: [runningInvocation.source, getToolInvocationIcon(runningInvocation.toolId, runningInvocation)],
+				pending: [pendingInvocation.source, getToolInvocationIcon(pendingInvocation.toolId, pendingInvocation)],
+				completed: [completedInvocation.toJSON().source, completedInvocation.toJSON().icon],
 			}, {
-				streaming: [Codicon.searchCompact.id, Codicon.mcpCompact.id],
-				running: Codicon.mcp,
-				pending: Codicon.mcp,
-				completed: Codicon.mcp,
+				streaming: [['internal', Codicon.searchCompact.id], ['agent-host-mcp', Codicon.mcpCompact.id]],
+				running: [ToolDataSource.AgentHostMcp, Codicon.mcp],
+				pending: [ToolDataSource.AgentHostMcp, Codicon.mcp],
+				completed: [ToolDataSource.AgentHostMcp, Codicon.mcp],
 			});
 		});
 

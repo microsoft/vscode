@@ -29,6 +29,7 @@ registerOpenAgentsWindowCommand();
 import './contrib/layout/browser/sessions.layout.contribution.js';
 import './contrib/canvases/electron-browser/sessionCanvases.contribution.js';
 import '../workbench/contrib/sessions/electron-browser/sessionDiskSpace.contribution.js';
+import '../workbench/contrib/sessions/electron-browser/shareThisComputer.contribution.js';
 
 //#endregion
 
@@ -188,6 +189,8 @@ import '../workbench/contrib/modernUI/electron-browser/frostedGlass.contribution
 // Tags
 import '../workbench/contrib/tags/electron-browser/workspaceTagsService.js';
 import '../workbench/contrib/tags/electron-browser/tags.contribution.js';
+// AI Tool Usage
+import '../workbench/contrib/aiToolUsage/electron-browser/aiToolUsage.contribution.js';
 // Performance
 import '../workbench/contrib/performance/electron-browser/performance.contribution.js';
 
@@ -273,6 +276,9 @@ import './contrib/providers/remoteAgentHost/electron-browser/remoteAgentHostLoca
 import './contrib/providers/remoteAgentHost/electron-browser/forgetSSHHostKeyCommand.js';
 // Copilot cloud sandbox connections (copilot-developer-cli) over a Web PubSub AHP relay
 import './contrib/providers/remoteAgentHost/browser/cloudSandboxAgentHost.contribution.js';
+// Ports panel of the session, and the forwarded ports of cloud sandboxes
+import './contrib/sessionPorts/browser/sessionPorts.contribution.js';
+import './contrib/providers/remoteAgentHost/browser/cloudSandboxPorts.contribution.js';
 // Chat
 import './contrib/agentFeedback/browser/agentFeedback.contribution.js';
 import './contrib/chat/electron-browser/chat.contribution.js';

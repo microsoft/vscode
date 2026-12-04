@@ -8,7 +8,8 @@ import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
 import type { IChangesetOperationContext, IChangesetOperationContribution, IChangesetOperationRegistry } from '../common/agentHostChangesetOperationService.js';
-import { IAgentHostGitService, IRefQuery, META_DIFF_BASE_BRANCH, resolveDefaultBaseBranchRef } from '../common/agentHostGitService.js';
+import { IAgentHostChangesetService } from '../common/agentHostChangesetService.js';
+import { GitRefType, IAgentHostGitService, IRefQuery, META_DIFF_BASE_BRANCH, parseBaseBranchRef, resolveDefaultBaseBranchRef } from '../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../common/agentHostSessionStateStore.js';
 import { isMultiRootSession } from '../common/agentHostWorkingDirectories.js';
@@ -17,7 +18,7 @@ import { createBaseBranchCandidatesResult, LIST_BASE_BRANCHES_OPERATION_ID, read
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../common/state/protocol/channels-changeset/commands.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import { ChangesetOperationScope, ChangesetOperationStatus, type ChangesetOperation } from '../common/state/sessionState.js';
-import { resolveBranchChangesetScopeForSource, resolveChangesetOwnerScope, resolveGitHubStateFolder, type IBranchChangesetScope } from './agentHostBranchChangesetScope.js';
+import { isFolderOnlyScope, resolveBranchChangesetScopeForSource, resolveChangesetOwnerScope, resolveGitHubStateFolder, type IBranchChangesetScope } from './agentHostBranchChangesetScope.js';
 import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 
@@ -31,6 +32,7 @@ export class AgentHostBaseBranchOperationContribution extends Disposable impleme
 		@IAgentHostGitService private readonly _gitService: IAgentHostGitService,
 		@IAgentHostGitStateService private readonly _gitStateService: IAgentHostGitStateService,
 		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
+		@IAgentHostChangesetService private readonly _changesets: IAgentHostChangesetService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
@@ -51,8 +53,10 @@ export class AgentHostBaseBranchOperationContribution extends Disposable impleme
 		const scope = resolveChangesetOwnerScope(this._stateManager, ownerKey ?? parseChangesetUri(changesetUri)?.ownerUri ?? sessionKey);
 		// The diff of a multi-root scope compares every repository against one base, but only the first folder's branches are listed and validated.
 		// Like `AgentHostChangesetService._getBranchBaseBranch`, it also ignores the recorded base of a default chat outside the session folder.
+		// A folder of the session on its own compares against its own base, while the selection is recorded for its conversation's folder.
 		if (scope.workingDirectories.length === 0
 			|| isMultiRootSession(scope.workingDirectories)
+			|| isFolderOnlyScope(this._stateManager, scope)
 			|| (this._chatOwnership.isRegisteredDefaultChat(scope.sourceUri) && !resolveGitHubStateFolder(this._stateManager, scope.sourceUri).isSessionFolder)) {
 			return undefined;
 		}
@@ -90,8 +94,12 @@ export class AgentHostBaseBranchOperationContribution extends Disposable impleme
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.setBaseBranch.missing', "Select a base branch."));
 		}
 		const { scope, repositoryRoot } = await this._resolveRepository(params);
-		const branches = await this._gitService.getBranches(repositoryRoot, branchQuery);
-		if (!branches.some(branch => branch.ref === ref)) {
+		if (isFolderOnlyScope(this._stateManager, scope)) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.setBaseBranch.folderOnly', "The base branch of one folder of a session cannot be changed."));
+		}
+		const branch = await this._gitService.getBranch(repositoryRoot, ref);
+		const baseBranch = branch?.ref === ref ? parseBaseBranchRef(ref, branch.kind === GitRefType.RemoteHead ? [branch.remote] : []) : undefined;
+		if (!baseBranch) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.setBaseBranch.invalid', "Branch Changes cannot compare against '{0}'.", ref));
 		}
 
@@ -101,6 +109,9 @@ export class AgentHostBaseBranchOperationContribution extends Disposable impleme
 		this._logService.info(`[AgentHostBaseBranchOperationContribution] Setting the base branch of ${scope.ownerUri} to ${ref}`);
 		await this._sessionStateStore.writeMetadata(session, target, { [META_DIFF_BASE_BRANCH]: ref }, SessionStateMirrorFlush.Immediate);
 
+		// Neither the diff nor the label waits for the refresh of the Git state that follows the operation.
+		this._changesets.refreshBranchChangeset(scope.ownerUri, { baseBranchChanged: true });
+		await this._gitStateService.setSessionBaseBranch?.(scope.sourceUri, baseBranch);
 		// Other chats in the folder can keep a Git state of their own, whose `baseBranchRef` would name the old base.
 		for (const chat of this._getOtherChatsInScope(scope)) {
 			void this._gitStateService.refreshSessionGitState(chat, undefined, { immediate: true });

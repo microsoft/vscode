@@ -427,6 +427,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 				AgentHostCustomizationMarketplaceInstallProvider,
 				agent.provider,
 				() => this._resolveMarketplaceAuthenticationInteractively(this._protectedResourcesService.getProtectedResources(agent.provider) ?? []),
+				undefined,
 			))
 			: undefined;
 		const marketplaceManagementProvider = marketplaceInstallProvider

@@ -16,6 +16,7 @@ import { createInMemoryFileService } from '../../../files/test/common/inMemoryFi
 import { NullLogService } from '../../../log/common/log.js';
 import { AhpJsonlLogger, AhpJsonlLogRetention, getAhpLogByteLength, isAhpJsonlLoggingEnabled, isAhpLogFileFor, stringifyAhpLogEntry } from '../../common/ahpJsonlLogger.js';
 import { AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
+import { ClientForwardingDataNotification, ClientGitCredentialExtensionMethod } from '../../common/clientForwardingProtocol.js';
 
 suite('AhpJsonlLogger', () => {
 
@@ -467,6 +468,45 @@ suite('AhpJsonlLogger', () => {
 			logged: JSON.parse(stringifyAhpLogEntry(response)).result.certificates,
 			live: response.result.certificates,
 		}, { logged: '<redacted>', live: ['PRIVATE CLIENT CA'] });
+	});
+
+	test('redacts native MCP configurations, installation answers and preparation credentials without mutating messages', () => {
+		const messages = [
+			{ jsonrpc: '2.0', id: 1, method: 'vscode/addMcpServerConfiguration', params: { provider: 'copilotcli', name: 'docs', config: { type: 'http', url: 'https://example.com/?token=PRIVATE', headers: { Authorization: 'PRIVATE' } } } },
+			{ jsonrpc: '2.0', id: 2, method: 'vscode/applyCustomizationInstallation', params: { provider: 'copilotcli', request: { ownershipToken: 'PRIVATE', answers: { secrets: [{ placeholder: 'token', value: 'PRIVATE' }] } } } },
+			{ jsonrpc: '2.0', id: 3, result: { kind: 'review', hostGeneration: 'generation', ownershipToken: 'PRIVATE', review: { env: { TOKEN: 'PRIVATE' }, endpoint: 'https://example.com/?token=PRIVATE' } } },
+			{ jsonrpc: '2.0', id: 4, result: { kind: 'configuration', hostGeneration: 'generation', ownershipToken: 'PRIVATE', choices: [{ env: { TOKEN: 'PRIVATE' } }] } },
+		];
+		const before = JSON.stringify(messages);
+		const logged = messages.map(message => JSON.parse(stringifyAhpLogEntry(message)));
+		assert.deepStrictEqual({ logged, containsSecret: JSON.stringify(logged).includes('PRIVATE'), unchanged: before === JSON.stringify(messages) }, {
+			logged: [
+				{ jsonrpc: '2.0', id: 1, method: 'vscode/addMcpServerConfiguration', params: { provider: 'copilotcli', content: '<redacted customization mutation>' } },
+				{ jsonrpc: '2.0', id: 2, method: 'vscode/applyCustomizationInstallation', params: { provider: 'copilotcli', content: '<redacted customization mutation>' } },
+				{ jsonrpc: '2.0', id: 3, result: { kind: 'review', hostGeneration: 'generation', content: '<redacted customization preparation>' } },
+				{ jsonrpc: '2.0', id: 4, result: { kind: 'configuration', hostGeneration: 'generation', content: '<redacted customization preparation>' } },
+			],
+			containsSecret: false, unchanged: true,
+		});
+	});
+
+	test('redacts forwarded Git credentials, Git configuration and agent data without modifying the live messages', () => {
+		const messages = [
+			{ jsonrpc: '2.0', id: 1, method: ClientGitCredentialExtensionMethod, params: { operation: 'store', input: 'password=secret\n' } },
+			{ jsonrpc: '2.0', id: 1, result: { gitCredential: 'password=secret\n' } },
+			{ jsonrpc: '2.0', id: 2, result: { user: { name: 'User' }, gitGlobalConfig: { config: 'W2h0dHBdIGV4dHJhaGVhZGVyID0gdG9rZW4=' } } },
+			{ jsonrpc: '2.0', method: ClientForwardingDataNotification, params: { connection: 3, data: 'c2lnbmF0dXJl' } },
+		];
+		const live = JSON.stringify(messages);
+		assert.deepStrictEqual({ logged: messages.map(message => JSON.parse(stringifyAhpLogEntry(message))), unchanged: JSON.stringify(messages) === live }, {
+			logged: [
+				{ jsonrpc: '2.0', id: 1, method: ClientGitCredentialExtensionMethod, params: { operation: 'store', input: '<redacted>' } },
+				{ jsonrpc: '2.0', id: 1, result: { gitCredential: '<redacted>' } },
+				{ jsonrpc: '2.0', id: 2, result: { user: { name: 'User' }, gitGlobalConfig: '<redacted>' } },
+				{ jsonrpc: '2.0', method: ClientForwardingDataNotification, params: { connection: 3, data: '<redacted channel payload>' } },
+			],
+			unchanged: true,
+		});
 	});
 
 	test('redacts Assisted permissions feedback in dispatched confirmations without modifying the live action', () => {

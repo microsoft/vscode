@@ -16,7 +16,7 @@ export const PROMPT_TIMELINE_STICKY_SCROLL_SETTING = 'chat.stickyScroll.enabled'
  * The display styles the {@link PROMPT_TIMELINE_DISPLAY_SETTING} can select:
  * - `off` — no rail.
  * - `ruler` — an overview-ruler beside the transcript scrollbar that fans into prompt pills.
- * - `gutter` — a minimal three-dot handle in the transcript's left gutter that opens a prompt list on hover.
+ * - `gutter` — a minimal dot handle in the transcript's left gutter that opens a prompt list once the pointer rests on it.
  */
 export type PromptTimelineRailStyle = 'off' | 'ruler' | 'gutter';
 
