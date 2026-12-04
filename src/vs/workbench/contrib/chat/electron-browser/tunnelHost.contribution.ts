@@ -202,6 +202,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		[RemoteConnectionsCompactMenuSettingId]: {
 			type: 'boolean',
 			default: false,
+			agentsWindow: { default: true },
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
