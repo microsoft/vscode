@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { getGitHubMcpRegistryIcon, getGitHubMcpRegistryIdentity, getGitHubMcpRegistryResourceIdentity } from '../../../browser/aiCustomization/githubMcpRegistryIcons.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { getGitHubMcpRegistryIcon, getGitHubMcpRegistryIdentity, getGitHubMcpRegistryResourceIdentity } from '../../common/githubMcpRegistryIcons.js';
 
 suite('GitHub MCP Registry icons', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();

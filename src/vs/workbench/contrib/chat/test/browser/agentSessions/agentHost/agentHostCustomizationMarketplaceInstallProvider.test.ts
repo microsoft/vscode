@@ -25,7 +25,8 @@ import { type IMcpServerConfiguration, McpServerType } from '../../../../../../.
 import { AgentHostCustomizationMarketplaceInstallProvider, type IAgentHostCustomizationMarketplaceTarget } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
 import { IAgentHostCustomizationService } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { ICustomizationInstallationConfigurationService } from '../../../../browser/agentSessions/agentHost/customizationInstallationConfigurationService.js';
-import { getCopilotCliPluginSourceId, IAgentPlugin, IAgentPluginService } from '../../../../common/plugins/agentPluginService.js';
+import { getDiscoveredCopilotCliPlugins, IAgentPlugin, IAgentPluginService } from '../../../../common/plugins/agentPluginService.js';
+import { getCopilotCliPluginSourceId } from '../../../../common/plugins/copilotCliPluginInstallation.js';
 import { ContributionEnablementState, EnablementModel } from '../../../../common/enablement.js';
 import { InMemoryStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../../platform/workspace/common/workspaceTrust.js';
@@ -58,12 +59,12 @@ function createTestProvider(
 		providerId,
 		resolveAuthentication,
 		options.target,
+		options.target ? undefined : getDiscoveredCopilotCliPlugins(plugins),
 		agentHostService,
 		connections,
 		customizations,
 		dialogs,
 		logService,
-		plugins,
 		new class extends mock<ICustomizationInstallationConfigurationService>() {
 			override async collect(request: IAgentCustomizationInstallationConfigurationRequest, token: CancellationToken) { return options.configure?.(request, token); }
 		}(),

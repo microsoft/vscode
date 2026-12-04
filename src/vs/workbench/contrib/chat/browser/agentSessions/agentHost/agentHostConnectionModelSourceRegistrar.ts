@@ -9,7 +9,7 @@ import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import type { RootModelSourceRegisterRequestedAction } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
-import { ModelSourceRetentionPolicy, type ModelSource, type RootState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { ModelSourceRetentionPolicy, type AgentInfo, type ModelSource, type RootState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ROOT_STATE_URI } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -49,12 +49,23 @@ export interface IDesiredModelSource<TSource> {
 }
 
 export interface IConnectionModelSourceUpdate<TSource> {
-	/** The sources to register, or `undefined` until the user decides whether this host may have them. */
+	/** The sources to register, or `undefined` to leave the host's registrations as they are for now. */
 	readonly sources: readonly TSource[] | undefined;
 	/** Whether to remove every source of the format, because no window of the user may register any. */
 	readonly removeAll: boolean;
 	/** Tells, by registration ID, the sources the user just removed from this window's configuration. */
 	readonly isRemoved?: (id: string) => boolean;
+}
+
+/** Whether an agent reads model sources of the format. */
+function agentAcceptsModelSourceFormat(agent: AgentInfo, format: string): boolean {
+	return !!agent.capabilities?.modelSourceRegistration?.formats.some(info => info.format === format);
+}
+
+/** Whether the host has an agent that reads model sources of the format, so a source registered with it is used. */
+export function acceptsModelSourceFormat(connection: IAgentConnection, format: string): boolean {
+	const root = connection.rootState.value;
+	return !!root && !(root instanceof Error) && root.agents.some(agent => agentAcceptsModelSourceFormat(agent, format));
 }
 
 /**
@@ -285,7 +296,7 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 		// The local host is shared by this user's windows, so its sources outlive the window that registered them.
 		const retention = this._connection.clientConnectionKind === AgentHostClientConnectionKind.Local ? ModelSourceRetentionPolicy.Host : ModelSourceRetentionPolicy.ContributingClient;
 		for (const agent of root.agents) {
-			if (!agent.capabilities?.modelSourceRegistration?.formats.some(info => info.format === format)) {
+			if (!agentAcceptsModelSourceFormat(agent, format)) {
 				continue;
 			}
 			for (const source of sources) {

@@ -56,6 +56,14 @@ import { findDeepestContainingWorkingDirectory } from '../../../../../../platfor
 import { AgentHostElementAttachmentDisplayKind, getElementAttachmentCorrelationId, toElementAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/agentElementAttachments.js';
 import { AgentFeedbackAttachmentDisplayKind, AgentFeedbackAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAttachments.js';
 import { BrowserViewAttachmentDisplayKind, BrowserViewAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/browserViewAttachments.js';
+import {
+	DebugPausedLocationNoteDisplayKind,
+	DebugSessionAttachmentDisplayKind,
+	DebugSessionConsoleAttachmentDisplayKind,
+	DebugVariableAttachmentDisplayKind,
+	toDebugSessionAttachmentMeta,
+	toDebugVariableAttachmentMeta,
+} from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
 import { readToolCallMeta, readAgentToolOutputDelta } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { readMcpRoutingServers, readMcpServerConnectorName } from '../../../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
 import { filterSessionConfigValues } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
@@ -108,16 +116,21 @@ import { CellUri } from '../../../../notebook/common/notebookCommon.js';
 import {
 	AgentHostCompletionReferenceKind,
 	ChatTranscriptContextAttachmentDisplayKind,
+	formatDebugSessionSnapshot,
+	formatDebugVariableSnapshot,
 	getAgentHostCompletionReferenceKind,
 	isAgentFeedbackVariableEntry,
 	isBrowserViewVariableEntry,
 	isChatReferenceVariableEntry,
 	isChatTranscriptContextVariableEntry,
+	isDebugSessionVariableEntry,
+	isDebugVariableEntry,
 	isImageVariableEntry,
 	toChatTranscriptContextAttachmentMeta,
 	type IAgentFeedbackVariableEntry,
 	type IChatRequestChatReferenceVariableEntry,
 	type IChatRequestVariableEntry,
+	type IDebugSessionVariableEntry,
 	type IElementVariableEntry,
 	type IImageVariableEntry
 } from '../../../common/attachments/chatVariableEntries.js';
@@ -8738,13 +8751,27 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 		// File/implicit: a selection Location → 'selection'; a whole document/URI → 'document' (range dropped).
 		if ((v.kind === 'file' || (v.kind === 'implicit' && v.isSelection)) && isLocation(v.value)) {
-			return this._toSelectionAttachment(v.value, v.name, 'selection', sessionResource, v._meta, referenceRange);
+			const selectionAttachment = this._toSelectionAttachment(v.value, v.name, 'selection', sessionResource, v._meta, referenceRange);
+			if (selectionAttachment && v.kind === 'file' && v.modelDescription && v.id.startsWith('debug-paused-location:')) {
+				return [
+					selectionAttachment,
+					this._toDebugPausedLocationNoteAttachment(v.value.uri, v.value.range.startLineNumber, v.name, v.modelDescription, sessionResource),
+				];
+			}
+			return selectionAttachment;
 		}
 		if (v.kind === 'implicit' && isLocation(v.value)) {
 			return this._toResourceAttachment(v.value.uri, v.name, 'document', sessionResource, v._meta, referenceRange);
 		}
 		if ((v.kind === 'file' || v.kind === 'implicit') && v.value instanceof URI) {
-			return this._toResourceAttachment(v.value, v.name, 'document', sessionResource, v._meta, referenceRange);
+			const resourceAttachment = this._toResourceAttachment(v.value, v.name, 'document', sessionResource, v._meta, referenceRange);
+			if (resourceAttachment && v.kind === 'file' && v.modelDescription && v.id.startsWith('debug-paused-location:')) {
+				return [
+					resourceAttachment,
+					this._toDebugPausedLocationNoteAttachment(v.value, undefined, v.name, v.modelDescription, sessionResource),
+				];
+			}
+			return resourceAttachment;
 		}
 		if (v.kind === 'directory' && v.value instanceof URI) {
 			return this._toResourceAttachment(v.value, v.name, 'directory', sessionResource, v._meta, referenceRange);
@@ -8787,6 +8814,26 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				referenceRange,
 			);
 		}
+		if (isDebugVariableEntry(v)) {
+			return this._toSimpleAttachment(
+				v.fullName ?? v.name,
+				formatDebugVariableSnapshot(v),
+				{
+					...v._meta,
+					...toDebugVariableAttachmentMeta({
+						id: v.id,
+						expression: v.expression,
+						value: v.value,
+						...(v.type !== undefined ? { type: v.type } : {}),
+					}),
+				},
+				DebugVariableAttachmentDisplayKind,
+				referenceRange,
+			);
+		}
+		if (isDebugSessionVariableEntry(v)) {
+			return this._toDebugSessionAttachments(v, sessionResource, referenceRange);
+		}
 		if (v.kind === 'element') {
 			const correlationId = getElementAttachmentCorrelationId(v) ?? v.id;
 			const metadata = { ...v._meta, ...toElementAttachmentMeta(correlationId) };
@@ -8813,6 +8860,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return this._toSimpleAttachment(v.name, v.value, v._meta, undefined, referenceRange);
 		}
 		if (v.kind === 'generic') {
+			if (v.id.startsWith('debug-paused-location-note:') && typeof v.value === 'string') {
+				return this._toSimpleAttachment(v.name, v.value, v._meta, DebugPausedLocationNoteDisplayKind, referenceRange);
+			}
 			const detail = readAttachmentDetail(v);
 			if (detail) {
 				const displayKind = detail.type.replaceAll('_', '-');
@@ -8847,6 +8897,78 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return this._toChatReferenceAttachment(v, referenceRange);
 		}
 		return undefined;
+	}
+
+	private _toDebugPausedLocationNoteAttachment(uri: URI, lineNumber: number | undefined, label: string, modelDescription: string, sessionResource: URI): MessageAttachment {
+		const hostUri = this._config.connection.resourceUris.toAgentHost(this._rebaseAttachmentUri(uri, sessionResource));
+		const formattedPath = hostUri.scheme === Schemas.file ? hostUri.fsPath : hostUri.toString();
+		const location = lineNumber && lineNumber > 0 ? `${formattedPath}:${lineNumber}` : formattedPath;
+		return this._toSimpleAttachment(
+			label,
+			`${modelDescription}: ${location}`,
+			undefined,
+			DebugPausedLocationNoteDisplayKind,
+		);
+	}
+
+	private _toDebugSessionAttachments(v: IDebugSessionVariableEntry, sessionResource: URI, range: MessageAttachment['range'] | undefined): MessageAttachment | MessageAttachment[] {
+		const formatUri = (uri: URI) => {
+			const hostUri = this._config.connection.resourceUris.toAgentHost(this._rebaseAttachmentUri(uri, sessionResource));
+			return hostUri.scheme === Schemas.file ? hostUri.fsPath : hostUri.toString();
+		};
+		const hasConsoleOutput = !!v.consoleOutput;
+		const consoleAttachmentLabel = hasConsoleOutput
+			? `${v.name} debug-console.log`
+			: undefined;
+		const hasStructuredSnapshot = !!(
+			v.stoppedDetails
+			|| v.callStack?.length
+			|| v.breakpoints?.length
+			|| v.watches?.length
+			|| v.scopes?.length
+			|| v.consoleOutput
+		);
+		const modelRepresentation = v.isRestoredAgentHostSnapshot
+			? v.value
+			: hasStructuredSnapshot
+				? formatDebugSessionSnapshot(v, {
+					formatUri,
+					consoleAttachmentLabel,
+				})
+				: (v.modelDescription || v.value || formatDebugSessionSnapshot(v, { formatUri }));
+
+		const metadata = {
+			...v._meta,
+			...toDebugSessionAttachmentMeta({
+				debugSessionId: v.debugSessionId,
+				sessionType: v.sessionType,
+				sessionState: v.sessionState,
+				...(v.requestType !== undefined ? { requestType: v.requestType } : {}),
+				...(hasConsoleOutput ? { hasConsoleOutput: true } : {}),
+			}),
+		};
+
+		const sessionAttachment = this._toSimpleAttachment(
+			v.name,
+			modelRepresentation,
+			metadata,
+			DebugSessionAttachmentDisplayKind,
+			range,
+		);
+
+		if (v.consoleOutput && consoleAttachmentLabel) {
+			const consoleAttachment: MessageEmbeddedResourceAttachment = {
+				type: MessageAttachmentKind.EmbeddedResource,
+				label: consoleAttachmentLabel,
+				displayKind: DebugSessionConsoleAttachmentDisplayKind,
+				data: encodeBase64(VSBuffer.fromString(v.consoleOutput)),
+				contentType: 'text/plain',
+				_meta: metadata,
+			};
+			return [sessionAttachment, consoleAttachment];
+		}
+
+		return sessionAttachment;
 	}
 
 	private _toChatReferenceAttachment(v: IChatRequestChatReferenceVariableEntry, range?: MessageAttachment['range']): MessageAttachment {

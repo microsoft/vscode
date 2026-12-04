@@ -132,7 +132,8 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 				: (await findHostGpgAgent(host))?.keyboxdSocket;
 		if (!path) {
 			this._logFailure(name, `No ${name} on this machine to connect to.`);
-			throw new Error(`No ${name} on this machine`);
+			// Named like Node.js's errors, as only the message reaches the agent host, which reports why connecting failed.
+			throw new Error(`ENOENT: no ${name} on this machine`);
 		}
 		let connection: IClientForwardingHostConnection;
 		try {
@@ -197,7 +198,7 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 		const message = result ? `git credential ${command} failed with exit code ${result.code}` : 'Git is not installed';
 		this._logFailure('git-credential', `${message}${stderr ? `: ${stderr}` : ''}`);
 		// Without Git's output, which may name the repository. The agent host's Git asks its other helpers or the user.
-		throw new Error(message);
+		throw new Error(result ? message : `ENOENT: ${message}`);
 	}
 
 	async gpgKeys(): Promise<ClientGpgKeys> {
