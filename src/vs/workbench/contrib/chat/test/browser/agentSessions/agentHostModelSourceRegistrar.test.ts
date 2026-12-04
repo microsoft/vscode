@@ -770,7 +770,7 @@ suite('AgentHostModelRouterRegistrar', () => {
 	const routerText = (guidance: string, name?: string) => [...(name ? [`name: ${name}`] : []), 'version: 1', 'description: Test.', 'routes:', '  - name: feature', '    model: claude-sonnet', '    when: Building.', `    guidance: ${guidance}`, ''].join('\n');
 
 	/** A host, a connection to it, and the user's folders, with `daily` in them. The registrar starts when asked to. */
-	async function createRouterRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly enabled?: boolean; readonly publishAfterConfirming?: boolean; readonly ignoresCase?: boolean } = {}) {
+	async function createRouterRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly enabled?: boolean; readonly publishAfterConfirming?: boolean; readonly ignoresCase?: boolean; readonly storage?: InMemoryStorageService } = {}) {
 		const disposables = store.add(new DisposableStore());
 		const fileService = disposables.add(new FileService(new NullLogService()));
 		const provider = disposables.add(new UnreliableFileSystemProvider());
@@ -812,6 +812,7 @@ suite('AgentHostModelRouterRegistrar', () => {
 				new class extends mock<IUriIdentityService>() {
 					override readonly extUri = options.ignoresCase ? extUriIgnorePathCase : extUri;
 				},
+				options.storage ?? disposables.add(new InMemoryStorageService()),
 				new NullLogService(),
 			));
 			await settle();
@@ -902,6 +903,30 @@ suite('AgentHostModelRouterRegistrar', () => {
 			whileUnavailable: [DAILY_ID],
 			requests: [`register ${DAILY_ID}: Plan first.`, `register ${DAILY_ID}: Plan again.`, `remove ${DAILY_ID}`],
 			remaining: [],
+		});
+	}));
+
+	test('a window opened while a router\'s file has errors registers the version an earlier window read, and one opened once the file is gone removes the router', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const first = await createRouterRegistrar({ storage });
+		await first.start();
+		const whileInvalid = await createRouterRegistrar({ storage });
+		await whileInvalid.write('daily.model-router.yaml', 'version: 2\n');
+		await whileInvalid.start();
+		// The host still has the router from another window.
+		const onceGone = await createRouterRegistrar({ storage });
+		await onceGone.fileService.del(joinPath(folder, 'daily.model-router.yaml'));
+		onceGone.root.apply({ type: ActionType.RootModelSourceSet, modelSource: first.root.value.modelSources![0] });
+		await onceGone.start();
+		// No window has read the router since it was removed.
+		const afterwards = await createRouterRegistrar({ storage });
+		await afterwards.write('daily.model-router.yaml', 'version: 2\n');
+		await afterwards.start();
+
+		assert.deepStrictEqual({ whileInvalid: whileInvalid.requests(), onceGone: onceGone.requests(), afterwards: afterwards.requests() }, {
+			whileInvalid: [`register ${DAILY_ID}: Plan first.`],
+			onceGone: [`remove ${DAILY_ID}`],
+			afterwards: [],
 		});
 	}));
 

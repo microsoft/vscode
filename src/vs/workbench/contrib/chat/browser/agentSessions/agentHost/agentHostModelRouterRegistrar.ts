@@ -11,11 +11,11 @@ import { StringSHA1 } from '../../../../../../base/common/hash.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable, type IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { basename, joinPath } from '../../../../../../base/common/resources.js';
-import type { URI } from '../../../../../../base/common/uri.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
-import { MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, modelRouterLabel, parseModelRouter, userModelRouterFolder, type IModelRouterDefinition } from '../../../../../../platform/agentHost/common/modelRouter.js';
+import { MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, modelRouterLabel, parseModelRouter, userModelRouterFolder, type IModelRouter, type IModelRouterDefinition } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { ModelRouterEnabledSettingId } from '../../../../../../platform/agentHost/common/modelRouterConfig.js';
 import { UserModelRouterSource, type IModelRouterFile } from '../../../../../../platform/agentHost/common/modelRouterFiles.js';
 import type { ModelSource } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -23,6 +23,7 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { ICopilotHomeService } from '../../../../../../platform/environment/common/copilotHome.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
@@ -37,6 +38,23 @@ const RESCAN_DELAY_MS = 200;
 
 /** How long a removal waits for a registration that was under way when its router was removed. */
 const LATE_REMOVAL_MS = 60_000;
+
+/** Keeps each router as a window last read it, so that a window opened while a router's file has errors still registers it. */
+const LAST_READ_STORAGE_KEY = 'chat.agentHost.modelRouters.lastRead';
+
+/** A router as {@link LAST_READ_STORAGE_KEY} keeps it: its name, the file it was read from, and that file's text. */
+interface IStoredModelRouter {
+	readonly name: string;
+	readonly uri: string;
+	readonly fileName: string;
+	readonly content: string;
+}
+
+function isStoredModelRouter(value: unknown): value is IStoredModelRouter {
+	const candidate = value as Partial<IStoredModelRouter> | null;
+	return typeof candidate === 'object' && candidate !== null
+		&& typeof candidate.name === 'string' && typeof candidate.uri === 'string' && typeof candidate.fileName === 'string' && typeof candidate.content === 'string';
+}
 
 /** What the file that a router was read from holds, once the folders no longer list the router from it. */
 const enum RouterFileState {
@@ -59,6 +77,10 @@ interface IModelRouterModelSource {
 	readonly definition: IModelRouterDefinition;
 	/** Identifies {@link definition}, to compare it with a host's copy. */
 	readonly definitionKey: string;
+}
+
+function toModelRouterModelSource(router: IModelRouter, fileName: string, content: string): IModelRouterModelSource {
+	return { name: router.name, displayName: modelRouterLabel(router), definition: { fileName, content }, definitionKey: getModelRouterDefinitionKey(fileName, content) };
 }
 
 function getModelRouterDefinitionKey(fileName: string, content: string): string {
@@ -209,9 +231,10 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
  * machine does. A host reads only the folders of its own machine.
  *
  * Every window and device registers the router of a name as the same source.
- * A router whose file has errors keeps the last version this window could
- * register. A router is removed from the hosts only once its file is known
- * to be gone: a folder or a file that could not be read removes nothing.
+ * A router whose file has errors keeps the last version a window of the user
+ * could register, which is kept between windows. A router is removed from the
+ * hosts only once its file is known to be gone: a folder or a file that could
+ * not be read removes nothing.
  * A host that is reconnecting, or that takes no routers for now, keeps what
  * this window registered with it, and gets the routers the user changed or
  * removed meanwhile when it is back.
@@ -246,9 +269,11 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		@IPathService private readonly _pathService: IPathService,
 		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
+		@IStorageService private readonly _storageService: IStorageService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
+		this._restoreLastRead();
 		this._register(Event.any<unknown>(
 			Event.filter(this._configurationService.onDidChangeConfiguration, event => event.affectsConfiguration(ModelRouterEnabledSettingId)),
 			this._chatEntitlementService.onDidChangeSentiment,
@@ -299,9 +324,7 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		const read = new Map<string, { readonly source: IModelRouterModelSource; readonly uri: URI }>();
 		for (const file of files) {
 			if (file.uri && file.router && file.content !== undefined) {
-				const fileName = basename(file.uri);
-				const source: IModelRouterModelSource = { name: file.name, displayName: modelRouterLabel(file.router), definition: { fileName, content: file.content }, definitionKey: getModelRouterDefinitionKey(fileName, file.content) };
-				read.set(file.name, { source, uri: file.uri });
+				read.set(file.name, { source: toModelRouterModelSource(file.router, basename(file.uri), file.content), uri: file.uri });
 			}
 		}
 		// A router that is no longer read from its file keeps its last version while that file can't be read as a router,
@@ -335,8 +358,43 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		for (const [name, entry] of read) {
 			this._lastRead.set(name, entry);
 		}
+		this._saveLastRead();
 		this._sources = [...sources.values()];
 		this._updateConnections(new Set(gone));
+	}
+
+	/** Starts from the routers an earlier window read, so that one whose file has errors now is still registered, and one whose file is gone is removed. */
+	private _restoreLastRead(): void {
+		let stored: unknown;
+		try {
+			stored = JSON.parse(this._storageService.get(LAST_READ_STORAGE_KEY, StorageScope.APPLICATION, '[]'));
+		} catch {
+			return;
+		}
+		for (const entry of Array.isArray(stored) ? stored : []) {
+			if (!isStoredModelRouter(entry)) {
+				continue;
+			}
+			// Read again: a version that this build does not read as that router is not registered.
+			const { router } = parseModelRouter(entry.content, entry.fileName);
+			if (router?.name !== entry.name) {
+				continue;
+			}
+			try {
+				this._lastRead.set(entry.name, { source: toModelRouterModelSource(router, entry.fileName, entry.content), uri: URI.parse(entry.uri, true) });
+			} catch {
+				// A file that can't be told is not kept.
+			}
+		}
+	}
+
+	private _saveLastRead(): void {
+		const stored = [...this._lastRead].map(([name, { source, uri }]): IStoredModelRouter => ({ name, uri: uri.toString(), fileName: source.definition.fileName, content: source.definition.content }));
+		if (stored.length) {
+			this._storageService.store(LAST_READ_STORAGE_KEY, JSON.stringify(stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		} else {
+			this._storageService.remove(LAST_READ_STORAGE_KEY, StorageScope.APPLICATION);
+		}
 	}
 
 	/** Whether the folders list the file `a` before the file `b`: it is in an earlier folder, or has an earlier name in the same one. */
