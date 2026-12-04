@@ -36,9 +36,9 @@ import { AgentHostTransportFailureReason, NonReconnectableTransportError } from 
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ISharedProcessService } from '../../../../../platform/ipc/electron-browser/services.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationService, isConfigured } from '../../../../../platform/configuration/common/configuration.js';
 import { IRequestService } from '../../../../../platform/request/common/request.js';
-import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { ConfigurationScope, Extensions as ConfigurationExtensions, getConfigurationExperimentName, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
@@ -47,6 +47,7 @@ import { ITelemetryService, TelemetryLevel } from '../../../../../platform/telem
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../workbench/common/contributions.js';
 import { Extensions, IOutputChannelRegistry, IOutputService } from '../../../../../workbench/services/output/common/output.js';
 import { IHostService } from '../../../../../workbench/services/host/browser/host.js';
+import { IWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/common/assignmentService.js';
 import { ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { devContainerSourcePath, getDevContainerSourceEntry, resolveDevContainerSourceConnection } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/devContainerSource.js';
@@ -179,6 +180,7 @@ type DevContainerConnectEvent = {
 	cancelled: boolean;
 	reconnect: boolean;
 	stateVolume: boolean;
+	stateVolumeSource: DevContainerStateVolumeSource | undefined;
 	credentialForwarding: boolean;
 	sandboxed: boolean;
 	sample: boolean;
@@ -197,6 +199,7 @@ type DevContainerConnectClassification = {
 	cancelled: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the attempt failed because it was cancelled.' };
 	reconnect: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether this is an automatic reconnect rather than the initial connection.' };
 	stateVolume: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether user state was kept on a per-container volume.' };
+	stateVolumeSource: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Fixed identifier of what decided stateVolume: setting (an explicit value), configuration (the configured value, which the experiment treatment, if any, matched), assignment (the experiment treatment, which had not reached the configuration yet) or timeout (the configured value, since the treatment did not arrive in time). Not set when the attempt failed before.' };
 	credentialForwarding: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the chat.agentHost.devContainer.credentialForwarding.enabled setting is on, which together with sandboxed explains why the Agent Host\'s agentHost.forwardingSetup event reports forwarding as withheld.' };
 	sandboxed: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the connection is for sandboxed sessions, which get only the Git identity forwarded.' };
 	sample: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the container is for a Dev Container sample.' };
@@ -276,6 +279,47 @@ export function ensureDevContainerAgentHostsEnabled(configurationService: IConfi
 	if (configurationService.getValue<boolean>('chat.disableAIFeatures') === true) {
 		throw new Error(localize('devContainerAgentHost.aiDisabled', "AI features are disabled."));
 	}
+}
+
+/** How long connecting waits at most for the treatment of {@link DevContainerStateVolumeEnabledSettingId}'s experiment. */
+export const DevContainerStateVolumeAssignmentTimeoutMs = 5000;
+
+export type DevContainerStateVolumeSource = 'setting' | 'configuration' | 'assignment' | 'timeout';
+
+/** Requests the treatment of {@link DevContainerStateVolumeEnabledSettingId}'s experiment, which is undefined without one or when requesting it fails. */
+export function requestDevContainerStateVolumeTreatment(assignmentService: IWorkbenchAssignmentService): Promise<boolean | undefined> {
+	const schema = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties()[DevContainerStateVolumeEnabledSettingId];
+	return assignmentService.getTreatmentWithAssignment<boolean>(getConfigurationExperimentName(DevContainerStateVolumeEnabledSettingId, schema?.experiment))
+		.then(({ value }) => value, () => undefined);
+}
+
+/**
+ * Whether a new Dev Container keeps user state on a volume, see {@link DevContainerStateVolumeEnabledSettingId}. Its
+ * experiment's treatment reaches the configuration only once assignments load, which takes a network request when they
+ * are not cached, e.g., on the first start after being assigned. So without an explicit value, this waits at most
+ * `timeoutMs` for the `treatment`, from {@link requestDevContainerStateVolumeTreatment}, which then decides.
+ */
+export async function resolveDevContainerStateVolume(configurationService: IConfigurationService, treatment: Promise<boolean | undefined>, timeoutMs: number): Promise<{ readonly enabled: boolean; readonly source: DevContainerStateVolumeSource }> {
+	const isExplicit = () => {
+		const inspected = configurationService.inspect<boolean>(DevContainerStateVolumeEnabledSettingId);
+		return isConfigured(inspected) || inspected.policyValue !== undefined || inspected.memoryValue !== undefined;
+	};
+	const getValue = () => configurationService.getValue<boolean>(DevContainerStateVolumeEnabledSettingId) === true;
+	if (isExplicit()) {
+		return { enabled: getValue(), source: 'setting' };
+	}
+	const resolved = await raceTimeout(treatment.then(value => ({ value })), timeoutMs);
+	const configured = getValue();
+	if (isExplicit()) {
+		return { enabled: configured, source: 'setting' };
+	}
+	if (!resolved) {
+		return { enabled: configured, source: 'timeout' };
+	}
+	if (typeof resolved.value !== 'boolean') {
+		return { enabled: configured, source: 'configuration' };
+	}
+	return { enabled: resolved.value, source: resolved.value === configured ? 'configuration' : 'assignment' };
 }
 
 /**
@@ -586,6 +630,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		@IRequestService private readonly _requestService: IRequestService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
+		@IWorkbenchAssignmentService private readonly _assignmentService: IWorkbenchAssignmentService,
 	) {
 		super();
 		this._mainService = ProxyChannel.toService<IDevContainerAgentHostMainService>(
@@ -790,8 +835,10 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		// The engine of the first connection, which reconnections keep, since the container holds the Agent Host's sessions.
 		let engine: DevContainerEngine = 'docker';
 		const connect = async (config: IDevContainerAgentHostConfig, reconnect: boolean, prepare?: () => Promise<void>) => {
-			// Read on every connect, so a container created on reconnect follows the current setting.
-			const persistUserState = this._configurationService.getValue<boolean>(DevContainerStateVolumeEnabledSettingId) === true;
+			// Requested before preparing, which overlaps waiting for it.
+			const stateVolumeTreatment = requestDevContainerStateVolumeTreatment(this._assignmentService);
+			let persistUserState = this._configurationService.getValue<boolean>(DevContainerStateVolumeEnabledSettingId) === true;
+			let stateVolumeSource: DevContainerStateVolumeSource | undefined;
 			connectionIds.set(config.connectionId, persistUserState);
 			const stopWatch = StopWatch.create(false);
 			const report = (success: boolean, cancelled: boolean) => this._telemetryService.publicLog2<DevContainerConnectEvent, DevContainerConnectClassification>('vscodeAgents.devContainer/connect', {
@@ -799,6 +846,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				cancelled,
 				reconnect,
 				stateVolume: persistUserState,
+				stateVolumeSource,
 				credentialForwarding: this._configurationService.getValue<boolean>(DevContainerCredentialForwardingEnabledSettingId) !== false,
 				sandboxed: !!options?.sandboxEnabled,
 				sample: !!sample,
@@ -820,6 +868,10 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 					// The duration of a successful preparation, which can include the user selecting the engine, does not count.
 					stopWatch.reset();
 				}
+				// Decided on every connect, so a container created on reconnect follows the current setting.
+				const stateVolume = resolveDevContainerStateVolume(this._configurationService, stateVolumeTreatment, DevContainerStateVolumeAssignmentTimeoutMs);
+				({ enabled: persistUserState, source: stateVolumeSource } = await (reconnect ? stateVolume : raceCancellationError(stateVolume, token)));
+				connectionIds.set(config.connectionId, persistUserState);
 				// Docker is omitted for hosts that predate other engines.
 				const connected = await mainService.connect({ ...config, ...(persistUserState ? { persistUserState } : {}), ...(engine !== 'docker' ? { engine } : {}) });
 				report(true, false);
