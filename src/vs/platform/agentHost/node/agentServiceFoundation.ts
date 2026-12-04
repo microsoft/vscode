@@ -15,7 +15,8 @@ import { IProductService } from '../../product/common/productService.js';
 import { IRequestService } from '../../request/common/request.js';
 import { TelemetryLevel } from '../../telemetry/common/telemetry.js';
 import type { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
-import { AgentHostAuthenticationCachingConfigKey, AgentHostProxyConfigKey, AgentHostTelemetryLevelConfigKey, agentHostConfigValueToTelemetryLevel, platformRootSchema } from '../common/agentHostSchema.js';
+import { AgentHostProxyConfigKey, AgentHostTelemetryLevelConfigKey, agentHostConfigValueToTelemetryLevel, platformRootSchema } from '../common/agentHostSchema.js';
+import { AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY, automationRootConfigSchema } from '../common/automationConfig.js';
 import { MissionControlUseLocalCredentialsConfigKey } from '../common/missionControlEnvironment.js';
 import { hostBuildInfoFromProduct } from '../common/state/sessionState.js';
 import { AgentConfigurationService, IAgentConfigurationService } from './agentConfigurationService.js';
@@ -154,7 +155,7 @@ export function createAgentServiceFoundation(options: ICreateAgentServiceFoundat
 		onDidChange: configurationService.onDidRootConfigChange,
 	}, options.authenticationCache ? {
 		storage: options.authenticationCache,
-		isEnabled: () => configurationService.getRootValue(platformRootSchema, AgentHostAuthenticationCachingConfigKey) === true,
+		isEnabled: () => configurationService.getRootValue(automationRootConfigSchema, AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY) === true,
 		getResource: () => gitHubEndpointService.getCopilotResource(),
 		onDidChange: configurationService.onDidRootConfigChange,
 	} : undefined));
