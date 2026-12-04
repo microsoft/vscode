@@ -490,6 +490,33 @@ suite('AgentHostModelSourceRegistrar', () => {
 		});
 	});
 
+	test('leaves the sources other clients register on the local host while turned off, and withdraws them only when turned off again', async () => {
+		// Other devices, such as ones connected over Mission Control, register their groups on this machine's host.
+		const other = (group: string): ModelSource => ({ id: getByokModelSourceId('copilotcli', { vendor: 'openrouter', group }), provider: 'copilotcli', displayName: group, state: { kind: ModelSourceStatus.Ready } });
+		const { connection, root, modelSources, setEnabled } = createRegistrar({ enabled: false, existing: [other('Laptop')] });
+		const ids = () => modelSources().map(modelSource => modelSource.displayName);
+		await timeout(0);
+		root.apply({ type: ActionType.RootModelSourceSet, modelSource: other('Phone') });
+		await timeout(0);
+		const whileOff = ids();
+		await setEnabled(true);
+		await timeout(0);
+		const whileOn = ids();
+		await setEnabled(false);
+		await timeout(0);
+		const turnedOff = ids();
+		root.apply({ type: ActionType.RootModelSourceSet, modelSource: other('Tablet') });
+		await timeout(0);
+
+		assert.deepStrictEqual({ whileOff, whileOn, turnedOff, afterwards: ids(), removed: connection.actions.flatMap(action => action.type === ActionType.RootModelSourceRemoved ? [action.modelSourceId] : []) }, {
+			whileOff: ['Laptop', 'Phone'],
+			whileOn: ['Laptop', 'Phone', 'Example'],
+			turnedOff: [],
+			afterwards: ['Tablet'],
+			removed: [other('Laptop').id, other('Phone').id, SOURCE_ID],
+		});
+	});
+
 	test('a window turned off by its own settings leaves the source to others, and a group whose models failed to list keeps it', async () => {
 		const { connection, models, modelSources, changeGroups, setEnabled } = createRegistrar();
 		await timeout(0);

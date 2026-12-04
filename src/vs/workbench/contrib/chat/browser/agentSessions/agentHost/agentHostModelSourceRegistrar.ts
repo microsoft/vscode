@@ -524,7 +524,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			this._logExperimentTrigger(isLocal);
 			registrar.update({
 				sources: isLocal ? this._sources : getRemoteSources(this._sources),
-				// Only this installation's windows use the local host, and the policy and setting are theirs too.
+				// When this installation's policy or setting turns off, its windows withdraw what they left on the local host.
 				removeAll: isLocal && !allowed,
 				...(removedGroups.size ? { isRemoved: id => isRemovedGroup(id, removedGroups) } : {}),
 			});
