@@ -11,6 +11,7 @@ import { Button } from '../../../../../../../base/browser/ui/button/button.js';
 import { Action } from '../../../../../../../base/common/actions.js';
 import { equals } from '../../../../../../../base/common/arrays.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
+import { escapeIcons } from '../../../../../../../base/common/iconLabels.js';
 import { KeyCode, KeyMod } from '../../../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { LRUCache } from '../../../../../../../base/common/map.js';
@@ -521,15 +522,7 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 		}
 		if (options.withAction) {
 			const actions = dom.append(column, dom.$('.chat-wp-variant-actions'));
-			const action = getVariantAction(variant);
-			const button = this.renderActionButton(actions, action, true, store);
-			store.add(autorun(reader => {
-				const decision = this.decision.read(reader);
-				button.enabled = !decision;
-				button.label = decision?.kind === 'action' && decision.label === action.label
-					? localize('chat.workPresentation.chosen', "Chosen")
-					: action.label;
-			}));
+			this.renderActionButton(actions, getVariantAction(variant), true, store);
 		}
 		return views;
 	}
@@ -685,42 +678,46 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 		}));
 	}
 
+	/** Renders an action, which stays available after the user decided. The action they chose shows a check mark. */
 	private renderActionButton(parent: HTMLElement, action: IWorkPresentationAction, primary: boolean, store: DisposableStore): Button {
-		const button = store.add(new Button(parent, { ...defaultButtonStyles, secondary: !primary, title: action.prompt }));
-		button.label = action.label;
+		const button = store.add(new Button(parent, { ...defaultButtonStyles, secondary: !primary, title: action.prompt, supportIcons: true }));
+		store.add(autorun(reader => {
+			const decision = this.decision.read(reader);
+			const label = escapeIcons(action.label);
+			button.label = decision?.kind === 'action' && decision.label === action.label ? `$(${Codicon.check.id}) ${label}` : label;
+		}));
 		store.add(button.onDidClick(() => this.runAction(action)));
 		return button;
 	}
 
 	private renderFooter(parent: HTMLElement, presentation: IWorkPresentation, store: DisposableStore, options: { readonly includeVariantActions: boolean }): void {
 		const footer = dom.append(parent, dom.$('.chat-wp-footer'));
+		const actions = options.includeVariantActions ? getActions(presentation) : presentation.actions;
+		if (actions.length) {
+			const buttons = dom.append(footer, dom.$('.chat-wp-actions'));
+			const primaryIndex = Math.max(0, actions.findIndex(action => action.primary));
+			actions.forEach((action, index) => this.renderActionButton(buttons, action, index === primaryIndex, store));
+		}
+		let line: HTMLElement | undefined;
 		store.add(autorun(reader => {
 			const decision = this.decision.read(reader);
-			const decisionStore = reader.store;
-			dom.clearNode(footer);
 			footer.classList.toggle('decided', !!decision);
+			line?.remove();
 			if (decision) {
-				const message = dom.append(footer, dom.$('.chat-wp-decision'));
-				icon(message, decision.kind === 'reply' ? Codicon.comment : Codicon.check);
-				dom.append(message, dom.$('span')).textContent = decision.kind === 'action'
+				line = dom.append(footer, dom.$('.chat-wp-decision'));
+				icon(line, decision.kind === 'reply' ? Codicon.comment : Codicon.check);
+				dom.append(line, dom.$('span')).textContent = decision.kind === 'action'
 					? localize('chat.workPresentation.chose', "You chose \"{0}\"", decision.label)
 					: decision.kind === 'openItems'
 						? localize('chat.workPresentation.decided', "You decided {0} of {1} open items", decision.choices.filter(choice => choice !== undefined).length, presentation.openItems.length)
 						: localize('chat.workPresentation.replied', "You replied in chat");
-				this.onDidChangeHeight();
-				return;
+			} else {
+				line = dom.append(footer, dom.$('.chat-wp-hint'));
+				icon(line, Codicon.comment);
+				dom.append(line, dom.$('span')).textContent = actions.length
+					? localize('chat.workPresentation.hint', "Or reply in chat. Annotate a screenshot or video frame to point at what should change.")
+					: localize('chat.workPresentation.hintNoActions', "Reply in chat to continue. Annotate a screenshot or video frame to point at what should change.");
 			}
-			const actions = options.includeVariantActions ? getActions(presentation) : presentation.actions;
-			if (actions.length) {
-				const buttons = dom.append(footer, dom.$('.chat-wp-actions'));
-				const primaryIndex = Math.max(0, actions.findIndex(action => action.primary));
-				actions.forEach((action, index) => this.renderActionButton(buttons, action, index === primaryIndex, decisionStore));
-			}
-			const hint = dom.append(footer, dom.$('.chat-wp-hint'));
-			icon(hint, Codicon.comment);
-			dom.append(hint, dom.$('span')).textContent = actions.length
-				? localize('chat.workPresentation.hint', "Or reply in chat. Annotate a screenshot or video frame to point at what should change.")
-				: localize('chat.workPresentation.hintNoActions', "Reply in chat to continue. Annotate a screenshot or video frame to point at what should change.");
 			this.onDidChangeHeight();
 		}));
 	}
@@ -845,7 +842,7 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 
 	private runAction(action: IWorkPresentationAction): void {
 		const widget = this.chatWidgetService.getWidgetBySessionResource(this.chatSessionResource);
-		if (!widget || this.decision.get()) {
+		if (!widget) {
 			return;
 		}
 		status(localize('chat.workPresentation.sent', "Sent: {0}", action.label));

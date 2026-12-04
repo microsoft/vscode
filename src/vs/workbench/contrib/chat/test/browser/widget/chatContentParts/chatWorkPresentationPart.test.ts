@@ -8,16 +8,30 @@ import * as dom from '../../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { Event } from '../../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { observableValue } from '../../../../../../../base/common/observable.js';
+import { URI } from '../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
+import { IContextMenuService } from '../../../../../../../platform/contextview/browser/contextView.js';
+import { IFileService } from '../../../../../../../platform/files/common/files.js';
+import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../../../platform/hover/test/browser/nullHoverService.js';
-import { parseWorkPresentation } from '../../../../../../../platform/agentHost/common/workPresentation.js';
+import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILayoutService } from '../../../../../../../platform/layout/browser/layoutService.js';
+import { IOpenerService } from '../../../../../../../platform/opener/common/opener.js';
+import { parseWorkPresentation, WORK_PRESENTATION_LANGUAGE_ID } from '../../../../../../../platform/agentHost/common/workPresentation.js';
+import { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
+import { EditorPool } from '../../../../browser/widget/chatContentParts/chatContentCodePools.js';
+import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
+import { IChatOutputPartStateCache } from '../../../../browser/widget/chatContentParts/chatOutputPartStateCache.js';
+import { IChatService } from '../../../../common/chatService/chatService.js';
 import { IChatModel, IChatRequestModel } from '../../../../common/model/chatModel.js';
+import { IChatResponseViewModel } from '../../../../common/model/chatViewModel.js';
 import { WorkPresentationAnnotator } from '../../../../browser/widget/chatContentParts/workPresentation/chatWorkPresentationAnnotator.js';
 import { chatWorkPresentationRenderer, getWorkPresentationDecision } from '../../../../browser/widget/chatContentParts/workPresentation/chatWorkPresentationPart.js';
 
 suite('Work presentation renderer', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('describes what the presentation shows, including the default labels and actions of variants', () => {
 		assert.deepStrictEqual(chatWorkPresentationRenderer.describe(JSON.stringify({
@@ -51,6 +65,42 @@ suite('Work presentation renderer', () => {
 			onlyNotification: undefined,
 			actionAfterNotification: { kind: 'action', label: 'Create PR' },
 			reply: { kind: 'reply', text: 'Make it blue.' },
+		});
+	});
+
+	test('keeps the actions available after the user decided, with a check mark on the chosen one', () => {
+		const source = JSON.stringify({ title: 'T', solution: 'S', actions: [{ label: 'Create PR', prompt: 'Create a pull request.' }, { label: 'Create Draft PR', prompt: 'Create a draft pull request.' }] });
+		const request = (id: string, text: string) => upcastPartial<IChatRequestModel>({ id, message: { text, parts: [] } });
+		const requests = [request('presented', 'Fix it'), request('next', 'Create a draft pull request.')];
+		const sent: (string | undefined)[] = [];
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IChatService, { getSession: () => upcastPartial<IChatModel>({ getRequests: () => requests, onDidChange: Event.None }) });
+		instantiationService.stub(IChatWidgetService, { getWidgetBySessionResource: () => upcastPartial<IChatWidget>({ acceptInput: async query => { sent.push(query); return undefined; } }) });
+		instantiationService.stub(IChatOutputPartStateCache, { get: () => undefined, set: () => { } });
+		instantiationService.stub(IContextMenuService, {});
+		instantiationService.stub(IOpenerService, {});
+		instantiationService.stub(ILayoutService, {});
+		instantiationService.stub(IHoverService, NullHoverService);
+		instantiationService.stub(IFileService, {});
+		const element = upcastPartial<IChatResponseViewModel>({ id: 'response', requestId: 'presented', setVote: () => { } });
+		const part = store.add(chatWorkPresentationRenderer.createPart(
+			instantiationService,
+			{ codeBlockIndex: 0, element, text: source, languageId: WORK_PRESENTATION_LANGUAGE_ID, chatSessionResource: URI.parse('test-session:/1') },
+			upcastPartial<IChatContentPartRenderContext>({ currentWidth: observableValue('currentWidth', 400) }),
+			upcastPartial<EditorPool>({}),
+			() => { },
+		));
+
+		const buttons = [...part.element.querySelectorAll<HTMLElement>('.chat-wp-actions .monaco-button')];
+		buttons.at(0)?.click();
+		assert.deepStrictEqual({
+			buttons: buttons.map(button => ({ label: button.textContent, enabled: !button.classList.contains('disabled'), chosen: !!button.querySelector('.codicon-check') })),
+			decision: part.element.querySelector('.chat-wp-decision')?.textContent,
+			sent,
+		}, {
+			buttons: [{ label: 'Create PR', enabled: true, chosen: false }, { label: 'Create Draft PR', enabled: true, chosen: true }],
+			decision: 'You chose "Create Draft PR"',
+			sent: ['Create a pull request.'],
 		});
 	});
 });
