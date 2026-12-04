@@ -14679,13 +14679,13 @@ suite('AgentHostChatContribution', () => {
 			agentHostService.clientConnectionKind = AgentHostClientConnectionKind.Local;
 			agentHostService.setRootState({ agents: [] });
 			const config = instantiationService.invokeFunction(accessor => accessor.get(IConfigurationService));
-			const savedSettings = new Map<string, unknown>();
-			const inspectStub = sinon.stub(config, 'inspect').callsFake(id => {
-				const value = savedSettings.get(id);
+			const savedSettings = new Map<string, Readonly<Record<string, unknown>>>();
+			const inspectStub = sinon.stub(config, 'inspect').callsFake(<T>(id: string) => {
+				const value = savedSettings.get(id) as T | undefined;
 				return { value, userValue: value, userLocalValue: value };
 			});
 			const updateStub = sinon.stub(config, 'updateValue').callsFake(async (key, value) => {
-				savedSettings.set(key, value);
+				savedSettings.set(key, value as Readonly<Record<string, unknown>>);
 			});
 			const confirmed: { channel: string; action: unknown }[] = [];
 			agentHostService.dispatchConfirmed = async (channel, _sub, action) => {
@@ -14695,7 +14695,7 @@ suite('AgentHostChatContribution', () => {
 			try {
 				const { turnPromise, collected, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { agentId: 'agent-host-copilot' });
 				const sessionUri = [...agentHostService.sessionStates.keys()][0];
-				const state = agentHostService.getSubscriptionUnmanaged(StateComponents.Session, URI.parse(sessionUri))!.verifiedValue!;
+				const state = agentHostService.getSubscriptionUnmanaged(StateComponents.Session, URI.parse(sessionUri))!.verifiedValue as SessionState;
 				const defaultChat = state.defaultChat ?? session;
 				const chatSummary = createDefaultChatSummary({ resource: sessionUri, provider: 'copilotcli', title: '', status: SessionStatus.Idle, createdAt: '', modifiedAt: '' }, defaultChat);
 				Object.assign(state, {

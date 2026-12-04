@@ -147,6 +147,24 @@ suite('Session sandbox configuration', () => {
 		});
 	});
 
+	test('an assigned host sandbox profile overrides personal userSettings layers', () => {
+		const { configuration, create } = setupSession();
+		configuration.updateRootConfig({
+			sandboxDefaults: { enabled: 'on', allowNetwork: true, allowLocalNetwork: false },
+			sandboxProfile: { id: 'strict', name: 'Strict', sandbox: { allowNetwork: false } },
+		});
+		const session = create('profile-over-user-settings', {
+			sandboxPreferences: {
+				userSettings: [{ source: 'profile-a', rules: { allowNetwork: true, allowLocalNetwork: true } }],
+			},
+		});
+		const result = getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'linux');
+		assert.deepStrictEqual({ allowNetwork: result.allowNetwork, allowLocalNetwork: result.allowLocalNetwork }, {
+			allowNetwork: false,
+			allowLocalNetwork: false,
+		});
+	});
+
 	test('personal filesystem lists replace only the specified lists of the host profile and baseline', () => {
 		const { configuration, create } = setupSession();
 		configuration.updateRootConfig({
