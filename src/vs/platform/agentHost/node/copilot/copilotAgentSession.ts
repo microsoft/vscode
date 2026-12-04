@@ -79,6 +79,7 @@ import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { CopilotSessionApprovalPolicy, fromCopilotPermissionMode, isWithheldClientTool } from './copilotApprovalPolicy.js';
 import { isShellInitScriptList, type IShellInitScript } from '../../common/shellInitScript.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
+import { CopilotConnectorToolName } from '../../common/copilotConnectorToolNames.js';
 import { resolveCopilotConfigSlashCommandOnSend } from '../../common/copilotConfigSlashCommands.js';
 import { STREAMING_TOOL_DISPLAY_INTERVAL_MS, streamingToolDisplayText } from '../../common/streamingToolCallDisplay.js';
 import { isAgentFeedbackAnnotationsAttachment, renderAgentFeedbackAnnotationsAttachment } from '../../common/meta/agentFeedbackAttachments.js';
@@ -199,6 +200,10 @@ interface IClientToolSdkPolicy {
 const DEFAULT_CLIENT_TOOL_SDK_POLICY: IClientToolSdkPolicy = {};
 const CLIENT_TOOL_SDK_POLICIES: ReadonlyMap<string, IClientToolSdkPolicy> = new Map([
 	[SEMANTIC_SEARCH_TOOL_NAME, { overridesBuiltInTool: true, skipPermission: true }],
+	// Listing connectors is read-only. A connector suggestion always asks the user on the client, and a runtime
+	// permission prompt would turn the user's decline into a generic denial instead of the tool's result.
+	[CopilotConnectorToolName.List, { skipPermission: true }],
+	[CopilotConnectorToolName.Suggest, { skipPermission: true }],
 ]);
 
 function readSubagentTaskModelSource(data: object): AgentSubagentTaskModelSource | undefined {

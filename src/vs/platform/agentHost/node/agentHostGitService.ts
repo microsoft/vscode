@@ -21,7 +21,7 @@ import { IFileService } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
 import { FileEditKind, type ISessionFileDiff, type ISessionGitState } from '../common/state/sessionState.js';
 import { buildGitBlobUri } from './gitDiffContent.js';
-import { CheckoutBlockedByLocalChangesError, EMPTY_TREE_OBJECT, IAddWorktreeOptions, IAgentHostGitService, IAgentHostGitWorktree, IBranch, IBranchDiffSafetyInfo, ICommitOptions, IRefQuery, IComputeSessionFileDiffsOptions, IDefaultBranch, IGitRemote, IPullOptions, IPushOptions, GitRefType, IRemoteBranch, GitRef, ITag, Branch, IWorktreeFileProgress, IDetachedHead, BaseBranch, parseBaseBranchRef, WorktreeAddError, IAddWorktreeResult } from '../common/agentHostGitService.js';
+import { CheckoutBlockedByLocalChangesError, IAddWorktreeOptions, IAgentHostGitService, IAgentHostGitWorktree, IBranch, IBranchDiffSafetyInfo, ICommitOptions, IRefQuery, IComputeSessionFileDiffsOptions, IDefaultBranch, IGitRemote, IPullOptions, IPushOptions, GitRefType, IRemoteBranch, GitRef, ITag, Branch, IWorktreeFileProgress, IDetachedHead, BaseBranch, parseBaseBranchRef, WorktreeAddError, IAddWorktreeResult } from '../common/agentHostGitService.js';
 import { LRUCache } from '../../../base/common/map.js';
 import { isWindows } from '../../../base/common/platform.js';
 import { localize } from '../../../nls.js';
@@ -77,6 +77,7 @@ export class AgentHostGitService implements IAgentHostGitService {
 	private readonly _repositoryRoots = observableValueOpts({ owner: this, equalsFn: () => false }, new LRUCache<string, URI | undefined>(100));
 	private readonly _pendingRepositoryRoots = new Map<string, Promise<URI | undefined>>();
 	private readonly _indexPaths = new LRUCache<string, string>(100);
+	private readonly _emptyTrees = new LRUCache<string, string>(100);
 	private readonly _pendingBranches = new Map<string, Promise<Branch | undefined>>();
 
 	constructor(
@@ -789,10 +790,16 @@ export class AgentHostGitService implements IAgentHostGitService {
 		return output !== undefined;
 	}
 
-	async createBranch(workingDirectory: URI, branchName: string, options?: { readonly checkout?: boolean }): Promise<void> {
+	async createBranch(workingDirectory: URI, branchName: string, options?: { readonly checkout?: boolean; readonly startPoint?: string; readonly track?: boolean }): Promise<void> {
+		// Both are positional, so a leading '-' would make git read them as options.
+		if (branchName.startsWith('-') || options?.startPoint?.startsWith('-')) {
+			throw new Error(`Invalid branch name or start point: '${branchName}', '${options?.startPoint}'`);
+		}
+		const tracking = options?.startPoint !== undefined && options.track ? '--track' : '--no-track';
+		const startPoint = options?.startPoint !== undefined ? [options.startPoint] : [];
 		const args = options?.checkout
-			? ['checkout', '-q', '-b', branchName, '--no-track']
-			: ['branch', '-q', branchName];
+			? ['checkout', '-q', '-b', branchName, tracking, ...startPoint]
+			: ['branch', '-q', ...(startPoint.length ? [tracking] : []), branchName, ...startPoint];
 
 		await this._runGit(workingDirectory, args, { throwOnError: true });
 	}
@@ -811,9 +818,9 @@ export class AgentHostGitService implements IAgentHostGitService {
 		}
 	}
 
-	async hasUncommittedChanges(workingDirectory: URI): Promise<boolean> {
-		const output = await this._runGitStatus(workingDirectory, ['--porcelain']);
-		return !!output && output.trim().length > 0;
+	async hasUncommittedChanges(workingDirectory: URI, options?: { readonly strict?: boolean }): Promise<boolean> {
+		const output = await this._runGitStatus(workingDirectory, options?.strict ? ['--porcelain', '--untracked-files=all'] : ['--porcelain']);
+		return output === undefined ? options?.strict === true : output.trim().length > 0;
 	}
 
 	async createStash(workingDirectory: URI, options?: { readonly message?: string; readonly includeUntracked?: boolean; readonly staged?: boolean }): Promise<void> {
@@ -974,6 +981,9 @@ export class AgentHostGitService implements IAgentHostGitService {
 
 		// Resolve the merge-base commit the Branch Changes diff is anchored on.
 		const mergeBaseCommit = fingerprinted?.mergeBaseCommit ?? await this._resolveBranchMergeBaseCommit(repositoryRoot, options.baseBranch);
+		if (!mergeBaseCommit) {
+			return undefined;
+		}
 
 		return this._computeWorkingTreeDiffs(repositoryRoot, mergeBaseCommit, options.sessionUri, fingerprinted?.statusOutput);
 	}
@@ -1160,10 +1170,10 @@ export class AgentHostGitService implements IAgentHostGitService {
 	 * on: the merge-base of `HEAD` and `baseBranch`, used exactly as given.
 	 * Without a usable base, falls back to `HEAD` (surfaces uncommitted work but
 	 * no committed-on-branch work). For empty repos with no `HEAD`, falls back
-	 * to the empty-tree object. Always resolves to a commit-ish (never
-	 * `undefined`) once the repository root is known.
+	 * to the repository's empty tree. Only `undefined` when that can't be
+	 * resolved either.
 	 */
-	private async _resolveBranchMergeBaseCommit(repositoryRoot: URI, baseBranch?: string): Promise<string> {
+	private async _resolveBranchMergeBaseCommit(repositoryRoot: URI, baseBranch?: string): Promise<string | undefined> {
 		let mergeBaseCommit: string | undefined;
 		if (baseBranch) {
 			mergeBaseCommit = (await this._runGit(repositoryRoot, ['merge-base', 'HEAD', baseBranch]))?.trim();
@@ -1172,7 +1182,7 @@ export class AgentHostGitService implements IAgentHostGitService {
 			mergeBaseCommit = (await this._runGit(repositoryRoot, ['rev-parse', 'HEAD']))?.trim();
 		}
 
-		return mergeBaseCommit ?? EMPTY_TREE_OBJECT;
+		return mergeBaseCommit ?? await this.getEmptyTree(repositoryRoot);
 	}
 
 	private async _runWithTempIndex(repositoryRoot: URI, mergeBaseCommit: string, changedPaths: readonly string[]): Promise<string | undefined> {
@@ -1195,7 +1205,10 @@ export class AgentHostGitService implements IAgentHostGitService {
 			const seeded = await this._runGit(repositoryRoot, ['read-tree', 'HEAD'], { env });
 			if (seeded === undefined) {
 				// Empty repo (no HEAD yet) - `read-tree` of the empty tree always succeeds.
-				await this._runGit(repositoryRoot, ['read-tree', EMPTY_TREE_OBJECT], { env });
+				const emptyTree = await this.getEmptyTree(repositoryRoot);
+				if (emptyTree) {
+					await this._runGit(repositoryRoot, ['read-tree', emptyTree], { env });
+				}
 			}
 			if (!(await this._stageChangedPaths(repositoryRoot, tempDir, changedPaths, env))) {
 				return undefined;
@@ -1535,7 +1548,10 @@ export class AgentHostGitService implements IAgentHostGitService {
 			// Seed the temp index from HEAD; for empty repos seed from the empty tree.
 			const seeded = await this._runGit(repositoryRoot, ['read-tree', headTree ?? 'HEAD'], { env });
 			if (seeded === undefined) {
-				await this._runGit(repositoryRoot, ['read-tree', EMPTY_TREE_OBJECT], { env });
+				const emptyTree = await this.getEmptyTree(repositoryRoot);
+				if (emptyTree) {
+					await this._runGit(repositoryRoot, ['read-tree', emptyTree], { env });
+				}
 			}
 			return await this._stageAndWriteTree(repositoryRoot, tempDir, changedPaths, env);
 		} finally {
@@ -1586,6 +1602,20 @@ export class AgentHostGitService implements IAgentHostGitService {
 	async revParse(repositoryRoot: URI, expression: string): Promise<string | undefined> {
 		const out = await this._runGit(repositoryRoot, ['rev-parse', '--verify', '--quiet', expression]);
 		return out?.trim() || undefined;
+	}
+
+	async getEmptyTree(repositoryRoot: URI): Promise<string | undefined> {
+		const key = repositoryRoot.toString();
+		const cached = this._emptyTrees.get(key);
+		if (cached) {
+			return cached;
+		}
+		const emptyTree = (await this._runGit(repositoryRoot, ['hash-object', '-t', 'tree', '--stdin'], { input: '' }))?.trim();
+		if (!emptyTree) {
+			return undefined;
+		}
+		this._emptyTrees.set(key, emptyTree);
+		return emptyTree;
 	}
 
 	async listRefNamesWithOids(repositoryRoot: URI, pattern: string, options?: { readonly throwOnError?: boolean }): Promise<Array<{ readonly ref: string; readonly oid: string }>> {

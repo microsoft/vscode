@@ -69,7 +69,6 @@ export class JsonRpcError extends Error {
  * Generic JSON-RPC 2.0 protocol helper.
  */
 export class JsonRpcProtocol extends Disposable {
-	private static readonly ParseError = -32700;
 	private static readonly MethodNotFound = -32601;
 	private static readonly InternalError = -32603;
 
@@ -81,13 +80,6 @@ export class JsonRpcProtocol extends Disposable {
 		private readonly _handlers: IJsonRpcProtocolHandlers,
 	) {
 		super();
-	}
-
-	public sendNotification(notification: Omit<IJsonRpcNotification, 'jsonrpc'>): void {
-		this._send({
-			jsonrpc: '2.0',
-			...notification,
-		});
 	}
 
 	public sendRequest<T = unknown>(request: Omit<IJsonRpcRequest, 'jsonrpc' | 'id'>, token: CancellationToken = CancellationToken.None, onCancel?: (id: JsonRpcId) => void): Promise<T> {
@@ -271,17 +263,6 @@ export class JsonRpcProtocol extends Disposable {
 	public override dispose(): void {
 		this.cancelAllRequests();
 		super.dispose();
-	}
-
-	public static createParseError(message: string, data?: unknown): IJsonRpcErrorResponse {
-		return {
-			jsonrpc: '2.0',
-			error: {
-				code: JsonRpcProtocol.ParseError,
-				message,
-				data,
-			}
-		};
 	}
 }
 

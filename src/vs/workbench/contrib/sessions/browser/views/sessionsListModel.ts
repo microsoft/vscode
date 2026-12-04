@@ -151,6 +151,7 @@ export interface ISessionsListSearchContext {
 	readonly comparisonAttemptLabels: ReadonlyMap<string, string>;
 	readonly comparisonSectionIds: ReadonlyMap<string, string>;
 	readonly listWorkspaces: ISessionListWorkspaces | undefined;
+	readonly labelWorkspaces: ISessionLabelWorkspaces | undefined;
 }
 
 /** Immutable render-output snapshot produced by each {@link buildSessionsListModel} call. */
@@ -183,6 +184,8 @@ export interface ISessionsListRenderSnapshot {
 	readonly mutedHeaderIds: ReadonlySet<string>;
 	/** Workspaces resolved during the last rebuild while Group by Workspace separates groups and workspaces. */
 	readonly listWorkspaces: ISessionListWorkspaces | undefined;
+	/** Workspaces resolved during the last rebuild while Group by Workspace lists by label, whose sessions list under their name. */
+	readonly labelWorkspaces: ISessionLabelWorkspaces | undefined;
 	/** Resource strings of sessions with nested rows (chats or attached comparisons). */
 	readonly nestedSessionResources: ReadonlySet<string>;
 	/** Whether the Inbox "Ready for you" section had at least one session in this render. */
@@ -208,6 +211,7 @@ export const EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT: ISessionsListRenderSnapshot = 
 	spacedHeaderIds: new Set(),
 	mutedHeaderIds: new Set(),
 	listWorkspaces: undefined,
+	labelWorkspaces: undefined,
 	nestedSessionResources: new Set(),
 	hadInboxSessions: false,
 	inboxPlacements: undefined,
@@ -588,6 +592,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		inboxPriorityOrder,
 		listedWorkspaces,
 		now,
+		labelWorkspaces,
 	);
 
 	// Standalone done chats of sessions that are not done render in the Done section.
@@ -663,7 +668,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				? comparisonSessions.map(getSessionRepository).find(isDefined)
 				: undefined;
 			const workspaceLabel = comparison.workspace
-				? comparisonSessions.map(sessionWorkspaceLabel).find(label => label !== localize('unknown', "Unknown"))
+				? comparisonSessions.map(session => sessionWorkspaceLabel(session, labelWorkspaces)).find(label => label !== localize('unknown', "Unknown"))
 				?? getWorkspaceLabel(comparison.workspace)
 				: localize('chatsSection', "Chats");
 			// Under the separate Workspaces header, a comparison lists in the row of its sessions' workspace, as they would
@@ -1197,7 +1202,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	};
 
 	// Body layout: Inbox, Date, separate Groups & Workspaces, or workspace/repository/environment grouping
-	const searchContext: ISessionsListSearchContext = { comparisonAttemptLabels, comparisonSectionIds, listWorkspaces };
+	const searchContext: ISessionsListSearchContext = { comparisonAttemptLabels, comparisonSectionIds, listWorkspaces, labelWorkspaces };
 	let topLevelOrder: string[] = [];
 	let hiddenGroupingSections: readonly ISessionSection[] = [];
 	let renderedMoreFolderSectionIds: ReadonlySet<string> = new Set();
@@ -1389,6 +1394,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 			spacedHeaderIds,
 			mutedHeaderIds,
 			listWorkspaces,
+			labelWorkspaces,
 			nestedSessionResources: nextNestedSessionResources,
 			hadInboxSessions: hasInboxSessions,
 			inboxPlacements,

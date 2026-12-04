@@ -66,6 +66,8 @@ import { IFileLabelOptions, IResourceLabel, ResourceLabels } from '../../../../b
 import { StaticResourceContextKey } from '../../../../common/contextkeys.js';
 import { IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
+import { IDebugService, IDebugSession, REPL_VIEW_ID, State } from '../../../debug/common/debug.js';
 import { revealInSideBarCommand } from '../../../files/browser/fileActions.contribution.js';
 import { CellUri } from '../../../notebook/common/notebookCommon.js';
 import { INotebookService } from '../../../notebook/common/notebookService.js';
@@ -80,7 +82,7 @@ import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/
 import { AGENT_HOST_CHAT_OWNER_TIMEOUT_MS, resolveAgentHostChatOwner } from '../agentSessions/agentHost/agentHostChatOwner.js';
 import { coerceImageBuffer } from '../../common/chatImageExtraction.js';
 import { ChatConfiguration } from '../../common/constants.js';
-import { getImageAttachmentLimit, isPastedTextArtifact, IChatRequestPasteVariableEntry, IChatRequestVariableEntry, IBrowserViewVariableEntry, IChatRequestChatReferenceVariableEntry, IChatRequestTranscriptContextVariableEntry, IElementVariableEntry, INotebookOutputVariableEntry, IPromptFileVariableEntry, IPromptTextVariableEntry, ISCMHistoryItemVariableEntry, OmittedState, PromptFileVariableKind, ChatRequestToolReferenceEntry, ISCMHistoryItemChangeVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ITerminalVariableEntry, isStringVariableEntry, resolveChatContextIcon, ChatContextIconPath } from '../../common/attachments/chatVariableEntries.js';
+import { getImageAttachmentLimit, isPastedTextArtifact, IChatRequestPasteVariableEntry, IChatRequestVariableEntry, IBrowserViewVariableEntry, IChatRequestChatReferenceVariableEntry, IChatRequestTranscriptContextVariableEntry, IDebugSessionVariableEntry, IElementVariableEntry, INotebookOutputVariableEntry, IPromptFileVariableEntry, IPromptTextVariableEntry, ISCMHistoryItemVariableEntry, OmittedState, PromptFileVariableKind, ChatRequestToolReferenceEntry, ISCMHistoryItemChangeVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ITerminalVariableEntry, isStringVariableEntry, resolveChatContextIcon, ChatContextIconPath } from '../../common/attachments/chatVariableEntries.js';
 import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, isAutoLanguageModel } from '../../common/languageModels.js';
 import { ILanguageModelToolsService, isToolSet } from '../../common/tools/languageModelToolsService.js';
 import { getCleanPromptName } from '../../common/promptSyntax/config/promptFileLocations.js';
@@ -1951,6 +1953,9 @@ export class ElementChatAttachmentWidget extends AbstractChatAttachmentWidget {
 	}
 
 	private formatAncestorTag(ancestor: { tagName: string; id?: string; classNames?: string[] }): string {
+		if (ancestor.tagName.startsWith('#')) {
+			return ancestor.tagName;
+		}
 		const parts = [`<${ancestor.tagName}`];
 		if (ancestor.classNames?.length) {
 			parts.push(` class="${ancestor.classNames.join(' ')}"`);
@@ -2208,6 +2213,125 @@ export class BrowserViewAttachmentWidget extends AbstractChatAttachmentWidget {
 		if (this._input) {
 			await this._editorService.openEditor(this._input, options.editorOptions, options.openToSide ? SIDE_GROUP : undefined);
 		}
+	}
+}
+
+export class DebugSessionAttachmentWidget extends AbstractChatAttachmentWidget {
+
+	private readonly _sessionListeners = this._register(new DisposableStore());
+	private _session: IDebugSession | undefined;
+
+	constructor(
+		private readonly _attachment: IDebugSessionVariableEntry,
+		currentLanguageModel: ILanguageModelChatMetadataAndIdentifier | undefined,
+		private readonly _options: { shouldFocusClearButton: boolean; supportsDeletion: boolean },
+		container: HTMLElement,
+		contextResourceLabels: ResourceLabels,
+		@ICommandService commandService: ICommandService,
+		@IOpenerService openerService: IOpenerService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IDebugService private readonly _debugService: IDebugService,
+		@IViewsService private readonly _viewsService: IViewsService,
+		@IHoverService private readonly _hoverService: IHoverService,
+	) {
+		super(_attachment, _options, container, contextResourceLabels, currentLanguageModel, commandService, openerService, configurationService);
+
+		this._resolveSession();
+		this._register(this._debugService.onDidNewSession(() => this._resolveSession()));
+		this._register(this._debugService.onDidEndSession(() => this._resolveSession()));
+
+		this._register(this._hoverService.setupDelayedHover(this.element, () => ({
+			...commonHoverOptions,
+			content: this._getHoverContent(),
+		}), commonHoverLifecycleOptions));
+
+		const focusSession = async () => {
+			if (!this._session) {
+				return;
+			}
+			await this._debugService.focusStackFrame(undefined, undefined, this._session, { explicit: true });
+			await this._viewsService.openView(REPL_VIEW_ID, true);
+		};
+
+		this._register(dom.addDisposableListener(this.element, dom.EventType.CLICK, e => {
+			if (!this._session) {
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			void focusSession();
+		}));
+
+		this._register(dom.addDisposableListener(this.element, dom.EventType.KEY_DOWN, e => {
+			if (!this._session) {
+				return;
+			}
+			const event = new StandardKeyboardEvent(e);
+			if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
+				dom.EventHelper.stop(e, true);
+				void focusSession();
+			}
+		}));
+	}
+
+	private _resolveSession(): void {
+		const session = this._attachment.debugSessionId
+			? this._debugService.getModel().getSession(this._attachment.debugSessionId, false)
+			: undefined;
+		if (this._session === session) {
+			this._updateLabel();
+			return;
+		}
+
+		this._sessionListeners.clear();
+		this._session = session;
+
+		if (session) {
+			this._sessionListeners.add(session.onDidChangeState(() => this._updateLabel()));
+			if (this._options.supportsDeletion) {
+				this._sessionListeners.add(session.onDidChangeName(() => this._updateLabel()));
+			}
+		}
+
+		this._updateLabel();
+	}
+
+	private _getLiveStateLabel(session: IDebugSession): string {
+		switch (session.state) {
+			case State.Stopped:
+				return localize('chat.debugSessionState.paused', "Paused");
+			case State.Running:
+				return localize('chat.debugSessionState.running', "Running");
+			case State.Initializing:
+				return localize('chat.debugSessionState.initializing', "Initializing");
+			default:
+				return localize('chat.debugSessionState.inactive', "Inactive");
+		}
+	}
+
+	private _getHoverContent(): string {
+		const name = this._session?.getLabel() ?? this._attachment.name;
+		const type = this._session?.configuration.type || this._attachment.sessionType;
+		if (this._session) {
+			const stateLabel = this._getLiveStateLabel(this._session);
+			return localize('chat.debugSessionAttachment.hoverLive', "Debug session snapshot: {0} ({1}). Current session state: {2}", name, type, stateLabel);
+		}
+		if (this._options.supportsDeletion) {
+			return localize('chat.debugSessionAttachment.hoverEnded', "Debug session \"{0}\" has ended. The captured snapshot will still be attached.", name);
+		}
+		return localize('chat.debugSessionAttachment.hoverSnapshot', "Debug session snapshot: {0} ({1})", name, type);
+	}
+
+	private _updateLabel(): void {
+		const name = this._session?.getLabel() ?? this._attachment.name;
+		this.element.style.cursor = this._session ? 'pointer' : '';
+		this.label.setLabel(name, undefined, {
+			iconPath: Codicon.debug,
+		});
+		const ariaLabel = this._session
+			? localize('chat.debugSessionAttachment.ariaLive', "Attached debug session snapshot, {0}. Current session state: {1}", name, this._getLiveStateLabel(this._session))
+			: localize('chat.debugSessionAttachment.ariaSnapshot', "Attached debug session snapshot, {0}", name);
+		this.element.ariaLabel = this.appendDeletionHint(ariaLabel);
 	}
 }
 
