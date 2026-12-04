@@ -1640,15 +1640,16 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const active = resource && this._activeSessions.get(resource);
 			if (active && this._locallyUsedSandboxChats.has(active)) {
 				const settingsResource = this._sandboxSettingsSource.resource;
-				void saved.then(async () => {
+				void saved.then(() => {
 					if (!this._store.isDisposed && this._activeSessions.get(resource) === active && isEqual(settingsResource, this._sandboxSettingsSource.resource)) {
-						await this._refreshSandboxSettings(resource, active.lifetimeToken, key, settingsResource);
+						return this._refreshSandboxSettings(resource, active.lifetimeToken, key, settingsResource).catch(error => {
+							if (!isCancellationError(error)) {
+								this._notificationService.error(getErrorMessage(error));
+							}
+						});
 					}
-				}).catch(error => {
-					if (!isCancellationError(error)) {
-						this._notificationService.error(getErrorMessage(error));
-					}
-				});
+					return undefined;
+				}, () => { /* save failure is reported by the Settings editor */ });
 			}
 		}));
 		const workingSetEnabled = observableConfigValue(ChatConfiguration.EditorWorkingSetEnabled, false, this._configurationService);

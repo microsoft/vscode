@@ -118,12 +118,16 @@ export async function getSandboxSettingsUpdate(configuration: IConfigurationServ
 		return undefined;
 	}
 	const stored = readSandboxPreferences(current);
+	// A chat without its own preferences keeps the values windows write for the whole host.
+	if (!stored) {
+		return undefined;
+	}
 	const rules = readPersonalRules(configuration, connectionKind, settingId);
-	if (!stored?.userSettings?.length && !Object.keys(rules).length) {
+	if (!stored.userSettings?.length && !Object.keys(rules).length) {
 		return undefined;
 	}
 	const layer = { source: await source.resolve(source.resource, connectionKind), rules };
-	return equals(stored ?? {}, updateSandboxSettingsLayer(stored, layer, key)) ? undefined
+	return equals(stored, updateSandboxSettingsLayer(stored, layer, key)) ? undefined
 		: { [SessionConfigKey.SandboxPreferences]: { update: { ...layer, ...(key ? { key } : {}) } } };
 }
 

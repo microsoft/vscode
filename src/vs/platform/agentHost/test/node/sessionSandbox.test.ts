@@ -131,6 +131,22 @@ suite('Session sandbox configuration', () => {
 		});
 	});
 
+	test('only a chat without its own sandbox preferences uses the values windows write for the whole host', () => {
+		const { configuration, create } = setupSession();
+		configuration.updateRootConfig({ sandbox: { enabled: 'on', allowNetwork: false }, sandboxDefaults: { enabled: 'off', allowNetwork: true } });
+		const resolve = (session: string) => {
+			const sandbox = getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'linux');
+			return { enabled: sandbox.enabled, allowNetwork: sandbox.allowNetwork };
+		};
+		assert.deepStrictEqual({
+			shared: resolve(create('shared', { [SessionConfigKey.SandboxEnabled]: 'default' })),
+			own: resolve(create('own', { [SessionConfigKey.SandboxPreferences]: {} })),
+		}, {
+			shared: { enabled: 'on', allowNetwork: false },
+			own: { enabled: 'off', allowNetwork: true },
+		});
+	});
+
 	test('personal filesystem lists replace only the specified lists of the host profile and baseline', () => {
 		const { configuration, create } = setupSession();
 		configuration.updateRootConfig({

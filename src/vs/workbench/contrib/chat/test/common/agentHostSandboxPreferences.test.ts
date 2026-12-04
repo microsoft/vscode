@@ -72,6 +72,16 @@ suite('Initial chat sandbox preferences', () => {
 		], [config, { sandboxEnabled: 'on' }, {}]);
 	});
 
+	test('a chat without its own sandbox rules never takes a profile\'s', async () => {
+		const source = new AgentHostSandboxSettingsSource(store.add(new InMemoryStorageService()), new TestUserDataProfileService());
+		const settings = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: true });
+		const update = (current: Record<string, unknown>) => getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, current);
+		assert.deepStrictEqual([
+			await update({ sandboxEnabled: 'default' }),
+			(await update({ sandboxEnabled: 'default', sandboxPreferences: {} }))?.sandboxPreferences !== undefined,
+		], [undefined, true]);
+	});
+
 	test('a live edit updates just that rule; resuming after a reset removes only the submitting profile contribution', async () => {
 		const source = new AgentHostSandboxSettingsSource(store.add(new InMemoryStorageService()), new TestUserDataProfileService());
 		const sourceId = await source.resolve(source.resource, AgentHostClientConnectionKind.Local);

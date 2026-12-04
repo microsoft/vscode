@@ -6,11 +6,12 @@
 import { localize } from '../../../nls.js';
 import { AgentNetworkDomainSettingId } from '../../networkFilter/common/settings.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId, type IAgentSandboxMaskedCredentials, type IAgentSandboxFileSystemSetting, type IAgentSandboxUserConfiguredPaths } from '../../sandbox/common/settings.js';
+import { COPILOT_CLI_AGENT_PROVIDER_ID } from './agent.js';
 import { createSchema, schemaProperty } from './agentHostSchema.js';
 import { SessionConfigKey } from './sessionConfigKeys.js';
-import type { SessionConfigPropertySchema } from './state/protocol/commands.js';
+import type { SessionConfigPropertySchema, SessionConfigSchema } from './state/protocol/commands.js';
 
-/** The host baseline and assigned profile. `sandbox` is read only for migration from the old window mirror. */
+/** The host baseline and assigned profile. `sandbox` is what windows of earlier versions write for the whole host; only chats without their own sandbox preferences use it. */
 export const enum AgentHostSandboxConfigKey {
 	Sandbox = 'sandbox',
 	SandboxDefaults = 'sandboxDefaults',
@@ -360,9 +361,24 @@ export function resolveRootSandboxConfig(sandbox: ISandboxConfigValue | undefine
 	return profile ? mergeSandboxConfig(sandbox, profile.sandbox) : sandbox;
 }
 
-/** The connected host's advertised baseline, including legacy hosts, for a chat following the default. */
-export function isHostSandboxEnabled(values: Readonly<Record<string, unknown>> | undefined): boolean {
-	const defaults = values?.[AgentHostSandboxConfigKey.SandboxDefaults] ?? values?.[AgentHostSandboxConfigKey.Sandbox];
+/**
+ * A new Copilot chat on a host that keeps its own defaults records its own, possibly empty, sandbox preferences, so
+ * the host never mistakes it for a chat of an older window, which uses the values windows write for the whole host.
+ */
+export function withNewChatSandboxPreferences(provider: string | undefined, config: Record<string, unknown> | undefined, rootConfig: { readonly schema: SessionConfigSchema } | undefined): Record<string, unknown> | undefined {
+	if (provider !== COPILOT_CLI_AGENT_PROVIDER_ID || !rootConfig?.schema.properties[AgentHostSandboxConfigKey.SandboxDefaults] || config?.[SessionConfigKey.SandboxPreferences] !== undefined) {
+		return config;
+	}
+	return { ...config, [SessionConfigKey.SandboxPreferences]: {} };
+}
+
+/**
+ * The connected host's advertised baseline for a new chat following the default. A host that keeps its own defaults
+ * advertises `sandboxDefaults`; on an older host, the values windows write for the whole host are the baseline.
+ */
+export function isHostSandboxEnabled(config: { readonly schema: SessionConfigSchema; readonly values: Readonly<Record<string, unknown>> } | undefined): boolean {
+	const values = config?.values;
+	const defaults = config?.schema.properties[AgentHostSandboxConfigKey.SandboxDefaults] ? values?.[AgentHostSandboxConfigKey.SandboxDefaults] : values?.[AgentHostSandboxConfigKey.Sandbox];
 	const assignment = values?.[AgentHostSandboxConfigKey.SandboxProfile];
 	return resolveRootSandboxConfig(
 		sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxDefaults, defaults) ? defaults : undefined,

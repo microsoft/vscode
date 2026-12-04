@@ -56,7 +56,7 @@ export class AgentHostSessionSandbox {
 				rejectedSelection: !!session && !!chat && agentHost?.hasSessionSandboxRejectedSelection?.(session.sessionId, chat) === true,
 				devContainer: inDevContainer,
 				devContainerSandboxSupported: session && agentHost?.getDevContainerSandboxSupported?.(session.sessionId),
-				globalEnabled: applicable && !inDevContainer && isHostSandboxEnabled(agentHost?.getRootConfig()?.values),
+				globalEnabled: applicable && !inDevContainer && isHostSandboxEnabled(agentHost?.getRootConfig()),
 				managedEnabled: useLocalPolicy ? enablementService.managedSandboxEnforced.read(reader) : policy?.enabled === true && !policy.failClosed,
 				allowsBypass: useLocalPolicy ? enablementService.managedSandboxAllowsBypass.read(reader) : policy?.allowBypass === true,
 			};

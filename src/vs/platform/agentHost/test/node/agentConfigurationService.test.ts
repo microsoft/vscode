@@ -549,25 +549,32 @@ suite('AgentConfigurationService', () => {
 		fs.rmSync(directory, { recursive: true, force: true });
 	});
 
-	test('migrates the legacy sandbox baseline and rejects further window mirrors across a restart', async () => {
+	test('keeps the values windows write for the whole host apart from the host defaults across a restart', async () => {
 		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-config-'));
 		const resource = URI.file(join(directory, 'agent-host-config.json'));
-		const baseline = { enabled: 'on', allowLocalNetwork: false };
+		const persisted = { enabled: 'on', allowLocalNetwork: false };
 		try {
-			fs.writeFileSync(resource.fsPath, JSON.stringify({ sandbox: baseline }));
+			fs.writeFileSync(resource.fsPath, JSON.stringify({ sandbox: persisted }));
 			const start = () => {
 				const state = disposables.add(new AgentHostStateManager(new NullLogService()));
 				return { state, config: disposables.add(new AgentConfigurationService(state, new NullLogService(), resource)) };
 			};
 			const { state, config } = start();
+			const loaded = config.getRootConfigValues();
 			const rejected: string[] = [];
 			disposables.add(state.onDidRejectClientAction(event => rejected.push(event.origin!.clientId)));
 			state.dispatchClientAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { sandbox: { enabled: 'off' } } }, { clientId: 'old-window', clientSeq: 1 });
-			config.updateRootConfig({ sandboxProfile: { id: 'named', name: 'Named', sandbox: { allowNetwork: false } } });
+			config.persistRootConfig();
 			await config.whenIdle();
 			const restarted = start().config.getRootConfigValues();
-			assert.deepStrictEqual({ advertisedMirror: state.rootState.config?.schema.properties.sandbox, rejected, mirror: restarted.sandbox, baseline: restarted.sandboxDefaults, profile: restarted.sandboxProfile }, {
-				advertisedMirror: undefined, rejected: ['old-window'], mirror: undefined, baseline, profile: { id: 'named', name: 'Named', sandbox: { allowNetwork: false } },
+			assert.deepStrictEqual({
+				advertised: !!state.rootState.config?.schema.properties.sandbox, rejected,
+				loaded: { sandbox: loaded.sandbox, defaults: loaded.sandboxDefaults },
+				restarted: { sandbox: restarted.sandbox, defaults: restarted.sandboxDefaults },
+			}, {
+				advertised: true, rejected: [],
+				loaded: { sandbox: persisted, defaults: undefined },
+				restarted: { sandbox: { enabled: 'off' }, defaults: undefined },
 			});
 		} finally {
 			fs.rmSync(directory, { recursive: true, force: true });

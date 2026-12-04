@@ -545,7 +545,8 @@ export class AgentHostSandboxNotification extends Disposable {
 	private _getPersonalNetworkChat(state: SessionState): string | undefined {
 		const { chat, config } = this._readChat(state);
 		const property = config?.schema.properties[SessionConfigKey.SandboxPreferences];
-		return chat && isIndependentCopilotChat(state, chat) && property?.chatMutable && !property.readOnly && property.properties?.update ? chat : undefined;
+		return chat && isIndependentCopilotChat(state, chat) && property?.chatMutable && !property.readOnly && property.properties?.update
+			&& config?.values[SessionConfigKey.SandboxPreferences] !== undefined ? chat : undefined;
 	}
 
 	private _getLocalNetworkMessage(state: SessionState): MarkdownString {

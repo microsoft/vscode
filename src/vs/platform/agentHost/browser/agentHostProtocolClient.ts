@@ -24,6 +24,7 @@ import { hasKey } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { newAgentHostSessionUri } from '../common/agentHostSessionIdentity.js';
+import { withNewChatSandboxPreferences } from '../common/sandboxConfigSchema.js';
 import { AgentHostChatUrisCapabilityMetaKey, AgentHostSessionUrisCapabilityMetaKey } from '../common/meta/agentHostSessionUrisMeta.js';
 import { readRelayKeepAliveTimeout } from '../common/meta/relayConnectionMeta.js';
 import { supportsAgentHostWorktreeDiskUsage } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
@@ -2405,7 +2406,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			_meta: meta,
 			provider,
 			workingDirectories: config?.workingDirectories?.map(d => this._toHostUri(d).toString()),
-			config: config?.config,
+			config: withNewChatSandboxPreferences(provider, config?.config, root instanceof Error ? undefined : root?.config),
 			activeClient: config?.activeClient,
 			progressToken: config?.progressToken,
 		}), session).then(() => session);

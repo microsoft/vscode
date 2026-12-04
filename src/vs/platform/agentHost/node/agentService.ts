@@ -8287,9 +8287,10 @@ export class AgentService extends Disposable implements IAgentService {
 					validateChatConfigWrite(schema, ownAgentConfig?.values ?? initial, key, value);
 				}
 			}
+			const independentWithPreferences = independent && schema?.properties[SessionConfigKey.SandboxPreferences]?.chatMutable;
 			const initialValues = {
 				...initial,
-				...(independent && schema?.properties[SessionConfigKey.SandboxPreferences]?.chatMutable ? {
+				...(independentWithPreferences && (initial[SessionConfigKey.SandboxPreferences] !== undefined || requested !== undefined) ? {
 					[SessionConfigKey.SandboxEnabled]: 'default',
 					[SessionConfigKey.SandboxPreferences]: {},
 				} : {}),
@@ -8300,7 +8301,11 @@ export class AgentService extends Disposable implements IAgentService {
 				: copiesSource
 					// The source's own values, restricted to what the new chat's schema has.
 					? this._configurationService.seedChatConfig(chat.toString(), toOwnChatConfig({ schema: ownConfigSchema, values: {} }, initial).values, ownConfigSchema)
-					: this._configurationService.seedChatConfig(chat.toString(), { ...ownAgentConfig!.values, ...requested }, ownConfigSchema);
+					: this._configurationService.seedChatConfig(chat.toString(), {
+						...ownAgentConfig!.values,
+						...(independentWithPreferences ? { [SessionConfigKey.SandboxPreferences]: {} } : {}),
+						...requested,
+					}, ownConfigSchema);
 			// Routed to its own agent already while the agent creates it, before the chat is registered.
 			const routedBeforeRegistration = provider !== sessionProvider && this._stateManager.getChatOwner(chat.toString()) === undefined;
 			if (routedBeforeRegistration) {

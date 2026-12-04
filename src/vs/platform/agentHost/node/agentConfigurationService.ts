@@ -23,7 +23,7 @@ import { chatMoveRootConfigSchema } from '../common/agentHostChatMove.js';
 import { ChatProvidersConfigKey, chatProvidersRootConfigSchema } from '../common/agentHostChatProviders.js';
 import { AgentHostMultipleChatProvidersEnabledEnvVar } from '../common/agentService.js';
 import { automationRootConfigSchema } from '../common/automationConfig.js';
-import { AgentHostSandboxConfigKey, sandboxConfigSchema } from '../common/sandboxConfigSchema.js';
+import { sandboxConfigSchema } from '../common/sandboxConfigSchema.js';
 import { ISessionSandboxPaths, SESSION_SANDBOX_PATHS_CHANGED } from '../common/sandboxPathGrant.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, agentHostProxyConfigSchema, clientOwnedApprovalRootConfigKeys, platformRootSchema, type ISchema, type SchemaDefinition, type SchemaValue } from '../common/agentHostSchema.js';
 import { ProtocolError } from '../common/state/sessionProtocol.js';
@@ -418,8 +418,6 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 		const existing = this._stateManager.rootState.config;
 		const ownSchema = agentHostCustomizationConfigSchema.toProtocol();
 		const sandboxSchema = sandboxConfigSchema.toProtocol();
-		// Older windows mirror their entire profile whenever this legacy property is advertised.
-		delete sandboxSchema.properties[AgentHostSandboxConfigKey.Sandbox];
 		const copilotCliSchema = copilotCliConfigSchema.toProtocol();
 		const agentMergeSchema = agentMergeRootConfigSchema.toProtocol();
 		const chatMoveSchema = chatMoveRootConfigSchema.toProtocol();
@@ -1403,10 +1401,6 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 			// eslint-disable-next-line local/code-no-sync-fs -- TODO: load configuration before service construction; dependent services read root settings immediately and must not initialize from defaults pending I/O.
 			const raw = fs.readFileSync(this._rootConfigResource.fsPath, 'utf8');
 			const parsed = JSON.parse(raw) as Record<string, unknown>;
-			if (!Object.hasOwn(parsed, AgentHostSandboxConfigKey.SandboxDefaults) && Object.hasOwn(parsed, AgentHostSandboxConfigKey.Sandbox)) {
-				parsed[AgentHostSandboxConfigKey.SandboxDefaults] = parsed[AgentHostSandboxConfigKey.Sandbox];
-			}
-			delete parsed[AgentHostSandboxConfigKey.Sandbox];
 			return {
 				...this._loadPersistedPlatformRootConfig(parsed),
 				...agentHostCustomizationConfigSchema.validateOrDefault(parsed, defaults),

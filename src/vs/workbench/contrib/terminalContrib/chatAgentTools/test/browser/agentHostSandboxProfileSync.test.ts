@@ -29,6 +29,7 @@ import { AgentSandboxSettingId } from '../../../../../../platform/sandbox/common
 import { InMemoryStorageService, IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { TestPathService } from '../../../../../test/browser/workbenchTestServices.js';
 import { AgentHostSandboxProfileSync } from '../../browser/agentHostSandboxProfileSync.js';
+import { AgentHostSandboxSettingsForwarder } from '../../browser/agentHostSandboxSettingsForwarder.js';
 
 // ---- Mocks ------------------------------------------------------------------
 
@@ -190,7 +191,19 @@ function setup(disposables: DisposableStore, configValues: Record<string, unknow
 	instantiationService.stub(IAgentHostConnectionsService, connectionsService);
 
 	const sync = disposables.add(instantiationService.createInstance(AgentHostSandboxProfileSync));
+	disposables.add(instantiationService.createInstance(AgentHostSandboxSettingsForwarder));
 	return { sync, local, remote, configurationService, storageService };
+}
+
+/** The root state of a host with one set of sandbox values for all of its chats, or `undefined` for one without any. */
+function olderHostRootState(sandbox: Record<string, unknown> | undefined): RootState {
+	return {
+		agents: [],
+		config: {
+			schema: { type: 'object', properties: sandbox ? { [AgentHostSandboxConfigKey.Sandbox]: { type: 'object', title: 'Sandbox' } } : {} },
+			values: sandbox ? { [AgentHostSandboxConfigKey.Sandbox]: sandbox } : {},
+		},
+	};
 }
 
 // =============================================================================
@@ -341,6 +354,46 @@ suite('AgentHostSandboxProfileSync', () => {
 						},
 					},
 				}],
+			});
+		});
+	});
+
+	suite('sandbox settings for older hosts', () => {
+		const settings = { [AgentSandboxSettingId.AgentSandboxEnabled]: 'on', [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false };
+		const pushed = (sandbox: Record<string, unknown>) => ({ type: ActionType.RootConfigChanged, config: { [AgentHostSandboxConfigKey.Sandbox]: sandbox } });
+
+		test('only a host with one set of sandbox values for all chats receives this window\'s settings', () => {
+			const { remote } = setup(disposables, settings);
+			const older = remote.addConnection('ssh:older');
+			const current = remote.addConnection('ssh:current');
+			const withoutSandbox = remote.addConnection('ssh:without-sandbox');
+			const beforeSchema = [...older.dispatched];
+			older.setRootState(olderHostRootState({ enabled: 'off' }));
+			current.setRootState(rootStateWithSandboxSchema());
+			withoutSandbox.setRootState(olderHostRootState(undefined));
+			assert.deepStrictEqual({ beforeSchema, older: older.dispatched, current: current.dispatched, withoutSandbox: withoutSandbox.dispatched }, {
+				beforeSchema: [],
+				older: [pushed({ enabled: 'on', allowNetwork: false })],
+				current: [],
+				withoutSandbox: [],
+			});
+		});
+
+		test('pushes a changed setting, but not values the host already has', async () => {
+			const { remote, configurationService } = setup(disposables, settings);
+			const older = remote.addConnection('ssh:older');
+			older.setRootState(olderHostRootState({ enabled: 'on', allowNetwork: false }));
+			const unchanged = [...older.dispatched];
+			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxAllowNetwork, true);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectsConfiguration: (key: string) => key === AgentSandboxSettingId.AgentSandboxAllowNetwork,
+				affectedKeys: new Set([AgentSandboxSettingId.AgentSandboxAllowNetwork]),
+				change: { keys: [AgentSandboxSettingId.AgentSandboxAllowNetwork], overrides: [] },
+			});
+			assert.deepStrictEqual({ unchanged, changed: older.dispatched }, {
+				unchanged: [],
+				changed: [pushed({ enabled: 'on', allowNetwork: true })],
 			});
 		});
 	});

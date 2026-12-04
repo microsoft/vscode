@@ -8459,6 +8459,36 @@ suite('AgentService (node dispatcher)', () => {
 			});
 		});
 
+		test('independent peer chat keeps legacy host sandbox when its session has no preferences, and a cross-provider Copilot chat records its own', async () => {
+			const svc = disposables.add(createTestAgentService(new NullLogService(), fileService, createPerSessionDataService().service, { _serviceBrand: undefined } as IProductService, createNoopGitService()));
+			const configuration = getConfigurationService(svc);
+			configuration.updateRootConfig({ [ChatProvidersConfigKey.Enabled]: true, sandbox: { enabled: 'on', allowNetwork: false }, sandboxDefaults: { enabled: 'off', allowNetwork: true } });
+			const copilotSchema = platformSessionSchema.toProtocol();
+			copilotSchema.properties.sandboxPreferences = sandboxPreferencesProperty.protocol;
+			registerTestAgentProvider(svc, disposables.add(new class extends MockAgent {
+				override async resolveChatConfig(params: IAgentResolveChatConfigParams) { return { schema: copilotSchema, values: params.config ?? {} }; }
+				override async createChat(): Promise<void> { }
+			}('copilotcli')));
+			registerTestAgentProvider(svc, disposables.add(new class extends MockAgent {
+				override async resolveChatConfig(params: IAgentResolveChatConfigParams) { return { schema: platformSessionSchema.toProtocol(), values: params.config ?? {} }; }
+				override async createChat(): Promise<void> { }
+			}('claude')));
+			const legacySession = await svc.createSession({ legacyChatUris: true, provider: 'copilotcli', config: { sandboxEnabled: 'default' } });
+			const legacyPeer = URI.parse(buildChatUri(legacySession, 'peer'));
+			await svc.createChat(legacySession, legacyPeer);
+			const claudeSession = await svc.createSession({ legacyChatUris: true, provider: 'claude' });
+			const crossPeer = URI.parse(buildChatUri(claudeSession, 'copilot'));
+			await svc.createChat(claudeSession, crossPeer, { provider: 'copilotcli' });
+			const read = (session: URI, chat: URI) => {
+				const s = getSessionSandboxConfig(configuration, { session: session.toString(), chat: chat.toString() }, 'linux');
+				return { enabled: s.enabled, allowNetwork: s.allowNetwork, hasPreferences: configuration.getChatConfigValues({ session: session.toString(), chat: chat.toString() })?.sandboxPreferences !== undefined };
+			};
+			assert.deepStrictEqual({ legacyPeer: read(legacySession, legacyPeer), crossPeer: read(claudeSession, crossPeer) }, {
+				legacyPeer: { enabled: 'on', allowNetwork: false, hasPreferences: false },
+				crossPeer: { enabled: 'off', allowNetwork: true, hasPreferences: true },
+			});
+		});
+
 		test('with the real schema, a chat\'s own approvals and mode are validated, persisted and read through its chain, and an older client\'s session edit stays under them', async () => {
 			const svc = disposables.add(createTestAgentService(new NullLogService(), fileService, createPerSessionDataService().service, { _serviceBrand: undefined } as IProductService, createNoopGitService()));
 			const agent = disposables.add(new class extends MockAgent {

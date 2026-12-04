@@ -87,7 +87,7 @@ import '../../../browser/widget/media/chat.css';
 import { testIWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 
 class TestSandboxRoot extends mock<IAgentSubscription<RootState>>() {
-	override readonly value = { ...createRootState(), config: { schema: { type: 'object' as const, properties: {} }, values: { sandboxDefaults: { enabled: AgentSandboxEnabledValue.Off } } } };
+	override readonly value = { ...createRootState(), config: { schema: { type: 'object' as const, properties: { sandboxDefaults: { type: 'object' as const, title: 'Sandbox Defaults' } } }, values: { sandboxDefaults: { enabled: AgentSandboxEnabledValue.Off } } } };
 	override readonly onDidChange = Event.None;
 }
 

@@ -1241,7 +1241,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 				'fileSystem.userConfiguredPaths': { deniedPaths: [URI.file('/blocked').fsPath] },
 				credentials: { envVars: { API_TOKEN: { injectHosts: ['api.example.com'] } } },
 			};
-			fixture.configuration.updateRootConfig({ sandboxDefaults: initial });
+			fixture.configuration.updateRootConfig({ sandbox: initial });
 			store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
 			const initialRoot = fixture.manager.rootState;
 			const initialUpdates = [...fixture.updates];
@@ -1250,7 +1250,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			for (const replace of [false, true]) {
 				fixture.manager.dispatchClientAction(ROOT_STATE_URI, {
 					type: ActionType.RootConfigChanged,
-					config: { sandboxDefaults: { ...initial, credentials: { envVars: { API_TOKEN: {} } } } },
+					config: { sandbox: { ...initial, credentials: { envVars: { API_TOKEN: {} } } } },
 					replace,
 				}, { clientId: 'client', clientSeq: rejections.length + 1 });
 				await fixture.sandbox.prepareConfigChange().apply();
@@ -1265,19 +1265,19 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 				updates: initialUpdates,
 				enabled: true,
 				rejections: [
-					'Missing required property at \'sandboxDefaults.credentials.envVars.API_TOKEN.injectHosts\'',
-					'Missing required property at \'sandboxDefaults.credentials.envVars.API_TOKEN.injectHosts\'',
+					'Missing required property at \'sandbox.credentials.envVars.API_TOKEN.injectHosts\'',
+					'Missing required property at \'sandbox.credentials.envVars.API_TOKEN.injectHosts\'',
 				],
 			});
 			assert.throws(() => fixture.configuration.updateRootConfig({
-				sandboxDefaults: { ...initial, credentials: { envVars: { API_TOKEN: { injectHosts: 'api.example.com' } } } },
-			}), /sandboxDefaults\.credentials\.envVars\.API_TOKEN\.injectHosts/);
+				sandbox: { ...initial, credentials: { envVars: { API_TOKEN: { injectHosts: 'api.example.com' } } } },
+			}), /sandbox\.credentials\.envVars\.API_TOKEN\.injectHosts/);
 			await fixture.sandbox.prepareConfigChange().apply();
 			const updatesAfterInvalidWrite = [...fixture.updates];
 			const cleared = { ...initial, credentials: { envVars: {} } };
-			fixture.configuration.updateRootConfig({ sandboxDefaults: cleared });
+			fixture.configuration.updateRootConfig({ sandbox: cleared });
 			await fixture.sandbox.prepareConfigChange().apply();
-			fixture.configuration.updateRootConfig({ sandboxDefaults: { ...cleared, enabled: 'off' } });
+			fixture.configuration.updateRootConfig({ sandbox: { ...cleared, enabled: 'off' } });
 			await fixture.sandbox.prepareConfigChange().apply();
 			assert.deepStrictEqual({
 				updatesAfterInvalidWrite,

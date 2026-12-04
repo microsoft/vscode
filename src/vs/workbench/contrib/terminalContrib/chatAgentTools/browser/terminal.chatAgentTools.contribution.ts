@@ -39,6 +39,7 @@ import { TerminalChatAgentToolsCommandId } from '../common/terminal.chatAgentToo
 import { TerminalChatAgentToolsSettingId } from '../common/terminalChatAgentToolsConfiguration.js';
 import { AgentNetworkDomainSettingId } from '../../../../../platform/networkFilter/common/settings.js';
 import { AgentHostSandboxProfileSync } from './agentHostSandboxProfileSync.js';
+import { AgentHostSandboxSettingsForwarder } from './agentHostSandboxSettingsForwarder.js';
 import { TerminalToolConfirmationContribution } from './terminalToolConfirmationContribution.js';
 import { GetTerminalLastCommandTool, GetTerminalLastCommandToolData } from './tools/getTerminalLastCommandTool.js';
 import { KillTerminalTool, KillTerminalToolData } from './tools/killTerminalTool.js';
@@ -237,6 +238,7 @@ export class ChatAgentToolsContribution extends Disposable implements IWorkbench
 }
 registerWorkbenchContribution2(ChatAgentToolsContribution.ID, ChatAgentToolsContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(AgentHostSandboxProfileSync.ID, AgentHostSandboxProfileSync, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(AgentHostSandboxSettingsForwarder.ID, AgentHostSandboxSettingsForwarder, WorkbenchPhase.AfterRestored);
 
 // #endregion Contributions
 

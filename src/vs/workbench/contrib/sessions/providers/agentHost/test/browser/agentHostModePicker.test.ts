@@ -94,7 +94,7 @@ suite('AgentHostModePicker', () => {
 			override readonly sessionConfig: ISessionConfigProvider | undefined = cloudDraft ? this : undefined;
 			override readonly onDidChangeSessionConfig = configChanged.event;
 			override readonly onDidChangeRootConfig = rootChanged.event;
-			override getRootConfig() { return { schema: { type: 'object' as const, properties: {} }, values: { sandboxDefaults } }; }
+			override getRootConfig() { return { schema: { type: 'object' as const, properties: { sandboxDefaults: { type: 'object' as const, title: 'Sandbox Defaults' } } }, values: { sandboxDefaults } }; }
 			override getSessionConfig(_session: string, chat: URI) {
 				const own = chatValues.get(chat.toString());
 				return own ? { ...config, values: { ...config.values, ...own } } : config;

@@ -1331,7 +1331,7 @@ export class AgentHostChatInputPicker extends Disposable {
 			confirmedEnabled,
 			applyFailed: chatSandbox?.error !== undefined,
 			rejectedSelection: chatSandbox?.rejectedSelection === true,
-			globalEnabled: isHostSandboxEnabled(root instanceof Error ? undefined : root?.config?.values),
+			globalEnabled: isHostSandboxEnabled(root instanceof Error ? undefined : root?.config),
 			managedEnabled: policy ? policy.enabled && !policy.failClosed : useLocalPolicy && this._agentHostEnablementService.managedSandboxEnforced.get(),
 			allowsBypass: policy ? policy.allowBypass === true : useLocalPolicy && this._agentHostEnablementService.managedSandboxAllowsBypass.get(),
 		};

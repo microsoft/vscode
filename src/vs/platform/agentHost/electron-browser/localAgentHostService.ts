@@ -44,6 +44,7 @@ import type { IAgentHostMcpAuthenticationRequest } from '../common/agentHostExte
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from '../common/agentHostSavedChat.js';
 import type { AgentCanvasOpenAnswer, AgentCanvasOpenResult, AgentProvider, AgentSandboxCertificateOperation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationPreparation, IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from '../common/agent.js';
 import { AgentHostClientConnectionKind } from '../common/agentHostTelemetry.js';
+import { withNewChatSandboxPreferences } from '../common/sandboxConfigSchema.js';
 import type { IAgentHostFirstResponseDiagnostic } from '../common/otel/agentHostTiming.js';
 import type { IChatUserInteractionTiming } from '../../otel/common/chatUserInteraction.js';
 import {
@@ -551,7 +552,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 				throw new Error('Cannot create local agent host session without a provider.');
 			}
 			const session = config.session ?? AgentSession.uri(config.provider, generateUuid());
-			const promise = this._getManagementService().createSessionWithExtensions({ ...config, session });
+			const root = this.rootState.value;
+			const promise = this._getManagementService().createSessionWithExtensions({ ...config, session, config: withNewChatSandboxPreferences(config.provider, config.config, root instanceof Error ? undefined : root?.config) });
 			this._requireClient().trackSessionCreate(session, promise);
 			return promise;
 		}

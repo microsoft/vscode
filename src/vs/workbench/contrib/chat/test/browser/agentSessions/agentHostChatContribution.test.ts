@@ -1836,7 +1836,7 @@ suite('AgentHostChatContribution', () => {
 			const peerSummary = createDefaultChatSummary(summary, peer);
 			agentHostService.sessionStates.set(backend.toString(), {
 				...createSessionState(summary), defaultChat: main, chats: [createDefaultChatSummary(summary, main), peerSummary],
-				config: { schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: {} },
+				config: { schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: { sandboxPreferences: {} } },
 			});
 			agentHostService.chatStates.set(peer, createChatState(peerSummary));
 			const channels: string[] = [];

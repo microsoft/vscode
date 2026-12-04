@@ -15,17 +15,23 @@ import type { ISessionSandboxPolicy } from '../common/meta/agentSandboxPolicyMet
 
 export type { ISessionSandboxPolicy } from '../common/meta/agentSandboxPolicyMeta.js';
 
-/** The host's default sandbox values for new sessions, including the assigned sandbox profile. */
-export function getRootSandboxConfig(configuration: IAgentConfigurationService): ISandboxConfigValue | undefined {
+/**
+ * The host's default sandbox values for a chat, including the assigned sandbox profile. A chat without its own sandbox
+ * preferences, created before chats had them or by an older window, uses the values windows write for the whole host.
+ */
+export function getRootSandboxConfig(configuration: IAgentConfigurationService, target: IAgentChatConfigurationTarget): ISandboxConfigValue | undefined {
+	const shared = configuration.getChatConfigValues(target)?.[SessionConfigKey.SandboxPreferences] === undefined
+		? configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.Sandbox)
+		: undefined;
 	return resolveRootSandboxConfig(
-		configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxDefaults)
-		?? configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.Sandbox) ?? defaultAgentHostSandbox,
+		shared
+		?? configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxDefaults) ?? defaultAgentHostSandbox,
 		configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxProfile),
 	);
 }
 
 export function getChatSandboxPreferences(configuration: IAgentConfigurationService, target: IAgentChatConfigurationTarget): ISandboxConfigValue {
-	const baseline = getRootSandboxConfig(configuration);
+	const baseline = getRootSandboxConfig(configuration, target);
 	const { userSettings, ...chatRules } = readSandboxPreferences(configuration.getChatConfigValues(target)) ?? {};
 	return (userSettings ?? []).reduce((rules, layer) => mergeSandboxConfig(rules, layer.rules), mergeSandboxConfig(baseline, chatRules));
 }

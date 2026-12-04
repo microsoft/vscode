@@ -244,7 +244,7 @@ export class CopilotSessionSandbox extends Disposable {
 
 	private _getWorkspacePaths(): ISessionSandboxPaths | undefined {
 		const enabled = getSessionSandboxOverrides(this._configurationService, this._target())[AgentHostSandboxKey.Enabled]
-			?? getRootSandboxConfig(this._configurationService)?.[AgentHostSandboxKey.Enabled];
+			?? getRootSandboxConfig(this._configurationService, this._target())?.[AgentHostSandboxKey.Enabled];
 		if (enabled !== AgentSandboxEnabledValue.On) {
 			return undefined;
 		}

@@ -887,7 +887,7 @@ suite('AgentHostPermissionPickerDelegate', () => {
 		store.add(autorun(reader => values.push(sandbox.checked.read(reader))));
 		const pickerValues = [delegate.getSandboxToggle()?.checked];
 
-		provider.rootConfig = { schema: { type: 'object', properties: {} }, values: { sandboxDefaults: { enabled: 'on' } } };
+		provider.rootConfig = { schema: { type: 'object', properties: { sandboxDefaults: { type: 'object', title: 'Sandbox Defaults' } } }, values: { sandboxDefaults: { enabled: 'on' } } };
 		provider.fireRootChange();
 		pickerValues.push(delegate.getSandboxToggle()?.checked);
 		provider.config!.values[SessionConfigKey.SandboxEnabled] = 'off';

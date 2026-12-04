@@ -1837,7 +1837,7 @@ suite('AgentHostSandboxNotification', () => {
 		subscription.setValue();
 		const chat = 'ahp-chat://host/main';
 		const state = subscription.verifiedValue;
-		subscription.value = { ...state, provider: 'copilotcli', defaultChat: chat, config: { schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: { sandboxEnabled: 'off' } } };
+		subscription.value = { ...state, provider: 'copilotcli', defaultChat: chat, config: { schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: { sandboxEnabled: 'off', sandboxPreferences: {} } } };
 		const chatState: ChatState = { resource: chat, title: '', status: SessionStatus.Idle, modifiedAt: '', turns: [] };
 		const host = resolution!.connection;
 		const states: Partial<ComponentToState> = { [StateComponents.Chat]: chatState };
