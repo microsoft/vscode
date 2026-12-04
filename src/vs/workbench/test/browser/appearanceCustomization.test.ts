@@ -308,7 +308,9 @@ suite('AppearanceCustomization', () => {
 			const border = parseFloat(dom.getWindow(edge).getComputedStyle(edge).borderBottomWidth);
 			return [box.top - separator.getBoundingClientRect().bottom, edge.getBoundingClientRect().bottom - border - box.bottom];
 		};
+		// Positioned like a context view's menu container, so the menu's percentage heights don't resolve against the host when the test page renders in quirks mode
 		const stockContainer = dom.append(host, dom.$('div'));
+		stockContainer.style.position = 'absolute';
 		store.add(new Menu(stockContainer, [store.add(new Action('first', 'First')), new Separator(), store.add(new Action('last', 'Last'))], {}, unthemedMenuStyles));
 		const stock = gaps(stockContainer.querySelector<HTMLElement>('.action-label.separator')!, stockContainer.querySelectorAll<HTMLElement>('.action-menu-item')[1], stockContainer.querySelector<HTMLElement>('.monaco-menu')!);
 		const menu = openMenu();
