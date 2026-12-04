@@ -1158,10 +1158,18 @@ export class WorkbenchAgentHostCustomizationService extends AbstractAgentHostCus
 			this._logService.warn(`[AgentHostCustomizationService] Cannot synchronize global enablement for '${entry.server.name}' because multiple local MCP servers match.`);
 			return;
 		}
-		this._mcpService.enablementModel.setEnabled(
-			localServers[0].definition.id,
-			global.enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile,
-		);
+		// Every toggle carries the global decision, so only mirror a change, and only the global
+		// level: a profile state would also clear the local workspace decision and select a collision winner.
+		const model = this._mcpService.enablementModel;
+		const id = localServers[0].definition.id;
+		if (model.readProfileEnabled(id) === global.enabled) {
+			return;
+		}
+		if (model.setGlobalEnabled) {
+			model.setGlobalEnabled(id, global.enabled);
+		} else {
+			model.setEnabled(id, global.enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile);
+		}
 	}
 
 	protected override _resolveTarget(sessionResource: URI): IAgentHostCustomizationTarget | undefined {

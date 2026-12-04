@@ -25,6 +25,8 @@ export interface ICustomizationMarketplace {
 	readonly available: boolean;
 	/** Provided by the user's GitHub team. */
 	readonly teamProvided?: boolean;
+	/** Provided by the workspace rather than the user's settings, so it can't be removed here. */
+	readonly workspaceProvided?: boolean;
 }
 
 export interface ICustomizationMarketplaceRemoveResult {
