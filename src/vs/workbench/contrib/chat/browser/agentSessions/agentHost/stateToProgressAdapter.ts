@@ -71,6 +71,7 @@ import { type IToolConfirmationMessages, type IToolData, type IPreparedToolInvoc
 import { ChatToolInvocationSummary, getToolInvocationSummaryFromInput } from '../../../common/tools/toolInvocationSummary.js';
 import { MCP } from '../../../../mcp/common/modelContextProtocol.js';
 import { basename, isEqual } from '../../../../../../base/common/resources.js';
+import { escapeRegExpCharacters } from '../../../../../../base/common/strings.js';
 import { hasKey, type Mutable } from '../../../../../../base/common/types.js';
 import { localize } from '../../../../../../nls.js';
 import { stripSystemNotificationWrapper } from '../../chatRequestText.js';
@@ -1129,14 +1130,30 @@ export function usageInfoToAutoModeResolution(usage: UsageInfo | undefined, reso
 	if (!resolution) {
 		return undefined;
 	}
+	const name = resolvedModelName ?? resolution.chosenModel;
 	return {
 		kind: 'autoModeResolution',
 		resolved: {
 			id: resolution.chosenModel,
-			name: resolvedModelName ?? resolution.chosenModel,
-			...(resolution.selectionReason ? { reason: resolution.selectionReason } : {}),
+			name,
+			...(resolution.selectionReason ? { reason: nameModelInSelectionReason(resolution.selectionReason, resolution.chosenModel, name) } : {}),
 		},
 	};
+}
+
+/**
+ * The routing service's sentence names the model it picked by its id, e.g. "Auto selected gpt-5.4-mini for its fit to
+ * your request."; the row names it as the footer does instead. A sentence that does not hold the id is kept as written.
+ */
+function nameModelInSelectionReason(reason: string, modelId: string, modelName: string): string {
+	// The sentence already names the model as the row does: by its id when it has no display name, or by a name that
+	// holds the id, such as `OpenAI/o3`, which must not be named twice.
+	if (reason.includes(modelName)) {
+		return reason;
+	}
+	// Only the whole id: `gpt-5` is not the model that `gpt-5-mini` or `gpt-5.4` names, though it may end a sentence.
+	const wholeModelId = new RegExp(`(?<![\\w.-])${escapeRegExpCharacters(modelId)}(?![\\w-]|\\.\\w)`, 'g');
+	return reason.replace(wholeModelId, () => modelName);
 }
 
 /** Appends the billed model id (e.g. `Auto (raptor-mini)`) when one is supplied. */
