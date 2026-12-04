@@ -39,7 +39,7 @@ type AppearancePanelKind = AppearanceCustomizationProperty | 'combined';
 
 /** Own one controller per consumer and dispose it with that consumer. */
 export class AppearanceCustomization extends Disposable {
-	private readonly active = this._register(new MutableDisposable<AppearanceCustomizationSession>());
+	protected readonly active = this._register(new MutableDisposable<AppearanceCustomizationSession>());
 
 	constructor(
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
@@ -74,8 +74,7 @@ export class AppearanceCustomization extends Disposable {
 		const menuHold = new MutableDisposable();
 		const getSession = () => {
 			if (!session || session.isClosed) {
-				session = this.instantiationService.createInstance(AppearanceCustomizationSession, getOptions(), layout);
-				this.active.value = session;
+				session = this.createSession(getOptions(), layout);
 				menuHold.value = session.hold();
 			}
 			return session;
@@ -104,9 +103,18 @@ export class AppearanceCustomization extends Disposable {
 		return this.showPanel(options, layout, layout === 'combined' ? 'combined' : options.initialControl === 'icon' ? 'icon' : 'color');
 	}
 
-	private showPanel(options: IAppearanceCustomizationOptions, layout: AppearanceCustomizationLayout, kind: AppearancePanelKind): IDisposable {
-		const session = this.instantiationService.createInstance(AppearanceCustomizationSession, options, layout);
+	private createSession(options: IAppearanceCustomizationOptions, layout: AppearanceCustomizationLayout): AppearanceCustomizationSession {
+		const session = this.instantiationService.createInstance(AppearanceCustomizationSession, options, layout, () => {
+			if (this.active.value === session) {
+				this.active.clearAndLeak();
+			}
+		});
 		this.active.value = session;
+		return session;
+	}
+
+	private showPanel(options: IAppearanceCustomizationOptions, layout: AppearanceCustomizationLayout, kind: AppearancePanelKind): IDisposable {
+		const session = this.createSession(options, layout);
 		session.showPanel(kind);
 		return session;
 	}
@@ -163,6 +171,7 @@ class AppearanceCustomizationSession extends Disposable {
 	constructor(
 		private readonly options: IAppearanceCustomizationOptions,
 		layout: AppearanceCustomizationLayout,
+		onDidDispose: () => void,
 		@IAccessibleViewService private readonly accessibleViewService: IAccessibleViewService,
 		@IContextViewService private readonly contextViewService: IContextViewService,
 		@IHoverService private readonly hoverService: IHoverService,
@@ -170,6 +179,7 @@ class AppearanceCustomizationSession extends Disposable {
 		@IKeybindingService keybindingService: IKeybindingService,
 	) {
 		super();
+		this._register(toDisposable(onDidDispose));
 		this.model = new AppearanceCustomizationModel(options);
 		this.model.layout = layout;
 		this.delegate = {

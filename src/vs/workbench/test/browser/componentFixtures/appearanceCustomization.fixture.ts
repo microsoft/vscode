@@ -32,7 +32,7 @@ function keyDown(element: HTMLElement, key: string, keyCode: number): void {
 	element.dispatchEvent(new (dom.getWindow(element).KeyboardEvent)(dom.EventType.KEY_DOWN, { key, keyCode, bubbles: true, cancelable: true }));
 }
 
-async function render(ctx: ComponentFixtureContext, scene: Scene, layout: AppearanceCustomizationLayout, focus?: 'selected' | 'other' | 'grid'): Promise<void> {
+async function render(ctx: ComponentFixtureContext, scene: Scene, layout: AppearanceCustomizationLayout, focus?: 'selected' | 'other' | 'grid' | 'reset'): Promise<void> {
 	const { container, disposableStore, theme } = ctx;
 	const combined = layout === 'combined';
 	const terminal = scene === 'terminal' || scene === 'terminalColor' || scene === 'terminalDefaultColor' || scene === 'mixed';
@@ -133,7 +133,14 @@ async function render(ctx: ComponentFixtureContext, scene: Scene, layout: Appear
 			&& (scene !== 'hexEdit' || !!container.querySelector('.appearance-color-editor.editing'))
 			&& (scene !== 'emojiSearch' || !!grid?.querySelector('.icon-select-text'));
 	}, 'Appearance customization menu did not finish rendering');
-	if (focus === 'grid') {
+	if (focus === 'reset') {
+		const reset = container.querySelector<HTMLButtonElement>('.appearance-menu-row')!;
+		ctx.focus(reset);
+		reset.click();
+		if (!reset.matches(':focus-visible') || reset.getAttribute('aria-disabled') !== 'true' || container.dataset.reset !== 'color') {
+			throw new Error('Reset to Default did not retain focus after clearing the color');
+		}
+	} else if (focus === 'grid') {
 		const input = container.querySelector<HTMLInputElement>('.icon-select-input-container input')!;
 		ctx.focus(input);
 		keyDown(input, 'ArrowDown', 40);
@@ -179,6 +186,11 @@ export default defineThemedFixtureGroup({ path: 'appearanceCustomization/' }, {
 	TerminalIconPanel: fixture('terminal'),
 	TerminalColorPanel: fixture('terminalColor'),
 	TerminalDefaultColorPanel: fixture('terminalDefaultColor'),
+	TerminalResetFocused: defineComponentFixture({
+		themes: ['dark'],
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: ctx => render(ctx, 'terminalColor', 'separate', 'reset'),
+	}),
 	// One Appearance item, whose flyout has a color row and an icon row, each with More below them
 	CombinedMenu: fixture('menu', 'combined'),
 	CombinedPanel: fixture('panel', 'combined'),

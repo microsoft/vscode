@@ -44,7 +44,7 @@ Color, codicon and emoji choices apply immediately and close nothing, so both pr
 - Keyboard focus follows the same rule: focus in the flyout keeps both open; Escape, or Left Arrow on the first choice of a row or on Reset to Default, closes the flyout and returns focus to its item. A flyout opened from the keyboard does not close when the pointer leaves it.
 - The whole menu closes only on Escape in the first level, a click outside, or choosing a regular action. Enter in the hex input applies the color and returns focus to the hex header; the flyout stays open.
 
-Each **Reset to Default** clears only its own property. In the separate flyouts it and its separator are spaced like the menu's own rows and separators; in **Appearance** it is the checked choice of its row while that property is at its default. Other commands keep their groups and order; **Rename...** remains a normal menu entry that starts the existing inline rename.
+Each **Reset to Default** clears only its own property. In the separate flyouts it and its separator are spaced like the menu's own rows and separators; after keyboard activation, the now-unavailable row keeps its focus highlight until focus moves. Tab and Shift+Tab continue cycling through the remaining available controls. In **Appearance** it is the checked choice of its row while that property is at its default. Other commands keep their groups and order; **Rename...** remains a normal menu entry that starts the existing inline rename.
 
 ### Detailed choices
 
@@ -96,6 +96,8 @@ The editor tab context menu is built from `MenuId.EditorTitleContext` registry i
 ### Reusing the items
 
 `AppearanceCustomization.createMenuActions(getOptions)` returns the **Appearance** action, or with `separate` the Change Color and Change Icon actions, in that order. Insert them in the consumer's own menu group and dispose them when the menu hides; one close summary is reported then, however many flyouts were opened. `getOptions` is read when a flyout first opens and returns the target label, current appearance (or **Mixed**), the consumer's `palette` of swatches and `otherColors` (labels for stored colors it does not offer), capabilities, `apply(patch)`, `reset()`, `resetProperty(property)` and `onClose(summary)`. `show(options)` opens the Appearance panel on its own, for commands, with its Icon row focused for `initialControl: 'icon'`; with `separate`, it opens the Color panel, or the Icon panel for `initialControl: 'icon'`.
+
+Final dismissal releases the controller's session and its consumer callbacks. Accessibility Help and Accessible View temporarily suspend it instead, so returning restores the same session.
 
 ## Multiple selection and terminals
 

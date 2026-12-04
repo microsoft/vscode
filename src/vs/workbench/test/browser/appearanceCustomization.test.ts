@@ -43,6 +43,12 @@ class OwningMenu extends Menu {
 	}
 }
 
+class TestAppearanceCustomization extends AppearanceCustomization {
+	get activeSession() {
+		return this.active.value;
+	}
+}
+
 suite('AppearanceCustomization', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const palette = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'].map(name => ({ id: `terminal.ansi${name}`, label: name }));
@@ -108,7 +114,7 @@ suite('AppearanceCustomization', () => {
 			[IThemeService, theme],
 			[IConfigurationService, new TestConfigurationService({ [AppearanceCustomizationSettings.LAYOUT]: layout })],
 		), true));
-		const controller = store.add(services.createInstance(AppearanceCustomization));
+		const controller = store.add(services.createInstance(TestAppearanceCustomization));
 
 		/** Renders the appearance items (Change Color (0) and Change Icon (1), or Appearance (0)) in a menu with Rename, and disposes the items with the menu, as a consumer's context menu does. */
 		const openMenu = (styles = unthemedMenuStyles) => {
@@ -323,13 +329,35 @@ suite('AppearanceCustomization', () => {
 		assert.deepStrictEqual(flyouts, [stock, stock]);
 	});
 
+	test('Tab stays in the flyout after Reset to Default becomes unavailable', () => {
+		const { openMenu, query, swatches } = setup({
+			appearance: { icon: undefined, color: 'terminal.ansiRed' },
+			capabilities: { name: false, customColor: false, emoji: false },
+		});
+		const menu = openMenu();
+		menu.trigger(0);
+		const reset = query('.appearance-menu-row')!;
+		reset.focus();
+		click(reset);
+		const disabled = reset.getAttribute('aria-disabled');
+		const forward = press(reset, 'Tab', 9);
+		const forwardFocus = swatches().indexOf(dom.getActiveElement() as HTMLElement);
+		reset.focus();
+		const backward = press(reset, 'Tab', 9, { shiftKey: true });
+		const backwardFocus = swatches().indexOf(dom.getActiveElement() as HTMLElement);
+		menu.dispose();
+		assert.deepStrictEqual({ disabled, forward: forward.defaultPrevented, forwardFocus, backward: backward.defaultPrevented, backwardFocus }, {
+			disabled: 'true', forward: true, forwardFocus: 0, backward: true, backwardFocus: 0,
+		});
+	});
+
 	test('a focused flyout command paints like a focused stock menu row, without the panel focus ring', function () {
 		// Hidden Electron windows do not match focus pseudo-classes; run these tests in a browser.
 		if (!mainWindow.document.hasFocus()) {
 			this.skip();
 		}
 
-		const { host, openMenu, query, item } = setup({ appearance: { icon: undefined, color: 'terminal.ansiRed' } });
+		const { host, openMenu, query, item, swatches, resets } = setup({ appearance: { icon: undefined, color: 'terminal.ansiRed' } });
 		host.style.cssText += '--vscode-strokeThickness: 1px; --vscode-focusBorder: rgb(0, 0, 255); --vscode-list-hoverBackground: rgb(10, 20, 30); --vscode-list-hoverForeground: rgb(40, 50, 60);';
 		const menu = openMenu({ ...unthemedMenuStyles, selectionForegroundColor: 'var(--vscode-list-hoverForeground)', selectionBackgroundColor: 'var(--vscode-list-hoverBackground)', selectionBorderColor: 'var(--vscode-menu-selectionBorder)' });
 		const paint = (element: HTMLElement) => {
@@ -351,10 +379,22 @@ suite('AppearanceCustomization', () => {
 		footer.focus();
 		const focusVisible = footer.matches(':focus-visible');
 		const focused = themes(() => footer);
+		click(footer);
+		const reset = {
+			disabled: footer.getAttribute('aria-disabled'), focused: dom.getActiveElement() === footer,
+			paint: themes(() => footer), resets,
+		};
+		swatches()[0].focus();
+		const disabledPaint = themes(() => footer);
+		footer.classList.add('hovered');
+		const disabledHover = themes(() => footer);
 		menu.dispose();
 		const theme = [['none', 'rgb(10, 20, 30)', 'rgb(40, 50, 60)'], ['solid 1px rgb(250, 100, 0) -1px', 'rgb(10, 20, 30)', 'rgb(40, 50, 60)']];
 		const expected = [...theme, ...theme];
-		assert.deepStrictEqual({ focusVisible, stock, focused }, { focusVisible: true, stock: expected, focused: expected });
+		assert.deepStrictEqual({ focusVisible, stock, focused, reset, disabledHover }, {
+			focusVisible: true, stock: expected, focused: expected,
+			reset: { disabled: 'true', focused: true, paint: expected, resets: ['color'] }, disabledHover: disabledPaint,
+		});
 	});
 
 	test('non-row controls retain keyboard focus rings inside a context-view menu', function () {
@@ -987,6 +1027,37 @@ suite('AppearanceCustomization', () => {
 		});
 	});
 
+	test('a closed standalone panel releases its controller reference without clearing a replacement', () => {
+		const { controller, options, view, summaries } = setup();
+		const first = store.add(controller.show(options));
+		const opened = controller.activeSession === first;
+		view.hide();
+		const released = !controller.activeSession;
+		const second = store.add(controller.show(options));
+		first.dispose();
+		const replacement = controller.activeSession === second;
+		view.hide();
+		assert.deepStrictEqual({ opened, released, replacement, finalReleased: !controller.activeSession, closes: summaries.length }, {
+			opened: true, released: true, replacement: true, finalReleased: true, closes: 2,
+		});
+	});
+
+	test('a menu session keeps its controller reference between flyouts and releases it on final close', () => {
+		const { controller, openMenu, panel, summaries } = setup();
+		const menu = openMenu();
+		menu.trigger(0);
+		const session = controller.activeSession;
+		assert.ok(session);
+		press(panel()!, 'Escape', 27);
+		const held = controller.activeSession === session && !session.isClosed;
+		menu.trigger(1);
+		const reused = controller.activeSession === session;
+		menu.dispose();
+		assert.deepStrictEqual({ held, reused, released: !controller.activeSession, closes: summaries.length }, {
+			held: true, reused: true, released: true, closes: 1,
+		});
+	});
+
 	test('with an emoji icon, color choices stay enabled and apply, and the emoji leads the icon grid', () => {
 		const { openMenu, query, queryAll, panel, swatches, item, patches, resets } = setup({ appearance: { icon: '🎉', color: 'terminal.ansiBlue' } });
 		const menu = openMenu();
@@ -1032,23 +1103,25 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('the accessible view keeps the session open and returns to the same swatch with a single close', async () => {
-		const { openMenu, panel, swatches, providers, summaries, view } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
+		const { controller, openMenu, panel, swatches, providers, summaries, view } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
 		const menu = openMenu();
 		menu.trigger(0);
+		const session = controller.activeSession;
+		assert.ok(session);
 		swatches()[3].focus();
 		press(swatches()[3], 'F2', 113, { altKey: true });
 		const content = providers[0].provideContent();
 		// Showing the accessible view closes the menu
 		menu.dispose();
-		const whileShown = summaries.length;
+		const whileShown = { closes: summaries.length, retained: controller.activeSession === session && !session.isClosed };
 		providers[0].onClose();
 		await Promise.resolve();
-		const returned = { property: panel()?.dataset.appearanceProperty, focused: dom.getActiveElement() === swatches()[3] };
+		const returned = { property: panel()?.dataset.appearanceProperty, focused: dom.getActiveElement() === swatches()[3], retained: controller.activeSession === session };
 		view.hide();
 		providers[0].dispose();
-		assert.deepStrictEqual({ types: providers.map(provider => provider.options.type), content, whileShown, returned, summaries: summaries.length }, {
-			types: [AccessibleViewType.View], content: 'Color: Red\nIcon: rocket', whileShown: 0,
-			returned: { property: 'color', focused: true }, summaries: 1,
+		assert.deepStrictEqual({ types: providers.map(provider => provider.options.type), content, whileShown, returned, summaries: summaries.length, released: !controller.activeSession }, {
+			types: [AccessibleViewType.View], content: 'Color: Red\nIcon: rocket', whileShown: { closes: 0, retained: true },
+			returned: { property: 'color', focused: true, retained: true }, summaries: 1, released: true,
 		});
 	});
 

@@ -644,7 +644,7 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 		if (e.key === 'Tab') {
 			const focusable = this.getFocusable();
 			const index = focusable.indexOf(dom.getActiveElement() as HTMLElement);
-			if (focusable.length && (e.shiftKey ? index <= 0 : index === focusable.length - 1)) {
+			if (focusable.length && (index < 0 || (e.shiftKey ? index === 0 : index === focusable.length - 1))) {
 				dom.EventHelper.stop(e, true);
 				focusable[e.shiftKey ? focusable.length - 1 : 0].focus();
 			}

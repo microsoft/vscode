@@ -330,7 +330,8 @@
 }
 
 /* The menu styles its own rows with these tokens when they are focused; the panel handles its rows' events itself */
-.appearance-panel .appearance-menu-row:not([aria-disabled='true']):is(:hover, .hovered, :focus-visible) {
+.appearance-panel .appearance-menu-row:not([aria-disabled='true']):is(:hover, .hovered),
+.appearance-panel .appearance-menu-row:focus-visible {
 	color: var(--vscode-list-hoverForeground);
 	background-color: var(--vscode-list-hoverBackground);
 }
