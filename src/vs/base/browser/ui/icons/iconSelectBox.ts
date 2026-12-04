@@ -42,6 +42,8 @@ export interface IIconSelectBoxOptions {
 	 * {@link IconSelectBox.onDidSelectText} rather than {@link IconSelectBox.onDidSelect}.
 	 */
 	readonly getTextItems?: (filter: string, current: string | undefined) => readonly IIconSelectBoxTextItem[];
+	/** Additional searchable terms for an icon, without highlighting those terms in the icon name. */
+	readonly getIconSearchTerms?: (icon: ThemeIcon) => readonly string[] | undefined;
 }
 
 /** A text glyph, such as an emoji, offered as an option alongside the icons. */
@@ -185,9 +187,9 @@ export class IconSelectBox extends Disposable {
 		const matches: IMatch[][] = [];
 		for (const icon of this.options.icons) {
 			const match = this.matchesContiguous(filter, icon.id);
-			if (match) {
+			if (match || this.options.getIconSearchTerms?.(icon)?.some(term => this.matchesContiguous(filter, term))) {
 				icons.push(icon);
-				matches.push(match);
+				matches.push(match ?? []);
 			}
 		}
 		for (const alias of [this.currentAlias, filter ? this.options.resolveAlias?.(filter.toLowerCase()) : undefined]) {

@@ -45,10 +45,10 @@ suite('IconSelectBox', () => {
 		});
 	});
 
-	function setup(iconGap?: number) {
+	function setup(options?: { iconGap?: number; getIconSearchTerms?: (icon: typeof icons[number]) => readonly string[] | undefined }) {
 		const host = append(mainWindow.document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
-		const box = disposables.add(new IconSelectBox({ icons, inputBoxStyles: unthemedInboxStyles, showIconInfo: true, iconGap }));
+		const box = disposables.add(new IconSelectBox({ icons, inputBoxStyles: unthemedInboxStyles, showIconInfo: true, ...options }));
 		append(host, box.domNode);
 		box.layout(new Dimension(150, 260));
 		const input = box.domNode.querySelector<HTMLInputElement>('input')!;
@@ -62,7 +62,7 @@ suite('IconSelectBox', () => {
 	}
 
 	test('spaced icons keep vertical navigation aligned with rendered rows after resizing', () => {
-		const { box, grid } = setup(8);
+		const { box, grid } = setup({ iconGap: 8 });
 		const columns = (width: number) => {
 			box.layout(new Dimension(width, 260));
 			grid.focus();
@@ -83,7 +83,7 @@ suite('IconSelectBox', () => {
 	});
 
 	test('spaced icons keep room for an outer focus ring when revealing the first and last rows', () => {
-		const { box, grid } = setup(8);
+		const { box, grid } = setup({ iconGap: 8 });
 		box.layout(new Dimension(150, 160));
 		const visible = () => {
 			const option = grid.querySelector<HTMLElement>('.focused')!.getBoundingClientRect();
@@ -309,6 +309,27 @@ suite('IconSelectBox', () => {
 			selected: ['★', 'repo-forked'],
 			current: ['Text: ♥ 1/9 current', 'add 2/9'],
 		});
+	});
+
+	test('additional search terms filter without highlighting the icon name', () => {
+		const { box, input, grid, search } = setup({ getIconSearchTerms: icon => icon.id === 'rocket' ? ['space flight'] : undefined });
+		search('SPACE flight');
+		assert.deepStrictEqual({
+			options: [...grid.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.ariaLabel),
+			active: input.getAttribute('aria-activedescendant'),
+			label: box.domNode.querySelector('.icon-select-id-label')?.textContent,
+			highlights: box.domNode.querySelectorAll('.icon-select-id-label .highlight').length,
+		}, { options: ['rocket'], active: `${box.domId}_icons_0`, label: 'Icon name: rocket', highlights: 0 });
+		search('not present');
+		assert.strictEqual(grid.querySelectorAll('[role="option"]').length, 0);
+		search('');
+		assert.strictEqual(grid.querySelectorAll('[role="option"]').length, icons.length);
+	});
+
+	test('additional search terms are opt-in', () => {
+		const { grid, search } = setup();
+		search('space flight');
+		assert.strictEqual(grid.querySelectorAll('[role="option"]').length, 0);
 	});
 
 	test('icon selection uses its own neutral colors without overriding Quick Input tokens', () => {

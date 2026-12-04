@@ -1720,7 +1720,7 @@ suite('Dev Container Agent Host Main Service', () => {
 			config: { connected: true, reports: [{ stage: 'mount', outcome: 'failed', reason: 'config', target: undefined, errorMessage: 'Both /workspaces and /.vscode-volume may already be mounted' }, up, { stage: 'link', outcome: 'noMount' }, succeeded] },
 			configUnreadable: { connected: true, reports: [{ stage: 'mount', outcome: 'skipped', reason: 'configUnreadable' }, up, { stage: 'link', outcome: 'noMount' }, succeeded] },
 			volume: { connected: true, reports: [{ stage: 'mount', outcome: 'failed', reason: 'volume', target: 'workspaces', errorMessage: 'Cannot create Docker volume vscode-state-<name> (exit 1): volume create failed' }, up, { stage: 'link', outcome: 'noMount' }, succeeded] },
-			upRun: { connected: false, reports: [added, { stage: 'up', outcome: 'failed', reason: 'run', errorCause: 'other', lifecycleInUp: false, errorMessage: 'devcontainer up failed' }] },
+			upRun: { connected: false, reports: [added, { stage: 'up', outcome: 'failed', reason: 'run', errorCause: 'noResult', lifecycleInUp: false, errorMessage: 'devcontainer up failed' }] },
 			upExitCode: { connected: false, reports: [added, { stage: 'up', outcome: 'failed', reason: 'exitCode', exitCode: 1, errorCause: 'mount', lifecycleInUp: false, errorMessage: 'An error occurred setting up the container.\nCommand failed: docker run <args>\nError response from daemon: invalid mount config.' }] },
 			inspect: { connected: true, reports: [added, up, { stage: 'link', outcome: 'failed', reason: 'inspect', step: undefined, exitCode: undefined, target: undefined, errorMessage: 'inspect failed' }, succeeded] },
 			script: { connected: true, reports: [added, up, { stage: 'link', outcome: 'failed', reason: 'script', step: 'statePath', exitCode: 1, target: 'workspaces', ...progress, scriptUser: 'root', capChown: false, capDacOverride: true, capDacReadSearch: false, capFowner: true, stateOwner: 'user', capDropChown: true, privileged: false, usernsMode: false, readonlyRootfs: false, runtime: 'runc', errorMessage: `Cannot link user state (exit 1): mkdir: cannot create directory '~/.cache': Permission denied` }, succeeded] },
@@ -1751,7 +1751,7 @@ suite('Dev Container Agent Host Main Service', () => {
 		}
 		assert.deepStrictEqual(results, {
 			succeeded: [{ stage: 'up', outcome: 'succeeded', lifecycleInUp: true }],
-			run: [{ stage: 'up', outcome: 'failed', reason: 'run', errorCause: 'other', lifecycleInUp: true }],
+			run: [{ stage: 'up', outcome: 'failed', reason: 'run', errorCause: 'noResult', lifecycleInUp: true }],
 			exitCode: [{ stage: 'up', outcome: 'failed', reason: 'exitCode', exitCode: 1, errorCause: 'mount', lifecycleInUp: true }],
 			lifecycle: [{ stage: 'up', outcome: 'failed', reason: 'exitCode', exitCode: 1, errorCause: 'lifecycle', lifecycleInUp: true }],
 		});
@@ -1815,6 +1815,7 @@ suite('Dev Container Agent Host Main Service', () => {
 		const scenarios: { name: string; persistUserState?: boolean; setup: (service: TestDevContainerAgentHostMainService) => void | Promise<void> }[] = [
 			{ name: 'connected', setup: () => { } },
 			{ name: 'up', setup: service => { service.upExitCode = 1; } },
+			{ name: 'upConfig', setup: service => { service.upExitCode = 1; service.upErrorDescription = 'Dev container config (/workspace/.devcontainer/devcontainer.json) not found.'; service.upErrorMessage = undefined; } },
 			{ name: 'upWithState', persistUserState: true, setup: service => { service.failDevContainerUp = true; } },
 			{ name: 'userCommands', persistUserState: true, setup: service => { service.userCommandsExitCode = 1; } },
 			{ name: 'agentHostStart', setup: service => { service.unameM = 'sparc64'; } },
@@ -1836,7 +1837,7 @@ suite('Dev Container Agent Host Main Service', () => {
 			await setup(service);
 			const failures: string[] = [];
 			const up: string[] = [];
-			store.add(service.onDidFailConnect(failure => failures.push(`${failure.connectionId}:${failure.stage}:${failure.cause}`)));
+			store.add(service.onDidFailConnect(failure => failures.push(`${failure.connectionId}:${failure.stage}:${failure.cause}${failure.configCause ? `:${failure.configCause}` : ''}`)));
 			store.add(service.onDidReportUserState(report => report.stage === 'up' && up.push(`${report.outcome}:${report.errorCause}`)));
 			await service.connect({ connectionId: name, workspaceFolder: '/workspace', name: 'Project', persistUserState }).catch(() => { });
 			results[name] = { failures, up };
@@ -1844,7 +1845,8 @@ suite('Dev Container Agent Host Main Service', () => {
 		assert.deepStrictEqual(results, {
 			connected: { failures: [], up: ['succeeded:undefined'] },
 			up: { failures: ['up:up:mount'], up: ['failed:mount'] },
-			upWithState: { failures: ['upWithState:up:other'], up: ['failed:other'] },
+			upConfig: { failures: ['upConfig:up:config:configNotFound'], up: ['failed:config'] },
+			upWithState: { failures: ['upWithState:up:other'], up: ['failed:noResult'] },
 			userCommands: { failures: ['userCommands:userCommands:lifecycle'], up: ['succeeded:undefined'] },
 			agentHostStart: { failures: ['agentHostStart:agentHostStart:unsupportedPlatform'], up: ['succeeded:undefined'] },
 			connect: { failures: ['connect:connect:other'], up: ['succeeded:undefined'] },
