@@ -1500,6 +1500,8 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	getSubscriptionUnmanaged<T extends StateComponents>(kind: T, resource: URI): IAgentSubscription<ComponentToState[T]> | undefined;
 	/** Loads the preceding page into the subscribed chat using its host-issued cursor. */
 	fetchTurns?(chat: URI, cursor: string): Promise<void>;
+	/** Loads the responses of deferred turns in the subscribed chat, including both endpoints. */
+	fetchDeferredTurns?(chat: URI, turnId: string, endTurnId?: string): Promise<void>;
 
 	/**
 	 * Returns the in-flight `createSession` Promise for `resource`, or `undefined` if no create is pending. Callers

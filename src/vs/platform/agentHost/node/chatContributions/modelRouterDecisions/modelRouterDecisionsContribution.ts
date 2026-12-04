@@ -9,7 +9,7 @@ import type { IAgentTurnModelDecision } from '../../../common/agent.js';
 import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IHydrationContext, IOutgoingTurn } from '../../../common/agentHostChatContributionsService.js';
 import { readToolCallMeta, toToolCallMeta } from '../../../common/meta/agentToolCallMeta.js';
 import { ActionType, type IToolCallCompleteAction, type IToolCallReadyAction, type IToolCallStartAction } from '../../../common/state/sessionActions.js';
-import { ChatInteractivity, ChatOriginKind, ResponsePartKind, ToolCallConfirmationReason, ToolResultContentType, type ResponsePart, type Turn, type URI } from '../../../common/state/sessionState.js';
+import { ChatInteractivity, ChatOriginKind, ResponsePartKind, ToolCallConfirmationReason, ToolResultContentType, type ResponsePart, type MaterializedTurn, type URI } from '../../../common/state/sessionState.js';
 import { IAgentHostChatOwnershipService, mintSubagentChatUri } from '../../agentHostChatOwnershipService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostStateManager.js';
 
@@ -60,7 +60,7 @@ export class ModelRouterDecisionsContribution extends Disposable implements IAge
 	}
 
 	/** A restored turn can still have a decision's tool call, when the decisions chat is gone with the host that had it. */
-	onHydrateTurns(_context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(_context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		const namesLostChat = (part: ResponsePart) => {
 			if (part.kind !== ResponsePartKind.ToolCall) {
 				return false;

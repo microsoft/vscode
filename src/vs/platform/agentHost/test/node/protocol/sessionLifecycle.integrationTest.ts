@@ -12,7 +12,7 @@ import { SubscribeResult } from '../../../common/state/protocol/commands.js';
 import type { SessionAddedParams, SessionRemovedParams } from '../../../common/state/protocol/notifications.js';
 import { PROTOCOL_VERSION } from '../../../common/state/protocol/version/registry.js';
 import type { ListSessionsResult } from '../../../common/state/sessionProtocol.js';
-import { ResponsePartKind, ROOT_STATE_URI, SessionStatus, type MarkdownResponsePart, type ISessionWithDefaultChat, type ToolCallResponsePart } from '../../../common/state/sessionState.js';
+import { ResponsePartKind, ROOT_STATE_URI, SessionStatus, type MarkdownResponsePart, type MaterializedTurn, type ISessionWithDefaultChat, type ToolCallResponsePart } from '../../../common/state/sessionState.js';
 import { AgentHostSessionResidencyLimitEnvVar } from '../../../common/agentService.js';
 import { AgentHostExternalSessionsMode, AgentHostShowExternalSessionsConfigKey } from '../../../common/agentHostSchema.js';
 import { PRE_EXISTING_SESSION_URI } from '../mockAgent.js';
@@ -201,7 +201,7 @@ suite('Protocol WebSocket — Session Lifecycle', function () {
 		assert.strictEqual(after.lifecycle, 'ready', 'released session should restore to ready');
 		// Response-part ids are freshly generated on each reconstruction, so
 		// normalize them out before comparing the durable turn content.
-		const normalizeTurns = (turns: ISessionWithDefaultChat['turns']) =>
+		const normalizeTurns = (turns: readonly MaterializedTurn[]) =>
 			turns.map(turn => ({ ...turn, responseParts: turn.responseParts.map(part => ({ ...part, id: undefined })) }));
 		assert.deepStrictEqual(normalizeTurns(after.turns), normalizeTurns(before.turns), 'restored turns must match the pre-eviction state');
 	});

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { disposableTimeout } from '../../../../base/common/async.js';
+import { disposableTimeout, raceCancellationError } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { CancellationError } from '../../../../base/common/errors.js';
@@ -123,8 +123,14 @@ export class RemoteSessionInspector {
 			if (!chatResource) {
 				throw new Error(localize('remoteInspection.missingChat', "The exact target chat no longer exists on its agent host."));
 			}
-			const chat = store.add(connection.getSubscription(StateComponents.Chat, URI.parse(chatResource), 'RemoteSessionInspector'));
-			const chatState = await readRemoteSessionState(chat.object, cancellation.token, true);
+			const chatUri = URI.parse(chatResource);
+			const chat = store.add(connection.getSubscription(StateComponents.Chat, chatUri, 'RemoteSessionInspector'));
+			let chatState = await readRemoteSessionState(chat.object, cancellation.token, true);
+			const lastTurn = chatState.turns.at(-1);
+			if (!chatState.activeTurn && lastTurn?.isDeferred && connection.fetchDeferredTurns && isEqual(URI.parse(chatState.resource), chatUri)) {
+				await raceCancellationError(connection.fetchDeferredTurns(chatUri, lastTurn.id), cancellation.token);
+				chatState = await readRemoteSessionState(chat.object, cancellation.token, true);
+			}
 			if (!isEqual(URI.parse(chatState.resource), URI.parse(chatResource))) {
 				throw new Error(localize('remoteInspection.chatChanged', "The target chat identity changed during inspection."));
 			}

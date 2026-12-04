@@ -8,8 +8,9 @@ import * as dom from '../../../../../base/browser/dom.js';
 import { CopyFeedback } from '../../../../../base/browser/ui/button/copyFeedback.js';
 import { IActionRunner } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
-import { Disposable, markAsSingleton, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, markAsSingleton, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
@@ -26,6 +27,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { IListService } from '../../../../../platform/list/browser/listService.js';
 import { extractSelection } from '../../../../../platform/opener/common/opener.js';
+import { IProgressService } from '../../../../../platform/progress/common/progress.js';
 import { resolveCommandsContext } from '../../../../browser/parts/editor/editorCommandsContext.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { ActiveEditorContext, ResourceContextKey } from '../../../../common/contextkeys.js';
@@ -37,6 +39,7 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatRequestViewModel, IChatResponseViewModel, isChatTreeItem, isRequestVM, isResponseVM } from '../../common/model/chatViewModel.js';
 import { IChatWidgetService, isChatContextMenuActionContext, unwrapChatContextMenuActionContext } from '../chat.js';
 import { CHAT_CATEGORY, stringifyItem } from './chatActions.js';
+import { readChatTranscript } from './chatTranscript.js';
 import { toPortableMarkdown } from '../widget/chatClipboard.js';
 import { ChatEditorInput } from '../widgetHosts/editor/chatEditorInput.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
@@ -45,6 +48,20 @@ import { isUntitledChatSession } from '../../common/model/chatUri.js';
 const CopyItemActionId = 'workbench.action.chat.copyItem';
 const copyIconClasses = ThemeIcon.asClassNameArray(Codicon.copy);
 const copiedIconClasses = ThemeIcon.asClassNameArray(Codicon.check);
+
+async function getResponseToCopy(item: IChatResponseViewModel, progressService: IProgressService) {
+	if (!item.model.isDeferred) {
+		return item.model;
+	}
+	const model = item.session.model;
+	return readChatTranscript(model, progressService, () => {
+		const response = model.getRequests().find(request => request.id === item.requestId)?.response;
+		if (!response) {
+			throw new Error(localize('chat.copyResponse.unavailable', "This reply is no longer available to copy."));
+		}
+		return response;
+	}, item.requestId);
+}
 
 export class ChatCopyActionViewItem extends MenuEntryActionViewItem {
 
@@ -202,18 +219,19 @@ export class CopyChatSessionLinkAction extends Action2 {
 }
 
 export function registerChatCopyActions() {
-	registerAction2(CopyChatSessionLinkAction);
+	const store = new DisposableStore();
+	store.add(registerAction2(CopyChatSessionLinkAction));
 
 	// A plain paste in the chat input may become Markdown or an attachment, so
 	// keep the usual "paste without formatting" chord for verbatim text.
-	KeybindingsRegistry.registerKeybindingRule({
+	store.add(KeybindingsRegistry.registerKeybindingRule({
 		id: 'editor.action.pasteAsText',
 		weight: KeybindingWeight.WorkbenchContrib,
 		primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyV,
 		when: ChatContextKeys.inputHasFocus,
-	});
+	}));
 
-	registerAction2(class OpenLinkWithAction extends Action2 {
+	store.add(registerAction2(class OpenLinkWithAction extends Action2 {
 		constructor() {
 			super({
 				id: 'workbench.action.chat.openLinkWith',
@@ -250,9 +268,9 @@ export function registerChatCopyActions() {
 
 			return editorService.openEditor({ resource, options });
 		}
-	});
+	}));
 
-	registerAction2(class CopyAllAction extends Action2 {
+	store.add(registerAction2(class CopyAllAction extends Action2 {
 		constructor() {
 			super({
 				id: 'workbench.action.chat.copyAll',
@@ -267,25 +285,30 @@ export function registerChatCopyActions() {
 			});
 		}
 
-		run(accessor: ServicesAccessor, context?: unknown) {
+		async run(accessor: ServicesAccessor, context?: unknown) {
 			const clipboardService = accessor.get(IClipboardService);
 			const chatWidgetService = accessor.get(IChatWidgetService);
 			context = unwrapChatContextMenuActionContext(context);
 			const widget = ((isRequestVM(context) || isResponseVM(context)) && chatWidgetService.getWidgetBySessionResource(context.sessionResource)) || chatWidgetService.lastFocusedWidget;
-			if (widget) {
-				const viewModel = widget.viewModel;
-				const sessionAsText = viewModel?.getItems()
-					.filter((item): item is (IChatRequestViewModel | IChatResponseViewModel) => isRequestVM(item) || (isResponseVM(item) && !item.errorDetails?.responseIsFiltered))
-					.map(item => stringifyItem(item))
-					.join('\n\n');
+			const viewModel = widget?.viewModel;
+			if (viewModel) {
+				const sessionAsText = await readChatTranscript(viewModel.model, accessor.get(IProgressService), () => {
+					if (widget?.viewModel !== viewModel) {
+						throw new CancellationError();
+					}
+					return viewModel.getItems()
+						.filter((item): item is (IChatRequestViewModel | IChatResponseViewModel) => isRequestVM(item) || (isResponseVM(item) && !item.errorDetails?.responseIsFiltered))
+						.map(item => stringifyItem(item))
+						.join('\n\n');
+				});
 				if (sessionAsText) {
-					clipboardService.writeText(toPortableMarkdown(sessionAsText));
+					await clipboardService.writeText(toPortableMarkdown(sessionAsText));
 				}
 			}
 		}
-	});
+	}));
 
-	registerAction2(class CopyItemAction extends Action2 {
+	store.add(registerAction2(class CopyItemAction extends Action2 {
 		constructor() {
 			super({
 				id: CopyItemActionId,
@@ -335,12 +358,16 @@ export function registerChatCopyActions() {
 				return;
 			}
 
-			const text = stringifyItem(item, false);
+			const response = isResponseVM(item) ? await getResponseToCopy(item, accessor.get(IProgressService)) : undefined;
+			if (response?.result?.errorDetails?.responseIsFiltered) {
+				return;
+			}
+			const text = response ? response.response.toString() : stringifyItem(item, false);
 			await clipboardService.writeText(toPortableMarkdown(text));
 		}
-	});
+	}));
 
-	registerAction2(class CopyFinalResponseAction extends Action2 {
+	store.add(registerAction2(class CopyFinalResponseAction extends Action2 {
 		constructor() {
 			super({
 				id: 'workbench.action.chat.copyFinalResponse',
@@ -372,14 +399,15 @@ export function registerChatCopyActions() {
 				return;
 			}
 
-			const text = item.response.getFinalResponse();
+			const response = await getResponseToCopy(item, accessor.get(IProgressService));
+			const text = !response.result?.errorDetails?.responseIsFiltered && response.response.getFinalResponse();
 			if (text) {
 				await clipboardService.writeText(toPortableMarkdown(text));
 			}
 		}
-	});
+	}));
 
-	registerAction2(class CopyKatexMathSourceAction extends Action2 {
+	store.add(registerAction2(class CopyKatexMathSourceAction extends Action2 {
 		constructor() {
 			super({
 				id: 'workbench.action.chat.copyKatexMathSource',
@@ -436,5 +464,6 @@ export function registerChatCopyActions() {
 				await clipboardService.writeText(latexSource);
 			}
 		}
-	});
+	}));
+	return store;
 }

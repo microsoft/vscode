@@ -13,6 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { buildAgentMergePrompt } from '../../../../../../platform/agentHost/common/agentMergePrompt.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
+import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
@@ -43,7 +44,7 @@ suite('PromptTimelineModel', () => {
 
 	type PositionedRequest = { readonly item: IChatRequestViewModel; readonly top: number };
 
-	function createWidget(positionedRequests: readonly PositionedRequest[], viewportHeight: number, scrollHeight: number, overrides?: Partial<ChatWidget>) {
+	function createWidget(positionedRequests: readonly PositionedRequest[], viewportHeight: number, scrollHeight: number, overrides?: Partial<ChatWidget>, modelOverrides?: Partial<IChatModel>) {
 		const items: ChatTreeItem[] = positionedRequests.map(({ item }) => item);
 		const tops = new Map<ChatTreeItem, number>(positionedRequests.map(({ item, top }) => [item, top]));
 		const onDidScroll = store.add(new Emitter<void>());
@@ -52,7 +53,7 @@ suite('PromptTimelineModel', () => {
 		let scrollTop = 0;
 		const olderHistoryUnavailable = observableValue('olderHistoryUnavailable', false);
 		let viewModel = upcastPartial<ChatViewModel>({
-			model: upcastPartial<IChatModel>({ olderHistoryUnavailable }),
+			model: upcastPartial<IChatModel>({ olderHistoryUnavailable, ...modelOverrides }),
 			sessionResource: URI.parse('test:/first'),
 			onDidChange: onDidChange.event,
 			getItems: () => items,
@@ -81,7 +82,7 @@ suite('PromptTimelineModel', () => {
 					items.splice(0, items.length, ...requests);
 				}
 				viewModel = upcastPartial<ChatViewModel>({
-					model: upcastPartial<IChatModel>({ olderHistoryUnavailable }),
+					model: upcastPartial<IChatModel>({ olderHistoryUnavailable, ...modelOverrides }),
 					sessionResource: resource,
 					onDidChange: onDidChange.event,
 					getItems: () => items,
@@ -103,7 +104,7 @@ suite('PromptTimelineModel', () => {
 				getEditingSession: () => undefined,
 			}),
 			fileChangesService ?? upcastPartial<IChatResponseFileChangesService>({ getChangesForRequest: () => undefined }),
-			undefined!, undefined!, undefined!));
+			undefined!, undefined!, undefined!, undefined!));
 		return { ...fixture, model };
 	}
 
@@ -127,12 +128,16 @@ suite('PromptTimelineModel', () => {
 		store.add(toDisposable(() => host.remove()));
 		const requests = Array.from({ length: 1000 }, (_, i) => request(`id-${i}`, `Prompt ${i}`, i + 1));
 		const revealed: string[] = [];
+		const replies: string[] = [];
 		const { widget, setSessionResource } = createWidget(requests.map((item, i) => ({ item, top: i * 40 })), 300, 40000, {
 			location: ChatAgentLocation.Chat,
 			domNode: host,
 			onDidLayout: Event.None,
 			inputPart: upcastPartial<ChatWidget['inputPart']>({ height: observableValue('inputHeight', 0) }),
 			reveal: item => revealed.push(item.id),
+		}, {
+			deferredResponseIds: observableValue<ReadonlySet<string>>('deferred replies', new Set(requests.slice(0, -1).map(request => request.id))),
+			loadDeferredResponse: async id => { replies.push(id); },
 		});
 		const services = store.add(new TestInstantiationService());
 		let lookups = 0;
@@ -141,6 +146,7 @@ suite('PromptTimelineModel', () => {
 		services.stub(IChatEditingService, {});
 		services.stub(IEditorService, {});
 		services.stub(IFileService, {});
+		services.stub(INotificationService, {});
 		store.add(new PromptTimelineWidgetContrib(widget, services, new TestConfigurationService({
 			[PROMPT_TIMELINE_DISPLAY_SETTING]: 'gutter',
 			[PROMPT_TIMELINE_STICKY_SCROLL_SETTING]: false,
@@ -157,8 +163,8 @@ suite('PromptTimelineModel', () => {
 		handle.click();
 		const restored = titles();
 		restored[500].click();
-		assert.deepStrictEqual({ expanded, otherTitle, count: restored.length, title: restored[500].textContent, revealed, lookups },
-			{ expanded: 'true', otherTitle: 'Other chat', count: 1000, title: 'Prompt 500', revealed: ['id-999', 'id-500'], lookups: 0 });
+		assert.deepStrictEqual({ expanded, otherTitle, count: restored.length, title: restored[500].textContent, revealed, lookups, replies },
+			{ expanded: 'true', otherTitle: 'Other chat', count: 1000, title: 'Prompt 500', revealed: ['id-999', 'id-500'], lookups: 0, replies: ['id-500'] });
 	});
 
 	test('the ruler only recomputes the changed prompt and suppresses equal diff stats', () => {

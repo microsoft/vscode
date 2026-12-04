@@ -11,7 +11,7 @@ import { IFileService } from '../../../files/common/files.js';
 import { ILogService } from '../../../log/common/log.js';
 import { AgentSession, CLAUDE_AGENT_PROVIDER_ID } from '../../common/agent.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
-import { ChatOriginKind, type Turn } from '../../common/state/protocol/state.js';
+import { ChatOriginKind, type MaterializedTurn } from '../../common/state/protocol/state.js';
 import { decodeProviderData } from '../agentChatBackings.js';
 import type { IAgentHostSavedChatBacking, IAgentHostSavedChatReadContext, IAgentHostSavedChatReader } from '../agentHostSavedChatService.js';
 import { IClaudeAgentSdkService } from './claudeAgentSdkService.js';
@@ -33,7 +33,7 @@ export class ClaudeSavedChatReader implements IAgentHostSavedChatReader {
 		this._terminalOutputs = new ClaudeTerminalOutputs(fileService, sessionDataService, _logService);
 	}
 
-	async read(context: IAgentHostSavedChatReadContext, token: CancellationToken): Promise<readonly Turn[]> {
+	async read(context: IAgentHostSavedChatReadContext, token: CancellationToken): Promise<readonly MaterializedTurn[]> {
 		throwIfCancelled(token);
 		const spawn = context.origin?.kind === ChatOriginKind.Tool ? context.origin : undefined;
 		const parent = spawn ? context.parent : undefined;
@@ -64,7 +64,7 @@ export class ClaudeSavedChatReader implements IAgentHostSavedChatReader {
 		return turns;
 	}
 
-	private async _readTranscript(sdkSessionId: string, chat: URI, token: CancellationToken): Promise<readonly Turn[]> {
+	private async _readTranscript(sdkSessionId: string, chat: URI, token: CancellationToken): Promise<readonly MaterializedTurn[]> {
 		const messages = await this._sdk.getSessionMessages(sdkSessionId, { includeSystemMessages: true });
 		throwIfCancelled(token);
 		const turns = mapSessionMessagesToTurns(messages, chat, this._logService);

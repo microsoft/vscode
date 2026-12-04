@@ -344,6 +344,7 @@ export interface IChatResponseModel {
 	 * This is updated only when `isPendingConfirmation` changes state.
 	 */
 	readonly confirmationAdjustedTimestamp: IObservable<number>;
+	readonly isDeferred?: boolean;
 	readonly isComplete: boolean;
 	readonly isCanceled: boolean;
 	readonly isPendingConfirmation: IObservable<{ startedWaitingAt: number; detail?: string } | undefined>;
@@ -1424,6 +1425,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 	private readonly _onDidChange = this._register(new Emitter<ChatResponseModelChangeReason>());
 	readonly onDidChange = this._onDidChange.event;
 
+	isDeferred?: boolean;
 	public readonly id: string;
 	public readonly requestId: string;
 	private _session: ChatModel;
@@ -2153,6 +2155,8 @@ export interface IChatModel extends IDisposable {
 	readonly isInputBlocked: IObservable<boolean>;
 	readonly historyStatus?: IObservable<IChatSessionHistoryStatus | undefined>;
 	readonly loadOlderHistory?: () => Promise<void>;
+	readonly loadDeferredResponse?: (requestId: string) => Promise<void>;
+	readonly deferredResponseIds?: IObservable<ReadonlySet<string>>;
 	readonly olderHistoryCursor?: IObservable<string | undefined>;
 	readonly olderHistoryUnavailable?: IObservable<boolean>;
 	readonly modelConfigurationState?: IObservable<IAgentModelConfigurationReport | undefined>;
@@ -3056,6 +3060,8 @@ export class ChatModel extends Disposable implements IChatModel {
 	readonly isInputBlocked: IObservable<boolean>;
 	readonly historyStatus: IObservable<IChatSessionHistoryStatus | undefined>;
 	loadOlderHistory?: () => Promise<void>;
+	loadDeferredResponse?: (requestId: string) => Promise<void>;
+	readonly deferredResponseIds = observableValue<ReadonlySet<string>>(this, new Set());
 	readonly olderHistoryCursor = observableValue<string | undefined>(this, undefined);
 	readonly olderHistoryUnavailable = observableValue(this, false);
 	readonly modelConfigurationState: IObservable<IAgentModelConfigurationReport | undefined> | undefined;

@@ -166,6 +166,21 @@ suite('LocalAgentHostServiceClient events', () => {
 		assert.deepStrictEqual([beforeStart, service.clientConnectionKind], [AgentHostClientConnectionKind.Local, AgentHostClientConnectionKind.Local]);
 	});
 
+	test('starts lazily and forwards history reads for the advertised chat', async () => {
+		const calls: unknown[][] = [];
+		const { service, connectCount } = createService(undefined, undefined, undefined, {
+			fetchDeferredTurns: async (...args) => { calls.push(['responses', ...args]); },
+			fetchTurns: async (...args) => { calls.push(['page', ...args]); },
+		});
+		const chat = URI.parse('peer-chat://host/subchat?scope=one');
+		const before = connectCount();
+		await service.fetchDeferredTurns(chat, 'a', 'z');
+		await service.fetchTurns(chat, 'cursor');
+		assert.deepStrictEqual({ before, after: connectCount(), calls }, {
+			before: 0, after: 1, calls: [['responses', chat, 'a', 'z'], ['page', chat, 'cursor']],
+		});
+	});
+
 	test('waits for cold startup and routes all nine plugin operations through AHP', async () => {
 		const calls: unknown[] = [];
 		const management: IAgentHostCustomizationManagementService = {

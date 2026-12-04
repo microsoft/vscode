@@ -11,7 +11,7 @@ import {
 	ResponsePartKind,
 	ToolCallStatus,
 	ToolResultContentType,
-	type Turn,
+	type MaterializedTurn,
 } from '../../common/state/protocol/state.js';
 import { IClaudeAgentSdkService } from './claudeAgentSdkService.js';
 import { mapSessionMessagesToTurns } from './claudeReplayMapper.js';
@@ -35,7 +35,7 @@ export interface ISubagentLookupContext {
 	/** SDK session id (`AgentSession.id(parentUri)`). Precomputed so strategies don't repeat the work. */
 	readonly parentSessionId: string;
 	/** Pre-fetched parent transcript when available; otherwise the strategy must fetch its own. */
-	readonly parentTranscript?: readonly Turn[];
+	readonly parentTranscript?: readonly MaterializedTurn[];
 	readonly token: CancellationToken;
 }
 
@@ -72,7 +72,7 @@ export async function fetchParentTurns(
 	logService: ILogService,
 	ctx: ISubagentLookupContext,
 	strategyLabel: string,
-): Promise<readonly Turn[] | undefined> {
+): Promise<readonly MaterializedTurn[] | undefined> {
 	if (ctx.parentTranscript) {
 		return ctx.parentTranscript;
 	}
@@ -174,7 +174,7 @@ export class PromptMatchStrategy implements ISubagentLookupStrategy {
  * subagent tool, still streaming, or input is malformed. Exported so
  * it can be tested independently of SDK fetch behavior.
  */
-export function extractSpawningPromptFromTranscript(transcript: readonly Turn[], toolCallId: string): string | undefined {
+export function extractSpawningPromptFromTranscript(transcript: readonly MaterializedTurn[], toolCallId: string): string | undefined {
 	for (const turn of transcript) {
 		for (const part of turn.responseParts) {
 			if (part.kind !== ResponsePartKind.ToolCall) {
@@ -252,7 +252,7 @@ export class ResultMatchStrategy implements ISubagentLookupStrategy {
 	}
 }
 
-export function extractCompletedResultTextFromTranscript(transcript: readonly Turn[], toolCallId: string): string | undefined {
+export function extractCompletedResultTextFromTranscript(transcript: readonly MaterializedTurn[], toolCallId: string): string | undefined {
 	for (const turn of transcript) {
 		for (const part of turn.responseParts) {
 			if (part.kind !== ResponsePartKind.ToolCall || part.toolCall.toolCallId !== toolCallId || part.toolCall.status !== ToolCallStatus.Completed) {
@@ -415,7 +415,7 @@ export async function getSubagentTranscript(
 	sdk: IClaudeAgentSdkService,
 	logService: ILogService,
 	token: CancellationToken,
-): Promise<readonly Turn[]> {
+): Promise<readonly MaterializedTurn[]> {
 	const agentId = await resolveAgentIdViaChain(toolCallId, {
 		parentUri,
 		parentSessionId,

@@ -6,14 +6,14 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { resolveLastNonLocalTurnId } from '../../../../common/agentHostConversationContext.js';
-import { MessageKind, ResponsePartKind, TurnState, type Turn } from '../../../../common/state/sessionState.js';
+import { MessageKind, ResponsePartKind, TurnState, type MaterializedTurn } from '../../../../common/state/sessionState.js';
 import { buildBoundedSideChatSourceContext, injectSideChatContext, resolveSideChatBoundary, sliceSideChatTurns } from '../../../../node/chatContributions/sideChat/sideChatContext.js';
 
 suite('sideChatContext', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	const sourceTurn: Turn = {
+	const sourceTurn: MaterializedTurn = {
 		id: 'source-turn',
 		state: TurnState.Complete,
 		message: { text: 'source question', origin: { kind: MessageKind.User } },
@@ -87,7 +87,7 @@ suite('sideChatContext', () => {
 	});
 
 	test('includes completed turns after an active-turn fork anchor', () => {
-		const localTurn: Turn = {
+		const localTurn: MaterializedTurn = {
 			...sourceTurn,
 			id: 'local-turn',
 			message: { ...sourceTurn.message, text: '!command' },
@@ -103,7 +103,7 @@ suite('sideChatContext', () => {
 	});
 
 	test('resolves the final non-local turn', () => {
-		const turns: Turn[] = [
+		const turns: MaterializedTurn[] = [
 			sourceTurn,
 			{ ...sourceTurn, id: 'second-turn' },
 			{ ...sourceTurn, id: 'local-turn' },
@@ -151,18 +151,18 @@ suite('sideChatContext', () => {
 	});
 
 	test('uses the seed marker for a side chat without an inherited turn id', () => {
-		const inheritedTurns: Turn[] = Array.from({ length: 16 }, (_, index) => ({
+		const inheritedTurns: MaterializedTurn[] = Array.from({ length: 16 }, (_, index) => ({
 			...sourceTurn,
 			id: `inherited-${index}`,
 			message: { ...sourceTurn.message, text: `inherited ${index}` },
 		}));
 		const prompt = 'Investigate the regression';
-		const seedTurn: Turn = {
+		const seedTurn: MaterializedTurn = {
 			...sourceTurn,
 			id: 'side-chat-seed',
 			message: { ...sourceTurn.message, text: injectSideChatContext(prompt) },
 		};
-		const ownTurns: Turn[] = Array.from({ length: 12 }, (_, index) => ({
+		const ownTurns: MaterializedTurn[] = Array.from({ length: 12 }, (_, index) => ({
 			...sourceTurn,
 			id: `own-${index}`,
 			message: { ...sourceTurn.message, text: `own ${index}` },
@@ -185,7 +185,7 @@ suite('sideChatContext', () => {
 
 	test('keeps aligned side-chat boundaries untouched', () => {
 		const prompt = 'Explain the branch';
-		const turns: Turn[] = [
+		const turns: MaterializedTurn[] = [
 			sourceTurn,
 			{
 				...sourceTurn,
@@ -212,23 +212,23 @@ suite('sideChatContext', () => {
 	});
 
 	test('uses the aligned child seed instead of an earlier parent side-chat seed', () => {
-		const parentSeed: Turn = {
+		const parentSeed: MaterializedTurn = {
 			...sourceTurn,
 			id: 'parent-seed',
 			message: { ...sourceTurn.message, text: injectSideChatContext('Parent prompt') },
 		};
-		const parentOwnTurn: Turn = {
+		const parentOwnTurn: MaterializedTurn = {
 			...sourceTurn,
 			id: 'parent-own',
 			message: { ...sourceTurn.message, text: 'Parent follow up' },
 		};
 		const childPrompt = 'Child prompt';
-		const childSeed: Turn = {
+		const childSeed: MaterializedTurn = {
 			...sourceTurn,
 			id: 'child-seed',
 			message: { ...sourceTurn.message, text: injectSideChatContext(childPrompt) },
 		};
-		const childOwnTurn: Turn = {
+		const childOwnTurn: MaterializedTurn = {
 			...sourceTurn,
 			id: 'child-own',
 			message: { ...sourceTurn.message, text: 'Child follow up' },
@@ -249,23 +249,23 @@ suite('sideChatContext', () => {
 	});
 
 	test('uses the nested child seed when no inherited turn id was persisted', () => {
-		const parentSeed: Turn = {
+		const parentSeed: MaterializedTurn = {
 			...sourceTurn,
 			id: 'parent-seed',
 			message: { ...sourceTurn.message, text: injectSideChatContext('Parent prompt') },
 		};
-		const parentOwnTurn: Turn = {
+		const parentOwnTurn: MaterializedTurn = {
 			...sourceTurn,
 			id: 'parent-own',
 			message: { ...sourceTurn.message, text: 'Parent follow up' },
 		};
 		const childPrompt = 'Child prompt';
-		const childSeed: Turn = {
+		const childSeed: MaterializedTurn = {
 			...sourceTurn,
 			id: 'child-seed',
 			message: { ...sourceTurn.message, text: injectSideChatContext(childPrompt) },
 		};
-		const childOwnTurns: Turn[] = Array.from({ length: 2 }, (_, index) => ({
+		const childOwnTurns: MaterializedTurn[] = Array.from({ length: 2 }, (_, index) => ({
 			...sourceTurn,
 			id: `child-own-${index}`,
 			message: { ...sourceTurn.message, text: `Child follow up ${index}` },
@@ -284,12 +284,12 @@ suite('sideChatContext', () => {
 	});
 
 	test('keeps a nested child that has not sent anything at its inherited turn', () => {
-		const parentSeed: Turn = {
+		const parentSeed: MaterializedTurn = {
 			...sourceTurn,
 			id: 'parent-seed',
 			message: { ...sourceTurn.message, text: injectSideChatContext('Parent prompt') },
 		};
-		const parentOwnTurns: Turn[] = Array.from({ length: 2 }, (_, index) => ({
+		const parentOwnTurns: MaterializedTurn[] = Array.from({ length: 2 }, (_, index) => ({
 			...sourceTurn,
 			id: `parent-own-${index}`,
 			message: { ...sourceTurn.message, text: `Parent follow up ${index}` },
@@ -308,12 +308,12 @@ suite('sideChatContext', () => {
 	});
 
 	test('keeps the inherited turn of a nested child that already sent messages', () => {
-		const parentSeed: Turn = {
+		const parentSeed: MaterializedTurn = {
 			...sourceTurn,
 			id: 'parent-seed',
 			message: { ...sourceTurn.message, text: injectSideChatContext('Parent prompt') },
 		};
-		const childSeed: Turn = {
+		const childSeed: MaterializedTurn = {
 			...sourceTurn,
 			id: 'child-seed',
 			message: { ...sourceTurn.message, text: injectSideChatContext('Child prompt') },
@@ -332,7 +332,7 @@ suite('sideChatContext', () => {
 	});
 
 	test('falls back to the last marker when the inherited turn is gone', () => {
-		const childSeed: Turn = {
+		const childSeed: MaterializedTurn = {
 			...sourceTurn,
 			id: 'child-seed',
 			message: { ...sourceTurn.message, text: injectSideChatContext('Child prompt') },
@@ -363,7 +363,7 @@ suite('sideChatContext', () => {
 	});
 
 	test('treats the transcript as inherited when there is no inherited turn id or seed', () => {
-		const turns: Turn[] = Array.from({ length: 21 }, (_, index) => ({
+		const turns: MaterializedTurn[] = Array.from({ length: 21 }, (_, index) => ({
 			...sourceTurn,
 			id: `source-${index}`,
 			message: { ...sourceTurn.message, text: `source ${index}` },

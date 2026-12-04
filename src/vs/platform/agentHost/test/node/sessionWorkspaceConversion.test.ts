@@ -28,7 +28,7 @@ import { ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import type { IAgentHostCredentialSource } from '../../common/agentHostCredentials.js';
 import { sessionReducer } from '../../common/state/protocol/channels-session/reducer.js';
-import { AH_META_HAS_WORKSPACE_TRANSITIONS_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, buildChatUri, buildDefaultChatUri, ChatInteractivity, ChatOriginKind, createErrorResponsePart, customizationId, CustomizationLoadStatus, CustomizationType, isHostNoticeTurn, isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, MessageKind, readMessageSystemInitiatedLabel, readSessionGitState, readSessionHasWorkspaceTransitions, readSessionIsolatedChatWorktrees, readSessionWorkspaceless, ResponsePartKind, SessionStatus, TurnState, withSessionGitState, withSessionWorkspaceless, type ErrorInfo, type Message, type SessionState, type Turn } from '../../common/state/sessionState.js';
+import { AH_META_HAS_WORKSPACE_TRANSITIONS_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, buildChatUri, buildDefaultChatUri, ChatInteractivity, ChatOriginKind, createErrorResponsePart, customizationId, CustomizationLoadStatus, CustomizationType, isHostNoticeTurn, isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, MessageKind, readMessageSystemInitiatedLabel, readSessionGitState, readSessionHasWorkspaceTransitions, readSessionIsolatedChatWorktrees, readSessionWorkspaceless, ResponsePartKind, SessionStatus, TurnState, withSessionGitState, withSessionWorkspaceless, type ErrorInfo, type Message, type SessionState, type MaterializedTurn } from '../../common/state/sessionState.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import type { IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import type { IAgentHostTurnService, IDeferredAgentHostTurn } from '../../node/agentHostTurnService.js';
@@ -2786,7 +2786,7 @@ suite('SessionWorkspaceConversionService', () => {
 			new class extends mock<IAgentHostChatContributionContext>() { }(),
 			new class extends mock<ISessionWorkspaceConversionService>() { }(),
 		));
-		const turns: Turn[] = [{
+		const turns: MaterializedTurn[] = [{
 			id: 'turn-1',
 			message: { text: 'Implement the feature', origin: { kind: MessageKind.User } },
 			responseParts: [{ kind: ResponsePartKind.Markdown, id: 'response-1', content: 'Done' }],
@@ -2831,7 +2831,7 @@ suite('SessionWorkspaceConversionService', () => {
 				new class extends mock<IAgentHostChatContributionContext>() { }(),
 				new class extends mock<ISessionWorkspaceConversionService>() { }(),
 			));
-			const providerTurns: Turn[] = [{
+			const providerTurns: MaterializedTurn[] = [{
 				id: 'provider-continuation',
 				message: {
 					text: 'Continue the original task in the converted workspace.',
@@ -2911,7 +2911,7 @@ suite('SessionWorkspaceConversionService', () => {
 			new class extends mock<IAgentHostChatContributionContext>() { }(),
 			new class extends mock<ISessionWorkspaceConversionService>() { }(),
 		));
-		const turns = ['turn-1', 'turn-2'].map((id): Turn => ({
+		const turns = ['turn-1', 'turn-2'].map((id): MaterializedTurn => ({
 			id,
 			message: { text: 'Continue work', origin: { kind: MessageKind.SystemNotification } },
 			responseParts: [{ kind: ResponsePartKind.Markdown, id: `${id}-response`, content: `${id} output` }],
@@ -2951,7 +2951,7 @@ suite('SessionWorkspaceConversionService', () => {
 			new class extends mock<IAgentHostChatContributionContext>() { }(),
 			new class extends mock<ISessionWorkspaceConversionService>() { }(),
 		));
-		const turns: Turn[] = [{
+		const turns: MaterializedTurn[] = [{
 			id: 'turn-1',
 			message: { text: 'Continue work', origin: { kind: MessageKind.SystemNotification } },
 			responseParts: [{ kind: ResponsePartKind.Markdown, id: 'response-1', content: 'Provider output' }],

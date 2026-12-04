@@ -9,7 +9,7 @@ import { ILogService } from '../../../../log/common/log.js';
 import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IHydrationContext, IDispatchedAction } from '../../../common/agentHostChatContributionsService.js';
 import { ISessionDatabase, ISessionDataService } from '../../../common/sessionDataService.js';
 import { ActionType, isChatAction, type ChatAction } from '../../../common/state/sessionActions.js';
-import { hasReportedUsage, isAhpChatChannel, type Turn, type URI as ProtocolURI, type UsageInfo } from '../../../common/state/sessionState.js';
+import { hasReportedUsage, isAhpChatChannel, type MaterializedTurn, type URI as ProtocolURI, type UsageInfo } from '../../../common/state/sessionState.js';
 import { IAgentHostChatOwnershipService } from '../../agentHostChatOwnershipService.js';
 
 /** Owns persisted per-turn usage in both directions, recording it live and re-attaching it to restored turns. */
@@ -58,7 +58,7 @@ export class PersistedTurnUsageContribution extends Disposable implements IAgent
 	 * `turns.event_id`, so its rows are written but never matched; giving it a
 	 * gauge after reload needs that bridge recorded first.
 	 */
-	async onHydrateTurns(context: IHydrationContext, turns: readonly Turn[]): Promise<readonly Turn[]> {
+	async onHydrateTurns(context: IHydrationContext, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]> {
 		if (turns.length === 0 || turns.every(turn => hasReportedUsage(turn.usage)) || this._chatOwnership.getChatParent(context.chat) !== undefined) {
 			return turns;
 		}
@@ -127,7 +127,7 @@ export class PersistedTurnUsageContribution extends Disposable implements IAgent
 }
 
 /** Projects saved usage onto provider turns without installing contribution state. */
-export function applyPersistedTurnUsage(turns: readonly Turn[], usages: ReadonlyMap<string, string>): readonly Turn[] {
+export function applyPersistedTurnUsage(turns: readonly MaterializedTurn[], usages: ReadonlyMap<string, string>): readonly MaterializedTurn[] {
 	if (usages.size === 0) {
 		return turns;
 	}

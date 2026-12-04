@@ -23,7 +23,7 @@ import { IAgent, IAgentChatSessionEvent } from '../../common/agent.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { ActionType, type ActionEnvelope } from '../../common/state/sessionActions.js';
 import { chatTurnStarted } from '../common/chatActionBuilders.js';
-import { buildDefaultChatUri, ROOT_STATE_URI, SessionStatus, withSessionExternal, type ISessionWithDefaultChat, type SessionSummary } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, ROOT_STATE_URI, SessionStatus, withSessionExternal, type ISessionWithDefaultChat, type MaterializedTurn, type SessionSummary } from '../../common/state/sessionState.js';
 import { IAgentHostGitHubEndpointService } from '../../node/agentHostGitHubEndpointService.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
 import { IAgentHostProxyResolver } from '../../node/agentHostProxyResolver.js';
@@ -743,7 +743,7 @@ suite('Mission Control host integration', () => {
 		const origin = 'copilotcli:/content-origin';
 		const state = new class extends mock<AgentHostStateManager>() {
 			override getOverlaySessionSummaries() { return [{ resource: session } as SessionSummary]; }
-			override getSessionState() { return { chats: [{ resource: buildDefaultChatUri(session) }, { resource: peer }] } as ISessionWithDefaultChat; }
+			override getSessionState() { return { chats: [{ resource: buildDefaultChatUri(session) }, { resource: peer }] } as ISessionWithDefaultChat<MaterializedTurn>; }
 			override getChatAttachmentScopes(chat: string) { return chat === peer ? [session, peer, origin] : [session]; }
 		}();
 		const dataDirectory = (resource: URI) => URI.file(`/data/${resource.scheme}${resource.path}`);

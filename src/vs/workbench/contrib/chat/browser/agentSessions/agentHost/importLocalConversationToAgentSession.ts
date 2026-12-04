@@ -21,7 +21,7 @@ import { isLocation, type Location } from '../../../../../../editor/common/langu
 import { localize } from '../../../../../../nls.js';
 import { identityAgentHostResourceUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import type { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
-import { MessageAttachmentKind, MessageKind, readUsageInfoMeta, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, type AgentSelection, type ErrorInfo, type ITurnTokenTotal, type MessageAttachment, type ModelSelection, type ResponsePart, type StringOrMarkdown, type ToolCallCancelledState, type ToolCallCompletedState, type ToolResultContent, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { MessageAttachmentKind, MessageKind, readUsageInfoMeta, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, type AgentSelection, type ErrorInfo, type ITurnTokenTotal, type MessageAttachment, type ModelSelection, type ResponsePart, type StringOrMarkdown, type ToolCallCancelledState, type ToolCallCompletedState, type ToolResultContent, type MaterializedTurn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ElicitationState, IChatToolInvocation, isLegacyChatTerminalToolInvocationData, ToolConfirmKind, type IChatCodeCitation, type IChatConfirmation, type IChatContentInlineReference, type IChatContentReference, type IChatElicitationRequest, type IChatElicitationRequestSerialized, type IChatInfoMessage, type IChatMultiDiffData, type IChatMultiDiffDataSerialized, type IChatMultiDiffInnerData, type IChatQuestion, type IChatQuestionAnswerValue, type IChatQuestionCarousel, type IChatToolInvocationSerialized, type IChatWarningMessage, type IToolResultOutputDetailsSerialized, type ToolDeniedReason } from '../../../common/chatService/chatService.js';
 import { isImageVariableEntry, type IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { coerceImageBuffer } from '../../../common/chatImageExtraction.js';
@@ -1016,7 +1016,7 @@ export function importedConversationPrimaryFolder(model: IChatModel, workspace: 
 }
 
 /**
- * Translates a local {@link IChatModel} into agent-host {@link Turn}s suitable
+ * Translates a local {@link IChatModel} into agent-host {@link MaterializedTurn}s suitable
  * for {@link IAgentHostService.createSession}'s `importConversation` option.
  *
  * Each user request becomes a user turn carrying its attachments, the model
@@ -1030,13 +1030,13 @@ export function importedConversationPrimaryFolder(model: IChatModel, workspace: 
  * its generation time and whole-turn consumption (see
  * {@link combineTurnUsage}).
  */
-export function importedTurnsFromChatModel(model: IChatModel, options?: IImportedTurnsOptions): Turn[] {
+export function importedTurnsFromChatModel(model: IChatModel, options?: IImportedTurnsOptions): MaterializedTurn[] {
 	const resourceUris = options?.resourceUris ?? identityAgentHostResourceUriMapper;
 	const stats = options?.stats;
-	const turns: Turn[] = [];
+	const turns: MaterializedTurn[] = [];
 	let turnEditedFiles = new ResourceSet();
 	// Every response's usage per turn, its own first, combined once the turn is complete.
-	const turnUsages = new Map<Turn, (UsageInfo | undefined)[]>();
+	const turnUsages = new Map<MaterializedTurn, (UsageInfo | undefined)[]>();
 	for (const request of model.getRequests()) {
 		if (!request.isSystemInitiated) {
 			turnEditedFiles = new ResourceSet();
@@ -1071,7 +1071,7 @@ export function importedTurnsFromChatModel(model: IChatModel, options?: IImporte
 			stats.turns++;
 		}
 		const agent = agentFromRequest(request, resourceUris);
-		const turn: Turn = {
+		const turn: MaterializedTurn = {
 			id: generateUuid(),
 			...timingFromRequest(request),
 			message: {

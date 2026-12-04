@@ -46,7 +46,7 @@ import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { gitHubPullRequestArtifactWorkspaceSettingsKey } from '../../common/githubPullRequestArtifact.js';
 import { toToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { ChatOriginKind, MessageAttachmentKind } from '../../common/state/protocol/state.js';
-import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_READ_DB_KEY, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChatInteractivity, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallStatus, TurnState, withSessionExternal, type ISessionGitHubState, type Message, type PendingMessage, type ResponsePart, type Turn } from '../../common/state/sessionState.js';
+import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_READ_DB_KEY, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChatInteractivity, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallStatus, TurnState, withSessionExternal, type ISessionGitHubState, type Message, type PendingMessage, type ResponsePart, type MaterializedTurn } from '../../common/state/sessionState.js';
 import { AgentConfigurationService, IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import { AgentHostChatContributions } from '../../node/agentHostChatContributionsService.js';
@@ -215,7 +215,7 @@ class RecordingWorktreeIsolation extends NullAgentHostWorktreeIsolation {
 		super();
 	}
 
-	override async applyRestoreAnnouncement(sessionUri: URI, turns: readonly Turn[]): Promise<readonly Turn[]> {
+	override async applyRestoreAnnouncement(sessionUri: URI, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]> {
 		this._observed?.push('worktreeAnnouncement');
 		const metadata = this.metadata.get(sessionUri.toString());
 		return metadata ? prependAnnouncementToFirstTurn(turns, buildWorktreeAnnouncementText(metadata.branchName)) : turns;
@@ -643,7 +643,7 @@ class FirstHydrationContribution extends TestContribution {
 	static readonly id = 'firstHydration';
 	readonly order = 10;
 
-	onHydrateTurns(_context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(_context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		calls.push(`first:${turns.map(turn => turn.id).join(',')}`);
 		return [...turns, hydrationTurn('first')];
 	}
@@ -653,7 +653,7 @@ class SecondHydrationContribution extends TestContribution {
 	static readonly id = 'secondHydration';
 	readonly order = 20;
 
-	onHydrateTurns(_context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(_context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		calls.push(`second:${turns.map(turn => turn.id).join(',')}`);
 		return [...turns, hydrationTurn('second')];
 	}
@@ -662,7 +662,7 @@ class SecondHydrationContribution extends TestContribution {
 class AsyncHydrationContribution extends TestContribution {
 	static readonly id = 'asyncHydration';
 
-	async onHydrateTurns(_context: IHydrationContext, turns: readonly Turn[]): Promise<readonly Turn[]> {
+	async onHydrateTurns(_context: IHydrationContext, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]> {
 		await timeout(25);
 		calls.push('async');
 		return [...turns, hydrationTurn('async')];
@@ -673,7 +673,7 @@ class PreviousHydrationContribution extends TestContribution {
 	static readonly id = 'previousHydration';
 	readonly order = 10;
 
-	onHydrateTurns(_context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(_context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		return [...turns, hydrationTurn('previous')];
 	}
 }
@@ -682,7 +682,7 @@ class ThrowingHydrationContribution extends TestContribution {
 	static readonly id = 'throwingHydration';
 	readonly order = 20;
 
-	onHydrateTurns(): readonly Turn[] {
+	onHydrateTurns(): readonly MaterializedTurn[] {
 		throw new Error('expected');
 	}
 }
@@ -691,7 +691,7 @@ class FollowingHydrationContribution extends TestContribution {
 	static readonly id = 'followingHydration';
 	readonly order = 30;
 
-	onHydrateTurns(_context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(_context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		calls.push(`following:${turns.map(turn => turn.id).join(',')}`);
 		return turns;
 	}
@@ -757,7 +757,7 @@ class BeforeSideChatHydrationContribution extends TestContribution {
 	static readonly id = 'beforeSideChatHydration';
 	readonly order = 450;
 
-	onHydrateTurns(_context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(_context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		calls.push(turns.some(turn => turn.message.text.startsWith('<side-chat-context>')) ? 'beforeSideChat:seed' : 'beforeSideChat:plain');
 		return turns;
 	}
@@ -767,7 +767,7 @@ class AfterSideChatHydrationContribution extends TestContribution {
 	static readonly id = 'afterSideChatHydration';
 	readonly order = 600;
 
-	onHydrateTurns(_context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(_context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		calls.push(turns.some(turn => turn.message.text.startsWith('<side-chat-context>')) ? 'afterSideChat:seed' : 'afterSideChat:plain');
 		return turns;
 	}
@@ -1196,7 +1196,7 @@ function hydrationContext(): IHydrationContext {
 	return { session, chat: buildDefaultChatUri(session), isDefaultChat: true, storageResource: session };
 }
 
-function hydrationTurn(id: string): Turn {
+function hydrationTurn(id: string): MaterializedTurn {
 	return {
 		id,
 		state: TurnState.Complete,
@@ -3630,7 +3630,7 @@ suite('AgentHostChatContributions', () => {
 				warnedTurns.push(envelope.action.turnId);
 			}
 		}));
-		const restore = async (history: Turn) => {
+		const restore = async (history: MaterializedTurn) => {
 			contributions.service.disposeChatState(defaultChat);
 			await contributions.service.hydrateTurns({ session: contributions.session, chat: defaultChat, isDefaultChat: true, storageResource: creationTimeChatStorageResource(contributions.session, defaultChat, defaultChat) }, [history]);
 		};

@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { MessageKind, TurnState, type Turn } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { MessageKind, TurnState, type MaterializedTurn } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { AgentHostImportConversationStore } from '../../../browser/agentSessions/agentHost/agentHostImportConversationStore.js';
 
 suite('AgentHostImportConversationStore', () => {
@@ -16,7 +16,7 @@ suite('AgentHostImportConversationStore', () => {
 	const untitled = URI.parse('agent-host-copilotcli:/untitled-1');
 	const real = URI.parse('agent-host-copilotcli:/real-1');
 
-	function turn(text: string): Turn {
+	function turn(text: string): MaterializedTurn {
 		return { id: text, message: { text, origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined, state: TurnState.Complete };
 	}
 

@@ -5,6 +5,7 @@
 
 import { MessageAttachmentKind, ResponsePartKind, type MessageChatAttachment, type SimpleMessageAttachment, type Turn } from './protocol/state.js';
 import { SessionServerToolName } from '../serverToolNames.js';
+import { requireMaterializedTurn } from './sessionState.js';
 
 /**
  * Maximum number of characters of the bounded transcript inlined as a tail
@@ -48,7 +49,7 @@ export function formatChatTranscript(turns: readonly Turn[]): string {
 		if (userText) {
 			blocks.push(`User: ${userText}`);
 		}
-		const assistantText = turn.responseParts
+		const assistantText = requireMaterializedTurn(turn).responseParts
 			.map(part => (part.kind === ResponsePartKind.Markdown ? part.content : ''))
 			.join('')
 			.trim();

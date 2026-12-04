@@ -481,6 +481,14 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		return this._requireClient().refreshSubscription(resource);
 	}
 
+	fetchTurns(chat: URI, cursor: string): Promise<void> {
+		return this._requireClient().fetchTurns(chat, cursor);
+	}
+
+	fetchDeferredTurns(chat: URI, turnId: string, endTurnId?: string): Promise<void> {
+		return this._requireClient().fetchDeferredTurns(chat, turnId, endTurnId);
+	}
+
 	setChatWorkspace(chat: URI, workspace: IAgentCreateChatWorkspace): Promise<void> {
 		return this._requireClient().setChatWorkspace(chat, workspace);
 	}

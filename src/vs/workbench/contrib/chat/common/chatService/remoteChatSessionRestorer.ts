@@ -172,6 +172,14 @@ export class RemoteChatSessionRestorer extends Disposable {
 		const budgetCancellation = new CancellationTokenSource(_options.token);
 		this._register(toDisposable(() => budgetCancellation.dispose(true)));
 		this._budget = new CooperativeMutationBudget(scheduler, budgetCancellation.token, () => this._state === RestoreState.Disposed);
+		const waitForHistory = async () => {
+			while (this._activeRefresh || this._pendingHistory) {
+				// A replacement window can wait behind a streaming response until a later refresh.
+				this._budget.throwIfCancelled();
+				const refresh = this._activeRefresh ?? (this._nextRefresh ??= new DeferredPromise<void>()).p;
+				await raceCancellationError(refresh, budgetCancellation.token);
+			}
+		};
 		if (this._session.loadOlderHistory) {
 			let page: Promise<void> | undefined;
 			const readPage = async () => {
@@ -179,12 +187,7 @@ export class RemoteChatSessionRestorer extends Disposable {
 					this._readingPage.set(true, undefined);
 					try {
 						await this._session.loadOlderHistory?.();
-						while (this._activeRefresh || this._pendingHistory) {
-							// A replacement window can wait behind a streaming response until a later refresh.
-							this._budget.throwIfCancelled();
-							const refresh = this._activeRefresh ?? (this._nextRefresh ??= new DeferredPromise<void>()).p;
-							await raceCancellationError(refresh, budgetCancellation.token);
-						}
+						await waitForHistory();
 					} finally {
 						this._readingPage.set(false, undefined);
 					}
@@ -194,6 +197,15 @@ export class RemoteChatSessionRestorer extends Disposable {
 			this._register(toDisposable(() => {
 				this._model.loadOlderHistory = undefined;
 			}));
+		}
+		if (this._session.loadDeferredResponse) {
+			this._model.loadDeferredResponse = async id => {
+				if (this._state === RestoreState.Published && this._model.deferredResponseIds.get().has(id)) {
+					await this._session.loadDeferredResponse?.(id);
+					await waitForHistory();
+				}
+			};
+			this._register(toDisposable(() => this._model.loadDeferredResponse = undefined));
 		}
 		this._hasProgressStreaming = !!(this._session.progressObs && this._session.interruptActiveResponseCallback);
 
@@ -353,6 +365,7 @@ export class RemoteChatSessionRestorer extends Disposable {
 		for (const [index, turn] of this._restoredTurns.entries()) {
 			turn.id = requests[index].id;
 		}
+		this._updateDeferredResponses();
 
 		await this._applyBufferedHistory();
 		await this._completeNonStreamingHistory();
@@ -430,10 +443,9 @@ export class RemoteChatSessionRestorer extends Disposable {
 			while (this._pendingHistory) {
 				const history = this._pendingHistory;
 				const prefixLength = history.length - this._restoredHistory.length;
-				// Only a strict prepend can be applied without touching the live response.
 				const prepended = this._state === RestoreState.Published && this._session.loadOlderHistory && !this._supersededRequestIds.size && this._restoredHistory.length > 0
 					&& prefixLength > 0 && this._restoredHistory.every((item, index) => item === history[index + prefixLength]);
-				if (!prepended && !force && this._model.hasActiveRequest.get()) {
+				if (!prepended && !force && this._model.hasActiveRequest.get() && !this._onlyMaterializesResponses(history)) {
 					break;
 				}
 				this._pendingHistory = undefined;
@@ -441,10 +453,26 @@ export class RemoteChatSessionRestorer extends Disposable {
 				if (refresh) {
 					await refresh;
 				}
+				this._updateDeferredResponses();
 			}
 		} finally {
 			this._activeRefresh = undefined;
 			this._applyServerRequestsAfterRefresh();
+		}
+	}
+
+	private _onlyMaterializesResponses(history: readonly IChatSessionHistoryItem[]): boolean {
+		return !this._supersededRequestIds.size && this._model.deferredResponseIds.get().size > 0 && history.length === this._restoredHistory.length && this._restoredHistory.every((item, index) => {
+			const next = history[index];
+			return item === next || (item.type === 'response' && item.isDeferred && next.type === 'response' && !next.isDeferred);
+		});
+	}
+
+	private _updateDeferredResponses(): void {
+		const ids = this._restoredTurns.flatMap(turn => turn.id !== undefined && turn.items.some(item => item.type === 'response' && item.isDeferred) ? [turn.id] : []);
+		const previous = this._model.deferredResponseIds.get();
+		if (ids.length !== previous.size || ids.some(id => !previous.has(id))) {
+			this._model.deferredResponseIds.set(new Set(ids), undefined);
 		}
 	}
 
@@ -649,6 +677,9 @@ export class RemoteChatSessionRestorer extends Disposable {
 			return;
 		}
 		const response = this._lastRequest.response;
+		if (response) {
+			response.isDeferred = item.isDeferred;
+		}
 		if (response && (item.details || item.errorDetails)) {
 			response.setResult({
 				...(item.details ? { details: item.details } : {}),

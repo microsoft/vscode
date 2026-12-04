@@ -2767,6 +2767,11 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	private renderChatResponseBasic(element: IChatResponseViewModel, index: number, templateData: IChatListItemTemplate) {
 		templateData.rowContainer.classList.toggle('chat-response-loading', (isResponseVM(element) && !element.isComplete));
 
+		if (element.model.isDeferred) {
+			const content: IChatRendererContent[] = [{ kind: 'progressMessage', content: new MarkdownString(localize('chat.deferredResponse', "Reply not loaded")) }];
+			this.renderChatContentDiff(this.diff(templateData.renderedParts ?? [], content, element), content, element, index, templateData);
+			return;
+		}
 		this.finalizeCompletedResponseParts(element, templateData);
 
 		const content: IChatRendererContent[] = [];

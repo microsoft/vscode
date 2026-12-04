@@ -118,8 +118,8 @@ suite('agentHostSessionFiles', () => {
 
 	test('incremental parser parses only the last turn and re-parses only the active turn', () => {
 		// Count how many times each distinct responseParts array is parsed.
-		const parseCounts = new Map<ResponsePart[], number>();
-		const countingParseTurn = (parts: ResponsePart[]): readonly IParsedFileEdit[] => {
+		const parseCounts = new Map<readonly ResponsePart[], number>();
+		const countingParseTurn = (parts: readonly ResponsePart[]): readonly IParsedFileEdit[] => {
 			parseCounts.set(parts, (parseCounts.get(parts) ?? 0) + 1);
 			return [];
 		};

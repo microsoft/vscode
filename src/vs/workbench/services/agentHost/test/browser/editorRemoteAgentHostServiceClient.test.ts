@@ -129,6 +129,18 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 		return disposables.add(instantiationService.createInstance(EditorRemoteAgentHostServiceClient));
 	}
 
+	test('forwards history reads to the advertised chat without falling back when the host refuses them', async () => {
+		const calls: unknown[][] = [];
+		const service = createService({
+			fetchDeferredTurns: async (...args) => { calls.push(['responses', ...args]); throw new Error('Unsupported request'); },
+			fetchTurns: async (...args) => { calls.push(['page', ...args]); },
+		}, 'wsl+test');
+		const chat = URI.parse('peer-chat://host/subchat?scope=one');
+		await assert.rejects(service.fetchDeferredTurns(chat, 'a', 'z'), /Unsupported request/);
+		await service.fetchTurns(chat, 'cursor');
+		assert.deepStrictEqual(calls, [['responses', chat, 'a', 'z'], ['page', chat, 'cursor']]);
+	});
+
 	test('routes customization management through the AHP client without a second IPC service', async () => {
 		const calls: unknown[] = [];
 		const session = URI.parse('vendor-session:/opaque');

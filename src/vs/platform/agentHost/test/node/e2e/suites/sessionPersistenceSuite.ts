@@ -15,7 +15,7 @@ import { ChatSourceKind, type ListSessionsResult, type ResourceReadResult, type 
 import { ContentEncoding } from '../../../../common/state/protocol/common/commands.js';
 import type { SessionSummaryChangedParams } from '../../../../common/state/protocol/channels-root/notifications.js';
 import { ActionType, type ChatToolCallCompleteAction, type ChatToolCallStartAction } from '../../../../common/state/sessionActions.js';
-import { MessageAttachmentKind, MessageKind, ResponsePartKind, ROOT_STATE_URI, SessionStatus, ToolCallStatus, ToolResultContentType, TurnState, type ChatState, type SessionState, type ToolResultFileEditContent } from '../../../../common/state/sessionState.js';
+import { requireMaterializedTurn, MessageAttachmentKind, MessageKind, ResponsePartKind, ROOT_STATE_URI, SessionStatus, ToolCallStatus, ToolResultContentType, TurnState, type ChatState, type SessionState, type ToolResultFileEditContent } from '../../../../common/state/sessionState.js';
 import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
 import { createRealSession, driveChatTurnToCompletion, driveTurnToCompletion, driveTurnWithAttachmentsToCompletion, resolveGitHubToken } from '../harness/agentHostE2ETestHarness.js';
 import { summarizeAnthropicRequest, summarizeResponsesRequest } from '../harness/capiWireCodec.js';
@@ -407,7 +407,7 @@ export function defineSessionPersistenceTests(context: IAgentHostE2ETestContext)
 		return state.turns.map(turn => ({
 			message: turn.message.text,
 			state: turn.state,
-			tools: turn.responseParts.flatMap(part => {
+			tools: requireMaterializedTurn(turn).responseParts.flatMap(part => {
 				if (part.kind !== ResponsePartKind.ToolCall) {
 					return [];
 				}
@@ -440,7 +440,7 @@ export function defineSessionPersistenceTests(context: IAgentHostE2ETestContext)
 		const state = await readChat(chat);
 		const turn = state.turns.at(-1);
 		assert.strictEqual(turn?.message.text, prompt);
-		assert.ok(turn?.responseParts.some(part =>
+		assert.ok(requireMaterializedTurn(turn)?.responseParts.some(part =>
 			part.kind === ResponsePartKind.ToolCall
 			&& part.toolCall.status === ToolCallStatus.Completed
 			&& part.toolCall.success
@@ -580,7 +580,7 @@ export function defineSessionPersistenceTests(context: IAgentHostE2ETestContext)
 		const restored = await readChat(chatUri);
 		assert.deepStrictEqual(completedToolHistory(restored), before);
 		assert.deepStrictEqual(restored.turns.map(turn => turn.message.text), [first, second]);
-		const ids = restored.turns.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [part.toolCall.toolCallId] : []));
+		const ids = restored.turns.flatMap(turn => requireMaterializedTurn(turn).responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [part.toolCall.toolCallId] : []));
 		assert.strictEqual(new Set(ids).size, ids.length, 'A completed call must belong to exactly one restored turn');
 		await driveChatTurnToCompletion(context.client, chatUri, 'successive-followup', 'Reply exactly "TWO_EDITS_READY". Do not use tools.', 1);
 		assertRequestToolPair('EDIT_ZERO');

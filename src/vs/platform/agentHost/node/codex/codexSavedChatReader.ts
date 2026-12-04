@@ -12,7 +12,7 @@ import { IFileService } from '../../../files/common/files.js';
 import { ILogService } from '../../../log/common/log.js';
 import { AgentSession, CODEX_AGENT_PROVIDER_ID } from '../../common/agent.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
-import type { Turn } from '../../common/state/sessionState.js';
+import type { MaterializedTurn } from '../../common/state/sessionState.js';
 import type { IAgentHostSavedChatReader, IAgentHostSavedChatReadContext } from '../agentHostSavedChatService.js';
 import { IAgentSdkDownloader } from '../agentSdkDownloader.js';
 import { decodeCodexChat } from './codexChatBacking.js';
@@ -38,7 +38,7 @@ export class CodexSavedChatReader implements IAgentHostSavedChatReader {
 		this._metadataStore = new CodexSessionMetadataStore(sessionDataService, _logService);
 	}
 
-	async read(context: IAgentHostSavedChatReadContext, token: CancellationToken): Promise<readonly Turn[]> {
+	async read(context: IAgentHostSavedChatReadContext, token: CancellationToken): Promise<readonly MaterializedTurn[]> {
 		throwIfCancelled(token);
 		const backing = decodeCodexChat(context.providerData);
 		const legacyId = context.session.scheme === CODEX_AGENT_PROVIDER_ID && context.storageResource.toString() === context.session.toString()

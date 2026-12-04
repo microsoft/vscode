@@ -137,6 +137,9 @@ export class ChatAccessibilityProvider implements IListAccessibilityProvider<Cha
 	}
 
 	private _getLabelWithInfo(element: IChatResponseViewModel): string {
+		if (element.model?.isDeferred) {
+			return localize('chat.deferredResponse', "Reply not loaded");
+		}
 		const accessibleViewHint = this._accessibleViewService.getOpenAriaHint(AccessibilityVerbositySettingId.Chat);
 		let label: string = '';
 

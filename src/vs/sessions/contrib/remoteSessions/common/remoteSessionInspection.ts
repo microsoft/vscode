@@ -5,7 +5,7 @@
 
 import { isObject } from '../../../../base/common/types.js';
 import { localize } from '../../../../nls.js';
-import { ChatState, getErrorResponsePart, PendingMessageKind, ResponsePartKind, SessionStatus, TurnState } from '../../../../platform/agentHost/common/state/sessionState.js';
+import { ChatState, getErrorResponsePart, PendingMessageKind, requireMaterializedTurn, ResponsePartKind, SessionStatus, TurnState } from '../../../../platform/agentHost/common/state/sessionState.js';
 
 export const maxRemoteSessionResponseLength = 16 * 1024;
 
@@ -54,7 +54,7 @@ export function parseGetRemoteSessionOptions(value: unknown): { readonly session
 }
 
 export function remoteSessionSnapshot(chat: ChatState): IRemoteSessionSnapshot {
-	const turn = chat.activeTurn ?? chat.turns.at(-1);
+	const turn = requireMaterializedTurn(chat.activeTurn ?? chat.turns.at(-1));
 	const completed = chat.activeTurn ? undefined : chat.turns.at(-1);
 	const turnStatus = !completed ? 'running'
 		: completed.state === TurnState.Error ? 'failed'

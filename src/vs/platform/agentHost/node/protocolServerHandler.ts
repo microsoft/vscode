@@ -86,7 +86,7 @@ import { AgentHostTcpBudget } from '../common/agentHostTcpConnection.js';
 import { agentHostStateReceiveLimits, negotiateChannelFlowControl } from '../common/agentHostChannel.js';
 import { ChannelRecoveryKind, type ChannelFlowControl, type ResumedChannelSubscription } from '../common/state/protocol/common/state.js';
 import { AgentHostConnectionChannels } from './agentHostConnectionChannels.js';
-import { ChatHistoryView } from './chatHistoryView.js';
+import { ChatHistoryView, ChatSnapshotTooLargeError, getChatTurnRange } from './chatHistoryView.js';
 import { DEFAULT_MAX_REASSEMBLY_BYTES } from '../common/webPubSub/chunking.js';
 import { getAgentHostSupportedProtocolVersions, negotiateAgentHostProtocolVersion } from '../common/agentHostProtocolCompatibility.js';
 import { VSCODE_UPGRADE_METHOD, type UnsupportedProtocolVersionErrorDataEx } from '../common/state/protocolUpgrade.js';
@@ -119,7 +119,7 @@ import {
 	type DispatchActionParams,
 } from '../common/state/sessionProtocol.js';
 import { isShapedChatUri } from '../common/agentHostChatIdentity.js';
-import { ROOT_STATE_URI, isAhpRootChannel, isAhpAutomationCatalogChannel, isAhpResourceWatchChannel, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, isAhpChatChannel, withSessionStatusFlag, type ISessionWithDefaultChat, type Message, type ModelSelection, type RootState, type SessionState, type SessionConfigState, type SessionSummary } from '../common/state/sessionState.js';
+import { ROOT_STATE_URI, isAhpRootChannel, isAhpAutomationCatalogChannel, isAhpResourceWatchChannel, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, isAhpChatChannel, requireMaterializedTurn, withSessionStatusFlag, type ISessionWithDefaultChat, type Message, type ModelSelection, type RootState, type SessionState, type SessionConfigState, type SessionSummary } from '../common/state/sessionState.js';
 import { getArtifactChangeOwner } from './shared/sessionArtifacts.js';
 import type { IProtocolServer, IProtocolTransport } from '../common/state/sessionTransport.js';
 import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
@@ -446,7 +446,7 @@ const enum ChannelKind {
  * exposing pre-snapshot actions to the client.
  */
 type ChannelSubscription =
-	| { readonly kind: ChannelKind.State; readonly uri: string; readonly active: boolean; readonly history?: ChatHistoryView }
+	| { readonly kind: ChannelKind.State; readonly uri: string; readonly active: boolean; readonly history?: ChatHistoryView; readonly fallbackWindow?: ChannelFlowControl }
 	| { readonly kind: ChannelKind.ResourceWatch; readonly uri: string; readonly active: boolean }
 	| { readonly kind: ChannelKind.McpServerLogs; readonly uri: string; readonly session: string; readonly serverName: string; readonly level: OtlpLogLevelName; readonly disposable?: IDisposable }
 	| { readonly kind: ChannelKind.OtlpLogs; readonly uri: string; readonly level: OtlpLogLevelName };
@@ -510,6 +510,7 @@ interface IConnectedClient {
 	readonly legacySessionUris: boolean;
 	/** A positively identified VS Code client without `vscode.ahpChatUris`: it sees shaped chats only. */
 	readonly legacyChatUris: boolean;
+	readonly supportsDeferredTurns: boolean;
 	/** Whether the client answers `vscode/listRecentFolders` (`vscode.recentFolders`). */
 	readonly reportsRecentFolders: boolean;
 	devContainers?: DevContainerAgentHostProtocol;
@@ -576,6 +577,7 @@ interface IGraceClientRecord {
 	readonly chatViewPrincipal?: string;
 	readonly legacySessionUris?: boolean;
 	readonly legacyChatUris?: boolean;
+	readonly supportsDeferredTurns?: boolean;
 	readonly state: 'grace';
 	readonly seenConnection: boolean;
 	readonly clientInfo: Implementation | undefined;
@@ -914,7 +916,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				if (client && record?.state === 'active') {
 					this._clearScopedModels(client);
 					const expired = this._chatViews(client);
-					client.expiredChatViews = new Map([...expired].map(([channel, view]) => [channel, this._createChatView(client!, channel, view.count)]));
+					client.expiredChatViews = new Map([...expired].map(([channel, view]) => [channel, this._createChatView(client!, channel, view.requestedCount)]));
 					this._releaseClientSubscriptions(client, record, true);
 					this._reconcileActiveClientSubscriptions(client);
 					this._rejectPendingReverseRequestsForConnection(client, new ProtocolError(AHP_AUTH_REQUIRED, 'Relay identity authentication expired'));
@@ -944,8 +946,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						liveness.reset();
 						const sendInitializeResult = (response: IAgentHostExtensionInitializeResult) => {
 							if (!disposables.isDisposed) {
-								transport.send(this._handshakeResponse(result.client, previousRecord, msg.id,
-									() => ({ ...response, snapshots: this._projectRelaySnapshots(result.client, response.snapshots) })));
+								transport.send(this._handshakeResponse(result.client, previousRecord, msg.id, () => {
+									const snapshots = this._projectRelaySnapshots(result.client, response.snapshots);
+									return { ...response, snapshots, serverSeq: snapshots.reduce((seq, s) => Math.max(seq, s.fromSeq), response.serverSeq) };
+								}));
 								this._onDidChangeQueuedCredentials.fire();
 							}
 						};
@@ -1077,6 +1081,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 							seenConnection: true,
 							legacySessionUris: client.legacySessionUris,
 							legacyChatUris: client.legacyChatUris,
+							supportsDeferredTurns: client.supportsDeferredTurns,
 							clientInfo: record.clientInfo,
 							telemetryContext: client.telemetryContext,
 							protocolVersion: client.protocolVersion,
@@ -1200,6 +1205,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const client: IConnectedClient = {
 			legacySessionUris: getAgentHostClientType(params.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostSessionUris(params),
 			legacyChatUris: getAgentHostClientType(params.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostChatUris(params),
+			supportsDeferredTurns: isParamsObject(params.capabilities?.deferredTurns),
 			reportsRecentFolders: supportsAgentHostClientRecentFolders(params),
 			clientId: params.clientId,
 			clientInfo: params.clientInfo,
@@ -1498,14 +1504,14 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return views;
 	}
 
-	private _createChatView(client: IConnectedClient, channel: string, count: number): ChatHistoryView {
+	private _createChatView(client: IConnectedClient, channel: string, count: number | undefined): ChatHistoryView {
 		const vscode = getAgentHostClientType(client.clientInfo) !== AgentHostClientType.Unknown;
-		return new ChatHistoryView(count, turn => this._usesCopilotModelConfig(channel) ? projectCopilotTurn(turn, vscode) : turn);
+		return new ChatHistoryView(count, turn => turn.message.model && this._usesCopilotModelConfig(channel) ? projectCopilotTurn(turn, vscode) : turn, client.supportsDeferredTurns);
 	}
 
 	private _pagedChatBaseline(client: IConnectedClient, channel: string, view: ChatHistoryView): IStateSnapshot {
 		const snapshot = this._agentService.getSnapshot(channel);
-		if (!snapshot || !hasKey(snapshot.state, { turns: true }) || !this._isChannelVisible(client, channel)) {
+		if (!snapshot || !hasKey(snapshot.state, { turns: true }) || !this._isChannelVisible(client, channel) || this._getActiveClient(client.clientId) !== client) {
 			throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Session not found: ${channel}`);
 		}
 		const base = this._projectRelayRootSnapshot(client, { ...snapshot, state: { ...snapshot.state, turns: [] } });
@@ -1626,6 +1632,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const client: IConnectedClient = {
 			legacySessionUris: getAgentHostClientType(existingRecord.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostSessionUris(params),
 			legacyChatUris: getAgentHostClientType(existingRecord.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostChatUris(params),
+			supportsDeferredTurns: (existingRecord.state === 'active' ? existingRecord.connections.at(-1)?.supportsDeferredTurns : existingRecord.supportsDeferredTurns) === true,
 			reportsRecentFolders: supportsAgentHostClientRecentFolders(params),
 			clientId: params.clientId,
 			clientInfo: existingRecord.clientInfo,
@@ -1810,7 +1817,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		].filter(channel => channel.startsWith('ahp-tcp:')))];
 		const negotiatedWindows = new Map<string, ChannelFlowControl>();
 		for (const item of params.windows?.items ?? []) {
-			if (!params.subscriptions.includes(item.channel) || negotiatedWindows.has(item.channel) || views?.has(item.channel)) {
+			if (!params.subscriptions.includes(item.channel) || negotiatedWindows.has(item.channel) || views?.has(item.channel)
+				|| (client.supportsDeferredTurns && isAhpChatChannel(item.channel) && this._isRelayClient(client))) {
 				continue;
 			}
 			try {
@@ -1840,7 +1848,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			if (client.transport.relayAuthentication?.authenticated === false && !isAhpRootChannel(key)) {
 				const previous = views?.get(key);
 				if (previous) {
-					(client.expiredChatViews ??= new Map()).set(key, this._createChatView(client, key, previous.count));
+					(client.expiredChatViews ??= new Map()).set(key, this._createChatView(client, key, previous.requestedCount));
 				}
 				client.pendingAuthenticationSubscriptions.add(key);
 				missing.push(sub);
@@ -1882,7 +1890,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 			const pendingSubscription: ChannelSubscription = { ...classified, active: false };
 			const previous = views?.get(key);
-			const active = previous === undefined ? classified : { ...classified, history: this._createChatView(client, key, previous.count), active: false };
+			const active = previous || (client.supportsDeferredTurns && isAhpChatChannel(key) && !negotiatedWindows.has(key))
+				? { ...classified, history: this._createChatView(client, key, previous?.requestedCount), active: false } : classified;
 			pendingSubscriptions.push({ pending: pendingSubscription, active });
 			client.subscriptions.set(classified.uri, pendingSubscription);
 			try {
@@ -1920,10 +1929,11 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const paged = pendingSubscriptions.filter(({ pending, active }) => client.subscriptions.get(pending.uri) === pending && active.kind === ChannelKind.State && active.history);
 		canReplay &&= params.lastSeenServerSeq >= this._lastEvictedServerSeq && paged.every(({ active }) => {
 			const turns = this._stateManager.getChatState(active.uri)?.turns;
-			return sameViewPrincipal && active.kind === ChannelKind.State && !!turns
-				&& active.history!.resume(views!.get(active.uri)!, turns, params.lastSeenServerSeq)
+			const previous = views?.get(active.uri);
+			return sameViewPrincipal && active.kind === ChannelKind.State && !!turns && !!previous
+				&& active.history!.resume(previous, turns, params.lastSeenServerSeq)
 				&& !this._replayBuffer.some(e => e.serverSeq > params.lastSeenServerSeq && e.channel === active.uri
-					&& (e.action.type === ActionType.ChatTruncated || e.action.type === ActionType.ChatTurnsLoaded));
+					&& (e.action.type === ActionType.ChatTruncated || e.action.type === ActionType.ChatTurnsLoaded || (client.supportsDeferredTurns && e.action.type === ActionType.ChatTurnResume)));
 		});
 		for (const { pending, active } of pendingSubscriptions) {
 			if (client.subscriptions.get(pending.uri) === pending) {
@@ -2586,9 +2596,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					},
 				};
 			}
-			const history = isAhpChatChannel(params.channel) && params.view?.turns !== undefined
-				? this._createChatView(client, params.channel, params.view.turns) : undefined;
-			const flowControl = history ? undefined : this._negotiateStateWindow(client, params.channel, params.flowControl);
+			const history = isAhpChatChannel(params.channel) && (client.supportsDeferredTurns || params.view?.turns !== undefined)
+				? this._createChatView(client, params.channel, params.view?.turns) : undefined;
+			const flowControl = !history || (history.supportsDeferred && !this._isRelayClient(client))
+				? this._negotiateStateWindow(client, params.channel, params.flowControl) : undefined;
 			const existingSubscription = client.subscriptions.get(classified.uri);
 			const pendingSubscription = existingSubscription?.kind === ChannelKind.State && existingSubscription.active
 				? existingSubscription
@@ -2603,13 +2614,13 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				if (client.subscriptions.get(classified.uri) !== pendingSubscription) {
 					throw new Error(`Subscription cancelled: ${params.channel}`);
 				}
-				const subscription = history ? { ...classified, history, active: false } : classified;
+				const subscription = history ? { ...classified, history, fallbackWindow: flowControl, active: false } : classified;
 				client.subscriptions.set(classified.uri, subscription);
 				client.expiredChatViews?.delete(classified.uri);
 				client.pendingAuthenticationSubscriptions.delete(classified.uri);
 				this._clearClientToolCallDisconnectTimeout(client.clientId, classified.uri);
 				this._clearBaselineDebt(client.clientId, classified.uri);
-				if (flowControl) {
+				if (flowControl && !history) {
 					this._serveStateWindow(client, classified.uri, snapshot);
 					return { flowControl };
 				}
@@ -2909,6 +2920,24 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			this._sendAction(client, this._stateManager.createServerActionEnvelope(params.channel, page));
 			return {};
 		},
+		fetchDeferredTurns: async (client, params) => {
+			const sub = client.subscriptions.get(params.channel);
+			const state = this._stateManager.getChatState(params.channel);
+			if (!client.supportsDeferredTurns) {
+				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'fetchDeferredTurns requires the deferredTurns capability');
+			}
+			if (sub?.kind !== ChannelKind.State || !sub.active || !state
+				|| !this._isChannelVisible(client, params.channel) || this._getActiveClient(client.clientId) !== client) {
+				throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Chat not found: ${params.channel}`);
+			}
+			if (sub.history) {
+				this._materializeChatTurns(client, sub, state.turns, params.turnId, params.endTurnId);
+			} else {
+				// A windowed snapshot already supplied every full turn.
+				getChatTurnRange(state.turns, params.turnId, params.endTurnId);
+			}
+			return {};
+		},
 		resourceList: async (_client, params) => {
 			return this._agentService.resourceList(URI.parse(params.uri));
 		},
@@ -3015,6 +3044,11 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					client.subscriptions.set(sub.uri, { ...sub, active: true });
 					return { snapshot };
 				} catch (error) {
+					if (error instanceof ChatSnapshotTooLargeError && sub.fallbackWindow) {
+						client.subscriptions.set(sub.uri, { kind: ChannelKind.State, uri: sub.uri, active: true });
+						this._serveStateWindow(client, sub.uri, result.snapshot);
+						return { flowControl: sub.fallbackWindow };
+					}
 					this._removeSubscription(client, sub.uri);
 					throw error;
 				}
@@ -3165,7 +3199,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const handler = this._requestHandlers.hasOwnProperty(method) ? this._requestHandlers[method as RequestMethod] : undefined;
 		if (client.transport.relayPassive && !new Set([
 			'authenticate', 'subscribe', 'listSessions', 'listChats', 'listModels', 'listAgents',
-			'resolveSessionConfig', 'sessionConfigCompletions', 'completions', 'fetchTurns',
+			'resolveSessionConfig', 'sessionConfigCompletions', 'completions', 'fetchTurns', 'fetchDeferredTurns',
 			'resourceList', 'resourceRead', 'resourceResolve',
 		]).has(method) && (handler || client.transport.relayClientId === undefined || !this._config.extension?.requests.get(method)?.readOnly)) {
 			client.transport.send(jsonRpcError(id, JsonRpcErrorCodes.InvalidRequest, readOnlyConnectionMessage));
@@ -3244,7 +3278,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const projected = this._requestResultProjectors[method]?.(client, result) ?? result;
 			client.channels.respond(jsonRpcSuccess(id, projected ?? null),
 				method === 'subscribe' && isParamsObject(params) && typeof params.channel === 'string'
-					? [{ channel: params.channel, flowControl: (result as SubscribeResult).flowControl }] : undefined);
+					? [{ channel: params.channel, flowControl: (projected as SubscribeResult).flowControl }] : undefined);
 			if (method === 'authenticate' || method === 'subscribe') {
 				this._onDidChangeQueuedCredentials.fire();
 			}
@@ -3338,7 +3372,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		} else if (isHandledClientAction(action)) {
 			try {
 				if (action.type === ActionType.ChatTurnResume) {
-					this._loadReferencedTurn(client, params.channel, action.turnId);
+					this._loadReferencedTurn(client, params.channel, action.turnId, true);
 				}
 				if (action.type === ActionType.ChatTurnStarted || action.type === ActionType.ChatPendingMessageSet) {
 					this._loadChatAttachmentTurns(client, action.message);
@@ -3469,7 +3503,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			for (const chat of this._stateManager.getSessionState(session)?.chats ?? []) {
 				const state = this._stateManager.getChatState(chat.resource);
 				const turns = state ? [...state.turns, ...(state.activeTurn ? [state.activeTurn] : [])] : [];
-				const published = turns.some(turn => turn.responseParts.some(part =>
+				const published = turns.some(turn => requireMaterializedTurn(turn).responseParts.some(part =>
 					part.kind === ResponsePartKind.InputRequest
 					&& isChatInputRequestWithPlanReview(part.request)
 					&& part.request.planReview?.planUri !== undefined
@@ -5069,8 +5103,21 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const client = this._getActiveClientFromRecord(record);
 			if (client && this._isRelevantToClient(client, envelope)) {
 				const sub = client.subscriptions.get(envelope.channel);
-				if (sub?.kind === ChannelKind.State && sub.history && !envelope.rejectionReason && this._sendChatViewAction(client, sub.history, envelope)) {
-					continue;
+				if (sub?.kind === ChannelKind.State && sub.history && !envelope.rejectionReason) {
+					try {
+						if (this._sendChatViewAction(client, sub.history, envelope)) {
+							continue;
+						}
+					} catch (error) {
+						if (!(error instanceof ProtocolError)) {
+							throw error;
+						}
+						// State channels have no reset notification. Close this transport so the peer requests a fresh baseline.
+						this._logService.warn(`[ProtocolServer] Cannot deliver chat history to ${client.clientId}: ${error.message}`);
+						this._recordBaselineDebt(client.clientId, sub.uri);
+						client.transport.dispose();
+						continue;
+					}
 				}
 				const projected = this._projectActionForClient(client, envelope);
 				if (projected) {
@@ -5081,7 +5128,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _sendAction(client: IConnectedClient, envelope: ActionEnvelope): void {
-		if (envelope.action.type === ActionType.ChatTurnsLoaded) {
+		if (envelope.action.type === ActionType.ChatTurnsLoaded || envelope.action.type === ActionType.ChatTurnsMaterialized) {
 			const sub = client.subscriptions.get(envelope.channel);
 			if (sub?.kind === ChannelKind.State) {
 				sub.history?.recordPrivateDelivery(envelope.serverSeq);
@@ -5099,9 +5146,21 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 	}
 
-	private _loadReferencedTurn(client: IConnectedClient, channel: string, turnId: string): void {
+	private _materializeChatTurns(client: IConnectedClient, sub: Extract<ChannelSubscription, { kind: ChannelKind.State }>, turns: ChatState['turns'], turnId: string, endTurnId?: string): void {
+		const checkAuthorization = this._captureRelayAuthorization(client);
+		sub.history!.materialize(turns, turnId, endTurnId, Buffer.byteLength(JSON.stringify(sub.uri)), action => {
+			checkAuthorization();
+			if (client.subscriptions.get(sub.uri) !== sub || this._stateManager.getChatState(sub.uri)?.turns !== turns
+				|| !this._isChannelVisible(client, sub.uri) || this._getActiveClient(client.clientId) !== client) {
+				throw new SubscriptionCancelledError(sub.uri);
+			}
+			this._sendAction(client, this._stateManager.createServerActionEnvelope(sub.uri, action));
+		});
+	}
+
+	private _loadReferencedTurn(client: IConnectedClient, channel: string, turnId: string, needsResponse = false): void {
 		const sub = client.subscriptions.get(channel);
-		if (sub?.kind !== ChannelKind.State || !sub.active || !sub.history?.hiddenCount) {
+		if (sub?.kind !== ChannelKind.State || !sub.active || !sub.history || (!sub.history.hiddenCount && !(needsResponse && sub.history.supportsDeferred))) {
 			return;
 		}
 		const checkAuthorization = this._captureRelayAuthorization(client);
@@ -5119,6 +5178,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const page = sub.history.fetch(turns, undefined, Buffer.byteLength(JSON.stringify(channel)));
 			this._sendAction(client, this._stateManager.createServerActionEnvelope(channel, page));
 		}
+		if (needsResponse && target >= 0 && sub.history.supportsDeferred) {
+			this._materializeChatTurns(client, sub, turns, turnId);
+		}
 	}
 
 	private _sendChatViewAction(client: IConnectedClient, view: ChatHistoryView, envelope: ActionEnvelope): boolean {
@@ -5128,6 +5190,21 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return true;
 		}
 		const turns = snapshot.state.turns;
+		if (action.type === ActionType.ChatTurnResume && snapshot.state.activeTurn?.id === action.turnId) {
+			const materialized = view.materializeBeforeResume(snapshot.state.activeTurn, Buffer.byteLength(JSON.stringify(channel)));
+			if (materialized) {
+				// The resume already has a sequence. Use it for the missing response and move only this client's echo forward.
+				const resumed = { ...envelope, serverSeq: this._stateManager.allocateSnapshotSequence() };
+				this._sendAction(client, { channel, serverSeq: envelope.serverSeq, action: materialized, origin: undefined });
+				view.recordPrivateDelivery(resumed.serverSeq);
+				view.observeTurns(turns);
+				const sub = client.subscriptions.get(channel);
+				if (sub?.kind === ChannelKind.State && sub.active && sub.history === view && this._getActiveClient(client.clientId) === client && this._isRelevantToClient(client, envelope)) {
+					this._sendAction(client, resumed);
+				}
+				return true;
+			}
+		}
 		if (action.type === ActionType.ChatTurnsLoaded) {
 			const page = view.prepend(turns, Buffer.byteLength(JSON.stringify(channel)));
 			this._sendAction(client, { ...envelope, action: page });
@@ -5257,6 +5334,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * reorder is filtered, since a reorder that does not list every known chat is ignored.
 	 */
 	private _projectActionForClient(client: IConnectedClient, envelope: ActionEnvelope): ActionEnvelope | undefined {
+		if (envelope.action.type === ActionType.ChatTurnsLoaded || envelope.action.type === ActionType.ChatTurnsMaterialized) {
+			// A rejected, client-authored history payload is neither shared history nor a delivery to its peers.
+			if (envelope.rejectionReason) {
+				return envelope.origin?.clientId === client.clientId ? { ...envelope, action: { ...envelope.action, turns: [] } } : undefined;
+			}
+			if (envelope.action.type === ActionType.ChatTurnsMaterialized && !client.supportsDeferredTurns) {
+				return undefined;
+			}
+		}
 		const vscode = getAgentHostClientType(client.clientInfo) !== AgentHostClientType.Unknown;
 		if (envelope.action.type === ActionType.AutomationSet) {
 			envelope = { ...envelope, action: { ...envelope.action, automation: projectCopilotAutomation(envelope.action.automation, vscode) } };

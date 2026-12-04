@@ -26,7 +26,7 @@ import { CompatibleAgentHostDatabase } from '../../node/compatibleAgentHostDatab
 import { CompatibleSessionDatabase } from '../../node/compatibleSessionDatabase.js';
 import { SessionStorageIdentity, storedChatUri } from '../../node/sessionStorageIdentity.js';
 import { SessionDataService } from '../../node/sessionDataService.js';
-import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, ChatOriginKind, MessageKind, MessageAttachmentKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, type Message, type ToolCallResponsePart, type Turn } from '../../common/state/sessionState.js';
+import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, ChatOriginKind, MessageKind, MessageAttachmentKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, type Message, type ToolCallResponsePart, type MaterializedTurn } from '../../common/state/sessionState.js';
 import { StringSHA1 } from '../../../../base/common/hash.js';
 import { uuidFromSha1 } from '../../common/agentHostChatIdentity.js';
 import { AGENT_HOST_CATALOG_PAYLOAD_VERSION, decodeAgentHostCatalogPayloadData, encodeAgentHostCatalogPayload, hashAgentHostCatalogPayload, type AgentHostCatalogData } from '../../node/agentHostCatalogProjection.js';
@@ -1195,7 +1195,7 @@ suite('Session storage identity compatibility', () => {
 			return decoded.ok ? decoded.value.chats.map(chat => chat.uri) : undefined;
 		}
 
-		function turn(id: string): Turn {
+		function turn(id: string): MaterializedTurn {
 			return {
 				id, state: TurnState.Complete, usage: undefined,
 				message: {
@@ -1285,7 +1285,7 @@ suite('Session storage identity compatibility', () => {
 			oldSession.dispose();
 			oldPeerRef.dispose();
 			const storedTurn = turn('turn');
-			const expectedStoredTurn: Turn = {
+			const expectedStoredTurn: MaterializedTurn = {
 				...storedTurn,
 				message: {
 					...storedTurn.message,

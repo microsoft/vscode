@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { buildDefaultChatUri, ChatState, createChatState, createErrorResponsePart, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ToolCallStatus, Turn, TurnState } from '../../../../../platform/agentHost/common/state/sessionState.js';
+import { buildDefaultChatUri, ChatState, createChatState, createErrorResponsePart, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ToolCallStatus, MaterializedTurn, TurnState } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { maxRemoteSessionResponseLength, parseGetRemoteSessionOptions, remoteSessionSnapshot } from '../../common/remoteSessionInspection.js';
 
 suite('RemoteSessionInspection', () => {
@@ -23,7 +23,7 @@ suite('RemoteSessionInspection', () => {
 		};
 	}
 
-	function turn(overrides: Partial<Turn> = {}): Turn {
+	function turn(overrides: Partial<MaterializedTurn> = {}): MaterializedTurn {
 		return {
 			id: 'turn-1',
 			startedAt: '2026-01-01T00:00:00.000Z',

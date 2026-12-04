@@ -12,7 +12,7 @@ import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import { modelContextSizes, modelContextSizeTokens, modelDefaultContextSize, modelRouterLabel, modelRouterNameFromModelId, resolveModelRouter, routeListsModel, type IModelRouter, type IResolvedModelRoute, type ModelRouterContextSize, type ModelRouterEffortLevel } from '../../common/modelRouter.js';
 import { describeModelRouterModel, describeModelRouterSituation, modelRouterSituationFor, type IModelRouterSituation } from '../../common/modelRouterSituation.js';
 import { isReasoningEffortLevel, ReasoningEffortConfigKey, reasoningEffortLevels } from '../../common/reasoningEffort.js';
-import { ResponsePartKind, ToolCallStatus, type IModelRoutedInfo, type ModelSelection, type Turn } from '../../common/state/sessionState.js';
+import { ResponsePartKind, ToolCallStatus, type IModelRoutedInfo, type MaterializedTurn, type ModelSelection } from '../../common/state/sessionState.js';
 import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
 import { firstModelRouterError } from './copilotModelRouterCatalog.js';
 import { describeModelRouterDecision } from './copilotModelRouterDecision.js';
@@ -188,7 +188,7 @@ export interface IModelRouterRouteRequest {
 	readonly file: IModelRouterFile | undefined;
 	readonly text: string;
 	readonly models: readonly IAgentModelInfo[];
-	readonly previousTurns: readonly Turn[];
+	readonly previousTurns: readonly MaterializedTurn[];
 	readonly situation?: IModelRouterSituation;
 	/** Asks the decision model; without one, a first turn uses the router's first route. */
 	readonly picker: IModelRouterPicker | undefined;
@@ -476,7 +476,7 @@ function describeFailure(router: IModelRouter, error: unknown, model: string): s
 }
 
 /** The text of a turn's final assistant message: its last markdown part. */
-function finalResponseText(turn: Turn): string {
+function finalResponseText(turn: MaterializedTurn): string {
 	for (let i = turn.responseParts.length - 1; i >= 0; i--) {
 		const part = turn.responseParts[i];
 		if (part.kind === ResponsePartKind.Markdown) {
@@ -487,7 +487,7 @@ function finalResponseText(turn: Turn): string {
 }
 
 /** The route an earlier turn ran on, when this router picked it and still has that route. */
-function routeOfTurn(turn: Turn, routerKey: string, routes: readonly IResolvedModelRoute[]): string | undefined {
+function routeOfTurn(turn: MaterializedTurn, routerKey: string, routes: readonly IResolvedModelRoute[]): string | undefined {
 	const routed = readUsageInfoMeta(turn.usage).modelRouted;
 	if (routed?.router !== routerKey) {
 		return undefined;
@@ -509,7 +509,7 @@ interface ILastSelection {
 	readonly routeReference?: string;
 }
 
-function lastSelectionOf(turns: readonly Turn[]): ILastSelection | undefined {
+function lastSelectionOf(turns: readonly MaterializedTurn[]): ILastSelection | undefined {
 	const unroutedRouters = new Set<string>();
 	for (let i = turns.length - 1; i >= 0; i--) {
 		const routed = readUsageInfoMeta(turns[i].usage).modelRouted;
@@ -535,7 +535,7 @@ function lastSelectionOf(turns: readonly Turn[]): ILastSelection | undefined {
  * A turn restored after a host restart has the model it ran on as its selection, so the usage
  * saved with it carries the router instead.
  */
-function unroutedRouterOf(turn: Turn): string | undefined {
+function unroutedRouterOf(turn: MaterializedTurn): string | undefined {
 	return modelRouterNameFromModelId(turn.message.model?.id) ?? readUsageInfoMeta(turn.usage).modelRouterUnrouted;
 }
 
@@ -545,7 +545,7 @@ function unroutedRouterOf(turn: Turn): string | undefined {
  * a model with only one size. A model the user picked by hand ends the search: its window is
  * their choice.
  */
-function isOnLongContext(turns: readonly Turn[]): boolean {
+function isOnLongContext(turns: readonly MaterializedTurn[]): boolean {
 	for (let i = turns.length - 1; i >= 0; i--) {
 		const routed = readUsageInfoMeta(turns[i].usage).modelRouted;
 		if (routed?.longContext) {

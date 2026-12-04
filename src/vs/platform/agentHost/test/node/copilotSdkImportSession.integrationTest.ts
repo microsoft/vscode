@@ -9,7 +9,7 @@ import { tmpdir } from 'os';
 import { RuntimeConnection, CopilotClient, approveAll, type CopilotSession, type SessionEvent } from '@microsoft/copilot-sdk';
 import { join } from '../../../../base/common/path.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
-import { MessageKind, ResponsePartKind, TurnState, type ResponsePart, type Turn } from '../../common/state/sessionState.js';
+import { MessageKind, ResponsePartKind, TurnState, type ResponsePart, type MaterializedTurn } from '../../common/state/sessionState.js';
 import { buildSessionEventLogFromTurns } from '../../node/copilot/buildSessionEvents.js';
 import { createCopilotCliEnvironment } from '../../node/copilot/copilotCliEnvironment.js';
 import { createIsolatedProviderEnvironment } from './providerTestEnvironment.js';
@@ -52,7 +52,7 @@ suite('Copilot SDK - imported sessions', function () {
 
 	test('bundled SDK resumes synthesized events as editable turns', async function () {
 		const sessionId = generateUuid();
-		const turns: Turn[] = [
+		const turns: MaterializedTurn[] = [
 			userTurn(generateUuid(), 'What is 2+2?', 'It is 4.'),
 			userTurn(generateUuid(), 'And 3+3?', 'It is 6.'),
 		];
@@ -93,7 +93,7 @@ suite('Copilot SDK - imported sessions', function () {
 	});
 });
 
-function userTurn(id: string, text: string, response: string): Turn {
+function userTurn(id: string, text: string, response: string): MaterializedTurn {
 	const responseParts: ResponsePart[] = response
 		? [{ kind: ResponsePartKind.Markdown, id: generateUuid(), content: response }]
 		: [];

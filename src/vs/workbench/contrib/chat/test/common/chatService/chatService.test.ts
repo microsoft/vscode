@@ -4614,6 +4614,7 @@ suite('ChatService', () => {
 			readonly onDidStartServerRequest?: Event<IChatSessionServerRequest>;
 			readonly onDidChangeHistory?: Event<readonly IChatSessionHistoryItem[]>;
 			readonly loadOlderHistory?: IChatSession['loadOlderHistory'];
+			readonly loadDeferredResponse?: IChatSession['loadDeferredResponse'];
 			readonly olderHistoryCursor?: IChatSession['olderHistoryCursor'];
 			readonly ownsHistoryRequestIds?: boolean;
 			readonly history?: readonly IChatSessionHistoryItem[];
@@ -4647,6 +4648,7 @@ suite('ChatService', () => {
 				interruptActiveResponseCallback: opts.interruptActiveResponseCallback,
 				onDidStartServerRequest: opts.onDidStartServerRequest,
 				loadOlderHistory: opts.loadOlderHistory,
+				loadDeferredResponse: opts.loadDeferredResponse,
 				olderHistoryCursor: opts.olderHistoryCursor,
 				ownsHistoryRequestIds: opts.ownsHistoryRequestIds,
 				// Like the agent host provider, update the history before announcing the change.
@@ -6184,6 +6186,33 @@ suite('ChatService', () => {
 				preserved: model.getRequests()[2] === recent && model.lastRequest === live,
 				active: model.hasActiveRequest.get(), complete: model.getRequests().map(r => r.response?.isIncomplete.get()),
 			}, { order: ['First', 'Second', 'Recent', 'Live'], sends: 0, loads: 1, cursors: ['older', undefined], preserved: true, active: true, complete: [false, false, false, true] });
+			model.cancelRequest(live);
+		});
+
+		test('materializes a selected response without moving its neighbors or interrupting a live request', async () => {
+			const changes = testDisposables.add(new Emitter<readonly IChatSessionHistoryItem[]>());
+			const request = (id: string): IChatSessionHistoryItem => ({ id, type: 'request', prompt: id, participant: remoteScheme });
+			const deferred: IChatSessionHistoryItem = { type: 'response', parts: [], participant: remoteScheme, isDeferred: true };
+			const history: IChatSessionHistoryItem[] = [request('44'), deferred, request('45'), deferred, request('46'), { type: 'response', parts: [], participant: remoteScheme }];
+			const calls: string[] = [];
+			const { resource } = setupRemoteProvider({
+				history, onDidChangeHistory: changes.event, ownsHistoryRequestIds: true,
+				loadDeferredResponse: async id => {
+					calls.push(id);
+					changes.fire(history.map((item, i) => i === 3 ? { type: 'response', participant: remoteScheme, parts: [{ kind: 'markdownContent', content: new MarkdownString('The reply to 45') }] } : item));
+				},
+			});
+			const ref = await createChatServiceWithFrozenHistoryClock().acquireOrLoadSession(resource, ChatAgentLocation.Chat, CancellationToken.None);
+			assert.ok(ref);
+			const model = testDisposables.add(ref).object as ChatModel;
+			const live = model.addRequest({ text: 'Live', parts: [] }, { variables: [] }, 0);
+			const before = { deferred: [...model.deferredResponseIds.get()], calls: [...calls] };
+			await model.loadDeferredResponse!('45');
+			await model.loadDeferredResponse!('45');
+			assert.deepStrictEqual({
+				before, calls, deferred: [...model.deferredResponseIds.get()], order: model.getRequests().map(r => r.message.text),
+				reply: model.getRequests()[1].response?.response.getMarkdown(), active: model.hasActiveRequest.get() && model.lastRequest === live,
+			}, { before: { deferred: ['44', '45'], calls: [] }, calls: ['45'], deferred: ['44'], order: ['44', '45', '46', 'Live'], reply: 'The reply to 45', active: true });
 			model.cancelRequest(live);
 		});
 

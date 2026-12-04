@@ -9,7 +9,7 @@ import { ILogService } from '../../../../log/common/log.js';
 import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IHydrationContext, IOutgoingTurn } from '../../../common/agentHostChatContributionsService.js';
 import { parseAgentMessageDelegationMeta, readAgentMessageDelegationMeta, toAgentMessageDelegationMeta } from '../../../common/meta/agentMessageDelegationMeta.js';
 import { ISessionDataService } from '../../../common/sessionDataService.js';
-import { MessageKind, type Turn } from '../../../common/state/sessionState.js';
+import { MessageKind, type MaterializedTurn } from '../../../common/state/sessionState.js';
 import { IAgentHostChatOwnershipService } from '../../agentHostChatOwnershipService.js';
 
 /** Persists agent-authored turn delegation and restores it after provider replay. */
@@ -42,7 +42,7 @@ export class TurnDelegationContribution extends Disposable implements IAgentHost
 		return undefined;
 	}
 
-	async onHydrateTurns(context: IHydrationContext, turns: readonly Turn[]): Promise<readonly Turn[]> {
+	async onHydrateTurns(context: IHydrationContext, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]> {
 		if (turns.length === 0) {
 			return turns;
 		}
@@ -65,7 +65,7 @@ export class TurnDelegationContribution extends Disposable implements IAgentHost
 }
 
 /** Projects persisted delegation metadata without registering a live chat. */
-export function applyPersistedTurnDelegations(turns: readonly Turn[], delegations: ReadonlyMap<string, string>): readonly Turn[] {
+export function applyPersistedTurnDelegations(turns: readonly MaterializedTurn[], delegations: ReadonlyMap<string, string>): readonly MaterializedTurn[] {
 	if (delegations.size === 0) {
 		return turns;
 	}

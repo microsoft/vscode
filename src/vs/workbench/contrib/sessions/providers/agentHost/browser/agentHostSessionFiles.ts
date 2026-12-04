@@ -16,7 +16,7 @@ import {
 	ResponsePartKind,
 	type SessionState,
 	StateComponents,
-	type Turn,
+	type ResponsePart,
 	type ToolCallState,
 	ToolCallStatus,
 	ToolResultContentType,
@@ -203,23 +203,23 @@ export function createSessionOutputObs(
 }
 
 /**
- * Minimal shape of a turn needed to parse its file edits. {@link Turn} is
+ * Minimal shape of a turn needed to parse its file edits. A protocol turn is
  * structurally assignable to this, so production passes a real `ChatState`
  * while tests can build lightweight fixtures.
  */
 export interface IFileEditTurn {
 	readonly id: string;
-	readonly responseParts: Turn['responseParts'];
+	readonly responseParts?: readonly ResponsePart[];
 }
 
 /** A chat state reduced to just the fields needed to parse its file edits. */
 export interface IFileEditChatState {
 	readonly turns?: readonly IFileEditTurn[];
-	readonly activeTurn?: { readonly responseParts: Turn['responseParts'] };
+	readonly activeTurn?: { readonly responseParts: readonly ResponsePart[] };
 }
 
 /** Parses the file edits contained in a single turn's response parts. */
-export type ParseTurnFileEdits = (responseParts: Turn['responseParts']) => readonly IParsedFileEdit[];
+export type ParseTurnFileEdits = (responseParts: readonly ResponsePart[]) => readonly IParsedFileEdit[];
 
 function pushUniqueRoot(roots: URI[], root: URI | undefined): void {
 	if (root && !roots.some(existing => isEqual(existing, root))) {
@@ -264,7 +264,7 @@ export function createIncrementalChatFileEditsParser(
 
 		const turns: readonly IFileEditTurn[] = chatState.turns ?? [];
 		const lastTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
-		if (!lastTurn) {
+		if (!lastTurn?.responseParts) {
 			completedLastTurn = undefined;
 			return [];
 		}
@@ -276,7 +276,7 @@ export function createIncrementalChatFileEditsParser(
 }
 
 /** Parses the file edits contained in a turn's response parts (stateless). */
-export function parseResponseParts(responseParts: Turn['responseParts'], mapDiffUri?: AgentHostUriMapper): IParsedFileEdit[] {
+export function parseResponseParts(responseParts: readonly ResponsePart[], mapDiffUri?: AgentHostUriMapper): IParsedFileEdit[] {
 	const out: IParsedFileEdit[] = [];
 	for (const part of responseParts) {
 		if (part.kind !== ResponsePartKind.ToolCall) {

@@ -5,7 +5,7 @@
 
 import { URI } from '../../../base/common/uri.js';
 import type { AgentProvider } from './agent.js';
-import type { ChatOrigin, Message, Turn } from './state/protocol/channels-chat/state.js';
+import type { ChatOrigin, Message, MaterializedTurn } from './state/protocol/channels-chat/state.js';
 
 /** Saved workspace intent, including checkouts whose lifetime belongs to the source session. */
 export type AgentHostSavedChatWorkspace =
@@ -31,7 +31,7 @@ export interface IAgentHostSavedChat {
 	| { readonly kind: 'archived' }
 	| { readonly kind: 'continued'; readonly destination: URI };
 	readonly title: string;
-	readonly turns: readonly Turn[];
+	readonly turns: readonly MaterializedTurn[];
 	readonly draft?: Message;
 	readonly workspace: AgentHostSavedChatWorkspace;
 }
