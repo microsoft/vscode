@@ -3,11 +3,19 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, toDisposable, type IDisposable } from '../../../base/common/lifecycle.js';
+import { Emitter, type Event } from '../../../base/common/event.js';
+import { Disposable, DisposableMap, toDisposable, type IDisposable } from '../../../base/common/lifecycle.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import type { IAgentHostMcpAuthenticationRequest, IAgentHostWorkspaceTrustRequest } from '../common/agentHostExtensionProtocol.js';
+import { AgentHostClientConnectionKind } from '../common/agentHostTelemetry.js';
 
 export const AGENT_HOST_CLIENT_CONNECTION_HISTORY_RETENTION = 30_000 * 10;
+
+/** The ways other devices connect when this computer is shared through Remote Connections. */
+const remoteDeviceConnectionKinds: ReadonlySet<AgentHostClientConnectionKind> = new Set([
+	AgentHostClientConnectionKind.MissionControl,
+	AgentHostClientConnectionKind.DevTunnel,
+]);
 
 export interface IAgentHostClientConnectionCounts {
 	readonly connectedClientCount: number;
@@ -15,13 +23,26 @@ export interface IAgentHostClientConnectionCounts {
 	readonly clientTransportCount: number;
 }
 
+export interface IAgentHostConnectedClient {
+	readonly clientId: string;
+	readonly connectionKind: AgentHostClientConnectionKind;
+	/** The machine the client reports, if it reports one, so that clients on the same device count once. */
+	readonly machineId?: string;
+}
+
 export interface IAgentHostClientConnectionSource {
+	/** Fires when a transport of a client connects or disconnects. */
+	readonly onDidChangeConnectedClients?: Event<void>;
+	/** The live transports of connected clients, one entry per transport. */
+	getConnectedClients?(): readonly IAgentHostConnectedClient[];
 	hasSeenClient(clientId: string): boolean;
 	isClientConnected(clientId: string): boolean;
 	/** Whether an active connection is local and uses the server's MessagePort transport. */
 	isLocalClient(clientId: string): boolean;
 	/** Compatibility addressing for a positively identified legacy VS Code connection. */
 	usesLegacySessionUris?(clientId: string): boolean;
+	/** Whether a positively identified VS Code connection lacks opaque chat URI support (`vscode.ahpChatUris`). */
+	usesLegacyChatUris(clientId: string): boolean;
 	getConnectedClientTransportCounts(): ReadonlyMap<string, number>;
 	requestWorkspaceTrust(clientId: string, request: IAgentHostWorkspaceTrustRequest): Promise<boolean>;
 	/** Requests silent MCP authentication from connected clients. */
@@ -38,7 +59,17 @@ export interface IAgentHostClientConnectionService {
 	/** Whether any source has an active local MessagePort connection for this client. */
 	isLocalClient(clientId: string): boolean;
 	usesLegacySessionUris(clientId: string): boolean;
+	usesLegacyChatUris(clientId: string): boolean;
 	getConnectionCounts(clientId: string): IAgentHostClientConnectionCounts;
+	/** The number of distinct clients connected through any source. */
+	getConnectedClientCount(): number;
+	/** Fires with {@link getRemoteDeviceCount} when it changes. */
+	readonly onDidChangeRemoteDeviceCount: Event<number>;
+	/**
+	 * The number of other devices connected through a GitHub environment or a Dev Tunnel. Clients that report the same
+	 * machine count once; other clients count once each.
+	 */
+	getRemoteDeviceCount(): number;
 	requestWorkspaceTrust(clientId: string, request: IAgentHostWorkspaceTrustRequest): Promise<boolean>;
 	/** Requests silent MCP authentication, stopping at the first successful source. */
 	requestMcpAuthentication(request: IAgentHostMcpAuthenticationRequest): Promise<boolean>;
@@ -47,6 +78,10 @@ export interface IAgentHostClientConnectionService {
 export class AgentHostClientConnectionService extends Disposable implements IAgentHostClientConnectionService {
 	declare readonly _serviceBrand: undefined;
 	private readonly _sources = new Set<IAgentHostClientConnectionSource>();
+	private readonly _sourceListeners = this._register(new DisposableMap<IAgentHostClientConnectionSource>());
+	private readonly _onDidChangeRemoteDeviceCount = this._register(new Emitter<number>());
+	readonly onDidChangeRemoteDeviceCount = this._onDidChangeRemoteDeviceCount.event;
+	private _remoteDeviceCount = 0;
 
 	constructor() {
 		super();
@@ -58,7 +93,41 @@ export class AgentHostClientConnectionService extends Disposable implements IAge
 			throw new Error('Agent Host client connection source is already registered');
 		}
 		this._sources.add(source);
-		return toDisposable(() => this._sources.delete(source));
+		if (source.onDidChangeConnectedClients) {
+			this._sourceListeners.set(source, source.onDidChangeConnectedClients(() => this._updateRemoteDeviceCount()));
+		}
+		this._updateRemoteDeviceCount();
+		return toDisposable(() => {
+			if (this._sources.delete(source)) {
+				this._sourceListeners.deleteAndDispose(source);
+				this._updateRemoteDeviceCount();
+			}
+		});
+	}
+
+	getRemoteDeviceCount(): number {
+		// A client can report its machine on only some of its transports, e.g. after turning telemetry off.
+		const machineByClient = new Map<string, string | undefined>();
+		for (const source of this._sources) {
+			for (const client of source.getConnectedClients?.() ?? []) {
+				if (remoteDeviceConnectionKinds.has(client.connectionKind)) {
+					machineByClient.set(client.clientId, machineByClient.get(client.clientId) ?? client.machineId);
+				}
+			}
+		}
+		const devices = new Set<string>();
+		for (const [clientId, machineId] of machineByClient) {
+			devices.add(machineId ? `machine:${machineId}` : `client:${clientId}`);
+		}
+		return devices.size;
+	}
+
+	private _updateRemoteDeviceCount(): void {
+		const count = this.getRemoteDeviceCount();
+		if (count !== this._remoteDeviceCount) {
+			this._remoteDeviceCount = count;
+			this._onDidChangeRemoteDeviceCount.fire(count);
+		}
 	}
 
 	hasSeenClient(clientId: string): boolean {
@@ -88,6 +157,16 @@ export class AgentHostClientConnectionService extends Disposable implements IAge
 		return false;
 	}
 
+	getConnectedClientCount(): number {
+		const connectedClients = new Set<string>();
+		for (const source of this._sources) {
+			for (const connectedClientId of source.getConnectedClientTransportCounts().keys()) {
+				connectedClients.add(connectedClientId);
+			}
+		}
+		return connectedClients.size;
+	}
+
 	getConnectionCounts(clientId: string): IAgentHostClientConnectionCounts {
 		const connectedClients = new Set<string>();
 		let connectedTransportCount = 0;
@@ -110,6 +189,10 @@ export class AgentHostClientConnectionService extends Disposable implements IAge
 
 	usesLegacySessionUris(clientId: string): boolean {
 		return [...this._sources].some(source => source.usesLegacySessionUris?.(clientId) === true);
+	}
+
+	usesLegacyChatUris(clientId: string): boolean {
+		return [...this._sources].some(source => source.usesLegacyChatUris(clientId));
 	}
 
 	async requestMcpAuthentication(request: IAgentHostMcpAuthenticationRequest): Promise<boolean> {

@@ -3,20 +3,38 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Event } from '../../../../../../base/common/event.js';
 import { ProviderId } from '../../../../../../editor/common/languages.js';
 import { EditDeltaInfo, EditSuggestionId } from '../../../../../../editor/common/textModelEditSource.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
 
 export const IAiEditTelemetryService = createDecorator<IAiEditTelemetryService>('aiEditTelemetryService');
 
+/**
+ * Who wrote the characters a document retained during a closed long-term edit tracking window.
+ */
+export interface IDocumentAuthorship {
+	/** Characters the user typed or pasted. */
+	readonly user: number;
+	/** Characters AI wrote in VS Code: completions, next edit suggestions, chat and agents. */
+	readonly ai: number;
+	/** Characters that changed on disk outside VS Code. */
+	readonly external: number;
+}
+
 export interface IAiEditTelemetryService {
 	readonly _serviceBrand: undefined;
+
+	/** Fires when a document's long-term edit tracking window closes. */
+	readonly onDidReportDocumentAuthorship: Event<IDocumentAuthorship>;
 
 	createSuggestionId(data: Omit<IEditTelemetryCodeSuggestedData, 'suggestionId'>): EditSuggestionId;
 
 	handleCodeAccepted(data: IEditTelemetryCodeAcceptedData): void;
 
 	handleCodeRejected(data: IEditTelemetryCodeRejectedData): void;
+
+	reportDocumentAuthorship(authorship: IDocumentAuthorship): void;
 }
 
 export interface IEditTelemetryBaseData {
@@ -76,9 +94,11 @@ export interface IEditTelemetryCodeSuggestedData extends IEditTelemetryBaseData 
 }
 
 export interface IEditTelemetryCodeAcceptedData extends IEditTelemetryBaseData {
+	/** Owning Agent Host session ID, omitted for suggestions without an Agent Host owner. */
+	agentSessionId?: string;
 	/** The agent implementation that produced the code block. */
 	provider?: string;
-	/** Canonical chat session ID for code-block actions, matching chat request telemetry. */
+	/** Canonical workbench chat ID, matching chat request telemetry. */
 	chatSessionId?: string;
 
 	acceptanceMethod:
@@ -95,6 +115,8 @@ export interface IEditTelemetryCodeAcceptedData extends IEditTelemetryBaseData {
 }
 
 export interface IEditTelemetryCodeRejectedData extends IEditTelemetryBaseData {
+	agentSessionId?: string;
+	chatSessionId?: string;
 	rejectionMethod:
 	/** User explicitly rejected/undid the suggestion (when presentation is `highlightedEdit`) or pressed Escape (when feature is `inlineSuggestion`) */
 	| 'reject';

@@ -10,12 +10,13 @@ import { Emitter } from '../../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
-import { mock } from '../../../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IActionListDelegate, IActionListItem } from '../../../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { MenuItemAction, registerAction2 } from '../../../../../../../platform/actions/common/actions.js';
 import { IAgentHostEnablementService } from '../../../../../../../platform/agentHost/common/agentHostEnablementService.js';
+import { IManagedSettingsService, NullManagedSettingsService } from '../../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -45,6 +46,7 @@ import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
 import { CopilotHarnessIntroductionMode } from '../../../../common/constants.js';
 import { IChatSessionsService, ResolvedChatSessionsExtensionPoint } from '../../../../common/chatSessionsService.js';
 import { ILanguageModelsService } from '../../../../common/languageModels.js';
+import { ILocalChatAvailabilityService } from '../../../../common/localChatAvailability.js';
 
 class TestDelegationSessionPickerActionItem extends DelegationSessionPickerActionItem {
 	override getTooltip(): string {
@@ -72,6 +74,7 @@ suite('DelegationSessionPickerActionItem', () => {
 
 	function createPicker(sessionType: AgentSessionTarget, isSessionsWindow = false, initialContributions = contributions) {
 		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IManagedSettingsService, new NullManagedSettingsService());
 		const configurationService = new TestConfigurationService({
 			'chat.copilotHarnessIntroduction.mode': CopilotHarnessIntroductionMode.AfterRequest,
 		});
@@ -137,6 +140,7 @@ suite('DelegationSessionPickerActionItem', () => {
 			managedSandboxEnforced: constObservable(false),
 			managedSandboxAllowsBypass: constObservable(false),
 		});
+		instantiationService.stub(ILocalChatAvailabilityService, upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }));
 		instantiationService.stub(ILanguageModelsService, new class extends mock<ILanguageModelsService>() {
 			override getLanguageModelIds() { return []; }
 		}());

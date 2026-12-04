@@ -7,6 +7,7 @@ import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -27,7 +28,8 @@ import { IProgressService } from '../../../../../platform/progress/common/progre
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
-import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { AgentsWindowOpenSource } from '../../../../../platform/window/common/window.js';
+import { IWorkspace, IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { EditorCloseContext, IEditorCloseEvent } from '../../../../common/editor.js';
 import { IWorkbenchAssignmentService } from '../../../../services/assignment/common/assignmentService.js';
 import { NullWorkbenchAssignmentService } from '../../../../services/assignment/test/common/nullAssignmentService.js';
@@ -38,7 +40,7 @@ import { ILifecycleService } from '../../../../services/lifecycle/common/lifecyc
 import { IAgentSessionsModel } from '../../browser/agentSessions/agentSessionsModel.js';
 import { IAgentSessionsService } from '../../browser/agentSessions/agentSessionsService.js';
 import { IChatWidget, IChatWidgetService } from '../../browser/chat.js';
-import { ChatInputNotificationActionKind, IChatInputNotification, IChatInputNotificationService } from '../../browser/widget/input/chatInputNotificationService.js';
+import { ChatInputNotificationActionKind, IChatInputNotification, IChatInputNotificationContext, IChatInputNotificationService } from '../../browser/widget/input/chatInputNotificationService.js';
 import { ChatEditorInput } from '../../browser/widgetHosts/editor/chatEditorInput.js';
 import { agentsWindowInvitationScenarios, getAgentsWindowInvitationTreatment } from '../../common/agentsWindowInvitation.js';
 import { AgentsWindowUsage } from '../../common/agentsWindowUsage.js';
@@ -47,13 +49,14 @@ import { IChatSessionsService, SessionType } from '../../common/chatSessionsServ
 import { ChatAgentLocation, ChatConfiguration } from '../../common/constants.js';
 import { IChatChangeEvent, IChatModel, IChatPendingRequest, IChatRequestModel, IChatRequestNeedsInputInfo } from '../../common/model/chatModel.js';
 import { IChatViewModel } from '../../common/model/chatViewModel.js';
+import { getChatSessionType } from '../../common/model/chatUri.js';
 import { AgentsWindowInvitationContribution } from '../../electron-browser/agentSessions/agentsWindowInvitation.js';
 import { AgentHostEditorActivity, IAgentHostEditorActivityService } from '../../electron-browser/agentSessions/agentHostEditorActivity.js';
 
 suite('AgentsWindowInvitation', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createHarness(options: { enabled?: boolean; developerMode?: boolean; autoShow?: boolean; claimDelay?: Promise<void>; isSessionsWindow?: boolean } = {}) {
+	function createHarness(options: { enabled?: boolean; developerMode?: boolean; autoShow?: boolean; claimDelay?: Promise<void>; isSessionsWindow?: boolean; enableContinueScenario?: boolean; remoteAuthority?: string; folders?: URI[] } = {}) {
 		const instantiation = store.add(new TestInstantiationService());
 		const storage = store.add(new InMemoryStorageService());
 		const coordinator = store.add(new AgentsWindowInvitationState(Date.now, storage));
@@ -73,7 +76,8 @@ suite('AgentsWindowInvitation', () => {
 			[ChatConfiguration.AgentsWindowBannerDeveloperMode]: options.developerMode ?? false,
 		});
 		store.add(configuration.onDidChangeConfigurationEmitter);
-		const treatments = new Map<string, string | number | boolean>();
+		// Most tests use the continue scenario, which needs no parallel activity but only shows when a treatment enables it.
+		const treatments = new Map<string, string | number | boolean>(options.enableContinueScenario === false ? [] : [['chatAgentsWindowBanner.continueInAgentsWindow.enabled', true]]);
 		const models = observableValue<Iterable<IChatModel>>(store, []);
 		const widgets: IChatWidget[] = [];
 		const events: { name: string | undefined; data: object | undefined }[] = [];
@@ -118,7 +122,10 @@ suite('AgentsWindowInvitation', () => {
 			override error(message: string | Error): void { warnings.push(String(message)); }
 			override warn(message: string): void { warnings.push(message); }
 		}());
-		instantiation.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: options.isSessionsWindow ?? false }));
+		instantiation.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: options.isSessionsWindow ?? false, remoteAuthority: options.remoteAuthority }));
+		instantiation.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
+			getWorkspace: () => upcastPartial<IWorkspace>({ folders: (options.folders ?? []).map((uri, index) => ({ uri, name: uri.path, index, toResource: path => URI.joinPath(uri, path) })) }),
+		}));
 		instantiation.stub(IEditorService, upcastPartial<IEditorService>({ onDidCloseEditor: closed.event }));
 		instantiation.stub(IHostService, upcastPartial<IHostService>({ get hasFocus() { return hostFocused; }, onDidChangeFocus: Event.map(focused.event, () => hostFocused) }));
 		instantiation.stub(ILifecycleService, upcastPartial<ILifecycleService>({ onWillShutdown: Event.None }));
@@ -137,11 +144,23 @@ suite('AgentsWindowInvitation', () => {
 			onDidRemoveWidget: removed.event,
 			onDidChangeWidgetVisibility: Event.None,
 		}));
+		const notificationContext = (): IChatInputNotificationContext => {
+			const resource = focusedWidget?.viewModel?.sessionResource;
+			return {
+				inputUri: focusedWidget?.inputPart.inputUri,
+				sessionType: resource ? getChatSessionType(resource) : undefined,
+				sessionResource: resource,
+				deferredNotificationsEnabled: true,
+				isTransientChat: false,
+				sessionStarted: focusedWidget?.viewModel?.model.hasRequests ?? false,
+				modelState: { currentModel: undefined, models: [] },
+			};
+		};
 		instantiation.stub(IChatInputNotificationService, upcastPartial<IChatInputNotificationService>({
 			setNotification: value => {
 				notification = value;
 				if (autoShow) {
-					value.onDidShow?.();
+					value.onDidShow?.(notificationContext());
 				}
 			},
 			deleteNotification: () => { notification = undefined; },
@@ -225,7 +244,7 @@ suite('AgentsWindowInvitation', () => {
 				const editor = store.add(instantiation.createInstance(ChatEditorInput, resource, {}));
 				closed.fire({ editor, groupId: 1, context, index: 0, sticky: false });
 			},
-			show: () => { autoShow = true; notification?.onDidShow?.(); },
+			show: () => { autoShow = true; notification?.onDidShow?.(notificationContext()); },
 			refetch: async () => { refetched.fire(); await timeout(0); },
 			configure: async (key: string, value: boolean) => {
 				await configuration.setUserConfiguration(key, value);
@@ -297,7 +316,7 @@ suite('AgentsWindowInvitation', () => {
 						{ label: 'Don\'t Show Again', primary: false },
 					],
 				},
-				opens: [{ sessionResource: chat.resource.toJSON(), onboardingSessionResource: chat.resource.toJSON(), source: scenario.source }],
+				opens: [{ reveal: chat.resource.toJSON(), onboardingSessionResource: chat.resource.toJSON(), source: scenario.source }],
 				notification: undefined, warnings: [],
 			});
 		}));
@@ -321,7 +340,7 @@ suite('AgentsWindowInvitation', () => {
 					opens: h.opens, triggeredBeforeClick, triggeredAfterClick: h.telemetry.triggers.includes(treatment),
 				}, {
 					opens: [{
-						sessionResource: revealCurrentSession ? chat.resource.toJSON() : undefined,
+						reveal: revealCurrentSession ? chat.resource.toJSON() : 'new',
 						onboardingSessionResource: chat.resource.toJSON(),
 						source: scenario.source,
 					}],
@@ -669,6 +688,39 @@ suite('AgentsWindowInvitation', () => {
 		});
 	}));
 
+	test('shows only the parallel-work scenarios without treatments', () => runWithFakedTimers({ startTime: 100_000 }, async () => {
+		const h = createHarness({ enableContinueScenario: false });
+		const chat = h.addChat('/current');
+		h.focus(chat.widget);
+		chat.send(Date.now() - 30_000);
+		await timeout(0);
+		const alone = { scenario: h.scenario, triggers: [...h.telemetry.triggers] };
+		h.otherSession(1);
+		await timeout(0);
+		assert.deepStrictEqual({ alone, scenario: h.scenario, title: h.notification?.message, action: h.notification?.actions[0].label }, {
+			// A scenario that can't show only triggers its own enablement treatment.
+			alone: { scenario: undefined, triggers: ['chatAgentsWindowBanner.continueInAgentsWindow.enabled'] },
+			scenario: 'parallelWorkSameWindow', title: 'Manage all your sessions in the Agents Window', action: 'Manage in Agents Window',
+		});
+	}));
+
+	for (const revealCurrentSession of [false, true]) {
+		test(`names a remote window's machine and folder only when revealing its own agent host session (${revealCurrentSession})`, () => runWithFakedTimers({ startTime: 100_000 }, async () => {
+			const folder = URI.from({ scheme: Schemas.vscodeRemote, authority: 'tunnel+box', path: '/project' });
+			const h = createHarness({ remoteAuthority: 'tunnel+box', folders: [folder] });
+			await h.configure(ChatConfiguration.AgentsWindowBannerRevealCurrentSession, revealCurrentSession);
+			const chat = h.addChat('/current');
+			h.focus(chat.widget);
+			chat.send(Date.now() - 30_000);
+			await timeout(0);
+			await h.click(0);
+			const source = AgentsWindowOpenSource.ContinueInAgentsWindow;
+			assert.deepStrictEqual(h.opens, [revealCurrentSession
+				? { folderUri: folder.toJSON(), revealRemoteAuthority: 'tunnel+box', reveal: chat.resource.toJSON(), onboardingSessionResource: chat.resource.toJSON(), source }
+				: { reveal: 'new', onboardingSessionResource: chat.resource.toJSON(), source }]);
+		}));
+	}
+
 	test('uses scenario copy treatments and falls back through disabled higher-priority scenarios', () => runWithFakedTimers({ startTime: 100_000 }, async () => {
 		const h = createHarness();
 		h.treatments.set('chatAgentsWindowBanner.parallelWorkAllWindows.enabled', false);
@@ -790,10 +842,10 @@ suite('AgentsWindowInvitation', () => {
 		await timeout(0);
 		await h.click(0);
 		assert.deepStrictEqual({
-			session: h.opens[0]?.sessionResource,
+			reveal: h.opens[0]?.reveal,
 			spotlight: h.opens[0]?.onboardingSessionResource,
 			triggers: h.telemetry.triggers,
-		}, { session: undefined, spotlight: chat.resource.toJSON(), triggers: [] });
+		}, { reveal: 'new', spotlight: chat.resource.toJSON(), triggers: [] });
 	}));
 
 	test('developer mode forces scenarios without exposure telemetry, usage gating, or history writes', () => runWithFakedTimers({ startTime: 100_000 }, async () => {

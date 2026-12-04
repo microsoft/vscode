@@ -8,8 +8,9 @@ import { IMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { IObservable, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize } from '../../../../../../nls.js';
-import { ConfirmedReason, IChatAgentFeedbackReviewConfirmationData, IChatAutomationConfigurationData, IChatAutomationConfiguredData, IChatExtensionsContent, IChatGeneratedImageData, IChatModifiedFilesConfirmationData, IChatSearchToolInvocationData, IChatSessionCreatedData, IChatSimpleToolInvocationData, IChatSubagentToolInvocationData, IChatTodoListContent, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationOtherClientData, IChatToolInvocationSerialized, ToolConfirmKind, type ToolDeniedReason, type IChatMcpAuthenticationRequiredServer, type IChatTerminalToolInvocationData } from '../../chatService/chatService.js';
+import { ConfirmedReason, IChatAgentFeedbackReviewConfirmationData, IChatAutomationConfigurationData, IChatAutomationConfiguredData, IChatConnectorSuggestionData, IChatExtensionsContent, IChatGeneratedImageData, IChatModifiedFilesConfirmationData, IChatSearchToolInvocationData, IChatSessionTargetData, IChatSimpleToolInvocationData, IChatSubagentToolInvocationData, IChatTodoListContent, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationOtherClientData, IChatToolInvocationSerialized, ToolConfirmKind, type ToolDeniedReason, type IChatMcpAuthenticationRequiredServer, type IChatTerminalToolInvocationData } from '../../chatService/chatService.js';
 import { IPreparedToolInvocation, isToolResultOutputDetails, IToolConfirmationMessages, IToolData, IToolProgressStep, IToolResult, ToolDataSource } from '../../tools/languageModelToolsService.js';
+import { ChatToolInvocationSummary } from '../../tools/toolInvocationSummary.js';
 
 export interface IStreamingToolCallOptions {
 	toolCallId: string;
@@ -28,16 +29,28 @@ export class ChatToolInvocation implements IChatToolInvocation {
 	public confirmationMessages: IToolConfirmationMessages | undefined;
 	public presentation: IPreparedToolInvocation['presentation'];
 	public readonly toolId: string;
-	public readonly icon?: ThemeIcon;
+	public icon?: ThemeIcon;
 	public source: ToolDataSource;
 	public readonly subAgentInvocationId: string | undefined;
 	public parameters: unknown;
 	public generatedTitle?: string;
+	public summary?: ChatToolInvocationSummary;
 	public readonly chatRequestId?: string;
 	public isAttachedToThinking: boolean = false;
 	public otherClientToolCall?: IChatToolInvocationOtherClientData;
+	public confirmationFeedback?: string;
+	private _startedAt: number | undefined = Date.now();
+	private _completedAt: number | undefined;
 
-	private _toolSpecificData?: IChatTerminalToolInvocationData | IChatToolInputInvocationData | IChatExtensionsContent | IChatTodoListContent | IChatSubagentToolInvocationData | IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatModifiedFilesConfirmationData | IChatAgentFeedbackReviewConfirmationData | IChatSessionCreatedData | IChatGeneratedImageData | IChatAutomationConfigurationData | IChatAutomationConfiguredData;
+	public get startedAt(): number | undefined {
+		return this._startedAt;
+	}
+
+	public get completedAt(): number | undefined {
+		return this._completedAt;
+	}
+
+	private _toolSpecificData?: IChatTerminalToolInvocationData | IChatToolInputInvocationData | IChatExtensionsContent | IChatTodoListContent | IChatSubagentToolInvocationData | IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatModifiedFilesConfirmationData | IChatAgentFeedbackReviewConfirmationData | IChatSessionTargetData | IChatGeneratedImageData | IChatAutomationConfigurationData | IChatAutomationConfiguredData | IChatConnectorSuggestionData;
 	private readonly _toolSpecificDataKind = observableValue<string | undefined>(this, undefined);
 	public readonly toolSpecificDataKind: IObservable<string | undefined> = this._toolSpecificDataKind;
 
@@ -52,6 +65,8 @@ export class ChatToolInvocation implements IChatToolInvocation {
 
 	private readonly _progress = observableValue<{ message?: string | IMarkdownString; progress: number | undefined }>(this, { progress: 0 });
 	private readonly _state: ISettableObservable<IChatToolInvocation.State>;
+	private _executionStartedAt: number | undefined;
+	private _executionDurationMs: number | undefined;
 
 	// Streaming-related observables
 	private readonly _partialInput = observableValue<unknown>(this, undefined);
@@ -108,6 +123,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 
 		if (startOptions.startInCancelled) {
 			// Start directly in cancelled state (e.g., when a hook denies execution)
+			this._completedAt = this.startedAt;
 			this._state = observableValue(this, {
 				type: IChatToolInvocation.StateKind.Cancelled,
 				reason: startOptions.cancelReason?.type ?? ToolConfirmKind.Denied,
@@ -124,6 +140,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 				streamingMessage: this._streamingMessage,
 			});
 		} else if (!this.confirmationMessages?.title) {
+			this._executionStartedAt = Date.now();
 			this._state = observableValue(this, {
 				type: IChatToolInvocation.StateKind.Executing,
 				confirmed: { type: ToolConfirmKind.ConfirmationNotNeeded, reason: this.confirmationMessages?.confirmationNotNeededReason },
@@ -149,6 +166,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 	 */
 	private _confirm(reason: ConfirmedReason): void {
 		if (reason.type === ToolConfirmKind.Denied || reason.type === ToolConfirmKind.Skipped) {
+			this._recordCompletion();
 			this._state.set({
 				type: IChatToolInvocation.StateKind.Cancelled,
 				reason: reason.type,
@@ -157,6 +175,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 				confirmationMessages: this.confirmationMessages,
 			}, undefined);
 		} else {
+			this._executionStartedAt ??= Date.now();
 			this._state.set({
 				type: IChatToolInvocation.StateKind.Executing,
 				confirmed: reason,
@@ -198,6 +217,13 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		this._state.set({ ...current }, undefined);
 	}
 
+	public updateIcon(icon: ThemeIcon): void {
+		if (!this.icon || !ThemeIcon.isEqual(this.icon, icon)) {
+			this.icon = icon;
+			this.notifyToolSpecificDataChanged();
+		}
+	}
+
 	public updateConfirmationMessages(confirmationMessages: IToolConfirmationMessages): void {
 		const current = this._state.get();
 		if (current.type !== IChatToolInvocation.StateKind.WaitingForConfirmation) {
@@ -227,6 +253,8 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		if (IChatToolInvocation.isComplete(this)) {
 			return;
 		}
+		this._stopExecutionTimer();
+		this._recordCompletion();
 		this._state.set({
 			type: IChatToolInvocation.StateKind.Cancelled,
 			reason: reason.type,
@@ -260,6 +288,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		if (autoConfirmed) {
 			this._confirm(autoConfirmed);
 		} else if (!this.confirmationMessages?.title) {
+			this._executionStartedAt ??= Date.now();
 			this._state.set({
 				type: IChatToolInvocation.StateKind.Executing,
 				confirmed: { type: ToolConfirmKind.ConfirmationNotNeeded, reason: this.confirmationMessages?.confirmationNotNeededReason },
@@ -307,6 +336,8 @@ export class ChatToolInvocation implements IChatToolInvocation {
 			this.invocationMessage = preparedInvocation.invocationMessage;
 		}
 		this.originMessage = preparedInvocation.originMessage ?? this.originMessage;
+		this.icon = preparedInvocation.icon ?? this.icon;
+		this.source = preparedInvocation.source ?? this.source;
 		this.pastTenseMessage = preparedInvocation.pastTenseMessage;
 		this.confirmationMessages = preparedInvocation.confirmationMessages;
 		this.presentation = preparedInvocation.presentation;
@@ -326,19 +357,13 @@ export class ChatToolInvocation implements IChatToolInvocation {
 			return;
 		}
 
-		if (preparedInvocation.invocationMessage) {
-			this.invocationMessage = preparedInvocation.invocationMessage;
-		}
-		this.originMessage = preparedInvocation.originMessage ?? this.originMessage;
-		this.pastTenseMessage = preparedInvocation.pastTenseMessage;
-		this.confirmationMessages = preparedInvocation.confirmationMessages;
-		this.presentation = preparedInvocation.presentation;
-		this.toolSpecificData = preparedInvocation.toolSpecificData;
+		this._updatePreparedInvocation(preparedInvocation, this.parameters);
 
 		if (!this.confirmationMessages?.title) {
 			return; // nothing to confirm
 		}
 
+		this._stopExecutionTimer();
 		this._state.set({
 			type: IChatToolInvocation.StateKind.WaitingForConfirmation,
 			parameters: this.parameters,
@@ -347,7 +372,30 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		}, undefined);
 	}
 
+	private _stopExecutionTimer(): void {
+		if (this._executionStartedAt !== undefined) {
+			this._executionDurationMs = (this._executionDurationMs ?? 0) + Math.max(0, Date.now() - this._executionStartedAt);
+			this._executionStartedAt = undefined;
+		}
+	}
+
+	/**
+	 * Forgets when the invocation appeared and finished, for invocations rebuilt from
+	 * history or a reconnect snapshot whose real start was never observed.
+	 */
+	public forgetTiming(): void {
+		this._startedAt = undefined;
+		this._completedAt = undefined;
+	}
+
+	private _recordCompletion(): void {
+		if (this._startedAt !== undefined) {
+			this._completedAt ??= Date.now();
+		}
+	}
+
 	private _setCompleted(result: IToolResult | undefined, postConfirmed?: ConfirmedReason | undefined) {
+		this._recordCompletion();
 		if (postConfirmed && (postConfirmed.type === ToolConfirmKind.Denied || postConfirmed.type === ToolConfirmKind.Skipped)) {
 			this._state.set({
 				type: IChatToolInvocation.StateKind.Cancelled,
@@ -377,8 +425,12 @@ export class ChatToolInvocation implements IChatToolInvocation {
 			return currentState;
 		}
 
+		this._stopExecutionTimer();
 		if (result?.toolSpecificData) {
 			this.toolSpecificData = result.toolSpecificData;
+		}
+		if (this.toolSpecificData?.kind === 'generatedImage' && this.toolSpecificData.durationMs === undefined && this._executionDurationMs !== undefined) {
+			this.toolSpecificData = { ...this.toolSpecificData, durationMs: this._executionDurationMs };
 		}
 		if (result?.toolResultMessage) {
 			this.pastTenseMessage = result.toolResultMessage;
@@ -413,6 +465,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		if (state.type !== IChatToolInvocation.StateKind.Executing && state.type !== IChatToolInvocation.StateKind.WaitingForAuthentication) {
 			return;
 		}
+		this._stopExecutionTimer();
 		this._state.set({
 			type: IChatToolInvocation.StateKind.WaitingForAuthentication,
 			server,
@@ -432,6 +485,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		if (state.type !== IChatToolInvocation.StateKind.WaitingForAuthentication) {
 			return;
 		}
+		this._executionStartedAt = Date.now();
 		this._state.set({
 			type: IChatToolInvocation.StateKind.Executing,
 			confirmed: state.confirmed,
@@ -453,6 +507,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		// persist the serialized call as 'skipped' if we were waiting for postapproval
 		const waitingForPostApproval = this.state.get().type === IChatToolInvocation.StateKind.WaitingForPostApproval;
 		const details = waitingForPostApproval ? undefined : IChatToolInvocation.resultDetails(this);
+		const summary: ChatToolInvocationSummary | undefined = IChatToolInvocation.isComplete(this) ? this.summary : { kind: 'incomplete' };
 
 		return {
 			kind: 'toolInvocationSerialized',
@@ -468,10 +523,13 @@ export class ChatToolInvocation implements IChatToolInvocation {
 			resultDetails: isToolResultOutputDetails(details)
 				? { output: { type: 'data', mimeType: details.output.mimeType, base64Data: encodeBase64(details.output.value) } }
 				: details,
-			toolSpecificData: this.toolSpecificData?.kind === 'automationConfiguration' ? undefined : this.toolSpecificData,
+			toolSpecificData: this.toolSpecificData?.kind === 'automationConfiguration' || this.toolSpecificData?.kind === 'connectorSuggestion' ? undefined : this.toolSpecificData,
 			toolCallId: this.toolCallId,
 			toolId: this.toolId,
 			subAgentInvocationId: this.subAgentInvocationId,
+			...(summary ? { summary } : {}),
+			...(this._startedAt !== undefined ? { startedAt: this._startedAt } : {}),
+			...(this._completedAt !== undefined ? { completedAt: this._completedAt } : {}),
 			generatedTitle: this.generatedTitle,
 		};
 	}

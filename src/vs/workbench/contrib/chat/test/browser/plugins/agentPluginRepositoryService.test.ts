@@ -8,6 +8,7 @@ import { DeferredPromise, timeout } from '../../../../../../base/common/async.js
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { isWindows } from '../../../../../../base/common/platform.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
@@ -22,6 +23,8 @@ import { IUserDataProfileService } from '../../../../../services/userDataProfile
 import { AgentPluginRepositoryService } from '../../../browser/agentPluginRepositoryService.js';
 import { IMarketplacePlugin, IPluginSourceDescriptor, MarketplaceType, parseMarketplaceReference, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
 import { IPluginGitService } from '../../../common/plugins/pluginGitService.js';
+import { ChatConfiguration } from '../../../common/constants.js';
+import { parseMarketplaceReferences, readConfiguredMarketplaces } from '../../../common/plugins/marketplaceReference.js';
 
 suite('AgentPluginRepositoryService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -277,12 +280,82 @@ suite('AgentPluginRepositoryService', () => {
 		assert.strictEqual(uri.path, '/cache/agentPlugins/.marketplace-repositories/github.com/microsoft/vscode/ref_marketplace');
 	});
 
-	test('uses marketplaces cache path for direct git URI plugin references', () => {
+	test('uses the same isolated Git cache for equivalent URL forms', () => {
 		const service = createService();
 		const plugin = createPlugin('https://example.com/org/repo.git', 'plugins/myPlugin');
 		const uri = service.getRepositoryUri(plugin.marketplaceReference, plugin.marketplaceType);
 
-		assert.strictEqual(uri.path, '/cache/agentPlugins/example.com/org/repo');
+		assert.deepStrictEqual({
+			isolated: /^\/cache\/agentPlugins\/\.marketplace-repositories\/git\/[0-9a-f]{40}$/.test(uri.path),
+			equivalent: service.getRepositoryUri(createPlugin('https://EXAMPLE.COM/org/repo', '').marketplaceReference).path,
+		}, { isolated: true, equivalent: uri.path });
+	});
+
+	for (const prefix of ['https://example.com/', 'ssh://git@example.com/', 'git@example.com:']) {
+		for (const ref of ['', '#Main']) {
+			test(`keeps configured Git case variants isolated on a case-insensitive filesystem: ${prefix}${ref}`, async () => {
+				const urls = [`${prefix}team/catalog.git${ref}`, `${prefix}Team/Catalog.git${ref}`, `${prefix}Team/Catalog.GIT${ref}`];
+				const config = new TestConfigurationService({
+					[ChatConfiguration.PluginMarketplaces]: [urls[0], urls[2]],
+					[ChatConfiguration.ExtraMarketplaces]: { managed: urls[1] },
+				});
+				const references = parseMarketplaceReferences(readConfiguredMarketplaces(config).effectiveValues);
+				const storage = store.add(new InMemoryStorageService());
+				const repositories = new Map<string, string>();
+				const clones: string[] = [];
+				const service = createService(async resource => repositories.has(resource.path.replace(/\/\.git$/, '').toLowerCase()), undefined, {
+					cloneRepository: async (url, directory) => {
+						clones.push(url);
+						repositories.set(directory.path.toLowerCase(), url);
+					},
+				}, undefined, storage);
+				const directories = [];
+				for (const reference of references) {
+					directories.push(await service.ensureRepository(reference));
+				}
+				const restarted = createService(async resource => repositories.has(resource.path.replace(/\/\.git$/, '').toLowerCase()), undefined, {
+					cloneRepository: async () => { throw new Error('Unexpected reclone'); },
+				}, undefined, storage);
+				const restored = [];
+				for (const reference of references) {
+					restored.push((await restarted.ensureRepository(reference)).path);
+				}
+				assert.deepStrictEqual({
+					clones,
+					contents: directories.map(directory => repositories.get(directory.path.toLowerCase())),
+					restored,
+				}, {
+					clones: references.map(reference => reference.cloneUrl),
+					contents: references.map(reference => reference.cloneUrl),
+					restored: directories.map(directory => directory.path),
+				});
+			});
+		}
+	}
+
+	test('does not reuse or delete ambiguous legacy Git caches or index entries', async () => {
+		const reference = createPlugin('https://example.com/team/catalog.git', '').marketplaceReference;
+		const legacyPath = '/cache/agentPlugins/example.com/Team/Catalog';
+		const fallbackPath = '/cache/agentPlugins/.marketplace-repositories/example.com/team/catalog/default';
+		const storage = store.add(new InMemoryStorageService());
+		storage.store('chat.plugins.marketplaces.index.v1', JSON.stringify({
+			[reference.canonicalId]: { repositoryUri: URI.file(legacyPath) },
+		}), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const accesses: string[] = [];
+		const clones: string[] = [];
+		const service = createService(async resource => {
+			accesses.push(resource.path);
+			return [legacyPath, fallbackPath].some(path => path.toLowerCase() === resource.path.toLowerCase());
+		}, undefined, {
+			cloneRepository: async url => { clones.push(url); },
+		}, {
+			del: async () => { throw new Error('Must preserve legacy caches'); },
+		}, storage);
+		const directory = await service.ensureRepository(reference);
+		assert.deepStrictEqual({ accesses, clones }, {
+			accesses: [directory.path],
+			clones: [reference.cloneUrl],
+		});
 	});
 
 	test('uses same cache path for equivalent GitHub shorthand and URI references', () => {
@@ -733,6 +806,79 @@ suite('AgentPluginRepositoryService', () => {
 		assert.strictEqual(clonedRef, 'marketplace');
 	});
 
+	for (const sourceDescriptor of [
+		{ kind: PluginSourceKind.GitHub, repo: 'owner/repo', path: 'plugins/test' },
+		{ kind: PluginSourceKind.GitUrl, url: 'https://example.com/repo.git', path: 'plugins/test' },
+	] satisfies IPluginSourceDescriptor[]) {
+		for (const sha of [undefined, 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0']) {
+			test(`clones ${sourceDescriptor.kind} sources at ${sha ? 'the pinned SHA instead of the ref' : 'the requested ref'}`, async () => {
+				const calls: { operation: string; revision: string | undefined }[] = [];
+				const service = createService(async () => false, undefined, {
+					cloneRepository: async (_url, _directory, ref) => { calls.push({ operation: 'clone', revision: ref }); },
+					checkoutCommit: async (_directory, commit) => { calls.push({ operation: 'checkoutCommit', revision: commit }); },
+					checkout: async (_directory, ref) => { calls.push({ operation: 'checkout', revision: ref }); },
+					revParse: async (_directory, ref) => { calls.push({ operation: 'revParse', revision: ref }); return sha?.toUpperCase() ?? ''; },
+				});
+				const plugin = {
+					...createPlugin('microsoft/vscode', 'plugins/test'),
+					sourceDescriptor: { ...sourceDescriptor, ref: 'main', sha },
+				};
+
+				const installUri = await service.ensurePluginSource(plugin);
+
+				assert.deepStrictEqual({
+					calls,
+					installPath: installUri.path,
+				}, {
+					calls: [
+						{ operation: 'clone', revision: sha ?? 'main' },
+						{ operation: sha ? 'revParse' : 'checkout', revision: sha ? 'HEAD' : 'main' },
+					],
+					installPath: service.getPluginSourceInstallUri(plugin.sourceDescriptor).path,
+				});
+			});
+		}
+
+		test(`verifies ${sourceDescriptor.kind} pins when a clone reports a different commit`, async () => {
+			const sha = 'a'.repeat(40);
+			const calls: string[] = [];
+			const service = createService(async () => false, undefined, {
+				cloneRepository: async () => { calls.push('clone'); },
+				revParse: async () => { calls.push('revParse'); return 'b'.repeat(40); },
+				checkoutCommit: async (_directory, commit) => {
+					calls.push(`checkoutCommit:${commit}`);
+					throw new Error('Pinned commit resolved to a different commit');
+				},
+			});
+			const plugin = {
+				...createPlugin('microsoft/vscode', 'plugins/test'),
+				sourceDescriptor: { ...sourceDescriptor, sha },
+			};
+
+			await assert.rejects(service.ensurePluginSource(plugin), /Pinned commit resolved to a different commit/);
+
+			assert.deepStrictEqual(calls, ['clone', 'revParse', `checkoutCommit:${sha}`]);
+		});
+
+		test(`still checks out ${sourceDescriptor.kind} pins when reusing a cached repository`, async () => {
+			const sha = 'a'.repeat(40);
+			const calls: string[] = [];
+			const service = createService(async () => true, undefined, {
+				cloneRepository: async () => { calls.push('clone'); },
+				revParse: async () => { calls.push('revParse'); return sha; },
+				checkoutCommit: async (_directory, commit) => { calls.push(`checkoutCommit:${commit}`); },
+			});
+			const plugin = {
+				...createPlugin('microsoft/vscode', 'plugins/test'),
+				sourceDescriptor: { ...sourceDescriptor, sha },
+			};
+
+			await service.ensurePluginSource(plugin);
+
+			assert.deepStrictEqual(calls, [`checkoutCommit:${sha}`]);
+		});
+	}
+
 	test('concurrent ensureRepository calls for the same marketplace clone only once', async () => {
 		let cloneCount = 0;
 		const instantiationService = store.add(new TestInstantiationService());
@@ -826,32 +972,55 @@ suite('AgentPluginRepositoryService', () => {
 		assert.strictEqual(uri.path, '/cache/agentPlugins/github.com/microsoft/vscode/plugins/myPlugin');
 	});
 
-	test('uses indexed repository URI when available', () => {
-		const storage = store.add(new InMemoryStorageService());
-		storage.store('chat.plugins.marketplaces.index.v1', JSON.stringify({
-			'github:microsoft/vscode': {
-				repositoryUri: URI.file('/cache/agentPlugins/indexed/microsoft/vscode'),
-				marketplaceType: MarketplaceType.Copilot,
-			},
-		}), StorageScope.APPLICATION, StorageTarget.MACHINE);
+	for (const { label, indexedPath, expectedPath } of [
+		{
+			label: 'uses indexed repository URI inside the current plugin home',
+			indexedPath: '/cache/agentPlugins/indexed/microsoft/vscode',
+			expectedPath: '/cache/agentPlugins/indexed/microsoft/vscode',
+		},
+		{
+			label: 'ignores indexed repository URI from a previous portable install',
+			indexedPath: '/previous/VSCode/data/agent-plugins/github.com/microsoft/vscode',
+			expectedPath: '/cache/agentPlugins/github.com/microsoft/vscode',
+		},
+		{
+			label: 'ignores indexed repository URI with only a matching path prefix',
+			indexedPath: '/cache/agentPlugins-old/github.com/microsoft/vscode',
+			expectedPath: '/cache/agentPlugins/github.com/microsoft/vscode',
+		},
+	]) {
+		test(label, () => {
+			const storage = store.add(new InMemoryStorageService());
+			storage.store('chat.plugins.marketplaces.index.v1', JSON.stringify({
+				'github:microsoft/vscode': {
+					repositoryUri: URI.file(indexedPath),
+					marketplaceType: MarketplaceType.Copilot,
+				},
+			}), StorageScope.APPLICATION, StorageTarget.MACHINE);
 
-		const instantiationService = store.add(new TestInstantiationService());
-		instantiationService.stub(ICommandService, { executeCommand: async () => undefined } as unknown as ICommandService);
-		instantiationService.stub(IPluginGitService, stubPluginGit());
-		instantiationService.stub(IEnvironmentService, { cacheHome: URI.file('/cache') } as unknown as IEnvironmentService);
-		instantiationService.stub(IUserDataProfileService, { currentProfile: { agentPluginsHome: URI.file('/cache/agentPlugins') } } as unknown as IUserDataProfileService);
-		instantiationService.stub(IFileService, { exists: async () => true } as unknown as IFileService);
-		instantiationService.stub(ILogService, new NullLogService());
-		instantiationService.stub(INotificationService, { notify: () => undefined } as unknown as INotificationService);
-		instantiationService.stub(IProgressService, { withProgress: async (_options: unknown, callback: (...args: unknown[]) => Promise<unknown>) => callback() } as unknown as IProgressService);
-		instantiationService.stub(IStorageService, storage);
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(ICommandService, { executeCommand: async () => undefined } as unknown as ICommandService);
+			instantiationService.stub(IPluginGitService, stubPluginGit());
+			instantiationService.stub(IEnvironmentService, { cacheHome: URI.file('/cache') } as unknown as IEnvironmentService);
+			instantiationService.stub(IUserDataProfileService, { currentProfile: { agentPluginsHome: URI.file('/cache/agentPlugins') } } as unknown as IUserDataProfileService);
+			instantiationService.stub(IFileService, { exists: async () => true } as unknown as IFileService);
+			instantiationService.stub(ILogService, new NullLogService());
+			instantiationService.stub(INotificationService, { notify: () => undefined } as unknown as INotificationService);
+			instantiationService.stub(IProgressService, { withProgress: async (_options: unknown, callback: (...args: unknown[]) => Promise<unknown>) => callback() } as unknown as IProgressService);
+			instantiationService.stub(IStorageService, storage);
 
-		const service = instantiationService.createInstance(AgentPluginRepositoryService);
-		const plugin = createPlugin('microsoft/vscode', 'plugins/myPlugin');
-		const uri = service.getRepositoryUri(plugin.marketplaceReference, plugin.marketplaceType);
+			const service = instantiationService.createInstance(AgentPluginRepositoryService);
+			const plugin = createPlugin('microsoft/vscode', 'plugins/myPlugin');
 
-		assert.strictEqual(uri.path, '/cache/agentPlugins/indexed/microsoft/vscode');
-	});
+			assert.deepStrictEqual({
+				repository: service.getRepositoryUri(plugin.marketplaceReference, plugin.marketplaceType).path,
+				plugin: service.getPluginInstallUri(plugin).path,
+			}, {
+				repository: expectedPath,
+				plugin: expectedPath + '/plugins/myPlugin',
+			});
+		});
+	}
 
 	test('does not delete an invalid indexed repository outside the cache root', async () => {
 		const operations: string[] = [];

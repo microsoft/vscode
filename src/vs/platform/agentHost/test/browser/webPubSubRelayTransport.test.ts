@@ -14,10 +14,12 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { IWebPubSubRelayTransportOptions, IWebSocketLike, WebPubSubRelayTransport } from '../../browser/webPubSubRelayTransport.js';
 import { AhpJsonlLogger } from '../../common/ahpJsonlLogger.js';
+import { type ConnectionHandshakeMethod, type ConnectionHandshakeState } from '../../common/connectionDiagnostics.js';
 import { JsonRpcRequest, ProtocolMessage } from '../../common/state/sessionProtocol.js';
 import { ChunkEnvelope, DEFAULT_MAX_CHUNK_BYTES, DEFAULT_MAX_SEGMENTS_PER_GROUP, chunk } from '../../common/webPubSub/chunking.js';
 import { FileService } from '../../../files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
+import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 
@@ -35,6 +37,8 @@ class FakeWebSocket implements IWebSocketLike {
 	readonly sent: Record<string, unknown>[] = [];
 	closed = false;
 	failSequenceAcks = false;
+	acknowledgeCapabilities = true;
+	failCapabilities = false;
 	highestAcknowledgedSequenceId = 0;
 	totalMessageBytes = 0;
 	largestMessageBytes = 0;
@@ -57,7 +61,13 @@ class FakeWebSocket implements IWebSocketLike {
 				}
 			}
 		}
+		if (frame['type'] === 'sendToGroup' && (frame['data'] as { kind: string }).kind === 'capabilities' && this.failCapabilities) {
+			throw new Error('Capability socket write failed');
+		}
 		this.sent.push(frame);
+		if (frame['type'] === 'sendToGroup' && (frame['data'] as { kind: string }).kind === 'capabilities' && this.acknowledgeCapabilities) {
+			this.emit({ type: 'ack', ackId: frame['ackId'], success: true });
+		}
 	}
 	close(): void {
 		this.closed = true;
@@ -102,6 +112,10 @@ class FakeWebSocket implements IWebSocketLike {
 	sentOfType(type: string): Array<Record<string, unknown>> {
 		return this.sent.filter(frame => frame['type'] === type);
 	}
+
+	sentApplicationPublishes(): Array<Record<string, unknown>> {
+		return this.sentOfType('sendToGroup').filter(frame => (frame['data'] as { kind: string }).kind !== 'capabilities');
+	}
 }
 
 suite('WebPubSubRelayTransport', () => {
@@ -131,6 +145,68 @@ suite('WebPubSubRelayTransport', () => {
 		await connected;
 	}
 
+	test('acknowledges a scoped host-offline advisory and closes once without delivering it to AHP', async () => {
+		const fake = new FakeWebSocket();
+		const received: ProtocolMessage[] = [];
+		const errors: unknown[] = [];
+		let closes = 0;
+		const transport = createTransport(fake, { onProtocolError: error => errors.push(error) });
+		store.add(transport.onMessage(message => received.push(message)));
+		store.add(transport.onClose(() => closes++));
+		await connectHandshake(transport, fake);
+		transport.send({ jsonrpc: '2.0', id: 1, method: 'ping', params: { channel: 'ahp-root://' } });
+		const notice = { kind: 'host_offline', environment_id: 'e1', status: 'offline', timestamp: '2026-10-13T00:00:00Z' };
+		fake.emitGroupMessage(1, { kind: 'message', data: notice }, 'user.u1.env.e1.clients');
+		fake.emitClose();
+		assert.deepStrictEqual({ closes, received, errors, open: transport.isOpen, closed: fake.closed, acknowledged: fake.highestAcknowledgedSequenceId, reason: transport.closeReason }, {
+			closes: 1, received: [], errors: [], open: false, closed: true, acknowledged: 1, reason: 'hostOffline',
+		});
+	});
+
+	test('rejects a pending relay handshake promptly when MC reports the host offline', async () => {
+		const fake = new FakeWebSocket();
+		const transport = createTransport(fake);
+		const connecting = transport.connect();
+		fake.emit({ type: 'system', event: 'connected' });
+		fake.emitGroupMessage(1, {
+			kind: 'message', data: {
+				kind: 'host_offline', environment_id: 'e1', status: 'offline', timestamp: '2026-10-13T00:00:00Z',
+			}
+		}, 'user.u1.env.e1.clients');
+		await assert.rejects(connecting, /Mission Control host is offline/);
+	});
+
+	test('handles the unwrapped MC service advisory on the environment clients lane', async () => {
+		const fake = new FakeWebSocket();
+		const transport = createTransport(fake);
+		let closes = 0;
+		store.add(transport.onClose(() => closes++));
+		await connectHandshake(transport, fake);
+		fake.emit({
+			type: 'message', from: 'group', group: 'user.u1.env.e1.clients', dataType: 'json', sequenceId: 1,
+			data: { kind: 'host_offline', environment_id: 'e1', status: 'offline', timestamp: '2026-10-13T00:00:00Z' },
+		});
+		assert.deepStrictEqual({ closes, acknowledged: fake.highestAcknowledgedSequenceId, open: transport.isOpen }, {
+			closes: 1, acknowledged: 1, open: false,
+		});
+	});
+
+	test('does not disconnect for foreign, malformed, or ordinary-lane offline messages', async () => {
+		const fake = new FakeWebSocket();
+		const errors: unknown[] = [];
+		const transport = createTransport(fake, { onProtocolError: error => errors.push(error) });
+		await connectHandshake(transport, fake);
+		const notice = { kind: 'host_offline', environment_id: 'e1', status: 'offline', timestamp: '2026-10-13T00:00:00Z' };
+		fake.emitGroupMessage(1, { kind: 'message', data: notice }, TO_CLIENT);
+		fake.emitGroupMessage(2, { kind: 'message', data: notice }, 'user.other.env.e1.clients');
+		fake.emitGroupMessage(3, { kind: 'message', data: { ...notice, environment_id: 'other' } }, 'user.u1.env.e1.clients');
+		fake.emitGroupMessage(4, { kind: 'message', data: { ...notice, timestamp: 'invalid' } }, 'user.u1.env.e1.clients');
+		fake.emitGroupMessage(5, { kind: 'message', data: { kind: 'future_notice' } }, 'user.u1.env.e1.clients');
+		assert.deepStrictEqual({ open: transport.isOpen, closed: fake.closed, errors: errors.length, acknowledged: fake.highestAcknowledgedSequenceId }, {
+			open: true, closed: false, errors: 4, acknowledged: 5,
+		});
+	});
+
 	test('logs connection milestones and a closing summary, not every frame or payload', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const infos: string[] = [];
 		const logService = new class extends NullLogService {
@@ -141,7 +217,7 @@ suite('WebPubSubRelayTransport', () => {
 		await connectHandshake(transport, fake);
 		for (let i = 0; i < 100; i++) {
 			transport.send({ jsonrpc: '2.0', id: i, method: 'initialize', params: { private: 'secret-payload' } });
-			const publish = fake.sentOfType('sendToGroup').at(-1);
+			const publish = fake.sentApplicationPublishes().at(-1);
 			assert.ok(publish);
 			fake.emit({ type: 'ack', ackId: publish['ackId'], success: true });
 			fake.emitGroupMessage(i + 1, { kind: 'message', data: { jsonrpc: '2.0', id: i, result: 'secret-payload' } });
@@ -149,8 +225,8 @@ suite('WebPubSubRelayTransport', () => {
 		await timeout(10);
 		transport.dispose();
 		assert.deepStrictEqual(infos, [
-			'[WebPubSubRelayTransport] clientId=c1 durationMs=0 relay ready; joinedGroups=2',
 			'[WebPubSubRelayTransport] clientId=c1 durationMs=0 first publish acknowledged; ackId=3',
+			'[WebPubSubRelayTransport] clientId=c1 durationMs=0 relay ready; joinedGroups=2',
 			'[WebPubSubRelayTransport] clientId=c1 durationMs=0 first host frame received',
 			'[WebPubSubRelayTransport] clientId=c1 durationMs=10 closing; relayReady=true publishAcknowledged=true pendingJoins=0 pendingPublishes=0 hostFrames=100 hostMessages=100 hostSilenceMs=10 protocolErrors=0 expiredAssemblies=0',
 		]);
@@ -188,10 +264,30 @@ suite('WebPubSubRelayTransport', () => {
 		transport.send({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} });
 		await timeout(30_001);
 		assert.deepStrictEqual(messages, [
+			'[WebPubSubRelayTransport] clientId=c1 durationMs=0 first publish acknowledged; ackId=3',
 			'[WebPubSubRelayTransport] clientId=c1 durationMs=0 relay ready; joinedGroups=2',
 			'[WebPubSubRelayTransport] clientId=c1 durationMs=0 protocol error; kind=invalid JSON',
-			'[WebPubSubRelayTransport] clientId=c1 durationMs=30000 protocol error; kind=publish acknowledgement timed out',
-			'[WebPubSubRelayTransport] clientId=c1 durationMs=30000 closing; relayReady=true publishAcknowledged=false pendingJoins=0 pendingPublishes=1 hostFrames=0 hostMessages=0 hostSilenceMs=none protocolErrors=2 expiredAssemblies=0',
+			'[WebPubSubRelayTransport] clientId=c1 durationMs=30000 protocol error; kind=publish acknowledgement timed out: Error: WPS publish acknowledgement timed out',
+			'[WebPubSubRelayTransport] clientId=c1 durationMs=30000 closing; relayReady=true publishAcknowledged=true pendingJoins=0 pendingPublishes=1 hostFrames=0 hostMessages=0 hostSilenceMs=none protocolErrors=2 expiredAssemblies=0',
+		]);
+	}));
+
+	test('logs sanitized server rejection messages during the handshake', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const warnings: string[] = [];
+		const logService = new class extends NullLogService {
+			override warn(message: string): void { warnings.push(message); }
+		}();
+		const socket = new FakeWebSocket();
+		const transport = createTransport(socket, {}, logService);
+		const ready = transport.connect();
+		socket.emit({ type: 'system', event: 'connected' });
+		socket.emit({
+			type: 'ack', ackId: socket.sentOfType('joinGroup')[0]['ackId'], success: false,
+			error: { name: 'Forbidden', message: 'Access denied; token=secret' },
+		});
+		await assert.rejects(ready, /Access denied/);
+		assert.deepStrictEqual(warnings, [
+			`[WebPubSubRelayTransport] clientId=c1 durationMs=0 handshake failed: Error: WPS joinGroup failed for group '${BROADCAST}': Access denied; token=[redacted]`,
 		]);
 	}));
 
@@ -207,6 +303,163 @@ suite('WebPubSubRelayTransport', () => {
 		assert.strictEqual(transport.isOpen, true);
 	});
 
+	test('advertises the exact receive control to the configured host group only after all receive joins', async () => {
+		const fake = new FakeWebSocket();
+		fake.acknowledgeCapabilities = false;
+		const toHostGroup = 'user.other.env.remote.client.custom.to-host';
+		const joinGroups = ['user.other.env.remote.client.custom.broadcast', 'user.other.env.remote.client.custom.to-client'];
+		const transport = createTransport(fake, { clientId: 'custom', toHostGroup, joinGroups });
+		const connected = transport.connect();
+		fake.emit({ type: 'system', event: 'connected' });
+		const joins = fake.sentOfType('joinGroup');
+		fake.emit({ type: 'ack', ackId: joins[0]['ackId'], success: true });
+		assert.deepStrictEqual(fake.sentOfType('sendToGroup'), []);
+		fake.emit({ type: 'ack', ackId: joins[1]['ackId'], success: true });
+		assert.deepStrictEqual({ publishes: fake.sentOfType('sendToGroup'), open: transport.isOpen }, {
+			publishes: [{ type: 'sendToGroup', group: toHostGroup, ackId: 3, dataType: 'json', noEcho: true, data: { kind: 'capabilities', accepts: ['batch'] } }],
+			open: false,
+		});
+		fake.emit({ type: 'ack', ackId: 3, success: false, error: { name: 'Duplicate' } });
+		await connected;
+		assert.strictEqual(transport.isOpen, true);
+	});
+
+	test('advertises receive capabilities when there are no receive joins', async () => {
+		const fake = new FakeWebSocket();
+		const transport = createTransport(fake, { joinGroups: [] });
+		await connectHandshake(transport, fake);
+		assert.deepStrictEqual(fake.sent, [
+			{ type: 'sendToGroup', group: TO_HOST, ackId: 1, dataType: 'json', noEcho: true, data: { kind: 'capabilities', accepts: ['batch'] } },
+		]);
+	});
+
+	for (const acknowledged of [true, false]) {
+		test(`${acknowledged ? 'accepts' : 'times out'} capability publication using its full deadline after slow socket and group joins`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const fake = new FakeWebSocket();
+			fake.acknowledgeCapabilities = false;
+			const errors: string[] = [];
+			const transport = createTransport(fake, { onProtocolError: error => errors.push(String(error)) });
+			const connected = transport.connect();
+			await timeout(20_000);
+			fake.emit({ type: 'system', event: 'connected' });
+			await timeout(9000);
+			for (const join of fake.sentOfType('joinGroup')) {
+				fake.emit({ type: 'ack', ackId: join['ackId'], success: true });
+			}
+			await timeout(2000);
+			assert.deepStrictEqual({ open: transport.isOpen, closed: fake.closed, errors }, { open: false, closed: false, errors: [] });
+			if (acknowledged) {
+				fake.emit({ type: 'ack', ackId: 3, success: true });
+				await connected;
+				assert.deepStrictEqual({ open: transport.isOpen, closed: fake.closed, errors }, { open: true, closed: false, errors: [] });
+			} else {
+				const rejected = assert.rejects(connected, /WPS publish acknowledgement timed out/);
+				await timeout(27_999);
+				assert.strictEqual(fake.closed, false);
+				await timeout(1);
+				await rejected;
+				assert.deepStrictEqual({ closed: fake.closed, errors, closedAt: Date.now() }, {
+					closed: true, errors: ['Error: WPS publish acknowledgement timed out'], closedAt: 59_000,
+				});
+			}
+			transport.dispose();
+		}));
+	}
+
+	for (const failure of ['rejection', 'timeout', 'write'] as const) {
+		test(`rejects initial capability publication on ${failure}`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const fake = new FakeWebSocket();
+			fake.acknowledgeCapabilities = false;
+			fake.failCapabilities = failure === 'write';
+			const errors: string[] = [];
+			const transport = createTransport(fake, { onProtocolError: error => errors.push(String(error)) });
+			const connected = transport.connect();
+			fake.emit({ type: 'system', event: 'connected' });
+			for (const join of fake.sentOfType('joinGroup')) {
+				fake.emit({ type: 'ack', ackId: join['ackId'], success: true });
+			}
+			if (failure === 'rejection') {
+				fake.emit({ type: 'ack', ackId: 3, success: false, error: { name: 'Forbidden' } });
+			}
+			await assert.rejects(connected, failure === 'rejection' ? /WPS publish failed/ : failure === 'write' ? /Failed to publish WPS receive capabilities/ : /WPS publish acknowledgement timed out/);
+			fake.emit({ type: 'ack', ackId: 3, success: true });
+			assert.deepStrictEqual({ open: transport.isOpen, closed: fake.closed, errors }, {
+				open: false,
+				closed: true,
+				errors: [failure === 'timeout' ? 'Error: WPS publish acknowledgement timed out' : failure === 'rejection' ? 'Error: WPS publish failed' : 'Error: Failed to publish WPS receive capabilities'],
+			});
+		}));
+	}
+
+	test('re-advertises on successful initialize and reconnect before delivering ordered batch items', async () => {
+		const fake = new FakeWebSocket();
+		const transport = createTransport(fake);
+		const received: { id: unknown; advertisements: number }[] = [];
+		store.add(transport.onMessage(message => received.push({
+			id: hasKey(message, { id: true }) ? message.id : undefined,
+			advertisements: fake.sentOfType('sendToGroup').length - fake.sentApplicationPublishes().length,
+		})));
+		await connectHandshake(transport, fake);
+		for (const [index, method] of ['initialize', 'reconnect'].entries()) {
+			const id = index + 1;
+			transport.send({ jsonrpc: '2.0', id, method, params: { clientId: 'c1' } });
+			fake.emit({
+				type: 'message', from: 'group', group: TO_CLIENT, dataType: 'json',
+				data: { kind: 'batch', generation: id, items: [{ jsonrpc: '2.0', id, result: {} }, { jsonrpc: '2.0', id: id + 10, result: {} }] },
+			});
+		}
+		const beforeStaleResponse = fake.sent.length;
+		fake.emitGroupMessage(1, { kind: 'message', generation: 1, data: { jsonrpc: '2.0', id: 1, result: {} } });
+		assert.deepStrictEqual({
+			received,
+			controls: fake.sentOfType('sendToGroup').filter(frame => (frame['data'] as { kind: string }).kind === 'capabilities').map(frame => ({ group: frame['group'], data: frame['data'] })),
+			newFrames: fake.sent.slice(beforeStaleResponse).map(frame => frame['type']),
+		}, {
+			received: [{ id: 1, advertisements: 2 }, { id: 11, advertisements: 2 }, { id: 2, advertisements: 3 }, { id: 12, advertisements: 3 }],
+			controls: Array.from({ length: 3 }, () => ({ group: TO_HOST, data: { kind: 'capabilities', accepts: ['batch'] } })),
+			newFrames: ['sequenceAck'],
+		});
+	});
+
+	test('does not re-advertise for a failed AHP handshake or forward peer framing capabilities to AHP', async () => {
+		const fake = new FakeWebSocket();
+		const transport = createTransport(fake);
+		const received: ProtocolMessage[] = [];
+		store.add(transport.onMessage(message => received.push(message)));
+		await connectHandshake(transport, fake);
+		fake.emit({ type: 'message', from: 'group', group: TO_CLIENT, dataType: 'json', data: { kind: 'capabilities', accepts: ['batch', 'future'], future: true } });
+		transport.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+		const response = { jsonrpc: '2.0', id: 1, error: { code: -32008, message: 'Not found' } };
+		fake.emitGroupMessage(1, { kind: 'message', data: response });
+		assert.deepStrictEqual({ received, publishes: fake.sentOfType('sendToGroup').length }, { received: [response], publishes: 2 });
+	});
+
+	for (const failure of ['rejection', 'timeout', 'write'] as const) {
+		test(`closes once when recovery capability publication fails on ${failure}`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const fake = new FakeWebSocket();
+			const errors: string[] = [];
+			const transport = createTransport(fake, { onProtocolError: error => errors.push(String(error)) });
+			await connectHandshake(transport, fake);
+			fake.acknowledgeCapabilities = false;
+			fake.failCapabilities = failure === 'write';
+			let closes = 0;
+			store.add(transport.onClose(() => closes++));
+			transport.send({ jsonrpc: '2.0', id: 1, method: 'reconnect', params: {} });
+			fake.emit({ type: 'ack', ackId: 4, success: true });
+			fake.emitGroupMessage(1, { kind: 'message', generation: 7, data: { jsonrpc: '2.0', id: 1, result: {} } });
+			if (failure === 'rejection') {
+				fake.emit({ type: 'ack', ackId: 5, success: false, error: { name: 'Forbidden' } });
+			}
+			await timeout(30_001);
+			fake.emit({ type: 'ack', ackId: 5, success: false });
+			assert.deepStrictEqual({ open: transport.isOpen, closed: fake.closed, closes, errors, reason: transport.closeReason }, {
+				open: false, closed: true, closes: 1,
+				reason: failure === 'write' ? 'sendFailure' : failure === 'rejection' ? 'publishRejected' : 'publishAckTimeout',
+				errors: [failure === 'write' ? 'Error: Failed to publish WPS receive capabilities' : failure === 'rejection' ? 'Error: WPS publish failed' : 'Error: WPS publish acknowledgement timed out'],
+			});
+		}));
+	}
+
 	for (const method of ['initialize', 'reconnect']) {
 		test(`bounds an unanswered ${method} even when Azure acknowledges publication`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const fake = new FakeWebSocket();
@@ -216,7 +469,7 @@ suite('WebPubSubRelayTransport', () => {
 			store.add(transport.onClose(() => closes++));
 			await connectHandshake(transport, fake);
 			transport.send({ jsonrpc: '2.0', id: 1, method, params: {} });
-			for (const publish of fake.sentOfType('sendToGroup')) {
+			for (const publish of fake.sentApplicationPublishes()) {
 				fake.emit({ type: 'ack', ackId: publish['ackId'], success: true });
 			}
 			await timeout(20_000);
@@ -224,8 +477,8 @@ suite('WebPubSubRelayTransport', () => {
 			await timeout(9999);
 			const before = transport.isOpen;
 			await timeout(1);
-			assert.deepStrictEqual({ before, open: transport.isOpen, closes, errors, publishes: fake.sentOfType('sendToGroup').length }, {
-				before: true, open: false, closes: 1, errors: ['Error: WPS host handshake timed out'], publishes: 1,
+			assert.deepStrictEqual({ before, open: transport.isOpen, closes, errors, publishes: fake.sentApplicationPublishes().length, reason: transport.closeReason }, {
+				before: true, open: false, closes: 1, errors: ['Error: WPS host handshake timed out'], publishes: 1, reason: 'hostHandshakeTimeout',
 			});
 		}));
 	}
@@ -235,25 +488,107 @@ suite('WebPubSubRelayTransport', () => {
 		const transport = createTransport(fake);
 		await connectHandshake(transport, fake);
 		transport.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
-		fake.emit({ type: 'ack', ackId: fake.sentOfType('sendToGroup')[0]['ackId'], success: true });
+		fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[0]['ackId'], success: true });
 		await timeout(29_000);
 		fake.emitGroupMessage(1, { kind: 'message', generation: 7, data: { jsonrpc: '2.0', id: 1, result: {} } });
 		await timeout(2000);
 		const initialized = transport.isOpen;
 		transport.send({ jsonrpc: '2.0', id: 2, method: 'reconnect', params: {} });
-		fake.emit({ type: 'ack', ackId: fake.sentOfType('sendToGroup')[1]['ackId'], success: true });
+		fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[1]['ackId'], success: true });
 		await timeout(29_999);
 		const reconnecting = transport.isOpen;
 		await timeout(1);
 		assert.deepStrictEqual({ initialized, reconnecting, open: transport.isOpen }, { initialized: true, reconnecting: true, open: false });
 	}));
 
+	test('keeps an established socket and protocol handshake across admission token lifetimes', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 3000 }, async () => {
+		const fake = new FakeWebSocket();
+		let socketCreations = 0;
+		let closes = 0;
+		const transport = createTransport(fake, {
+			webSocketFactory: () => { socketCreations++; return fake; },
+		});
+		store.add(transport.onClose(() => closes++));
+		await connectHandshake(transport, fake);
+		transport.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+		fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[0]['ackId'], success: true });
+		fake.emitGroupMessage(1, { kind: 'message', generation: 7, data: { jsonrpc: '2.0', id: 1, result: {} } });
+		const start = Date.now();
+		const snapshots = [];
+		for (const elapsed of [60_000, 120_000, 600_000, 12 * 60 * 60_000]) {
+			await timeout(start + elapsed - Date.now());
+			snapshots.push({ elapsed, open: transport.isOpen, socketClosed: fake.closed, socketCreations, closes, publishes: fake.sentApplicationPublishes().length });
+		}
+		transport.dispose();
+		assert.deepStrictEqual(snapshots, [60_000, 120_000, 600_000, 12 * 60 * 60_000].map(elapsed => ({
+			elapsed, open: true, socketClosed: false, socketCreations: 1, closes: 0, publishes: 1,
+		})));
+	}));
+
+	test('handshake diagnostics exclude relay control and reset for fallback initialization', async () => {
+		const fake = new FakeWebSocket();
+		const progress: [ConnectionHandshakeMethod, ConnectionHandshakeState][] = [];
+		const transport = createTransport(fake, { onHandshakeProgress: (method, state) => progress.push([method, state]) });
+		await connectHandshake(transport, fake);
+		const beforeHandshake = progress.length;
+		transport.send({ jsonrpc: '2.0', id: 1, method: 'reconnect', params: {} });
+		fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[0]['ackId'], success: true });
+		fake.emit({ type: 'system', event: 'connected' });
+		const afterRelayControl = progress.slice();
+		fake.emitGroupMessage(1, { kind: 'message', generation: 6, data: { jsonrpc: '2.0', id: 99, result: 'private stale response' } });
+		fake.emitGroupMessage(2, { kind: 'message', generation: 6, data: { jsonrpc: '2.0', method: 'private notification' } }, BROADCAST);
+		fake.emitGroupMessage(3, { kind: 'message', generation: 7, data: { jsonrpc: '2.0', id: 1, error: { code: -32008, message: 'Not found' } } });
+		transport.send({ jsonrpc: '2.0', id: 2, method: 'initialize', params: {} });
+		fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[1]['ackId'], success: true });
+		const segments = chunk({ jsonrpc: '2.0', id: 2, result: { private: 'x'.repeat(1000) } }, { maxChunkBytes: 512 });
+		for (const [index, segment] of segments.entries()) {
+			fake.emitGroupMessage(index + 4, { ...segment, generation: 8 });
+		}
+		assert.deepStrictEqual({ beforeHandshake, afterRelayControl, progress, open: transport.isOpen }, {
+			beforeHandshake: 0,
+			afterRelayControl: [['reconnect', 'waiting']],
+			progress: [
+				['reconnect', 'waiting'], ['reconnect', 'otherMessagesReceived'], ['reconnect', 'responseReceived'],
+				['initialize', 'waiting'], ['initialize', 'chunksReceived'], ['initialize', 'responseReceived'],
+			],
+			open: true,
+		});
+	});
+
+	for (const traffic of ['silence', 'chunks', 'broadcastChunks', 'otherMessages'] as const) {
+		test(`handshake diagnostics preserve ${traffic} through timeout and ignore late data`, () => runWithFakedTimers({}, async () => {
+			const fake = new FakeWebSocket();
+			const progress: [ConnectionHandshakeMethod, ConnectionHandshakeState][] = [];
+			const transport = createTransport(fake, { onHandshakeProgress: (method, state) => progress.push([method, state]) });
+			await connectHandshake(transport, fake);
+			transport.send({ jsonrpc: '2.0', id: 1, method: 'reconnect', params: {} });
+			fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[0]['ackId'], success: true });
+			await timeout(20_000);
+			if (traffic === 'chunks' || traffic === 'broadcastChunks') {
+				const segments = chunk({ jsonrpc: '2.0', id: 1, result: 'x'.repeat(1000) }, { maxChunkBytes: 512 });
+				for (const [index, segment] of segments.slice(0, -1).entries()) {
+					fake.emitGroupMessage(index + 1, { ...segment, generation: 7 }, traffic === 'broadcastChunks' ? BROADCAST : TO_CLIENT);
+				}
+			} else if (traffic === 'otherMessages') {
+				fake.emitGroupMessage(1, { kind: 'message', generation: 6, data: { jsonrpc: '2.0', id: 99, result: null } });
+			}
+			await timeout(10_000);
+			const openAtHandshakeDeadline = transport.isOpen;
+			await timeout(20_000);
+			fake.emit({ type: 'message', from: 'group', group: TO_CLIENT, dataType: 'json', data: { kind: 'message', generation: 7, data: { jsonrpc: '2.0', id: 1, result: {} } } });
+			assert.deepStrictEqual({ progress, openAtHandshakeDeadline, open: transport.isOpen, reason: transport.closeReason }, {
+				progress: [['reconnect', 'waiting'], ...(traffic === 'silence' ? [] : [['reconnect', traffic === 'otherMessages' ? 'otherMessagesReceived' : 'chunksReceived']])],
+				openAtHandshakeDeadline: traffic === 'chunks', open: false, reason: 'hostHandshakeTimeout',
+			});
+		}));
+	}
+
 	test('a progressing chunked handshake response keeps recovery alive until reassembly', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const fake = new FakeWebSocket();
 		const transport = createTransport(fake);
 		await connectHandshake(transport, fake);
 		transport.send({ jsonrpc: '2.0', id: 1, method: 'reconnect', params: {} });
-		fake.emit({ type: 'ack', ackId: fake.sentOfType('sendToGroup')[0]['ackId'], success: true });
+		fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[0]['ackId'], success: true });
 		const segments = chunk({ jsonrpc: '2.0', id: 1, result: { snapshot: 'x'.repeat(1000) } }, { maxChunkBytes: 512 });
 		await timeout(25_000);
 		for (const [index, segment] of segments.slice(0, -1).entries()) {
@@ -281,7 +616,7 @@ suite('WebPubSubRelayTransport', () => {
 		assert.strictEqual(transport.isOpen, true);
 		assert.strictEqual(received.length, 1);
 		fake.emit({ type: 'message', from: 'group', group: TO_CLIENT, dataType: 'json', data: { kind: 'closed', generation: 12 } });
-		assert.strictEqual(fake.closed, true);
+		assert.deepStrictEqual({ closed: fake.closed, reason: transport.closeReason }, { closed: true, reason: 'hostLaneClosed' });
 	});
 
 	test('a later-generation answer to an outstanding request detects a lost closure notice', async () => {
@@ -292,7 +627,7 @@ suite('WebPubSubRelayTransport', () => {
 		fake.emitGroupMessage(1, { kind: 'message', generation: 1, data: { jsonrpc: '2.0', id: 1, result: {} } });
 		transport.send({ jsonrpc: '2.0', id: 2, method: 'ping', params: {} });
 		fake.emitGroupMessage(2, { kind: 'message', generation: 2, data: { jsonrpc: '2.0', id: 2, result: {} } });
-		assert.strictEqual(fake.closed, true);
+		assert.deepStrictEqual({ closed: fake.closed, reason: transport.closeReason }, { closed: true, reason: 'generationMismatch' });
 	});
 
 	test('a previous connection closure cannot end the pending reconnect handshake', async () => {
@@ -643,12 +978,24 @@ suite('WebPubSubRelayTransport', () => {
 		assert.throws(() => transport.send({
 			jsonrpc: '2.0', id: 1, method: 'authenticate', params: { channel: 'ahp-root://', resource: 'https://api.github.com', token: 'plaintext-test-credential' },
 		}), /Refusing to send plaintext/);
-		assert.deepStrictEqual(socket.sentOfType('sendToGroup'), []);
+		assert.deepStrictEqual(socket.sentApplicationPublishes(), []);
+	});
+
+	test('refuses a shell authentication answer before publishing, but still sends its cancellation', async () => {
+		const socket = new FakeWebSocket();
+		const transport = createTransport(socket);
+		await connectHandshake(transport, socket);
+		const params = { chat: 'copilot:/chat', requestId: 'shell-auth' };
+		assert.throws(() => transport.send({
+			jsonrpc: '2.0', id: 1, method: 'vscode/answerShellAuthentication', params: { ...params, answer: 'relay-test-password' },
+		}), /Refusing to send a shell authentication answer/);
+		const cancellation: JsonRpcRequest = { jsonrpc: '2.0', id: 2, method: 'vscode/answerShellAuthentication', params };
+		transport.send(cancellation);
+		assert.deepStrictEqual(socket.sentApplicationPublishes().map(publish => publish['data']), [{ kind: 'message', data: cancellation }]);
 	});
 
 	test('redacts sealed authentication from the WPS transcript without changing wire messages', async () => {
-		const fileService = store.add(new FileService(new NullLogService()));
-		store.add(fileService.registerProvider('file', store.add(new InMemoryFileSystemProvider())));
+		const fileService = createInMemoryFileService(store, Schemas.file);
 		const logger = store.add(new AhpJsonlLogger(
 			{ logsHome: URI.file('/logs'), logId: 'relay', connectionId: 'client', transport: 'webpubsub' },
 			fileService, new NullLogService(),
@@ -666,7 +1013,7 @@ suite('WebPubSubRelayTransport', () => {
 		assert.deepStrictEqual({
 			ciphertextLogged: transcript.includes('replayable-ciphertext'),
 			redacted: transcript.includes('[REDACTED]'),
-			published: socket.sentOfType('sendToGroup')[0]['data'],
+			published: socket.sentApplicationPublishes()[0]['data'],
 		}, {
 			ciphertextLogged: false,
 			redacted: true,
@@ -682,7 +1029,7 @@ suite('WebPubSubRelayTransport', () => {
 		const outbound = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} };
 		transport.send(outbound as never);
 
-		const publishes = fake.sentOfType('sendToGroup');
+		const publishes = fake.sentApplicationPublishes();
 		assert.strictEqual(publishes.length, 1);
 		assert.deepStrictEqual(
 			{ group: publishes[0]['group'], dataType: publishes[0]['dataType'], noEcho: publishes[0]['noEcho'], data: publishes[0]['data'] },
@@ -700,7 +1047,7 @@ suite('WebPubSubRelayTransport', () => {
 		for (const id of [1, 2]) {
 			transport.send({ jsonrpc: '2.0', id, method: 'ping', params: {} });
 		}
-		const publishes = fake.sentOfType('sendToGroup');
+		const publishes = fake.sentApplicationPublishes();
 		await timeout(29_999);
 		fake.emit({ type: 'ack', ackId: publishes[1]['ackId'], success: false, error: { name: 'Duplicate' } });
 		fake.emit({ type: 'ack', ackId: publishes[0]['ackId'], success: true });
@@ -716,14 +1063,18 @@ suite('WebPubSubRelayTransport', () => {
 			open,
 			errors,
 			messages,
-			publishes: fake.sentOfType('sendToGroup').length,
+			publishes: fake.sentApplicationPublishes().length,
 		}, { open: true, errors: [], messages: [], publishes: 2 });
 	}));
 
 	test('fails once on a rejected publish even while unrelated host requests succeed', async () => {
 		const fake = new FakeWebSocket();
 		const errors: unknown[] = [];
-		const transport = createTransport(fake, { onProtocolError: error => errors.push(error) });
+		const warnings: string[] = [];
+		const logService = new class extends NullLogService {
+			override warn(message: string): void { warnings.push(message); }
+		}();
+		const transport = createTransport(fake, { onProtocolError: error => errors.push(error) }, logService);
 		await connectHandshake(transport, fake);
 		let closes = 0;
 		const received: ProtocolMessage[] = [];
@@ -731,11 +1082,11 @@ suite('WebPubSubRelayTransport', () => {
 		store.add(transport.onMessage(message => received.push(message)));
 		transport.send({ jsonrpc: '2.0', id: 1, method: 'createSession', params: {} });
 		transport.send({ jsonrpc: '2.0', id: 2, method: 'ping', params: {} });
-		const publishes = fake.sentOfType('sendToGroup');
+		const publishes = fake.sentApplicationPublishes();
 		fake.emit({ type: 'ack', ackId: publishes[1]['ackId'], success: true });
 		const pong = { jsonrpc: '2.0', id: 2, result: null };
 		fake.emitGroupMessage(1, { kind: 'message', data: pong });
-		fake.emit({ type: 'ack', ackId: publishes[0]['ackId'], success: false, error: { name: 'Forbidden' } });
+		fake.emit({ type: 'ack', ackId: publishes[0]['ackId'], success: false, error: { name: 'Forbidden', message: 'Permission denied; token=private-token' } });
 		fake.emit({ type: 'ack', ackId: publishes[0]['ackId'], success: false });
 		fake.emitClose();
 
@@ -744,13 +1095,15 @@ suite('WebPubSubRelayTransport', () => {
 			socketClosed: fake.closed,
 			closes,
 			errors,
+			warnings: warnings.map(message => message.slice(message.indexOf('protocol error'))),
 			received,
-			publishes: fake.sentOfType('sendToGroup').length,
+			publishes: fake.sentApplicationPublishes().length,
 		}, {
 			open: false,
 			socketClosed: true,
 			closes: 1,
-			errors: [new Error('WPS publish failed')],
+			errors: [new Error('WPS publish failed: Permission denied; token=[redacted]')],
+			warnings: ['protocol error; kind=publish rejected: Error: WPS publish failed: Permission denied; token=[redacted]'],
 			received: [pong],
 			publishes: 2,
 		});
@@ -763,7 +1116,7 @@ suite('WebPubSubRelayTransport', () => {
 			const transport = createTransport(fake, { onProtocolError: error => errors.push(error) });
 			await connectHandshake(transport, fake);
 			transport.send({ jsonrpc: '2.0', id: 1, result: 'x'.repeat(DEFAULT_MAX_CHUNK_BYTES) });
-			const publishes = fake.sentOfType('sendToGroup');
+			const publishes = fake.sentApplicationPublishes();
 			assert.ok(publishes.length > 1);
 			for (const [index, frame] of Array.from(publishes.entries()).reverse()) {
 				fake.emit(index === 0
@@ -778,7 +1131,7 @@ suite('WebPubSubRelayTransport', () => {
 				open: transport.isOpen,
 				socketClosed: fake.closed,
 				errors,
-				publishes: fake.sentOfType('sendToGroup'),
+				publishes: fake.sentApplicationPublishes(),
 			}, {
 				open: !rejected,
 				socketClosed: rejected,
@@ -794,7 +1147,7 @@ suite('WebPubSubRelayTransport', () => {
 		const connected = transport.connect();
 		fake.emit({ type: 'system', event: 'connected' });
 		transport.send({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} });
-		fake.emit({ type: 'ack', ackId: fake.sentOfType('sendToGroup')[0]['ackId'], success: false, error: { name: 'Duplicate' } });
+		fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[0]['ackId'], success: false, error: { name: 'Duplicate' } });
 		assert.strictEqual(transport.isOpen, false);
 		for (const join of fake.sentOfType('joinGroup')) {
 			fake.emit({ type: 'ack', ackId: join['ackId'], success: true });
@@ -810,7 +1163,7 @@ suite('WebPubSubRelayTransport', () => {
 		const connected = transport.connect();
 		fake.emit({ type: 'system', event: 'connected' });
 		transport.send({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} });
-		fake.emit({ type: 'ack', ackId: fake.sentOfType('sendToGroup')[0]['ackId'], success: false });
+		fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[0]['ackId'], success: false });
 		for (const join of fake.sentOfType('joinGroup')) {
 			fake.emit({ type: 'ack', ackId: join['ackId'], success: true });
 		}
@@ -830,7 +1183,7 @@ suite('WebPubSubRelayTransport', () => {
 		let closes = 0;
 		store.add(transport.onClose(() => closes++));
 		transport.send({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} });
-		const publish = fake.sentOfType('sendToGroup')[0];
+		const publish = fake.sentApplicationPublishes()[0];
 		transport.dispose();
 		fake.emit({ type: 'ack', ackId: publish['ackId'], success: false });
 
@@ -842,7 +1195,7 @@ suite('WebPubSubRelayTransport', () => {
 			override send(data: string): void {
 				super.send(data);
 				const frame: { type: string } = JSON.parse(data);
-				if (frame.type === 'sendToGroup') {
+				if (frame.type === 'sendToGroup' && (JSON.parse(data) as { data: { kind: string } }).data.kind !== 'capabilities') {
 					throw new Error('Socket write failed');
 				}
 			}
@@ -852,7 +1205,7 @@ suite('WebPubSubRelayTransport', () => {
 		await connectHandshake(transport, fake);
 		const message: JsonRpcRequest = { jsonrpc: '2.0', id: 1, method: 'ping', params: {} };
 		assert.throws(() => transport.send(message), /Socket write failed/);
-		fake.emit({ type: 'ack', ackId: fake.sentOfType('sendToGroup')[0]['ackId'], success: false });
+		fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[0]['ackId'], success: false });
 		await timeout(30_001);
 
 		const open = transport.isOpen;
@@ -873,7 +1226,7 @@ suite('WebPubSubRelayTransport', () => {
 		for (const id of [2, 3]) {
 			await timeout(10_000);
 			transport.send({ jsonrpc: '2.0', id, method: 'ping', params: {} });
-			fake.emit({ type: 'ack', ackId: fake.sentOfType('sendToGroup').at(-1)!['ackId'], success: true });
+			fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes().at(-1)!['ackId'], success: true });
 			fake.emitGroupMessage(id, { kind: 'message', data: { jsonrpc: '2.0', id, result: null } });
 		}
 		await timeout(9999);
@@ -881,18 +1234,20 @@ suite('WebPubSubRelayTransport', () => {
 		const openBeforeDeadline = transport.isOpen;
 		await timeout(1);
 		const openAtDeadline = transport.isOpen;
-		fake.emit({ type: 'ack', ackId: fake.sentOfType('sendToGroup')[0]['ackId'], success: true });
+		fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[0]['ackId'], success: true });
 		fake.emitClose();
 		await timeout(30_000);
 		transport.dispose();
 
 		assert.deepStrictEqual({
 			openBeforeDeadline, openAtDeadline, closedAt, errors, received,
-			publishes: fake.sentOfType('sendToGroup').length,
+			reason: transport.closeReason,
+			publishes: fake.sentApplicationPublishes().length,
 		}, {
 			openBeforeDeadline: true,
 			openAtDeadline: false,
 			closedAt: [30_000],
+			reason: 'publishAckTimeout',
 			errors: [new Error('WPS publish acknowledgement timed out')],
 			received: [2, 3].map(id => ({ jsonrpc: '2.0', id, result: null })),
 			publishes: 4,
@@ -910,7 +1265,7 @@ suite('WebPubSubRelayTransport', () => {
 		await timeout(10_000);
 		transport.send({ jsonrpc: '2.0', id: 2, method: 'ping', params: {} });
 		await timeout(15_000);
-		fake.emit({ type: 'ack', ackId: fake.sentOfType('sendToGroup')[0]['ackId'], success: true });
+		fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[0]['ackId'], success: true });
 		await timeout(14_999);
 		const openBeforeDeadline = transport.isOpen;
 		await timeout(1);
@@ -960,7 +1315,7 @@ suite('WebPubSubRelayTransport', () => {
 			const transport = createTransport(fake, { onProtocolError: error => errors.push(error) });
 			await connectHandshake(transport, fake);
 			transport.send({ jsonrpc: '2.0', id: 1, result: 'x'.repeat(DEFAULT_MAX_CHUNK_BYTES) });
-			const publishes = fake.sentOfType('sendToGroup');
+			const publishes = fake.sentApplicationPublishes();
 			assert.ok(publishes.length > 1);
 			const missing = missingChunk === 'first' ? publishes[0] : publishes.at(-1)!;
 			for (const publish of publishes) {
@@ -972,7 +1327,7 @@ suite('WebPubSubRelayTransport', () => {
 			const open = transport.isOpen;
 			transport.dispose();
 
-			assert.deepStrictEqual({ open, errors, publishes: fake.sentOfType('sendToGroup') }, {
+			assert.deepStrictEqual({ open, errors, publishes: fake.sentApplicationPublishes() }, {
 				open: false,
 				errors: [new Error('WPS publish acknowledgement timed out')],
 				publishes,
@@ -994,7 +1349,7 @@ suite('WebPubSubRelayTransport', () => {
 				switch (ending) {
 					case 'close': fake.emitClose(); break;
 					case 'error': fake.emitError(); break;
-					case 'rejection': fake.emit({ type: 'ack', ackId: fake.sentOfType('sendToGroup')[0]['ackId'], success: false }); break;
+					case 'rejection': fake.emit({ type: 'ack', ackId: fake.sentApplicationPublishes()[0]['ackId'], success: false }); break;
 					case 'dispose': transport.dispose(); break;
 				}
 				await timeout(60_000);
@@ -1029,12 +1384,30 @@ suite('WebPubSubRelayTransport', () => {
 		const transport = createTransport(fake);
 		await connectHandshake(transport, fake);
 
-		let closes = 0;
-		store.add(transport.onClose(() => closes++));
+		const reasons: (typeof transport.closeReason)[] = [];
+		store.add(transport.onClose(() => reasons.push(transport.closeReason)));
 		fake.emitClose();
 		fake.emitError();
 
-		assert.strictEqual(closes, 1);
+		assert.deepStrictEqual(reasons, ['socketClose']);
+	});
+
+	test('distinguishes socket errors from intentional disposal and ignores late socket callbacks', async () => {
+		const reasons = [];
+		for (const disposed of [false, true]) {
+			const fake = new FakeWebSocket();
+			const transport = createTransport(fake);
+			await connectHandshake(transport, fake);
+			let closes = 0;
+			store.add(transport.onClose(() => closes++));
+			if (disposed) {
+				transport.dispose();
+			}
+			fake.emitError();
+			fake.emitClose(1008, 'private remote text');
+			reasons.push({ closes, reason: transport.closeReason });
+		}
+		assert.deepStrictEqual(reasons, [{ closes: 1, reason: 'socketError' }, { closes: 0, reason: undefined }]);
 	});
 
 	test('throws when sending after dispose', () => {
@@ -1071,6 +1444,6 @@ suite('WebPubSubRelayTransport', () => {
 		staleMessage?.({ data: '{}' });
 		transport.dispose();
 		staleMessage?.({ data: '{}' });
-		assert.deepStrictEqual({ frames, parseErrors: errors.length }, { frames: 7, parseErrors: 2 });
+		assert.deepStrictEqual({ frames, parseErrors: errors.length }, { frames: 8, parseErrors: 2 });
 	});
 });

@@ -516,12 +516,12 @@
 				"git": {
 					"name": "nodejs",
 					"repositoryUrl": "https://github.com/nodejs/node",
-					"commitHash": "955266bfdd854cd280dffd47548673914484e4c0",
-					"tag": "24.21.0"
+					"commitHash": "e63cab040c09d43ceef8cb35508c40044614e906",
+					"tag": "24.22.3"
 				}
 			},
 			"isOnlyProductionDependency": true,
-			"version": "24.21.0"
+			"version": "24.22.3"
 		},
 		{
 			"component": {
@@ -529,13 +529,13 @@
 				"git": {
 					"name": "electron",
 					"repositoryUrl": "https://github.com/electron/electron",
-					"commitHash": "ddb762f50fbd70384d0385302697e60ada549024",
-					"tag": "43.7.7"
+					"commitHash": "103de7dfab40fffa4fd898612c2b0ef5a839bfff",
+					"tag": "43.8.13"
 				}
 			},
 			"isOnlyProductionDependency": true,
 			"license": "MIT",
-			"version": "43.7.7"
+			"version": "43.8.13"
 		},
 		{
 			"component": {

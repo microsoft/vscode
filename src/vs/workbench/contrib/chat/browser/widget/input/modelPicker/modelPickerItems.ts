@@ -13,14 +13,6 @@ import { ICommandService } from '../../../../../../../platform/commands/common/c
 import { ChatEntitlement, IChatEntitlementService, isProUser } from '../../../../../../services/chat/common/chatEntitlementService.js';
 import { MANAGE_CHAT_COMMAND_ID } from '../../../../common/constants.js';
 import { IModelControlEntry, ILanguageModelChatMetadataAndIdentifier, IModelsControlManifest } from '../../../../common/languageModels.js';
-import { buildFlatModelItems, buildGroupedModelItems, buildUnavailableStateItems, RESTRICTED_MODE_TRUST_ACTION_ID, SETUP_REQUIRED_SIGN_IN_ACTION_ID } from './modelPickerItemSections.js';
-import type { IBuildModelPickerItemsOptions } from './modelPickerItemTypes.js';
-import { filterModelPickerControlModelsForEntitlement, filterModelPickerModelsForEntitlement } from './modelPickerPresentation.js';
-
-export type { IBuildModelPickerItemsOptions } from './modelPickerItemTypes.js';
-export { ModelPickerSection } from './modelPickerItemSections.js';
-
-const PICKER_COMMAND_ACTION_IDS: ReadonlySet<string> = new Set([RESTRICTED_MODE_TRUST_ACTION_ID, SETUP_REQUIRED_SIGN_IN_ACTION_ID]);
 
 export function getControlModelsForEntitlement(manifest: IModelsControlManifest, entitlement: ChatEntitlement): IStringDictionary<IModelControlEntry> {
 	return isProUser(entitlement) && entitlement !== ChatEntitlement.EDU ? manifest.paid : manifest.free;
@@ -78,53 +70,36 @@ export function createManageModelsAction(commandService: ICommandService, sessio
 	};
 }
 
-/** Builds the ordered model picker sections for the current presentation state. */
-export function buildModelPickerItems(options: IBuildModelPickerItemsOptions): IActionListItem<IActionWidgetDropdownAction>[] {
-	const pickerOptions = {
-		...options,
-		models: filterModelPickerModelsForEntitlement(options.models, options.chatEntitlementService.entitlement, options.languageModelsService),
-		controlModels: filterModelPickerControlModelsForEntitlement(options.controlModels, options.models, options.chatEntitlementService.entitlement, options.languageModelsService),
-	};
-	const unavailableItems = buildUnavailableStateItems(pickerOptions);
-	if (unavailableItems) {
-		return unavailableItems;
-	}
-	return pickerOptions.presentation.useGroupedModelPicker
-		? buildGroupedModelItems(pickerOptions)
-		: buildFlatModelItems(pickerOptions);
-}
+/** The row that starts a new model router. It runs a command, where the rows around it are choices of a model. */
+export const NEW_MODEL_ROUTER_ACTION_ID = 'chat.modelPicker.newRouter';
 
 export function getModelPickerAccessibilityProvider(isSearch = false, multiple = false) {
+	const isCommand = (element: IActionListItem<IActionWidgetDropdownAction>) => !!element.isSectionToggle || element.item?.id === NEW_MODEL_ROUTER_ACTION_ID;
 	return {
 		getAriaLabel(element: IActionListItem<IActionWidgetDropdownAction>) {
 			if (element.kind !== ActionListItemKind.Action) {
-				return element.additionalBadges?.length
-					? [element.label, ...element.additionalBadges.map(badge => badge.label)].join(', ')
-					: null;
+				return [element.label, element.detail, ...(element.additionalBadges?.map(badge => badge.label) ?? [])].filter(Boolean).join(', ') || null;
 			}
 			const description = element.ariaDescription ?? (typeof element.description === 'string' ? element.description : element.description?.value);
 			const currentModel = isSearch && element.item?.checked ? (multiple ? localize('chat.modelPicker.selectedModel', "Selected") : localize('chat.modelPicker.currentModel', "Current model")) : undefined;
 			return [element.label, element.badge, ...(element.additionalBadges?.map(badge => badge.label) ?? []), description, currentModel].filter((part): part is string => !!part).join(', ');
 		},
 		isChecked(element: IActionListItem<IActionWidgetDropdownAction>) {
-			if (isSearch || element.isSectionToggle) {
+			if (isSearch || isCommand(element)) {
 				return undefined;
 			}
-			if (element.kind === ActionListItemKind.Action && !(element.item?.id && PICKER_COMMAND_ACTION_IDS.has(element.item.id))) {
-				return !!element.item?.checked;
-			}
-			return undefined;
+			return element.kind === ActionListItemKind.Action ? !!element.item?.checked : undefined;
 		},
 		getRole: (element: IActionListItem<IActionWidgetDropdownAction>) => {
 			if (isSearch) {
 				return element.kind === ActionListItemKind.Action ? 'option' : 'separator';
 			}
-			if (element.isSectionToggle) {
+			if (isCommand(element)) {
 				return 'menuitem';
 			}
 			switch (element.kind) {
 				case ActionListItemKind.Action:
-					return element.item?.id && PICKER_COMMAND_ACTION_IDS.has(element.item.id) ? 'menuitem' : multiple ? 'menuitemcheckbox' : 'menuitemradio';
+					return multiple ? 'menuitemcheckbox' : 'menuitemradio';
 				case ActionListItemKind.Separator:
 				default:
 					return 'separator';

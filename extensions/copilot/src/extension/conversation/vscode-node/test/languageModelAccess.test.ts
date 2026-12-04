@@ -18,6 +18,7 @@ import { CopilotChatEndpoint } from '../../../../platform/endpoint/node/copilotC
 import { IEnvService } from '../../../../platform/env/common/envService';
 import { IVSCodeExtensionContext } from '../../../../platform/extContext/common/extensionContext';
 import { IChatEndpoint } from '../../../../platform/networking/common/networking';
+import { IResponseDelta } from '../../../../platform/networking/common/fetch';
 import { ITestingServicesAccessor } from '../../../../platform/test/node/services';
 import { TokenizerType } from '../../../../util/common/tokenizer';
 import { DeferredPromise, raceTimeout } from '../../../../util/vs/base/common/async';
@@ -143,6 +144,64 @@ suite('CopilotLanguageModelWrapper', () => {
 			assert.ok(usagePart, 'expected a usage data part to be reported');
 			const decoded = JSON.parse(new TextDecoder().decode(usagePart.data));
 			assert.deepStrictEqual(decoded, expectedUsage);
+		});
+	});
+
+	suite('reasoning done marker', () => {
+		let wrapper: CopilotLanguageModelWrapper;
+		let endpoint: IChatEndpoint;
+		let fetcher: IChatMLFetcher;
+		setup(async () => {
+			createAccessor();
+			fetcher = accessor.get(IChatMLFetcher);
+			endpoint = await accessor.get(IEndpointProvider).getChatEndpoint('copilot-utility');
+			wrapper = instaService.createInstance(CopilotLanguageModelWrapper);
+		});
+
+		test('text sharing a delta with the last reasoning chunk is not split by the marker', async () => {
+			const deltas: IResponseDelta[] = [
+				{ text: '', thinking: { text: 'Plan' } },
+				// An OpenAI-compatible endpoint can send the last reasoning chunk and the first text chunk together.
+				{ text: 'Verif', thinking: { text: ' the fix.' } },
+				{ text: 'ying the fix' },
+			];
+			fetcher.fetchOne = async options => {
+				let text = '';
+				for (const delta of deltas) {
+					text += delta.text;
+					await options.finishedCb?.(text, 0, delta);
+				}
+				return {
+					type: ChatFetchResponseType.Success,
+					requestId: 'test-request-id',
+					serverRequestId: 'test-server-request-id',
+					usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, prompt_tokens_details: { cached_tokens: 0 } },
+					value: text,
+					resolvedModel: 'test-model'
+				};
+			};
+
+			const reportedParts: vscode.LanguageModelResponsePart2[] = [];
+			await wrapper.provideLanguageModelResponse(
+				endpoint,
+				[vscode.LanguageModelChatMessage.User('hello')],
+				{ requestInitiator: 'unknown', toolMode: vscode.LanguageModelChatToolMode.Auto },
+				vscode.extensions.all[0].id,
+				{ report: part => reportedParts.push(part) },
+				CancellationToken.None
+			);
+
+			assert.deepStrictEqual(reportedParts
+				.filter(part => !(part instanceof vscode.LanguageModelDataPart))
+				.map(part => part instanceof vscode.LanguageModelThinkingPart
+					? { thinking: part.value, done: part.metadata?.vscode_reasoning_done }
+					: (part as vscode.LanguageModelTextPart).value), [
+				{ thinking: 'Plan', done: undefined },
+				{ thinking: ' the fix.', done: undefined },
+				{ thinking: '', done: true },
+				'Verif',
+				'ying the fix',
+			]);
 		});
 	});
 
@@ -479,7 +538,7 @@ suite('LanguageModelAccess model info', () => {
 			getEmbeddingsEndpoint: async () => { throw new Error('Not implemented in test'); },
 		} as unknown as IEndpointProvider);
 		const accessor = testingServiceCollection.createTestingAccessor();
-		autoPickerEndpoint.complete(accessor.get(IInstantiationService).createInstance(AutoChatEndpoint, lunaEndpoint, '', 0, { low: 0, high: 0 }));
+		autoPickerEndpoint.complete(accessor.get(IInstantiationService).createInstance(AutoChatEndpoint, lunaEndpoint, '', 0, { low: 0, high: 0 }, undefined));
 		const extensionContext = accessor.get(IVSCodeExtensionContext);
 		const version = accessor.get(IEnvService).getVersion();
 		await extensionContext.globalState.update('lmBaseCount/gpt-5.4-nano', { extensionVersion: version, baseCount: 0 });
@@ -659,15 +718,18 @@ suite('reasoning effort schema', () => {
 		assert.strictEqual(pickDefaultReasoningEffort(['low', 'medium', 'high'], 'claude-sonnet-4'), 'high');
 	});
 
-	test('claude-opus-5.5 prefers medium when available', () => {
+	test('claude-opus-5.5 and claude-haiku-5.5 prefer medium when available', () => {
 		assert.deepStrictEqual(
-			['claude-opus-5.5', 'claude-opus-5-5', 'claude-opus-5'].map(family => pickDefaultReasoningEffort(['low', 'medium', 'high'], family)),
-			['medium', 'medium', 'high']
+			['claude-opus-5.5', 'claude-opus-5-5', 'claude-haiku-5.5', 'claude-sonnet-5.5', 'claude-opus-5', 'claude-fable-5.1', 'claude-opus-5.55'].map(family => pickDefaultReasoningEffort(['low', 'medium', 'high'], family)),
+			['medium', 'medium', 'medium', 'high', 'high', 'high', 'high']
 		);
 	});
 
-	test('Kimi K3 prefers high when available', () => {
-		assert.strictEqual(pickDefaultReasoningEffort(['low', 'high', 'max'], 'kimi-k3'), 'high');
+	test('Kimi K3 and newer prefer high when available', () => {
+		assert.deepStrictEqual(
+			['kimi-k2.7-code', 'kimi-k3', 'kimi-k3.5', 'kimi-k4'].map(family => pickDefaultReasoningEffort(['low', 'high', 'max'], family)),
+			['low', 'high', 'high', 'high']
+		);
 	});
 
 	test('non-claude family prefers medium when available', () => {
@@ -691,12 +753,6 @@ suite('reasoning effort schema', () => {
 		assert.strictEqual(prop.default, 'low', 'expected first advertised level, never undefined');
 		assert.deepStrictEqual(prop.enum, ['low', 'high']);
 		assert.strictEqual(prop.group, 'navigation');
-	});
-
-	test('buildReasoningEffortSchemaProperty honors a default override only when advertised', () => {
-		assert.strictEqual(buildReasoningEffortSchemaProperty(['low', 'medium', 'high'], 'claude-opus-4.5', 'medium').default, 'medium');
-		assert.strictEqual(buildReasoningEffortSchemaProperty(['low', 'high'], 'claude-opus-4.5', 'medium').default, 'high');
-		assert.strictEqual(buildReasoningEffortSchemaProperty(['low', 'medium', 'high'], 'claude-opus-4.5', undefined).default, 'high');
 	});
 });
 

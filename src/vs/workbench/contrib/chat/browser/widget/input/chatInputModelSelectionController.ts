@@ -52,10 +52,12 @@ export interface IChatInputModelSelectionRuntime {
 	// -- only for surfaces that have them
 	/** Whether this session type's models are still loading, so defaulting would pick over them. */
 	readonly isAwaitingSessionModels?: (sessionType: string) => boolean;
+	/** Whether a model the pool does not offer is gone for good rather than not yet published. */
+	readonly isModelAbsenceConclusive?: (modelId: string) => boolean;
 	/** Omitted by a surface that drives reconciliation itself rather than being notified. */
 	readonly subscribeToModelChanges?: (listener: () => void) => IDisposable;
 	/** Omitted by a surface with no per-model configuration to restore. */
-	readonly restoreModelConfiguration?: (modelId: string, configuration: Record<string, unknown> | undefined) => void;
+	readonly restoreModelConfiguration?: (modelId: string, configuration: Record<string, unknown> | undefined, persist?: boolean) => void;
 }
 
 /** One caller's request waiting for its model to publish. Not the conversation's intended model. */
@@ -73,6 +75,8 @@ export class ChatInputModelSelectionController extends Disposable {
 	private readonly _onDidChangeUserSelectedModel = this._register(new Emitter<{ readonly fromModelId: string; readonly toModelId: string }>());
 	readonly onDidChangeUserSelectedModel = this._onDidChangeUserSelectedModel.event;
 	private _selectionReason: ModelSelectionReason | undefined;
+	/** The model {@link currentModel} is shown in place of, see {@link applyEquivalentSelection}. */
+	private _equivalentOf: string | undefined;
 	private _pendingProgrammaticSelection: IPendingProgrammaticSelection | undefined;
 
 	constructor(
@@ -94,6 +98,7 @@ export class ChatInputModelSelectionController extends Disposable {
 	/** Drops what spoke for the outgoing conversation, so it is not read as the incoming one's. */
 	beginConversationSwitch(): void {
 		this._selectionReason = undefined;
+		this._equivalentOf = undefined;
 		this._clearPendingProgrammaticSelection();
 	}
 
@@ -119,32 +124,37 @@ export class ChatInputModelSelectionController extends Disposable {
 		rollbackOnError = false,
 	): void {
 		if (!isUserAction) {
-			this._display(model);
-			apply();
+			if (this._display(model)) {
+				apply();
+			}
 			return;
 		}
 		this._clearPendingProgrammaticSelection();
 		const previousModel = this._currentModel.get();
 		const previousReason = this._selectionReason;
 		const previousRememberedSelection = this._intendedModel;
-		this._currentModel.set(model, undefined);
 		this._selectionReason = ModelSelectionReason.UserSelection;
 		this._remember({ modelId: model.identifier, model, reason: ModelSelectionReason.UserSelection });
 		this._diagnostics.report('explicit-selection', { model: model.identifier }, 'info');
-		try {
-			apply();
-			this._diagnostics.report('explicit-selection-applied', { model: model.identifier }, 'info');
-		} catch (error) {
-			if (rollbackOnError) {
-				this._currentModel.set(previousModel, undefined);
-				this._selectionReason = previousReason;
-				this._remember(previousRememberedSelection);
+		if (this._display(model)) {
+			try {
+				apply();
+				if (this._stillShown(model)) {
+					this._diagnostics.report('explicit-selection-applied', { model: model.identifier }, 'info');
+				}
+			} catch (error) {
+				if (rollbackOnError) {
+					this._currentModel.set(previousModel, undefined);
+					this._selectionReason = previousReason;
+					this._remember(previousRememberedSelection);
+				}
+				this._diagnostics.report('explicit-selection-failed', { model: model.identifier, error: String(error) }, 'error');
+				throw error;
 			}
-			this._diagnostics.report('explicit-selection-failed', { model: model.identifier, error: String(error) }, 'error');
-			throw error;
 		}
-		if (previousModel && previousModel.identifier !== model.identifier) {
-			this._onDidChangeUserSelectedModel.fire({ fromModelId: previousModel.identifier, toModelId: model.identifier });
+		const selectedModel = this._currentModel.get();
+		if (previousModel && selectedModel && previousModel.identifier !== selectedModel.identifier) {
+			this._onDidChangeUserSelectedModel.fire({ fromModelId: previousModel.identifier, toModelId: selectedModel.identifier });
 		}
 	}
 
@@ -152,6 +162,22 @@ export class ChatInputModelSelectionController extends Disposable {
 		this._clearPendingProgrammaticSelection();
 		this._remember({ modelId: model.identifier, model, reason: ModelSelectionReason.ProgrammaticSelection });
 		this._applyModel(model, ModelSelectionReason.ProgrammaticSelection);
+	}
+
+	/**
+	 * Shows `model` as the current selection presented differently (the picker shows HydraFusion as
+	 * Fusion at High). The selection keeps its reason, so a fallback stays a fallback, and
+	 * the conversation's intended model moves only if it was the model being re-presented.
+	 */
+	applyEquivalentSelection(model: ILanguageModelChatMetadataAndIdentifier): void {
+		const currentModel = this._currentModel.get();
+		const intended = this._intendedModel;
+		if (intended && currentModel && intended.modelId === currentModel.identifier) {
+			this._remember({ modelId: model.identifier, model, reason: intended.reason });
+		}
+		this._diagnostics.report('equivalent-selection', { model: model.identifier, replaces: currentModel?.identifier, reason: this._selectionReason }, 'info');
+		this._applyModel(model, this._selectionReason);
+		this._equivalentOf = currentModel?.identifier;
 	}
 
 	requestProgrammaticSelection(
@@ -185,17 +211,21 @@ export class ChatInputModelSelectionController extends Disposable {
 			this._remember(rememberedModelId ? { modelId: rememberedModelId, reason: ModelSelectionReason.Remembered } : undefined);
 		}
 		const resolveSelection = (): InitialModelSelectionResult => {
-			const configuredModelValue = this._runtime.getConfiguredModelValue();
 			const models = this._pool();
-			// `chat.defaultModel` seeds new conversations only; a conversation with history keeps
-			// the model it was started with.
-			const configuredModel = this._runtime.isEmpty() ? resolveConfiguredModel(configuredModelValue, models) : undefined;
-			const resolution = resolveModelIdentifier(models, rememberedModelId, false);
+			const configuredModel = this._configuredModel(models);
+			let resolution = resolveModelIdentifier(models, rememberedModelId, false);
+			if (resolution.kind === 'pending' && this._runtime.isModelAbsenceConclusive?.(resolution.identifier)) {
+				resolution = { kind: 'unavailable', identifier: resolution.identifier };
+			}
 			return resolveInitialModelSelection({
-				configuredModel,
+				// `chat.defaultModel` seeds new conversations only; a conversation with history keeps
+				// the model it was started with.
+				configuredModel: this._runtime.isEmpty() ? configuredModel : undefined,
 				desiredModelResolution: resolution,
 				desiredReason: ModelSelectionReason.Remembered,
-				fallbackModel: this._defaultModel(models),
+				// Unless that model is gone for good. The default only stands in for it then, so the
+				// model is still reclaimed should it come back.
+				fallbackModel: (resolution.kind === 'unavailable' ? configuredModel : undefined) ?? this._defaultModel(models),
 				fallbackReason: ModelSelectionReason.FirstAvailable,
 			});
 		};
@@ -215,13 +245,6 @@ export class ChatInputModelSelectionController extends Disposable {
 		}
 	}
 
-	/** Takes the default and forgets the preference it overrides, which would otherwise come back. */
-	resetToDefault(sessionType = this._runtime.getCurrentSessionType()): void {
-		this._clearPendingProgrammaticSelection();
-		this._remember(undefined);
-		this.selectDefault(sessionType);
-	}
-
 	ensureCurrentModelSupported(): void {
 		const currentModel = this._currentModel.get();
 		const sessionType = this._runtime.getCurrentSessionType();
@@ -233,7 +256,13 @@ export class ChatInputModelSelectionController extends Disposable {
 			willReset,
 		}, willReset ? 'info' : 'debug');
 		if (willReset) {
-			this.selectDefault(sessionType);
+			const equivalent = this._equivalentModel(currentModel, models);
+			if (equivalent) {
+				// The same model as this pool publishes it, so whoever chose it still has.
+				this._applyModel(equivalent, this._selectionReason);
+			} else {
+				this.selectDefault(sessionType);
+			}
 		}
 	}
 
@@ -242,7 +271,7 @@ export class ChatInputModelSelectionController extends Disposable {
 			return;
 		}
 		const models = this._pool(sessionType);
-		const configuredModel = resolveConfiguredModel(this._runtime.getConfiguredModelValue(), models);
+		const configuredModel = this._configuredModel(models);
 		const defaultModel = configuredModel ?? this._defaultModel(models);
 		this._diagnostics.report('select-default', {
 			configuredModel: configuredModel?.identifier,
@@ -274,7 +303,12 @@ export class ChatInputModelSelectionController extends Disposable {
 		if (!this._runtime.isEmpty() || claimedByConversation) {
 			return undefined;
 		}
-		return resolveConfiguredModel(this._runtime.getConfiguredModelValue(), this._pool());
+		return this._configuredModel(this._pool());
+	}
+
+	private _configuredModel(models: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelChatMetadataAndIdentifier | undefined {
+		return models.find(model => model.metadata.managedModelDefaults?.model)
+			?? resolveConfiguredModel(this._runtime.getConfiguredModelValue(), models);
 	}
 
 	applyConfiguredDefault(): boolean {
@@ -282,7 +316,7 @@ export class ChatInputModelSelectionController extends Disposable {
 		if (!configuredModel) {
 			return false;
 		}
-		if (configuredModel.identifier === this._currentModel.get()?.identifier) {
+		if (this._isSelected(configuredModel.identifier)) {
 			if (this._selectionReason !== ModelSelectionReason.ConfiguredDefault) {
 				this._selectionReason = ModelSelectionReason.ConfiguredDefault;
 				return true;
@@ -307,11 +341,11 @@ export class ChatInputModelSelectionController extends Disposable {
 			return;
 		}
 		const reconciledCurrentModel = this._currentModel.get();
-		const declaredDefault = this._runtime.getDeclaredDefaultModel(models);
+		const declaredDefault = this._declaredDefaultModel(models);
 		if (this._runtime.isEmpty()
 			&& this._selectionReason === ModelSelectionReason.FirstAvailable
 			&& declaredDefault
-			&& reconciledCurrentModel?.identifier !== declaredDefault.identifier) {
+			&& !this._isSelected(declaredDefault.identifier)) {
 			// Still the first thing on offer, only now the pool has said which that is.
 			this._applyModel(declaredDefault, ModelSelectionReason.FirstAvailable);
 			return;
@@ -354,7 +388,7 @@ export class ChatInputModelSelectionController extends Disposable {
 		}
 		this._diagnostics.report('restore-remembered-model', { model: model.identifier, remembered: remembered.modelId, reason: remembered.reason }, 'info');
 		if (exact && remembered.configuration) {
-			this._runtime.restoreModelConfiguration?.(remembered.modelId, remembered.configuration);
+			this._runtime.restoreModelConfiguration?.(remembered.modelId, remembered.configuration, !remembered.configurationIsTransient);
 		}
 		this._applyModel(model, remembered.reason);
 		return true;
@@ -368,6 +402,7 @@ export class ChatInputModelSelectionController extends Disposable {
 		conversationKey: string,
 		isRemoteEdit = false,
 		restoredAs: RestoredModelReason = ModelSelectionReason.SessionRestore,
+		configurationIsTransient = false,
 	): void {
 		// Ignore a late sync for a conversation this input has left. Not yet bound is not "left".
 		const boundConversationKey = this._runtime.getBoundConversationKey();
@@ -405,13 +440,13 @@ export class ChatInputModelSelectionController extends Disposable {
 			action: syncResult.action,
 		}, syncResult.action === 'keep' ? 'debug' : 'info');
 		if (syncResult.action === 'apply' || syncResult.action === 'keep') {
-			this._applySessionRestore(desiredModel, syncResult.action === 'apply', modelConfiguration, restoredAs, keepsAwaitedModel);
+			this._applySessionRestore(desiredModel, syncResult.action === 'apply', modelConfiguration, restoredAs, keepsAwaitedModel, configurationIsTransient);
 			return;
 		}
 
 		// Not published yet. Remember it and show the nearest thing until it arrives.
 		if (!keepsAwaitedModel) {
-			this._rememberOnBoundConversation(desiredModel, modelConfiguration, conversationKey, restoredAs);
+			this._rememberOnBoundConversation(desiredModel, modelConfiguration, conversationKey, restoredAs, configurationIsTransient);
 		}
 		this._clearPendingProgrammaticSelection();
 		const pool = this._pool(sessionType);
@@ -469,9 +504,30 @@ export class ChatInputModelSelectionController extends Disposable {
 	 * on offer — but never a billable stand-in for a model the conversation is still awaiting.
 	 */
 	private _defaultModel(models: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelChatMetadataAndIdentifier | undefined {
-		return this._runtime.getDeclaredDefaultModel(models)
+		return this._declaredDefaultModel(models)
 			?? models.find(model => !isByokModel(model.metadata))
 			?? (this.isAwaitingRememberedModel() ? undefined : models[0]);
+	}
+
+	/**
+	 * The default the pool declares. A session type's own pool can declare none, so it takes the
+	 * default regular chat declares, as the pool publishes it, rather than whichever model sorts first.
+	 */
+	private _declaredDefaultModel(models: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelChatMetadataAndIdentifier | undefined {
+		const declaredDefault = this._runtime.getDeclaredDefaultModel(models);
+		if (declaredDefault || !models.some(model => model.metadata.targetChatSessionType)) {
+			return declaredDefault;
+		}
+		const generalModels = this._runtime.getAllModels().filter(model => !model.metadata.targetChatSessionType);
+		return findBestMatchingModel(this._runtime.getDeclaredDefaultModel(generalModels), models);
+	}
+
+	/** `model` as another identifier in `models` publishes it, when this surface can run it. */
+	private _equivalentModel(
+		model: ILanguageModelChatMetadataAndIdentifier | undefined,
+		models: readonly ILanguageModelChatMetadataAndIdentifier[],
+	): ILanguageModelChatMetadataAndIdentifier | undefined {
+		return findBestMatchingModel(model, models.filter(candidate => candidate.identifier !== model?.identifier && this._runtime.isModelSupportedHere(candidate)));
 	}
 
 	/** The models selectable for the bound session right now. */
@@ -485,11 +541,12 @@ export class ChatInputModelSelectionController extends Disposable {
 		configuration: Record<string, unknown> | undefined,
 		conversationKey: string,
 		restoredAs: RestoredModelReason,
+		configurationIsTransient: boolean,
 	): void {
 		if (this._runtime.getBoundConversationKey() !== conversationKey) {
 			return;
 		}
-		this._remember({ modelId: model.identifier, model, reason: restoredAs, configuration });
+		this._remember({ modelId: model.identifier, model, reason: restoredAs, configuration, configurationIsTransient });
 	}
 
 	revalidateForSessionType(initialize: () => void): void {
@@ -519,14 +576,15 @@ export class ChatInputModelSelectionController extends Disposable {
 		configuration: Record<string, unknown> | undefined,
 		restoredAs: RestoredModelReason,
 		keepsAwaitedModel = false,
+		configurationIsTransient = false,
 	): void {
 		this._clearPendingProgrammaticSelection();
 		this._selectionReason = restoredAs;
 		if (!keepsAwaitedModel) {
-			this._remember({ modelId: model.identifier, model, reason: restoredAs, configuration });
+			this._remember({ modelId: model.identifier, model, reason: restoredAs, configuration, configurationIsTransient });
 		}
 		if (configuration) {
-			this._runtime.restoreModelConfiguration?.(model.identifier, configuration);
+			this._runtime.restoreModelConfiguration?.(model.identifier, configuration, !configurationIsTransient);
 		}
 		if (applyModel) {
 			this._applyModel(model, restoredAs);
@@ -564,9 +622,32 @@ export class ChatInputModelSelectionController extends Disposable {
 		}
 	}
 
-	/** Shows `model` without touching the authority already in force. */
-	private _display(model: ILanguageModelChatMetadataAndIdentifier): void {
+	/** Shows `model`; see {@link _stillShown} for the result. */
+	private _display(model: ILanguageModelChatMetadataAndIdentifier): boolean {
+		if (model.identifier !== this._currentModel.get()?.identifier) {
+			this._equivalentOf = undefined;
+		}
 		this._currentModel.set(model, undefined);
+		return this._stillShown(model);
+	}
+
+	/** Whether `modelId` is the current model, or the one it is shown in place of. */
+	private _isSelected(modelId: string): boolean {
+		return this._currentModel.get()?.identifier === modelId || this._equivalentOf === modelId;
+	}
+
+	/**
+	 * False once something selected another model in place of `model` while it was being shown or
+	 * applied (the picker normalizes what it is shown). That selection stands, so the caller
+	 * finishes nothing on top of it.
+	 */
+	private _stillShown(model: ILanguageModelChatMetadataAndIdentifier): boolean {
+		const shown = this._currentModel.get();
+		if (shown?.identifier === model.identifier) {
+			return true;
+		}
+		this._diagnostics.report('selection-superseded', { model: model.identifier, by: shown?.identifier }, 'info');
+		return false;
 	}
 
 	/**
@@ -575,8 +656,9 @@ export class ChatInputModelSelectionController extends Disposable {
 	 */
 	private _applyModel(model: ILanguageModelChatMetadataAndIdentifier, reason: ModelSelectionReason | undefined): void {
 		this._selectionReason = reason;
-		this._display(model);
-		this._runtime.applyModel(model);
+		if (this._display(model)) {
+			this._runtime.applyModel(model);
+		}
 	}
 
 	private _reportInitialization(configuredModel: string | undefined, rememberedModel: string | undefined, selection: InitialModelSelectionResult): void {
