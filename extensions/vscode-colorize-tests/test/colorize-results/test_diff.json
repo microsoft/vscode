@@ -257,7 +257,7 @@
 	},
 	{
 		"c": "index ebf73a30be638d8d73ecf01732eede89afd918abc66020e4581ffea97d02f583..89e3c9601d5caf7cd6d585d661aeaae423c665a8d794e33313bd5d761aad1a7d 100644",
-		"t": "source.diff",
+		"t": "source.diff meta.diff.index.git",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
