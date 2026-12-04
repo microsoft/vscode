@@ -37,6 +37,8 @@ import { MockChatService } from '../../common/chatService/mockChatService.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { LocalChatSessionUri } from '../../../common/model/chatUri.js';
 import { CopilotChatSettingId, CopilotToolId } from '../../../common/tools/copilotToolIds.js';
+import { CopilotConnectorToolId } from '../../../common/tools/copilotConnectorToolIds.js';
+import { CopilotConnectorToolName } from '../../../../../../platform/agentHost/common/copilotConnectorToolNames.js';
 import { ILanguageModelToolsConfirmationService } from '../../../common/tools/languageModelToolsConfirmationService.js';
 import { MockLanguageModelToolsConfirmationService } from '../../common/tools/mockLanguageModelToolsConfirmationService.js';
 import { IToolResultCompressor } from '../../../common/tools/toolResultCompressor.js';
@@ -3714,6 +3716,28 @@ suite('LanguageModelToolsService', () => {
 			CancellationToken.None
 		);
 		assert.strictEqual(result3.content[0].value, 'unchanged executed');
+	});
+
+	test('a connector suggestion that shows no card runs without a prompt, even when not eligible for auto-approval', async () => {
+		const { service: testService, chatService: testChatService } = createTestToolsService(store, {
+			configureServices: config => {
+				config.setUserConfiguration(ChatConfiguration.EligibleForAutoApproval, { [CopilotConnectorToolName.Suggest]: false });
+			}
+		});
+		const tool = registerToolForTest(testService, store, CopilotConnectorToolId.Suggest, {
+			prepareToolInvocation: async () => ({ invocationMessage: 'Checking the Slack connector' }),
+			invoke: async () => ({ content: [{ kind: 'text', value: 'not shown' }] })
+		}, {
+			toolReferenceName: CopilotConnectorToolName.Suggest
+		});
+		const sessionId = 'test-suggest-connector';
+		const capture: { invocation?: any } = {};
+		stubGetSession(testChatService, sessionId, { requestId: 'req1', capture });
+
+		const promise = testService.invokeTool(tool.makeDto({ connector: 'Slack' }, { sessionId }), async () => 0, CancellationToken.None);
+		const published = await waitForPublishedInvocation(capture);
+		assert.strictEqual(published?.confirmationMessages, undefined);
+		assert.strictEqual((await promise).content[0].value, 'not shown');
 	});
 
 	test('eligibleForAutoApproval with namespaced legacy names - full tool name eligible', async () => {

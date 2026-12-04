@@ -5044,6 +5044,46 @@ suite('AgentHostChatContribution', () => {
 			});
 		});
 
+		test('applies a remote agent to a live input with unsent edits and publishes them with it', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const { sessionHandler, agentHostService, chatService } = createContribution(disposables);
+			const backendSession = AgentSession.uri('copilot', 'remote-agent-dirty');
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/remote-agent-dirty' });
+			seedDraftSession(agentHostService, backendSession, 'Remote Agent');
+			const { inputModel, inputState } = createDraftInputModel({
+				attachments: [],
+				mode: { id: 'agent', kind: ChatModeKind.Agent },
+				selectedModel: undefined,
+				inputText: '',
+				selections: [],
+				contrib: {},
+			});
+			chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+				sessionResource,
+				inputModel,
+				onDidChangePendingRequests: Event.None,
+				getPendingRequests: () => [],
+			}));
+			const chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+			disposables.add(toDisposable(() => chatSession.dispose()));
+			agentHostService.dispatchedActions.length = 0;
+
+			inputModel.setState({ inputText: 'still typing' });
+			fireRemoteDraft(agentHostService, backendSession, {
+				text: 'stale text',
+				origin: { kind: MessageKind.User },
+				agent: { uri: 'agent://reviewer' },
+			});
+			await timeout(500);
+
+			assert.deepStrictEqual({
+				input: { text: inputState.get()?.inputText, mode: inputState.get()?.mode.id },
+				published: agentHostService.dispatchedActions.flatMap(entry => entry.action.type === ActionType.ChatDraftChanged ? [entry.action.draft] : []),
+			}, {
+				input: { text: 'still typing', mode: 'agent://reviewer' },
+				published: [{ text: 'still typing', origin: { kind: MessageKind.User }, agent: { uri: 'agent://reviewer' } }],
+			});
+		}));
+
 		for (const kind of agentHostConnectionKinds) {
 			test(`round trips inline skill and command drafts and clears peers on send (${kind.name})`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 				const modelMetadata = upcastPartial<ILanguageModelChatMetadata>({ id: 'shared-model', name: 'Shared Model' });
@@ -11028,19 +11068,19 @@ suite('AgentHostChatContribution', () => {
 			]);
 			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, { languageModels });
 			const { turnPromise, collected, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables);
-			const reason = 'Auto selected gpt-5.4-mini based on combined routing signals.';
 
 			fire({
 				type: 'chat/usage',
 				session,
 				turnId,
-				usage: { model: 'gpt-5.4-mini', _meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: reason } } },
+				usage: { model: 'gpt-5.4-mini', _meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: 'Auto selected gpt-5.4-mini based on combined routing signals.' } } },
 			} as ChatAction);
 			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
 			await turnPromise;
 
+			// The routing service names the model by its id; the row names it as the footer does.
 			assert.deepStrictEqual(collected.flat().filter(part => part.kind === 'autoModeResolution'), [
-				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason } },
+				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason: 'Auto selected GPT-5.4 mini based on combined routing signals.' } },
 			]);
 		}));
 
@@ -23672,6 +23712,44 @@ suite('AgentHostChatContribution', () => {
 					message: { text: 'User-edited findings', origin: { kind: MessageKind.Agent } },
 				},
 			});
+		});
+
+		test('carries the notice label of a queued system-initiated message to the host', async () => {
+			const { sessionHandler, agentHostService, chatService } = createContribution(disposables);
+			const backendSession = AgentSession.uri('copilot', 'queued-notice');
+			agentHostService.sessionStates.set(backendSession.toString(), {
+				...createSessionState({
+					resource: backendSession.toString(), provider: 'copilot', title: 'Test',
+					status: SessionStatus.InProgress, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+				}),
+				lifecycle: SessionLifecycle.Ready,
+				activeTurn: createActiveTurn('active-turn', { text: 'Working', origin: { kind: MessageKind.User } }, '2025-01-01T00:00:00.000Z'),
+			});
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/queued-notice' });
+			const chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+			disposables.add(toDisposable(() => chatSession.dispose()));
+			const pendingRequests: IChatPendingRequest[] = [];
+			const chatModel = createPendingChatModel(sessionResource, pendingRequests);
+			chatService.setSession(sessionResource, chatModel.model);
+			agentHostService.dispatchedActions.length = 0;
+
+			pendingRequests.push({
+				request: upcastPartial<IChatRequestModel>({ id: 'notice', message: { text: 'Linear is now connected. Continue with the previous request.', parts: [] } }),
+				kind: ChatRequestQueueKind.Queued,
+				sendOptions: { isSystemInitiated: true, systemInitiatedLabel: 'Linear is now connected' },
+			});
+			chatModel.firePendingRequestsChanged();
+
+			assert.deepStrictEqual(agentHostService.dispatchedActions.filter(dispatch => dispatch.action.type === ActionType.ChatPendingMessageSet).map(dispatch => dispatch.action), [{
+				type: ActionType.ChatPendingMessageSet,
+				kind: PendingMessageKind.Queued,
+				id: 'notice',
+				message: {
+					text: 'Linear is now connected. Continue with the previous request.',
+					origin: { kind: MessageKind.SystemNotification },
+					_meta: { 'vscode.chat.systemInitiatedLabel': 'Linear is now connected' },
+				},
+			}]);
 		});
 
 		test('hydrates queued messages from the protocol instead of clearing them when attaching', async () => {
