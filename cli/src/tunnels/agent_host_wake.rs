@@ -14,7 +14,7 @@
 //! (`<server-data-dir>/data/User/globalStorage/agent-host-next-wake`). While
 //! the backend isn't running, the supervisor reads that file and, shortly
 //! before the deadline, starts the backend through the normal
-//! [`AgentHostManager::ensure_server`] path, which uses the same
+//! [`AgentHostManager::ensure_server_for_wake`] path, which uses the same
 //! version-matched release as a client connection would. The scheduler then
 //! claims and runs the work and the backend retires again on its own; this
 //! module never runs Automations itself and never keeps a backend alive.
@@ -26,8 +26,11 @@
 //!
 //! Supervisors started with `--new-instance` can share a server data
 //! directory; a sibling `agent-host-next-wake.lock` lets only one of them
-//! wake the backend, and it doesn't while any of their backends runs, which
-//! each marks with a locked `agent-host-backend-*.lock` there. A supervisor
+//! wake the backend. A shared startup lock serializes backend reservations;
+//! scheduled admission skips if another backend has reserved or started,
+//! as marked by a locked `agent-host-backend-*.lock` there. Dedicated client
+//! starts remain independent; this does not coordinate their schedulers.
+//! A supervisor
 //! with `--idle-timeout` stays up past its timeout only while the file holds
 //! a pending deadline whose startup retries are not exhausted.
 //! Failed startups allow five retries after 5, 10, 20, 40 and
@@ -150,13 +153,13 @@ impl WakeState {
 		&mut self,
 		deadline: u64,
 		started_at: u64,
-		start: impl std::future::Future<Output = Result<T, E>>,
-	) -> Result<T, E> {
+		start: impl std::future::Future<Output = Result<Option<T>, E>>,
+	) -> Result<Option<T>, E> {
 		let result = start.await;
-		if result.is_ok() {
-			self.mark_woken(deadline, started_at);
-		} else {
-			self.mark_start_failed(deadline, Instant::now());
+		match &result {
+			Ok(Some(_)) => self.mark_woken(deadline, started_at),
+			Ok(None) => {}
+			Err(_) => self.mark_start_failed(deadline, Instant::now()),
 		}
 		result
 	}
@@ -276,9 +279,10 @@ async fn create_wake_directory(dir: &Path) -> std::io::Result<()> {
 
 /// Prefix of the markers that backends hold next to the next-wake file.
 const BACKEND_MARKER_PREFIX: &str = "agent-host-backend-";
+const STARTUP_LOCK_FILE_NAME: &str = "agent-host-startup.lock";
 
-/// Held by a supervisor while its backend runs, so supervisors that share
-/// the server data directory can see it; see [`any_backend_running`].
+/// Held by a supervisor while its backend starts and runs, so supervisors
+/// that share the server data directory can see it; see [`any_backend_running`].
 /// Removes its marker when dropped.
 pub struct BackendMarker {
 	lock: Option<FileLock>,
@@ -292,12 +296,47 @@ impl Drop for BackendMarker {
 	}
 }
 
-/// Marks a backend as running in `dir`, the directory of the next-wake file.
-/// The marker is an exclusively locked file, so the operating system releases
-/// it if the supervisor dies without removing it.
-pub async fn mark_backend_running(dir: &Path) -> std::io::Result<BackendMarker> {
-	static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+async fn acquire_startup_lock(dir: &Path) -> std::io::Result<FileLock> {
 	create_wake_directory(dir).await?;
+	// Keep the lock file after release so every contender locks the same inode.
+	let mut file = tokio::fs::OpenOptions::new()
+		.read(true)
+		.write(true)
+		.create(true)
+		.truncate(false)
+		.open(dir.join(STARTUP_LOCK_FILE_NAME))
+		.await?;
+	loop {
+		match acquire_file_lock(file).await? {
+			Lock::Acquired(lock) => return Ok(lock),
+			Lock::AlreadyLocked(locked_file) => {
+				file = tokio::fs::File::from_std(locked_file);
+				tokio::time::sleep(Duration::from_millis(10)).await;
+			}
+		}
+	}
+}
+
+/// Reserves a client-driven backend in `dir`, including intentional
+/// `--new-instance` starts alongside an existing backend.
+pub async fn mark_backend_running(dir: &Path) -> std::io::Result<BackendMarker> {
+	let _startup_lock = acquire_startup_lock(dir).await?;
+	create_backend_marker(dir).await
+}
+
+/// Rechecks sibling reservations under the same lock used by client startup.
+/// A skipped wake has not served its deadline. The returned marker must stay
+/// alive through startup and execution, after the startup lock is released.
+pub async fn reserve_backend_for_wake(dir: &Path) -> std::io::Result<Option<BackendMarker>> {
+	let _startup_lock = acquire_startup_lock(dir).await?;
+	if any_backend_running(dir).await? {
+		return Ok(None);
+	}
+	create_backend_marker(dir).await.map(Some)
+}
+
+async fn create_backend_marker(dir: &Path) -> std::io::Result<BackendMarker> {
+	static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 	let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 	let path = dir.join(format!(
 		"{BACKEND_MARKER_PREFIX}{}-{id}.lock",
@@ -333,10 +372,9 @@ async fn lock_backend_marker(path: PathBuf) -> std::io::Result<BackendMarker> {
 	))
 }
 
-/// Whether any supervisor's backend, including this supervisor's, is running
-/// in `dir`. Supervisors started with `--new-instance` can share a server
-/// data directory, and the backend that holds the wake lock must not start a
-/// second scheduler on the same storage while a sibling's backend runs.
+/// Whether any supervisor's backend, including this supervisor's, is reserved
+/// or running in `dir`. Scheduled admission must not start another backend
+/// while one is already reserved, even if it has not spawned yet.
 /// Markers left by a supervisor that died are unlocked and so don't count;
 /// they are left for their owner's process id to reuse rather than deleted
 /// here, which could race with a supervisor that is just taking its lock.
@@ -535,15 +573,19 @@ pub async fn run_wake_loop(
 					"Starting retired agent host for scheduled work due at {} (epoch ms)", deadline
 				);
 				match state
-					.start_for_deadline(deadline, now, manager.ensure_server())
+					.start_for_deadline(deadline, now, manager.ensure_server_for_wake())
 					.await
 				{
-					Ok(_) => {
+					Ok(Some(_)) => {
 						info!(
 							log,
 							"Agent host started for scheduled work due at {} (epoch ms)", deadline
 						);
 					}
+					Ok(None) => debug!(
+						log,
+						"Skipping scheduled wake because an agent host backend is already reserved or running"
+					),
 					Err(e) if state.retries_exhausted(deadline) => error!(
 						log,
 						"Agent host scheduled startup exhausted after {} failed attempts for deadline {} (epoch ms); stopping automatic attempts for this deadline and releasing its scheduled-work idle hold: {}",
@@ -936,13 +978,51 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn a_skipped_start_preserves_pending_work_and_failure_budget() {
+		let mut state = WakeState::default();
+		let deadline = MINUTE;
+		let now = Instant::now();
+		state.mark_start_failed(deadline, now);
+		let retry_at = now + Duration::from_secs(5);
+		state
+			.start_for_deadline(
+				deadline,
+				deadline,
+				std::future::ready(Ok::<_, ()>(None::<()>)),
+			)
+			.await
+			.unwrap();
+		assert_eq!(
+			(
+				state.woken_for,
+				state.has_pending_work(Some(&contents(deadline))),
+				state.startup_failures.as_ref().unwrap().count,
+				state.startup_failures.as_ref().unwrap().retry_at,
+				decide(
+					&mut state,
+					Some(&contents(deadline)),
+					false,
+					deadline,
+					retry_at,
+					None,
+				),
+			),
+			(None, true, 1, Some(retry_at), WakeDecision::Wake(deadline))
+		);
+	}
+
+	#[tokio::test]
 	async fn exhausted_startup_retries_release_idle_hold_without_marking_success() {
 		let mut state = WakeState::default();
 		let deadline = MINUTE;
 		let contents = contents(deadline);
 		for _ in 0..6 {
 			assert!(state
-				.start_for_deadline(deadline, deadline, std::future::ready(Err::<(), _>(())))
+				.start_for_deadline(
+					deadline,
+					deadline,
+					std::future::ready(Err::<Option<()>, _>(()))
+				)
 				.await
 				.is_err());
 		}
@@ -1053,7 +1133,11 @@ mod tests {
 				state.mark_start_failed(deadline, now);
 			}
 			state
-				.start_for_deadline(deadline, started_at, std::future::ready(Ok::<_, ()>(())))
+				.start_for_deadline(
+					deadline,
+					started_at,
+					std::future::ready(Ok::<_, ()>(Some(()))),
+				)
 				.await
 				.unwrap();
 			results.push((
@@ -1080,11 +1164,15 @@ mod tests {
 			state.mark_start_failed(deadline, now);
 		}
 		state
-			.start_for_deadline(deadline, 0, std::future::ready(Ok::<_, ()>(())))
+			.start_for_deadline(deadline, 0, std::future::ready(Ok::<_, ()>(Some(()))))
 			.await
 			.unwrap();
 		state
-			.start_for_deadline(deadline, deadline, std::future::ready(Err::<(), _>(())))
+			.start_for_deadline(
+				deadline,
+				deadline,
+				std::future::ready(Err::<Option<()>, _>(())),
+			)
 			.await
 			.unwrap_err();
 		let contents = contents(deadline);
@@ -1131,7 +1219,11 @@ mod tests {
 		let deadline = MINUTE;
 		for _ in 0..6 {
 			state
-				.start_for_deadline(deadline, deadline, std::future::ready(Err::<(), _>(())))
+				.start_for_deadline(
+					deadline,
+					deadline,
+					std::future::ready(Err::<Option<()>, _>(())),
+				)
 				.await
 				.unwrap_err();
 		}
@@ -1156,7 +1248,7 @@ mod tests {
 		state
 			.start_for_deadline(deadline, started_at, async {
 				tokio::time::sleep(Duration::from_millis(20)).await;
-				Ok::<_, ()>(())
+				Ok::<_, ()>(Some(()))
 			})
 			.await
 			.unwrap();
@@ -1176,7 +1268,11 @@ mod tests {
 			(true, true, WakeDecision::Wake(deadline))
 		);
 		state
-			.start_for_deadline(deadline, now_ms(), std::future::ready(Ok::<_, ()>(())))
+			.start_for_deadline(
+				deadline,
+				now_ms(),
+				std::future::ready(Ok::<_, ()>(Some(()))),
+			)
 			.await
 			.unwrap();
 		assert_eq!(
@@ -1277,7 +1373,114 @@ mod tests {
 		assert!(any_backend_running(dir.path()).await.unwrap());
 		drop(second);
 		assert!(!any_backend_running(dir.path()).await.unwrap());
-		assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+		assert_eq!(
+			std::fs::read_dir(dir.path())
+				.unwrap()
+				.map(|entry| entry.unwrap().file_name())
+				.collect::<Vec<_>>(),
+			[STARTUP_LOCK_FILE_NAME]
+		);
+	}
+
+	#[tokio::test]
+	async fn scheduled_admission_rechecks_a_client_reservation_after_the_initial_scan() {
+		let dir = tempfile::tempdir().unwrap();
+		let deadline = MINUTE;
+		let contents = contents(deadline);
+		let mut state = WakeState::default();
+		let running = any_backend_running(dir.path()).await.unwrap();
+		assert_eq!(
+			decide(
+				&mut state,
+				Some(&contents),
+				running,
+				deadline,
+				Instant::now(),
+				None
+			),
+			WakeDecision::Wake(deadline)
+		);
+
+		let client = mark_backend_running(dir.path()).await.unwrap();
+		let skipped = state
+			.start_for_deadline(deadline, deadline, reserve_backend_for_wake(dir.path()))
+			.await
+			.unwrap()
+			.is_none();
+		assert_eq!(
+			(
+				skipped,
+				state.woken_for,
+				state.has_pending_work(Some(&contents))
+			),
+			(true, None, true)
+		);
+		drop(client);
+		assert!(reserve_backend_for_wake(dir.path())
+			.await
+			.unwrap()
+			.is_some());
+	}
+
+	#[tokio::test]
+	async fn both_startup_paths_wait_for_the_shared_lock_without_blocking_the_runtime() {
+		let dir = tempfile::tempdir().unwrap();
+		let lock = acquire_startup_lock(dir.path()).await.unwrap();
+		let mut client = Box::pin(mark_backend_running(dir.path()));
+		let mut wake = Box::pin(reserve_backend_for_wake(dir.path()));
+		tokio::select! {
+			_ = &mut client => panic!("client startup must wait for the startup lock"),
+			_ = &mut wake => panic!("scheduled startup must wait for the startup lock"),
+			_ = tokio::time::sleep(Duration::from_millis(50)) => {}
+		}
+		drop(lock);
+		let (client, wake) =
+			tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(client, wake) })
+				.await
+				.unwrap();
+		let markers = (client.unwrap(), wake.unwrap());
+		assert!(reserve_backend_for_wake(dir.path())
+			.await
+			.unwrap()
+			.is_none());
+		drop(markers);
+	}
+
+	#[tokio::test]
+	async fn startup_locks_are_independent_per_storage_directory() {
+		let first = tempfile::tempdir().unwrap();
+		let second = tempfile::tempdir().unwrap();
+		let _lock = acquire_startup_lock(first.path()).await.unwrap();
+		let marker = tokio::time::timeout(
+			Duration::from_secs(5),
+			reserve_backend_for_wake(second.path()),
+		)
+		.await
+		.unwrap()
+		.unwrap()
+		.unwrap();
+		assert!(any_backend_running(second.path()).await.unwrap());
+		drop(marker);
+	}
+
+	#[tokio::test]
+	async fn dedicated_startup_is_still_allowed_after_a_scheduled_reservation() {
+		let dir = tempfile::tempdir().unwrap();
+		let wake = reserve_backend_for_wake(dir.path()).await.unwrap().unwrap();
+		let client = tokio::time::timeout(Duration::from_secs(5), mark_backend_running(dir.path()))
+			.await
+			.unwrap()
+			.unwrap();
+		drop(wake);
+		assert!(reserve_backend_for_wake(dir.path())
+			.await
+			.unwrap()
+			.is_none());
+		drop(client);
+		assert!(reserve_backend_for_wake(dir.path())
+			.await
+			.unwrap()
+			.is_some());
 	}
 
 	#[tokio::test]
