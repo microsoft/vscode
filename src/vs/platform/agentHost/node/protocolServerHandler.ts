@@ -2929,13 +2929,12 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					throw new ProtocolError(AHP_AUTH_REQUIRED, 'Relay connection ended during authentication');
 				}
 				checkModelSourceAuthorization();
-				// The key is for the registration its sender meant: a relay that changed the registration in transit, such as
-				// one of its endpoints, can't redirect it.
+				// The sealed digest names the source and registration its sender meant, so a relay can't redirect the key.
 				const target = params.target;
 				const findSource = () => this._stateManager.rootState.modelSources?.find(modelSource => modelSource.id === target.modelSourceId);
 				const source = findSource();
 				const registration = source?.registration;
-				if (!source || !registration || modelSourceRegistration !== await getModelSourceRegistrationDigest({ provider: source.provider, registration })) {
+				if (!source || !registration || modelSourceRegistration !== await getModelSourceRegistrationDigest(target.modelSourceId, { provider: source.provider, registration })) {
 					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'The sealed model source credential is for another registration');
 				}
 				checkModelSourceAuthorization();

@@ -6042,9 +6042,9 @@ suite('ProtocolServerHandler', () => {
 			const openIdentity = owner.relayAuthenticate!;
 			const registration = { format: 'format', definition: { models: [{ endpoint: 'https://models.example.test' }, { endpoint: 'https://second.example.test' }] } };
 			// The digest the client sealed with its key: of the registration it sent.
-			const intended = await getModelSourceRegistrationDigest({ provider: 'copilotcli', registration });
+			const intended = await getModelSourceRegistrationDigest('source', { provider: 'copilotcli', registration });
 			owner.relayAuthenticate = async params => params.target ? { ...params, token: `opened:${params.token}`, modelSourceRegistration: intended } : openIdentity(params);
-			const publish = (definition: Record<string, unknown>) => stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootModelSourceSet, modelSource: { id: 'source', provider: 'copilotcli', displayName: 'Group', registration: { format: 'format', definition }, state: { kind: ModelSourceStatus.Ready } } });
+			const publish = (definition: Record<string, unknown>, id = 'source') => stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootModelSourceSet, modelSource: { id, provider: 'copilotcli', displayName: 'Group', registration: { format: 'format', definition }, state: { kind: ModelSourceStatus.Ready } } });
 			publish(registration.definition);
 			const register = { type: ActionType.RootModelSourceRegisterRequested, modelSourceId: 'source', provider: 'copilotcli', displayName: 'Group', registration };
 			const lanes = { owner, passive, unauthenticated };
@@ -6063,6 +6063,12 @@ suite('ProtocolServerHandler', () => {
 			await f.scopedHandler.whenIdle();
 			const substituted = findResponse(owner.sent, 7);
 			assert.ok(substituted && hasKey(substituted, { error: true }));
+			// A relay moved the key to another source with the same registration.
+			publish(registration.definition, 'other');
+			owner.simulateMessage(request(8, 'authenticate', { resource: 'https://models.example.test', token: 'sealed-key', target: { kind: AuthenticateTargetKind.ModelSource, modelSourceId: 'other' } }));
+			await f.scopedHandler.whenIdle();
+			const moved = findResponse(owner.sent, 8);
+			assert.ok(moved && hasKey(moved, { error: true }));
 			const outcome = (clientId: string, transport: MockProtocolTransport) => {
 				const key = findResponse(transport.sent, 5);
 				const subscribed = findResponse(transport.sent, 6);
@@ -6079,14 +6085,16 @@ suite('ProtocolServerHandler', () => {
 				passive: outcome('passive-lane', passive),
 				unauthenticated: outcome('unauthenticated-lane', unauthenticated),
 				substituted: substituted.error.code,
+				moved: moved.error.code,
 				registered,
 				keys,
 			}, {
 				owner: { registration: undefined, key: {}, models: ['caller-model', 'source/model'] },
 				passive: { registration: 'This connection is read-only. You can view sessions, but you cannot create sessions, send messages, or make changes.', key: AhpErrorCodes.PermissionDenied, models: ['caller-model', 'source/model'] },
 				unauthenticated: { registration: undefined, key: AhpErrorCodes.PermissionDenied, models: [] },
-				// The key is for the registration the client sent, so the host never sends it to the substituted endpoint.
+				// The key is for the source and registration the client sent, so the host never applies it elsewhere.
 				substituted: JsonRpcErrorCodes.InvalidParams,
+				moved: JsonRpcErrorCodes.InvalidParams,
 				registered: ['owner-lane'],
 				// Opened by the relay authentication, and applied to the host-wide source rather than the lane's credentials.
 				keys: [{ token: 'opened:sealed-key', scoped: false, clientId: 'owner-lane' }],

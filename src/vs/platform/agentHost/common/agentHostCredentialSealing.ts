@@ -18,11 +18,11 @@ interface ICredentialCipherSuite {
 const modelSourceRegistrationDigestPattern = /^[A-Za-z0-9_-]{43}$/;
 
 /**
- * Identifies a model source registration, its agent, format and whole definition, so a sealed credential names the
- * registration it is for: a relay that changes the registration in transit, such as an endpoint, can't redirect it.
+ * Identifies a model source by its ID, agent, format and whole definition, so a sealed credential names the source it
+ * is for: a relay can neither move it to another source nor change the source's registration, such as an endpoint.
  */
-export async function getModelSourceRegistrationDigest({ provider, registration }: IAgentHostModelSourceRegistration): Promise<string> {
-	const canonical = stableStringify({ provider, format: registration.format, definition: registration.definition });
+export async function getModelSourceRegistrationDigest(id: string, { provider, registration }: IAgentHostModelSourceRegistration): Promise<string> {
+	const canonical = stableStringify({ id, provider, format: registration.format, definition: registration.definition });
 	const digest = await crypto.subtle.digest('SHA-256', VSBuffer.fromString(canonical).buffer);
 	return encodeBase64(VSBuffer.wrap(new Uint8Array(digest)), false, true);
 }
@@ -37,11 +37,9 @@ export async function sealAgentHostCredential(
 		|| (request.key.algorithm !== 'x25519-sealedbox' && request.key.algorithm !== 'hpke-x25519-hkdf-sha256-aes256gcm')
 		|| (request.key.use !== 'auth-token' && request.key.use !== 'mcp-auth-token' && request.key.use !== 'model-source-token')
 		|| (request.challenge !== undefined && !/^[0-9a-f]{32}$/.test(request.challenge))
-		// A model source key is bound to its source, its registration and this connection, so a relay can neither retarget, redirect nor replay it.
-		|| (request.key.use === 'model-source-token') !== (request.target !== undefined)
-		|| (request.target === undefined) !== (request.registration === undefined)
-		|| (request.target !== undefined && (!request.target.modelSourceId || request.target.modelSourceId.length > 8192 || request.challenge === undefined
-			|| !modelSourceRegistrationDigestPattern.test(request.registration ?? '')))) {
+		// A model source key is bound to its registration and to this connection.
+		|| (request.key.use === 'model-source-token') !== (request.registration !== undefined)
+		|| (request.registration !== undefined && (request.challenge === undefined || !modelSourceRegistrationDigestPattern.test(request.registration)))) {
 		throw new Error('Invalid Mission Control credential sealing request');
 	}
 	new URL(request.resource);
@@ -58,7 +56,7 @@ export async function sealAgentHostCredential(
 		cty: 'text', value: request.token,
 		ctx: {
 			purpose: request.key.use, resource: request.resource,
-			...(request.target ? { target: { kind: request.target.kind, modelSourceId: request.target.modelSourceId }, registration: request.registration } : {}),
+			...(request.registration ? { registration: request.registration } : {}),
 			...(request.challenge ? {
 				connection: {
 					challenge: request.challenge,

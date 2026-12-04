@@ -6981,8 +6981,8 @@ suite('AgentHostProtocolClient', () => {
 					assert.deepStrictEqual({ capable, sealed, sent: { token: params.token, target: params.target } }, {
 						capable: true,
 						sealed: [{
-							token: 'api-key', resource, key: { key_id: 'key', public_key: 'public-key', algorithm: 'x25519-sealedbox', use: 'model-source-token' }, challenge, target,
-							registration: await getModelSourceRegistrationDigest(modelSource),
+							token: 'api-key', resource, key: { key_id: 'key', public_key: 'public-key', algorithm: 'x25519-sealedbox', use: 'model-source-token' }, challenge,
+							registration: await getModelSourceRegistrationDigest('source', modelSource),
 						}],
 						sent: { token: 'copilot-sealed.v1.key.ciphertext', target },
 					});

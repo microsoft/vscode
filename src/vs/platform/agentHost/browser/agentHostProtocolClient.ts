@@ -90,7 +90,7 @@ import { type IVscodeUpgradeResult } from '../common/state/protocolUpgrade.js';
 import { isClientTransport, NonReconnectableTransportError, AgentHostTransportFailureReason, type IProtocolTransport } from '../common/state/sessionTransport.js';
 import { AhpErrorCodes, JsonRpcErrorCodes } from '../common/state/protocol/errors.js';
 import { ChannelRecoveryKind, type ChannelFlowControl, type ChannelReceiveLimits } from '../common/state/protocol/common/state.js';
-import { ChatSourceKind, ContentEncoding, ResourceRequestParams, type CompletionsParams, type CompletionsResult, type CreateTerminalParams, type ModelSourceAuthenticateTarget, type ResolveSessionConfigResult, type SessionConfigCompletionsResult } from '../common/state/protocol/commands.js';
+import { ChatSourceKind, ContentEncoding, ResourceRequestParams, type CompletionsParams, type CompletionsResult, type CreateTerminalParams, type ResolveSessionConfigResult, type SessionConfigCompletionsResult } from '../common/state/protocol/commands.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../common/state/protocol/channels-changeset/commands.js';
 import { decodeBase64, encodeBase64 } from '../../../base/common/buffer.js';
 import { getExpirationTime, getRemainingTimeInSeconds, isExpired } from '../../../base/common/date.js';
@@ -3023,7 +3023,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				return params;
 			}
 			// Through a relay, a model source's key travels only sealed to a host key this client trusts independently,
-			// bound to its source and to the registration this client means it for.
+			// bound to the source and registration this client means it for.
 			try {
 				const encryption = this._readModelSourceEncryption();
 				if (!encryption || !this._trustedAuthenticationTokenSealer) {
@@ -3032,7 +3032,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				if (!modelSource) {
 					throw new Error('Model source credentials are sent through a relay only bound to the registration they are for.');
 				}
-				return this._sealAuthentication(params, encryption, this._trustedAuthenticationTokenSealer, { target: params.target, registration: modelSource });
+				return this._sealAuthentication(params, encryption, this._trustedAuthenticationTokenSealer, modelSource);
 			} catch (error) {
 				throw new AuthenticationEncryptionError(getErrorMessage(error));
 			}
@@ -3058,10 +3058,6 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 	}
 
-	/**
-	 * Whether this connection can deliver model source credentials: directly, or through a relay to a host that
-	 * advertises a model source key this client can seal to after verifying it independently.
-	 */
 	canAuthenticateModelSources(): boolean {
 		if (!this._isWebPubSubRelay()) {
 			return true;
@@ -3080,11 +3076,12 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		return encryption?.challenge !== undefined ? encryption : undefined;
 	}
 
-	private async _sealAuthentication(params: CommandMap['authenticate']['params'], encryption: IAgentHostAuthenticationEncryption, seal: (request: IMissionControlCredentialSealingRequest) => Promise<string>, modelSource?: { readonly target: ModelSourceAuthenticateTarget; readonly registration: IAgentHostModelSourceRegistration }): Promise<CommandMap['authenticate']['params']> {
+	private async _sealAuthentication(params: CommandMap['authenticate']['params'], encryption: IAgentHostAuthenticationEncryption, seal: (request: IMissionControlCredentialSealingRequest) => Promise<string>, modelSource?: IAgentHostModelSourceRegistration): Promise<CommandMap['authenticate']['params']> {
 		try {
+			const registration = modelSource && isModelSourceAuthenticateTarget(params.target) ? await getModelSourceRegistrationDigest(params.target.modelSourceId, modelSource) : undefined;
 			const token = await seal({
 				token: params.token, resource: params.resource, key: encryption.key, challenge: encryption.challenge,
-				...(modelSource ? { target: modelSource.target, registration: await getModelSourceRegistrationDigest(modelSource.registration) } : {}),
+				...(registration ? { registration } : {}),
 			});
 			if (!/^copilot-sealed\.v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
 				throw new Error('Local credential encryption returned an invalid sealed token.');
