@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, raceTimeout, Sequencer, timeout } from '../../../../../../base/common/async.js';
+import { DeferredPromise, raceCancellation, raceTimeout, Sequencer, timeout } from '../../../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
@@ -24,13 +24,13 @@ import { AgentHostCopilotM365EnabledSettingId } from '../../../../../../platform
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
-import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { IDialogService, IPrompt } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { IProgressOptions, IProgressService } from '../../../../../../platform/progress/common/progress.js';
-import { IQuickInputService, IQuickPickItem } from '../../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputService } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
@@ -81,7 +81,10 @@ suite('Microsoft Copilot resource setup UI', () => {
 			refused: undefined as ProtectedResourceMetadata | undefined,
 			consentError: undefined as Error | undefined, finishDiscoveryOnCredential: false, progress: false,
 			cancelProgress: undefined as (() => void) | undefined,
-			picks: [] as (readonly IQuickPickItem[])[],
+			/** The service choices as handed to the dialog service, whose first button is the default one. */
+			prompts: [] as (Pick<IPrompt<unknown>, 'type' | 'message' | 'detail' | 'cancelButton'> & { readonly buttons: readonly string[] })[],
+			/** While set, the service choice stays open until its token is cancelled, and is answered only then. */
+			promptStaysOpen: false,
 			defaultAccount: null as IDefaultAccount | null, accountKept: true, remembered: [] as { id: string; service: CopilotServiceKind }[], forgotten: 0, started: 0, deliveredBeforeInstall: undefined as number | undefined,
 			/** While set, the remembered account is stored at once but the update that follows it does not finish. */
 			rememberPending: undefined as DeferredPromise<void> | undefined,
@@ -98,6 +101,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 		const discoveryDelivered = new DeferredPromise<void>();
 		const activationStarted = new DeferredPromise<void>();
 		const retryShown = new DeferredPromise<void>();
+		const promptShown = new DeferredPromise<void>();
 		const challengeAnswered = new DeferredPromise<void>();
 		const consentFailed = new DeferredPromise<void>();
 		const rememberStarted = new DeferredPromise<void>();
@@ -209,15 +213,19 @@ suite('Microsoft Copilot resource setup UI', () => {
 				state.retry = false;
 				state.rejectResource = undefined;
 				return { confirmed };
+			},
+			prompt: async <T>(prompt: IPrompt<T>) => {
+				const buttons = prompt.buttons ?? [];
+				state.prompts.push({ type: prompt.type, message: prompt.message, detail: prompt.detail, buttons: buttons.map(button => button.label), cancelButton: prompt.cancelButton });
+				if (state.promptStaysOpen) {
+					void promptShown.complete();
+					assert.ok(prompt.token);
+					await raceCancellation(new DeferredPromise<void>().p, prompt.token);
+				}
+				return { result: state.pick === undefined ? undefined : await buttons[state.pick].run({}) };
 			}
 		});
-		instantiation.stub(IQuickInputService, {
-			pick: async items => {
-				const choices = (await items).filter((item): item is typeof item & IQuickPickItem => item.type !== 'separator');
-				state.picks.push(choices);
-				return state.pick === undefined ? undefined : choices[state.pick];
-			}
-		});
+		instantiation.stub(IQuickInputService, {});
 		const credential = (scopes: readonly string[]): AuthenticationSession => ({ id: 'microsoft-session', account: state.credentialAccount, scopes: state.credentialScopes ?? scopes, accessToken: 'synthetic', expiresAfter: 120000 });
 		instantiation.stub(IAuthenticationService, {
 			getSessions: async (provider, scopes, options) => {
@@ -250,7 +258,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 		const runner = instantiation.createInstance(ChatSetup, context, new Lazy(() => controller));
 		const run = (cancellationToken?: CancellationTokenSource['token']) => runner.run({ setupStrategy: ChatSetupStrategy.SetupWithMicrosoftProvider, disableChatViewReveal: true, cancellationToken });
 		return {
-			host, publish, events, failRootState: () => { root = new Error('The agent host state is unavailable.'); }, available, state, calls, deliveries, context, configuration, controller, requests, instantiation, run, account, credential, signInStarted, discoveryDelivered, activationStarted, notifications, retryShown, challengeAnswered, consentFailed, rememberStarted,
+			host, publish, events, failRootState: () => { root = new Error('The agent host state is unavailable.'); }, available, state, calls, deliveries, context, configuration, controller, requests, instantiation, run, account, credential, signInStarted, discoveryDelivered, activationStarted, notifications, retryShown, promptShown, challengeAnswered, consentFailed, rememberStarted,
 			disconnect: () => { available.set(false, undefined); exited.fire(0); }
 		};
 	}
@@ -357,7 +365,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 				const beforeHostResult = { returned: await raceTimeout(pending, 50) !== undefined, failureShown: f.retryShown.isSettled };
 				await pendingDiscovery.complete();
 				const result = await raceTimeout(pending, 500);
-				assert.deepStrictEqual({ beforeHostResult, success: result?.success, choices: f.state.picks.length, calls: f.calls, delivered: f.deliveries.map(request => request.resource) }, {
+				assert.deepStrictEqual({ beforeHostResult, success: result?.success, choices: f.state.prompts.length, calls: f.calls, delivered: f.deliveries.map(request => request.resource) }, {
 					beforeHostResult: { returned: false, failureShown: false }, success: true, choices: 0, calls: ['signIn', 'install'], delivered: [discovery.resource, services[1].resource],
 				});
 			} finally {
@@ -375,7 +383,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 		f.state.leftover = requirement;
 		f.publish([discovery, requirement, services[1]]);
 		const result = await raceTimeout(f.run(), 500);
-		assert.deepStrictEqual({ success: result?.success, choices: f.state.picks.length, delivered: f.deliveries.map(request => request.resource) }, {
+		assert.deepStrictEqual({ success: result?.success, choices: f.state.prompts.length, delivered: f.deliveries.map(request => request.resource) }, {
 			success: true, choices: 0, delivered: [discovery.resource, services[1].resource],
 		});
 	});
@@ -391,10 +399,10 @@ suite('Microsoft Copilot resource setup UI', () => {
 		f.state.consentError = new Error('access_denied');
 		const pending = f.run();
 		await raceTimeout(f.consentFailed.p, 500);
-		const beforePublication = { returned: await raceTimeout(pending, 50) !== undefined, failureShown: f.retryShown.isSettled, choices: f.state.picks.length };
+		const beforePublication = { returned: await raceTimeout(pending, 50) !== undefined, failureShown: f.retryShown.isSettled, choices: f.state.prompts.length };
 		await publication.complete();
 		const result = await raceTimeout(pending, 500);
-		assert.deepStrictEqual({ beforePublication, success: result?.success, choices: f.state.picks.length, delivered: f.deliveries.map(request => request.resource) }, {
+		assert.deepStrictEqual({ beforePublication, success: result?.success, choices: f.state.prompts.length, delivered: f.deliveries.map(request => request.resource) }, {
 			beforePublication: { returned: false, failureShown: false, choices: 0 }, success: true, choices: 0, delivered: [discovery.resource, services[1].resource],
 		});
 	});
@@ -557,16 +565,19 @@ suite('Microsoft Copilot resource setup UI', () => {
 	}
 
 	for (const pick of [0, 1]) {
-		test(`ordinary discovery authentication offers two resources and authenticates only choice ${pick}`, async () => {
+		test(`ordinary discovery authentication asks which of two services to use and authenticates only choice ${pick}`, async () => {
 			const f = fixture();
+			// The host offers Microsoft 365 Copilot first.
+			f.state.offered = [services[1], services[0]];
 			f.state.pick = pick;
 			const result = await f.run();
 			assert.deepStrictEqual({
 				success: result.success, completed: f.context.state.completed, calls: f.calls,
-				choices: f.state.picks.map(items => items.map(item => item.label)), delivered: f.deliveries,
+				choices: f.state.prompts, delivered: f.deliveries,
 				remembered: f.state.remembered, linked: f.state.linked,
 			}, {
-				success: true, completed: true, calls: ['signIn', 'install'], choices: [['GitHub Copilot', 'Microsoft 365 Copilot']],
+				success: true, completed: true, calls: ['signIn', 'install'],
+				choices: [{ type: undefined, message: 'Choose a Copilot Service', detail: 'Your Microsoft account can use more than one Copilot service.', buttons: ['GitHub Copilot', 'Microsoft 365 Copilot'], cancelButton: true }],
 				delivered: [discovery, services[pick]].map(resource => ({
 					resource: resource.resource, scopes: resource.scopes_supported, token: 'synthetic', expiresIn: 120,
 					accountId: '["microsoft","opaque-account",null]',
@@ -574,6 +585,29 @@ suite('Microsoft Copilot resource setup UI', () => {
 				remembered: [{ id: f.account.id, service: pick === 0 ? 'github' : 'm365' }],
 				// Only the GitHub service has a GitHub account to link.
 				linked: pick === 0 ? [{ options: { provider: 'microsoft', account: f.account }, defaultAccount: f.account.label }] : [],
+			});
+		});
+	}
+
+	test('a published service name is the label of its button, unchanged', async () => {
+		const f = fixture();
+		// The dialog service reads a doubled ampersand as a mnemonic and a single one as itself.
+		f.state.offered = [services[0], { ...services[1], resource_name: 'Research & Development Copilot' }];
+		await f.run();
+		assert.deepStrictEqual(f.state.prompts.map(prompt => prompt.buttons), [['GitHub Copilot', 'Research & Development Copilot']]);
+	});
+
+	for (const answeredLate of [false, true]) {
+		test(`the agent host exiting while the service choice is open ends setup without a choice${answeredLate ? ', also when a service is then chosen' : ''}`, async () => {
+			const f = fixture();
+			f.state.promptStaysOpen = true;
+			f.state.pick = answeredLate ? 0 : undefined;
+			const pending = f.run();
+			await f.promptShown.p;
+			f.disconnect();
+			const result = await raceTimeout(pending, 500);
+			assert.deepStrictEqual({ returned: result !== undefined, success: result?.success, calls: f.calls, delivered: f.deliveries.map(request => request.resource), completed: f.context.state.completed }, {
+				returned: true, success: undefined, calls: ['signIn'], delivered: [discovery.resource], completed: undefined,
 			});
 		});
 	}
@@ -595,10 +629,10 @@ suite('Microsoft Copilot resource setup UI', () => {
 		f.state.offered = [services[1]];
 		const pending = f.run();
 		await f.discoveryDelivered.p;
-		const before = { choices: f.state.picks.length, delivered: f.deliveries.length, completed: f.context.state.completed };
+		const before = { choices: f.state.prompts.length, delivered: f.deliveries.length, completed: f.context.state.completed };
 		await publication.complete();
 		const result = await pending;
-		assert.deepStrictEqual({ before, success: result.success, choices: f.state.picks.length, resources: f.deliveries.map(request => request.resource) }, {
+		assert.deepStrictEqual({ before, success: result.success, choices: f.state.prompts.length, resources: f.deliveries.map(request => request.resource) }, {
 			before: { choices: 0, delivered: 1, completed: undefined }, success: true, choices: 0, resources: [discovery.resource, services[1].resource],
 		});
 	});
@@ -609,7 +643,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 		const canceled = { result: first.success, resources: f.deliveries.map(request => request.resource), completed: f.context.state.completed };
 		f.state.pick = 1;
 		const second = await f.run();
-		assert.deepStrictEqual({ canceled, resumed: second.success, choices: f.state.picks.length, signIns: f.calls.filter(call => call === 'signIn').length }, {
+		assert.deepStrictEqual({ canceled, resumed: second.success, choices: f.state.prompts.length, signIns: f.calls.filter(call => call === 'signIn').length }, {
 			canceled: { result: undefined, resources: [discovery.resource], completed: undefined }, resumed: true, choices: 2, signIns: 1,
 		});
 	});
@@ -682,7 +716,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 		cancellation.cancel();
 		const result = await pending;
 		await publication.complete();
-		assert.deepStrictEqual({ result: result.success, choices: f.state.picks.length, resources: f.deliveries.map(request => request.resource), installed: f.calls.includes('install') }, {
+		assert.deepStrictEqual({ result: result.success, choices: f.state.prompts.length, resources: f.deliveries.map(request => request.resource), installed: f.calls.includes('install') }, {
 			result: undefined, choices: 0, resources: [discovery.resource, discovery.resource], installed: false,
 		});
 	});

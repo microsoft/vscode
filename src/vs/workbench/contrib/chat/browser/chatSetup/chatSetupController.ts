@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { DeferredPromise, raceCancellation, raceCancellationError, raceTimeout, Sequencer } from '../../../../../base/common/async.js';
-import { distinct } from '../../../../../base/common/arrays.js';
+import { booleanComparator, compareBy, distinct, reverseOrder } from '../../../../../base/common/arrays.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
@@ -483,18 +483,17 @@ export class ChatSetupController extends Disposable {
 	}
 
 	private async chooseCopilotService(resources: readonly ProtectedResourceMetadata[], token: CancellationToken): Promise<ProtectedResourceMetadata | undefined> {
-		const choice = await this.quickInputService.pick(resources.map(resource => ({
-			label: resource.resource_name ?? resource.resource,
-			resource,
-		})), {
-			title: localize('chooseCopilotService', "Choose a Copilot Service"),
-			placeHolder: localize('chooseCopilotServicePlaceholder', "Choose which service to use. Escape keeps Microsoft signed in without completing setup."),
-			ignoreFocusLost: true,
-		}, token);
-		if (!choice || token.isCancellationRequested) {
-			return undefined;
-		}
-		return choice.resource;
+		// The first button is the default one; each platform places it by its own convention.
+		const gitHubFirst = [...resources].sort(reverseOrder(compareBy(resource => copilotServiceForResource(resource.resource) === 'github', booleanComparator)));
+		const { result } = await this.dialogService.prompt<ProtectedResourceMetadata>({
+			message: localize('chooseCopilotService', "Choose a Copilot Service"),
+			detail: localize('chooseCopilotServiceDetail', "Your Microsoft account can use more than one Copilot service."),
+			buttons: gitHubFirst.map(resource => ({ label: resource.resource_name ?? resource.resource, run: () => resource })),
+			cancelButton: true,
+			// Closes a dialog drawn in the window. A native one stays open until it is answered.
+			token,
+		});
+		return token.isCancellationRequested ? undefined : result;
 	}
 
 	private async signIn(options: IChatSetupControllerOptions): Promise<{ defaultAccount: IDefaultAccount | undefined; entitlement: ChatEntitlement | undefined } | undefined> {
