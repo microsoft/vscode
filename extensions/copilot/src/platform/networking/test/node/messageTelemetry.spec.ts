@@ -6,10 +6,53 @@
 import { expect, suite, test, vi } from 'vitest';
 import { TelemetryData } from '../../../telemetry/common/telemetryData';
 import { SpyingTelemetryService } from '../../../telemetry/node/spyingTelemetryService';
-import { TelemetryMessage, withMessageContentMetadata } from '../../common/messageTelemetry';
+import { TelemetryMessage, withMessageContentMetadata, withRequestSystemMessage } from '../../common/messageTelemetry';
 import { sendEngineMessagesTelemetry } from '../../node/chatStream';
 
 suite('Message content telemetry', () => {
+	test.each([
+		'Separate system',
+		[{ type: 'text', text: 'First' }, { type: 'text', text: 'Second', cache_control: { type: 'ephemeral' } }],
+	])('retains a separate system prompt in input telemetry: %j', async system => {
+		const service = new SpyingTelemetryService();
+		const enhanced = vi.spyOn(service, 'sendEnhancedGHTelemetryEvent');
+		const messages = [{ role: 'user', content: 'Synthetic request' }];
+		const original = structuredClone(messages);
+		const telemetry = TelemetryData.createAndMarkAsIssued({
+			'request.option.system': JSON.stringify(system),
+			messageSource: 'api.test',
+		});
+		sendEngineMessagesTelemetry(service, messages, telemetry, false);
+		await vi.waitFor(() => expect(enhanced.mock.calls.filter(([name]) => name === 'engine.messages')).toHaveLength(1));
+		const engine = enhanced.mock.calls.find(([name]) => name === 'engine.messages')!;
+		expect({
+			engine: JSON.parse(String(engine[1]?.messagesJson)),
+			original: messages,
+			output: withRequestSystemMessage(messages, JSON.stringify(system), true),
+		}).toEqual({
+			engine: [{ role: 'system', content: system }, ...messages].map(withMessageContentMetadata),
+			original,
+			output: original,
+		});
+	});
+
+	test('does not duplicate equivalent system/developer strings or blocks', () => {
+		const messages = [
+			{ role: 'system', content: [{ type: 'text', text: 'First' }] },
+			{ role: 'developer', content: 'Second' },
+			{ role: 'user', content: 'Synthetic request' },
+		];
+		expect(withRequestSystemMessage(messages, JSON.stringify([
+			{ type: 'text', text: 'First' }, { type: 'text', text: 'Second' },
+		]), false)).toBe(messages);
+	});
+
+	test.each([undefined, '{"type":', 'null', '[]', '""', '{"text":"Not a block array"}',
+		'[{"type":"image","text":"Not text"}]'])('ignores absent or invalid system options: %s', rawSystem => {
+		const messages = [{ role: 'user', content: 'Synthetic request' }];
+		expect(withRequestSystemMessage(messages, rawSystem, false)).toBe(messages);
+	});
+
 	test('preserves native thinking and redacted blocks without exposing them as answers', () => {
 		const message = {
 			role: 'assistant',
