@@ -106,13 +106,14 @@ suite('Agents web links', () => {
 	 * Follows a link while discovery finds two tunnels and a GitHub environment, then their sessions are listed, and
 	 * returns what happens, in order.
 	 */
-	async function follow(link: string, options: { readonly connected?: string; readonly navigatesFirst?: boolean } = {}): Promise<string[]> {
+	async function follow(link: string, options: { readonly connected?: string; readonly navigatesFirst?: boolean; readonly picksPlaceFirst?: boolean } = {}): Promise<string[]> {
 		const store = disposables.add(new DisposableStore());
 		const log: string[] = [];
 		const target = parseAgentsWebLink(link);
 		assert.ok(target, link);
 		const providersChanged = store.add(new Emitter<ISessionsProvidersChangeEvent>());
 		const hostsChanged = store.add(new Emitter<void>());
+		const hostSelected = store.add(new Emitter<string>());
 		const tunnelsChanged = store.add(new Emitter<void>());
 		const sessionsChanged = store.add(new Emitter<ISessionsChangeEvent>());
 		let tunnels: ICachedTunnel[] = [];
@@ -136,7 +137,15 @@ suite('Agents web links', () => {
 			}),
 			sessionsService: upcastPartial<ISessionsService>({ navigationRequest, openSession: async resource => navigate(resource.toString()) }),
 			sessionsProvidersService: upcastPartial<ISessionsProvidersService>({ getProviders: () => providers, onDidChangeProviders: providersChanged.event }),
-			agentHostFilterService: upcastPartial<IAgentHostFilterService>({ hosts, onDidChange: hostsChanged.event, setSelectedHostId: id => log.push(`select ${id}`) }),
+			agentHostFilterService: upcastPartial<IAgentHostFilterService>({
+				hosts,
+				onDidChange: hostsChanged.event,
+				onDidSelectHost: hostSelected.event,
+				setSelectedHostId: id => {
+					log.push(`select ${id}`);
+					hostSelected.fire(id);
+				},
+			}),
 			// Hosts mint their sessions' resources from the IDs they share with other clients.
 			agentHostConnectionsService: upcastPartial<IAgentHostConnectionsService>({ resolveSessionResourceIdentity: resource => ({ connectionAuthority: resource.scheme, backendSession: URI.from({ scheme: 'ahp-session', path: resource.path }) }) }),
 			remoteAgentHostService: upcastPartial<IRemoteAgentHostService>({
@@ -148,6 +157,10 @@ suite('Agents web links', () => {
 		}));
 		if (options.navigatesFirst) {
 			navigate('another session');
+		}
+		if (options.picksPlaceFirst) {
+			log.push('pick another place');
+			hostSelected.fire('another place');
 		}
 
 		// Discovery finds the places, which the sessions providers and the place picker then list.
@@ -177,6 +190,7 @@ suite('Agents web links', () => {
 			cloudTask: await follow('/agents/cloud/task-1'),
 			unknownTunnel: await follow('/agents/tunnel/other/session-1'),
 			navigatesFirst: await follow('/agents/tunnel/my-desktop/session-1', { navigatesFirst: true }),
+			picksPlaceFirst: await follow('/agents/tunnel/my-desktop/session-1', { picksPlaceFirst: true }),
 		}, {
 			tunnelByName: ['select agenthost-tunnel__tunnel-1', 'connect My-Desktop', 'open remote-tunnel__tunnel-1-copilotcli:/session-1'],
 			tunnelByIdAtRoot: ['select agenthost-tunnel__tunnel-2', 'connect laptop'],
@@ -184,6 +198,7 @@ suite('Agents web links', () => {
 			cloudTask: ['select githubsandbox', 'open cloud-sandbox-task:/task-1'],
 			unknownTunnel: [],
 			navigatesFirst: ['open another session'],
+			picksPlaceFirst: ['pick another place'],
 		});
 	});
 });

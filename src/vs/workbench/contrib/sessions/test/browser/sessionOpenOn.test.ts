@@ -121,6 +121,9 @@ suite('Continue on', () => {
 			environment: getAgentsWebLink({ kind: 'env', environmentId: 'env-1' }, 'stable'),
 			environmentSession: getAgentsWebLink({ kind: 'env', environmentId: 'env-1', sessionId: 'session-1' }, 'stable'),
 			tunnelSession: getAgentsWebLink({ kind: 'tunnel', tunnel: 'my-desktop', sessionId: 'session-1' }, 'stable'),
+			// Tunnel names can have any letters, numbers, `_` and `-`.
+			unicodeTunnel: getAgentsWebLink({ kind: 'tunnel', tunnel: 'é東京', sessionId: 'session-1' }, 'stable'),
+			underscoreTunnel: getAgentsWebLink({ kind: 'tunnel', tunnel: '_desktop' }, 'stable'),
 		};
 
 		assert.deepStrictEqual({
@@ -129,7 +132,7 @@ suite('Continue on', () => {
 			// agents.vscode.dev serves the Agents web app at its root.
 			atRoot: parseAgentsWebLink('/tunnel/my-desktop/'),
 			encoded: parseAgentsWebLink('/agents/env/env%2D1'),
-			invalid: ['/', '/agents', '/agents/', '/agents/cloud/task-1/other', '/agents/env', '/agents/tunnel/a/b/c', '/agents/other/x', '/github/tunnel/x', '/agents/tunnel/a%2Fb', '/agents/tunnel/%E0%A4%A'].map(parseAgentsWebLink),
+			invalid: ['/', '/agents', '/agents/', '/agents/cloud/task-1/other', '/agents/env', '/agents/tunnel/a/b/c', '/agents/other/x', '/github/tunnel/x', '/agents/tunnel/a%2Fb', '/agents/tunnel/%E0%A4%A', '/agents/tunnel/a%20b', '/agents/env/_env'].map(parseAgentsWebLink),
 			mobile: cloudSandboxTaskMobileUrl(cloudSandboxTaskWebUrl('task-1')).toString(true),
 			mobileEnvironmentSession: cloudSandboxTaskMobileUrl(environmentSessionTaskWebUrl({ taskId: 'task-1', sessionId: 'mc-session-1' })).toString(true),
 		}, {
@@ -139,6 +142,8 @@ suite('Continue on', () => {
 				environment: 'https://vscode.dev/agents/env/env-1',
 				environmentSession: 'https://vscode.dev/agents/env/env-1/session-1',
 				tunnelSession: 'https://vscode.dev/agents/tunnel/my-desktop/session-1',
+				unicodeTunnel: 'https://vscode.dev/agents/tunnel/%C3%A9%E6%9D%B1%E4%BA%AC/session-1',
+				underscoreTunnel: 'https://vscode.dev/agents/tunnel/_desktop',
 			},
 			parsed: [
 				{ kind: 'cloud' },
@@ -146,10 +151,12 @@ suite('Continue on', () => {
 				{ kind: 'env', environmentId: 'env-1' },
 				{ kind: 'env', environmentId: 'env-1', sessionId: 'session-1' },
 				{ kind: 'tunnel', tunnel: 'my-desktop', sessionId: 'session-1' },
+				{ kind: 'tunnel', tunnel: 'é東京', sessionId: 'session-1' },
+				{ kind: 'tunnel', tunnel: '_desktop' },
 			],
 			atRoot: { kind: 'tunnel', tunnel: 'my-desktop' },
 			encoded: { kind: 'env', environmentId: 'env-1' },
-			invalid: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
+			invalid: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
 			mobile: 'https://github.com/copilot/tasks/task-1?source=vscode',
 			mobileEnvironmentSession: 'https://github.com/copilot/tasks/task-1?session_id=mc-session-1&source=vscode',
 		});

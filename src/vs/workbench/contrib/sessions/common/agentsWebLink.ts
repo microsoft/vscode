@@ -20,8 +20,10 @@ export type AgentsWebLinkTarget =
 /** The path of the Agents web app on vscode.dev, which agents.vscode.dev serves at its root instead. */
 const AGENTS_PATH_PREFIX = '/agents';
 
-/** Task, environment, tunnel and session IDs, and tunnel names. */
+/** Task, environment and session IDs. */
 const LINK_SEGMENT = /^[A-Za-z0-9][\w.-]*$/;
+/** Tunnel names, which can have any letters, numbers, `_` and `-`, as the CLI allows, and tunnel IDs. */
+const TUNNEL_SEGMENT = /^[\p{L}\p{M}\p{N}\p{Pc}-]+$/u;
 
 /** The link that opens a target in the Agents web app on vscode.dev, on the host of the given product quality. */
 export function getAgentsWebLink(target: AgentsWebLinkTarget, quality: string | undefined): string {
@@ -44,14 +46,14 @@ export function parseAgentsWebLink(pathname: string): AgentsWebLinkTarget | unde
 		return undefined;
 	}
 	const segments: string[] = [];
-	for (const segment of encoded) {
+	for (const [index, segment] of encoded.entries()) {
 		let decoded: string;
 		try {
 			decoded = decodeURIComponent(segment);
 		} catch {
 			return undefined;
 		}
-		if (!LINK_SEGMENT.test(decoded)) {
+		if (!(kind === 'tunnel' && index === 0 ? TUNNEL_SEGMENT : LINK_SEGMENT).test(decoded)) {
 			return undefined;
 		}
 		segments.push(decoded);

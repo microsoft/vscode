@@ -122,7 +122,9 @@ export function followAgentsWebLink(target: AgentsWebLinkTarget, services: IAgen
 	}
 	const store = new DisposableStore();
 	const waiting = store.add(new DisposableStore());
+	// The user may go elsewhere, or pick another place, before the linked place is available.
 	waiting.add(runOnChange(sessionsService.navigationRequest, () => waiting.dispose()));
+	waiting.add(agentHostFilterService.onDidSelectHost(() => waiting.dispose()));
 
 	/** Runs `follow` once `find` returns the linked place, waiting while it is not available. */
 	const whenAvailable = <T>(find: () => T | undefined, follow: (found: T) => void) => {
