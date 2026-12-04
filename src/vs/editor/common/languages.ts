@@ -126,6 +126,8 @@ export interface ITokenizationSupport {
 
 	tokenizeEncoded(line: string, hasEOL: boolean, state: IState): EncodedTokenizationResult;
 
+	getTokenScopes?(line: string, offset: number, state: IState, timeLimit: number): readonly string[] | undefined;
+
 	/**
 	 * Can be/return undefined if default background tokenization should be used.
 	 */
