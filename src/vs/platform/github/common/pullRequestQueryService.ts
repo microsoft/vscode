@@ -98,7 +98,7 @@ const checksQuery = (includeRequiredness: boolean, includeWorkflowNames: boolean
 								nodes {
 									__typename
 									... on CheckRun {
-										databaseId name status conclusion detailsUrl
+										databaseId name status conclusion detailsUrl startedAt
 										${includeWorkflowNames ? 'checkSuite { workflowRun { databaseId event file { path } workflow { name } } }' : ''}
 										${includeRequiredness ? 'isRequired(pullRequestNumber: $number)' : ''}
 									}
@@ -1016,6 +1016,7 @@ function toCheck(value: unknown): PullRequestCheck {
 		const workflowRunId = workflowRun ? idProperty(workflowRun, 'databaseId') : undefined;
 		const workflowPath = file ? stringProperty(file, 'path') : undefined;
 		const workflowEvent = workflowRun ? stringProperty(workflowRun, 'event') : undefined;
+		const startedAt = stringProperty(item, 'startedAt');
 		return {
 			id: requiredId(item, 'databaseId'),
 			type: 'checkRun',
@@ -1028,6 +1029,7 @@ function toCheck(value: unknown): PullRequestCheck {
 			...(workflowRunId !== undefined ? { workflowRunId } : {}),
 			...(workflowPath !== undefined ? { workflowPath } : {}),
 			...(workflowEvent !== undefined ? { workflowEvent } : {}),
+			...(startedAt !== undefined ? { startedAt } : {}),
 		};
 	}
 	return {
@@ -1104,29 +1106,40 @@ function toExpectedCheckSuite(value: unknown, now: number): PullRequestCheckSuit
 }
 
 /**
- * When several runs of one workflow for the same event reported a check on the head, keeps only the newest run's.
- * Reopening a pull request, for example, runs its workflows again on the same head, and GitHub then lists only the
- * newest run of each check while its rollup still returns all of them. Checks whose workflow run, workflow or event is
- * unknown always stay, as do jobs of one run that share a name.
+ * When several runs of one workflow file for the same event reported a check on the head, keeps only the check of the
+ * run that started it most recently, as GitHub's checks list does. Reopening a pull request, for example, runs its
+ * workflows again on the same head, while its rollup still returns the checks of every run. A rerun keeps its run's ID,
+ * so runs are ordered by when they started the check rather than by ID; a check that has not started yet is the newest.
+ * Checks whose workflow file, run or event is unknown always stay, as do jobs of the newest run that share a name.
  */
 function withoutSupersededChecks(checks: readonly PullRequestCheck[]): readonly PullRequestCheck[] {
-	const runs = checks.map(check => {
-		const workflow = check.workflowPath ?? check.workflowName;
-		const runId = Number(check.workflowRunId);
-		return workflow !== undefined && check.workflowEvent !== undefined && Number.isSafeInteger(runId)
-			? { key: JSON.stringify([workflow, check.workflowEvent, check.name]), runId }
-			: undefined;
-	});
-	const newestRuns = new Map<string, number>();
-	for (const run of runs) {
-		if (run && run.runId > (newestRuns.get(run.key) ?? -1)) {
-			newestRuns.set(run.key, run.runId);
+	const keys = checks.map(check => check.workflowPath !== undefined && check.workflowEvent !== undefined && check.workflowRunId !== undefined
+		? JSON.stringify([check.workflowPath, check.workflowEvent, check.name])
+		: undefined);
+	const newest = new Map<string, PullRequestCheck>();
+	checks.forEach((check, index) => {
+		const key = keys[index];
+		const current = key === undefined ? undefined : newest.get(key);
+		if (key !== undefined && (!current || isStartedLater(check, current))) {
+			newest.set(key, check);
 		}
-	}
-	return checks.filter((_, index) => {
-		const run = runs[index];
-		return !run || run.runId === newestRuns.get(run.key);
 	});
+	return checks.filter((check, index) => {
+		const key = keys[index];
+		return key === undefined || check.workflowRunId === newest.get(key)?.workflowRunId;
+	});
+}
+
+/** Whether a check started after another one, counting a check that has not started yet as the latest. */
+function isStartedLater(check: PullRequestCheck, other: PullRequestCheck): boolean {
+	const startedAt = (value: PullRequestCheck) => {
+		const time = Date.parse(value.startedAt ?? '');
+		return Number.isNaN(time) ? Infinity : time;
+	};
+	const time = startedAt(check);
+	const otherTime = startedAt(other);
+	// GitHub numbers check runs in the order it creates them, which orders checks that started at the same time.
+	return time !== otherTime ? time > otherTime : Number(check.id) > Number(other.id);
 }
 
 /** Drops the checks GitHub reports as optional, unless a required check that has not finished waits for them. */

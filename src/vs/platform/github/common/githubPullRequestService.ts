@@ -162,6 +162,8 @@ export interface PullRequestCheck {
 	readonly workflowPath?: string;
 	/** The event that triggered that run, such as `pull_request`. */
 	readonly workflowEvent?: string;
+	/** When the check run started, which a check that is still queued lacks. */
+	readonly startedAt?: string;
 	/**
 	 * The unfinished required checks that wait for this check through their
 	 * workflow's `needs:`, directly or through other jobs; see

@@ -709,19 +709,29 @@ suite('PullRequestQueryService', () => {
 		});
 	});
 
-	test('keeps only the newest run of each check that a workflow reported again for the same event, like after a reopen', async () => {
+	test('keeps only the check of the run that started it last when a workflow reported it again for the same event', async () => {
 		await withServer(async server => {
-			const run = (id: number, event: string) => ({ workflowRun: { databaseId: id, event, file: { path: '.github/workflows/pr.yml' }, workflow: { name: 'Code OSS' } } });
-			const check = (id: number, conclusion: string, checkSuite?: object) => ({ __typename: 'CheckRun', databaseId: id, name: 'Compile', status: 'COMPLETED', conclusion, isRequired: false, checkSuite });
+			const run = (id: number, event = 'pull_request') => ({ workflowRun: { databaseId: id, event, file: { path: '.github/workflows/pr.yml' }, workflow: { name: 'Code OSS' } } });
+			// Two workflows named the same whose files GitHub did not report.
+			const withoutFile = (id: number) => ({ workflowRun: { databaseId: id, event: 'pull_request', workflow: { name: 'CI' } } });
+			const check = (id: number, name: string, conclusion: string | null, startedAt: string | null, checkSuite?: object) => ({
+				__typename: 'CheckRun', databaseId: id, name, status: conclusion ? 'COMPLETED' : 'QUEUED', conclusion, startedAt, isRequired: false, checkSuite,
+			});
 			server.enqueue(gitHubGraphQLStep({
-				queryIncludes: ['AgentHostPullRequestChecks', 'databaseId event'],
+				queryIncludes: ['AgentHostPullRequestChecks', 'startedAt', 'databaseId event'],
 				response: gitHubGraphQLResponse(checksPage('head-1', [
-					check(1, 'FAILURE', run(100, 'pull_request')),
-					check(2, 'SUCCESS', run(300, 'pull_request')),
-					// Jobs of one run that share a name, another event, and an unknown workflow stay.
-					check(3, 'SUCCESS', run(300, 'pull_request')),
-					check(4, 'SUCCESS', run(200, 'push')),
-					check(5, 'SUCCESS'),
+					// Run 100 ran when the pull request was opened and run 300 after it was reopened.
+					check(1, 'Compile', 'FAILURE', '2026-01-01T10:00:00Z', run(100)),
+					check(2, 'Compile', 'SUCCESS', '2026-01-01T11:00:00Z', run(300)),
+					check(3, 'Compile', 'SUCCESS', '2026-01-01T11:01:00Z', run(300)),
+					// Rerunning run 100 afterwards keeps its ID.
+					check(4, 'Lint', 'SUCCESS', '2026-01-01T11:00:00Z', run(300)),
+					check(5, 'Lint', 'FAILURE', '2026-01-01T12:00:00Z', run(100)),
+					check(6, 'Test', 'SUCCESS', '2026-01-01T11:00:00Z', run(300)),
+					check(7, 'Test', null, null, run(100)),
+					check(8, 'Compile', 'SUCCESS', '2026-01-01T09:00:00Z', run(200, 'push')),
+					check(9, 'Build', 'FAILURE', '2026-01-01T09:00:00Z', withoutFile(400)),
+					check(10, 'Build', 'SUCCESS', '2026-01-01T10:00:00Z', withoutFile(500)),
 				], false)),
 			}));
 			const { query, ref, credential } = setup(server);
@@ -729,9 +739,9 @@ suite('PullRequestQueryService', () => {
 
 			const value = result.fragment === 'checks' ? result.value : undefined;
 			assert.deepStrictEqual({
-				checks: value?.checks.map(check => `${check.id} ${check.workflowEvent}`),
+				checks: value?.checks.map(check => `${check.id} ${check.name}`),
 				status: value && getRequiredPullRequestChecksStatus(value),
-			}, { checks: ['2 pull_request', '3 pull_request', '4 push', '5 undefined'], status: 'success' });
+			}, { checks: ['2 Compile', '3 Compile', '5 Lint', '7 Test', '8 Compile', '9 Build', '10 Build'], status: 'failure' });
 			server.assertSatisfied();
 		});
 	});
