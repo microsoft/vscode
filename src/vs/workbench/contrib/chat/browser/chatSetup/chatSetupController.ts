@@ -6,6 +6,7 @@
 import { DeferredPromise, raceCancellation, raceCancellationError, raceTimeout, Sequencer } from '../../../../../base/common/async.js';
 import { booleanComparator, compareBy, distinct, reverseOrder } from '../../../../../base/common/arrays.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -491,7 +492,8 @@ export class ChatSetupController extends Disposable {
 			detail: localize('chooseCopilotServiceDetail', "Your Microsoft account can use more than one Copilot service."),
 			buttons: gitHubFirst.map(resource => ({ label: resource.resource_name ?? resource.resource, run: () => resource })),
 			cancelButton: true,
-			custom: { alignment: 'vertical' },
+			// The layout of the sign-in dialog shown just before: an icon on top and stacked buttons.
+			custom: { icon: Codicon.copilotLarge, alignment: 'vertical' },
 			// Closes the dialog when setup is cancelled or the agent host exits.
 			token,
 		});

@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { DeferredPromise, raceCancellation, raceTimeout, Sequencer, timeout } from '../../../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Lazy } from '../../../../../../base/common/lazy.js';
@@ -577,7 +578,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 				remembered: f.state.remembered, linked: f.state.linked,
 			}, {
 				success: true, completed: true, calls: ['signIn', 'install'],
-				choices: [{ type: 'none', message: 'Choose a Copilot Service', detail: 'Your Microsoft account can use more than one Copilot service.', buttons: ['GitHub Copilot', 'Microsoft 365 Copilot'], cancelButton: true, custom: { alignment: 'vertical' } }],
+				choices: [{ type: 'none', message: 'Choose a Copilot Service', detail: 'Your Microsoft account can use more than one Copilot service.', buttons: ['GitHub Copilot', 'Microsoft 365 Copilot'], cancelButton: true, custom: { icon: Codicon.copilotLarge, alignment: 'vertical' } }],
 				delivered: [discovery, services[pick]].map(resource => ({
 					resource: resource.resource, scopes: resource.scopes_supported, token: 'synthetic', expiresIn: 120,
 					accountId: '["microsoft","opaque-account",null]',
