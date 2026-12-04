@@ -21,7 +21,7 @@ import { AgentSession, type IAgent, type IAgentModelInfo } from '../../common/ag
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
-import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY } from '../../common/automationConfig.js';
+import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY } from '../../common/automationConfig.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnComplete } from '../common/chatActionBuilders.js';
@@ -2974,7 +2974,81 @@ suite('AgentHostAutomationService', () => {
 			{ creates: 0, runs: 0, next: undefined, receipt: undefined });
 	}));
 
+	for (const background of [undefined, false, 'true']) {
+		test(`background wake stays off for ${JSON.stringify(background)} without blocking manual or scheduled runs`, () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+			if (background !== undefined) {
+				stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: background } });
+			}
+			const published: (number | undefined)[] = [];
+			let starts = 0;
+			const service = createService({
+				createSession: async () => URI.parse(`mock:/run-${starts}`),
+				startSession: async () => { starts++; },
+			}, { publish: wake => published.push(wake) });
+			await service.handleCreate(createAction('ahp-automation:/manual'));
+			await service.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/manual', requestId: 'manual' });
+			await service.handleCreate({
+				...createAction('ahp-automation:/scheduled'),
+				definition: { ...definition(), triggers: [{ id: 'once', kind: AutomationTriggerKind.OneTime, runAt: '2026-01-01T00:01:00.000Z' }] },
+			});
+			await timeout(60_000);
+			assert.deepStrictEqual({
+				starts,
+				wakes: published.filter(wake => wake !== undefined),
+				origins: stateManager.getAutomationCatalogState()!.entries.flatMap(entry => entry.runs.map(run => run.origin.kind)).sort(),
+			}, { starts: 2, wakes: [], origins: [AutomationRunOriginKind.Manual, AutomationRunOriginKind.Trigger].sort() });
+		}));
+	}
+
+	test('background wake is cleared on disable, removal and restart without changing the schedule', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		let nextWake: number | undefined;
+		const publisher: IAgentHostNextWakePublisher = { publish: wake => nextWake = wake };
+		const service = createService(undefined, publisher);
+		await service.handleCreate({ ...createAction(), definition: { ...definition(), triggers: [{ id: 'daily', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 1 * * *', timeZone: 'UTC' } }] } });
+		const snapshots: { wake: string | undefined; next: string | undefined }[] = [];
+		const snapshot = () => snapshots.push({
+			wake: nextWake === undefined ? undefined : new Date(nextWake).toISOString(),
+			next: stateManager.getAutomationCatalogState()!.entries[0].nextRunAt,
+		});
+		snapshot();
+		for (const background of [true, false, true, undefined, true]) {
+			stateManager.dispatchServerAction(ROOT_STATE_URI, {
+				type: ActionType.RootConfigChanged,
+				config: { [AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY]: true, ...(background === undefined ? {} : { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: background }) },
+				replace: true,
+			});
+			await service.handleConfigurationChanged();
+			snapshot();
+		}
+		service.dispose();
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: false } });
+		createService(undefined, publisher);
+		await timeout(0);
+		snapshot();
+		assert.deepStrictEqual(snapshots, [undefined, '2026-01-01T01:00:00.000Z', undefined, '2026-01-01T01:00:00.000Z', undefined, '2026-01-01T01:00:00.000Z', undefined]
+			.map(wake => ({ wake, next: '2026-01-01T01:00:00.000Z' })));
+	}));
+
+	test('disabling background wake clears intent before a queued catalog write completes', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+		let nextWake: number | undefined;
+		const service = createService(undefined, { publish: wake => nextWake = wake });
+		await service.handleCreate({ ...createAction(), definition: scheduledDefinition() });
+		const release = new DeferredPromise<void>();
+		writeGate = release.p;
+		const creating = service.handleCreate(createAction('ahp-automation:/blocked'));
+		await timeout(0);
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: false } });
+		const changing = service.handleConfigurationChanged();
+		const whileBlocked = nextWake;
+		writeGate = undefined;
+		await release.complete();
+		await Promise.all([creating, changing]);
+		assert.deepStrictEqual({ whileBlocked, nextWake }, { whileBlocked: undefined, nextWake: undefined });
+	}));
+
 	test('publishes the earliest pending recurring or one-time wake and clears it when no scheduled work remains', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
 		const published: (string | undefined)[] = [];
 		const service = createService({
 			createSession: async () => URI.parse('mock:/send-now'),

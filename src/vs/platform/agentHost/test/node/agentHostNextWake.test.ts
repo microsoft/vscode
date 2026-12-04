@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
@@ -109,6 +109,29 @@ suite('AgentHostNextWakeFile', () => {
 			writes: ['fail', 'fail', 'write 02:00'],
 		});
 	}));
+
+	test('clearing during an in-flight publish removes the completed write', async () => {
+		const entered = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		const rename = writer.rename;
+		writer.rename = async (from, to) => {
+			await entered.complete();
+			await release.p;
+			await rename(from, to);
+		};
+		const file = disposables.add(new AgentHostNextWakeFile(resource, new NullLogService(), writer));
+		file.publish(Date.UTC(2026, 0, 1, 1));
+		await entered.p;
+		file.publish(undefined);
+		await release.complete();
+		await file.whenIdle();
+		const path = resource.fsPath.replace(/\\/g, '/');
+		assert.deepStrictEqual(operations.slice(-3), [
+			`rename ${path}.tmp -> ${path}`,
+			`rm ${path}.tmp`,
+			`rm ${path}`,
+		]);
+	});
 });
 
 suite('getAgentHostNextWake', () => {

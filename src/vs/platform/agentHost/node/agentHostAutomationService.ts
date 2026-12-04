@@ -36,7 +36,7 @@ import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.
 import { IAgentHostStorageService } from './agentHostStorageService.js';
 import { getAgentHostNextWake, type IAgentHostNextWakePublisher } from './agentHostNextWake.js';
 import { nextAutomationCronOccurrence, validateAutomationCron } from '../common/automationCron.js';
-import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, migrateLegacyAutomationSessionConfig } from '../common/automationConfig.js';
+import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY, migrateLegacyAutomationSessionConfig } from '../common/automationConfig.js';
 import { validateAutomationRunAt, validateDurableAutomationMessage } from '../common/automationRequest.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { getModelTelemetryContext } from './agentHostTurnTelemetryContext.js';
@@ -324,6 +324,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	}
 
 	async handleConfigurationChanged(): Promise<void> {
+		this._publishNextWake();
 		return this._enqueueMutation(async () => {
 			const catalog = this._requireCatalog();
 			const nextCatalog: AutomationState = {
@@ -921,8 +922,9 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	 * Runs on every catalog change and schedule recomputation, including consumption of one-time Automations.
 	 */
 	private _publishNextWake(): void {
-		if (this._nextWakeReady) {
-			this._nextWake?.publish(getAgentHostNextWake(this._catalog, this._isAutomationsEnabled(), Date.now(), this._logService));
+		const enabled = this._isAutomationsEnabled() && this._stateManager.rootState.config?.values[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY] === true;
+		if (!enabled || this._nextWakeReady) {
+			this._nextWake?.publish(getAgentHostNextWake(this._catalog, enabled, Date.now(), this._logService));
 		}
 	}
 

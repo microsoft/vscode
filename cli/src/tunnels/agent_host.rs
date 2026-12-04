@@ -382,7 +382,8 @@ impl AgentHostManager {
 		cmd.env(MANAGEMENT_SOCKET_ENV, &self.management_socket_path);
 		cmd.env_remove("VSCODE_DEV");
 
-		// Held until this server process ends, like the activity guard below.
+		// Held until this server process ends, including if background work is
+		// enabled only after this backend starts.
 		let _backend_marker = self.config.backend_marker_dir.as_deref().and_then(|dir| {
 			match agent_host_wake::mark_backend_running(dir) {
 				Ok(marker) => Some(marker),
