@@ -101,9 +101,15 @@
 	border-inline-end: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, var(--vscode-menu-separatorBackground, transparent)));
 	cursor: pointer;
 
-	&:hover,
+	&:not([aria-disabled='true']):hover,
 	&[aria-expanded='true'] {
 		background-color: var(--vscode-toolbar-hoverBackground);
+	}
+
+	/* While Create or Save writes, as a disabled button is */
+	&[aria-disabled='true'] {
+		opacity: 0.4;
+		cursor: default;
 	}
 
 	&:focus-visible {
@@ -138,7 +144,7 @@
 	box-shadow: none;
 }
 
-.monaco-workbench:is(.hc-black, .hc-light) :is(.session-workspace-editor-icon, .session-workspace-editor-color-button):not(:focus-visible, [aria-expanded='true']):hover {
+.monaco-workbench:is(.hc-black, .hc-light) :is(.session-workspace-editor-icon, .session-workspace-editor-color-button):not(:focus-visible, [aria-expanded='true'], [aria-disabled='true']):hover {
 	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }

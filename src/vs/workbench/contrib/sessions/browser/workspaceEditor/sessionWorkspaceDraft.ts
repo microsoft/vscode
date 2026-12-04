@@ -111,13 +111,11 @@ export class SessionWorkspaceDraftModel {
 	/**
 	 * Takes a change made to the workspace elsewhere, from `applied` to `current`: each field that the user did not change
 	 * since `applied` becomes `current`'s, and each one they did change stays theirs. Returns whether the draft changed.
-	 * @param saving The workspace as a save in progress writes it, while one is: a field that `current` has as `applied` or
-	 * as `saving` was not changed elsewhere, and a field the user changed since the save started stays theirs.
 	 */
-	rebase(applied: ISessionWorkspaceDraft, current: ISessionWorkspaceDraft, saving: ISessionWorkspaceDraft = applied): boolean {
+	rebase(applied: ISessionWorkspaceDraft, current: ISessionWorkspaceDraft): boolean {
 		const draft = this.draft;
 		const changedElsewhere = <T>(get: (workspace: ISessionWorkspaceDraft) => T, same: (a: T, b: T) => boolean) =>
-			same(get(draft), get(saving)) && !same(get(current), get(applied)) && !same(get(current), get(saving));
+			same(get(draft), get(applied)) && !same(get(current), get(applied));
 		const sameValue = <T>(a: T, b: T) => a === b;
 		let changed = false;
 		if (changedElsewhere(workspace => workspace.name, sameValue)) {

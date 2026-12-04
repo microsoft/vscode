@@ -143,6 +143,8 @@ suite('SessionWorkspaceEditor', () => {
 			workspaces.set([workspace], undefined);
 			return workspace;
 		};
+		/** Removes the workspace, as another window can, which then neither lists it nor finds it. */
+		const removeWorkspace = () => workspaces.set([], undefined);
 		const describe = (update: ISessionWorkspaceUpdate) => JSON.stringify({ ...update, folders: update.folders?.map(folder => folder.path) });
 		// The groups as the groups service has them, as the editor saves them
 		const groups = new Map<string, ISessionGroup>(target.kind === 'group' ? [[target.group.id, target.group]] : []);
@@ -207,7 +209,7 @@ suite('SessionWorkspaceEditor', () => {
 			button('Save').click();
 			await widget.flush();
 		};
-		return { container, widget, calls, errors, notices, state, typeName, button, save, setWorkspace, dialogs, instantiationService, hover, hoverGroup };
+		return { container, widget, calls, errors, notices, state, typeName, button, save, setWorkspace, removeWorkspace, removeGroup: (id: string) => groups.delete(id), dialogs, instantiationService, hover, hoverGroup };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -442,50 +444,112 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('a change the user makes while Save is in progress stays, and saves, when the save lists the workspace as it saved it', async () => {
+	test('while Save writes, the fields, their actions and the buttons are disabled, with the keyboard on Save, so that what the user tries meanwhile changes nothing; Save writes once, and closes the editor', async () => {
 		const saved = new DeferredPromise<void>();
-		const { container, widget, calls, button } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, saved.p);
+		const { container, widget, calls, dialogs, state, button } = createWidget({ kind: 'edit', workspace: agents }, [URI.file('/work/extra')], undefined, undefined, saved.p);
+		let closes = 0;
+		disposables.add(widget.onDidRequestClose(() => closes++));
+		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		const iconButton = container.querySelector<HTMLElement>('.session-workspace-editor-icon')!;
+		const colorButton = container.querySelector<HTMLElement>('.session-workspace-editor-color-button')!;
+		const isDisabled = (element: Element) => element.classList.contains('disabled') || element.getAttribute('aria-disabled') === 'true' || (element as HTMLInputElement).disabled === true;
+		const view = () => ({
+			name: isDisabled(input),
+			icon: isDisabled(iconButton),
+			color: isDisabled(colorButton),
+			folderActions: Array.from(container.querySelectorAll('.session-workspace-editor-folder-actions .action-label'), action => isDisabled(action)),
+			// Sorted, as Windows puts Save first
+			buttons: Array.from(container.querySelectorAll<HTMLElement>('.monaco-button'), candidate => `${candidate.textContent}${isDisabled(candidate) ? ' (disabled)' : ''}`).sort(),
+		});
 		pickColor(container, 'Blue');
-		button('Save').click();
+		const before = view();
+		input.focus();
+		// Enter in Name saves, as Save does
+		input.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 13, bubbles: true, cancelable: true }));
 		await timeout(0);
-		// Back to Green while Blue is still being saved
-		pickColor(container, 'Green');
+		const whileSaving = { ...view(), focus: mainWindow.document.activeElement?.textContent };
+		// What the user tries while Save writes
+		colorButton.click();
+		const colorsOpen = colorButton.getAttribute('aria-expanded');
+		button('Add Folder...').click();
+		Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-folder-actions .action-label')).at(-1)!.click();
+		await timeout(0);
 		saved.complete();
 		await widget.flush();
 
-		assert.deepStrictEqual({ color: shownColor(container), calls }, {
-			color: 'Green',
-			calls: [
-				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
-				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiGreen"}',
-			],
+		assert.deepStrictEqual({ before, whileSaving, colorsOpen, dialogs: dialogs.length, folders: state().folders, calls, closes }, {
+			before: { name: false, icon: false, color: false, folderActions: [false, false, false], buttons: ['Add Folder...', 'Cancel', 'Recreate File', 'Remove Workspace...', 'Save'] },
+			whileSaving: { name: true, icon: true, color: true, folderActions: [true, true, true], buttons: ['Add Folder... (disabled)', 'Cancel (disabled)', 'Recreate File (disabled)', 'Remove Workspace... (disabled)', 'Saving... (disabled)'], focus: 'Saving...' },
+			colorsOpen: 'false',
+			dialogs: 0,
+			folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`],
+			calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}'],
+			closes: 1,
 		});
 	});
 
-	test('a folder added elsewhere while Save is in progress, and removed elsewhere after it, stays removed', async () => {
+	test('a refused Save keeps what the user changed, to fix and save again, with the fields enabled and the keyboard back in Name, and follows what changed elsewhere meanwhile, which saving again keeps', async () => {
 		const saved = new DeferredPromise<void>();
 		const extra = URI.file('/work/extra');
-		const { container, widget, calls, state, setWorkspace, button, save } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, saved.p);
+		const { container, widget, calls, errors, state, typeName, setWorkspace, button } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, new SessionWorkspaceError('The workspace file \'Agents.code-workspace\' is read-only.', 'readOnly'), saved.p);
+		let closes = 0;
+		disposables.add(widget.onDidRequestClose(() => closes++));
+		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		typeName('Platform');
 		pickColor(container, 'Blue');
-		button('Save').click();
+		input.focus();
+		input.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 13, bubbles: true, cancelable: true }));
 		await timeout(0);
-		// Another window adds a folder while Blue is being saved, which the save keeps
+		// Another window adds a folder while the save is refused
 		setWorkspace({ ...agents, folders: [vscode, docs, extra] });
 		saved.complete();
 		await widget.flush();
-		const added = state().folders;
-		// Another window removes it again
-		setWorkspace({ ...agents, folders: [vscode, docs], color: 'terminal.ansiBlue' });
-		pickColor(container, 'Red');
-		await save();
+		const refused = {
+			...state(),
+			name: input.value,
+			color: shownColor(container),
+			nameEnabled: !input.disabled,
+			focus: mainWindow.document.activeElement === input ? 'Name' : mainWindow.document.activeElement?.textContent,
+			save: button('Save').classList.contains('disabled') ? 'Save (disabled)' : 'Save',
+		};
+		button('Save').click();
+		await widget.flush();
 
-		assert.deepStrictEqual({ added, removed: state().folders, calls }, {
-			added: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`],
-			removed: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`],
+		assert.deepStrictEqual({ refused, errors, calls, closes }, {
+			refused: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`], name: 'Platform', color: 'Blue', nameEnabled: true, focus: 'Name', save: 'Save' },
+			errors: ['The workspace file \'Agents.code-workspace\' is read-only.', 'The workspace file \'Agents.code-workspace\' is read-only.'],
+			// Saving again writes what the user changed, and keeps the folder added elsewhere
 			calls: [
-				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
-				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiRed"}',
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform","color":"terminal.ansiBlue"}',
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform","color":"terminal.ansiBlue"}',
 			],
+			closes: 0,
+		});
+	});
+
+	test('Save refuses a workspace or a group removed since the editor opened, such as in another window, and writes nothing, rather than adding it again; the editor stays open with what the user changed', async () => {
+		const workspace = createWidget({ kind: 'edit', workspace: agents });
+		const group = createWidget({ kind: 'group', group: { id: 'g1', name: 'Reviews', createdAt: 1 } });
+		const closes = [0, 0];
+		disposables.add(workspace.widget.onDidRequestClose(() => closes[0]++));
+		disposables.add(group.widget.onDidRequestClose(() => closes[1]++));
+		for (const { typeName } of [workspace, group]) {
+			typeName('Stale');
+		}
+		workspace.removeWorkspace();
+		group.removeGroup('g1');
+		await workspace.save();
+		await group.save();
+		const name = (container: HTMLElement) => container.querySelector<HTMLInputElement>('.monaco-inputbox input')!.value;
+
+		assert.deepStrictEqual({
+			workspace: { errors: workspace.errors, calls: workspace.calls, name: name(workspace.container) },
+			group: { errors: group.errors, calls: group.calls, name: name(group.container) },
+			closes,
+		}, {
+			workspace: { errors: ['Could not save the workspace \'Agents\' because it was removed.'], calls: [], name: 'Stale' },
+			group: { errors: ['Could not save the group \'Reviews\' because it was removed.'], calls: [], name: 'Stale' },
+			closes: [0, 0],
 		});
 	});
 
@@ -508,8 +572,14 @@ suite('SessionWorkspaceEditor', () => {
 		colorInput.dispatchEvent(new Event('input'));
 		action(edited.container, 'Set as Default').click();
 		await edited.save();
-		colorInput.dispatchEvent(new Event('change'));
-		await edited.save();
+
+		// Picked in the panel, the color is the workspace's, which Save saves
+		const picked = createWidget({ kind: 'edit', workspace: agents });
+		const pickedInput = picked.container.querySelector<HTMLInputElement>('.session-workspace-editor-color-input')!;
+		pickedInput.value = '#ff0000';
+		pickedInput.dispatchEvent(new Event('input'));
+		pickedInput.dispatchEvent(new Event('change'));
+		await picked.save();
 
 		// A preset picked while the panel previews a color, which the user never picked, ends the preview
 		const preset = createWidget({ kind: 'edit', workspace: agents });
@@ -517,20 +587,18 @@ suite('SessionWorkspaceEditor', () => {
 		presetInput.value = '#00ff00';
 		presetInput.dispatchEvent(new Event('input'));
 		pickColor(preset.container, 'Blue');
-		await preset.save();
 		openColors(preset.container);
 		const presetShown = {
 			checked: preset.container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
 			custom: preset.container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')?.hidden ? 'hidden' : 'shown',
 		};
+		await preset.save();
 
-		assert.deepStrictEqual({ named, created: created.calls, edited: edited.calls, preset: preset.calls, presetShown }, {
+		assert.deepStrictEqual({ named, created: created.calls, edited: edited.calls, picked: picked.calls, preset: preset.calls, presetShown }, {
 			named: 'vscode-docs',
 			created: ['create {"name":"vscode-docs","folders":["/work/vscode-docs","/work/vscode"]}'],
-			edited: [
-				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode-docs","/work/vscode"]}',
-				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"#ff0000"}',
-			],
+			edited: ['update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode-docs","/work/vscode"]}'],
+			picked: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"#ff0000"}'],
 			preset: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}'],
 			presetShown: { checked: 'Blue', custom: 'hidden' },
 		});
@@ -569,7 +637,7 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('a failed save shows the workspaces service\'s refusal as it is, any other error as a generic message, and nothing once the workspace was removed meanwhile; the editor stays open and shows the workspace as it was saved again', async () => {
+	test('a failed save shows the workspaces service\'s refusal as it is, any other error as a generic message, and that the workspace was removed when it was meanwhile; the editor stays open with what the user changed', async () => {
 		const fail = async (error: Error) => {
 			const { container, widget, errors, typeName, save } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, error);
 			let closes = 0;
@@ -588,12 +656,12 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({
 			refused: await fail(new SessionWorkspaceError('The folders of the workspace file \'Agents.code-workspace\' were not changed.', 'foldersUnknown')),
 			other: await fail(new Error('EACCES: /user/AgentsWorkspaces/Agents.code-workspace')),
-			// The workspace was removed while the change waited its turn
+			// The workspaces service refuses a workspace that was removed while the save waited its turn
 			cancelled: await fail(new CancellationError()),
 		}, {
-			refused: { errors: ['The folders of the workspace file \'Agents.code-workspace\' were not changed.'], closes: 0, name: 'Agents', color: 'Green' },
-			other: { errors: ['Could not save the workspace \'Agents\'. See the log for details.'], closes: 0, name: 'Agents', color: 'Green' },
-			cancelled: { errors: [], closes: 0, name: 'Platform', color: 'Blue' },
+			refused: { errors: ['The folders of the workspace file \'Agents.code-workspace\' were not changed.'], closes: 0, name: 'Platform', color: 'Blue' },
+			other: { errors: ['Could not save the workspace \'Agents\'. See the log for details.'], closes: 0, name: 'Platform', color: 'Blue' },
+			cancelled: { errors: ['Could not save the workspace \'Agents\' because it was removed.'], closes: 0, name: 'Platform', color: 'Blue' },
 		});
 	});
 
@@ -991,7 +1059,7 @@ suite('SessionWorkspaceEditor', () => {
 		const { container, widget, calls, typeName, button } = createWidget({ kind: 'newGroup' });
 		let closes = 0;
 		disposables.add(widget.onDidRequestClose(() => closes++));
-		// The group as saved, created and then renamed
+		// The group as created
 		const applied: string[] = [];
 		disposables.add(widget.onDidApplyGroup(group => applied.push(`${group.id} ${group.name}`)));
 		const disabledWithoutName = button('Create').classList.contains('disabled');
@@ -1001,19 +1069,20 @@ suite('SessionWorkspaceEditor', () => {
 		const beforeCreate = [...calls];
 		button('Create').click();
 		await widget.flush();
-		typeName('Release work');
-		await widget.flush();
 
 		assert.deepStrictEqual({
 			foldersHidden: Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')).find(row => row.querySelector('.session-workspace-editor-label')?.textContent?.startsWith('Folders'))!.hidden,
 			disabledWithoutName, beforeCreate, closes, applied, calls,
+			// Created, the editor closes with its fields disabled
+			nameDisabledAfterCreate: container.querySelector<HTMLInputElement>('.monaco-inputbox input')!.disabled,
 		}, {
 			foldersHidden: true,
 			disabledWithoutName: true,
 			beforeCreate: [],
 			closes: 1,
-			applied: ['created Release', 'created Release work'],
-			calls: ['createGroup Release', 'setGroupColor created terminal.ansiBlue', 'renameGroup created Release work'],
+			applied: ['created Release'],
+			calls: ['createGroup Release', 'setGroupColor created terminal.ansiBlue'],
+			nameDisabledAfterCreate: true,
 		});
 	});
 
