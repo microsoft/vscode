@@ -98,8 +98,10 @@
 	content: none;
 }
 
-.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-state {
-	margin-inline-start: auto;
+/* Takes up the title line's free space, so the state sits at its end, and stays on that line when the state wraps. */
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-spacer {
+	flex: 1 0 0;
+	margin-inline-start: calc(-1 * var(--vscode-spacing-size60));
 }
 
 .remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-state[hidden] {

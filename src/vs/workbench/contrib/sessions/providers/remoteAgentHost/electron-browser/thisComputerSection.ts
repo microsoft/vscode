@@ -239,7 +239,9 @@ export class ThisComputerSection extends Disposable {
 				if (method === 'githubEnvironment') {
 					dom.append(element, dom.$('span.remotes-this-computer-option-preview', undefined, previewLabel));
 				}
-				// Sits at the end of the title line, so the description below never gives way to the state.
+				// Sits at the end of the title line, so the description below never gives way to the state. The spacer pushes
+				// it to the end while it fits; when it wraps, the spacer stays behind and the state starts its own line.
+				dom.append(element, dom.$('span.remotes-this-computer-option-spacer', { 'aria-hidden': 'true' }));
 				const stateElement = dom.append(element, dom.$('span.remotes-this-computer-option-state'));
 				dom.append(element, dom.$('span.remotes-this-computer-option-detail', undefined, methodDescriptions[method]));
 				return stateElement;
