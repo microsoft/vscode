@@ -18,7 +18,6 @@ import { CustomizationMarketplaceConfiguration } from '../../../../../../platfor
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
-import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { McpServerStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { IAgentHostCustomizationService } from '../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { CopilotConnectorConnectionStatus, ICopilotConnector, ICopilotConnectorsService } from '../../../browser/aiCustomization/copilotConnectorsService.js';
@@ -30,7 +29,7 @@ import { ChatRequestQueueKind, ChatSendResult, IChatSendRequestOptions, IChatSer
 import { ChatPermissionLevel } from '../../../common/constants.js';
 import { IChatModel, IChatRequestModel, IChatResponseModel } from '../../../common/model/chatModel.js';
 import { CopilotConnectorToolId } from '../../../common/tools/copilotConnectorToolIds.js';
-import { ILanguageModelToolsService, IPreparedToolInvocation, IToolData, IToolResult } from '../../../common/tools/languageModelToolsService.js';
+import { ILanguageModelToolsService, IPreparedToolInvocation, IToolData, IToolImpl, IToolResult } from '../../../common/tools/languageModelToolsService.js';
 
 type IAgentHostMcpServer = ReturnType<IAgentHostCustomizationService['getMcpServers']>[number];
 
@@ -513,37 +512,47 @@ suite('CopilotConnectorTools', () => {
 		});
 	});
 
-	test('registers the tools only while suggestions are enabled and connectors are enabled or disabled by policy', () => {
-		const registered = (options: { readonly suggestions: boolean; readonly connectors: boolean; readonly policyValue?: boolean }) => {
-			const configuration = new PolicyConfigurationService(options.policyValue, options.connectors);
-			disposables.add(toDisposable(() => configuration.onDidChangeConfigurationEmitter.dispose()));
-			const tools = new Set<string>();
-			const toolsService = new class extends mock<ILanguageModelToolsService>() {
-				override registerTool(data: IToolData) {
-					tools.add(data.id);
-					return toDisposable(() => tools.delete(data.id));
-				}
-			};
-			const instantiationService = disposables.add(new TestInstantiationService());
-			instantiationService.stub(IConfigurationService, configuration);
-			instantiationService.stub(ICopilotConnectorsService, new TestConnectorsService(catalog));
-			instantiationService.stub(ICopilotConnectorSuggestionService, disposables.add(new CopilotConnectorSuggestionService(disposables.add(new InMemoryStorageService()))));
-			instantiationService.stub(IChatService, chatServiceWithPermissionLevel(undefined));
-			instantiationService.stub(IChatWidgetService, chatWidgetServiceWithLivePermissionLevel(undefined));
-			instantiationService.stub(ITelemetryService, NullTelemetryService);
-			instantiationService.stub(IAgentHostCustomizationService, new TestCustomizationService());
-			disposables.add(new CopilotConnectorToolsContribution(configuration, toolsService, instantiationService));
+	/** Creates the contribution, with a way to turn suggestions on or off, and the tools it registers. */
+	function createContribution(options: { readonly connectors: boolean; readonly policyValue?: boolean }) {
+		const configuration = new PolicyConfigurationService(options.policyValue, options.connectors);
+		disposables.add(toDisposable(() => configuration.onDidChangeConfigurationEmitter.dispose()));
+		const tools = new Map<string, IToolImpl>();
+		const toolsService = new class extends mock<ILanguageModelToolsService>() {
+			override registerTool(data: IToolData, impl: IToolImpl) {
+				tools.set(data.id, impl);
+				return toDisposable(() => tools.delete(data.id));
+			}
+		};
+		const telemetry = new RecordingTelemetryService();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configuration);
+		instantiationService.stub(ICopilotConnectorsService, new TestConnectorsService(catalog));
+		instantiationService.stub(ICopilotConnectorSuggestionService, disposables.add(new CopilotConnectorSuggestionService(disposables.add(new InMemoryStorageService()))));
+		instantiationService.stub(IChatService, chatServiceWithPermissionLevel(undefined));
+		instantiationService.stub(IChatWidgetService, chatWidgetServiceWithLivePermissionLevel(undefined));
+		instantiationService.stub(ITelemetryService, telemetry);
+		instantiationService.stub(IAgentHostCustomizationService, new TestCustomizationService());
+		disposables.add(new CopilotConnectorToolsContribution(configuration, toolsService, instantiationService));
 
+		const setSuggestions = (enabled: boolean) => {
 			const key = CustomizationMarketplaceConfiguration.CopilotConnectorSuggestionsEnabled;
-			const before = [...tools];
-			configuration.setUserConfiguration(key, options.suggestions);
+			configuration.setUserConfiguration(key, enabled);
 			configuration.onDidChangeConfigurationEmitter.fire({
 				source: ConfigurationTarget.USER,
 				affectedKeys: new Set([key]),
 				change: { keys: [key], overrides: [] },
 				affectsConfiguration: section => section === key,
 			});
-			return { before, after: [...tools] };
+		};
+		return { tools, telemetry, setSuggestions };
+	}
+
+	test('registers the tools only while suggestions are enabled and connectors are enabled or disabled by policy', () => {
+		const registered = (options: { readonly suggestions: boolean; readonly connectors: boolean; readonly policyValue?: boolean }) => {
+			const contribution = createContribution(options);
+			const before = [...contribution.tools.keys()];
+			contribution.setSuggestions(options.suggestions);
+			return { before, after: [...contribution.tools.keys()] };
 		};
 
 		const both = [CopilotConnectorToolId.List, CopilotConnectorToolId.Suggest];
@@ -557,6 +566,30 @@ suite('CopilotConnectorTools', () => {
 			suggestionsDisabled: { before: [], after: [] },
 			connectorsDisabled: { before: [], after: [] },
 			connectorsDisabledByPolicy: { before: [], after: both },
+		});
+	});
+
+	test('records a waiting suggestion as dismissed when suggestions are turned off', async () => {
+		const contribution = createContribution({ connectors: true });
+		contribution.setSuggestions(true);
+		const prepared = await contribution.tools.get(CopilotConnectorToolId.Suggest)?.prepareToolInvocation?.({
+			parameters: { connector: 'Slack', reason: 'I can post it.' },
+			toolCallId: 'waiting',
+			chatSessionResource: chat,
+			originatingChatResource: chat,
+		}, CancellationToken.None);
+		const shownTitle = prepared?.confirmationMessages?.title;
+		contribution.setSuggestions(false);
+
+		assert.deepStrictEqual({
+			shownTitle,
+			events: contribution.telemetry.events.map(event => {
+				const { outcome, connector, choiceMs } = event as { outcome: string; connector: string; choiceMs: number };
+				return { outcome, connector, choiceMs };
+			}),
+		}, {
+			shownTitle: 'Connect Slack?',
+			events: [{ outcome: 'dismissed', connector: 'githubcopilotslackmcp', choiceMs: -1 }],
 		});
 	});
 });

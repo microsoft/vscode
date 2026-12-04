@@ -101,6 +101,8 @@ type InvocationDecision =
 /** A shown suggestion that waits for the user's choice. Disposing it stops watching for its dismissal. */
 interface IPendingSuggestion extends IDisposable {
 	readonly shownAt: number;
+	/** Records the suggestion as dismissed, unless it already got a choice, and stops watching it. */
+	dismiss(): void;
 }
 
 type CopilotConnectorSuggestionEvent = {
@@ -507,21 +509,32 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 	 */
 	private watchForDismissal(toolCallId: string, connector: ICopilotConnector, shownAt: number, sessionResource: URI | undefined, token: CancellationToken): void {
 		const store = new DisposableStore();
-		const pending: IPendingSuggestion = { shownAt, dispose: () => store.dispose() };
-		this.pendingSuggestions.set(toolCallId, pending);
-		const dismiss = () => {
-			if (this.pendingSuggestions.get(toolCallId) === pending) {
-				this.pendingSuggestions.deleteAndDispose(toolCallId);
-				this.logSuggestion('dismissed', undefined, connector, Date.now() - shownAt, -1);
-			}
+		const pending: IPendingSuggestion = {
+			shownAt,
+			dismiss: () => {
+				if (this.pendingSuggestions.get(toolCallId) === pending) {
+					this.pendingSuggestions.deleteAndDispose(toolCallId);
+					this.logSuggestion('dismissed', undefined, connector, Date.now() - shownAt, -1);
+				}
+			},
+			dispose: () => store.dispose(),
 		};
-		store.add(token.onCancellationRequested(dismiss));
+		this.pendingSuggestions.set(toolCallId, pending);
+		store.add(token.onCancellationRequested(() => pending.dismiss()));
 		const response = sessionResource ? this.chatService.getSession(sessionResource)?.lastRequest?.response : undefined;
 		if (response?.isIncomplete.get()) {
 			const cancellation = new CancellationTokenSource();
 			store.add(toDisposable(() => cancellation.dispose(true)));
-			waitForState(response.isIncomplete, incomplete => !incomplete, undefined, cancellation.token).then(dismiss, () => { });
+			waitForState(response.isIncomplete, incomplete => !incomplete, undefined, cancellation.token).then(() => pending.dismiss(), () => { });
 		}
+	}
+
+	override dispose(): void {
+		// Once the tool is gone, for example because suggestions were turned off, a waiting card can't get a choice.
+		for (const pending of [...this.pendingSuggestions.values()]) {
+			pending.dismiss();
+		}
+		super.dispose();
 	}
 
 	/**
