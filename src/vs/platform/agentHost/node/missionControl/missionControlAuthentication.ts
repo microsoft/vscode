@@ -12,10 +12,10 @@ import type { IMissionControlCredentialSealingRequest } from '../../common/agent
 import { sealAgentHostCredential } from '../../common/agentHostCredentialSealing.js';
 import type { AuthenticateParams } from '../../common/agent.js';
 import type { IHostEncryptionKey } from '../../common/cloudSandboxAgentHost.js';
-import { AhpErrorCodes, JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
+import { AhpErrorCodes, isModelSourceAuthenticateTarget, JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { CategorizedConnectionError } from '../../common/connectionTelemetry.js';
 
-type KeyUse = 'auth-token' | 'mcp-auth-token';
+type KeyUse = 'auth-token' | 'mcp-auth-token' | 'model-source-token';
 type KeyAlgorithm = 'x25519-sealedbox' | 'hpke-x25519-hkdf-sha256-aes256gcm';
 
 interface ISealingKey {
@@ -61,7 +61,7 @@ export class MissionControlSealing extends Disposable {
 		}
 		this._sodium = sodium;
 		this._hpke = hpke;
-		const uses: readonly KeyUse[] = ['auth-token', 'mcp-auth-token'];
+		const uses: readonly KeyUse[] = ['auth-token', 'mcp-auth-token', 'model-source-token'];
 		const algorithms: readonly KeyAlgorithm[] = ['x25519-sealedbox', 'hpke-x25519-hkdf-sha256-aes256gcm'];
 		this._keys = (keys ?? uses.flatMap(use => algorithms.map(algorithm => ({
 			use, algorithm, privateKey: sodium.crypto_box_keypair().privateKey,
@@ -94,7 +94,7 @@ export class MissionControlSealing extends Disposable {
 		return { 'copilot.encryptionKeys': this.advertisedKeys.map(key => ({ keyId: key.key_id, use: key.use, algorithm: key.algorithm, publicKey: key.public_key })) };
 	}
 
-	async open(token: string, use: KeyUse, resource: string): Promise<{ token: string; connection?: Record<string, unknown> }> {
+	async open(token: string, use: KeyUse, resource: string): Promise<{ token: string; connection?: Record<string, unknown>; target?: Record<string, unknown> }> {
 		if (this._store.isDisposed) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidRequest, 'Mission Control sealing is closed');
 		}
@@ -140,10 +140,13 @@ export class MissionControlSealing extends Disposable {
 			if (!isObject(inner) || inner.cty !== 'text' || typeof inner.value !== 'string' || !inner.value
 				|| !isObject(inner.ctx) || inner.ctx.purpose !== use
 				|| (inner.ctx.resource !== undefined && inner.ctx.resource !== resource)
-				|| (inner.ctx.connection !== undefined && !isObject(inner.ctx.connection))) {
+				|| (inner.ctx.connection !== undefined && !isObject(inner.ctx.connection))
+				|| (inner.ctx.target !== undefined && !isObject(inner.ctx.target))
+				// A model source key must name the resource and source it was sealed for.
+				|| (use === 'model-source-token' && (inner.ctx.resource === undefined || inner.ctx.target === undefined))) {
 				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Invalid sealed authentication context');
 			}
-			return { token: inner.value, connection: inner.ctx.connection };
+			return { token: inner.value, connection: inner.ctx.connection, ...(inner.ctx.target ? { target: inner.ctx.target } : {}) };
 		} catch (error) {
 			if (error instanceof ProtocolError) {
 				throw error;
@@ -311,7 +314,7 @@ export class MissionControlAuthentication extends Disposable {
 
 	get handshakeMeta(): Record<string, unknown> {
 		return {
-			'copilot.encryptionRequired': ['auth-token', 'mcp-auth-token'],
+			'copilot.encryptionRequired': ['auth-token', 'mcp-auth-token', 'model-source-token'],
 			'copilot.authChallenge': { challenge: this._challenge, responseMaxAgeSeconds: 300, required: this._requireBinding },
 		};
 	}
@@ -351,12 +354,17 @@ export class MissionControlAuthentication extends Disposable {
 	}
 
 	private async _authenticate(params: AuthenticateParams, identity: boolean, generation: number, attempt: number, checkAuthorization?: () => void): Promise<AuthenticateParams> {
-		const opened = await this._sealing.open(params.token ?? '', identity ? 'auth-token' : 'mcp-auth-token', params.resource);
+		const modelSource = isModelSourceAuthenticateTarget(params.target) ? params.target : undefined;
+		const opened = await this._sealing.open(params.token ?? '', identity ? 'auth-token' : modelSource ? 'model-source-token' : 'mcp-auth-token', params.resource);
 		if (this._closed || generation !== this._generation || !this._isCurrentIdentityAuthority()) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidRequest, 'Relay authentication belongs to an expired handshake');
 		}
+		if (modelSource && (opened.target?.kind !== modelSource.kind || opened.target.modelSourceId !== modelSource.modelSourceId)) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Sealed model source credential is for another target');
+		}
 		const binding = opened.connection;
-		if (!binding && this._requireBinding) {
+		// A model source key is never accepted unbound, whatever the transition mode: no deployed client seals one without a binding.
+		if (!binding && (this._requireBinding || modelSource)) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'A connection-bound sealed token is required');
 		}
 		if (binding) {

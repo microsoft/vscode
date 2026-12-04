@@ -21,9 +21,9 @@ suite('Mission Control sealed authentication', () => {
 	setup(() => MissionControlSealing.ready());
 	teardown(() => restore());
 
-	function seal(sealing: MissionControlSealing, value: string, connection?: object, use = 'auth-token', target = resource): string {
+	function seal(sealing: MissionControlSealing, value: string, connection?: object, use = 'auth-token', target = resource, context: object = {}): string {
 		const key = sealing.advertisedKeys.find(key => key.use === use && key.algorithm === 'x25519-sealedbox')!;
-		const box = sodium.crypto_box_seal(JSON.stringify({ cty: 'text', ctx: { purpose: use, resource: target, ...(connection ? { connection } : {}) }, value }), Buffer.from(key.public_key, 'base64'));
+		const box = sodium.crypto_box_seal(JSON.stringify({ cty: 'text', ctx: { purpose: use, resource: target, ...(connection ? { connection } : {}), ...context }, value }), Buffer.from(key.public_key, 'base64'));
 		return `copilot-sealed.v1.${key.key_id}.${Buffer.from(box).toString('base64url')}`;
 	}
 
@@ -109,8 +109,10 @@ suite('Mission Control sealed authentication', () => {
 				{ use: 'auth-token', algorithm: 'hpke-x25519-hkdf-sha256-aes256gcm' },
 				{ use: 'mcp-auth-token', algorithm: 'x25519-sealedbox' },
 				{ use: 'mcp-auth-token', algorithm: 'hpke-x25519-hkdf-sha256-aes256gcm' },
+				{ use: 'model-source-token', algorithm: 'x25519-sealedbox' },
+				{ use: 'model-source-token', algorithm: 'hpke-x25519-hkdf-sha256-aes256gcm' },
 			],
-			distinctKeys: 4, validFingerprints: true, matchingRootKeys: true,
+			distinctKeys: 6, validFingerprints: true, matchingRootKeys: true,
 		});
 	});
 
@@ -203,6 +205,30 @@ suite('Mission Control sealed authentication', () => {
 		assert.deepStrictEqual(await transition.authenticate({ resource, token: unbound }), { resource, token: 'hpke-owner' });
 		const foreign = store.add(new MissionControlAuthentication(sealing, '123', resource, async () => Response.json({ id: 456, type: 'User' }), false));
 		await assert.rejects(foreign.authenticate({ resource, token: unbound }), /registered owner/);
+	});
+
+	test('model source keys follow the owner, and open only for their own source and connection, even in transition mode', async () => {
+		const sealing = store.add(new MissionControlSealing());
+		const key = sealing.advertisedKeys.find(key => key.use === 'model-source-token' && key.algorithm === 'hpke-x25519-hkdf-sha256-aes256gcm')!;
+		const auth = store.add(new MissionControlAuthentication(sealing, '123', resource, async () => Response.json({ id: 123, type: 'User' }), false));
+		const challenge = (auth.handshakeMeta['copilot.authChallenge'] as { challenge: string }).challenge;
+		const modelResource = 'https://models.example.test';
+		const target = { kind: AuthenticateTargetKind.ModelSource as const, modelSourceId: 'source' };
+		const sealKey = (modelSourceId: string, bound = true) => sealMissionControlCredential({
+			resource: modelResource, token: 'api-key', key: { ...key, use: 'model-source-token' }, target: { ...target, modelSourceId }, ...(bound ? { challenge } : {}),
+		});
+		const binding = () => ({ challenge, nonce: randomBytes(16).toString('hex'), issuedAt: Math.floor(Date.now() / 1000) });
+		const envelope = await sealKey('source');
+		await assert.rejects(auth.authenticate({ resource: modelResource, token: envelope, target }), /Authenticate the relay identity/);
+		await auth.authenticate({ resource, token: seal(sealing, 'owner-token') });
+		const accepted = await auth.authenticate({ resource: modelResource, token: envelope, target });
+		await assert.rejects(auth.authenticate({ resource: modelResource, token: envelope, target }), /replayed/);
+		await assert.rejects(auth.authenticate({ resource: modelResource, token: await sealKey('other'), target }), /another target/);
+		await assert.rejects(auth.authenticate({ resource: modelResource, token: seal(sealing, 'api-key', undefined, 'model-source-token', modelResource, { target }), target }), /connection-bound/);
+		await assert.rejects(auth.authenticate({ resource: modelResource, token: seal(sealing, 'api-key', binding(), 'mcp-auth-token', modelResource, { target }), target }), { code: AhpErrorCodes.Conflict });
+		await assert.rejects(auth.authenticate({ resource: modelResource, token: seal(sealing, 'api-key', binding(), 'model-source-token', modelResource), target }), /context/);
+		await assert.rejects(sealKey('source', false), /Invalid Mission Control credential sealing request/);
+		assert.deepStrictEqual(accepted, { resource: modelResource, token: 'api-key', target });
 	});
 
 	for (const transition of ['handshake', 'close', 'authority'] as const) {

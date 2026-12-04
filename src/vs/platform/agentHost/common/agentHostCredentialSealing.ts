@@ -21,8 +21,11 @@ export async function sealAgentHostCredential(
 ): Promise<string> {
 	if (!request.token || request.token.length > 32 * 1024 || request.resource.length > 8192
 		|| (request.key.algorithm !== 'x25519-sealedbox' && request.key.algorithm !== 'hpke-x25519-hkdf-sha256-aes256gcm')
-		|| (request.key.use !== 'auth-token' && request.key.use !== 'mcp-auth-token')
-		|| (request.challenge !== undefined && !/^[0-9a-f]{32}$/.test(request.challenge))) {
+		|| (request.key.use !== 'auth-token' && request.key.use !== 'mcp-auth-token' && request.key.use !== 'model-source-token')
+		|| (request.challenge !== undefined && !/^[0-9a-f]{32}$/.test(request.challenge))
+		// A model source key is bound to its source and to this connection, so a relay can neither retarget nor replay it.
+		|| (request.key.use === 'model-source-token') !== (request.target !== undefined)
+		|| (request.target !== undefined && (!request.target.modelSourceId || request.target.modelSourceId.length > 8192 || request.challenge === undefined))) {
 		throw new Error('Invalid Mission Control credential sealing request');
 	}
 	new URL(request.resource);
@@ -39,6 +42,7 @@ export async function sealAgentHostCredential(
 		cty: 'text', value: request.token,
 		ctx: {
 			purpose: request.key.use, resource: request.resource,
+			...(request.target ? { target: { kind: request.target.kind, modelSourceId: request.target.modelSourceId } } : {}),
 			...(request.challenge ? {
 				connection: {
 					challenge: request.challenge,

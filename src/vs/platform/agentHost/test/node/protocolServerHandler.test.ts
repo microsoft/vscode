@@ -4163,7 +4163,7 @@ suite('ProtocolServerHandler', () => {
 				listed: ['copilot:/local-session', 'copilot:/fake-wps-session'],
 				actions: [ActionType.ChatTurnStarted, ActionType.ChatResponsePart, ActionType.ChatDelta, ActionType.ChatToolCallStart, ActionType.ChatToolCallReady, ActionType.ChatToolCallConfirmed],
 				handled: [ActionType.ChatTurnStarted, ActionType.ChatToolCallConfirmed],
-				requiredEncryption: ['auth-token', 'mcp-auth-token'],
+				requiredEncryption: ['auth-token', 'mcp-auth-token', 'model-source-token'],
 				advertisedArtifactRemoval: false,
 				advertisedTiming: false,
 				standardSessionUris: true,
