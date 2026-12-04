@@ -7,8 +7,9 @@ import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import type { AgentHostNextActionPredictionInput } from '../../../common/agentHostNextActionPrediction.js';
 import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IAppliedClientAction } from '../../../common/agentHostChatContributionsService.js';
+import { readNextActionSuggestion } from '../../../common/meta/agentNextActionPredictionMeta.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
-import { ChatInputAnswerState, ChatInputAnswerValueKind, isAhpChatChannel, type ChatInputAnswer } from '../../../common/state/sessionState.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, isAhpChatChannel, PendingMessageKind, type ChatInputAnswer } from '../../../common/state/sessionState.js';
 import { IAgentHostProviderService } from '../../agentHostProviderService.js';
 
 /**
@@ -39,12 +40,15 @@ export function answerText(answer: ChatInputAnswer | undefined): string {
 /**
  * Routes a client's Next Action Prediction signals that travel as AHP actions to the chat's provider (CLIENTS.md
  * section 6.7): its composer draft (`chat/draftChanged`) and answer-box drafts (`chat/inputAnswerChanged`) as unsent input,
- * keyed by the client.
+ * keyed by the client, and the take of a message it queues.
  */
 export class NextActionPredictionContribution extends Disposable implements IAgentHostChatContribution {
 
 	static readonly id = 'nextActionPrediction';
 	readonly order = 610;
+
+	/** Queued messages whose take was reported, by chat and message id. */
+	private readonly _queuedTakes = new Set<string>();
 
 	constructor(
 		protected readonly _context: IAgentHostChatContributionContext,
@@ -66,6 +70,17 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 			case ActionType.ChatInputAnswerChanged:
 				input = { kind: 'answer', requestId: action.requestId, questionId: action.questionId, text: answerText(action.answer) };
 				break;
+			case ActionType.ChatPendingMessageSet: {
+				// The host sends a queued message once the turn ends, and the runtime withdraws what it offered for the turn
+				// by then: the take is reported as the message is queued, once, and its send later doesn't report it again.
+				const take = action.kind === PendingMessageKind.Queued ? readNextActionSuggestion(action.message._meta) : undefined;
+				const key = `${observed.channel}#${action.id}`;
+				if (take && !this._queuedTakes.has(key)) {
+					this._queuedTakes.add(key);
+					this._nextActionPrediction(observed)?.report(URI.parse(observed.channel), { suggestionId: take.id, action: 'taken', ...(take.acceptedChars !== undefined ? { acceptedChars: take.acceptedChars } : {}) });
+				}
+				return;
+			}
 			default:
 				return;
 		}

@@ -15,12 +15,16 @@ import { mock } from '../../../../base/test/common/mock.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgent, IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IAgentHostNextActionPredictionSnapshot } from '../../common/agentHostNextActionPrediction.js';
-import { ChatInputAnswerState, ChatInputAnswerValueKind } from '../../common/state/sessionState.js';
+import { ActionType } from '../../common/state/sessionActions.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, MessageKind, PendingMessageKind } from '../../common/state/sessionState.js';
+import { withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
+import { createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
 import { AgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
-import { answerText } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
+import { answerText, NextActionPredictionContribution } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
 import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, ATTRIBUTION_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
@@ -470,6 +474,29 @@ suite('CopilotNextActionPrediction', () => {
 		} finally {
 			clock.restore();
 		}
+	});
+
+	test('a message queued from a take reports it as it is queued, once, and its send later reports nothing more', () => {
+		const session = new FakeSession();
+		const { bridge, changed } = createBridge(session);
+		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestionId: 's', suggestions: [suggestion('s', { kind: 'steer' })] });
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override getProviderForChat() {
+				return { nextActionPrediction: { report: (_chat: URI, r: Parameters<typeof bridge.report>[0]) => bridge.report(r) } } as unknown as ReturnType<IAgentHostProviderService['getProviderForChat']>;
+			}
+		};
+		const contribution = disposables.add(new NextActionPredictionContribution(undefined as never, providers));
+		const set = (id: string, kind: PendingMessageKind, meta: Record<string, unknown> | undefined) => contribution.onDidApplyClientAction({
+			channel: 'ahp-chat:/chat-1', session: 'ahp-session:/s', clientId: 'w', clientContext: createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown),
+			action: { type: ActionType.ChatPendingMessageSet, kind, id, message: { text: 'Use one tool call per turn.', origin: { kind: MessageKind.User }, ...(meta ? { _meta: meta } : {}) } },
+		});
+		set('q1', PendingMessageKind.Queued, withNextActionSuggestion(undefined, { id: 's' }));
+		// Set again (edited in the queue), a steering message (reported at its send) and one from no take: nothing more.
+		set('q1', PendingMessageKind.Queued, withNextActionSuggestion(undefined, { id: 's' }));
+		set('q2', PendingMessageKind.Steering, withNextActionSuggestion(undefined, { id: 's' }));
+		set('q3', PendingMessageKind.Queued, undefined);
+		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'taken']]);
+		assert.strictEqual(bridge.beforeSend({ id: 's' }), undefined);
 	});
 
 	test('a message sent while a steer is being edited, not from it, ends the edit first: the runtime would count it as the steer\'s', async () => {
