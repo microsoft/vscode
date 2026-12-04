@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IDragAndDropData } from '../../dnd.js';
-import { Dimension, EventHelper, getActiveElement, getWindow, isActiveElement, isEditableElement, isHTMLElement, isMouseEvent } from '../../dom.js';
+import { Dimension, EventHelper, getActiveElement, getWindow, isActiveElement, isEditableElement, isHTMLElement, isMouseEvent, isSVGElement } from '../../dom.js';
 import { createStyleSheet } from '../../domStylesheets.js';
 import { asCssValueWithDefault } from '../../cssValue.js';
 import { DomEmitter } from '../../event.js';
@@ -641,20 +641,26 @@ class DOMFocusController<T> implements IDisposable {
 			return;
 		}
 
-		// eslint-disable-next-line no-restricted-syntax
-		const tabIndexElements = focusedDomElement.querySelectorAll('[tabindex]');
-		for (const tabIndexElement of tabIndexElements) {
-			if (!isHTMLElement(tabIndexElement) || tabIndexElement.tabIndex < 0 || !tabIndexElement.getClientRects().length) {
+		// eslint-disable-next-line no-restricted-syntax -- inspect focus candidates in the focused row in DOM order
+		const focusCandidates = focusedDomElement.querySelectorAll('[tabindex], a[href], area[href], button, input, select, textarea, iframe, summary, audio[controls], video[controls], [contenteditable]');
+		const activeElement = getActiveElement();
+		for (const candidate of focusCandidates) {
+			if (!isHTMLElement(candidate) && !isSVGElement(candidate)) {
 				continue;
 			}
 
-			if (getWindow(tabIndexElement).getComputedStyle(tabIndexElement).visibility !== 'visible') {
+			if (candidate.hasAttribute('tabindex') && candidate.tabIndex < 0) {
+				continue;
+			}
+
+			// The browser rejects focus on hidden, disabled, and inert controls.
+			candidate.focus();
+			if (getActiveElement() === activeElement) {
 				continue;
 			}
 
 			e.preventDefault();
 			e.stopPropagation();
-			tabIndexElement.focus();
 			return;
 		}
 	}

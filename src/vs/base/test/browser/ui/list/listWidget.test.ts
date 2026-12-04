@@ -4,14 +4,68 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { $ } from '../../../../browser/dom.js';
 import { IListRenderer, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
 import { List } from '../../../../browser/ui/list/listWidget.js';
 import { range } from '../../../../common/arrays.js';
 import { timeout } from '../../../../common/async.js';
+import { toDisposable } from '../../../../common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 suite('ListWidget', function () {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createListWithRowControls(...controls: HTMLElement[]): List<number> {
+		const container = document.body.appendChild($('div'));
+		store.add(toDisposable(() => container.remove()));
+		const delegate: IListVirtualDelegate<number> = {
+			getHeight: () => 20,
+			getTemplateId: () => 'row'
+		};
+		const renderer: IListRenderer<number, void> = {
+			templateId: 'row',
+			renderTemplate(container) { container.append(...controls); },
+			renderElement() { },
+			disposeTemplate() { }
+		};
+		const list = store.add(new List('test', container, delegate, [renderer]));
+		list.layout(100, 400);
+		list.splice(0, 0, [0]);
+		list.focusFirst();
+		return list;
+	}
+
+	function tabFromList(list: List<number>): KeyboardEvent {
+		list.domFocus();
+		const event = new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true });
+		list.getHTMLElement().dispatchEvent(event);
+		return event;
+	}
+
+	test('Tab enters the first naturally tabbable control in the focused row', () => {
+		const hiddenHeader = $('div', { hidden: true }, $('button', { tabindex: 0 }, 'Header action'));
+		const excludedLink = $('a', { href: '#', tabindex: -1 }, 'Excluded link');
+		const link = $('a', { href: '#' }, 'Documentation');
+		const footerAction = $('button', { tabindex: 0 }, 'Footer action');
+		const list = createListWithRowControls(hiddenHeader, excludedLink, link, footerAction);
+
+		assert.strictEqual(tabFromList(list).defaultPrevented, true);
+		assert.strictEqual(document.activeElement, link);
+	});
+
+	test('Tab skips disabled and inert controls and keeps the browser default when none can receive focus', () => {
+		const disabled = $('input', { disabled: true, tabindex: 0 });
+		const inert = $('div', { inert: true }, $('button', { tabindex: 0 }, 'Unavailable'));
+		const button = $<HTMLButtonElement>('button', {}, 'Available');
+		const list = createListWithRowControls(disabled, inert, button);
+
+		assert.strictEqual(tabFromList(list).defaultPrevented, true);
+		assert.strictEqual(document.activeElement, button);
+
+		button.disabled = true;
+		assert.strictEqual(tabFromList(list).defaultPrevented, false);
+		assert.strictEqual(document.activeElement, list.getHTMLElement());
+	});
 
 	test('Page up and down', async function () {
 		const element = document.createElement('div');
