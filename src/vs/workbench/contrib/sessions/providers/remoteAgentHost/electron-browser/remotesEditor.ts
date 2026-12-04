@@ -101,6 +101,8 @@ export class RemotesEditor extends EditorPane {
 		this.detailsVisibility.clear();
 		this.widget.clear();
 		this.thisComputer.clear();
+		// Hide the emptied container now: hiding it from the resize observer would resize the observed element during delivery.
+		this.layoutContents();
 		super.clearInput();
 	}
 
