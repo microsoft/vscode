@@ -7,7 +7,7 @@ import { Event } from '../../../../base/common/event.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IFilesConfiguration, ISortOrderConfiguration, SortOrder, LexicographicOptions, SESSIONS_FILES_VIEW_ID, VIEW_ID } from '../common/files.js';
-import { ExplorerItem, ExplorerModel } from '../common/explorerModel.js';
+import { ExplorerItem, ExplorerModel, NewExplorerItem } from '../common/explorerModel.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileOperationEvent, FileOperation, IFileService, FileChangesEvent, FileChangeType, IResolveFileOptions, FileSystemProviderCapabilities } from '../../../../platform/files/common/files.js';
 import { dirname, basename } from '../../../../base/common/resources.js';
@@ -238,7 +238,9 @@ export class ExplorerService implements IExplorerService {
 			return [];
 		}
 
-		const items = new Set<ExplorerItem>(this.view.getContext(respectMultiSelection));
+		// The placeholder of a new file or folder has no name and thus resolves to its parent folder.
+		// It must never become the target of a command, for example deleting it would delete the parent.
+		const items = new Set<ExplorerItem>(this.view.getContext(respectMultiSelection).filter(item => !(item instanceof NewExplorerItem)));
 		items.forEach(item => {
 			try {
 				if (respectMultiSelection && !ignoreNestedChildren && this.view?.isItemCollapsed(item) && item.nestedChildren) {
@@ -332,8 +334,17 @@ export class ExplorerService implements IExplorerService {
 		}
 
 		if (!data) {
+			if (this.editable && this.editable.stat !== stat) {
+				return; // a newer edit session has replaced the one of this item
+			}
 			this.editable = undefined;
 		} else {
+			const previous = this.editable;
+			if (previous && previous.stat !== stat) {
+				// Cancel the replaced edit session so that it can clean up, for example remove the
+				// placeholder item of a new file which would otherwise resolve to its parent folder.
+				await previous.data.onFinish(previous.stat.name, false);
+			}
 			this.editable = { stat, data };
 			this.onFileChangesScheduler.cancel();
 		}
