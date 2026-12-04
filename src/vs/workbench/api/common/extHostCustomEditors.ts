@@ -6,13 +6,12 @@
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError, onUnexpectedError } from '../../../base/common/errors.js';
-import { hash } from '../../../base/common/hash.js';
 import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { IRange } from '../../../editor/common/core/range.js';
 import { ISelection } from '../../../editor/common/core/selection.js';
-import { Schemas } from '../../../base/common/network.js';
 import { joinPath } from '../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
+import { generateUuid } from '../../../base/common/uuid.js';
 import { IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
 import { ExtHostDocuments } from './extHostDocuments.js';
 import { IExtensionStoragePaths } from './extHostStoragePaths.js';
@@ -36,12 +35,6 @@ interface CustomTextEditorNavigationEntry {
 
 
 class CustomDocumentStoreEntry {
-
-	/**
-	 * Shared by all entries so that a reopened document never reuses the backup destination
-	 * of a cancelled backup that its previous entry may still delete once it finishes.
-	 */
-	private static _backupCounter = 1;
 
 	constructor(
 		public readonly document: vscode.CustomDocument,
@@ -76,12 +69,15 @@ class CustomDocumentStoreEntry {
 		}
 	}
 
+	/**
+	 * Returns a destination that no other backup uses, including the backups of a previous extension
+	 * host session, so that deleting a cancelled backup can never delete a backup still in use.
+	 */
 	getNewBackupUri(): URI {
 		if (!this._storagePath) {
 			throw new Error('Backup requires a valid storage path');
 		}
-		const fileName = hashPath(this.document.uri) + (CustomDocumentStoreEntry._backupCounter++);
-		return joinPath(this._storagePath, fileName);
+		return joinPath(this._storagePath, generateUuid());
 	}
 
 	updateBackup(backup: vscode.CustomDocumentBackup): void {
@@ -608,9 +604,4 @@ function isCustomEditorProviderWithSideBySideDiffCapability(provider: vscode.Cus
 function isEditEvent(e: vscode.CustomDocumentContentChangeEvent | vscode.CustomDocumentEditEvent): e is vscode.CustomDocumentEditEvent {
 	return typeof (e as vscode.CustomDocumentEditEvent).undo === 'function'
 		&& typeof (e as vscode.CustomDocumentEditEvent).redo === 'function';
-}
-
-function hashPath(resource: URI): string {
-	const str = resource.scheme === Schemas.file || resource.scheme === Schemas.untitled ? resource.fsPath : resource.toString();
-	return hash(str) + '';
 }
