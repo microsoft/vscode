@@ -422,14 +422,16 @@ suite('BrowserPluginGitCommandService', () => {
 			});
 		});
 
-		test('materializes a different full SHA without ref resolution', async () => {
-			await clone();
-			queueRepoFetch(github, sha2, { 'a.txt': 'new' });
-			await service.checkout(targetDir, sha2, true);
-			assert.deepStrictEqual({
-				content: (await fileService.readFile(URI.joinPath(targetDir, 'a.txt'))).value.toString(), sha: await service.revParse(targetDir, 'HEAD'),
-			}, { content: 'new', sha: sha2 });
-		});
+		for (const sha of [sha2, '3'.repeat(64)]) {
+			test(`materializes a different full ${sha.length} character SHA without ref resolution`, async () => {
+				await clone();
+				queueRepoFetch(github, sha, { 'a.txt': 'new' });
+				await service.checkout(targetDir, sha, true);
+				assert.deepStrictEqual({
+					content: (await fileService.readFile(URI.joinPath(targetDir, 'a.txt'))).value.toString(), sha: await service.revParse(targetDir, 'HEAD'),
+				}, { content: 'new', sha });
+			});
+		}
 
 		test('resolves branch names and remembers the selected ref for later pulls', async () => {
 			await clone();
@@ -440,14 +442,15 @@ suite('BrowserPluginGitCommandService', () => {
 			assert.deepStrictEqual({ changed: await service.pull(targetDir), sha: await service.revParse(targetDir, 'HEAD') }, { changed: false, sha: sha2 });
 		});
 
-		test('checkoutCommit validates and materializes the exact requested commit', async () => {
-			await clone();
-			const pinned = 'a'.repeat(40);
-			queueResolve(github, pinned, pinned);
-			queueRepoFetch(github, pinned, { 'a.txt': 'pinned' });
-			await service.checkoutCommit(targetDir, pinned.toUpperCase());
-			assert.strictEqual(await service.revParse(targetDir, 'HEAD'), pinned);
-		});
+		for (const pinned of ['a'.repeat(40), 'b'.repeat(64)]) {
+			test(`checkoutCommit validates and materializes the exact requested ${pinned.length} character commit`, async () => {
+				await clone();
+				queueResolve(github, pinned, pinned);
+				queueRepoFetch(github, pinned, { 'a.txt': 'pinned' });
+				await service.checkoutCommit(targetDir, pinned.toUpperCase());
+				assert.strictEqual(await service.revParse(targetDir, 'HEAD'), pinned);
+			});
+		}
 
 		test('checkoutCommit rejects a mismatching resolved SHA without changing the cached tree', async () => {
 			await clone();
@@ -458,7 +461,7 @@ suite('BrowserPluginGitCommandService', () => {
 
 		test('rejects missing metadata and invalid pinned SHAs', async () => {
 			await assert.rejects(service.checkout(targetDir, 'main'), /no cached metadata/);
-			await assert.rejects(service.checkoutCommit(targetDir, 'short'), /not a full SHA-1/);
+			await assert.rejects(service.checkoutCommit(targetDir, 'short'), /not a full commit hash/);
 		});
 	});
 

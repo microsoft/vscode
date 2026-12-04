@@ -339,6 +339,7 @@ function createPullRequest(state: GitHubPullRequestState, isDraft = false): IGit
 		headRef: 'feature',
 		headSha: 'head',
 		baseRef: 'main',
+		baseSha: 'base',
 		isDraft,
 		createdAt: '',
 		updatedAt: '',

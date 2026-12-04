@@ -976,6 +976,7 @@ suite('ChatWidget', () => {
 	test('does not send a picker fallback over an existing agent host conversation model', () => {
 		const savedModelId = 'agent-host-codex:@provider=openai:future-model';
 		const fallbackModelId = 'agent-host-codex:@provider=vscode-proxy:default-model';
+		const routerModelId = 'agent-host-copilotcli:model-router:daily';
 		const configuration = { thinkingLevel: 'medium' };
 		const scenarios = [
 			{ provider: 'codex', hasRequests: true, intendedModelId: savedModelId },
@@ -983,6 +984,9 @@ suite('ChatWidget', () => {
 			{ provider: 'codex', hasRequests: false, intendedModelId: savedModelId },
 			{ provider: undefined, hasRequests: true, intendedModelId: savedModelId },
 			{ provider: 'codex', hasRequests: true, intendedModelId: undefined },
+			// A model router is picked for each turn, so the turn names it rather than keeping the session's model.
+			{ provider: 'copilotcli', hasRequests: true, intendedModelId: routerModelId, intendedModelMetadata: { modelRouterRoutes: [] } },
+			{ provider: 'copilotcli', hasRequests: true, intendedModelId: routerModelId, intendedModelMetadata: {} },
 		];
 		const selections = scenarios.map(scenario => {
 			const widget = Object.create(ChatWidget.prototype) as ChatWidget;
@@ -991,7 +995,12 @@ suite('ChatWidget', () => {
 				viewModel: {
 					value: {
 						model: {
-							inputModel: { intendedModel: scenario.intendedModelId ? { modelId: scenario.intendedModelId } : undefined },
+							inputModel: {
+								intendedModel: scenario.intendedModelId ? {
+									modelId: scenario.intendedModelId,
+									...(scenario.intendedModelMetadata ? { model: { identifier: scenario.intendedModelId, metadata: scenario.intendedModelMetadata } } : {}),
+								} : undefined,
+							},
 							getRequests: () => scenario.hasRequests ? [{}] : [],
 						},
 					},
@@ -1013,6 +1022,8 @@ suite('ChatWidget', () => {
 			selectedFallback,
 			selectedFallback,
 			selectedFallback,
+			{ userSelectedModelId: routerModelId, userSelectedModelConfiguration: configuration },
+			{ userSelectedModelId: undefined, userSelectedModelConfiguration: undefined },
 		]);
 	});
 

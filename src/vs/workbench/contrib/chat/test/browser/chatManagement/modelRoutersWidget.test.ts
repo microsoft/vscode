@@ -174,7 +174,7 @@ suite('ModelRoutersWidget', () => {
 			content: (await fileService.readFile(file)).value.toString(),
 		}, {
 			switches: [['Turn Off Route Switching for Daily Driver', false], ['Turn On Route Switching for broken', true]],
-			content: '# Mine\nversion: 1\ndescription: d\nswitching: auto\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
+			content: '# Mine\nversion: 1\ndescription: d\nswitching: true\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
 		});
 	});
 

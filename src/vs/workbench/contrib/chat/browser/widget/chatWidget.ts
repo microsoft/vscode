@@ -119,6 +119,7 @@ import { hasImmutablePrimaryWorkingDirectory, resolveFolderPickerDecisionUpdate,
 import { IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
 import { IChatTipService } from '../chatTipService.js';
 import { ChatInputTipPresenter } from './input/chatInputTipPresenter.js';
+import { isModelRouter } from './input/modelPicker/modelPickerPresentation.js';
 import { ChatProgressSubPart } from './chatContentParts/chatProgressContentPart.js';
 import { animateChatProgress } from './chatProgressAnimation.js';
 import { IAgentSessionsService } from '../agentSessions/agentSessionsService.js';
@@ -4894,6 +4895,12 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		// An inline request edit owns its selection independently of the main composer's intent.
 		const isInlineEdit = this.viewModel?.editing && this.configurationService.getValue<string>('chat.editRequests') !== 'input';
 		if (!isInlineEdit && this._lockedAgent?.agentHostProviderId && model?.getRequests().length && intendedModel && intendedModel.modelId !== modelId) {
+			// The picker shows a stand-in for the model this conversation runs on. The stand-in is not sent, so the agent
+			// host keeps the model its session is on. A model router is picked anew for each turn and is not that model:
+			// a turn that left it out would skip the router and run on the last route's model. So the turn names the router.
+			if (intendedModel.model && isModelRouter(intendedModel.model)) {
+				return { userSelectedModelId: intendedModel.modelId, userSelectedModelConfiguration: this.input.getModelConfiguration(intendedModel.modelId) };
+			}
 			return { userSelectedModelId: undefined, userSelectedModelConfiguration: undefined };
 		}
 		return {

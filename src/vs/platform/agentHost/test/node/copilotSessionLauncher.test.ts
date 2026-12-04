@@ -525,9 +525,10 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 		choice: { service: 'm365', accountId: 'selected', host: 'https://m365.example', accountName: 'account', resource: 'https://m365.example' },
 	};
 
-	function setup(workingDirectory = testWorkingDirectory) {
+	function setup(workingDirectory = testWorkingDirectory, autoTierOverride?: string) {
 		const calls: string[] = [];
 		const storage: (boolean | undefined)[] = [];
+		const capi: NonNullable<CreateSessionOptions['github']>['capi'][] = [];
 		const selected = { account: context as CopilotAccountContext };
 		const workspace = toCopilotWorkspace(workingDirectory);
 		const virtualSessionFs = workspace.kind === 'virtual'
@@ -535,6 +536,7 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 		const session = upcastPartial<CopilotSession>({
 			sessionId: 'account-chat', on: () => () => { },
 			disconnect: async () => { calls.push('disconnect'); },
+			setAutoTier: async tier => { calls.push(`tier:${tier}`); return upcastPartial<Awaited<ReturnType<CopilotSession['setAutoTier']>>>({ status: 'pending' }); },
 			rpc: upcastPartial<CopilotSession['rpc']>({
 				agent: upcastPartial<CopilotSession['rpc']['agent']>({ list: async () => { calls.push('agents'); return { agents: [] }; } }),
 				options: { update: async () => ({ success: true }) },
@@ -545,8 +547,8 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 		});
 		const client = returningSession(session);
 		const { createSession, resumeSession } = client;
-		client.createSession = config => { calls.push('create'); storage.push(config?.state?.enableCrossSessionStore); return createSession(config); };
-		client.resumeSession = (id, config) => { calls.push('resume'); storage.push(config?.state?.enableCrossSessionStore); return resumeSession(id, config); };
+		client.createSession = config => { calls.push('create'); storage.push(config?.state?.enableCrossSessionStore); capi.push(config?.github?.capi); return createSession(config); };
+		client.resumeSession = (id, config) => { calls.push('resume'); storage.push(config?.state?.enableCrossSessionStore); capi.push(config?.github?.capi); return resumeSession(id, config); };
 		client.deleteSession = async () => { calls.push('delete'); };
 		const { resolve } = client.rpc.managedSettings;
 		client.rpc.managedSettings.resolve = request => {
@@ -563,18 +565,18 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 				calls.push(authenticated === session && account === context ? 'authenticate' : 'authenticate another session or account');
 			},
 		});
-		const launcher = createTestLauncher(undefined, undefined, undefined, undefined, undefined, undefined, undefined, accounts);
+		const launcher = createTestLauncher(undefined, { [CopilotCliConfigKey.AutoModeTierOverride]: autoTierOverride }, undefined, undefined, undefined, undefined, undefined, accounts);
 		const base = {
 			client, sessionId: session.sessionId, workingDirectory, workspace, virtualSessionFs, isEphemeral: true, resolvedAgentName: undefined,
 			snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
 			activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
 			githubCredentials: CopilotGitHubSessionCredentials.fromClientAuthentication(undefined),
 		};
-		const plan = (kind: 'create' | 'resume', microsoft = true): CopilotSessionLaunchPlan => {
+		const plan = (kind: 'create' | 'resume', microsoft = true, model?: ModelSelection): CopilotSessionLaunchPlan => {
 			const credentials = { ...base, accountContext: microsoft ? context : undefined };
-			return kind === 'create' ? { ...credentials, kind, model: undefined } : { ...credentials, kind, fallback: { model: undefined } };
+			return kind === 'create' ? { ...credentials, kind, model } : { ...credentials, kind, fallback: { model } };
 		};
-		return { calls, storage, selected, client, accounts, launcher, plan };
+		return { calls, storage, capi, selected, session, client, accounts, launcher, plan };
 	}
 
 	for (const scenario of ['create', 'resume', 'virtual-create', 'virtual-resume'] as const) {
@@ -636,6 +638,70 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 				await assert.rejects(launching, failure);
 			}
 			assert.deepStrictEqual(f.calls, emptyHistory ? ['policy', 'resume', 'create', 'authenticate', 'agents'] : ['policy', 'resume']);
+		});
+	}
+
+	const auto: ModelSelection = { id: 'auto', config: { tier: 'balance' } };
+
+	test('a session that is signed in after it opens gets its Auto tier after the sign-in, and any other session when it opens', async () => {
+		const launch = async (kind: 'create' | 'resume', microsoft: boolean, autoTierOverride?: string, options: { readonly resolvedAgentName?: string; readonly namesNoModel?: boolean } = {}) => {
+			const { resolvedAgentName } = options;
+			const f = setup(testWorkingDirectory, autoTierOverride);
+			const { resumeSession } = f.client;
+			let agentFound = !resolvedAgentName;
+			f.client.resumeSession = async (id, config) => {
+				const session = await resumeSession(id, config);
+				if (!agentFound) {
+					agentFound = true;
+					throw Object.assign(new Error(`Custom agent '${resolvedAgentName}' not found`), { code: -32603 });
+				}
+				return session;
+			};
+			store.add(await f.launcher.launch({ ...f.plan(kind, microsoft, options.namesNoModel ? undefined : auto), resolvedAgentName }, testRuntime));
+			return { calls: f.calls, capi: f.capi };
+		};
+		const launched = {
+			microsoftCreate: await launch('create', true),
+			microsoftReopen: await launch('resume', true, 'intelligence'),
+			microsoftReopenWithoutItsAgent: await launch('resume', true, 'intelligence', { resolvedAgentName: 'removed' }),
+			microsoftCreateNamingNoModel: await launch('create', true, 'intelligence', { namesNoModel: true }),
+			microsoftReopenNamingNoModel: await launch('resume', true, 'intelligence', { namesNoModel: true }),
+			otherCreate: await launch('create', false),
+			otherReopen: await launch('resume', false, 'intelligence'),
+			otherCreateNamingNoModel: await launch('create', false, 'intelligence', { namesNoModel: true }),
+			otherReopenNamingNoModel: await launch('resume', false, 'intelligence', { namesNoModel: true }),
+		};
+		// Fusion without its default tier leaves an Efficiency override to the runtime, which a reopen asks for once the session is open.
+		setAdvertisedAutoModeTiers(['efficiency', 'hydrafusion'], true);
+		try {
+			assert.deepStrictEqual({
+				...launched,
+				microsoftReopenLeftToRuntime: await launch('resume', true, 'efficiency'),
+				otherReopenLeftToRuntime: await launch('resume', false, 'efficiency'),
+			}, {
+				microsoftCreate: { calls: ['policy', 'create', 'authenticate', 'tier:balance', 'agents'], capi: [undefined] },
+				microsoftReopen: { calls: ['policy', 'resume', 'authenticate', 'tier:intelligence', 'agents'], capi: [undefined] },
+				microsoftReopenWithoutItsAgent: { calls: ['policy', 'resume', 'resume', 'authenticate', 'tier:intelligence', 'agents'], capi: [undefined, undefined] },
+				microsoftCreateNamingNoModel: { calls: ['policy', 'create', 'authenticate', 'agents'], capi: [undefined] },
+				microsoftReopenNamingNoModel: { calls: ['policy', 'resume', 'authenticate', 'agents'], capi: [undefined] },
+				otherCreate: { calls: ['policy', 'create', 'agents'], capi: [{ autoTier: 'balance' }] },
+				otherReopen: { calls: ['policy', 'resume', 'agents'], capi: [{ autoTier: 'intelligence' }] },
+				otherCreateNamingNoModel: { calls: ['policy', 'create', 'agents'], capi: [{ autoTier: 'intelligence' }] },
+				otherReopenNamingNoModel: { calls: ['policy', 'resume', 'agents'], capi: [{ autoTier: 'intelligence' }] },
+				microsoftReopenLeftToRuntime: { calls: ['policy', 'resume', 'authenticate', 'agents', 'tier:null'], capi: [undefined] },
+				otherReopenLeftToRuntime: { calls: ['policy', 'resume', 'agents', 'tier:null'], capi: [undefined] },
+			});
+		} finally {
+			setAdvertisedAutoModeTiers(undefined);
+		}
+	});
+
+	for (const kind of ['create', 'resume'] as const) {
+		test(`a session whose Auto tier is refused after the sign-in is disconnected, and deleted only when it is new: ${kind}`, async () => {
+			const f = setup(testWorkingDirectory, 'intelligence');
+			f.session.setAutoTier = async () => { f.calls.push('tier'); throw new Error('Tier refused'); };
+			await assert.rejects(f.launcher.launch(f.plan(kind, true, auto), testRuntime), /Tier refused/);
+			assert.deepStrictEqual(f.calls, ['policy', kind, 'authenticate', 'tier', 'disconnect', ...(kind === 'create' ? ['delete'] : [])]);
 		});
 	}
 });
@@ -2278,7 +2344,7 @@ suite('CopilotSessionLauncher Connectors', () => {
 				warnings: logService.warnings.map(warning => warning.message),
 			}, {
 				adopted: scenario !== 'disabled',
-				featureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: scenario !== 'disabled', TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, ...(scenario === 'disabled' ? {} : { MANAGED_MCP_SERVERS: true }) },
+				featureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: scenario !== 'disabled', TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, ...(scenario === 'disabled' ? {} : { MANAGED_MCP_SERVERS: true }) },
 				connectorCalls: scenario === 'disabled' ? []
 					: scenario === 'unsupported' ? ['capabilities']
 						: scenario === 'noAccount' ? ['capabilities', 'account']
@@ -3007,7 +3073,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				createLargeOutput: { maxSizeBytes: 20480 },
 				createManagedSettings: { permissions: managedSettingsPermissions },
 				createStrictModelEnforcement: undefined,
-				createFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
+				createFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
 				createStreaming: true,
 				createEnableSessionStore: true,
 				createRequestExtensions: true,
@@ -3043,7 +3109,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				resumeLargeOutput: { maxSizeBytes: 20480 },
 				resumeManagedSettings: { permissions: managedSettingsPermissions },
 				resumeStrictModelEnforcement: undefined,
-				resumeFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
+				resumeFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
 				resumeStreaming: true,
 				resumeEnableSessionStore: true,
 				resumeRequestExtensions: true,
@@ -4566,7 +4632,7 @@ suite('CopilotSessionLauncher resume config', () => {
 		});
 	});
 
-	test('chat.useHooks off leaves out repository, custom agent and VS Code-run plugin hooks, but keeps VS Code\'s own callbacks', async () => {
+	test('chat.useHooks off leaves out repository, user, plugin and custom agent hooks, but keeps VS Code\'s own callbacks', async () => {
 		const store = disposables.add(new DisposableStore());
 		const agent = URI.file('/workspace/.github/agents/guard.agent.md');
 		const snapshot: CopilotSessionLaunchPlan['snapshot'] = {
@@ -4585,6 +4651,7 @@ suite('CopilotSessionLauncher resume config', () => {
 			}, '---\nname: guard\nhooks:\n  sessionStart:\n    - type: command\n      bash: echo hi\n---\nBody'), undefined, snapshot);
 			return {
 				repositoryHooks: config.hooks?.enableRepositoryHooks,
+				hostHooks: config.hooks?.enableHostHooks,
 				customAgentHooks: config.agents?.definitions?.find(definition => definition.name === getSdkCustomAgentName(agent))?.hooks !== undefined,
 				handlers: Object.keys(config.hooks?.handlers ?? {}).sort(),
 			};
@@ -4595,9 +4662,9 @@ suite('CopilotSessionLauncher resume config', () => {
 			on: await configFor(true),
 			off: await configFor(false),
 		}, {
-			unset: { repositoryHooks: true, customAgentHooks: true, handlers: [...vscodeCallbacks, 'onSessionStart'].sort() },
-			on: { repositoryHooks: true, customAgentHooks: true, handlers: [...vscodeCallbacks, 'onSessionStart'].sort() },
-			off: { repositoryHooks: false, customAgentHooks: false, handlers: vscodeCallbacks },
+			unset: { repositoryHooks: true, hostHooks: true, customAgentHooks: true, handlers: [...vscodeCallbacks, 'onSessionStart'].sort() },
+			on: { repositoryHooks: true, hostHooks: true, customAgentHooks: true, handlers: [...vscodeCallbacks, 'onSessionStart'].sort() },
+			off: { repositoryHooks: false, hostHooks: false, customAgentHooks: false, handlers: vscodeCallbacks },
 		});
 	});
 
@@ -4731,6 +4798,7 @@ suite('CopilotSessionLauncher resume config', () => {
 			CONNECTORS: false,
 			TGREP: true,
 			CONTENT_EXCLUSION: true,
+			BLACKBIRD_AUTO_INDEX: false,
 			DETACH_LONG_LIVED_SERVICES: true,
 			copilot_swe_agent_memory_in_repo_store: false,
 			SECURITY_REVIEW_FINE_TUNED_MODEL: false,
@@ -4845,20 +4913,6 @@ suite('CopilotSessionLauncher resume config', () => {
 			userPrompt: { memory: { enabled: true, mode: 'user-prompt' }, eligible: true },
 			explicitUserPrompt: { memory: { enabled: true, mode: 'user-prompt' }, eligible: false },
 			ephemeralUserPrompt: { memory: { enabled: false }, eligible: false },
-		});
-	});
-
-	test('configures the stability-ordered system prompt feature flag', async () => {
-		const store = disposables.add(new DisposableStore());
-		const disabled = await buildResumeConfig(createLauncher(store, {}), { id: 'gpt-5' });
-		const enabled = await buildResumeConfig(createLauncher(store, { [CopilotCliConfigKey.StabilityOrderedPrompt]: true }), { id: 'gpt-5' });
-
-		assert.deepStrictEqual({
-			disabled: disabled.experiments?.flags,
-			enabled: enabled.experiments?.flags,
-		}, {
-			disabled: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
-			enabled: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, STABILITY_ORDERED_SYSTEM_PROMPT_V2: true },
 		});
 	});
 
@@ -5470,11 +5524,13 @@ suite('CopilotSessionLauncher working directory trust', () => {
 	 * it was opened with (`'absent'` when the field is left out), plus the
 	 * grant the session wrapper recorded.
 	 */
-	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' = 'trust'): Promise<{ calls: string[]; recorded: string | undefined }> {
+	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' | 'hostHooks' = 'trust', hooksEnabled?: boolean): Promise<{ calls: string[]; recorded: string | undefined }> {
 		const calls: string[] = [];
-		const record = (config: CreateSessionOptions | undefined) => calls.push(capture === 'repositoryHooks'
-			? String(config?.hooks?.enableRepositoryHooks)
-			: config?.filesystem && Object.hasOwn(config.filesystem, 'trustWorkingDirectory') ? String(config.filesystem.trustWorkingDirectory) : 'absent');
+		const record = (config: CreateSessionOptions | undefined) => calls.push({
+			hostHooks: () => String(config?.hooks?.enableHostHooks),
+			repositoryHooks: () => String(config?.hooks?.enableRepositoryHooks),
+			trust: () => config?.filesystem && Object.hasOwn(config.filesystem, 'trustWorkingDirectory') ? String(config.filesystem.trustWorkingDirectory) : 'absent',
+		}[capture]());
 		const session = {
 			sessionId: 'session-1',
 			on: () => () => { },
@@ -5499,7 +5555,7 @@ suite('CopilotSessionLauncher working directory trust', () => {
 				return session;
 			},
 		};
-		const launcher = createTestLauncher(undefined, { [AgentHostWorkspaceTrustConfigKey]: trust });
+		const launcher = createTestLauncher(undefined, { [AgentHostWorkspaceTrustConfigKey]: trust, [AgentHostHooksEnabledConfigKey]: hooksEnabled });
 		const base = {
 			client,
 			extensionSdkPath: '/copilot-sdk',
@@ -5570,6 +5626,25 @@ suite('CopilotSessionLauncher working directory trust', () => {
 			resumeTrusted: ['true'],
 			resumeUntrusted: ['false'],
 			workspaceless: ['false'],
+		});
+	});
+
+	test('passes chat.useHooks to user and plugin hooks on every create and resume, whatever the folder trust', async () => {
+		const hostHooksFor = async (kind: 'create' | 'resume' | 'fallback', hooksEnabled: boolean | undefined, trust = trusted(folder)) => (await trustFor(kind, trust, undefined, 'hostHooks', hooksEnabled)).calls;
+		assert.deepStrictEqual({
+			createOff: await hostHooksFor('create', false),
+			resumeOff: await hostHooksFor('resume', false),
+			fallbackOff: await hostHooksFor('fallback', false),
+			untrustedOn: await hostHooksFor('create', true, trusted(URI.file('/repos/other'))),
+			untrustedOff: await hostHooksFor('resume', false, trusted(URI.file('/repos/other'))),
+			unset: await hostHooksFor('resume', undefined),
+		}, {
+			createOff: ['false'],
+			resumeOff: ['false'],
+			fallbackOff: ['false', 'false'],
+			untrustedOn: ['true'],
+			untrustedOff: ['false'],
+			unset: ['true'],
 		});
 	});
 

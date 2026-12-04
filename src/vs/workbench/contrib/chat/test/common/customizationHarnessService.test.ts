@@ -150,7 +150,7 @@ suite('CustomizationHarnessService', () => {
 			const activeSessionResource = URI.parse('test-ext://session');
 
 			const reg = service.registerExternalHarness(externalDescriptor);
-			service.setActiveSession(activeSessionResource);
+			store.add(service.bindSession(activeSessionResource));
 			assert.strictEqual(service.activeHarness.get(), 'test-ext');
 
 			reg.dispose();
@@ -173,7 +173,7 @@ suite('CustomizationHarnessService', () => {
 			const activeSessionResource = URI.parse('test-ext://session');
 
 			store.add(service.registerExternalHarness(externalDescriptor));
-			service.setActiveSession(activeSessionResource);
+			store.add(service.bindSession(activeSessionResource));
 			assert.strictEqual(service.activeHarness.get(), 'test-ext');
 
 			const activeDescriptor = service.getActiveDescriptor();
@@ -198,7 +198,7 @@ suite('CustomizationHarnessService', () => {
 			const activeSessionResource = URI.parse('test-ext://session');
 
 			store.add(service.registerExternalHarness(externalDescriptor));
-			service.setActiveSession(activeSessionResource);
+			store.add(service.bindSession(activeSessionResource));
 		});
 
 		test('external harness item provider returns items', async () => {
@@ -225,7 +225,7 @@ suite('CustomizationHarnessService', () => {
 			const testSessionResource = URI.parse('test-ext://session');
 
 			store.add(service.registerExternalHarness(externalDescriptor));
-			service.setActiveSession(activeSessionResource);
+			store.add(service.bindSession(activeSessionResource));
 
 			const items = await service.getActiveDescriptor().itemProvider!.provideChatSessionCustomizations(testSessionResource, CancellationToken.None);
 			assert.strictEqual(items?.length, 1);
@@ -323,7 +323,7 @@ suite('CustomizationHarnessService', () => {
 			const sessionResource = URI.parse('cli://session');
 
 			const reg = service.registerExternalHarness(externalDescriptor);
-			service.setActiveSession(sessionResource);
+			store.add(service.bindSession(sessionResource));
 			assert.strictEqual(service.activeHarness.get(), 'cli');
 
 			reg.dispose();

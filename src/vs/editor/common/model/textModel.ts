@@ -2470,7 +2470,7 @@ export class ModelDecorationInjectedTextOptions implements model.InjectedTextOpt
 	private constructor(options: model.InjectedTextOptions) {
 		this.content = options.content || '';
 		this.tokens = options.tokens ?? null;
-		this.inlineClassName = options.inlineClassName || null;
+		this.inlineClassName = options.inlineClassName ? cleanClassName(options.inlineClassName) : null;
 		this.inlineClassNameAffectsLetterSpacing = options.inlineClassNameAffectsLetterSpacing || false;
 		this.widthInEm = options.widthInEm !== undefined && Number.isFinite(options.widthInEm) && options.widthInEm >= 0 ? options.widthInEm : undefined;
 		this.attachedData = options.attachedData || null;

@@ -28,6 +28,7 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import { IMenuService, MenuId, MenuItemAction, MenuRegistry } from '../../../../../../../platform/actions/common/actions.js';
 import { IActionWidgetService } from '../../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
+import { InMemoryStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import { MenuService } from '../../../../../../../platform/actions/common/menuService.js';
 import { MenuEntryActionViewItem } from '../../../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../../platform/commands/common/commands.js';
@@ -49,6 +50,7 @@ import { ChatSessionWorkingSetKeptChanges } from '../../../../browser/widget/inp
 import { ChatSessionReviewPreferencesService, IChatSessionReviewPreferencesService } from '../../../../common/editing/chatSessionReviewPreferences.js';
 import { CollapsibleListPool } from '../../../../browser/widget/chatContentParts/chatReferencesContentPart.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind } from '../../../../common/constants.js';
+import { storeSelectedModel } from '../../../../common/chatSelectedModel.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../../common/languageModels.js';
 import { IChatSessionsService, SessionType } from '../../../../common/chatSessionsService.js';
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
@@ -649,6 +651,28 @@ suite('ChatInputPart', () => {
 			// Set ahead for a chat that is not bound yet: the bound chat is not revalidated against it.
 			otherChat: { target: 'agent-host-copilotcli', models: [copilot.identifier], revalidations: [] },
 		});
+	});
+
+	test('reads the remembered model of the session type the input validates against before a chat is bound', () => {
+		const sessionType = 'agent-host-copilotcli';
+		const storageService = store.add(new InMemoryStorageService());
+		storeSelectedModel(storageService, ChatAgentLocation.Chat, undefined, 'copilot/gpt-6.1-sol');
+		storeSelectedModel(storageService, ChatAgentLocation.Chat, sessionType, `${sessionType}:claude-sonnet-5.5`);
+		const initialized: (string | undefined)[] = [];
+		const inputPart: { initSelectedModel(): void } = Object.assign(Object.create(ChatInputPart.prototype), {
+			location: ChatAgentLocation.Chat,
+			options: { sessionTypePickerDelegate: { getActiveSessionProvider: () => sessionType } },
+			storageService,
+			_currentSessionTypeObservable: observableValue<string | undefined>('currentSessionType', undefined),
+			_modelSessionTypeOverride: observableValue<undefined>('override', undefined),
+			_modelConfigStore: { clear: () => { } },
+			_modelSelectionController: { initialize: (modelId: string | undefined) => initialized.push(modelId) },
+			chatSessionsService: upcastPartial<IChatSessionsService>({ requiresCustomModelsForSessionType: type => type === sessionType, getChatSessionContribution: () => undefined }),
+		});
+
+		inputPart.initSelectedModel();
+
+		assert.deepStrictEqual(initialized, [`${sessionType}:claude-sonnet-5.5`]);
 	});
 
 	test('catalog conversations select only their acquired environment model pool', () => {

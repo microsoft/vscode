@@ -36,9 +36,18 @@ import { AICustomizationManagementCommands, AICustomizationManagementSection } f
 import { AGENT_HOST_SCHEME, createAgentHostResourceUriMapper, type IAgentHostResourceUriMapper, toAgentHostContentUri, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostElementAttachmentDisplayKind, getElementAttachmentCorrelationId } from '../../../../../../platform/agentHost/common/meta/agentElementAttachments.js';
 import { AgentHostAutoReplyAnswer } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
-import { SessionServerToolName } from '../../../../../../platform/agentHost/common/serverToolNames.js';
+import { isPresentWorkTool, SessionServerToolName } from '../../../../../../platform/agentHost/common/serverToolNames.js';
+import { mapWorkPresentationMediaPaths, toWorkPresentationMarkdown } from '../../../../../../platform/agentHost/common/workPresentation.js';
 import { getAgentFeedbackAttachmentMetadata, isAgentFeedbackAnnotationsAttachment, isAgentFeedbackAttachment } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAttachments.js';
 import { getBrowserViewAttachmentMetadata, isBrowserViewAttachment } from '../../../../../../platform/agentHost/common/meta/browserViewAttachments.js';
+import {
+	getDebugSessionAttachmentMetadata,
+	getDebugVariableAttachmentMetadata,
+	isDebugPausedLocationNoteAttachment,
+	isDebugSessionAttachment,
+	isDebugSessionConsoleAttachment,
+	isDebugVariableAttachment,
+} from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
 import { readAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { isAgentMergeMessage } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { readArtifactIntegrationNotice, readArtifactIntegrationRequest } from '../../../../../../platform/agentHost/common/meta/agentHostArtifactIntegrationMeta.js';
@@ -70,6 +79,7 @@ import { type IToolConfirmationMessages, type IToolData, type IPreparedToolInvoc
 import { ChatToolInvocationSummary, getToolInvocationSummaryFromInput } from '../../../common/tools/toolInvocationSummary.js';
 import { MCP } from '../../../../mcp/common/modelContextProtocol.js';
 import { basename, isEqual } from '../../../../../../base/common/resources.js';
+import { escapeRegExpCharacters } from '../../../../../../base/common/strings.js';
 import { hasKey, type Mutable } from '../../../../../../base/common/types.js';
 import { localize } from '../../../../../../nls.js';
 import { stripSystemNotificationWrapper } from '../../chatRequestText.js';
@@ -135,7 +145,7 @@ function isRenameChatTool(toolCall: ToolCallState): boolean {
 }
 
 /** The server tools whose confirmation names everything they act on itself, so their raw input is not shown. */
-const SERVER_TOOLS_HIDING_INPUT: readonly string[] = [SessionServerToolName.SetWorkspace, SessionServerToolName.IsolateSession];
+const SERVER_TOOLS_HIDING_INPUT: readonly string[] = [SessionServerToolName.SetWorkspace, SessionServerToolName.IsolateSession, SessionServerToolName.CheckoutPullRequestSession];
 
 function hidesToolInput(toolCall: ToolCallState): boolean {
 	return SERVER_TOOLS_HIDING_INPUT.some(name => toolCall.toolName === name || toolCall.toolName.endsWith(`__${name}`));
@@ -167,9 +177,23 @@ function shouldHideAutomaticTitleRename(toolCall: ToolCallState): boolean {
  * Response text that a completed tool call reports, shown in the response in place of the call. A subagent's
  * call keeps its row in the parent's response, which doesn't show the subagent's text.
  */
-export function toolCallToResponseMarkdown(toolCall: ToolCallState, subAgentInvocationId: string | undefined): IChatMarkdownContent | undefined {
-	const markdown = subAgentInvocationId === undefined ? readToolCallResponseMarkdown(toolCall) : undefined;
+export function toolCallToResponseMarkdown(toolCall: ToolCallState, subAgentInvocationId: string | undefined, resourceUris: IAgentHostResourceUriMapper): IChatMarkdownContent | undefined {
+	const markdown = subAgentInvocationId === undefined ? readToolCallResponseMarkdown(toolCall) ?? workPresentationToResponseMarkdown(toolCall, resourceUris) : undefined;
 	return markdown ? { kind: 'markdownContent', content: new MarkdownString(markdown) } : undefined;
+}
+
+/**
+ * A successful `present_work` call shows its presentation in place of the call, with its media mapped
+ * from the host's files to this window's URIs. The renderer validates the presentation; surfaces that do
+ * not render presentations show the block as JSON.
+ */
+function workPresentationToResponseMarkdown(toolCall: ToolCallState, resourceUris: IAgentHostResourceUriMapper): string | undefined {
+	if (toolCall.status !== ToolCallStatus.Completed || !toolCall.success || !isPresentWorkTool(toolCall.toolName)) {
+		return undefined;
+	}
+	const input = getInlineToolInput(toolCall.toolInput);
+	// Response text is joined without a separator, so blank lines keep the fence a block of its own.
+	return input ? `\n\n${toWorkPresentationMarkdown(mapWorkPresentationMediaPaths(input, resource => resourceUris.fromAgentHost(resource)))}\n\n` : undefined;
 }
 
 export interface IAgentHostToolInvocationOptions {
@@ -1121,14 +1145,28 @@ export function usageInfoToAutoModeResolution(usage: UsageInfo | undefined, reso
 	if (!resolution) {
 		return undefined;
 	}
+	const name = resolvedModelName ?? resolution.chosenModel;
 	return {
 		kind: 'autoModeResolution',
 		resolved: {
 			id: resolution.chosenModel,
-			name: resolvedModelName ?? resolution.chosenModel,
-			...(resolution.selectionReason ? { reason: resolution.selectionReason } : {}),
+			name,
+			...(resolution.selectionReason ? { reason: nameModelInSelectionReason(resolution.selectionReason, resolution.chosenModel, name) } : {}),
 		},
 	};
+}
+
+/**
+ * The routing service's sentence names the model it picked by its id, e.g. "Auto selected gpt-5.4-mini for its fit to
+ * your request."; the row names it as the footer does instead. A sentence that does not hold the id is kept as written.
+ */
+function nameModelInSelectionReason(reason: string, modelId: string, modelName: string): string {
+	if (modelName === modelId) {
+		return reason;
+	}
+	// Match existing display names first so IDs within them are not replaced again.
+	const modelReference = new RegExp(`${escapeRegExpCharacters(modelName)}|(?<![\\w.-])${escapeRegExpCharacters(modelId)}(?![\\w-]|\\.\\w)`, 'g');
+	return reason.replace(modelReference, () => modelName);
 }
 
 /** Appends the billed model id (e.g. `Auto (raptor-mini)`) when one is supplied. */
@@ -1537,7 +1575,7 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 					}
 					parts.push(serialized);
 					parts.push(...fileEditParts);
-					const responseMarkdown = toolCallToResponseMarkdown(tc, undefined);
+					const responseMarkdown = toolCallToResponseMarkdown(tc, undefined, resourceUris);
 					if (responseMarkdown) {
 						parts.push(responseMarkdown);
 					}
@@ -1644,6 +1682,21 @@ export function messageAttachmentsToVariableData(attachments: readonly MessageAt
 	}
 	const variables: IChatRequestVariableEntry[] = [];
 	const positions = messageText !== undefined ? new PositionOffsetTransformer(messageText) : undefined;
+	const debugConsoleOutputs = new Map<string, string>();
+	for (const attachment of attachments) {
+		if (attachment.type !== MessageAttachmentKind.EmbeddedResource || !isDebugSessionConsoleAttachment(attachment) || attachment.data.length > 800_000) {
+			continue;
+		}
+		const metadata = getDebugSessionAttachmentMetadata(attachment);
+		if (!metadata?.debugSessionId) {
+			continue;
+		}
+		try {
+			debugConsoleOutputs.set(metadata.debugSessionId, decodeBase64(attachment.data).toString());
+		} catch {
+			// Ignore malformed optional debug console snapshots.
+		}
+	}
 	const aggregatedFeedback = aggregateAgentFeedbackAttachments(attachments, resourceUris);
 	if (aggregatedFeedback) {
 		variables.push(aggregatedFeedback);
@@ -1671,7 +1724,10 @@ export function messageAttachmentsToVariableData(attachments: readonly MessageAt
 		const v = messageAttachmentToVariableEntry(a, resourceUris, messageText);
 		if (v) {
 			const range = a.range && positions?.getOffsetRange(Range.lift(textRangeToIRange(a.range)));
-			variables.push(range ? { ...v, range: { start: range.start, endExclusive: range.endExclusive } } : v);
+			const restored = v.kind === 'debugSession' && debugConsoleOutputs.has(v.debugSessionId)
+				? { ...v, consoleOutput: debugConsoleOutputs.get(v.debugSessionId) }
+				: v;
+			variables.push(range ? { ...restored, range: { start: range.start, endExclusive: range.endExclusive } } : restored);
 		}
 	}
 	return variables.length > 0 ? { variables } : undefined;
@@ -1807,6 +1863,9 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 	}
 
 	if (attachment.type === MessageAttachmentKind.EmbeddedResource) {
+		if (isDebugSessionConsoleAttachment(attachment)) {
+			return undefined;
+		}
 		let bytes: Uint8Array | undefined;
 		try {
 			bytes = decodeBase64(attachment.data).buffer;
@@ -1856,6 +1915,49 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 	}
 
 	const modelRepresentation = attachment.type === MessageAttachmentKind.Simple ? attachment.modelRepresentation : undefined;
+	if (isDebugPausedLocationNoteAttachment(attachment) && modelRepresentation !== undefined) {
+		return {
+			kind: 'generic',
+			id: `debug-paused-location-note:${generateUuid()}`,
+			name: attachment.label,
+			value: modelRepresentation,
+			_meta: attachment._meta,
+		};
+	}
+	if (isDebugSessionAttachment(attachment) && modelRepresentation !== undefined) {
+		const metadata = getDebugSessionAttachmentMetadata(attachment);
+		return {
+			kind: 'debugSession',
+			id: metadata ? `debug-session:${metadata.debugSessionId}` : `debug-session:${attachment.label}`,
+			name: attachment.label,
+			fullName: attachment.label,
+			icon: Codicon.debug,
+			debugSessionId: metadata?.debugSessionId ?? '',
+			sessionName: attachment.label,
+			sessionType: metadata?.sessionType ?? 'debug',
+			sessionState: metadata?.sessionState ?? 'inactive',
+			...(metadata?.requestType !== undefined ? { requestType: metadata.requestType } : {}),
+			value: modelRepresentation,
+			modelDescription: modelRepresentation,
+			isRestoredAgentHostSnapshot: true,
+			_meta: attachment._meta,
+		};
+	}
+	if (isDebugVariableAttachment(attachment) && modelRepresentation !== undefined) {
+		const metadata = getDebugVariableAttachmentMetadata(attachment);
+		return {
+			kind: 'debugVariable',
+			id: metadata?.id ?? `debug-variable:${generateUuid()}`,
+			name: attachment.label,
+			fullName: attachment.label,
+			icon: Codicon.debug,
+			expression: metadata?.expression ?? attachment.label,
+			value: metadata?.value ?? modelRepresentation,
+			...(metadata?.type !== undefined ? { type: metadata.type } : {}),
+			modelDescription: modelRepresentation,
+			_meta: attachment._meta,
+		};
+	}
 	if (isBrowserViewAttachment(attachment) && modelRepresentation !== undefined) {
 		const metadata = getBrowserViewAttachmentMetadata(attachment);
 		if (metadata) {
@@ -2017,7 +2119,7 @@ export function activeTurnToProgress(sessionResource: URI, activeTurn: ActiveTur
 					} else {
 						parts.push(completedToolCallToSerialized(tc as ICompletedToolCall, undefined, sessionResource, connectionAuthority, resourceUris));
 					}
-					const responseMarkdown = toolCallToResponseMarkdown(tc, undefined);
+					const responseMarkdown = toolCallToResponseMarkdown(tc, undefined, resourceUris);
 					if (responseMarkdown) {
 						parts.push(responseMarkdown);
 					}
@@ -2687,7 +2789,7 @@ export function completedToolCallToSerialized(tc: ICompletedToolCall, subAgentIn
 		}
 	}
 	// Raw input and output would repeat the response text shown in place of the call.
-	const responseMarkdown = toolCallToResponseMarkdown(tc, subAgentInvocationId);
+	const responseMarkdown = toolCallToResponseMarkdown(tc, subAgentInvocationId, resourceUris);
 	const resultDetails = !responseMarkdown
 		&& (!toolSpecificData || toolSpecificData.kind === 'generatedImage' || toolSpecificData.kind === 'input' && (toolSpecificData.mcpAppData || toolSpecificData.imageGeneration))
 		&& (tc.status !== ToolCallStatus.Completed || getToolFileEdits(tc).length === 0)
@@ -3709,7 +3811,7 @@ export function finalizeToolInvocation(invocation: ChatToolInvocation, tc: ToolC
 		invocation.presentation = ToolInvocationPresentation.Hidden;
 	}
 	// Likewise when the call's response text is shown in its place.
-	const hasResponseMarkdown = !!toolCallToResponseMarkdown(tc, invocation.subAgentInvocationId);
+	const hasResponseMarkdown = !!toolCallToResponseMarkdown(tc, invocation.subAgentInvocationId, resourceUris);
 	if (hasResponseMarkdown) {
 		invocation.presentation = ToolInvocationPresentation.Hidden;
 	}

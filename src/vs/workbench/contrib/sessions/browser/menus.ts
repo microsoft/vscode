@@ -72,6 +72,8 @@ export const Menus = {
 	SessionChatTab: new MenuId('SessionsSessionChatTab'),
 	SessionChatItemContext: new MenuId('SessionsSessionChatItemContext'),
 	SessionItemOpenIn: new MenuId('SessionsSessionItemOpenIn'),
+	/** Where else a session can be continued, such as on the web or in GitHub Mobile: a submenu of the session's menus, the Agent Sessions list's item menu, and a chat editor's title menu. */
+	SessionOpenOn: new MenuId('SessionsSessionOpenOn'),
 	SessionChatItemOpenIn: new MenuId('SessionsSessionChatItemOpenIn'),
 	SessionChatItemToolbar: new MenuId('SessionsSessionChatItemToolbar'),
 	SessionChatBackgroundContext: new MenuId('SessionsSessionChatBackgroundContext'),
@@ -111,8 +113,9 @@ export const Menus = {
 	 * The Session Activity Bar, docked at the right edge of the active chat view, grouped by
 	 * {@link SessionActivityBarGroup}. Each tab entry opens or activates its side pane tab, revealing
 	 * the side pane when it is closed; these entries are gated on availability only. The terminal
-	 * entry reveals the terminal in the panel. The side panel toggle before the tab entries and the
-	 * panel toggle after the terminal leave the title bar while the activity bar shows its layout actions.
+	 * entry reveals the terminal in the panel, and the Ports entry the forwarded ports of the session's
+	 * environment. The side panel toggle before the tab entries and the panel toggle after the panel's
+	 * entries leave the title bar while the activity bar shows its layout actions.
 	 */
 	SessionActivityBar: new MenuId('SessionActivityBar'),
 	/** The Session Activity Bar's context menu, shown after the activity bar's own entry actions. */
@@ -135,6 +138,12 @@ export const Menus = {
 	ChangesAgentMergeConfigure: new MenuId('SessionsChangesAgentMergeConfigure'),
 	/** Choices for when Agent Merge may merge the pull request. */
 	ChangesAgentMergeMergePullRequest: new MenuId('SessionsChangesAgentMergeMergePullRequest'),
+	/** The context menu of a forwarded port of a session, which also lists the actions of its cells. */
+	SessionPortContext: new MenuId('SessionsSessionPortContext'),
+	/** The actions of the Port cell of a forwarded port of a session, shown while its row is hovered, focused or selected. */
+	SessionPortPortInline: new MenuId('SessionsSessionPortPortInline'),
+	/** The actions of the Forwarded Address cell of a forwarded port of a session, shown while its row is hovered, focused or selected. */
+	SessionPortAddressInline: new MenuId('SessionsSessionPortAddressInline'),
 
 	SessionHeaderContext: MenuId.SessionHeaderContext,
 	SessionItemContextMenu: MenuId.SessionItemContextMenu,
@@ -156,7 +165,7 @@ export const SessionActivityBarGroup = {
 	WindowLayout: '0_windowLayout',
 	/** The side panel toggle, followed by the entries that open its tabs. */
 	SidePanel: '1_sidePanel',
-	/** The terminal, followed by the panel toggle. */
+	/** The terminal and the forwarded ports of the session, followed by the panel toggle. */
 	Panel: '2_panel',
 	/** Links to the active chat's pull requests and issues. */
 	GitHub: '3_github',

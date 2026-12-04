@@ -51,6 +51,7 @@ export class ModelRouterDecisionsContribution extends Disposable implements IAge
 					turns: [decisionTurn],
 					origin: { kind: ChatOriginKind.Tool, chat: turn.chat, toolCallId },
 					interactivity: ChatInteractivity.ReadOnly,
+					shownOnly: true,
 				});
 			}
 			for (const action of decisionToolCallActions(turn.turnId, toolCallId, decision, chat, decisionTurn.id)) {

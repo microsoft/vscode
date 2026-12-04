@@ -13,7 +13,7 @@ import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../..
 import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { EditorInputCapabilities, IUntypedEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
-import { IRecentSessionWorkspace } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionGroup } from '../sessionGroupsService.js';
 
 /**
@@ -24,11 +24,18 @@ export type SessionWorkspaceEditorTarget =
 	| { readonly kind: 'edit'; readonly workspace: IRecentSessionWorkspace }
 	| { readonly kind: 'new' }
 	| { readonly kind: 'group'; readonly group: ISessionGroup }
-	| { readonly kind: 'newGroup' };
+	| {
+		readonly kind: 'newGroup';
+		/** The sessions the new group holds once created, such as those it was created from. */
+		readonly sessionIds?: readonly string[];
+		/** The group the new group is nested in, or a top-level group when it is gone by then. */
+		readonly parentId?: string;
+	};
 
 /**
- * The input of the Workspace editor, which always opens in a modal that fits its content. Its name is the workspace's
- * name, which the editor updates as the user types it. A new workspace becomes the workspace that the editor created.
+ * The input of the Workspace editor, which always opens in a modal that fits its content. Its name, the modal's title,
+ * says what the editor does: create or edit a workspace or a group. A new workspace becomes the workspace that the editor
+ * created, and a new group the group.
  */
 export class SessionWorkspaceEditorInput extends EditorInput implements IModalEditorOptionsProvider {
 
@@ -37,7 +44,6 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	readonly resource = undefined;
 
 	private _target: SessionWorkspaceEditorTarget;
-	private _name: string;
 	private readonly _closed = new DeferredPromise<IRecentSessionWorkspace | undefined>();
 	private _pendingApply: Promise<unknown> = Promise.resolve();
 
@@ -47,7 +53,6 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	constructor(target: SessionWorkspaceEditorTarget, private readonly extUri: IExtUri) {
 		super();
 		this._target = target;
-		this._name = target.kind === 'edit' ? target.workspace.name : target.kind === 'group' ? target.group.name : '';
 	}
 
 	get target(): SessionWorkspaceEditorTarget { return this._target; }
@@ -64,34 +69,40 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	}
 
 	override getName(): string {
-		return this._name || (this._target.kind === 'newGroup' || this._target.kind === 'group' ? localize('workspaceEditor.newGroupTitle', "New Group") : localize('workspaceEditor.newTitle', "New Workspace"));
+		switch (this._target.kind) {
+			case 'new': return localize('workspaceEditor.newTitle', "New Workspace");
+			case 'edit': return localize('workspaceEditor.editTitle', "Edit Workspace");
+			case 'newGroup': return localize('workspaceEditor.newGroupTitle', "New Group");
+			case 'group': return localize('workspaceEditor.editGroupTitle', "Edit Group");
+		}
 	}
 
 	override getIcon(): ThemeIcon {
 		return Codicon.folderLibrary;
 	}
 
-	/** Sets the name that titles the editor, as the user types it. */
-	setName(name: string): void {
-		if (name !== this._name) {
-			this._name = name;
+	/** Records the workspace as the editor saved it, which a new workspace becomes: the editor then edits it. */
+	didApply(workspace: IRecentSessionWorkspace): void {
+		const kindChanged = this._target.kind !== 'edit';
+		this._target = { kind: 'edit', workspace };
+		if (kindChanged) {
 			this._onDidChangeLabel.fire();
 		}
 	}
 
-	/** Records the workspace as the editor saved it, which a new workspace becomes. */
-	didApply(workspace: IRecentSessionWorkspace): void {
-		this._target = { kind: 'edit', workspace };
-		this.setName(workspace.name);
-	}
-
-	/** Records the group that the editor created. */
-	didCreateGroup(group: ISessionGroup): void {
+	/** Records the group as the editor saved it, which a new group becomes: the editor then edits it. */
+	didApplyGroup(group: ISessionGroup): void {
+		const kindChanged = this._target.kind !== 'group';
 		this._target = { kind: 'group', group };
-		this.setName(group.name);
+		if (kindChanged) {
+			this._onDidChangeLabel.fire();
+		}
 	}
 
-	/** Resolves once the editor closed and saved pending changes, with the workspace, or `undefined` if none was created. */
+	/** The group that the editor edits, as it saved it last: the one it was opened on, or the one it created. */
+	get group(): ISessionGroup | undefined { return this._target.kind === 'group' ? this._target.group : undefined; }
+
+	/** Resolves once the editor closed and a Create or Save in progress finished, with the workspace, or `undefined` if none was created. */
 	whenClosed(): Promise<IRecentSessionWorkspace | undefined> {
 		return this._closed.p;
 	}
@@ -143,7 +154,7 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 
 	/**
 	 * A modal that fits its content, as a dialog does, and stays a modal: it cannot be maximized, moved into the editor
-	 * area or dragged out. Its compact header shows the workspace's name and Close.
+	 * area or dragged out. Its compact header shows what the editor does, such as Edit Workspace, and Close.
 	 */
 	getModalEditorOptions(): IModalEditorOptions {
 		return {
