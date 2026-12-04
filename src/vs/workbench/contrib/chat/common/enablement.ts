@@ -30,9 +30,19 @@ export interface IEnablementModel {
 	 * this state is shared by every profile and window; see {@link EnablementModel}.
 	 */
 	readProfileEnabled(key: string, reader?: IReader): boolean;
+	/**
+	 * Reads the explicit workspace decision for `key`, or `undefined` when there is none.
+	 * Unlike {@link readEnabled}, collision groups don't affect the result.
+	 */
+	readWorkspaceEnabled?(key: string, reader?: IReader): boolean | undefined;
 	/** Whether a transition is permitted before starting an external mutation. */
 	canSetEnabled?(key: string, state: ContributionEnablementState): boolean;
 	setEnabled(key: string, state: ContributionEnablementState, tx?: ITransaction): void;
+	/**
+	 * Sets only the global decision for `key`. Unlike {@link setEnabled}, it keeps the workspace
+	 * decision and doesn't change the decisions of other members of a collision group.
+	 */
+	setGlobalEnabled?(key: string, enabled: boolean, tx?: ITransaction): void;
 	setDefaultEnabled?(key: string, enabled: boolean, tx?: ITransaction): void;
 	/** Removes only the workspace decision for `key`, so it follows the global decision again. */
 	clearWorkspaceEnabled?(key: string, tx?: ITransaction): void;
@@ -98,6 +108,10 @@ export class EnablementModel extends Disposable implements IEnablementModel {
 		return this._globalState.read(reader).get(key) ?? this._defaultState.read(reader).get(key) ?? true;
 	}
 
+	readWorkspaceEnabled(key: string, reader?: IReader): boolean | undefined {
+		return this._workspaceState.read(reader).get(key);
+	}
+
 	readEnabledWithWorkspaceKey(profileKey: string, workspaceKey: string | undefined, reader?: IReader): ContributionEnablementState {
 		const wsMap = this._workspaceState.read(reader);
 		if (workspaceKey !== undefined && wsMap.has(workspaceKey)) {
@@ -161,6 +175,10 @@ export class EnablementModel extends Disposable implements IEnablementModel {
 
 	setDefaultEnabled(key: string, enabled: boolean, tx?: ITransaction): void {
 		this._setOrDeleteFromMap(this._defaultState, key, enabled, true, tx);
+	}
+
+	setGlobalEnabled(key: string, enabled: boolean, tx?: ITransaction): void {
+		this._setOrDeleteFromMap(this._globalState, key, enabled, this._defaultState.get().get(key) ?? true, tx);
 	}
 
 	clearWorkspaceEnabled(key: string, tx?: ITransaction): void {
@@ -236,6 +254,10 @@ export class CollisionEnablementModel implements IEnablementModel {
 		return this._base.readProfileEnabled(key, reader);
 	}
 
+	readWorkspaceEnabled(key: string, reader?: IReader): boolean | undefined {
+		return this._base.readWorkspaceEnabled?.(key, reader);
+	}
+
 	canSetEnabled(key: string, state: ContributionEnablementState): boolean {
 		return this._base.canSetEnabled?.(key, state) ?? true;
 	}
@@ -267,6 +289,11 @@ export class CollisionEnablementModel implements IEnablementModel {
 
 	setDefaultEnabled(key: string, enabled: boolean, tx?: ITransaction): void {
 		this._base.setDefaultEnabled?.(key, enabled, tx);
+	}
+
+	setGlobalEnabled(key: string, enabled: boolean, tx?: ITransaction): void {
+		// Unlike enabling, this selects no collision winner, so the other members keep their decisions.
+		this._base.setGlobalEnabled?.(key, enabled, tx);
 	}
 
 	clearWorkspaceEnabled(key: string, tx?: ITransaction): void {

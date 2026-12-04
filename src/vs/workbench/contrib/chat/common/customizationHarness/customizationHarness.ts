@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IReference } from '../../../../../base/common/lifecycle.js';
+import { IObservable } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ICustomizationCatalogOperations } from './customizationCatalogOperations.js';
 import { ICustomizationMarketplaceOperations } from './customizationMarketplaceOperations.js';
@@ -36,14 +37,15 @@ export interface ICustomizationHarness {
 }
 
 /**
- * The operations of a harness bound to one chat session. An absent operation
- * group means the harness does not support it, and the UI hides or disables
- * the matching management. The groups are fixed for the reference's lifetime.
+ * The operations of a harness bound to one chat session. An operation group is
+ * `undefined` while the harness does not support it, and the UI hides or
+ * disables the matching management. A group can become available later, for
+ * example once an Agent Host has connected and advertised the capability.
  */
 export interface ICustomizationHarnessOperations {
 	readonly sessionResource: URI;
-	readonly marketplaces: ICustomizationMarketplaceOperations | undefined;
-	readonly plugins: ICustomizationPluginOperations | undefined;
-	readonly mcpServers: ICustomizationMcpServerOperations | undefined;
-	readonly catalog: ICustomizationCatalogOperations | undefined;
+	readonly marketplaces: IObservable<ICustomizationMarketplaceOperations | undefined>;
+	readonly plugins: IObservable<ICustomizationPluginOperations | undefined>;
+	readonly mcpServers: IObservable<ICustomizationMcpServerOperations | undefined>;
+	readonly catalog: IObservable<ICustomizationCatalogOperations | undefined>;
 }

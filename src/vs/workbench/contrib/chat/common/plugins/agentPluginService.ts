@@ -149,6 +149,25 @@ export function clearAgentPluginWorkspaceEnablement(plugin: IAgentPlugin, model:
 	model.clearWorkspaceEnabled(plugin.uri.toString());
 }
 
+/**
+ * Sets only a plugin's global enablement. Unlike {@link setAgentPluginEnablement}, its workspace
+ * decision and the decisions of colliding plugins are kept.
+ */
+export async function setAgentPluginGlobalEnablement(plugin: IAgentPlugin, model: IEnablementModel, enabled: boolean): Promise<void> {
+	if (plugin.setEnabled) {
+		// The plugin's runtime owns its global enablement.
+		return setAgentPluginEnablement(plugin, model, enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile);
+	}
+	if (plugin.policyEnablement?.get() !== undefined || plugin.policyBlocked?.get()) {
+		throw new Error(localize('pluginEnablementManaged', "Plugin '{0}' is managed by your organization.", plugin.label));
+	}
+	const key = plugin.uri.toString();
+	if (!model.setGlobalEnabled || model.canSetEnabled?.(key, enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile) === false) {
+		throw new Error(localize('pluginEnablementRejected', "Plugin '{0}' enablement was rejected by the local enablement model.", plugin.label));
+	}
+	model.setGlobalEnabled(key, enabled);
+}
+
 /** The Copilot runtime plugins that the plugin service discovered, with their installed content. */
 export function getDiscoveredCopilotCliPlugins(agentPluginService: IAgentPluginService): IObservable<readonly ICopilotCliPluginContent[]> {
 	return derived(reader => agentPluginService.plugins.read(reader).flatMap(plugin => plugin.copilotCliInstallation

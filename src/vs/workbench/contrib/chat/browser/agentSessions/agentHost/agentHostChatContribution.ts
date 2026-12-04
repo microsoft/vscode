@@ -9,7 +9,7 @@ import { CancellationError, isCancellationError } from '../../../../../../base/c
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../../base/common/objects.js';
-import { autorun, constObservable, IObservable, observableFromEvent, runOnChange } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, observableFromEvent, observableSignalFromEvent, runOnChange } from '../../../../../../base/common/observable.js';
 import { mark } from '../../../../../../base/common/performance.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize } from '../../../../../../nls.js';
@@ -46,6 +46,7 @@ import { createCustomizationMcpServerCompatibilityScope } from './agentHostMcpSe
 import { AgentHostMcpServerMigrationProvider } from './agentHostMcpServerMigrationProvider.js';
 import { AgentHostCustomizationMarketplaceInstallProvider } from './agentHostCustomizationMarketplaceInstallProvider.js';
 import { AgentHostCustomizationHarness } from './agentHostCustomizationHarness.js';
+import { supportsAgentHostCatalogManagement, supportsAgentHostPluginManagement } from '../../../../../../platform/agentHost/common/meta/agentHostCustomizationManagementMeta.js';
 import { getDiscoveredCopilotCliPlugins, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
 import { isComputerUseSetupPlatform } from './computerUseSetup.js';
 import { AgentHostDownloadProgress } from './agentHostDownloadProgress.js';
@@ -443,12 +444,17 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			&& this._agentHostService.refreshPluginMarketplaces
 			? marketplaceInstallProvider
 			: undefined;
+		// A restart replaces the protocol client, and with it the handshake that advertises the capabilities.
+		const hostStarted = observableSignalFromEvent(this, ahService.onAgentHostStart);
+		const capabilities = derived(this, reader => {
+			hostStarted.read(reader);
+			const initialized = ahService.initializeResult.read(reader);
+			return { pluginManagement: supportsAgentHostPluginManagement(initialized), catalogManagement: supportsAgentHostCatalogManagement(initialized) };
+		});
 		const operations = store.add(this._instantiationService.createInstance(AgentHostCustomizationHarness, sessionType, {
 			management: marketplaceInstallProvider,
-			plugins: !!(this._agentHostService.listPluginInstallations && this._agentHostService.installPlugin && this._agentHostService.uninstallPlugin && this._agentHostService.setPluginEnabled),
-			marketplaces: !!marketplaceManagementProvider,
-			catalogSearch: true,
-			mcpConfigurationLabel: this._agentHostService.addMcpServerConfiguration ? agent.displayName : undefined,
+			capabilities,
+			mcpConfigurationLabel: agent.displayName,
 		}));
 		store.add(this._customizationHarnessService.registerExternalHarness({
 			id: sessionType,

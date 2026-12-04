@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
-import { waitForState } from '../../../../../../base/common/observable.js';
+import { constObservable, waitForState } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ICustomizationHarnessOperations } from '../../../common/customizationHarness/customizationHarness.js';
@@ -42,10 +42,10 @@ suite('CustomizationHarness', () => {
 
 	test('harness shares operations per session until the last reference is released', () => {
 		class TestOperations extends Disposable implements ICustomizationHarnessOperations {
-			readonly marketplaces = undefined;
-			readonly plugins = undefined;
-			readonly mcpServers = undefined;
-			readonly catalog = undefined;
+			readonly marketplaces = constObservable(undefined);
+			readonly plugins = constObservable(undefined);
+			readonly mcpServers = constObservable(undefined);
+			readonly catalog = constObservable(undefined);
 			disposed = false;
 			constructor(readonly sessionResource: URI) {
 				super();

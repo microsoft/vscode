@@ -520,10 +520,9 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			const pluginManagement = hasPlugins ? management : undefined;
 			const operations = reader.store.add(this._instantiationService.createInstance(AgentHostCustomizationHarness, sessionType, {
 				management,
-				plugins: hasPlugins,
-				marketplaces: hasPlugins,
-				catalogSearch: hasCatalog,
-				mcpConfigurationLabel: hasCatalog ? displayName : undefined,
+				// The harness is registered again when the connection's handshake changes.
+				capabilities: constObservable({ pluginManagement: hasPlugins, catalogManagement: hasCatalog }),
+				mcpConfigurationLabel: displayName,
 			}));
 			const itemProvider = reader.store.add(this._instantiationService.createInstance(AgentCustomizationItemProvider,
 				connection,

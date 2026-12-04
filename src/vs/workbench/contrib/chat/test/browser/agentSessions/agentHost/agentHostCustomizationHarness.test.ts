@@ -5,16 +5,17 @@
 
 import assert from 'assert';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
-import { waitForState } from '../../../../../../../base/common/observable.js';
+import { constObservable, observableValue, waitForState } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentPluginInstallation, IAgentPluginUninstallRequest } from '../../../../../../../platform/agentHost/common/agent.js';
 import { CustomizationEnablementKind, McpServerStatus } from '../../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { AgentHostCustomizationHarness, IAgentHostCustomizationManagement, toMcpServer, toPluginInventory } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationHarness.js';
+import { AgentHostCustomizationHarness, findAgentHostMcpServerInstallation, IAgentHostCustomizationManagement, toMcpServer, toPluginInventory } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationHarness.js';
 import { IAgentHostCustomizationService } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { CustomizationMcpServerState } from '../../../../common/customizationHarness/customizationMcpServerOperations.js';
+import { IRecordedCustomizationMarketplaceResource } from '../../../../common/customizationMarketplaceInstallService.js';
 
 type IAgentHostMcpServer = Parameters<typeof toMcpServer>[0];
 
@@ -55,39 +56,61 @@ suite('AgentHostCustomizationHarness', () => {
 		});
 	});
 
-	test('routes plugin enablement scopes to the runtime', async () => {
+	test('offers plugin operations once the host advertises them, and routes enablement scopes to the runtime', async () => {
 		const calls: [string, boolean | null, 'global' | 'repository'][] = [];
 		const management = new class extends mock<IAgentHostCustomizationManagement>() {
 			override readonly onDidChange = Event.None;
+			override readonly onDidChangeMarketplaces = Event.None;
 			override async listPluginInstallations() {
 				return [inheritedPlugin, managedPlugin];
 			}
 			override async setPluginInstallationEnabled(_sessionResource: URI, installation: IAgentPluginUninstallRequest, enabled: boolean | null, scope: 'global' | 'repository') {
 				calls.push([installation.name, enabled, scope]);
 			}
+			override async list() {
+				return [];
+			}
+			override async getInstallations() {
+				return [];
+			}
 		}();
+		const capabilities = observableValue('capabilities', { pluginManagement: false, catalogManagement: false });
 		const instantiationService = disposables.add(new TestInstantiationService());
-		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() { }());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override async whenCustomizationsReady() {
+				return true;
+			}
+			override getMcpServers() {
+				return [];
+			}
+		}());
 		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
 			management,
-			plugins: true,
-			marketplaces: false,
-			catalogSearch: false,
-			mcpConfigurationLabel: undefined,
+			capabilities,
+			mcpConfigurationLabel: 'Copilot',
 		}));
 		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
-		const plugins = reference.object.plugins!;
+		const beforeConnected = [reference.object.plugins.get(), reference.object.marketplaces.get(), reference.object.catalog.get()];
+		capabilities.set({ pluginManagement: true, catalogManagement: false }, undefined);
+		const plugins = reference.object.plugins.get()!;
 		await waitForState(plugins.plugins, inventory => inventory.resolved);
 
 		await plugins.setEnabled('docs@awesome', 'workspace', null);
 		await plugins.setEnabled('docs@awesome', 'global', false);
 		await assert.rejects(plugins.setEnabled('docs@awesome', 'session', true));
 		await assert.rejects(plugins.setEnabled('policy@corp', 'global', false));
+		const afterConnected = {
+			marketplaces: reference.object.marketplaces.get() !== undefined,
+			catalogSearch: reference.object.catalog.get()?.search.get() !== undefined,
+			mcpInstallTargets: reference.object.mcpServers.get()?.installTargets.get().length,
+		};
 		reference.dispose();
 
-		assert.deepStrictEqual({ calls, marketplaces: reference.object.marketplaces }, {
+		assert.deepStrictEqual({ beforeConnected, afterConnected, calls }, {
+			beforeConnected: [undefined, undefined, undefined],
+			afterConnected: { marketplaces: true, catalogSearch: false, mcpInstallTargets: 0 },
 			calls: [['docs', null, 'repository'], ['docs', false, 'global']],
-			marketplaces: undefined,
 		});
 	});
 
@@ -151,13 +174,11 @@ suite('AgentHostCustomizationHarness', () => {
 		}());
 		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
 			management: undefined,
-			plugins: false,
-			marketplaces: false,
-			catalogSearch: false,
-			mcpConfigurationLabel: undefined,
+			capabilities: constObservable({ pluginManagement: false, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
 		}));
 		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/untitled-2'));
-		const mcpServers = reference.object.mcpServers!;
+		const mcpServers = reference.object.mcpServers.get()!;
 
 		const unavailable = await waitForState(mcpServers.servers, inventory => inventory.error !== undefined);
 		changed.fire();
@@ -176,5 +197,28 @@ suite('AgentHostCustomizationHarness', () => {
 			ready: [undefined, ['server-id']],
 			enablementCalls: [[CustomizationEnablementKind.Session, false]],
 		});
+	});
+
+	test('only a unique installed receipt owns an MCP server from the user configuration', () => {
+		const createServer = (id: string, overrides: Partial<Pick<IAgentHostMcpServer, 'source' | 'isPluginProvided'>> = {}) => new class extends mock<IAgentHostMcpServer>() {
+			override readonly id = id;
+			override readonly name = 'shared';
+			override readonly source = overrides.source ?? 'user';
+			override readonly isPluginProvided = overrides.isPluginProvided;
+		}();
+		const createInstallation = (installationId: string, targetId: string, kind: 'installed' | 'missing' = 'installed') => new class extends mock<IRecordedCustomizationMarketplaceResource>() {
+			override readonly installationId = installationId;
+			override readonly state = { kind, target: { kind: 'mcp' as const, id: targetId, name: 'shared' } };
+		}();
+		const owned = createInstallation('receipt-owned', 'owned');
+		const installations = [owned, createInstallation('receipt-duplicate-1', 'duplicate'), createInstallation('receipt-duplicate-2', 'duplicate'), createInstallation('receipt-missing', 'missing', 'missing')];
+
+		assert.deepStrictEqual([
+			createServer('owned'),
+			createServer('owned', { source: 'workspace' }),
+			createServer('owned', { isPluginProvided: true }),
+			createServer('duplicate'),
+			createServer('missing'),
+		].map(server => findAgentHostMcpServerInstallation(server, installations)?.installationId), ['receipt-owned', undefined, undefined, undefined, undefined]);
 	});
 });

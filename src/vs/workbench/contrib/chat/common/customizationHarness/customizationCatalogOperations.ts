@@ -29,8 +29,8 @@ export interface ICustomizationCatalogOperations {
 	/** Restores the files, registrations, or configuration missing from an installation. */
 	repair(installation: IRecordedCustomizationMarketplaceResource, token: CancellationToken): Promise<void>;
 	uninstall(installation: IRecordedCustomizationMarketplaceResource, token: CancellationToken): Promise<void>;
-	/** A catalog the harness provides itself, in addition to the shared catalog sources. */
-	readonly search: ICustomizationCatalogSearch | undefined;
+	/** A catalog the harness provides itself, in addition to the shared catalog sources. `undefined` while the harness offers none. */
+	readonly search: IObservable<ICustomizationCatalogSearch | undefined>;
 }
 
 /**

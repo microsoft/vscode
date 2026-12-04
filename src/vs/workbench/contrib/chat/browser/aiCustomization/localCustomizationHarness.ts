@@ -7,7 +7,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorMessage } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { derived, IObservable, IReader, observableSignalFromEvent, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { constObservable, derived, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -30,7 +30,7 @@ import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustom
 import { CustomizationMcpServerState, ICustomizationMcpServer, ICustomizationMcpServerInstallTarget, ICustomizationMcpServerOperations } from '../../common/customizationHarness/customizationMcpServerOperations.js';
 import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
 import { ContributionEnablementState, IEnablementModel, isContributionEnabled } from '../../common/enablement.js';
-import { clearAgentPluginWorkspaceEnablement, IAgentPlugin, IAgentPluginService, setAgentPluginEnablement } from '../../common/plugins/agentPluginService.js';
+import { clearAgentPluginWorkspaceEnablement, IAgentPlugin, IAgentPluginService, setAgentPluginEnablement, setAgentPluginGlobalEnablement } from '../../common/plugins/agentPluginService.js';
 import { IMarketplaceReference, parseMarketplaceReference, parseMarketplaceReferences, readConfiguredMarketplaces } from '../../common/plugins/marketplaceReference.js';
 import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
 import { IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
@@ -61,31 +61,24 @@ export class LocalCustomizationHarness extends CustomizationHarnessBase {
 
 class LocalCustomizationOperations extends Disposable implements ICustomizationHarnessOperations {
 
+	readonly marketplaces: IObservable<ICustomizationMarketplaceOperations>;
+	readonly plugins: IObservable<ICustomizationPluginOperations>;
+	readonly mcpServers: IObservable<ICustomizationMcpServerOperations>;
+	readonly catalog = constObservable(undefined);
+
 	private _marketplaces: LocalMarketplaceOperations | undefined;
 	private _plugins: LocalPluginOperations | undefined;
 	private _mcpServers: LocalMcpServerOperations | undefined;
-	readonly catalog = undefined;
 
 	constructor(
 		readonly sessionResource: URI,
-		@IInstantiationService private readonly _instantiationService: IInstantiationService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
-	}
-
-	get marketplaces(): ICustomizationMarketplaceOperations {
-		this._marketplaces ??= this._register(this._instantiationService.createInstance(LocalMarketplaceOperations));
-		return this._marketplaces;
-	}
-
-	get plugins(): ICustomizationPluginOperations {
-		this._plugins ??= this._register(this._instantiationService.createInstance(LocalPluginOperations));
-		return this._plugins;
-	}
-
-	get mcpServers(): ICustomizationMcpServerOperations {
-		this._mcpServers ??= this._register(this._instantiationService.createInstance(LocalMcpServerOperations));
-		return this._mcpServers;
+		// Each group is created when it is first read.
+		this.marketplaces = derived(this, () => this._marketplaces ??= this._register(instantiationService.createInstance(LocalMarketplaceOperations)));
+		this.plugins = derived(this, () => this._plugins ??= this._register(instantiationService.createInstance(LocalPluginOperations)));
+		this.mcpServers = derived(this, () => this._mcpServers ??= this._register(instantiationService.createInstance(LocalMcpServerOperations)));
 	}
 }
 
@@ -245,6 +238,9 @@ class LocalPluginOperations extends Disposable implements ICustomizationPluginOp
 
 	async uninstall(pluginId: string): Promise<void> {
 		const plugin = this.findPlugin(pluginId);
+		if (plugin.policyEnablement?.get() === true) {
+			throw new Error(localize('localHarness.plugin.requiredByPolicy', "The plugin '{0}' is required by your organization, so it can't be uninstalled.", plugin.label));
+		}
 		if (!plugin.remove || !await plugin.remove()) {
 			throw new Error(localize('localHarness.plugin.notRemovable', "The plugin '{0}' could not be uninstalled.", plugin.label));
 		}
@@ -253,17 +249,11 @@ class LocalPluginOperations extends Disposable implements ICustomizationPluginOp
 	async setEnabled(pluginId: string, scope: CustomizationEnablementScope, enabled: boolean | null): Promise<void> {
 		const plugin = this.findPlugin(pluginId);
 		const model = this._agentPluginService.enablementModel;
-		const key = plugin.uri.toString();
 		if (scope === 'global') {
 			if (enabled === null) {
 				throw new Error(localize('localHarness.enablement.globalInheritance', "Global enablement must be enabled or disabled."));
 			}
-			const workspaceOverride = getWorkspaceOverride(model.readEnabled(key));
-			await setAgentPluginEnablement(plugin, model, enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile);
-			// Setting the global level clears the workspace level, which keeps its own decision here.
-			if (workspaceOverride !== null && !plugin.copilotCliInstallation) {
-				model.setEnabled(key, workspaceOverride ? ContributionEnablementState.EnabledWorkspace : ContributionEnablementState.DisabledWorkspace);
-			}
+			await setAgentPluginGlobalEnablement(plugin, model, enabled);
 			return;
 		}
 		if (!this.enablementScopes.includes(scope)) {
@@ -293,34 +283,28 @@ function toLocalPlugin(plugin: IAgentPlugin, model: IEnablementModel, hasWorkspa
 	const version = plugin.version?.read(reader);
 	const teamProvided = plugin.teamProvided?.read(reader);
 	const marketplaceId = plugin.fromMarketplace?.marketplaceReference.canonicalId;
+	const key = plugin.uri.toString();
 	const lockedReason = blocked
 		? localize('localHarness.plugin.blocked', "This plugin is blocked by your organization.")
 		: policy !== undefined ? localize('localHarness.plugin.managed', "This plugin is managed by your organization.") : undefined;
 	const enablement: ICustomizationEnablement = {
 		effective: !blocked && (policy ?? isContributionEnabled(state)),
-		global: runtimeOwned ? isContributionEnabled(state) : model.readProfileEnabled(plugin.uri.toString(), reader),
-		...(hasWorkspace && !runtimeOwned ? { workspace: getWorkspaceOverride(state) } : {}),
+		global: runtimeOwned ? isContributionEnabled(state) : model.readProfileEnabled(key, reader),
+		...(hasWorkspace && !runtimeOwned ? { workspace: model.readWorkspaceEnabled?.(key, reader) ?? null } : {}),
 		...(lockedReason ? { lockedReason } : {}),
 	};
 	return {
-		id: plugin.uri.toString(),
+		id: key,
 		label: plugin.label,
 		...(version ? { version } : {}),
 		scope: 'user',
 		...(marketplaceId ? { marketplaceId } : {}),
 		contentUri: plugin.uri,
 		enablement,
-		removable: !!plugin.remove && !lockedReason,
+		// Only a plugin the organization requires can't be uninstalled; a blocked one can.
+		removable: !!plugin.remove && policy !== true,
 		...(teamProvided !== undefined ? { teamProvided } : {}),
 	};
-}
-
-function getWorkspaceOverride(state: ContributionEnablementState): boolean | null {
-	switch (state) {
-		case ContributionEnablementState.EnabledWorkspace: return true;
-		case ContributionEnablementState.DisabledWorkspace: return false;
-		default: return null;
-	}
 }
 
 class LocalMcpServerOperations extends Disposable implements ICustomizationMcpServerOperations {
@@ -400,14 +384,10 @@ class LocalMcpServerOperations extends Disposable implements ICustomizationMcpSe
 			if (enabled === null) {
 				throw new Error(localize('localHarness.enablement.globalInheritance', "Global enablement must be enabled or disabled."));
 			}
-			const workspaceOverride = getWorkspaceOverride(model.readEnabled(serverId));
-			transaction(tx => {
-				model.setEnabled(serverId, enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile, tx);
-				// Setting the global level clears the workspace level, which keeps its own decision here.
-				if (workspaceOverride !== null) {
-					model.setEnabled(serverId, workspaceOverride ? ContributionEnablementState.EnabledWorkspace : ContributionEnablementState.DisabledWorkspace, tx);
-				}
-			});
+			if (!model.setGlobalEnabled) {
+				throw new Error(localize('localHarness.mcp.globalEnablementUnavailable', "The global enablement of this MCP server can't be changed."));
+			}
+			model.setGlobalEnabled(serverId, enabled);
 			return;
 		}
 		if (!this.enablementScopes.includes(scope)) {
@@ -502,7 +482,7 @@ function toLocalMcpServer(id: string, label: string, scope: AICustomizationScope
 		enablement: {
 			effective: isContributionEnabled(state),
 			global: model.readProfileEnabled(id, reader),
-			...(hasWorkspace ? { workspace: getWorkspaceOverride(state) } : {}),
+			...(hasWorkspace ? { workspace: model.readWorkspaceEnabled?.(id, reader) ?? null } : {}),
 		},
 	};
 }
