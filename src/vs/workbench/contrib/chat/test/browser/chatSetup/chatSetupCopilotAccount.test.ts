@@ -43,7 +43,7 @@ import { TestStorageService } from '../../../../../test/common/workbenchTestServ
 import { IExtensionsWorkbenchService } from '../../../../extensions/common/extensions.js';
 import { gitHubEnterpriseUrisSetting } from '../../../../../services/accounts/common/githubEnterprise.js';
 import { ChatSetupController } from '../../../browser/chatSetup/chatSetupController.js';
-import { ChatSetupStep, ChatSetupStrategy } from '../../../browser/chatSetup/chatSetup.js';
+import { ChatSetupStep, ChatSetupStrategy, IChatSetupRunOptions } from '../../../browser/chatSetup/chatSetup.js';
 import { ChatSetup } from '../../../browser/chatSetup/chatSetupRunner.js';
 
 suite('Microsoft Copilot resource setup UI', () => {
@@ -257,7 +257,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 		const requests = upcastPartial<ChatEntitlementRequests>({ signIn: async () => { calls.push('legacy'); return {}; } });
 		const controller = store.add(instantiation.createInstance(ChatSetupController, context, requests));
 		const runner = instantiation.createInstance(ChatSetup, context, new Lazy(() => controller));
-		const run = (cancellationToken?: CancellationTokenSource['token']) => runner.run({ setupStrategy: ChatSetupStrategy.SetupWithMicrosoftProvider, disableChatViewReveal: true, cancellationToken });
+		const run = (cancellationToken?: CancellationTokenSource['token'], options?: Pick<IChatSetupRunOptions, 'returnCopilotServices' | 'copilotService'>) => runner.run({ setupStrategy: ChatSetupStrategy.SetupWithMicrosoftProvider, disableChatViewReveal: true, cancellationToken, ...options });
 		return {
 			host, publish, events, failRootState: () => { root = new Error('The agent host state is unavailable.'); }, available, state, calls, deliveries, context, configuration, controller, requests, instantiation, run, account, credential, signInStarted, discoveryDelivered, activationStarted, notifications, retryShown, promptShown, challengeAnswered, consentFailed, rememberStarted,
 			disconnect: () => { available.set(false, undefined); exited.fire(0); }
@@ -646,6 +646,71 @@ suite('Microsoft Copilot resource setup UI', () => {
 		const second = await f.run();
 		assert.deepStrictEqual({ canceled, resumed: second.success, choices: f.state.prompts.length, signIns: f.calls.filter(call => call === 'signIn').length }, {
 			canceled: { result: undefined, resources: [discovery.resource], completed: undefined }, resumed: true, choices: 2, signIns: 1,
+		});
+	});
+
+	test('a caller that asks itself gets the offered services, GitHub Copilot first, and the service it then names is set up without a dialog or a second sign-in', async () => {
+		const f = fixture();
+		// The host offers Microsoft 365 Copilot first.
+		f.state.offered = [services[1], services[0]];
+		const first = await f.run(undefined, { returnCopilotServices: true });
+		const returned = { success: first.success, services: first.copilotServices, completed: f.context.state.completed, delivered: f.deliveries.map(request => request.resource), remembered: [...f.state.remembered] };
+		const second = await f.run(undefined, { copilotService: 'm365' });
+		assert.deepStrictEqual({
+			returned, named: { success: second.success, services: second.copilotServices, completed: f.context.state.completed, remembered: f.state.remembered },
+			choices: f.state.prompts.length, calls: f.calls, delivered: f.deliveries.map(request => request.resource),
+		}, {
+			returned: {
+				success: undefined, services: [{ service: 'github', label: 'GitHub Copilot' }, { service: 'm365', label: 'Microsoft 365 Copilot' }],
+				completed: undefined, delivered: [discovery.resource], remembered: [],
+			},
+			named: { success: true, services: undefined, completed: true, remembered: [{ id: f.account.id, service: 'm365' }] },
+			choices: 0, calls: ['signIn', 'install'], delivered: [discovery.resource, discovery.resource, services[1].resource],
+		});
+	});
+
+	test('a named service is used and nothing is returned when the caller also asks for the offered services', async () => {
+		const f = fixture();
+		const result = await f.run(undefined, { returnCopilotServices: true, copilotService: 'github' });
+		assert.deepStrictEqual({ success: result.success, services: result.copilotServices, choices: f.state.prompts.length, remembered: f.state.remembered }, {
+			success: true, services: undefined, choices: 0, remembered: [{ id: f.account.id, service: 'github' }],
+		});
+	});
+
+	test('an account offered one service is set up without a question, also for a caller that asks itself', async () => {
+		const f = fixture();
+		f.state.offered = [services[1]];
+		const result = await f.run(undefined, { returnCopilotServices: true });
+		assert.deepStrictEqual({ success: result.success, services: result.copilotServices, choices: f.state.prompts.length, remembered: f.state.remembered }, {
+			success: true, services: undefined, choices: 0, remembered: [{ id: f.account.id, service: 'm365' }],
+		});
+	});
+
+	test('a named service that is not offered fails setup, and the offered one is not taken in its place', async () => {
+		const f = fixture();
+		f.state.offered = [services[0]];
+		const result = await f.run(undefined, { copilotService: 'm365' });
+		assert.deepStrictEqual({ success: result.success, handled: result.errorAlreadyHandled, error: result.error?.message, calls: f.calls, remembered: f.state.remembered, completed: f.context.state.completed }, {
+			success: false, handled: true, error: 'The selected Copilot service is no longer offered by the agent host.', calls: ['signIn', 'retry'], remembered: [], completed: undefined,
+		});
+	});
+
+	test('Retry after a failure sets up the named service without asking', async () => {
+		const f = fixture();
+		f.state.rejectResource = services[1].resource;
+		f.state.retry = true;
+		const result = await f.run(undefined, { copilotService: 'm365' });
+		assert.deepStrictEqual({ success: result.success, choices: f.state.prompts.length, calls: f.calls, remembered: f.state.remembered }, {
+			success: true, choices: 0, calls: ['signIn', 'retry', 'install'], remembered: [{ id: f.account.id, service: 'm365' }],
+		});
+	});
+
+	test('a setup that fails for a caller that asks itself shows its Retry box once and reports the failure as handled', async () => {
+		const f = fixture();
+		f.state.rejectResource = discovery.resource;
+		const result = await f.run(undefined, { returnCopilotServices: true });
+		assert.deepStrictEqual({ success: result.success, handled: result.errorAlreadyHandled, services: result.copilotServices, calls: f.calls }, {
+			success: false, handled: true, services: undefined, calls: ['signIn', 'retry'],
 		});
 	});
 
