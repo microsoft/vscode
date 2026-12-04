@@ -282,9 +282,11 @@ export class ChatInputModelSelectionController extends Disposable {
 			return;
 		}
 		// A pending request keeps its reason: this default is only standing in until its model lands.
+		// `chat.defaultModel` claims new conversations only. On one with history it stands in for a
+		// model the pool does not offer right now, and must not keep that model from being reclaimed.
 		const reason = this.hasPendingProgrammaticSelection()
 			? this._selectionReason
-			: (configuredModel ? ModelSelectionReason.ConfiguredDefault : ModelSelectionReason.FirstAvailable);
+			: (configuredModel && this._runtime.isEmpty() ? ModelSelectionReason.ConfiguredDefault : ModelSelectionReason.FirstAvailable);
 		this._applyModel(defaultModel, reason);
 	}
 

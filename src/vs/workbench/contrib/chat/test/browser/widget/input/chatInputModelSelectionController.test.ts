@@ -862,6 +862,37 @@ suite('ChatInputModelSelectionController', () => {
 		});
 	});
 
+	test('reclaims a restored model that was displaced while chat.defaultModel stood in, on a conversation with history only', () => {
+		const configured = model('test/configured');
+		const restored = model('test/restored');
+		const results = [false, true].map(isEmpty => {
+			const modelChanges = disposables.add(new Emitter<string>());
+			const state: IRuntimeState = {
+				models: [configured, restored],
+				sessionType: 'test',
+				configuredModel: configured.metadata.id,
+				isEmpty,
+			};
+			const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, [])));
+
+			controller.beginConversationSwitch();
+			controller.syncFromConversationState(restored, undefined, 'test', 'chat:one');
+			state.models = [configured];
+			modelChanges.fire('restored-gone');
+			const duringOutage = controller.currentModel.get()?.identifier;
+			state.models = [configured, restored];
+			modelChanges.fire('restored-back');
+
+			return { isEmpty, duringOutage, afterReturn: controller.currentModel.get()?.identifier, reason: controller.selectionReason };
+		});
+
+		assert.deepStrictEqual(results, [
+			{ isEmpty: false, duringOutage: configured.identifier, afterReturn: restored.identifier, reason: ModelSelectionReason.SessionRestore },
+			// A new conversation merely inherited the model, so `chat.defaultModel` keeps it.
+			{ isEmpty: true, duringOutage: configured.identifier, afterReturn: configured.identifier, reason: ModelSelectionReason.ConfiguredDefault },
+		]);
+	});
+
 	test('applies a fallback while the configured default loads, then upgrades it', () => {
 		const byok = model('openai/byok');
 		const configured = model('copilot/configured');
