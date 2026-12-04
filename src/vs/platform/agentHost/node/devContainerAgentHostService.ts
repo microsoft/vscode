@@ -35,7 +35,7 @@ import { getResolvedShellEnv } from '../../shell/node/shellEnv.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { type AgentHostEndpointAddress, selectAgentHostEndpoint } from '../common/agentHostEndpointRegistry.js';
 import { telemetryLevelToAgentHostValue } from '../common/agentHostTelemetry.js';
-import { DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEnvironmentVolumeLookupTimeoutMs, DevContainerFolderContainersLookupTimeoutMs, devContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostConnectResult, IDevContainerAgentHostMainService, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, VSCODE_REMOTE_CONTAINERS_SESSION_ENV, type DevContainerAgentHostSource, type DevContainerEngine } from '../common/devContainerAgentHost.js';
+import { DevContainerConnectConfigFailureCause, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEnvironmentVolumeLookupTimeoutMs, DevContainerFolderContainersLookupTimeoutMs, devContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostConnectResult, IDevContainerAgentHostMainService, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, VSCODE_REMOTE_CONTAINERS_SESSION_ENV, type DevContainerAgentHostSource, type DevContainerEngine } from '../common/devContainerAgentHost.js';
 import { devContainerEnvironmentScheme, IDevContainerEnvironmentSource } from '../common/devContainerEnvironments.js';
 import { DevContainerSample, IDevContainerRepository, devContainerSampleUri, devContainerSamples, getDevContainerSampleFolder } from '../common/devContainerSamples.js';
 import { IRelayMessage } from '../common/relayTransport.js';
@@ -46,7 +46,7 @@ import { checked, getDevContainerCliErrorResultMessage, getDevContainerSampleVol
 import { IDevContainerSandboxConfiguration, isDevContainerSandboxSupported, parseDevContainerSandboxConfiguration, prepareDevContainerSandboxConfiguration } from './devContainerSandbox.js';
 import { buildCreateDevContainerCacheCommand, buildLinkDevContainerServerCacheCommand, canAddDevContainerServerCacheMount, devContainerServerCacheMount, getDevContainerCliCachePath, getDevContainerServerCachePath } from './devContainerServerCache.js';
 import { DevContainerShell, DevContainerShellExitedError, IDevContainerShellResult } from './devContainerShell.js';
-import { IDevContainerSecurityOptions, IDevContainerStateErrorValues, IDevContainerStateLinkProgress, buildLinkDevContainerStateCommand, devContainerStateIdLabel, findDevContainerStateMount, getDefaultDevContainerIdLabels, getDevContainerId, getDevContainerSecurityOptions, getDevContainerStateLinkSkippedMessage, getDevContainerStateMount, getDevContainerStateMountTarget, getDevContainerStateTargetKind, getDevContainerStateVolumeLabels, getDevContainerStateVolumeName, getDevContainerUpErrorCause, isDevContainerRunning, isDevContainerStateVolumeFor, parseLinkDevContainerStateOutput, sanitizeDevContainerStateErrorMessage } from './devContainerState.js';
+import { IDevContainerSecurityOptions, IDevContainerStateErrorValues, IDevContainerStateLinkProgress, buildLinkDevContainerStateCommand, devContainerStateIdLabel, findDevContainerStateMount, getDefaultDevContainerIdLabels, getDevContainerId, getDevContainerSecurityOptions, getDevContainerStateLinkSkippedMessage, getDevContainerStateMount, getDevContainerStateMountTarget, getDevContainerStateTargetKind, getDevContainerStateVolumeLabels, getDevContainerStateVolumeName, getDevContainerUpConfigErrorCause, getDevContainerUpErrorCause, isDevContainerRunning, isDevContainerStateVolumeFor, parseLinkDevContainerStateOutput, sanitizeDevContainerStateErrorMessage } from './devContainerState.js';
 import { prepareOwnerOnlyDirectory } from './localAgentHostMetadata.js';
 import { ensureRemoteAgentHostCliInstalled } from './remoteAgentHostCliInstaller.js';
 import {
@@ -127,9 +127,10 @@ function getConnectFailureCause(error: unknown): DevContainerConnectFailureCause
 	if (message.startsWith('Timed out waiting for ')) {
 		return 'timeout';
 	}
-	// Errors of engine commands include their output, e.g., when the Docker daemon is not running.
+	// Errors of engine commands include their output, e.g., when the Docker daemon is not running. Without the CLI's
+	// error result, other errors are `noResult`.
 	const upErrorCause = getDevContainerUpErrorCause(undefined, message);
-	if (upErrorCause !== 'other') {
+	if (upErrorCause !== 'noResult' && upErrorCause !== 'other') {
 		return upErrorCause;
 	}
 	if (isSpawnError(error)) {
@@ -337,7 +338,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	private readonly _connections = this._register(new DisposableMap<string, IDevContainerRelay>());
 	private readonly _connectionStores = this._register(new DisposableMap<string, DisposableStore>());
 	/** What each connection attempt is doing, and why it failed if the stage knows, for telemetry when it fails. */
-	private readonly _connectStages = new Map<string, { readonly stage: DevContainerConnectStage; readonly cause?: DevContainerConnectFailureCause }>();
+	private readonly _connectStages = new Map<string, { readonly stage: DevContainerConnectStage; readonly cause?: DevContainerConnectFailureCause; readonly configCause?: DevContainerConnectConfigFailureCause }>();
 	private readonly _connectionTokenSources = new Map<string, CancellationTokenSource>();
 	private readonly _connectionWorkspaces = new Map<string, string>();
 	/** The container engine of each connection, see {@link IDevContainerAgentHostConfig.engine}. */
@@ -634,7 +635,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 				}
 				if (!tokenSource.token.isCancellationRequested) {
 					// Waiting for the Agent Host to register or its relay to connect timed out.
-					this._onDidFailConnect.fire({ connectionId: config.connectionId, stage: cause === 'timeout' ? 'timeout' : attempt.stage, cause, ...engineErrorCode !== undefined ? { engineErrorCode } : {} });
+					this._onDidFailConnect.fire({ connectionId: config.connectionId, stage: cause === 'timeout' ? 'timeout' : attempt.stage, cause, ...cause === 'config' && attempt.configCause ? { configCause: attempt.configCause } : {}, ...engineErrorCode !== undefined ? { engineErrorCode } : {} });
 				}
 			}
 			if (sampleContainerStarted) {
@@ -655,9 +656,9 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	}
 
 	/** Sets what a connection attempt is doing, with why it failed if it is known before the attempt throws. */
-	private _setConnectStage(connectionId: string, stage: DevContainerConnectStage, cause?: DevContainerConnectFailureCause): void {
+	private _setConnectStage(connectionId: string, stage: DevContainerConnectStage, cause?: DevContainerConnectFailureCause, configCause?: DevContainerConnectConfigFailureCause): void {
 		if (this._connectStages.has(connectionId)) {
-			this._connectStages.set(connectionId, { stage, cause });
+			this._connectStages.set(connectionId, { stage, cause, configCause });
 		}
 	}
 
@@ -803,8 +804,9 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		const result = await this._runDevContainer(connectionId, ['read-configuration', ...DEV_CONTAINER_LOG_ARGS, '--workspace-folder', workspaceFolder, ...args], token);
 		if (result.code !== 0) {
 			const error = new Error(`Cannot read Dev Container configuration (exit ${result.code}): ${result.stderr}`);
+			// `read-configuration` writes no error result, so its other errors are `noResult`.
 			const cause = getDevContainerUpErrorCause(parseDevContainerErrorResult(result.stdout), result.stderr);
-			throw cause !== 'other' ? tagConnectFailure(error, cause) : error;
+			throw cause !== 'noResult' && cause !== 'other' ? tagConnectFailure(error, cause) : error;
 		}
 		return result.stdout;
 	}
@@ -1045,9 +1047,10 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		if (succeeded) {
 			this._onDidReportUserState.fire({ connectionId, stage, outcome: 'succeeded', ...lifecycle });
 		} else {
-			const errorCause = getDevContainerUpErrorCause(parseDevContainerErrorResult(result.stdout), result.stderr);
+			const errorResult = parseDevContainerErrorResult(result.stdout);
+			const errorCause = getDevContainerUpErrorCause(errorResult, result.stderr);
 			// The connection attempt fails with an error that no longer has the CLI's error result.
-			this._setConnectStage(connectionId, stage, errorCause);
+			this._setConnectStage(connectionId, stage, errorCause, getDevContainerUpConfigErrorCause(errorResult));
 			this._onDidReportUserState.fire({ connectionId, stage, outcome: 'failed', reason: result.code !== 0 ? 'exitCode' : 'result', exitCode: result.code, errorCause, ...lifecycle, ...persistUserState ? { errorMessage: getDevContainerCliErrorMessage(result.stdout, result.stderr, errorValues) } : {} });
 		}
 		return { stdout: result.stdout, stderr: result.stderr, code: result.code, parsed: succeeded ? parsed : undefined };
