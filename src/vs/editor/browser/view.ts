@@ -10,7 +10,9 @@ import { inputLatency } from '../../base/browser/performance.js';
 import { CodeWindow } from '../../base/browser/window.js';
 import { BugIndicatingError, onUnexpectedError } from '../../base/common/errors.js';
 import { coalesce } from '../../base/common/arrays.js';
-import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../base/common/lifecycle.js';
+import { isAndroid, isIOS, isMobile } from '../../base/common/platform.js';
+import { TouchKeyboard } from './controller/touchKeyboard.js';
 import { IPointerHandlerHelper } from './controller/mouseHandler.js';
 import { PointerHandlerLastRenderData } from './controller/mouseTarget.js';
 import { PointerHandler } from './controller/pointerHandler.js';
@@ -129,6 +131,7 @@ export class View extends ViewEventHandler {
 	private _editContextEnabled: boolean;
 	private _accessibilitySupport: AccessibilitySupport;
 	private _editContext: AbstractEditContext;
+	private readonly _touchKeyboard = this._register(new MutableDisposable<TouchKeyboard>());
 	private readonly _editContextClipboardListeners = new DisposableStore();
 	private readonly _pointerHandler: PointerHandler;
 
@@ -473,11 +476,16 @@ export class View extends ViewEventHandler {
 
 	private _instantiateEditContext(): AbstractEditContext {
 		const usingExperimentalEditContext = this._context.configuration.options.get(EditorOption.effectiveEditContext);
-		if (usingExperimentalEditContext) {
-			return this._instantiationService.createInstance(NativeEditContext, this._ownerID, this._context, this._overflowGuardContainer, this._viewController, this._createTextAreaHandlerHelper());
+		const editContext = usingExperimentalEditContext
+			? this._instantiationService.createInstance(NativeEditContext, this._ownerID, this._context, this._overflowGuardContainer, this._viewController, this._createTextAreaHandlerHelper())
+			: this._instantiationService.createInstance(TextAreaEditContext, this._ownerID, this._context, this._overflowGuardContainer, this._viewController, this._createTextAreaHandlerHelper());
+		const viewport = dom.getWindow(this._overflowGuardContainer.domNode).visualViewport;
+		if ((isIOS || (isAndroid && isMobile)) && viewport && !this._context.configuration.isSimpleWidget && this._accessibilitySupport !== AccessibilitySupport.Enabled) {
+			this._touchKeyboard.value = new TouchKeyboard(editContext.inputNodes, viewport);
 		} else {
-			return this._instantiationService.createInstance(TextAreaEditContext, this._ownerID, this._context, this._overflowGuardContainer, this._viewController, this._createTextAreaHandlerHelper());
+			this._touchKeyboard.clear();
 		}
+		return editContext;
 	}
 
 	private _updateEditContext(): void {
@@ -555,8 +563,13 @@ export class View extends ViewEventHandler {
 				return getViewLineHitTestProvider();
 			},
 
-			focusTextArea: () => {
+			focusTextArea: tapTravel => {
+				const keyboard = this._touchKeyboard.value;
+				if (tapTravel !== undefined && keyboard && !keyboard.allowTap(tapTravel, this._context.configuration.options.get(EditorOption.readOnly))) {
+					return false;
+				}
 				this.focus();
+				return true;
 			},
 
 			dispatchTextAreaEvent: (event: CustomEvent) => {

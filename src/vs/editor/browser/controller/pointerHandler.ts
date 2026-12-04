@@ -59,7 +59,9 @@ export class PointerEventHandler extends MouseHandler {
 		}
 
 		event.preventDefault();
-		this.viewHelper.focusTextArea();
+		if (!this.viewHelper.focusTextArea(event.maxTravel ?? 0)) {
+			return;
+		}
 		this._dispatchGesture(event, /*inSelectionMode*/false);
 	}
 
@@ -116,8 +118,9 @@ class TouchHandler extends MouseHandler {
 
 	private onTap(event: GestureEvent): void {
 		event.preventDefault();
-
-		this.viewHelper.focusTextArea();
+		if (!this.viewHelper.focusTextArea(event.maxTravel ?? 0)) {
+			return;
+		}
 
 		const target = this._createMouseTarget(new EditorMouseEvent(event, false, this.viewHelper.viewDomNode), false);
 

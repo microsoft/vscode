@@ -12,6 +12,9 @@ import { IClipboardCopyEvent, IClipboardPasteEvent } from './clipboardUtils.js';
 
 export abstract class AbstractEditContext extends ViewPart {
 	abstract domNode: FastDomNode<HTMLElement>;
+	get inputNodes(): readonly HTMLElement[] {
+		return [this.domNode.domNode];
+	}
 	abstract focus(): void;
 	abstract isFocused(): boolean;
 	abstract refreshFocusState(): void;
