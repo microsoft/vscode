@@ -161,41 +161,91 @@ export function isPullRequestArtifactReadyForReview(snapshot: PullRequestSnapsho
 }
 
 export function isPullRequestArtifactMergeable(snapshot: PullRequestSnapshot, automatic: boolean): boolean {
-	if (!isCurrentPullRequestFragment(snapshot.core) || snapshot.core.value.state !== 'open' || snapshot.core.value.draft
-		|| !isCurrentPullRequestFragment(snapshot.mergeability, snapshot.core.value.headSha)) {
-		return false;
-	}
-	const mergeability = snapshot.mergeability.value;
-	if (!mergeability.viewerCanMerge || mergeability.mergeable !== 'MERGEABLE' || !mergeability.queueRequirementKnown
-		|| !isPullRequestArtifactMergeStateReady(snapshot, mergeability)
-		|| mergeability.reviewDecision === 'CHANGES_REQUESTED'
-		|| mergeability.mergeQueueEntryId || mergeability.autoMergeEnabled) {
-		return false;
-	}
-	return !automatic || (isCurrentPullRequestFragment(snapshot.reviewThreads)
-		&& getPullRequestArtifactThreads(snapshot).length === 0 && arePullRequestArtifactChecksReady(snapshot));
+	return getPullRequestArtifactMergeBlocker(snapshot, automatic) === undefined;
 }
 
 /**
- * Whether GitHub's merge state permits merging the pull request, or adding it to the merge queue its base branch
+ * Why the pull request cannot be merged or added to its merge queue now, as a short English diagnostic for logs, or
+ * `undefined` when it can. {@link isPullRequestArtifactMergeable} is exactly the absence of a blocker.
+ */
+export function getPullRequestArtifactMergeBlocker(snapshot: PullRequestSnapshot, automatic: boolean): string | undefined {
+	if (!isCurrentPullRequestFragment(snapshot.core)) {
+		return `pull request state is not current (${snapshot.core.status})`;
+	}
+	if (snapshot.core.value.state !== 'open') {
+		return `pull request is ${snapshot.core.value.state}`;
+	}
+	if (snapshot.core.value.draft) {
+		return 'pull request is a draft';
+	}
+	// GitHub does not compute mergeability while a pull request is queued, so its entry is checked before currency.
+	const presented = snapshot.mergeability.value;
+	if (presented?.mergeQueueEntryId && presented.headSha === snapshot.core.value.headSha) {
+		return `already in the merge queue (${presented.mergeQueueEntryState ?? 'unknown state'})`;
+	}
+	if (!isCurrentPullRequestFragment(snapshot.mergeability, snapshot.core.value.headSha)) {
+		return `mergeability is not current for the head (${snapshot.mergeability.status}${snapshot.mergeability.complete ? '' : ', incomplete'}${snapshot.mergeability.headSha && snapshot.mergeability.headSha !== snapshot.core.value.headSha ? `, read for ${snapshot.mergeability.headSha}` : ''})`;
+	}
+	const mergeability = snapshot.mergeability.value;
+	if (mergeability.mergeQueueEntryId) {
+		return `already in the merge queue (${mergeability.mergeQueueEntryState ?? 'unknown state'})`;
+	}
+	if (mergeability.autoMergeEnabled) {
+		return 'GitHub auto-merge is enabled';
+	}
+	if (!mergeability.viewerCanMerge) {
+		return 'the account cannot merge';
+	}
+	if (mergeability.mergeable !== 'MERGEABLE') {
+		return `mergeable is ${mergeability.mergeable}`;
+	}
+	if (!mergeability.queueRequirementKnown) {
+		return 'whether the merge queue is required is unknown';
+	}
+	if (mergeability.reviewDecision === 'CHANGES_REQUESTED') {
+		return 'changes are requested';
+	}
+	const mergeState = getPullRequestArtifactMergeStateBlocker(snapshot, mergeability);
+	if (mergeState) {
+		return mergeState;
+	}
+	if (!automatic) {
+		return undefined;
+	}
+	if (!isCurrentPullRequestFragment(snapshot.reviewThreads)) {
+		return `review threads are not current (${snapshot.reviewThreads.status})`;
+	}
+	const threads = getPullRequestArtifactThreads(snapshot).length;
+	if (threads) {
+		return `unresolved review feedback threads: ${threads}`;
+	}
+	return arePullRequestArtifactChecksReady(snapshot) ? undefined : 'required checks are not ready';
+}
+
+/**
+ * Why GitHub's merge state does not permit merging the pull request, or adding it to the merge queue its base branch
  * requires. Such a branch blocks direct merges, so GitHub reports a pull request that is ready for the queue as
  * `BLOCKED`, the same as one that still lacks a required review, check or conversation resolution. Those are then
  * confirmed directly: the checks only once the base branch's required checks are known, since a required check that
  * never reported is otherwise missed, and every conversation must be resolved, whoever started it, since the branch's
  * protection may require that without the host being able to read it.
  */
-function isPullRequestArtifactMergeStateReady(snapshot: PullRequestSnapshot, mergeability: PullRequestMergeability): boolean {
+function getPullRequestArtifactMergeStateBlocker(snapshot: PullRequestSnapshot, mergeability: PullRequestMergeability): string | undefined {
 	switch (mergeability.mergeStateStatus) {
 		case 'CLEAN':
 		case 'HAS_HOOKS':
 		case 'UNSTABLE':
-			return true;
+			return undefined;
 		case 'BLOCKED':
-			return mergeability.mergeQueueRequired && mergeability.reviewDecision !== 'REVIEW_REQUIRED'
-				&& arePullRequestArtifactChecksReady(snapshot) && snapshot.checks.value?.requiredContexts !== undefined
-				&& isCurrentPullRequestFragment(snapshot.reviewThreads) && snapshot.reviewThreads.value.every(thread => thread.isResolved);
+			return !mergeability.mergeQueueRequired ? 'merge state is BLOCKED and no merge queue is required'
+				: mergeability.reviewDecision === 'REVIEW_REQUIRED' ? 'merge state is BLOCKED: a review is required'
+					: !arePullRequestArtifactChecksReady(snapshot) ? 'merge state is BLOCKED: required checks are not ready'
+						: snapshot.checks.value?.requiredContexts === undefined ? 'merge state is BLOCKED: the required checks are unknown'
+							: !isCurrentPullRequestFragment(snapshot.reviewThreads) ? `merge state is BLOCKED: review threads are not current (${snapshot.reviewThreads.status})`
+								: !snapshot.reviewThreads.value.every(thread => thread.isResolved) ? 'merge state is BLOCKED: conversations are unresolved'
+									: undefined;
 		default:
-			return false;
+			return `merge state is ${mergeability.mergeStateStatus ?? 'unknown'}`;
 	}
 }
 
