@@ -1362,6 +1362,21 @@ suite('ChatPlanReviewPart', () => {
 			assert.strictEqual(submitCount, 0);
 		});
 
+		test('the runtime\'s Approve stars the action that runs the plan when the agent recommends approving it only', () => {
+			const s = suggesting(['Approve']);
+			const actions = [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }, { id: 'interactive', label: 'Implement Plan' }];
+			createWidget(createMockReview({ resolveId: 'r1', actions }), undefined, undefined, s.setup);
+			assert.deepStrictEqual(starred(), ['Implement Plan']);
+			getFooterButtons(widget).find(b => b.textContent?.trim() === 'Implement Plan')!.click();
+			assert.deepStrictEqual(lastSubmitResult, { action: 'Implement Plan', actionId: 'interactive', rejected: false });
+		});
+
+		test('without a suggestion to approve, the agent\'s recommendation stays the primary action', () => {
+			const s = suggesting(['Request changes']);
+			createWidget(createMockReview({ resolveId: 'r1', actions: [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'interactive', label: 'Implement Plan' }] }), undefined, undefined, s.setup);
+			assert.ok(getFooterButtons(widget).some(b => b.textContent?.trim() === 'Approve Plan Only'));
+		});
+
 		test('the runtime\'s Request changes stars Reject', () => {
 			const s = suggesting(['Request changes']);
 			createWidget(createMockReview({ resolveId: 'r1' }), undefined, undefined, s.setup);

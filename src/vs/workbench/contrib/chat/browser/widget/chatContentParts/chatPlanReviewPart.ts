@@ -49,6 +49,10 @@ import './media/chatPlanReview.css';
 
 const MARKDOWN_EDITOR_ID = 'vscode.markdown.editor';
 
+/** The agent host's plan actions (`getPlanActionDescription`): approving without running the plan, and running it step by step. */
+const ExitOnlyPlanActionId = 'exit_only';
+const InteractivePlanActionId = 'interactive';
+
 export interface IChatPlanReviewPartOptions {
 	onSubmit: (result: IChatPlanReviewResult) => void;
 	/** Whether the list should render the review again, such as as it is settled elsewhere, or another widget docks it. */
@@ -663,7 +667,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 
 		// Uses ButtonWithDropdown when there are extra approval actions;
 		// otherwise uses a plain button.
-		const primary = this._selectedAction;
+		const primary = this.primaryAction;
 		const moreActions = this.review.actions.filter(a => a !== primary);
 
 		let approveButton: IButton;
@@ -712,6 +716,19 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			this._buttonStore.add(rejectButton);
 			this._buttonStore.add(rejectButton.onDidClick(() => this.submitRejection()));
 		}
+	}
+
+	/**
+	 * The action the primary button takes: the review's default, unless the suggestion approves the plan and that action
+	 * doesn't run it (`exit_only`, which an agent may recommend), then the one that implements it.
+	 */
+	private get primaryAction(): IChatPlanApprovalAction {
+		const selected = this._selectedAction;
+		if (selected.id !== ExitOnlyPlanActionId || !this.isSuggestedAction(selected.label, 'Approve')) {
+			return selected;
+		}
+		const runs = this.review.actions.filter(a => a.id !== undefined && a.id !== ExitOnlyPlanActionId);
+		return runs.find(a => a.id === InteractivePlanActionId) ?? runs[0] ?? selected;
 	}
 
 	/** A sparkle on the suggested decision; it is never chosen for the user. */
