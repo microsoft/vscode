@@ -315,11 +315,12 @@ export class PaneCompositeBar extends Disposable {
 	}
 
 	private onDidChangeWindowPinnedViewContainers(): void {
-		const changed = this.updateCompositeBarItemsFromStorage(false);
+		this.updateCompositeBarItemsFromStorage(false);
 
-		// The bar stores the registered view containers that it adds to the pinned view containers that the window got, so that what is
-		// stored is what the bar shows. It does not for those of the profile, which another window that does not have them can store
-		if (changed && this.hasExtensionsRegistered && this.storageService.get(this.options.pinnedViewContainersKey, StorageScope.WORKSPACE) !== undefined) {
+		// The bar stores the registered view containers that it shows and the pinned view containers that the window got do not have, so
+		// that what is stored is what the bar shows. Also when it showed them before, as the window gets the pinned view containers of the
+		// profile that another window stored without them. It does not for those of the profile, which such a window can store
+		if (this.hasExtensionsRegistered && this.storageService.get(this.options.pinnedViewContainersKey, StorageScope.WORKSPACE) !== undefined) {
 			this.saveCachedViewContainers();
 		}
 	}
@@ -617,13 +618,9 @@ export class PaneCompositeBar extends Disposable {
 		return this.viewDescriptorService.getViewContainersByLocation(this.location);
 	}
 
-	/**
-	 * Shows the stored pinned view containers, with the registered view containers that they do not have. Returns whether the stored
-	 * value changed since the bar read it.
-	 */
-	private updateCompositeBarItemsFromStorage(retainExisting: boolean): boolean {
+	private updateCompositeBarItemsFromStorage(retainExisting: boolean): void {
 		if (this.pinnedViewContainersValue === this.getStoredPinnedViewContainersValue()) {
-			return false;
+			return;
 		}
 
 		this._placeholderViewContainersValue = undefined;
@@ -681,7 +678,6 @@ export class PaneCompositeBar extends Disposable {
 		}
 
 		this.compositeBar.setCompositeBarItems(newCompositeItems);
-		return true;
 	}
 
 	private saveCachedViewContainers(): void {

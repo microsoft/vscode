@@ -1392,6 +1392,20 @@ suite('ActivitybarPart', () => {
 		});
 	});
 
+	test('a bar stores the registered view containers that it adds to the pinned view containers that the window gets, also when they are those of the profile that another window stored without them', async () => {
+		const { createBar, storageService, storePinned } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }, { id: 'extension', pinned: true, visible: true }], [createViewContainer('explorer'), createViewContainer('extension')], {}, true);
+		createBar();
+		await timeout(0);
+
+		// Another window of the profile that does not have the view container stores those of the profile without it, which the bar shows with it
+		storePinned([{ id: 'explorer', pinned: true, visible: true }]);
+
+		// The window gets its own pinned view containers, as those of the profile, as a named layout is created
+		setWindowPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey, getPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey));
+
+		assert.deepStrictEqual(getPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey), [{ id: 'explorer', pinned: true }, { id: 'extension', pinned: true }]);
+	});
+
 	test('the pinned view containers of the bars that store them under a key change as those of the window or those of the profile change', () => {
 		const { storageService, storePinned } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }], [createViewContainer('explorer')]);
 		let changes = 0;
