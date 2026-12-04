@@ -1004,6 +1004,38 @@ suite('AppearanceCustomization', () => {
 		});
 	});
 
+	test('standalone panels restore focus in their own document on Escape and disposal, without stealing external focus', () => {
+		const iframe = dom.append(document.body, dom.$<HTMLIFrameElement>('iframe'));
+		store.add(toDisposable(() => iframe.remove()));
+		const targetWindow = iframe.contentWindow!;
+		ensureCodeWindow(targetWindow, 999);
+		const targetDocument = targetWindow.document;
+		const { controller, options, target, query, panel, view } = setup({}, 'separate', targetDocument.body);
+		const closed = ['escape', 'dispose'].map(reason => {
+			target.focus();
+			const opened = store.add(controller.show({ ...options, initialControl: 'icon' }));
+			const input = query<HTMLInputElement>('.icon-select-input-container input')!;
+			const searchFocused = targetDocument.activeElement === input;
+			if (reason === 'escape') {
+				press(input, 'Escape', 27);
+			} else {
+				opened.dispose();
+			}
+			return { reason, searchFocused, open: !!panel(), targetFocused: targetDocument.activeElement === target };
+		});
+		store.add(controller.show(options));
+		const outside = dom.append(targetDocument.body, dom.$('button'));
+		outside.focus();
+		view.hide();
+		assert.deepStrictEqual({ closed, external: { open: !!panel(), focused: targetDocument.activeElement === outside } }, {
+			closed: [
+				{ reason: 'escape', searchFocused: true, open: false, targetFocused: true },
+				{ reason: 'dispose', searchFocused: true, open: false, targetFocused: true },
+			],
+			external: { open: false, focused: true },
+		});
+	});
+
 	test('a panel shown on its own applies choices live; Enter in the hex color applies it with the panel open, and Escape then closes it', () => {
 		const { controller, options, target, query, panel, swatches, patches } = setup();
 		const icon = store.add(controller.show({ ...options, initialControl: 'icon' }));

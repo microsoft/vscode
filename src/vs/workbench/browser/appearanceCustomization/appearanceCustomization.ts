@@ -304,7 +304,7 @@ class AppearanceCustomizationSession extends Disposable {
 			focus: () => content?.focus(true),
 			onHide: () => {
 				this.standaloneOpen = false;
-				if (host && dom.isAncestor(dom.getActiveElement(), host) && this.options.focusTarget.isConnected) {
+				if (host && dom.isAncestor(dom.getActiveElement(host.ownerDocument), host) && this.options.focusTarget.isConnected) {
 					this.options.focusTarget.focus();
 				}
 				host = undefined;
