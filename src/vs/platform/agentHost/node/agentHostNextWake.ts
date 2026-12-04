@@ -28,6 +28,7 @@ const PUBLISH_RETRY_DELAY_MS = 60_000;
 /** Receives the earliest time the Automation scheduler has work, or `undefined` when it has none. */
 export interface IAgentHostNextWakePublisher {
 	publish(nextWake: number | undefined): void;
+	whenIdle(): Promise<void>;
 }
 
 /**
@@ -108,8 +109,12 @@ export class AgentHostNextWakeFile extends Disposable implements IAgentHostNextW
 	}
 
 	/** Resolves once the latest publish has been attempted. */
-	whenIdle(): Promise<void> {
-		return this._pending;
+	async whenIdle(): Promise<void> {
+		let pending: Promise<void>;
+		do {
+			pending = this._pending;
+			await pending;
+		} while (pending !== this._pending);
 	}
 
 	private async _write(): Promise<void> {

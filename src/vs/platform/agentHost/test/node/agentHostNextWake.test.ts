@@ -132,6 +132,40 @@ suite('AgentHostNextWakeFile', () => {
 			`rm ${path}`,
 		]);
 	});
+
+	test('draining publication also waits for a newer clear queued during the write', async () => {
+		const enteredWrite = new DeferredPromise<void>();
+		const releaseWrite = new DeferredPromise<void>();
+		const enteredClear = new DeferredPromise<void>();
+		const releaseClear = new DeferredPromise<void>();
+		const rename = writer.rename;
+		writer.rename = async (from, to) => {
+			await enteredWrite.complete();
+			await releaseWrite.p;
+			await rename(from, to);
+		};
+		const rm = writer.rm;
+		writer.rm = async path => {
+			if (path === resource.fsPath) {
+				await enteredClear.complete();
+				await releaseClear.p;
+			}
+			await rm(path);
+		};
+		const file = disposables.add(new AgentHostNextWakeFile(resource, new NullLogService(), writer));
+		file.publish(Date.UTC(2026, 0, 1, 1));
+		await enteredWrite.p;
+		let drained = false;
+		const draining = file.whenIdle().then(() => { drained = true; });
+		file.publish(undefined);
+		await releaseWrite.complete();
+		await enteredClear.p;
+		const completedBeforeClear = drained;
+		await releaseClear.complete();
+		await draining;
+		await file.whenIdle();
+		assert.strictEqual(completedBeforeClear, false);
+	});
 });
 
 suite('getAgentHostNextWake', () => {

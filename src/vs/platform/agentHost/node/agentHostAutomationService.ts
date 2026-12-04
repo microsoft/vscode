@@ -146,6 +146,7 @@ export interface IAgentHostAutomationService {
 	fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult>;
 	handleConfigurationChanged(): Promise<void>;
 	handleAgentsChanged(): void;
+	whenIdle(): Promise<void>;
 }
 
 /**
@@ -285,6 +286,16 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			// Without a catalog nothing can run, so a wake published by an earlier process is stale.
 			this._nextWake?.publish(undefined);
 		}
+	}
+
+	/** Drains catalog mutations and the wake writes they publish. */
+	async whenIdle(): Promise<void> {
+		let mutationTail: Promise<void>;
+		do {
+			mutationTail = this._mutationTail;
+			await mutationTail;
+			await this._nextWake?.whenIdle();
+		} while (mutationTail !== this._mutationTail);
 	}
 
 	get isAvailable(): boolean {
