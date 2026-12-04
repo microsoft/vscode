@@ -6,15 +6,20 @@
 import assert from 'assert';
 import { createHash } from 'crypto';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
-import { Emitter } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
+import type { ITelemetryService } from '../../../telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
+import { TestExperimentTriggerTelemetryService } from '../../../telemetry/test/common/experimentTriggerTestUtils.js';
 import { buildChatCheckpointRefName, buildCheckpointRefName } from '../../common/agentHostCheckpointService.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
+import { AgentHostGitTurnCheckpointsConfigKey, type ISchema, type SchemaDefinition, type SchemaValue } from '../../common/agentHostSchema.js';
 import { IAgentHostChatRowStore, IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
-import { AgentSession } from '../../common/agentService.js';
+import { AgentHostGitTurnCheckpointsSettingId, AgentSession } from '../../common/agentService.js';
+import { CopilotCliVSCodeAssignmentContextKey } from '../../common/copilotCliConfig.js';
 import { ISessionDataService, IWillDeleteSessionDataEvent, SESSION_CHECKPOINT_REPOSITORIES_METADATA_KEY } from '../../common/sessionDataService.js';
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostCheckpointService } from '../../node/agentHostCheckpointService.js';
@@ -46,12 +51,26 @@ class CheckpointTestDatabase extends TestSessionDatabase {
 }
 
 class CheckpointTestConfigurationService extends mock<IAgentConfigurationService>() {
-	constructor(private readonly workingDirectory: URI) {
+	/** Carries the workbench's assignment context, so experiment triggers are logged immediately. */
+	readonly rootConfig: Record<string, unknown>;
+	override readonly onDidRootConfigChange = Event.None;
+
+	constructor(private readonly workingDirectory: URI, gitTurnCheckpoints = true) {
 		super();
+		this.rootConfig = { [AgentHostGitTurnCheckpointsConfigKey]: gitTurnCheckpoints, [CopilotCliVSCodeAssignmentContextKey]: 'assignment-context' };
 	}
 
 	override getEffectiveWorkingDirectories(): string[] {
 		return [this.workingDirectory.toString()];
+	}
+
+	override getRootValue<D extends SchemaDefinition, K extends keyof D & string>(schema: ISchema<D>, key: K): SchemaValue<D[K]> | undefined {
+		const value = this.rootConfig[key];
+		return schema.validate(key, value) ? value : undefined;
+	}
+
+	override getRootConfigValues(): Readonly<Record<string, unknown>> {
+		return this.rootConfig;
 	}
 }
 
@@ -94,6 +113,8 @@ suite('AgentHostCheckpointService', () => {
 		repositoryRootOf?: (workingDirectory: URI) => URI;
 		peers?: ReadonlyMap<string, URI>;
 		recorded?: ReadonlyMap<string, IRecordedChat>;
+		gitTurnCheckpoints?: boolean;
+		telemetryService?: ITelemetryService;
 	}) {
 		const session = AgentSession.uri('copilot', 'session');
 		const chat = URI.parse('ahp-chat://default/session');
@@ -141,6 +162,7 @@ suite('AgentHostCheckpointService', () => {
 		};
 		const dataService = createSessionDataService(database);
 		let openDatabaseCount = 0;
+		const configurationService = new CheckpointTestConfigurationService(workingDirectory, options?.gitTurnCheckpoints);
 		const service = store.add(new AgentHostCheckpointService(
 			{
 				...dataService,
@@ -152,12 +174,13 @@ suite('AgentHostCheckpointService', () => {
 					return dataService.openDatabase(session);
 				},
 			},
-			new CheckpointTestConfigurationService(workingDirectory),
+			configurationService,
 			gitService,
 			new NullLogService(),
 			createCheckpointStateStore(options?.peers, options?.recorded),
+			options?.telemetryService ?? NullTelemetryService,
 		));
-		return { chat, commitCalls, database, gitService, previousRef, session, service, workingDirectory };
+		return { chat, commitCalls, configurationService, database, gitService, previousRef, refs, session, service, workingDirectory };
 	}
 
 	test('captures a shared repository once per phase and takes fresh snapshots on later turns', async () => {
@@ -580,6 +603,7 @@ suite('AgentHostCheckpointService', () => {
 			gitService,
 			new NullLogService(),
 			createCheckpointStateStore(),
+			NullTelemetryService,
 		));
 
 		const capture = service.captureTurnStartCheckpoint(session, chat, 'turn-1', [workingDirectory]);
@@ -738,6 +762,79 @@ suite('AgentHostCheckpointService', () => {
 		assert.deepStrictEqual({ concurrentCommits, afterCommits: commitCalls.length - concurrentCommits }, { concurrentCommits: 0, afterCommits: 2 });
 	});
 
+	test('a turn captures Git checkpoints only while they are on, and both arms report the experiment trigger', async () => {
+		const results: Record<string, unknown> = {};
+		for (const gitTurnCheckpoints of [true, false]) {
+			let captures = 0;
+			const telemetryService = new TestExperimentTriggerTelemetryService();
+			const { chat, commitCalls, database, session, service, workingDirectory } = createTestService(async () => `tree-${++captures}`, { gitTurnCheckpoints, telemetryService });
+
+			await service.captureTurnStartCheckpoint(session, chat, 'turn-5', [workingDirectory]);
+			await service.captureTurnCheckpoint(session, chat, 'turn-5', [workingDirectory]);
+
+			results[gitTurnCheckpoints ? 'on' : 'off'] = { captures, commits: commitCalls.length, checkpointPresent: !!await database.getTurnCheckpointRef('turn-5'), triggers: telemetryService.triggers };
+		}
+
+		const triggers = [`config.${AgentHostGitTurnCheckpointsSettingId}`];
+		assert.deepStrictEqual(results, {
+			on: { captures: 2, commits: 2, checkpointPresent: true, triggers },
+			off: { captures: 0, commits: 0, checkpointPresent: false, triggers },
+		});
+	});
+
+	test('a session captures its Git baseline only while turn checkpoints are on, and both arms report the experiment trigger', async () => {
+		const results: Record<string, unknown> = {};
+		for (const gitTurnCheckpoints of [true, false]) {
+			const telemetryService = new TestExperimentTriggerTelemetryService();
+			const { commitCalls, session, service, workingDirectory } = createTestService(async () => 'tree', { baseline: false, previous: false, gitTurnCheckpoints, telemetryService });
+
+			await service.captureBaselineCheckpoint(session, [workingDirectory]);
+
+			results[gitTurnCheckpoints ? 'on' : 'off'] = { commits: commitCalls.length, baseline: await service.getBaselineCheckpoint(session, workingDirectory), triggers: telemetryService.triggers };
+		}
+
+		const triggers = [`config.${AgentHostGitTurnCheckpointsSettingId}`];
+		assert.deepStrictEqual(results, {
+			on: { commits: 1, baseline: buildCheckpointRefName(AgentSession.id(AgentSession.uri('copilot', 'session')), 0), triggers },
+			off: { commits: 0, baseline: undefined, triggers },
+		});
+	});
+
+	test('adopting a legacy session moves its Git checkpoints only while they are on, and deletes the legacy refs either way', async () => {
+		const legacy = [{ ref: 'refs/sessions/raw/checkpoints/turn/0', oid: 'legacy-0' }, { ref: 'refs/sessions/raw/checkpoints/turn/1', oid: 'legacy-1' }];
+		const results: Record<string, unknown> = {};
+		for (const gitTurnCheckpoints of [true, false]) {
+			const deleted: string[] = [];
+			const { database, gitService, refs, session, service, workingDirectory } = createTestService(async () => 'tree', { baseline: false, previous: false, gitTurnCheckpoints });
+			gitService.listRefNamesWithOids = async () => legacy;
+			gitService.deleteRefs = async (_root, refNames) => { deleted.push(...refNames); };
+
+			await service.adoptLegacyCheckpoints(session, workingDirectory, 'raw', ['turn-a']);
+
+			results[gitTurnCheckpoints ? 'on' : 'off'] = { written: Object.fromEntries(refs), deleted, turnCheckpoint: await database.getTurnCheckpointRef('turn-a') };
+		}
+
+		const sessionId = AgentSession.id(AgentSession.uri('copilot', 'session'));
+		const legacyRefs = legacy.map(l => l.ref);
+		assert.deepStrictEqual(results, {
+			on: { written: { [buildCheckpointRefName(sessionId, 0)]: 'legacy-0', [buildCheckpointRefName(sessionId, 1)]: 'legacy-1' }, deleted: legacyRefs, turnCheckpoint: buildCheckpointRefName(sessionId, 1) },
+			off: { written: {}, deleted: legacyRefs, turnCheckpoint: undefined },
+		});
+	});
+
+	test('a turn that starts while Git checkpoints are off still disqualifies a concurrent turn once they are on', async () => {
+		const peerChat = URI.parse('ahp-chat://peer/session');
+		const { chat, commitCalls, configurationService, session, service, workingDirectory } = createTestService(async () => 'tree', { gitTurnCheckpoints: false, peers: new Map([[peerChat.toString(), peerChat]]) });
+
+		await service.captureTurnStartCheckpoint(session, chat, 'turn-off', [workingDirectory]);
+		configurationService.rootConfig[AgentHostGitTurnCheckpointsConfigKey] = true;
+		await service.captureTurnStartCheckpoint(session, peerChat, 'turn-on', [workingDirectory]);
+		await service.captureTurnCheckpoint(session, peerChat, 'turn-on', [workingDirectory]);
+		await service.captureTurnCheckpoint(session, chat, 'turn-off', [workingDirectory]);
+
+		assert.deepStrictEqual(commitCalls, []);
+	});
+
 	test('keeps Git checkpoints for concurrent turns of one session in different repositories', async () => {
 		const peerChat = URI.parse('ahp-chat://peer/session');
 		const first = URI.file('/first');
@@ -852,6 +949,7 @@ suite('AgentHostCheckpointService', () => {
 			new NullLogService(),
 			// The peer is recorded; it shares the fixture's single database.
 			createCheckpointStateStore(new Map([[chatB.toString(), session]])),
+			NullTelemetryService,
 		));
 
 		await service.captureTurnStartCheckpoint(session, chatA, 'turn-a1', [repoA]);
@@ -901,7 +999,7 @@ suite('AgentHostCheckpointService', () => {
 			revParse: async (_root, expression) => refs.get(expression),
 			deleteRefs: async (_root, deletedRefs) => { deleted.push(...deletedRefs); },
 		};
-		const service = store.add(new AgentHostCheckpointService(createSessionDataService(database), new CheckpointTestConfigurationService(repository), gitService, new NullLogService(), createCheckpointStateStore()));
+		const service = store.add(new AgentHostCheckpointService(createSessionDataService(database), new CheckpointTestConfigurationService(repository), gitService, new NullLogService(), createCheckpointStateStore(), NullTelemetryService));
 
 		await service.captureTurnStartCheckpoint(session, chat, 'd2', [repository]);
 		await service.captureTurnCheckpoint(session, chat, 'd2', [repository]);
@@ -952,7 +1050,7 @@ suite('AgentHostCheckpointService', () => {
 			return store.add(new AgentHostCheckpointService({
 				...dataService,
 				tryOpenDatabase: async storage => others.has(storage.toString()) ? createSessionDataService(others.get(storage.toString())).openDatabase(storage) : dataService.openDatabase(storage),
-			}, new CheckpointTestConfigurationService(repository), gitService, new NullLogService(), stateStore));
+			}, new CheckpointTestConfigurationService(repository), gitService, new NullLogService(), stateStore, NullTelemetryService));
 		}
 
 		test('the default chat\'s diff parent skips the foreign row, and its own turn resolves', async () => {
@@ -1049,7 +1147,7 @@ suite('AgentHostCheckpointService', () => {
 				onWillDeleteSessionData: onWillDeleteSessionData.event,
 			};
 			const service = store.add(new AgentHostCheckpointService(dataService, new CheckpointTestConfigurationService(sessionFolder), gitService, new NullLogService(),
-				createCheckpointStateStore(new Map([[peerA.toString(), storageA], [peerB.toString(), storageB]]))));
+				createCheckpointStateStore(new Map([[peerA.toString(), storageA], [peerB.toString(), storageB]])), NullTelemetryService));
 
 			return {
 				service,

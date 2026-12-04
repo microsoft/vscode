@@ -9,17 +9,17 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING } from './views/sessionsListCommon.js';
 import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../platform/chat/common/sessionArchiveActions.js';
-import { AutomationSessionsListMode, ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING, USE_WORKTREE_SETTING } from '../common/sessionConfig.js';
+import { AutomationSessionsListMode, ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING, USE_WORKTREE_SETTING } from '../common/sessionConfig.js';
 import { IStringDictionary } from '../../../../base/common/collections.js';
 import product from '../../../../platform/product/common/product.js';
-import { NEW_SESSION_WELCOME_GRAPHIC_SETTING, NEW_SESSION_WELCOME_GRAPHICS, SESSIONS_LIST_WORKSPACES_FILTER_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../common/chatConstants.js';
+import { COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING, NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING, NEW_SESSION_WELCOME_GRAPHIC_SETTING, NEW_SESSION_WELCOME_GRAPHICS, NEW_SESSION_WELCOME_MESSAGES_SETTING, NEW_SESSION_WELCOME_NAME_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../common/chatConstants.js';
 
 /** The settings of the sessions list, of the sessions it opens and of its New Session composer. */
 export const sessionsListConfigurationProperties = {
-	[SESSIONS_LIST_WORKSPACES_FILTER_SETTING]: {
+	[SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING]: {
 		type: 'boolean',
 		tags: ['experimental'],
-		description: localize('sessions.list.workspacesFilter.enabled', "Shows the workspace and environment filters in every Sessions list grouping, in the Agents window and in editor windows without a folder. Windows with folders keep their own scope. Picking a workspace filters the list and scopes the window to it; All Workspaces shows the sessions of all workspaces and scopes the window to all of them. Each window remembers its own selection, which Inbox shares. A window with a folder or workspace in Agents mode is always scoped to that workspace: with this setting on, the filter starts on that workspace and you can pick another one; with it off, the filter is hidden and the window stays on that workspace until it leaves Agents mode."),
+		markdownDescription: localize('sessions.list.inboxWorkspacesFilter.enabled', "Shows the workspace and environment filters above the Sessions list in Inbox Mode, in the Agents window and in editor windows without a folder. While they are hidden, they do not narrow Inbox, and the selection made in them is kept for when they show again."),
 		default: false,
 	},
 	[SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING]: {
@@ -34,6 +34,7 @@ export const sessionsListConfigurationProperties = {
 		tags: ['experimental'],
 		description: localize('sessions.list.inboxEnabled', "Shows a toggle on the Sessions list to open Inbox Mode and keeps session attention up to date even outside Inbox Mode. Turning the toggle off restores the previous grouping. Disabling this setting also leaves Inbox Mode."),
 		default: false,
+		experiment: { mode: 'auto' },
 	},
 	[SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING]: {
 		type: 'string',
@@ -47,6 +48,12 @@ export const sessionsListConfigurationProperties = {
 		],
 		description: localize('sessions.list.inboxAutoAdvance', "Controls where focus moves after sending a reply or approving a request in an Inbox session of the Agents window: the next visible Inbox session (or the Inbox heading when none remain), the current session, or the New Session chat input. In the Chat view of an editor window, focus stays in the current session."),
 		default: 'auto',
+	},
+	[SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING]: {
+		type: 'boolean',
+		tags: ['experimental'],
+		markdownDescription: localize('sessions.list.inboxHighPriority.enabled', "Lets you mark sessions as high priority from their context menu in Inbox Mode (`#sessions.list.inboxEnabled#`). Marked sessions show a flag and appear first in their current section."),
+		default: true,
 	},
 	[SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING]: {
 		type: 'string',
@@ -128,7 +135,7 @@ export const sessionsListConfigurationProperties = {
 		type: 'boolean',
 		tags: ['experimental', 'advanced'],
 		description: localize('sessions.list.indentItems', "Controls whether sessions and other rows in the sessions list are indented below their section header to show the list's hierarchy."),
-		default: product.quality !== 'stable',
+		default: true,
 		experiment: { mode: 'auto' }
 	},
 	[SESSIONS_MARK_AS_DONE_CONFETTI_SETTING]: {
@@ -171,12 +178,90 @@ export const sessionsListConfigurationProperties = {
 	},
 	[SESSIONS_WORKSPACES_ENABLED_SETTING]: {
 		type: 'boolean',
-		default: false,
+		default: product.quality !== 'stable',
 		scope: ConfigurationScope.APPLICATION,
 		tags: ['experimental'],
-		// Insiders only: see `observableSessionWorkspacesEnabled`, which also ignores a value written by hand in Stable
-		included: product.quality !== 'stable',
+		experiment: { mode: 'auto' },
 		description: localize('sessions.workspaces.enabled', "Controls whether the Agents window offers workspaces: named sets of folders, saved as workspace files, that sessions start in together. Working in several folders in a session does not need workspaces."),
+	},
+	[ENVIRONMENT_PICKER_SETTING]: {
+		type: 'boolean',
+		default: true,
+		scope: ConfigurationScope.WINDOW,
+		description: localize('sessions.chat.experimental.environmentPicker', "Controls whether a separate Environment picker chooses where new sessions run in the desktop Agents Window. When disabled, environment choices remain in the workspace and harness pickers."),
+		experiment: { mode: 'auto' },
+	},
+	[ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: {
+		type: 'boolean',
+		default: true,
+		scope: ConfigurationScope.WINDOW,
+		description: localize('sessions.chat.experimental.environmentPickerManageRemotes', "Controls whether Remote Environments management and its picker visibility preferences are enabled. Adds a command, a Sessions menu entry, and a Manage Remote Environments entry when the Environment picker and remote agent hosts are enabled. When disabled, saved visibility preferences are ignored but retained."),
+		tags: ['experimental'],
+		experiment: { mode: 'auto' },
+	},
+	[NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING]: {
+		type: 'boolean',
+		default: true,
+		scope: ConfigurationScope.APPLICATION,
+		description: localize('sessions.chat.experimental.newSessionComposerOptionsExpanded', "Controls whether session options are expanded before you first expand or collapse them. Your last choice takes precedence afterward."),
+		tags: ['experimental'],
+		experiment: { mode: 'auto' },
+	},
+	[COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING]: {
+		type: 'boolean',
+		default: false,
+		scope: ConfigurationScope.APPLICATION,
+		description: localize('sessions.chat.experimental.collapsedSessionOptionsShowIcons', "Controls whether the collapsed session options above the new-session input keep the repository and harness pickers as icons, so they stay accessible without their labels. When disabled, collapsing hides these controls entirely."),
+		tags: ['experimental'],
+		experiment: { mode: 'auto' },
+	},
+	[NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING]: {
+		type: 'boolean',
+		default: false,
+		scope: ConfigurationScope.APPLICATION,
+		description: localize('sessions.chat.experimental.connectorRecommendations', "Controls whether the new-session composer recommends connectors that can add work context to chats."),
+		tags: ['experimental'],
+		experiment: { mode: 'auto' },
+	},
+	[NEW_SESSION_WELCOME_PHRASES_SETTING]: {
+		type: 'boolean',
+		default: true,
+		scope: ConfigurationScope.APPLICATION,
+		description: localize('sessions.chat.experimental.welcomePhrases', "Controls whether rotating welcome phrases are shown above the new-session composer."),
+		tags: ['experimental'],
+		experiment: { mode: 'auto' },
+	},
+	[NEW_SESSION_WELCOME_NAME_SETTING]: {
+		type: 'string',
+		default: '',
+		scope: ConfigurationScope.APPLICATION,
+		description: localize('sessions.chat.experimental.welcomeName', "Specifies the name used in new-session welcome messages. Leave empty to use the first name from your signed-in GitHub profile when available; otherwise, welcome messages omit the name."),
+		tags: ['experimental'],
+	},
+	[NEW_SESSION_WELCOME_MESSAGES_SETTING]: {
+		type: 'object',
+		default: {
+			mode: 'append',
+			phrases: []
+		},
+		properties: {
+			mode: {
+				type: 'string',
+				enum: ['replace', 'append'],
+				default: 'append',
+				description: localize('sessions.chat.experimental.welcomeMessages.mode', "'replace' uses only your phrases; 'append' adds your phrases to the defaults."),
+			},
+			phrases: {
+				type: 'array',
+				items: { type: 'string' },
+				default: [],
+				markdownDescription: localize('sessions.chat.experimental.welcomeMessages.phrases', "Welcome phrases shown above the new-session composer. Use `${name}` to position the welcome name, for example `Back at it, ${name}`. When no name is known, `${name}` and its surrounding separator are removed."),
+			}
+		},
+		additionalProperties: false,
+		markdownDescription: localize('sessions.chat.experimental.welcomeMessages', "Customize the welcome phrases shown above the new-session composer. Use `\"mode\": \"replace\"` to use only your phrases, or `\"mode\": \"append\"` to add them to the defaults. Use `${name}` inside a phrase to position the welcome name."),
+		scope: ConfigurationScope.APPLICATION,
+		tags: ['experimental'],
 	},
 } satisfies IStringDictionary<IConfigurationPropertySchema>;
 
@@ -186,8 +271,8 @@ let sessionsListConfigurationHolds = 0;
 /**
  * Registers the settings of the sessions list and of the sessions it opens, as the Agents window registers them, for as long
  * as anything of an editor window needs them: the sessions list, the chat part, whose header sets one of them, and the New
- * Session composer, whose workspace opt-out and welcome graphic read two of them. They
- * register once, however many hold them.
+ * Session composer, which reads its own, such as its Environment picker and welcome phrases, as the Agents window's does.
+ * They register once, however many hold them.
  */
 export function registerSessionsListConfiguration(): IDisposable {
 	const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);

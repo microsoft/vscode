@@ -85,6 +85,8 @@ suite('Microsoft Copilot resource setup UI', () => {
 			defaultAccount: null as IDefaultAccount | null, accountKept: true, remembered: [] as { id: string; service: CopilotServiceKind }[], forgotten: 0, started: 0, deliveredBeforeInstall: undefined as number | undefined,
 			/** While set, the remembered account is stored at once but the update that follows it does not finish. */
 			rememberPending: undefined as DeferredPromise<void> | undefined,
+			/** The GitHub sign-ins asked of the default account service, with the default account each found. */
+			linked: [] as { options: unknown; defaultAccount: string | undefined }[], linkError: undefined as Error | undefined,
 		};
 		const publish = (resources: readonly ProtectedResourceMetadata[]) => {
 			root = { agents: [{ provider: 'different-advertised-copilot-id', displayName: 'Agent', description: '', models: [], protectedResources: [...resources] }] };
@@ -189,6 +191,13 @@ suite('Microsoft Copilot resource setup UI', () => {
 				await state.rememberPending?.p;
 			},
 			forgetMicrosoftAccount: async () => { await timeout(0); events.push('forgotten'); state.forgotten++; state.defaultAccount = null; },
+			signIn: async options => {
+				state.linked.push({ options, defaultAccount: state.defaultAccount?.accountName });
+				if (state.linkError) {
+					throw state.linkError;
+				}
+				return null;
+			},
 		});
 		instantiation.stub(IWorkspaceTrustManagementService, { isWorkspaceTrusted: () => true });
 		instantiation.stub(IWorkspaceTrustRequestService, { requestWorkspaceTrust: async () => true });
@@ -555,7 +564,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 			assert.deepStrictEqual({
 				success: result.success, completed: f.context.state.completed, calls: f.calls,
 				choices: f.state.picks.map(items => items.map(item => item.label)), delivered: f.deliveries,
-				remembered: f.state.remembered,
+				remembered: f.state.remembered, linked: f.state.linked,
 			}, {
 				success: true, completed: true, calls: ['signIn', 'install'], choices: [['GitHub Copilot', 'Microsoft 365 Copilot']],
 				delivered: [discovery, services[pick]].map(resource => ({
@@ -563,6 +572,8 @@ suite('Microsoft Copilot resource setup UI', () => {
 					accountId: '["microsoft","opaque-account",null]',
 				})),
 				remembered: [{ id: f.account.id, service: pick === 0 ? 'github' : 'm365' }],
+				// Only the GitHub service has a GitHub account to link.
+				linked: pick === 0 ? [{ options: { provider: 'microsoft', account: f.account }, defaultAccount: f.account.label }] : [],
 			});
 		});
 	}
@@ -805,8 +816,24 @@ suite('Microsoft Copilot resource setup UI', () => {
 		f.state.sessions = [f.credential(['User.Read'])];
 		f.state.offered = [services[0]];
 		const result = await f.run();
-		assert.deepStrictEqual({ success: result.success, remembered: f.state.remembered, forgotten: f.state.forgotten }, { success: true, remembered: [{ id: f.account.id, service: 'github' }], forgotten: 0 });
+		assert.deepStrictEqual({ success: result.success, remembered: f.state.remembered, forgotten: f.state.forgotten, linked: f.state.linked }, {
+			success: true, remembered: [{ id: f.account.id, service: 'github' }], forgotten: 0,
+			linked: [{ options: { provider: 'microsoft', account: f.account }, defaultAccount: f.account.label }],
+		});
 	});
+
+	for (const linkError of [new Error('Cancelled'), new Error('boom')]) {
+		test(`a GitHub account link that fails (${linkError.message}) does not fail Microsoft setup`, async () => {
+			const f = fixture();
+			f.state.sessions = [f.credential(['User.Read'])];
+			f.state.offered = [services[0]];
+			f.state.linkError = linkError;
+			const result = await f.run();
+			assert.deepStrictEqual({ success: result.success, defaultAccount: f.state.defaultAccount?.accountName, forgotten: f.state.forgotten, linked: f.state.linked.length }, {
+				success: true, defaultAccount: f.account.label, forgotten: 0, linked: 1,
+			});
+		});
+	}
 
 	/** The continuation after a pending remember outlives the setup that started it, so these tests let it run to its end with a timer before asserting. */
 	for (const alreadyOnAccount of [false, true]) {
@@ -853,6 +880,6 @@ suite('Microsoft Copilot resource setup UI', () => {
 		f.state.offered = [services[0]];
 		f.state.accountKept = false;
 		const result = await f.run();
-		assert.deepStrictEqual({ success: result.success, calls: f.calls, remembered: f.state.remembered, forgotten: f.state.forgotten }, { success: false, calls: ['install', 'retry'], remembered: [{ id: f.account.id, service: 'github' }], forgotten: 1 });
+		assert.deepStrictEqual({ success: result.success, calls: f.calls, remembered: f.state.remembered, forgotten: f.state.forgotten, linked: f.state.linked }, { success: false, calls: ['install', 'retry'], remembered: [{ id: f.account.id, service: 'github' }], forgotten: 1, linked: [] });
 	});
 });

@@ -319,6 +319,8 @@ export interface IRemoteAgentHostProtocolClient extends IAgentConnection, IDispo
 	reconnectNow(): boolean;
 	notifyTransportClosed(): void;
 	triggerVscodeUpgrade(method: string): Promise<IVscodeUpgradeResult>;
+	/** Updates equivalent `vscode-remote` authorities whose persisted trust applies to this host. */
+	setRemoteTrustAuthorities?(authorities: readonly string[]): void;
 }
 
 /** Options describing why a connection is being built. */
@@ -381,6 +383,11 @@ export interface IRemoteAgentHostConnectionFactory {
 	readonly kind: RemoteAgentHostEntryType;
 	/** Entries owned by this factory. */
 	readonly entries: IObservable<readonly IRemoteAgentHostEntry[]>;
+	/**
+	 * All entries known to this factory, including disconnected or auto-connect-suppressed
+	 * hosts omitted from {@link entries}. Defaults to {@link entries} when omitted.
+	 */
+	readonly knownEntries?: IObservable<readonly IRemoteAgentHostEntry[]>;
 	/** Effective initiation mode staged by the factory for the next dial, before createConnection consumes it. */
 	getPendingConnectionInitiation?(entry: IRemoteAgentHostEntry): boolean | undefined;
 	/** Captured once per dial so callbacks from a replaced entry cannot observe its replacement. */

@@ -30,7 +30,7 @@ import { McpResourceFormat } from '../../../../../platform/mcp/common/mcpWorkspa
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
 import { IUserDataProfilesService } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
-import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder, WorkbenchState, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder, WorkbenchMode, WorkbenchState, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { TestUserDataProfileService } from '../../../../test/common/workbenchTestServices.js';
 import { IRemoteAgentConnection, IRemoteAgentService } from '../../../remote/common/remoteAgentService.js';
@@ -38,6 +38,7 @@ import { IUserDataProfileService } from '../../../userDataProfile/common/userDat
 import { UserDataProfileService } from '../../../userDataProfile/common/userDataProfileService.js';
 import { IRemoteUserDataProfilesService } from '../../../userDataProfile/common/remoteUserDataProfiles.js';
 import { WorkbenchMcpManagementService, WorkspaceMcpConfigKind } from '../../common/mcpWorkbenchManagementService.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../agentsMode/common/agentsMode.js';
 import { IMcpWorkspaceInstallTargetService, McpWorkspaceInstallTargetService } from '../../common/mcpWorkspaceInstallTargetService.js';
 
 suite('WorkbenchMcpManagementService - workspace configurations', () => {
@@ -80,6 +81,7 @@ suite('WorkbenchMcpManagementService - workspace configurations', () => {
 			}
 		}(fileService, uriIdentityService));
 		const foldersChanged = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
+		const modeChanged = store.add(new Emitter<WorkbenchMode>());
 		let workspace = new Workspace('test', [folder], options.workspaceConfiguration);
 		let remoteConnection: IRemoteAgentConnection | null = null;
 		const services = new ServiceCollection(
@@ -102,9 +104,12 @@ suite('WorkbenchMcpManagementService - workspace configurations', () => {
 			[IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 				getWorkspace: () => workspace,
 				getWorkbenchState: () => workspace.configuration ? WorkbenchState.WORKSPACE : WorkbenchState.FOLDER,
+				getWorkbenchMode: () => WorkbenchMode.Editor,
 				onDidChangeWorkspaceFolders: foldersChanged.event,
 				onDidChangeWorkbenchState: Event.None,
+				onDidChangeWorkbenchMode: modeChanged.event,
 			})],
+			[IAgentsModeService, new NullAgentsModeService()],
 		);
 		const instantiationService = store.add(new TestInstantiationService(services));
 		const createChannel = (managementService: IMcpManagementService): IChannel => {
@@ -146,6 +151,11 @@ suite('WorkbenchMcpManagementService - workspace configurations', () => {
 			changeWorkspace(next: Workspace, event: IWorkspaceFoldersChangeEvent) {
 				workspace = next;
 				foldersChanged.fire(event);
+			},
+			// Like entering or leaving Agents mode from a saved workspace: the workspace file changes, the state and folders don't
+			changeWorkspaceFile(next: Workspace) {
+				workspace = next;
+				modeChanged.fire(WorkbenchMode.Editor);
 			},
 		};
 	}
@@ -333,6 +343,20 @@ suite('WorkbenchMcpManagementService - workspace configurations', () => {
 			resource: resource.toString(),
 			servers: { same: server.config },
 		});
+	});
+
+	test('installs in the current workspace file after it changes without a workbench state change, and in the previous one after changing back', async () => {
+		const saved = URI.from({ scheme: Schemas.inMemory, path: '/saved.code-workspace' });
+		const agents = URI.from({ scheme: Schemas.inMemory, path: '/agents.code-workspace' });
+		const { service, changeWorkspaceFile } = await createFixture({ workspaceConfiguration: saved });
+		const installed: string[] = [];
+		const install = async () => installed.push((await service.install(server, { target: ConfigurationTarget.WORKSPACE })).mcpResource.path);
+		await install();
+		changeWorkspaceFile(new Workspace('test', [folder], agents));
+		await install();
+		changeWorkspaceFile(new Workspace('test', [folder], saved));
+		await install();
+		assert.deepStrictEqual(installed, ['/saved.code-workspace', '/agents.code-workspace', '/saved.code-workspace']);
 	});
 
 	for (const existing of [false, true]) {

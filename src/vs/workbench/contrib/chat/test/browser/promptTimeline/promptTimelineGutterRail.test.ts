@@ -5,8 +5,9 @@
 
 import assert from 'assert';
 import { $, addDisposableListener, append, getWindow } from '../../../../../../base/browser/dom.js';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { getIconsStyleSheet } from '../../../../../../platform/theme/browser/iconsStyleSheet.js';
 import { PromptTimelineGutterRail, restDotCount } from '../../../browser/promptTimeline/promptTimelineGutterRail.js';
@@ -231,6 +232,37 @@ suite('PromptTimelineGutterRail', () => {
 		assert.deepStrictEqual({ notified, afterMomentum, error: !!panel.querySelector('[role=status]'), attempts, rows: rowParts(rail).map(r => r.jump.textContent) },
 			{ notified: true, afterMomentum: 1, error: false, attempts: 2, rows: ['89', '90', '91'] });
 	});
+
+	test('opens for a pointer resting on the handle, not for one passing over it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const rail = createRail(Array.from({ length: 3 }, (_, index) => tick(index)));
+		const handle = rail.domNode.querySelector<HTMLButtonElement>('.prompt-timeline-gutter-rest')!;
+		const dots = Array.from(rail.domNode.querySelectorAll<HTMLElement>('.prompt-timeline-gutter-dot'));
+		const revealed = () => rail.domNode.classList.contains('revealed');
+		const over = (target: HTMLElement) => target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+		const leave = () => handle.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+
+		over(dots[0]);
+		const entered = revealed();
+		await timeout(50);
+		const waiting = revealed();
+		leave();
+		await timeout(5000);
+		const passedOver = revealed();
+
+		// Scrubbing along the dots enters a new element each time, which must not restart the wait.
+		for (let i = 0; i < 20; i++) {
+			over(dots[i % dots.length]);
+			await timeout(100);
+		}
+		const rested = revealed();
+		leave();
+		const left = revealed();
+
+		over(dots[0]);
+		handle.click();
+		assert.deepStrictEqual({ entered, waiting, passedOver, rested, left, clicked: revealed() },
+			{ entered: false, waiting: false, passedOver: false, rested: true, left: false, clicked: true });
+	}));
 
 	test('highlights a row previewed from a dot and pairs a hovered title with its dot', () => {
 		const rail = createRail(Array.from({ length: 3 }, (_, index) => tick(index)));

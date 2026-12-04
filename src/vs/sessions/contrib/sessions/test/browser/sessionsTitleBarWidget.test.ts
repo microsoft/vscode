@@ -1046,10 +1046,15 @@ suite('SessionsTitleBarWidget', () => {
 		});
 	});
 
-	test('ellipsizes long workspace and branch names in the command center', () => {
+	test('ellipsizes long workspace and branch names in the command center, with compact icons', () => {
 		const commandCenter = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		disposables.add(toDisposable(() => commandCenter.remove()));
-		commandCenter.classList.add('command-center');
+		commandCenter.classList.add('monaco-workbench', 'command-center');
+		commandCenter.style.setProperty('--vscode-codiconFontSize-compact', '12px');
+		// The workbench's codicon size, which loads after the title's styles in a window
+		const workbenchCodiconSize = mainWindow.document.head.appendChild(mainWindow.document.createElement('style'));
+		workbenchCodiconSize.textContent = `.monaco-workbench .codicon[class*='codicon-'] { font-size: 16px; }`;
+		disposables.add(toDisposable(() => workbenchCodiconSize.remove()));
 		const container = commandCenter.appendChild(mainWindow.document.createElement('div'));
 		container.classList.add('agent-sessions-titlebar-container');
 		container.style.width = '300px';
@@ -1086,7 +1091,14 @@ suite('SessionsTitleBarWidget', () => {
 			};
 		});
 
+		// The icons keep their compact size, whatever order the codicon styles load in
+		const icons = ['.agent-sessions-titlebar-workspace-icon', '.agent-sessions-titlebar-branch-icon'].map(selector => {
+			const style = mainWindow.getComputedStyle(container.querySelector<HTMLElement>(selector)!);
+			return { display: style.display, fontSize: style.fontSize };
+		});
+
 		const expected = { display: 'block', textOverflow: 'ellipsis', overflows: true, verticallyCentered: true };
-		assert.deepStrictEqual(labels, [{ ...expected }, { ...expected }]);
+		const expectedIcon = { display: 'flex', fontSize: '12px' };
+		assert.deepStrictEqual({ labels, icons }, { labels: [{ ...expected }, { ...expected }], icons: [{ ...expectedIcon }, { ...expectedIcon }] });
 	});
 });

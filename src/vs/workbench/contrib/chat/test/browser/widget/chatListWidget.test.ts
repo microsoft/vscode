@@ -8,6 +8,7 @@ import * as sinon from 'sinon';
 import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { OverlayLayoutElement } from '../../../../../../base/browser/overlayLayoutElement.js';
+import { IPixelRatioMonitor } from '../../../../../../base/browser/pixelRatio.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { ObjectTree } from '../../../../../../base/browser/ui/tree/objectTree.js';
 import { IObjectTreeElement } from '../../../../../../base/browser/ui/tree/tree.js';
@@ -36,12 +37,12 @@ import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
-import { IMenuService, MenuId } from '../../../../../../platform/actions/common/actions.js';
+import { Action2, IMenuService, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../../platform/actions/common/menuService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
@@ -52,6 +53,7 @@ import { IViewDescriptorService } from '../../../../../common/views.js';
 import { IEditorResolverService, RegisteredEditorPriority } from '../../../../../services/editor/common/editorResolverService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { TestFileService, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IChatAccessibilityService, IChatWidgetService, isChatContextMenuActionContext } from '../../../browser/chat.js';
 import { IWebviewElement, IWebviewService } from '../../../../webview/browser/webview.js';
 import { IChatOutputRendererService } from '../../../browser/chatOutputItemRenderer.js';
@@ -64,6 +66,7 @@ import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetRegistry } from '../
 import { computeScrollDownState, getAnchoredScrollTop, AutoScrollHolds, UserToggleResizeState, ChatListWidget, IChatListWidgetOptions, getChatContextMenuTargetContext, isChatBackgroundContextMenuTarget, shouldShowChatLinkOpenWith } from '../../../browser/widget/chatListWidget.js';
 import { ChatEditorOptions } from '../../../browser/widget/chatOptions.js';
 import { ChatListItemRenderer, IChatListItemTemplate } from '../../../browser/widget/chatListRenderer.js';
+import { registerPersistentChatResponseFooterCommand } from '../../../browser/widget/chatResponseFooterActions.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { ChatRequestQueueKind, IChatService } from '../../../common/chatService/chatService.js';
 import { IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
@@ -89,6 +92,7 @@ import { katexContainerClassName } from '../../../../markdown/common/markedKatex
 import { REVEAL_IN_EXPLORER_COMMAND_ID } from '../../../../files/browser/fileConstants.js';
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import '../../../../files/browser/fileActions.contribution.js';
+import '../../../browser/promptTimeline/media/promptTimeline.css';
 import '../../../browser/widget/media/chat.css';
 
 class TestChatListWidget extends ChatListWidget {
@@ -178,6 +182,83 @@ suite('ChatListWidget', () => {
 		});
 	});
 
+	for (const persistent of [false, true]) {
+		test(`names the last complete response that shows its toolbar, and keeps that toolbar visible while it has a persistent action (persistent=${persistent})`, async () => {
+			// The footer's menu needs to evaluate the context of each row.
+			const { model, viewModel, container, widget, contextKeyService } = createWidget({}, (_configurationService, instantiationService) => {
+				instantiationService.stub(IContextKeyService, store.add(instantiationService.createInstance(ContextKeyService)));
+				instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
+			});
+			// Like the setting that turns Continue on on and off.
+			const enabled = contextKeyService.createKey<boolean>('test.persistentFooterActionEnabled', true);
+			if (persistent) {
+				// Like Continue on Web, offered only on the last complete response.
+				store.add(registerAction2(class extends Action2 {
+					constructor() {
+						super({ id: 'test.persistentFooterAction', title: 'Persistent', icon: Codicon.globe, menu: { id: MenuId.ChatMessageFooter, group: 'navigation', when: ContextKeyExpr.and(ContextKeyExpr.has('test.persistentFooterActionEnabled'), ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastCompleteResponseId.key)) } });
+					}
+					run() { }
+				}));
+				store.add(registerPersistentChatResponseFooterCommand('test.persistentFooterAction'));
+			}
+			const addRequest = (text: string) => model.addRequest({ text, parts: [] }, { variables: [] }, 0);
+			const responseOf = (request: ChatRequestModel) => viewModel.getItems().filter(isResponseVM).find(response => response.requestId === request.id)!;
+			const requestOf = (responseId: string | undefined) => {
+				const response = viewModel.getItems().filter(isResponseVM).find(response => response.id === responseId);
+				return model.getRequests().find(request => request.id === response?.requestId)?.message.text;
+			};
+			const state = async () => {
+				// The toolbars update their menus after a delay.
+				await timeout(100);
+				const [id] = contextKeyService.getContextKeyValue<string[]>(ChatContextKeys.lastCompleteResponseId.key) ?? [];
+				// The responses whose toolbar shows without hover or focus, see chat.css.
+				const visible = Array.from(container.querySelectorAll<HTMLElement>('.interactive-response:is(.chat-most-recent-response, .chat-persistent-footer):not(.chat-response-loading):not(.chat-system-notification-response)'))
+					.map(row => row.textContent?.includes('Working') ? 'Running' : row.textContent?.includes('Done') ? 'Answer' : row.textContent);
+				return { key: requestOf(id), visible };
+			};
+			const states: { key: string | undefined; visible: (string | null | undefined)[] }[] = [];
+			widget.layout(500, 500);
+
+			const answer = addRequest('Answer');
+			model.acceptResponseProgress(answer, { kind: 'markdownContent', content: new MarkdownString('Done') });
+			answer.response!.complete();
+			widget.refresh();
+			states.push(await state());
+
+			const running = addRequest('Running');
+			model.acceptResponseProgress(running, { kind: 'markdownContent', content: new MarkdownString('Working') });
+			widget.refresh();
+			states.push(await state());
+
+			// Completing a response changes only that response.
+			running.response!.complete();
+			widget.refresh([{ kind: 'changeResponse', response: responseOf(running) }]);
+			states.push(await state());
+
+			const notification = addRequest('Notification');
+			model.acceptResponseProgress(notification, { kind: 'systemNotification', content: new MarkdownString('Agent Merge started'), icon: Codicon.gitMerge, renderInlineTiming: true });
+			notification.response!.complete();
+			viewModel.setScheduledRequests([{ id: 'later', text: 'Scheduled', description: 'Tomorrow', attachments: [], actions: [] }]);
+			widget.refresh();
+			states.push(await state());
+
+			// The rendered response follows its toolbar's menu, without a refresh of the list.
+			enabled.set(false);
+			states.push(await state());
+			enabled.set(true);
+			states.push(await state());
+
+			// Without a persistent action, only the last row's toolbar shows.
+			assert.deepStrictEqual(states, [
+				{ key: 'Answer', visible: ['Answer'] },
+				{ key: 'Answer', visible: persistent ? ['Answer'] : [] },
+				{ key: 'Running', visible: ['Running'] },
+				{ key: 'Running', visible: persistent ? ['Running'] : [] },
+				{ key: 'Running', visible: [] },
+				{ key: 'Running', visible: persistent ? ['Running'] : [] },
+			]);
+		});
+	}
 	test('scheduled messages expose their inline actions in the context menu', async () => {
 		let contextMenuDelegate: IContextMenuDelegate | IContextMenuMenuDelegate | undefined;
 		const contextMenuService: IContextMenuService = {
@@ -611,7 +692,7 @@ suite('ChatListWidget', () => {
 		});
 	}
 
-	function createWidget(options: IChatListWidgetOptions = {}, configure?: (configurationService: TestConfigurationService) => void, isSessionsWindow = false, contextMenuService?: IContextMenuService, editorResolverService?: IEditorResolverService, sessionResource?: URI) {
+	function createWidget(options: IChatListWidgetOptions = {}, configure?: (configurationService: TestConfigurationService, instantiationService: TestInstantiationService) => void, isSessionsWindow = false, contextMenuService?: IContextMenuService, editorResolverService?: IEditorResolverService, sessionResource?: URI) {
 		const disposables = store.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		const configurationService = new TestConfigurationService();
@@ -625,8 +706,8 @@ suite('ChatListWidget', () => {
 		configurationService.setUserConfiguration('chat.checkpoints.enabled', false);
 		configurationService.setUserConfiguration('chat.checkpoints.showFileChanges', false);
 		configurationService.setUserConfiguration(ChatConfiguration.Verbose, false);
-		configure?.(configurationService);
 		instantiationService.stub(IConfigurationService, configurationService);
+		configure?.(configurationService, instantiationService);
 		instantiationService.stub(IChatService, new MockChatService());
 		instantiationService.stub(ILanguageModelToolsService, disposables.add(new MockLanguageModelToolsService()));
 		instantiationService.stub(IChatSessionsService, new MockChatSessionsService());
@@ -3006,6 +3087,41 @@ suite('ChatListWidget', () => {
 				newStickyRequest: container.querySelector('.monaco-tree-sticky-row')?.textContent?.includes(text),
 			}, { retained: true, anchored: true, requests: 2, updated: true, newStickyRequest: true });
 		});
+
+		test('clamps a pinned request that starts with a Markdown block like plain text', async () => {
+			const text = 'Keep this request visible while its response changes and the transcript is resized. '.repeat(3).trim();
+			const code = Array.from({ length: 8 }, (_, index) => `const value${index} = ${index};`);
+			const pin = async (request: string) => {
+				const { container, bubble } = await createTranscript(request);
+				container.style.setProperty('--vscode-spacing-size40', '4px');
+				return bubble;
+			};
+			const plainHeight = (await pin(text)).getBoundingClientRect().height;
+			// How much taller the pinned request is than one with plain text, which is clamped to two lines.
+			const extraHeight = async (request: string) => Math.round((await pin(request)).getBoundingClientRect().height - plainHeight) || 0;
+			const blockHeight = async (request: string) => (await pin(request)).firstElementChild!.getBoundingClientRect().height;
+			const continuedList = await pin('- first\n- second\n\nand more');
+
+			assert.deepStrictEqual({
+				list: await extraHeight(`- ${text}\n- ${text}`),
+				quote: await extraHeight(`> ${text}`),
+				codeBlock: await extraHeight(['```', ...code, '```', text].join('\n')),
+				table: await extraHeight(['| first | second |', '| --- | --- |', '| 1 | 2 |', '| 3 | 4 |', '| 5 | 6 |'].join('\n')),
+				listWithCodeBlock: await extraHeight(['- first', '  ```', ...code.map(line => `  ${line}`), '  ```', '- second'].join('\n')),
+				headingLines: Math.round(await blockHeight(`# ${text}`) / await blockHeight('# short')),
+				continuation: mainWindow.getComputedStyle(continuedList.querySelector('li:last-child')!, '::after').content,
+			}, {
+				// A list keeps the margins of its items: 4px above and below its two lines.
+				list: 8,
+				quote: 0,
+				codeBlock: 0,
+				table: 0,
+				// The code block is hidden, which leaves two items with another 4px between them.
+				listWithCodeBlock: 12,
+				headingLines: 2,
+				continuation: '"…"',
+			});
+		});
 	});
 
 	test('does not create an empty sticky row for an attachment-only request', async () => {
@@ -3237,12 +3353,9 @@ suite('ChatListWidget', () => {
 		disposables.dispose();
 	});
 
-	// Regression test for the completed-response disclosure ("Completed N steps in ..."): expanding
-	// a collapsible while the transcript is scrolled to the very bottom used to auto-scroll to the
-	// new end, so the revealed content grew *upwards* and pushed the summary off the top of the
-	// viewport. The summary must stay put and the content must grow downwards instead.
-	test('expanding a collapsible at the bottom of the transcript keeps its header anchored', async () => {
-		const { disposables, model, container, widget } = createWidget({}, configurationService => {
+	/** A transcript scrolled to the bottom, whose last response ends in a collapsed completed-response disclosure. */
+	async function createCompletedDisclosureAtBottom(options: IChatListWidgetOptions = {}) {
+		const { disposables, model, container, widget } = createWidget(options, configurationService => {
 			configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Off);
 		});
 
@@ -3284,6 +3397,15 @@ suite('ChatListWidget', () => {
 		assert.ok(disclosure, 'expected the last response to render a completed-response disclosure');
 		const summary = disclosure.querySelector<HTMLElement>('.completed-response-summary');
 		assert.ok(summary);
+		return { disposables, container, widget, disclosure, summary };
+	}
+
+	// Regression test for the completed-response disclosure ("Completed N steps in ..."): expanding
+	// a collapsible while the transcript is scrolled to the very bottom used to auto-scroll to the
+	// new end, so the revealed content grew *upwards* and pushed the summary off the top of the
+	// viewport. The summary must stay put and the content must grow downwards instead.
+	test('expanding a collapsible at the bottom of the transcript keeps its header anchored', async () => {
+		const { disposables, widget, disclosure, summary } = await createCompletedDisclosureAtBottom();
 
 		const wasAtBottom = widget.isScrolledToBottom;
 		const summaryTopBefore = summary.getBoundingClientRect().top;
@@ -3300,6 +3422,50 @@ suite('ChatListWidget', () => {
 			expanded: true,
 			summaryStayedAnchored: true,
 		}, `summary moved by ${summaryMovedBy}px`);
+
+		disposables.dispose();
+	});
+
+	test('expanding a collapsible at the bottom keeps its header anchored at a fractional device pixel ratio', async () => {
+		const pixelRatio = 1.5;
+		const { disposables, container, widget, disclosure, summary } = await createCompletedDisclosureAtBottom({ pixelRatio: { value: pixelRatio, onDidChange: Event.None } });
+		container.classList.add('interactive-list');
+		const rows = container.querySelector<HTMLElement>('.monaco-list-rows');
+		assert.ok(rows);
+		const scrollToEnd = async (height: number) => {
+			container.style.height = `${height}px`;
+			widget.layout(height, 500);
+			widget.scrollToEnd();
+			await waitForStableLayout(widget);
+		};
+		await scrollToEnd(300);
+		// At this ratio the list only moves its rows at an odd scroll position, as an even one is a
+		// whole number of device pixels. A viewport that is a pixel taller ends on the other.
+		if (widget.scrollTop % 2 === 0) {
+			await scrollToEnd(301);
+		}
+
+		const wasAtBottom = widget.isScrolledToBottom;
+		const rowsAlignment = Number.parseFloat(mainWindow.getComputedStyle(rows).marginTop);
+		const scrollTopBefore = widget.scrollTop;
+		const summaryTopBefore = summary.getBoundingClientRect().top;
+		summary.click();
+		await waitForStableLayout(widget);
+		const summaryMovedBy = summary.getBoundingClientRect().top - summaryTopBefore;
+
+		assert.deepStrictEqual({
+			wasAtBottom,
+			rowsWereMoved: rowsAlignment !== 0,
+			expanded: disclosure.open,
+			// The rows are only moved while the list is at the bottom, so the summary shifts by as much
+			// when the expansion takes it off the bottom. That is under a device pixel.
+			summaryStayedAnchored: Math.abs(summaryMovedBy) < 1 / pixelRatio,
+		}, {
+			wasAtBottom: true,
+			rowsWereMoved: true,
+			expanded: true,
+			summaryStayedAnchored: true,
+		}, `summary moved by ${summaryMovedBy}px, scrolled by ${widget.scrollTop - scrollTopBefore}px, rows were moved by ${rowsAlignment}px`);
 
 		disposables.dispose();
 	});
@@ -3365,7 +3531,7 @@ suite('ChatListWidget', () => {
 	});
 
 	suite('sticky progress', () => {
-		async function createTranscript({ pills = false, floating = true, incremental = false, stickyScroll = false, options = {} }: { pills?: boolean; floating?: boolean; incremental?: boolean; stickyScroll?: boolean; options?: IChatListWidgetOptions } = {}) {
+		async function createTranscript({ pills = false, floating = true, incremental = false, stickyScroll = false, gutter = false, options = {} }: { pills?: boolean; floating?: boolean; incremental?: boolean; stickyScroll?: boolean; gutter?: boolean; options?: IChatListWidgetOptions } = {}) {
 			const result = createWidget({ stickyProgress: true, paddingBottom: 32, ...options }, configuration => {
 				configuration.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Draw);
 				configuration.setUserConfiguration(ChatConfiguration.IncrementalRendering, incremental);
@@ -3385,6 +3551,9 @@ suite('ChatListWidget', () => {
 				session.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
 			}
 			session.classList.toggle('chat-floating-persistent-content', floating);
+			// The prompt timeline marks its host this way while its gutter rail is mounted.
+			session.classList.toggle('prompt-timeline-host', gutter);
+			session.classList.toggle('prompt-timeline-with-gutter', gutter);
 			container.classList.add('interactive-list');
 			const inputPart = dom.append(session, dom.$('.interactive-input-part'));
 			inputPart.style.cssText = 'position: absolute; top: 300px; width: 500px; margin: 0;';
@@ -3513,6 +3682,23 @@ suite('ChatListWidget', () => {
 					});
 				});
 			}
+		}
+
+		for (const floating of [false, true]) {
+			test(`pinned progress lines up with its inline position beside the prompt timeline gutter (floating=${floating})`, async () => {
+				const { session, inputPart, widget, progress, sticky } = await createTranscript({ floating, gutter: true });
+				// The pinned progress is inset from the input part, which keeps its margin here.
+				inputPart.style.cssText = 'position: absolute; top: 300px; left: 0; right: 0;';
+				await waitForStableLayout(widget);
+				const left = () => progress.getBoundingClientRect().left - session.getBoundingClientRect().left;
+				const inline = { left: left(), inline: !!progress.closest('.chat-working-progress-anchor') };
+				widget.scrollTop = 0;
+				await waitForStableLayout(widget);
+				assert.deepStrictEqual({ inline, pinned: { left: left(), pinned: progress.parentElement === sticky } }, {
+					inline: { left: 24, inline: true },
+					pinned: { left: 24, pinned: true },
+				});
+			});
 		}
 
 		for (const layout of ['pills', 'no pills', 'regular input'] as const) {
@@ -3971,8 +4157,8 @@ suite('ChatListWidget', () => {
 	});
 
 	suite('persistent progress streaming', () => {
-		async function createStreamingProgress(fontSize: number, incrementalRendering: boolean, pendingKind?: ChatRequestQueueKind) {
-			const { disposables, model, viewModel, container, widget } = createWidget({ paddingBottom: 32 }, configurationService => {
+		async function createStreamingProgress(fontSize: number, incrementalRendering: boolean, pendingKind?: ChatRequestQueueKind, pixelRatio?: IPixelRatioMonitor) {
+			const { disposables, model, viewModel, container, widget } = createWidget({ paddingBottom: 32, pixelRatio }, configurationService => {
 				configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Draw);
 				configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, incrementalRendering);
 				configurationService.setUserConfiguration(ChatConfiguration.IncrementalRenderingBuffering, 'paragraph');
@@ -4241,6 +4427,45 @@ suite('ChatListWidget', () => {
 				progressRemoved: true,
 				renderingFinished: true,
 				finalText: true,
+			});
+		});
+
+		test('keeps the bottom progress on whole device pixels at a fractional device pixel ratio', async () => {
+			const pixelRatio = 1.5;
+			const { model, container, widget, request, progress, measure } = await createStreamingProgress(13, false, undefined, { value: pixelRatio, onDidChange: Event.None });
+			const rows = container.querySelector<HTMLElement>('.monaco-list-rows');
+			assert.ok(rows);
+			// Layout places an offset on a grid of 1/64 of a pixel.
+			const isWhole = (value: number) => Math.abs(value - Math.round(value)) < 1 / 32;
+			const before = measure();
+			const samples = [];
+			for (let index = 0; index < 6; index++) {
+				const text = `Streamed paragraph ${index}.`;
+				model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString(`\n\n${text}\n\n`) });
+				widget.refresh();
+				await retry(async () => assert.ok(container.textContent?.includes(text)), 10, 100);
+				await waitForStableLayout(widget);
+				const style = dom.getWindow(progress).getComputedStyle(progress);
+				samples.push({
+					scrolledToWholeDevicePixels: isWhole(widget.scrollTop * pixelRatio),
+					rowsOnWholeDevicePixels: isWhole((rows.getBoundingClientRect().top - container.getBoundingClientRect().top) * pixelRatio),
+					progressMoved: Math.abs(measure().progress - before.progress) >= 1 / 32,
+					// A transform is snapped to device pixels apart from the position it corrects.
+					progressTransformed: style.translate !== 'none' || style.transform !== 'none',
+				});
+			}
+			assert.deepStrictEqual({
+				scrolledBetweenDevicePixels: samples.some(sample => !sample.scrolledToWholeDevicePixels),
+				rowsOnWholeDevicePixels: samples.every(sample => sample.rowsOnWholeDevicePixels),
+				progressMoved: samples.some(sample => sample.progressMoved),
+				progressTransformed: samples.some(sample => sample.progressTransformed),
+				atBottom: widget.isScrolledToBottom,
+			}, {
+				scrolledBetweenDevicePixels: true,
+				rowsOnWholeDevicePixels: true,
+				progressMoved: false,
+				progressTransformed: false,
+				atBottom: true,
 			});
 		});
 	});

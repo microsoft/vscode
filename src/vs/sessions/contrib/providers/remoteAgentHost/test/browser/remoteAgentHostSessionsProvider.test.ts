@@ -80,7 +80,7 @@ import { getSessionCreationEnvironments } from '../../../../../../workbench/cont
 import { CloudSandboxSessionsProvider } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/cloudSandboxSessionsProvider.js';
 import { CloudSandboxTaskSessionsProvider, CLOUD_SANDBOX_TASK_PROVIDER_ID, createCloudSandboxTaskSession } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/cloudSandboxTaskSessionsProvider.js';
 import { CLOUD_SANDBOX_CREATION_PROVIDER_ID, COPILOT_PROVIDER_ID } from '../../../../../../workbench/contrib/sessions/providers/copilotChatSessions/common/copilotChatSessions.js';
-import { ProviderAutomationService } from '../../../../automations/browser/providerAutomationService.js';
+import { ProviderAutomationService } from '../../../../../../workbench/contrib/sessions/browser/automations/providerAutomationService.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IGitHubService } from '../../../../../../workbench/contrib/sessions/browser/github/githubService.js';
@@ -405,6 +405,11 @@ function createProvider(disposables: DisposableStore, connection: MockAgentConne
 			}
 			return resource;
 		},
+		unregisterSessionResource: backend => {
+			if (sessionResources.delete(backend)) {
+				sessionResourcesChanged.fire();
+			}
+		},
 		registerSessionResourceAlias: (resource, backend) => {
 			const previous = sessionResources.get(backend);
 			sessionResources.set(backend, resource);
@@ -568,6 +573,28 @@ suite('RemoteAgentHostSessionsProvider', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('preserves a failed protocol handshake as incompatible automation availability', () => {
+		const provider = createProvider(disposables, connection, { noConnection: true });
+		const snapshot = () => ({
+			state: provider.automations!.catalogueState.get(),
+			reason: provider.automations!.unavailableReasonCode!.get(),
+			canCreate: provider.automations!.canCreateAutomation.get(),
+		});
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.incompatible('Protocol version mismatch', ['1']));
+		const failedHandshake = snapshot();
+		provider.clearConnection();
+		const cleared = snapshot();
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.connecting);
+		const retrying = snapshot();
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
+		assert.deepStrictEqual({ failedHandshake, cleared, retrying, disconnected: snapshot() }, {
+			failedHandshake: { state: 'unavailable', reason: 'incompatible', canCreate: false },
+			cleared: { state: 'unavailable', reason: 'incompatible', canCreate: false },
+			retrying: { state: 'unavailable', reason: 'disconnected', canCreate: false },
+			disconnected: { state: 'unavailable', reason: 'disconnected', canCreate: false },
+		});
+	});
+
 	/** The sessions management service over `provider` alone, as a window registers it. */
 	function createManagementService(provider: ISessionsProvider): ISessionsManagementService {
 		const instantiationService = disposables.add(new TestInstantiationService());
@@ -591,7 +618,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		return disposables.add(instantiationService.createInstance(SessionsManagementService));
 	}
 
-	function createTaskCatalog(tasks: readonly ICloudSandboxTask[]) {
+	function createTaskCatalog(tasks: readonly ICloudSandboxTask[], discover: (taskId: string) => Promise<void> = async () => { }) {
 		class Runtime extends CloudSandboxSessionsProvider {
 			createCatalog(): CloudSandboxTaskSessionsProvider {
 				return this._instantiationService.createInstance(CloudSandboxTaskSessionsProvider);
@@ -608,7 +635,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		catalog.initialize({
 			accountKey: () => 'account',
 			resolve: async () => { throw new Error('Read-state changes must not acquire an execution.'); },
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover,
 		});
 		return { runtime, catalog, storage };
 	}
@@ -720,6 +747,30 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			observed: [rebound],
 			after: rebound,
 			secondAlias: secondAlias.toString(),
+		});
+	});
+
+	test('a Cloud task catalog looks up a task it does not list as the task is opened, but not as it is restored', async () => {
+		const older: ICloudSandboxTask = { taskId: 'older', name: 'Older', environmentId: 'env', sessionId: 'older-session' };
+		const discovered: string[] = [];
+		const { catalog } = createTaskCatalog([], async taskId => {
+			discovered.push(taskId);
+			if (taskId === older.taskId) {
+				catalog.setTasks([older]);
+			}
+		});
+		const resource = cloudSandboxTaskResource(older.taskId);
+
+		const resolved = {
+			restored: (await catalog.resolveSessionResource(resource, 'restore'))?.toString(),
+			missing: (await catalog.resolveSessionResource(cloudSandboxTaskResource('missing'), 'open'))?.toString(),
+			opened: (await catalog.resolveSessionResource(resource, 'open'))?.toString(),
+			openedAgain: (await catalog.resolveSessionResource(resource, 'open'))?.toString(),
+		};
+
+		assert.deepStrictEqual({ resolved, discovered }, {
+			resolved: { restored: undefined, missing: undefined, opened: resource.toString(), openedAgain: resource.toString() },
+			discovered: ['missing', 'older'],
 		});
 	});
 
@@ -941,7 +992,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		}, { read: [[false, false], [true, true]], subscriptions: [] });
 	});
 
-	test('rebinds a host-discovered session after its task binding is learned, preserving state and model targets', async () => {
+	test('rebinds a host-discovered session after its task binding is learned, preserving state and model targets, and links it to the task page', async () => {
 		const tasks = new Map<string, URI>();
 		const first = cloudSandboxTaskResource('first-task');
 		const second = cloudSandboxTaskResource('second-task');
@@ -966,6 +1017,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			resources: runtime.getSessions().map(session => session.resource.toString()),
 			replacements,
 			state: [rebound.title.get(), rebound.status.get(), rebound.isRead.get()],
+			webUrls: [previous.webUrl?.get()?.toString(), rebound.webUrl?.get()?.toString()],
 			backend: runtime.getBackendSessionResource(rebound.sessionId)?.toString(),
 			modelTarget: runtime.getModelsSnapshot(rebound.sessionId).modelTarget,
 			subscribed: [...connection.sessionSubscribeCounts],
@@ -973,6 +1025,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			resources: [first.toString(), second.toString()],
 			replacements: [[previous.resource.toString(), second.toString()]],
 			state: ['Host title', SessionStatus.NeedsInput, true],
+			webUrls: [undefined, 'https://github.com/copilot/tasks/second-task'],
 			backend: 'ahp-session:/second-session',
 			modelTarget: scheme,
 			subscribed: [],
@@ -995,7 +1048,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 		});
 		const resources = (sessions: readonly ISession[]) => sessions.map(session => session.resource.toString());
 		const events: { added: string[]; removed: string[]; changed: string[] }[] = [];
@@ -1072,7 +1125,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 		});
 		// The host discovers the session before its task binding is known: a legacy row
 		runtime.seedSessions([createSession('task-session', { provider: 'copilot', session: AgentSession.uri('ahp-session', 'task-session'), summary: 'Task' })]);
@@ -1118,7 +1171,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 		});
 		catalog.setTasks(tasks);
 		catalog.attach(tasks[0].taskId, runtime, tasks[0]);
@@ -1171,7 +1224,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			const catalog = disposables.add(runtime.createCatalog());
 			catalog.initialize({
 				accountKey: () => 'account', resolve: async () => runtime,
-				rename: async () => { }, archive: async () => { }, delete: async () => { },
+				rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 			});
 			catalog.attach(task.taskId, runtime, task);
 			const events: { added: number; changed: number; removed: number }[] = [];

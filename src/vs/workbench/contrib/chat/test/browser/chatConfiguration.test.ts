@@ -12,7 +12,7 @@ import { runWithFakedTimers } from '../../../../../base/test/common/virtualSched
 import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, getConfigurationExperimentName, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { ConfigurationMigration, ConfigurationMigrationWorkbenchContribution, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry } from '../../../../common/configuration.js';
-import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../common/constants.js';
+import { ChatAgentLocation, ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../common/constants.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { chatProgressConfigurationProperties, legacyChatThinkingConfigurationProperties } from '../../browser/chatProgressConfiguration.js';
@@ -26,6 +26,13 @@ import { copilotPolicyHelperConfigurationProperties } from '../../browser/copilo
 import { IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
 import { IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { testIWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { chatCustomizationsConfigurationMigrations, chatCustomizationsConfigurationProperties } from '../../browser/aiCustomization/chatCustomizations.contribution.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { IContext } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
+import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
+import { AICustomizationManagementCommands } from '../../common/aiCustomizationWorkspaceService.js';
+import { ChatViewId } from '../../browser/chat.js';
 
 const configurationProperties = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties();
 const registeredAgentSessionsSettings = [
@@ -46,6 +53,72 @@ const persistentProgressSetting = chatProgressConfigurationProperties[ChatConfig
 suite('Chat configuration', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('replaces customization location with a default-on chat input button setting', () => {
+		const setting = chatCustomizationsConfigurationProperties[ChatConfiguration.ChatCustomizationsShowInChatInput];
+		const legacySetting = chatCustomizationsConfigurationProperties['chat.customizations.location'];
+		assert.deepStrictEqual({
+			legacy: {
+				type: legacySetting.type,
+				scope: legacySetting.scope,
+				hasDeprecationMessage: !!legacySetting.deprecationMessage,
+				included: legacySetting.included,
+			},
+			type: setting.type,
+			default: setting.default,
+			scope: setting.scope,
+		}, {
+			legacy: {
+				type: 'string',
+				scope: ConfigurationScope.APPLICATION,
+				hasDeprecationMessage: true,
+				included: undefined,
+			},
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+		});
+	});
+
+	test('migrates explicit customization placements without overriding the new preference', async () => {
+		const migration = chatCustomizationsConfigurationMigrations.find(migration => migration.key === 'chat.customizations.location')!;
+		const removed = ['chat.customizations.location', { value: undefined }];
+		assert.deepStrictEqual({
+			application: migration.includeApplication,
+			placements: await Promise.all(['chatInput', 'chatToolbar', 'sidebar', 'sessionsHeader', 'auto', undefined, 'invalid'].map(value => migration.migrateFn(value, () => undefined))),
+			explicit: await Promise.all([true, false].map(value => migration.migrateFn('chatInput', (_key, target) => {
+				assert.strictEqual(target, ConfigurationTarget.APPLICATION);
+				return value;
+			}))),
+		}, {
+			application: true,
+			placements: [
+				[removed, [ChatConfiguration.ChatCustomizationsShowInChatInput, { value: true }]],
+				...[0, 1, 2].map(() => [removed, [ChatConfiguration.ChatCustomizationsShowInChatInput, { value: false }]]),
+				[removed], [removed], [removed],
+			],
+			explicit: [[removed], [removed]],
+		});
+	});
+
+	test('switches editor customizations between the input and toolbar while respecting AI visibility', () => {
+		assert.deepStrictEqual([true, false].flatMap(showInChatInput => [true, false].flatMap(aiEnabled => [true, false].map(isSessionsWindow => {
+			const values = new Map<string, boolean | string>([
+				[`config.${ChatConfiguration.ChatCustomizationsShowInChatInput}`, showInChatInput],
+				[ChatContextKeys.enabled.key, aiEnabled],
+				[ChatContextKeys.location.key, ChatAgentLocation.Chat],
+				[IsSessionsWindowContext.key, isSessionsWindow],
+				['view', ChatViewId],
+			]);
+			const context: IContext = { getValue: <T>(key: string) => values.get(key) as T | undefined };
+			return [MenuId.ChatExecute, MenuId.ViewTitle].map(menu =>
+				MenuRegistry.getMenuItems(menu).filter(isIMenuItem)
+					.some(item => item.command.id === AICustomizationManagementCommands.OpenEditor && item.when?.evaluate(context)));
+		}))), [
+			[false, false], [true, false], [false, false], [false, false],
+			[false, false], [false, true], [false, false], [false, false],
+		]);
+	});
 
 	test('defines a hidden machine-local policy helper with serializable removal', () => {
 		const setting = copilotPolicyHelperConfigurationProperties[AgentHostCopilotPolicyHelperSettingId];

@@ -93,5 +93,5 @@
 /* Animate in alongside the rest of the welcome content so it lands at the
  * same time as the workspace picker would have. */
 .new-chat-widget-container.revealed .no-agent-host-empty-state {
-	animation: chat-full-welcome-fade-in 0.35s ease 0.1s both;
+	animation: chat-full-welcome-fade-in 0.35s ease 0.1s backwards;
 }

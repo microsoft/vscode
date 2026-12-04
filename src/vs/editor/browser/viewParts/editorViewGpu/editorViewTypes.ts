@@ -14,8 +14,12 @@ export interface EditorViewConfig {
 	/** Newer than 0.0.2, which ignores it. */
 	fontWeight?: number | string;
 	lineHeight: number;
+	letterSpacing?: number;
 	fontLigatures?: boolean;
 	monospaceWidth?: number;
+	/** `fontInfo.spaceWidth`, which indentation and bracket guides at a visible column step by, as `IndentGuidesOverlay` places them. */
+	spaceWidth?: number;
+	monospaceOptimizations?: boolean;
 	/** Newer than 0.0.1, which ignores it. */
 	glyphCache?: 'runs' | 'characters';
 	/** Newer than 0.0.1, which always redraws in full. */
@@ -32,8 +36,11 @@ export interface EditorViewConfig {
 	spaceMarker?: string;
 	tabMarker?: string;
 	stopRenderingLineAfter?: number;
+	/** Newer than 0.0.3; defaults to rendering control-character badges. */
+	renderControlCharacters?: boolean;
 	gutterWidth?: number;
 	lineNumbersRight?: number;
+	lineNumbersLeft?: number;
 	foldingControlLeft?: number;
 	foldingControlWidth?: number;
 	foldingControlForeground?: number;
@@ -53,6 +60,7 @@ export interface EditorViewConfig {
 	lineHighlightBorder?: number;
 	lineHighlightWidth?: number;
 	highlightLines?: number[];
+	highlightWrappedLines?: boolean;
 	highlightContent?: boolean;
 	highlightMargin?: boolean;
 	cursors?: CursorInput[];
@@ -96,25 +104,73 @@ export interface TokenInput {
 	italic?: boolean;
 	underline?: boolean;
 	strikethrough?: boolean;
+	/** The underline and line-through color; omitted means `foreground`. */
+	decorationColor?: number;
+	/** CSS `text-decoration-style` of the underline and line-through; omitted means `'solid'`. */
+	decorationStyle?: 'solid' | 'dotted';
+	/** Takes no space and draws nothing, as text with `font-size: 0` or `display: none`. */
+	collapsed?: boolean;
+	/** CSS `font-family` when not the editor's. */
+	fontFamily?: string;
+	/** Font size in CSS px when not the editor's. */
+	fontSize?: number;
 }
 
 export interface LineInput {
 	text: string;
 	tokens?: TokenInput[];
 	gutterLabel?: string;
+	gutterLabelForeground?: number;
+	/** Where the label sits: from `lineNumbersLeft`, or (the default) up to `lineNumbersRight`. */
+	gutterLabelAlign?: 'left' | 'right';
 	continuesWithWrappedLine?: boolean;
 	fauxIndentLength?: number;
 	indentGuideCount?: number;
 	activeIndentGuideLevel?: number;
 	foldingControl?: FoldingControlInput;
+	/** Newer than 0.0.3, which ignores it. */
+	endLabels?: LineLabelInput[];
+	/** Ignored unless {@link EditorView.supportsInlineBoxes}. */
+	inlineBoxes?: InlineBoxInput[];
 }
 
-export type DecorationStrokeStyle = 'solid' | 'dotted' | 'dashed' | 'wavy';
+/**
+ * Space and a background around columns `[startColumn, endColumn)`, like a
+ * padded CSS inline element; with equal columns, only space (`width`).
+ */
+export interface InlineBoxInput {
+	startColumn: number;
+	endColumn: number;
+	paddingLeft?: number;
+	paddingRight?: number;
+	width?: number;
+	background?: number;
+	paddingTop?: number;
+	paddingBottom?: number;
+	radii?: [number, number, number, number];
+	verticalAlign?: 'baseline' | 'middle';
+	/** CSS px: top, right, bottom, left, outside the padding. */
+	borderWidths?: [number, number, number, number];
+	/** Paints the border solid; absent leaves only its space. */
+	borderColor?: number;
+}
+
+/** Text drawn after a line's last character; not part of its columns. */
+export interface LineLabelInput {
+	text: string;
+	foreground: number;
+	bold?: boolean;
+	italic?: boolean;
+	marginLeft?: number;
+	marginRight?: number;
+}
+
+export type DecorationStrokeStyle = 'solid' | 'dotted' | 'dashed' | 'wavy' | 'double';
 export type DecorationKindInput =
 	| { kind: 'background'; color: number }
 	| { kind: 'foreground'; color: number }
 	| { kind: 'underline'; color: number; style?: DecorationStrokeStyle; width?: number; inside?: boolean }
-	| { kind: 'border'; color: number; style?: Exclude<DecorationStrokeStyle, 'wavy'>; width?: number };
+	| { kind: 'border'; color: number; style?: Exclude<DecorationStrokeStyle, 'wavy' | 'double'>; width?: number };
 
 export interface DecorationInput extends SelectionInput {
 	id: number;
@@ -147,6 +203,8 @@ export type ModelDeltaInput =
 export interface VerticalLayoutInput {
 	paddingTop?: number;
 	whitespaces: { beforeLine: number; height: number }[];
+	/** Zero-based view lines with their own height in CSS px (special line heights). */
+	lineHeights?: { line: number; height: number }[];
 }
 
 /** Minimap paint settings; lengths are canvas pixels, as in `minimap.ts`. */
@@ -250,6 +308,13 @@ export interface EditorView {
 	 * renderer's WebGPU device. Absent in npm 0.0.1, and `false` on WebGL2.
 	 */
 	readonly supportsSurfaces?: boolean;
+	/**
+	 * The stroke styles decorations can use; a renderer rejects a batch with
+	 * another. Absent in npm 0.0.3 and older, which lack `'double'`.
+	 */
+	readonly decorationStrokeStyles?: readonly DecorationStrokeStyle[];
+	/** Lines' `inlineBoxes` take space and paint. Absent in npm 0.0.3 and older, which ignore them. */
+	readonly supportsInlineBoxes?: boolean;
 	attachSurface?(id: string, canvas: HTMLCanvasElement, width: number, height: number): void;
 	resizeSurface?(id: string, width: number, height: number): void;
 	detachSurface?(id: string): void;

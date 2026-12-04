@@ -265,8 +265,9 @@ export interface ITurnTokenTotal {
 }
 
 export interface IModelRoutedInfo {
+	/** The key of the router in its model id: its name, for a router in the host's folders. */
 	readonly router: string;
-	/** The router's display name, when its file gives one. */
+	/** What the router is shown as, when that is not {@link router}: its display name, or the name of a router a client registered. */
 	readonly routerLabel?: string;
 	/** The chosen route's name, when it has one. A chat stays on a named route by this name. */
 	readonly routeName?: string;

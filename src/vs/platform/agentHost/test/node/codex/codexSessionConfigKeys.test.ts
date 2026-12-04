@@ -10,7 +10,7 @@ import type { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { INativeEnvironmentService } from '../../../../../platform/environment/common/environment.js';
-import { CodexSessionConfigKey, collaborationModeKind, getCodexAutonomousSessionConfig, migrateCodexPermissionValues, narrowAdditionalDirectories, narrowApprovalPolicy, narrowBoolean, narrowCodexPermissionsPreset, narrowPersonality, narrowReasoningEffort, narrowReasoningSummary, narrowSandboxMode, narrowWebSearchMode, presetForResolvedPermissions, resolveCodexPermissions, resolveCodexPermissionsPreset } from '../../../node/codex/codexSessionConfigKeys.js';
+import { CodexSessionConfigKey, collaborationModeKind, getCodexAutonomousSessionConfig, migrateCodexPermissionValues, narrowAdditionalDirectories, narrowApprovalPolicy, narrowBoolean, narrowCodexPermissionsPreset, narrowPersonality, narrowReasoningEffort, narrowReasoningSummary, narrowSandboxMode, narrowWebSearchMode, presetForResolvedPermissions, resolveCodexPermissions, resolveCodexPermissionsPreset, restrictCodexPermissions } from '../../../node/codex/codexSessionConfigKeys.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
@@ -128,6 +128,23 @@ suite('codexSessionConfigKeys', () => {
 			fromPreset: { approvalPolicy: 'never', sandboxMode: 'danger-full-access', approvalsReviewer: 'user' },
 			fromLegacyKeys: { approvalPolicy: 'never', sandboxMode: 'read-only', approvalsReviewer: 'user' },
 			fromDefaults: { approvalPolicy: 'on-request', sandboxMode: 'workspace-write', approvalsReviewer: 'user' },
+		});
+	});
+
+	test('managed auto-approval restriction downgrades elevated permissions and preserves stricter ones', () => {
+		const restrict = (resolved: ReturnType<typeof resolveCodexPermissionsPreset>) => restrictCodexPermissions(resolved, true);
+		assert.deepStrictEqual({
+			unrestricted: restrictCodexPermissions(resolveCodexPermissionsPreset('full-access'), false),
+			fullAccess: restrict(resolveCodexPermissionsPreset('full-access')),
+			autoReview: restrict(resolveCodexPermissionsPreset('auto-review')),
+			readOnlyNever: restrict({ approvalPolicy: 'never', sandboxMode: 'read-only', approvalsReviewer: 'user' }),
+			untrusted: restrict({ approvalPolicy: 'untrusted', sandboxMode: 'danger-full-access', approvalsReviewer: 'auto_review' }),
+		}, {
+			unrestricted: { approvalPolicy: 'never', sandboxMode: 'danger-full-access', approvalsReviewer: 'user' },
+			fullAccess: { approvalPolicy: 'on-request', sandboxMode: 'workspace-write', approvalsReviewer: 'user' },
+			autoReview: { approvalPolicy: 'on-request', sandboxMode: 'workspace-write', approvalsReviewer: 'user' },
+			readOnlyNever: { approvalPolicy: 'never', sandboxMode: 'read-only', approvalsReviewer: 'user' },
+			untrusted: { approvalPolicy: 'untrusted', sandboxMode: 'workspace-write', approvalsReviewer: 'user' },
 		});
 	});
 

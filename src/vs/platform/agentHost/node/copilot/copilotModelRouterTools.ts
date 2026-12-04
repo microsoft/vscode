@@ -14,7 +14,7 @@ import { readAgentModelNoticesMeta } from '../../common/agentModelNotices.js';
 import { isAgentModelExperimental, readAgentModelPricingMeta } from '../../common/meta/agentModelMeta.js';
 import { isRoutableModel, modelContextSizes, modelRouterNameFromFileName, parseModelRouter, resolveModelRouter, supportedModelEfforts, type IModelRouterDiagnostic } from '../../common/modelRouter.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
-import type { IModelRouterFile } from './copilotModelRouterCatalog.js';
+import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
 
 export const CheckModelRouterToolName = 'check_model_router';
 
@@ -24,7 +24,7 @@ const checkModelRouterDescription = 'Check model router files (.model-router.yam
 export interface IModelRouterToolHost {
 	/** Read live, since the tool stays in sessions that started while routers were on. */
 	isEnabled(): boolean;
-	/** The routers found in the user's folders. */
+	/** The routers on this host: those in the user's folders, and those clients registered. */
 	listRouters(): Promise<readonly IModelRouterFile[]>;
 	/** The folders routers are read from. The tool checks no file outside them. */
 	readonly folders: readonly URI[];
@@ -42,7 +42,8 @@ interface ICheckedDiagnostic {
 /** Router files the check tool reports on, with what it found. */
 export interface IModelRouterCheck {
 	readonly name: string;
-	readonly path: string;
+	/** Absent for a router a client registered, which has no file on this host. */
+	readonly path?: string;
 	readonly valid: boolean;
 	readonly diagnostics: readonly ICheckedDiagnostic[];
 	readonly routes?: readonly { readonly route: number; readonly name?: string; readonly model: string; readonly matched: string; readonly effort?: string; readonly supportedEfforts: readonly string[]; readonly contextSize?: string; readonly retiring?: string }[];
@@ -102,15 +103,17 @@ async function checkFile(host: IModelRouterToolHost, uri: URI, models: readonly 
 
 async function checkRouter(host: IModelRouterToolHost, file: IModelRouterFile, models: readonly IAgentModelInfo[]): Promise<IModelRouterCheck> {
 	let content: string | undefined;
-	try {
-		content = await host.readFile(file.uri);
-	} catch {
-		// Report without line numbers.
+	if (file.uri) {
+		try {
+			content = await host.readFile(file.uri);
+		} catch {
+			// Report without line numbers.
+		}
 	}
 	return check(file.name, file.uri, file.router, file.diagnostics, models, content);
 }
 
-function check(name: string, uri: URI, router: IModelRouterFile['router'], parseDiagnostics: readonly IModelRouterDiagnostic[], models: readonly IAgentModelInfo[], content: string | undefined): IModelRouterCheck {
+function check(name: string, uri: URI | undefined, router: IModelRouterFile['router'], parseDiagnostics: readonly IModelRouterDiagnostic[], models: readonly IAgentModelInfo[], content: string | undefined): IModelRouterCheck {
 	const resolution = router ? resolveModelRouter(router, models) : undefined;
 	const diagnostics = [...parseDiagnostics, ...resolution?.diagnostics ?? []].map((diagnostic: IModelRouterDiagnostic) => ({
 		severity: diagnostic.severity,
@@ -119,7 +122,7 @@ function check(name: string, uri: URI, router: IModelRouterFile['router'], parse
 	}));
 	return {
 		name,
-		path: uri.fsPath,
+		...(uri ? { path: uri.fsPath } : {}),
 		valid: !!router,
 		diagnostics,
 		...(router && resolution ? {

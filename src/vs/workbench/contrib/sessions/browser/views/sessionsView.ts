@@ -47,6 +47,7 @@ import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { IWorkspaceFolderRepositories } from '../workspaceFolderRepositories.js';
 import { SessionsInScope } from '../sessionScope.js';
 import { SessionsWindowScopeController } from './sessionsWindowScopeController.js';
+import { SessionsWindowChats } from './sessionsWindowChats.js';
 import { getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
@@ -88,8 +89,6 @@ import { ISessionsListUndoService } from '../sessionsListUndoService.js';
 import { SessionsInboxScope } from './sessionsInboxScope.js';
 import { readPaneSessions } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
-import { ChatCustomizationsLocation, resolveChatCustomizationsLocation } from '../../../chat/common/customizationsLocation.js';
-import { ChatConfiguration } from '../../../chat/common/constants.js';
 
 const $ = DOM.$;
 export const SessionsViewId = 'sessions.workbench.view.sessionsView';
@@ -242,12 +241,11 @@ const SESSIONS_SECTION_MIN_HEIGHT = 120;
 const SESSIONS_HEADER_ELLIPSIS_MIN_WIDTH = 8;
 export type CustomizationsPresentation = 'hidden' | 'control' | 'treatment';
 
-export function getCustomizationsPresentation(phoneLayout: boolean, aiEnabled: boolean, aiHidden: boolean, navigationIncludesCustomizations: boolean, location: ChatCustomizationsLocation = 'auto'): CustomizationsPresentation {
+export function getCustomizationsPresentation(phoneLayout: boolean, aiEnabled: boolean, aiHidden: boolean, navigationIncludesCustomizations: boolean): CustomizationsPresentation {
 	if (phoneLayout || !aiEnabled || aiHidden) {
 		return 'hidden';
 	}
-	const resolved = resolveChatCustomizationsLocation(location, true, navigationIncludesCustomizations);
-	return resolved === 'sidebar' ? 'control' : resolved === 'sessionsHeader' ? 'treatment' : 'hidden';
+	return navigationIncludesCustomizations ? 'treatment' : 'control';
 }
 
 /** The Toggle Inbox action, which the view's title shows. */
@@ -363,10 +361,8 @@ export const SessionsViewFocusedContext = ContextKeyExpr.or(FocusedViewContext.i
 
 export const SessionsViewGroupingContext = new RawContextKey<string>('sessionsViewPane.grouping', SessionsGrouping.Workspace);
 export const SessionsViewSortingContext = new RawContextKey<string>('sessionsViewPane.sorting', SessionsSorting.Created);
-/** Whether the Chat view shows the shared sessions list, whose actions contribute to the title of the Chat view. */
-export const ChatViewSessionsListContext = new RawContextKey<boolean>('chatViewSessionsList', false);
 /** The `when` of the actions of the shared sessions list in the title of the Chat view. */
-export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatViewSessionsListContext, ChatContextKeys.enabled, ChatContextKeys.agentSessionsViewerVisible)!;
+export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatContextKeys.chatViewSessionsListTitle)!;
 export const SessionsViewCompactContext = new RawContextKey<boolean>('sessionsViewPane.compact', false);
 /** Whether Group by Workspace lists the custom groups and the workspaces under headers of their own, as the user chose. */
 export const SessionsViewSeparateGroupsAndWorkspacesContext = new RawContextKey<boolean>('sessionsViewPane.separateGroupsAndWorkspaces', DEFAULT_SEPARATE_GROUPS_AND_WORKSPACES);
@@ -422,8 +418,8 @@ export function renderSessionsHeader(
 	instantiationService: IInstantiationService,
 	contextKeyService: IContextKeyService,
 	disposables: DisposableStore,
-	onDidShowFilters?: () => void,
 	getGrouping: () => SessionsGrouping = () => SessionsGrouping.Workspace,
+	onDidShowFilters?: () => void,
 ): ISessionsHeaderElements {
 	const row = DOM.append(parent, $('.agent-sessions-header-row'));
 	const label = DOM.append(row, $('.agent-sessions-header-label'));
@@ -450,9 +446,7 @@ export function renderSessionsHeader(
 	return { row, label, actions, toolbar };
 }
 
-/** The Filter Sessions dropdown, which reports whenever it shows. */
 class SessionsFilterActionViewItem extends SubmenuEntryActionViewItem {
-
 	constructor(
 		action: SubmenuItemAction,
 		options: IDropdownMenuActionViewItemOptions | undefined,
@@ -473,7 +467,7 @@ class SessionsFilterActionViewItem extends SubmenuEntryActionViewItem {
 /** The options of the Sessions view. */
 export interface ISessionsViewOptions extends IViewPaneOptions {
 	/**
-	 * Whether the actions of the sessions header, such as New Session and Filter, show in the title of the view, as in an
+	 * Whether the actions of the sessions header, such as New Session and Grouping, show in the title of the view, as in an
 	 * editor window, rather than in a header row of its own.
 	 */
 	readonly headerInTitle?: boolean;
@@ -530,7 +524,6 @@ export class SessionsView extends ViewPane {
 	private readonly customizationsNavigationState: CustomizationsNavigationState;
 	private customizationsPresentation: CustomizationsPresentation = 'hidden';
 	private navigationShortcutsVisible = false;
-	private readonly customizationsLocation: IObservable<ChatCustomizationsLocation>;
 	private currentGrouping: SessionsGrouping | undefined;
 	private currentSorting: SessionsSorting = SessionsSorting.Created;
 	private currentInboxSorting: SessionsSorting = SessionsSorting.Updated;
@@ -571,6 +564,7 @@ export class SessionsView extends ViewPane {
 	private readonly quickChatsInTimeGrouping: boolean;
 	private readonly scoped: IObservable<boolean> | undefined;
 	private readonly windowScope: SessionsWindowScopeController;
+	private readonly windowChats: SessionsWindowChats;
 
 	constructor(
 		options: ISessionsViewOptions,
@@ -610,10 +604,10 @@ export class SessionsView extends ViewPane {
 		this.hideCustomizations = options.showCustomizations === false;
 		this.scoped = options.scoped;
 		this.windowScope = this._register(instantiationService.createInstance(SessionsWindowScopeController));
+		this.windowChats = this._register(instantiationService.createInstance(SessionsWindowChats));
 		this._mainWindowHost = getMainWindowHost(sessionHostService);
 		this.separateNavigation = observableConfigValue(SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING, false, configurationService);
 		this.customizationsAtBottom = observableConfigValue(SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, false, configurationService);
-		this.customizationsLocation = observableConfigValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation, 'auto', configurationService);
 		this.customizationsNavigationState = this._register(instantiationService.createInstance(CustomizationsNavigationState, this.customizationsNavigationVisible));
 		this.sessionsListRearrangeContext = SessionsListRearrangeContext.bindTo(this.scopedContextKeyService);
 		InSessionsViewContext.bindTo(this.scopedContextKeyService).set(true);
@@ -696,14 +690,18 @@ export class SessionsView extends ViewPane {
 	}
 
 	private createControls(parent: HTMLElement): void {
-		const scopesWindow = this.windowScope.scopesWindow;
+		const scopePickFixed = this.windowScope.scopePickFixed;
+		const phoneLayout = isPhoneLayout(this.layoutService);
+		const inboxScopeBar = this.windowScope.inboxBarEnabled;
 		const repositories = this.workspaceFolderRepositories;
 		const scope = new SessionsInScope(
-			derived(this, reader => this.scoped?.read(reader) && !scopesWindow.read(reader) ? repositories.folders.read(reader) : undefined),
+			derived(this, reader => this.scoped?.read(reader) && !scopePickFixed.read(reader) ? repositories.folders.read(reader) : undefined),
 			repositories.gitHubRepositories,
 			() => this.sessionsManagementService.getSessions(),
 			this.sessionsManagementService.onDidChangeSessions,
 			this.uriIdentityService.extUri,
+			repositories.workspaceFile,
+			repositories.previousWorkspaceFiles,
 		);
 		const sessionScope = scope.sessionIds;
 		const pendingSessionScope = derived(this, reader => {
@@ -723,13 +721,11 @@ export class SessionsView extends ViewPane {
 		// is hidden in favor of the mobile filter chip row + the (+) button in the
 		// MobileTitlebarPart. We still create the row container because the find
 		// widget mounts inside it.
-		const phoneLayout = isPhoneLayout(this.layoutService);
 		const navigationContainer = DOM.append(sessionsContent, $('.agent-sessions-navigation-container'));
 		const sessionsHeaderContainer = DOM.append(sessionsContent, $('.agent-sessions-header-container'));
 		const header = this.createSessionsHeader(sessionsHeaderContainer, phoneLayout, this._register(new DisposableStore()));
 		const topNoticesContainer = DOM.append(sessionsContent, $('.agent-sessions-top-notices'));
 
-		// Container for the tree's find widget (toggled by the toolbar's Find action)
 		const findWidgetContainer = this.findWidgetContainer = DOM.append(header.row, $('.agent-sessions-find-widget-container'));
 		findWidgetContainer.style.display = 'none';
 
@@ -792,8 +788,10 @@ export class SessionsView extends ViewPane {
 			scoped: this.scoped,
 			sessionScope,
 			pendingSessionScope,
-			scopeBar: scopesWindow,
-			scopePickFixed: this.windowScope.scopePickFixed,
+			scopeBar: scopePickFixed,
+			scopePickFixed,
+			windowChats: this.windowChats.state,
+			inboxScopeBar,
 			findWidgetContainer,
 			quickChatsInTimeGrouping: this.quickChatsInTimeGrouping,
 			inboxAutoAdvance: this.inboxAutoAdvance,
@@ -813,7 +811,7 @@ export class SessionsView extends ViewPane {
 			canOpenSession: session => this.sessionsService.canOpenSession(session),
 			offersWorktreeFilter: this.offersWorktreeFilter,
 			// A window about its own folders shows no chats without a workspace while it has a folder, outside Agents mode
-			listsQuickChats: derived(reader => scopesWindow.read(reader) || listsQuickChats.read(reader)),
+			listsQuickChats: derived(reader => scopePickFixed.read(reader) || listsQuickChats.read(reader)),
 			onChatOpen: (session, chat, preserveFocus, sideBySide) => {
 				const onOpened = () => {
 					if (isWeb && isPhoneLayout(this.layoutService)) {
@@ -848,13 +846,14 @@ export class SessionsView extends ViewPane {
 		const inboxScope = this._register(this.instantiationService.createInstance(SessionsInboxScope, inboxScopeContainer, sessionsControl.filters, scopeSessions,
 			derived(reader => scopeEnvironments.read(reader).environments),
 			derived(reader => scopeEnvironments.read(reader).localEnvironmentIds),
-			inInbox, this.windowScope.windowWorkspaces, this.windowScope.scopePickFixed));
+			inInbox, this.windowScope.windowWorkspaces, scopePickFixed));
 		this.windowScope.setScopeBarFilters(sessionsControl.filters);
-		this._register(autorun(reader => {
-			scopeChanged.read(reader);
+		const scopeVisible = derived(this, reader => {
 			const hidden = this.chatEntitlementService.sentimentObs.read(reader).hidden;
-			// The Inbox shows the bar wherever the pick can scope the window; in a folder window in Agents mode it is fixed there
-			if (inboxScope.setVisible(this.windowScope.barShown.read(reader) || (inInbox.read(reader) && this.windowScope.isScopeBarWindow.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled)))) {
+			return inInbox.read(reader) && inboxScopeBar.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled);
+		});
+		this._register(autorun(reader => {
+			if (inboxScope.setVisible(scopeVisible.read(reader))) {
 				sessionsControl.focus();
 			}
 		}));
@@ -907,27 +906,14 @@ export class SessionsView extends ViewPane {
 			show: notice => listNotification.show(notice),
 		}));
 
-		// Toggle header label/actions visibility when find widget opens/closes
-		this._register(sessionsControl.onDidChangeFindOpenState(open => {
-			this.isFindWidgetOpen = open;
-			findWidgetContainer.style.display = open ? '' : 'none';
-			this.updateHeaderLayout();
-		}));
-		// Close find widget on Escape
-		this._register(DOM.addDisposableListener(findWidgetContainer, 'keydown', (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
-				sessionsControl.closeFind();
-				e.stopPropagation();
-			}
-		}));
-
-		// Sync workspace group capped context key with persisted state
-		this.workspaceGroupCappedContextKey?.set(sessionsControl.isWorkspaceGroupCapped());
-
 		this.registerSessionFilters(sessionsControl);
 		this.registerScheduledFilter(sessionsControl);
 		this.registerArchivedFilter(sessionsControl);
 		this.registerResetFiltersAction();
+		this.bindFind(sessionsControl, findWidgetContainer);
+
+		// Sync workspace group capped context key with persisted state
+		this.workspaceGroupCappedContextKey?.set(sessionsControl.isWorkspaceGroupCapped());
 
 		// Refresh sessions when window gets focus to compensate for missing events: while the list shows, else as it shows
 		let refreshWhenVisible = false;
@@ -1080,7 +1066,7 @@ export class SessionsView extends ViewPane {
 	}
 
 	private createSessionsHeader(parent: HTMLElement, phoneLayout: boolean, disposables: DisposableStore): ISessionsHeaderElements {
-		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.sessionsControl?.reportFilterMenuShown(), () => this.grouping);
+		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.grouping, () => this.sessionsControl?.reportFilterMenuShown());
 		this.sessionsHeaders.add(header);
 		disposables.add(toDisposable(() => this.sessionsHeaders.delete(header)));
 		this.updateHeaderLayout();
@@ -1112,14 +1098,13 @@ export class SessionsView extends ViewPane {
 		const navigation = this.separateNavigation.read(reader);
 		const navigationIncludesCustomizations = navigation && !this.customizationsAtBottom.read(reader);
 		this.updateCustomizationsPresentation(
-			this.hideCustomizations ? 'hidden' : getCustomizationsPresentation(phone, enabled, hidden, navigationIncludesCustomizations, this.customizationsLocation.read(reader)),
+			this.hideCustomizations ? 'hidden' : getCustomizationsPresentation(phone, enabled, hidden, navigationIncludesCustomizations),
 			navigation && !phone && enabled && !hidden,
 		);
 	}
 
 	private updateCustomizationsPresentation(presentation: CustomizationsPresentation, navigationShortcutsVisible = presentation === 'treatment'): void {
-		const compact = this.configurationService.getValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation) === 'sidebar';
-		if (this.customizationsPresentation === presentation && this.navigationShortcutsVisible === navigationShortcutsVisible && (presentation !== 'control' || this._customizationsWidget?.compact === compact)) {
+		if (this.customizationsPresentation === presentation && this.navigationShortcutsVisible === navigationShortcutsVisible) {
 			return;
 		}
 
@@ -1190,7 +1175,6 @@ export class SessionsView extends ViewPane {
 		store.add(toDisposable(() => customizationsSection.remove()));
 		const customizationsSizeChange = store.add(new Emitter<void>());
 		const customizationsWidget = this._customizationsWidget = store.add(this.instantiationService.createInstance(AICustomizationShortcutsWidget, customizationsSection, {
-			compact: this.configurationService.getValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation) === 'sidebar',
 			onDidChangeLayout: () => {
 				customizationsSizeChange.fire();
 				this.layoutSidebarSplitView();
@@ -1273,7 +1257,7 @@ export class SessionsView extends ViewPane {
 		}));
 	}
 
-	private registerSessionFilters(sessionsControl: SessionsList): void {
+	private registerSessionFilters(sessionsControl: SessionsList) {
 		// The Worktrees filter, where worktree grouping is offered, whose picked folder opens a session of it once allowed to, as
 		// a click in the list does
 		const worktreeOpener = this._register(this.instantiationService.createInstance(SessionsWorktreeOpener,
@@ -1313,9 +1297,11 @@ export class SessionsView extends ViewPane {
 					environmentLabels.set(environment.id, environment.label);
 				}
 			}
-			const environmentPickedByBar = this.grouping === SessionsGrouping.Inbox || this.windowScope.barShown.read(reader);
+			const environmentPickedByBar = sessionsControl.ignoresEnvironmentExclusions(reader);
+			// Inbox without its bar ignores the bar's environment as well, so it includes every environment
+			const barEnvironment = sessionsControl.appliesScopeBarPick(reader) ? sessionsControl.filters.inboxScope.environment : undefined;
 			const isEnvironmentIncluded = (id: string) => environmentPickedByBar
-				? !sessionsControl.filters.inboxScope.environment || sessionsControl.filters.inboxScope.environment.id === id
+				? !barEnvironment || barEnvironment.id === id
 				: !sessionsControl.filters.isExcluded({ kind: 'environment', id });
 			const includedEnvironments = [...environmentLabels].filter(([id]) => isEnvironmentIncluded(id));
 			const selectedWorktree = sessionsControl.filters.getSelectedWorktree(new Set(options.filter(option => option.filter.kind === 'worktree').map(option => option.filter.id)));
@@ -1331,17 +1317,13 @@ export class SessionsView extends ViewPane {
 		});
 		this._register(autorun(reader => {
 			const { options, emptySourcesTitle } = menuState.read(reader);
-			// Not while the scope bar shows in every grouping: its environment picker replaces it. A fixed pick without the
-			// bar keeps it.
-			if (!this.windowScope.barShown.read(reader)) {
-				reader.store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
-					submenu: Menus.SessionsViewEnvironment,
-					title: localize('environment', "Environment"),
-					when: SessionsViewGroupingContext.notEqualsTo(SessionsGrouping.Inbox),
-					group: '2_filters',
-					order: 0,
-				}));
-			}
+			reader.store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
+				submenu: Menus.SessionsViewEnvironment,
+				title: localize('environment', "Environment"),
+				when: SessionsViewGroupingContext.notEqualsTo(SessionsGrouping.Inbox),
+				group: '2_filters',
+				order: 0,
+			}));
 			// Only while sessions work in worktrees: the sessions of all folders, or of one
 			if (options.some(option => option.filter.kind === 'worktree')) {
 				reader.store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
@@ -1405,6 +1387,25 @@ export class SessionsView extends ViewPane {
 						}
 					}
 				}));
+			}
+		}));
+		return menuState;
+	}
+
+	private bindFind(sessionsControl: SessionsList, findWidgetContainer: HTMLElement): void {
+		// Toggle header label/actions visibility when find widget opens/closes
+		this._register(sessionsControl.onDidChangeFindOpenState(open => {
+			this.isFindWidgetOpen = open;
+			findWidgetContainer.style.display = open ? '' : 'none';
+			this.updateHeaderLayout();
+			// The header row's height changes with Find, e.g. it shows only while Find is open when the header is in the view title
+			this.layoutSidebarSplitView();
+		}));
+		// Close find widget on Escape
+		this._register(DOM.addDisposableListener(findWidgetContainer, 'keydown', (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				sessionsControl.closeFind();
+				e.stopPropagation();
 			}
 		}));
 	}
@@ -1571,14 +1572,16 @@ export class SessionsView extends ViewPane {
 		this.sessionsControl?.refresh();
 	}
 
-	openFind(): void {
+	openFind(initialPattern?: string): void {
+		if (!this.sessionsControl) {
+			return;
+		}
 		this.isFindWidgetOpen = true;
 		if (this.findWidgetContainer) {
-			// Show container before opening find so the widget can be focused
 			this.findWidgetContainer.style.display = '';
 		}
 		this.updateHeaderLayout();
-		this.sessionsControl?.openFind();
+		this.sessionsControl.openFind(initialPattern);
 	}
 
 	private updateHeaderLayout(): void {
@@ -1590,7 +1593,6 @@ export class SessionsView extends ViewPane {
 			}
 			header.label.textContent = inbox ? localize('inboxHeader', "Inbox") : localize('sessionsHeader', "Sessions");
 			if (this.headerInTitle) {
-				// The title shows the label and the actions; the row only shows the find widget while it is open, at its full width
 				header.row.style.display = this.isFindWidgetOpen ? '' : 'none';
 				header.label.style.display = this.isFindWidgetOpen ? 'none' : '';
 				header.actions.style.display = this.isFindWidgetOpen ? 'none' : '';

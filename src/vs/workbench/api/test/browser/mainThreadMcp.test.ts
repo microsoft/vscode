@@ -24,7 +24,6 @@ import { IAllowedMcpServersService, mcpAccessConfig, mcpAllowedServersConfig, mc
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
 import { StorageScope } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
-import { IWorkbenchMcpGatewayService } from '../../../contrib/mcp/common/mcpGatewayService.js';
 import { IMcpHostDelegate, IMcpRegistry } from '../../../contrib/mcp/common/mcpRegistryTypes.js';
 import { McpCollectionDefinition, McpCollectionSortOrder, McpConnectionState, McpServerDefinition, McpServerLaunch, McpServerTransportType, McpServerTrust, mcpOAuthClientSecretStorageKey } from '../../../contrib/mcp/common/mcpTypes.js';
 import { mcpEnterpriseManagedAuthIdpSection } from '../../../contrib/mcp/common/mcpConfiguration.js';
@@ -54,7 +53,6 @@ function createMainThreadMcp(disposables: Pick<DisposableStore, 'add'>, proxy: P
 	services.stub(IExtensionService, new TestExtensionService());
 	services.stub(IContextKeyService, {});
 	services.stub(ITelemetryService, {});
-	services.stub(IWorkbenchMcpGatewayService, {});
 	services.stub(IConfigurationService, {});
 	services.stub(ISecretStorageService, {});
 	services.stub(IAllowedMcpServersService, {

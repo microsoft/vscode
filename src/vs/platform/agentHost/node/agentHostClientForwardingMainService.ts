@@ -5,6 +5,7 @@
 
 import { Socket } from 'net';
 import { encodeBase64, VSBuffer } from '../../../base/common/buffer.js';
+import { getErrorMessage } from '../../../base/common/errors.js';
 import { Emitter } from '../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
@@ -13,7 +14,7 @@ import { ILogService } from '../../log/common/log.js';
 import { getResolvedShellEnv } from '../../shell/node/shellEnv.js';
 import type { IAgentHostClientForwardingMainService, IClientAgents } from '../common/agentHostClientForwardingMainService.js';
 import type { ClientForwardingSocket, ClientGitConfig, ClientGitCredentialOperation, ClientGpgKeys } from '../common/clientForwardingProtocol.js';
-import { findHostGpgAgent, findHostSshAgent, IClientForwardingHost, NodeClientForwardingHost } from './clientForwardingHost.js';
+import { findHostGpgAgent, findHostSshAgent, IClientForwardingHost, IClientForwardingHostConnection, IHostGpgAgent, NodeClientForwardingHost } from './clientForwardingHost.js';
 import { readClientGitConfig } from './clientGitConfig.js';
 
 /**
@@ -31,6 +32,10 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 
 	private readonly _connections = new Map<string, Socket>();
 	private _host: Promise<IClientForwardingHost> | undefined;
+	/** The agents last logged, so a change is logged once. */
+	private _loggedAgents: string | undefined;
+	/** Why starting or connecting to each agent or getting a Git credential last failed, so each reason is logged once until it succeeds. */
+	private readonly _failures = new Map<ClientForwardingSocket | 'git-credential', string>();
 
 	constructor(
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
@@ -64,11 +69,57 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 	async describe(): Promise<IClientAgents> {
 		const host = await this._getHost();
 		const [sshAgent, gpgAgent] = await Promise.all([findHostSshAgent(host), findHostGpgAgent(host)]);
+		this._logAgents(host, sshAgent, gpgAgent);
 		if (gpgAgent) {
-			// Updates the terminal the agent shows its passphrase prompt in, like Dev Containers.
-			await host.run('gpg-connect-agent', ['updatestartuptty', '/bye']).catch(() => undefined);
+			await Promise.all([
+				// Updates the terminal the agent shows its passphrase prompt in, like Dev Containers.
+				host.run('gpg-connect-agent', ['updatestartuptty', '/bye']).catch(() => undefined),
+				gpgAgent.usesKeyboxd && this._startKeyboxd(host),
+			]);
 		}
 		return { sshAgent: !!sshAgent, gpgAgent: !!gpgAgent, keyboxd: !!gpgAgent?.usesKeyboxd };
+	}
+
+	/**
+	 * Starts keyboxd, which forwarded connections cannot start on demand, before its socket is forwarded, like Dev
+	 * Containers. Otherwise GnuPG where it is forwarded finds none of this machine's public keys.
+	 */
+	private async _startKeyboxd(host: IClientForwardingHost): Promise<void> {
+		let failure: string | undefined;
+		try {
+			// What `gpgconf --launch keyboxd` runs after its configuration check.
+			const result = await host.run('gpg-connect-agent', ['--keyboxd', '/bye']);
+			const stderr = result?.stderr.toString().trim();
+			failure = !result ? 'gpg-connect-agent is not installed'
+				: result.code !== 0 ? `gpg-connect-agent --keyboxd failed with exit code ${result.code}${stderr ? `: ${stderr}` : ''}`
+					: undefined;
+		} catch (error) {
+			failure = getErrorMessage(error);
+		}
+		if (failure) {
+			this._logFailure('keyboxd', `Failed to start the keyboxd to forward: ${failure}`);
+		}
+	}
+
+	/** Logs the agents this machine forwards when they change, as a missing one only shows as missing keys where it is forwarded. */
+	private _logAgents(host: IClientForwardingHost, sshAgent: string | undefined, gpgAgent: IHostGpgAgent | undefined): void {
+		const ssh = !sshAgent ? `none, as SSH_AUTH_SOCK is not set${host.platform === 'win32' ? ' and the Windows OpenSSH agent is not running' : ''}`
+			: sshAgent === host.environment.SSH_AUTH_SOCK ? `${sshAgent} (SSH_AUTH_SOCK)`
+				: `${sshAgent} (the Windows OpenSSH agent)`;
+		const gpg = gpgAgent ? `${gpgAgent.extraSocket}${gpgAgent.usesKeyboxd ? ' with keyboxd' : ''}` : 'none, as gpgconf found no GnuPG agent';
+		const message = `[AgentHostClientForwarding] SSH agent to forward: ${ssh}. GPG agent to forward: ${gpg}.`;
+		if (message !== this._loggedAgents) {
+			this._loggedAgents = message;
+			this._logService.info(message);
+		}
+	}
+
+	/** Logs why starting or connecting to an agent or getting a Git credential failed, once until the reason changes or it succeeds. */
+	private _logFailure(kind: ClientForwardingSocket | 'git-credential', reason: string, level: 'info' | 'warn' = 'warn'): void {
+		if (this._failures.get(kind) !== reason) {
+			this._failures.set(kind, reason);
+			this._logService[level](`[AgentHostClientForwarding] ${reason}`);
+		}
 	}
 
 	async open(id: string, name: ClientForwardingSocket): Promise<void> {
@@ -80,9 +131,19 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 			: name === 'gpg-agent' ? (await findHostGpgAgent(host))?.extraSocket
 				: (await findHostGpgAgent(host))?.keyboxdSocket;
 		if (!path) {
-			throw new Error(`No ${name} on this machine`);
+			this._logFailure(name, `No ${name} on this machine to connect to.`);
+			// Named like Node.js's errors, as only the message reaches the agent host, which reports why connecting failed.
+			throw new Error(`ENOENT: no ${name} on this machine`);
 		}
-		const { socket, skip } = await host.connect(path);
+		let connection: IClientForwardingHostConnection;
+		try {
+			connection = await host.connect(path);
+		} catch (error) {
+			this._logFailure(name, `Failed to connect to the ${name} at ${path}: ${getErrorMessage(error)}`);
+			throw error;
+		}
+		this._failures.delete(name);
+		const { socket, skip } = connection;
 		if (this._connections.has(id) || this._store.isDisposed) {
 			socket.destroy();
 			throw new Error('The connection is already open');
@@ -124,14 +185,20 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 		// Credential managers may still show their own sign-in, like for the Dev Containers credential helper.
 		const result = await host.run('git', ['credential', command], { stdin: input, environment: { GIT_TERMINAL_PROMPT: '0' } });
 		if (result?.code === 0) {
+			this._failures.delete('git-credential');
 			return result.stdout.toString();
 		}
+		// What Git and its credential helpers reported, e.g., why a credential manager found nothing.
+		const stderr = result?.stderr.toString().trim();
 		// Git fails with this (non-localized) message when it found no credential, as it may not prompt.
-		if (operation === 'get' && result?.stderr.toString().includes('terminal prompts disabled')) {
+		if (operation === 'get' && stderr?.includes('terminal prompts disabled')) {
+			this._logFailure('git-credential', `Git found no credential to forward: ${stderr}`, 'info');
 			return '';
 		}
+		const message = result ? `git credential ${command} failed with exit code ${result.code}` : 'Git is not installed';
+		this._logFailure('git-credential', `${message}${stderr ? `: ${stderr}` : ''}`);
 		// Without Git's output, which may name the repository. The agent host's Git asks its other helpers or the user.
-		throw new Error(result ? `git credential ${command} failed with exit code ${result.code}` : 'Git is not installed');
+		throw new Error(result ? message : `ENOENT: ${message}`);
 	}
 
 	async gpgKeys(): Promise<ClientGpgKeys> {

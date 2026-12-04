@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { constObservable, IObservable } from '../../../../base/common/observable.js';
+import { IObservable } from '../../../../base/common/observable.js';
 import type { ResolveSessionConfigResult } from '../../../../platform/agentHost/common/state/protocol/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
@@ -16,14 +16,12 @@ export const SESSIONS_SEND_LATER_ENABLED_SETTING = 'sessions.sendLater.enabled';
 export const SESSIONS_WORKSPACES_ENABLED_SETTING = 'sessions.workspaces.enabled';
 
 /**
- * Whether the Agents window offers workspaces. Workspaces are Insiders only: Stable never offers them, also when
- * {@link SESSIONS_WORKSPACES_ENABLED_SETTING}, which Stable does not register, is written into settings.json by hand.
- * Elsewhere they follow that setting. Read workspaces' enablement only through this.
+ * Whether the Agents window offers workspaces, following {@link SESSIONS_WORKSPACES_ENABLED_SETTING} in every quality.
+ * Like the setting's registered default, they are on by default except in Stable, where an experiment can turn them on.
+ * Read workspaces' enablement only through this.
  */
 export function observableSessionWorkspacesEnabled(configurationService: IConfigurationService, productService: IProductService): IObservable<boolean> {
-	return productService.quality === 'stable'
-		? constObservable(false)
-		: observableConfigValue(SESSIONS_WORKSPACES_ENABLED_SETTING, false, configurationService);
+	return observableConfigValue(SESSIONS_WORKSPACES_ENABLED_SETTING, productService.quality !== 'stable', configurationService);
 }
 
 export const SESSIONS_CHAT_TABS_SETTING = 'sessions.showChatTabs';
@@ -58,7 +56,12 @@ export const SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING = 'sessions.list.grou
 
 export const SESSIONS_LIST_INBOX_ENABLED_SETTING = 'sessions.list.inboxEnabled';
 
+/** Whether Inbox Mode shows the workspace and environment filters above the Sessions list, whose pick then narrows Inbox. */
+export const SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING = 'sessions.list.inboxWorkspacesFilter.enabled';
+
 export const SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING = 'sessions.list.inboxAutoAdvance';
+
+export const SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING = 'sessions.list.inboxHighPriority.enabled';
 
 /** How attention priority combines with recency when Inbox rows are sorted by update time. */
 export const SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING = 'sessions.list.inboxPriorityOrder';
