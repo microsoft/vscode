@@ -7758,7 +7758,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 			const intended = inputModel.intendedModel;
 			return intended && intended.modelId !== state?.selectedModel?.identifier && chatModel.getRequests().length
-				? this._createModelSelection(intended.modelId, intended.configuration)
+				? this._createModelSelection(intended.modelId, intended.configuration, this._getChatModelVendor(sessionResource))
 				: undefined;
 		};
 		let initialDraft = hasLocalDraft ? this._inputStateToDraft(sessionResource, initialInputState) : undefined;
@@ -7871,12 +7871,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			partialState.selectedModel = state.selectedModel;
 			partialState.modelConfiguration = state.modelConfiguration;
 		} else {
-			// The draft names a model that is not offered for now. When it is the model the chat is meant to run on, the
-			// input is told so, and keeps waiting for it: told nothing, it takes the model it shows meanwhile for the draft's.
+			// The draft names a model that is not offered for now. When it is the model the chat is meant to run on, and the
+			// input shows another in its place, the input is told so, and keeps waiting for it: told nothing, it takes the
+			// model it shows meanwhile for the draft's. An input that still holds the chat's model keeps it, and its settings.
 			const intended = inputModel.intendedModel;
-			if (intended?.model && intended.modelId === this._toLanguageModelId(sessionResource, draft.model?.id)) {
+			if (intended?.model && intended.modelId === this._toLanguageModelId(sessionResource, draft.model?.id) && inputModel.state.get()?.selectedModel?.identifier !== intended.modelId) {
 				partialState.selectedModel = intended.model;
-				partialState.modelConfiguration = intended.configuration;
+				partialState.modelConfiguration = draft.model?.config ?? intended.configuration;
+				partialState.modelConfigurationIsTransient = intended.configurationIsTransient;
 			}
 		}
 		inputModel.setState(partialState);
@@ -7947,8 +7949,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return false;
 	}
 
-	private _createModelSelection(languageModelIdentifier: string | undefined, modelConfiguration: Record<string, unknown> | undefined): ModelSelection | undefined {
-		const rawModelId = this._extractRawModelId(languageModelIdentifier);
+	/** @param chatVendor The model vendor of the chat the selection is for, which names its model also while that model is not offered. */
+	private _createModelSelection(languageModelIdentifier: string | undefined, modelConfiguration: Record<string, unknown> | undefined, chatVendor?: string): ModelSelection | undefined {
+		const rawModelId = this._extractRawModelId(languageModelIdentifier, chatVendor);
 		if (!rawModelId) {
 			return undefined;
 		}
@@ -8038,11 +8041,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * A foreign extension-host identifier (`${vendor}/${id}`) resolves to the
 	 * same model as this host publishes it, or `undefined` when it offers none.
 	 */
-	private _extractRawModelId(languageModelIdentifier: string | undefined): string | undefined {
+	private _extractRawModelId(languageModelIdentifier: string | undefined, chatVendor?: string): string | undefined {
 		if (!languageModelIdentifier) {
 			return undefined;
 		}
-		const vendors = [this._config.sessionType, ...this._config.modelIdentifierAliases ?? []];
+		const vendors = [this._config.sessionType, ...this._config.modelIdentifierAliases ?? [], ...(chatVendor ? [chatVendor] : [])];
 		for (const vendor of vendors) {
 			const prefix = vendor + ':';
 			if (languageModelIdentifier.startsWith(prefix)) {
