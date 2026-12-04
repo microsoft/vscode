@@ -281,12 +281,13 @@ export class ChatInputModelSelectionController extends Disposable {
 		if (!defaultModel) {
 			return;
 		}
+		// `chat.defaultModel` claims new conversations only. A conversation with history that is
+		// waiting for its own model is shown the default as a stand-in, so that model is reclaimed.
+		const standsIn = !this._runtime.isEmpty() && this.isAwaitingRememberedModel();
 		// A pending request keeps its reason: this default is only standing in until its model lands.
-		// `chat.defaultModel` claims new conversations only. On one with history it stands in for a
-		// model the pool does not offer right now, and must not keep that model from being reclaimed.
 		const reason = this.hasPendingProgrammaticSelection()
 			? this._selectionReason
-			: (configuredModel && this._runtime.isEmpty() ? ModelSelectionReason.ConfiguredDefault : ModelSelectionReason.FirstAvailable);
+			: (configuredModel && !standsIn ? ModelSelectionReason.ConfiguredDefault : ModelSelectionReason.FirstAvailable);
 		this._applyModel(defaultModel, reason);
 	}
 

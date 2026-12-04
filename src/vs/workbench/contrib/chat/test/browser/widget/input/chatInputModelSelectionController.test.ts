@@ -893,6 +893,36 @@ suite('ChatInputModelSelectionController', () => {
 		]);
 	});
 
+	test('a conversation does not return to an inherited model that chat.defaultModel replaced before its first request', () => {
+		const modelChanges = disposables.add(new Emitter<string>());
+		const inherited = model('test/inherited');
+		const configured = model('test/configured');
+		const laterConfigured = model('test/later-configured');
+		const state: IRuntimeState = {
+			models: [inherited, configured, laterConfigured],
+			sessionType: 'test',
+			configuredModel: configured.metadata.id,
+		};
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, [])));
+
+		controller.beginConversationSwitch();
+		controller.syncFromConversationState(inherited, undefined, 'test', 'chat:one');
+		controller.applyConfiguredDefault();
+		const firstRequestOn = controller.currentModel.get()?.identifier;
+		// The conversation now has history, the setting names another model, and its model leaves.
+		state.isEmpty = false;
+		state.configuredModel = laterConfigured.metadata.id;
+		state.models = [inherited, laterConfigured];
+		modelChanges.fire('configured-gone');
+		modelChanges.fire('later-refresh');
+
+		assert.deepStrictEqual({ firstRequestOn, current: controller.currentModel.get()?.identifier, reason: controller.selectionReason }, {
+			firstRequestOn: configured.identifier,
+			current: laterConfigured.identifier,
+			reason: ModelSelectionReason.ConfiguredDefault,
+		});
+	});
+
 	test('applies a fallback while the configured default loads, then upgrades it', () => {
 		const byok = model('openai/byok');
 		const configured = model('copilot/configured');
