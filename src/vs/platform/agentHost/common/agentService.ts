@@ -1473,6 +1473,8 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	openTcpConnection?(target: { host: string; port: number }): Promise<IAgentHostTcpConnection>;
 
 	readonly connectionAvailable?: IObservable<boolean>;
+	/** Fires once a lost connection is restored, whether the host then replayed what was missed or sent its state anew. */
+	readonly onDidReconnect?: Event<void>;
 	readonly artifactIntegrationTransport?: IArtifactIntegrationTransport;
 	dispatchBackgroundChatAction?(chat: string, action: ArtifactChatAction): Promise<void>;
 	/**
