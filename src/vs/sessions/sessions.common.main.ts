@@ -281,7 +281,6 @@ import '../workbench/contrib/inlineCompletions/browser/renameSymbolTrackerServic
 import '../workbench/contrib/search/browser/searchQuickAccess.contribution.js';
 
 // Search Editor
-import '../workbench/contrib/searchEditor/browser/searchEditor.contribution.js';
 import '../workbench/contrib/search/browser/search.common.contribution.js';
 import './contrib/search/browser/search.contribution.js';
 

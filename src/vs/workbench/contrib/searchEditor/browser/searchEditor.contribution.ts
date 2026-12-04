@@ -104,16 +104,12 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 //#endregion
 
 //#region Editor Descriptior
-Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
-	EditorPaneDescriptor.create(
-		SearchEditor,
-		SearchEditor.ID,
-		localize('searchEditor', "Search Editor")
-	),
-	[
-		new SyncDescriptor(SearchEditorInput)
-	]
-);
+export function registerSearchEditorPane(pane: typeof SearchEditor = SearchEditor): void {
+	Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+		EditorPaneDescriptor.create(pane, SearchEditor.ID, localize('searchEditor', "Search Editor")),
+		[new SyncDescriptor(SearchEditorInput)]
+	);
+}
 //#endregion
 
 //#region Startup Contribution

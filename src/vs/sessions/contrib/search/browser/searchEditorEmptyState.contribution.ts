@@ -25,6 +25,9 @@ import { NEW_FILE_TAB_COMMAND_ID } from '../../../../workbench/contrib/sessions/
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { EmptyFileEditorInput } from '../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
+import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
+import { InSessionsChatSearch } from './chatSearchWidget.js';
+import { SessionsSearchEditor } from './sessionsSearchEditor.js';
 
 export const RUN_EMPTY_SEARCH_COMMAND_ID = 'sessions.searchEditor.runSearch';
 
@@ -88,7 +91,7 @@ registerAction2(class extends Action2 {
 			icon: searchViewIcon,
 			keybinding: {
 				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyR,
-				when: InSearchEditor,
+				when: ContextKeyExpr.or(InSearchEditor, InSessionsChatSearch),
 				weight: KeybindingWeight.SessionsContrib,
 			},
 			menu: { id: AgentsWindowMenus.EmptySearchEditorActions, group: 'navigation', order: 1 },
@@ -100,7 +103,9 @@ registerAction2(class extends Action2 {
 		const pane = control
 			? editorService.visibleEditorPanes.find(pane => pane instanceof SearchEditor && pane.getControl() === control)
 			: editorService.activeEditorPane;
-		if (pane instanceof SearchEditor) {
+		if (pane instanceof SessionsSearchEditor) {
+			await pane.runSearch();
+		} else if (pane instanceof SearchEditor) {
 			await pane.triggerSearch({ resetCursor: false });
 		}
 	}

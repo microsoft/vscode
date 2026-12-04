@@ -294,7 +294,8 @@ import './contrib/search/browser/search.contribution.js';
 import './contrib/search/browser/searchView.js';
 
 // Search Editor
-import './contrib/searchEditor/browser/searchEditor.contribution.js';
+import { registerSearchEditorPane } from './contrib/searchEditor/browser/searchEditor.contribution.js';
+registerSearchEditorPane();
 
 // Sash
 import './contrib/sash/browser/sash.contribution.js';

@@ -3676,6 +3676,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	}
 
 	reveal(item: ChatTreeItem, relativeTop?: number): void {
+		// A just-loaded history row can reach the view model before its accumulated list refresh.
+		if (this.visible && !this.listWidget.hasElement(item) && this.viewModel?.getItems().includes(item)) {
+			this.listWidget.refresh();
+		}
 		this.listWidget.reveal(item, relativeTop);
 	}
 

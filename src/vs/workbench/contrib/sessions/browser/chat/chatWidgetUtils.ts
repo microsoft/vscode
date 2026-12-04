@@ -5,6 +5,7 @@
 
 import { raceTimeout } from '../../../../../base/common/async.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
 
@@ -17,6 +18,7 @@ export interface IChatWidgetForSessionOptions {
 	 * which shows the session too but must not take what is sent to it.
 	 */
 	readonly supportsInputRequests?: boolean;
+	readonly visibleOnly?: boolean;
 	readonly timeoutMs?: number;
 }
 
@@ -25,6 +27,10 @@ export interface IChatWidgetForSessionOptions {
  */
 export async function whenChatWidgetForSession(chatWidgetService: IChatWidgetService, sessionResource: URI, options?: IChatWidgetForSessionOptions): Promise<IChatWidget | undefined> {
 	const find = () => {
+		if (options?.visibleOnly) {
+			return chatWidgetService.getAllWidgets().find(widget => widget.visible && isEqual(widget.viewModel?.sessionResource, sessionResource)
+				&& (!options.supportsInputRequests || widget.supportsInputRequests !== false));
+		}
 		const widget = chatWidgetService.getWidgetBySessionResource(sessionResource, { preferInputRequests: options?.supportsInputRequests });
 		return options?.supportsInputRequests && widget?.supportsInputRequests === false ? undefined : widget;
 	};
@@ -44,7 +50,12 @@ export async function whenChatWidgetForSession(chatWidgetService: IChatWidgetSer
 				}
 			};
 
-			const observe = (candidate: IChatWidget) => store.add(candidate.onDidChangeViewModel(check));
+			const observe = (candidate: IChatWidget) => {
+				store.add(candidate.onDidChangeViewModel(check));
+				if (options?.visibleOnly) {
+					store.add(candidate.onDidShow(check));
+				}
+			};
 
 			chatWidgetService.getAllWidgets().forEach(observe);
 			store.add(chatWidgetService.onDidAddWidget(added => {
