@@ -95,6 +95,7 @@ export const DEFAULT_COLOR_CONFIG_VALUE = 'default';
 export interface IColorRegistry {
 
 	readonly onDidChangeSchema: Event<void>;
+	readonly onDidChangeColors: Event<void>;
 
 	/**
 	 * Register a color to the registry.
@@ -149,6 +150,8 @@ class ColorRegistry extends Disposable implements IColorRegistry {
 
 	private readonly _onDidChangeSchema = this._register(new Emitter<void>());
 	readonly onDidChangeSchema: Event<void> = this._onDidChangeSchema.event;
+	private readonly _onDidChangeColors = this._register(new Emitter<void>());
+	readonly onDidChangeColors: Event<void> = this._onDidChangeColors.event;
 
 	private colorsById: { [key: string]: ColorContribution };
 	private readonly defaultColorSchema: IJSONSchema;
@@ -193,6 +196,7 @@ class ColorRegistry extends Disposable implements IColorRegistry {
 		this.colorReferenceSchema.enumDescriptions.push(description);
 
 		this._onDidChangeSchema.fire();
+		this._onDidChangeColors.fire();
 		return id;
 	}
 
@@ -201,6 +205,7 @@ class ColorRegistry extends Disposable implements IColorRegistry {
 		const existing = this.colorsById[id];
 		if (existing) {
 			this.colorsById[id] = { ...existing, defaults };
+			this._onDidChangeColors.fire();
 		}
 	}
 
@@ -213,6 +218,7 @@ class ColorRegistry extends Disposable implements IColorRegistry {
 			this.colorReferenceSchema.enumDescriptions.splice(index, 1);
 		}
 		this._onDidChangeSchema.fire();
+		this._onDidChangeColors.fire();
 	}
 
 	public getColors(): ColorContribution[] {
