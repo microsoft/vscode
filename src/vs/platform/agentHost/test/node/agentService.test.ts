@@ -27134,12 +27134,12 @@ suite('AgentService (node dispatcher)', () => {
 			const svc = disposables.add(createTestAgentService(
 				new NullLogService(), fileService, nullSessionDataService, { _serviceBrand: undefined } as IProductService, createNoopGitService(),
 				undefined, undefined, undefined, undefined, undefined, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
-					publish: () => { },
-					whenIdle: async () => {
-						await entered.complete();
-						await release.p;
-					},
+				publish: () => { },
+				whenIdle: async () => {
+					await entered.complete();
+					await release.p;
 				},
+			},
 			));
 			let finished = false;
 			const shutdown = svc.shutdown().then(() => { finished = true; });
