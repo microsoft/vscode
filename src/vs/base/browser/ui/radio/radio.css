@@ -191,7 +191,7 @@
 /*
  * Multi-line: options carry an icon, a label and a short description. The group is a filled track with dividers, and the
  * selection is a raised segment with a neutral border, so it is visible without color. Blue is reserved for keyboard focus,
- * which is a 2px inset ring on any segment, so the focused selection stays distinct and every segment keeps the same size.
+ * which is a 1px ring just outside any segment, so the focused selection stays distinct and every segment keeps the same size.
  */
 .monaco-custom-radio.segmented.multi-line {
 	align-items: stretch;
@@ -249,14 +249,16 @@
 }
 
 /*
- * Keyboard focus is always the same 2px inset ring, on the selected segment or any other, so focus reads as its own
- * indicator rather than a recolored selection border, and no segment changes size.
+ * Keyboard focus is the same 1px ring as other controls, separated from the segment by a 1px gap, so it reads as its own
+ * indicator rather than a recolored selection border. The track's padding and the segment gap leave room for it, and the
+ * focused segment is raised so a hovered neighbor cannot cover the ring.
  */
 .monaco-custom-radio.segmented.multi-line > .monaco-button:focus-visible {
-	outline: calc(2 * var(--vscode-strokeThickness)) solid var(--vscode-focusBorder);
+	z-index: 2;
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 }
 
-/* The base text button pushes its focus ring 2px out; keep the ring inside the segment's edge. */
+/* The base text button pushes its focus ring 2px out, which the track would clip. */
 .monaco-custom-radio.segmented.multi-line > .monaco-button:focus {
-	outline-offset: calc(-2 * var(--vscode-strokeThickness)) !important;
+	outline-offset: var(--vscode-strokeThickness) !important;
 }
