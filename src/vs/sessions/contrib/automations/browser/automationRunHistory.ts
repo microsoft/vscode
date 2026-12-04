@@ -42,7 +42,8 @@ import { IChatModel } from '../../../../workbench/contrib/chat/common/model/chat
 import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { SessionStatusIcon } from '../../../../workbench/contrib/sessions/browser/sessionStatusIcon.js';
 import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
-import { formatSessionListTime, SessionsFlatList } from '../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { SessionsFlatList } from '../../../../workbench/contrib/sessions/browser/views/sessionsFlatList.js';
+import { formatSessionListTime } from '../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
 import { SessionItemStatusContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionIsArchivedContext, SessionIsReadContext, SessionSupportsRenameContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { ARCHIVE_SESSION_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_SESSION_COMMAND_ID, UNARCHIVE_SESSION_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionCommands.js';
@@ -954,7 +955,7 @@ export class AutomationHistorySection extends Disposable {
 
 	private async openRunSession(resource: URI): Promise<void> {
 		try {
-			const resolved = this.sessionsManagementService.getSession(resource) ? resource : await this.sessionsManagementService.resolveSessionResource(resource, 'open');
+			const resolved = await this.sessionsManagementService.resolveSessionResource(resource, 'automationHistory');
 			if (!this.sessionsManagementService.getSession(resolved)) {
 				throw new Error(localize('automationRunSessionUnavailable', "The cloud session is not available yet. Try again or open it on GitHub."));
 			}

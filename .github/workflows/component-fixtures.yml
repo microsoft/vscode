@@ -73,7 +73,8 @@ jobs:
       # An ext4 volume, which a loop device mounts at the parent of the workspace. image.ts gives up
       # before the timeout of the step, and then unmounts the image, so that the job sets up as
       # without an image. Pull requests and pushes use the images of their base branch or branch:
-      # pr-workspace-images.yml only builds those of main.
+      # pr-workspace-images.yml builds those of main, and pr-workspace-images-release.yml those of
+      # release branches.
       - &image-restore
         name: Restore the workspace image
         id: image
@@ -91,6 +92,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
           # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
           clean: ${{ steps.image.outputs.used != 'true' }}
 
@@ -173,6 +175,7 @@ jobs:
           # when the target branch has advanced since the PR was opened. Full
           # clone would be wasteful for this large repo, so cap at 150.
           fetch-depth: 150
+          persist-credentials: false
           # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
           clean: ${{ steps.image.outputs.used != 'true' }}
 

@@ -1017,7 +1017,12 @@ export class SessionsTerminalContribution extends Disposable implements IWorkben
 	 * task that opens the terminal view, its host has not reported one yet: the one it was created to start in, then.
 	 */
 	private async _getInitialCwd(instance: ITerminalInstance): Promise<string> {
-		return await instance.getInitialCwd() || (this._agentHostTerminalService.getRequestedCwd(instance)?.fsPath ?? '');
+		const cwd = await instance.getInitialCwd();
+		// An Agent Host terminal reports its host's working directory as a URI, not as the path the keys use.
+		if (cwd && this._agentHostTerminalService.getAgentHostAddress(instance) !== undefined && /^[a-z][a-z\d+.-]*:\/\//i.test(cwd)) {
+			return URI.parse(cwd).fsPath;
+		}
+		return cwd || (this._agentHostTerminalService.getRequestedCwd(instance)?.fsPath ?? '');
 	}
 
 	private _trackTerminalsForSession(sessionId: string, instances: readonly ITerminalInstance[], scope?: ITrackedTerminalScope): void {

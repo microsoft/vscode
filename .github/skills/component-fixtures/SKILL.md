@@ -187,6 +187,13 @@ Do not add automated tests whose subject is fixtures or fixture infrastructure (
 
 Validate at the same readiness boundary CI uses: capture immediately after the headless `renderFixture()` resolves, after idle callbacks, and after remounting following another fixture. Compare exact hashes on the same platform and separately inspect the intended state; do not commit the temporary probes as fixture tests.
 
+### Consumer coverage
+
+- Search consumers and existing assertions before selecting validation for shared icons, tokens, DOM or styles. Primitive tests do not cover composite renderers or integrations: compact glyphs also affect `ChatListRenderer`, and syntax colors affect TextMate/colorize expectations.
+- Render with the real consumer stylesheet, workbench ancestors, border colors, size variables and theme classes. An asset gallery does not validate consumer DOM or overrides.
+- Include representative legacy consumers when adding a child element or replacing a pseudo-element.
+- For keyboard-focus assertions, verify document focus as well as `activeElement`. If a background Electron window cannot meet that precondition, report the limitation and execute the case in a focus-capable browser. Do not skip a failed assertion, weaken the expected style or count an unexecuted case as validated.
+
 ### Pitfall: DOM reparenting causes flickering
 
 Avoid moving rendered widgets between DOM parents after initial render. This causes:

@@ -6,6 +6,8 @@
 import { stubChatViewHostServiceDependencies } from '../../common/chatViewSessionsListServiceTestUtils.js';
 import assert from 'assert';
 import { stub } from 'sinon';
+import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -15,7 +17,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { ILayoutService } from '../../../../../../platform/layout/browser/layoutService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
-import { IEditorService } from '../../../../../services/editor/common/editorService.js';
+import { ACTIVE_GROUP, IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { ChatViewId, ChatViewPaneTarget, IChatWidget, IChatWidgetViewContext, IQuickChatService } from '../../../browser/chat.js';
 import { IChatViewHost, IChatViewHostService } from '../../../browser/chatViewHost.js';
@@ -229,7 +231,7 @@ suite('ChatWidgetService', () => {
 			});
 			instantiationService.stub(IQuickChatService, { sessionResource: undefined });
 			instantiationService.stub(ILayoutService, {});
-			instantiationService.stub(IEditorService, {});
+			instantiationService.stub(IEditorService, { openEditor: async () => { calls.push('editor.openEditor'); return undefined; } });
 			instantiationService.stub(IChatService, { acquireExistingSession: () => undefined });
 			instantiationService.stub(ILogService, new NullLogService());
 			stubChatViewHostService(instantiationService);
@@ -237,6 +239,24 @@ suite('ChatWidgetService', () => {
 			const service = store.add(instantiationService.createInstance(ChatWidgetService));
 			return { calls, service, hostService, oldWidget, emptyOldWidget, hostWidget };
 		}
+
+		test('does not open a stale editor when a move is cancelled while clearing its source widget', async () => {
+			const { calls, service, oldWidget } = setUp();
+			const clearStarted = new DeferredPromise<void>();
+			const finishClear = new DeferredPromise<void>();
+			const clear = async () => {
+				await clearStarted.complete();
+				await finishClear.p;
+			};
+			store.add(service.register({ ...oldWidget, clear }));
+			const cts = store.add(new CancellationTokenSource());
+			const move = service.openSession(session, ACTIVE_GROUP, { pinned: true }, cts.token);
+			await clearStarted.p;
+			cts.cancel();
+			await finishClear.complete();
+
+			assert.deepStrictEqual({ widget: await move, calls }, { widget: undefined, calls: [] });
+		});
 
 		test('a Chat view that still holds the session is not shown or returned instead of what the replacement host shows', async () => {
 			const { calls, service, hostService, oldWidget, hostWidget } = setUp();

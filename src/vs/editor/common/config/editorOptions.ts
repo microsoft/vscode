@@ -16,6 +16,8 @@ import { USUAL_WORD_SEPARATORS } from '../core/wordHelper.js';
 import * as nls from '../../../nls.js';
 import { AccessibilitySupport } from '../../../platform/accessibility/common/accessibility.js';
 import { IConfigurationPropertySchema } from '../../../platform/configuration/common/configurationRegistry.js';
+import { Emitter } from '../../../base/common/event.js';
+import { markAsSingleton } from '../../../base/common/lifecycle.js';
 
 //#region typed options
 
@@ -741,7 +743,7 @@ export interface IEditorOptions {
 	 * Enable experimental rendering using WebGPU.
 	 * Defaults to 'off'.
 	 */
-	experimentalGpuAcceleration?: 'on' | 'off';
+	experimentalGpuAcceleration?: 'on' | 'off' | 'editorView';
 	/**
 	 * Enable experimental whitespace rendering.
 	 * Defaults to 'svg'.
@@ -1226,6 +1228,9 @@ abstract class ComputedEditorOption<K extends EditorOption, V> implements IEdito
 	public abstract compute(env: IEnvironmentalOptions, options: IComputedEditorOptions, value: V): V;
 }
 
+/**
+ * @internal
+ */
 abstract class SimpleEditorOption<K extends EditorOption, V> implements IEditorOption<K, V> {
 
 	public readonly id: K;
@@ -1415,6 +1420,9 @@ export function stringSet<T extends string>(value: unknown, defaultValue: T, all
 	return value as T;
 }
 
+/**
+ * @internal
+ */
 class EditorStringEnumOption<K extends EditorOption, V extends string> extends SimpleEditorOption<K, V> {
 
 	private readonly _allowedValues: ReadonlyArray<V>;
@@ -1431,6 +1439,50 @@ class EditorStringEnumOption<K extends EditorOption, V extends string> extends S
 
 	public override validate(input: unknown): V {
 		return stringSet<V>(input, this.defaultValue, this._allowedValues);
+	}
+}
+
+/**
+ * @internal
+ */
+export class EditorExperimentalGpuAcceleration extends EditorStringEnumOption<EditorOption.experimentalGpuAcceleration, 'off' | 'on' | 'editorView'> {
+	private readonly _onDidChangeAvailability = new Emitter<void>();
+	public readonly onDidChangeAvailability = this._onDidChangeAvailability.event;
+	private _editorViewDisabled = false;
+
+	constructor() {
+		super(EditorOption.experimentalGpuAcceleration, 'experimentalGpuAcceleration', 'off', ['off', 'on', 'editorView'], {
+			tags: ['experimental'],
+			enumDescriptions: [
+				nls.localize('experimentalGpuAcceleration.off', "Use regular DOM-based rendering."),
+				nls.localize('experimentalGpuAcceleration.on', "Use GPU acceleration."),
+				nls.localize('experimentalGpuAcceleration.editorView', "Use the experimental @vscode/editor-view (Rust/WASM) GPU renderer when the application includes it, and DOM-based rendering otherwise."),
+			],
+			description: nls.localize('experimentalGpuAcceleration', "Controls whether to use the experimental GPU acceleration to render the editor.")
+		});
+	}
+
+	public override validate(input: unknown): 'off' | 'on' | 'editorView' {
+		const value = super.validate(input);
+		// `on` renders with `editorView` too.
+		const renderer = value === 'on' ? 'editorView' : value;
+		return renderer === 'editorView' && this._editorViewDisabled ? 'off' : renderer;
+	}
+
+	/**
+	 * Render editors that ask for `editorView` or `on` with the DOM from now on,
+	 * after its renderer failed in this window. The setting keeps its value, and
+	 * a reload tries the renderer again.
+	 */
+	public disableEditorView(): void {
+		if (!this._editorViewDisabled) {
+			this._editorViewDisabled = true;
+			this._onDidChangeAvailability.fire();
+		}
+	}
+
+	public dispose(): void {
+		this._onDidChangeAvailability.dispose();
 	}
 }
 
@@ -2418,7 +2470,7 @@ class EditorHover extends BaseEditorOption<EditorOption.hover, IEditorHoverOptio
 					markdownEnumDescriptions: [
 						nls.localize('hover.enabled.on', "Hover is enabled."),
 						nls.localize('hover.enabled.off', "Hover is disabled."),
-						nls.localize('hover.enabled.onKeyboardModifier', "Hover is shown when holding `{0}` or `Alt` (the opposite modifier of `#editor.multiCursorModifier#`)", platform.isMacintosh ? `Command` : `Control`)
+						nls.localize('hover.enabled.onKeyboardModifiers', "Hover is shown when holding `{0}` or `{1}` (the opposite modifier of `#editor.multiCursorModifier#`)", platform.isMacintosh ? `Command` : `Control`, platform.isMacintosh ? `Option` : `Alt`)
 					],
 					description: nls.localize('hover.enabled', "Controls whether the hover is shown."),
 					keywords: ['hint', 'info', 'tooltip']
@@ -6154,6 +6206,9 @@ export const enum EditorOption {
 	effectiveFullwidthCharacterWidth
 }
 
+/** @internal */
+export const editorGpuAcceleration: EditorExperimentalGpuAcceleration = markAsSingleton(new EditorExperimentalGpuAcceleration());
+
 export const EditorOptions = {
 	acceptSuggestionOnCommitCharacter: register(new EditorBooleanOption(
 		EditorOption.acceptSuggestionOnCommitCharacter, 'acceptSuggestionOnCommitCharacter', true,
@@ -6468,19 +6523,7 @@ export const EditorOptions = {
 		}
 	)),
 	stickyScroll: register(new EditorStickyScroll()),
-	experimentalGpuAcceleration: register(new EditorStringEnumOption(
-		EditorOption.experimentalGpuAcceleration, 'experimentalGpuAcceleration',
-		'off' as 'off' | 'on',
-		['off', 'on'] as const,
-		{
-			tags: ['experimental'],
-			enumDescriptions: [
-				nls.localize('experimentalGpuAcceleration.off', "Use regular DOM-based rendering."),
-				nls.localize('experimentalGpuAcceleration.on', "Use GPU acceleration."),
-			],
-			description: nls.localize('experimentalGpuAcceleration', "Controls whether to use the experimental GPU acceleration to render the editor.")
-		}
-	)),
+	experimentalGpuAcceleration: register(editorGpuAcceleration),
 	experimentalWhitespaceRendering: register(new EditorStringEnumOption(
 		EditorOption.experimentalWhitespaceRendering, 'experimentalWhitespaceRendering',
 		'svg' as 'svg' | 'font' | 'off',

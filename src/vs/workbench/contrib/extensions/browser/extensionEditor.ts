@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, Dimension, append, hide, setParentFlowTo, show } from '../../../../base/browser/dom.js';
+import { $, Dimension, DisposableResizeObserver, EventType, addDisposableListener, append, hide, setParentFlowTo, show } from '../../../../base/browser/dom.js';
+import { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
 import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
@@ -18,6 +19,7 @@ import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, MutableDisposable, dispose, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas, matchesScheme } from '../../../../base/common/network.js';
 import { isNative } from '../../../../base/common/platform.js';
+import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { isUndefined } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -167,6 +169,9 @@ interface IExtensionEditorTemplate {
 	navbar: NavBar;
 	content: HTMLElement;
 	header: HTMLElement;
+	/** The page, which scrolls when its header takes too much of its height, see `layoutPage`. */
+	root: HTMLElement;
+	scrollableRoot: DomScrollableElement;
 	extension: IExtension;
 	gallery: IGalleryExtension | null;
 	manifest: IExtensionManifest | null;
@@ -178,6 +183,13 @@ const enum WebviewIndex {
 }
 
 const CONTEXT_SHOW_PRE_RELEASE_VERSION = new RawContextKey<boolean>('showPreReleaseVersion', false);
+
+/**
+ * Whether the wheel event scrolls vertically, rather than horizontally, like scrollable elements decide it.
+ */
+function isVertical(e: IMouseWheelEvent): boolean {
+	return Math.abs(e.deltaY) >= Math.abs(e.deltaX);
+}
 
 abstract class ExtensionWithDifferentGalleryVersionWidget extends ExtensionWidget {
 	private _gallery: IGalleryExtension | null = null;
@@ -233,6 +245,8 @@ export class ExtensionEditor extends EditorPane {
 	private readonly transientDisposables = this._register(new DisposableStore());
 	private activeElement: IActiveElement | null = null;
 	private dimension: Dimension | undefined;
+	/** The height of the header when the page was last laid out, see `layoutPage`. */
+	private layoutHeaderHeight: number | undefined;
 
 	private showPreReleaseVersionContextKey: IContextKey<boolean> | undefined;
 
@@ -265,7 +279,25 @@ export class ExtensionEditor extends EditorPane {
 	}
 
 	protected createEditor(parent: HTMLElement): void {
-		const root = append(parent, $('.extension-editor'));
+		const root = $('.extension-editor');
+		const scrollableRoot = this._register(new DomScrollableElement(root, {
+			horizontal: ScrollbarVisibility.Hidden,
+			vertical: ScrollbarVisibility.Auto,
+			useShadows: false,
+			className: 'extension-editor-scrollable',
+		}));
+		append(parent, scrollableRoot.getDomNode());
+		// Such as when focus moves to what the page hides.
+		this._register(addDisposableListener(root, EventType.SCROLL, () => scrollableRoot.scanDomNode()));
+		// Scrolling down scrolls the header out of view first, rather than what is under the pointer, such as the content of
+		// a tab, but not the webviews of READMEs and changelogs, whose wheel events don't reach the page. Scrolling up
+		// scrolls what is under the pointer first, which lets the page scroll once it can't. The page only consumes the
+		// events that scroll it, and leaves horizontal scrolling and zooming to what is under the pointer.
+		this._register(addDisposableListener(root, EventType.MOUSE_WHEEL, (e: IMouseWheelEvent) => {
+			if (!e.ctrlKey && !e.shiftKey && this.scrollsPageDown(e)) {
+				scrollableRoot.delegateScrollFromMouseWheelEvent(e);
+			}
+		}, { capture: true, passive: false }));
 		this._scopedContextKeyService.value = this.contextKeyService.createScoped(root);
 		this._scopedContextKeyService.value.createKey('inExtensionEditor', true);
 		this.showPreReleaseVersionContextKey = CONTEXT_SHOW_PRE_RELEASE_VERSION.bindTo(this._scopedContextKeyService.value);
@@ -372,7 +404,8 @@ export class ExtensionEditor extends EditorPane {
 							icon: true,
 							label: true,
 							menuActionsOrProvider: { getActions: () => action.menuActions },
-							menuActionClassNames: action.menuActionClassNames
+							menuActionClassNames: action.menuActionClassNames,
+							filledSplitButton: true,
 						},
 						this.contextMenuService);
 				}
@@ -399,6 +432,7 @@ export class ExtensionEditor extends EditorPane {
 		otherExtensionContainers.push(extensionStatusAction, new class extends ExtensionWidget {
 			render() {
 				actionsAndStatusContainer.classList.toggle('list-layout', this.extension?.state === ExtensionState.Installed);
+				name.classList.toggle('deprecated', !!this.extension?.deprecationInfo);
 			}
 		}());
 
@@ -429,11 +463,22 @@ export class ExtensionEditor extends EditorPane {
 		const content = append(body, $('.content'));
 		content.id = generateUuid(); // An id is needed for the webview parent flow to
 
+		// The header grows once it shows the extension, such as its description, actions and status, which leaves less of the
+		// page to its tabs. Its width changes with the editor's, which lays it out already.
+		const headerResizeObserver = this._register(new DisposableResizeObserver('ExtensionEditorHeader', () => {
+			if (this.dimension && header.offsetHeight !== this.layoutHeaderHeight) {
+				this.layout(this.dimension);
+			}
+		}, this.window));
+		this._register(headerResizeObserver.observe(header));
+
 		this.template = {
 			builtin,
 			content,
 			description,
 			header,
+			root,
+			scrollableRoot,
 			name,
 			navbar,
 			preview,
@@ -550,10 +595,10 @@ export class ExtensionEditor extends EditorPane {
 		template.extension = extension;
 		template.gallery = gallery;
 		template.manifest = null;
+		template.scrollableRoot.setScrollPosition({ scrollTop: 0 });
 
 		template.name.textContent = extension.displayName;
 		template.name.classList.toggle('clickable', !!extension.url);
-		template.name.classList.toggle('deprecated', !!extension.deprecationInfo);
 		template.preview.style.display = extension.preview ? 'inherit' : 'none';
 		template.builtin.style.display = extension.isBuiltin ? 'inherit' : 'none';
 
@@ -572,6 +617,8 @@ export class ExtensionEditor extends EditorPane {
 			template.manifest = manifest;
 		}
 
+		// Before the tab lays out its content, as the header shows the extension now.
+		this.layoutPage();
 		this.renderNavbar(extension, manifest, template, preserveFocus);
 
 		// report telemetry
@@ -724,14 +771,25 @@ export class ExtensionEditor extends EditorPane {
 
 			webview.claim(this, this.window, this.scopedContextKeyService);
 			setParentFlowTo(webview.container, container);
-			webview.setAnchorElement(container);
+			webview.setAnchorElement(this.createWebviewAnchor(container));
 
 			webview.setHtml(body);
 			webview.claim(this, this.window, undefined);
 
 			this.contentDisposables.add(webview.onDidFocus(() => this._onDidFocus?.fire()));
 
-			this.contentDisposables.add(webview.onDidScroll(() => this.initialScrollProgress.set(webviewIndex, webview.initialScrollProgress)));
+			// Wheel events over the webview don't reach the page. As the page can't keep the webview from scrolling its content
+			// for them, the page only scrolls for those that the webview can't scroll for: scrolling up from its start.
+			let isScrolledToStart = !webview.initialScrollProgress;
+			this.contentDisposables.add(webview.onDidScroll(({ scrollYPercentage }) => {
+				this.initialScrollProgress.set(webviewIndex, webview.initialScrollProgress);
+				isScrolledToStart = scrollYPercentage <= 0;
+			}));
+			this.contentDisposables.add(webview.onDidWheel(e => {
+				if (isScrolledToStart && isVertical(e) && e.deltaY < 0) {
+					this.template?.scrollableRoot.delegateScrollFromMouseWheelEvent({ ...e, preventDefault: () => { }, stopPropagation: () => { } });
+				}
+			}));
 
 			let isDisposed = false;
 			this.contentDisposables.add(toDisposable(() => { isDisposed = true; }));
@@ -766,6 +824,31 @@ export class ExtensionEditor extends EditorPane {
 			p.textContent = noContentCopy;
 			return p;
 		}
+	}
+
+	/**
+	 * Creates the element in `container` that a webview shows over. Webviews show over the page rather than in it, so the
+	 * page doesn't hide the end of their content while it shows its header and scrolls, see `layoutPage`, and modal
+	 * editors, such as those of the Agents window, can't clip them. So they show over the part of `container` that the
+	 * page shows.
+	 */
+	private createWebviewAnchor(container: HTMLElement): HTMLElement {
+		const anchor = append(container, $('.webview-anchor'));
+		const layout = () => {
+			const page = this.template?.root;
+			if (page?.classList.contains('scrolls')) {
+				const shownHeight = page.getBoundingClientRect().bottom - container.getBoundingClientRect().top;
+				anchor.style.height = `${Math.max(0, Math.min(container.clientHeight, shownHeight))}px`;
+			} else {
+				anchor.style.height = '';
+			}
+		};
+		layout();
+		this.contentDisposables.add(toDisposable(arrays.insert(this.layoutParticipants, { layout })));
+		if (this.template) {
+			this.contentDisposables.add(addDisposableListener(this.template.root, EventType.SCROLL, layout));
+		}
+		return anchor;
 	}
 
 	private async renderMarkdown(extension: IExtension, cacheResult: CacheResult<string>, container: HTMLElement, token?: CancellationToken): Promise<string> {
@@ -1043,7 +1126,36 @@ export class ExtensionEditor extends EditorPane {
 
 	layout(dimension: Dimension): void {
 		this.dimension = dimension;
+		this.layoutPage();
 		this.layoutParticipants.forEach(p => p.layout());
+	}
+
+	/**
+	 * Lets the page scroll when its header takes more than half of its height, such as when narrow editors wrap its
+	 * description. Then its tabs and their content are as tall as the page, so that scrolling the header out of view
+	 * shows them in the whole page, rather than in what the header leaves.
+	 */
+	private layoutPage(): void {
+		if (!this.template || !this.dimension) {
+			return;
+		}
+		const { root, header, scrollableRoot } = this.template;
+		this.layoutHeaderHeight = header.offsetHeight;
+		root.classList.toggle('scrolls', this.layoutHeaderHeight > this.dimension.height / 2);
+		scrollableRoot.scanDomNode();
+	}
+
+	/**
+	 * Whether the wheel event scrolls the page down, rather than what is under the pointer, which it does until the page
+	 * scrolled its header out of view.
+	 */
+	private scrollsPageDown(e: IMouseWheelEvent): boolean {
+		if (!this.template || !isVertical(e) || e.deltaY <= 0) {
+			return false;
+		}
+		const { scrollableRoot } = this.template;
+		const { scrollHeight, height } = scrollableRoot.getScrollDimensions();
+		return scrollableRoot.getScrollPosition().scrollTop < scrollHeight - height;
 	}
 
 	private onError(err: any): void {

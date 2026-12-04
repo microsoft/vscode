@@ -29,6 +29,8 @@ import { INotificationService } from '../../../../../../platform/notification/co
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
+import { isOnInAgentsMode } from '../../../common/agentsModeSettings.js';
 import { logSettingExperimentTrigger } from '../../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IResolvedFolderLocation, IWorkspaceFolderLocationService } from '../../../../../../platform/workspace/common/folderLocations.js';
@@ -160,6 +162,7 @@ export class AgentHostWorktreeContribution extends Disposable implements IWorkbe
 		@ILogService private readonly _logService: ILogService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) {
 		super();
 		this._readLastSessions();
@@ -182,6 +185,8 @@ export class AgentHostWorktreeContribution extends Disposable implements IWorkbe
 				this._updateEnablement();
 			}
 		}));
+		// Worktree support is always on in Agents mode
+		this._register(_agentsModeService.onDidChange(() => this._updateEnablement()));
 		this._register(_contextKeyService.onDidChangeContext(e => {
 			if (e.affectsSome(CHAT_ENABLED_KEYS)) {
 				this._updateEnablement();
@@ -277,7 +282,7 @@ export class AgentHostWorktreeContribution extends Disposable implements IWorkbe
 	}
 
 	private _isEnabledBySettings(): boolean {
-		return !!this._configurationService.getValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree)
+		return isOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, this._configurationService, this._agentsModeService)
 			&& !!this._contextKeyService.getContextKeyValue<boolean>(ChatContextKeys.enabled.key);
 	}
 
@@ -526,6 +531,10 @@ export class AgentHostWorktreeContribution extends Disposable implements IWorkbe
 	 * Location picker, which offer the worktrees.
 	 */
 	private _logTrigger(): void {
+		if (this._agentsModeService.isActive) {
+			// Agents mode turns worktree support on whatever the setting, so the window is not in the experiment's population
+			return;
+		}
 		const folder = this._workspaceContextService.getWorkspace().folders[0];
 		if (folder && this._folderLocationService.canSetLocation(folder) && this._contextKeyService.getContextKeyValue<boolean>(ChatContextKeys.enabled.key)) {
 			logSettingExperimentTrigger(this._telemetryService, ChatConfiguration.EditorWindowEnableWorktree);

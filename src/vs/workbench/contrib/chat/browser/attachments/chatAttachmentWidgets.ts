@@ -57,7 +57,7 @@ import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { IOpenerService, OpenInternalOptions } from '../../../../../platform/opener/common/opener.js';
+import { IOpenerService, OpenOptions } from '../../../../../platform/opener/common/opener.js';
 import { FolderThemeIcon, IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { isDark } from '../../../../../platform/theme/common/theme.js';
 import { asCssVariable } from '../../../../../platform/theme/common/colorUtils.js';
@@ -233,8 +233,10 @@ abstract class AbstractChatAttachmentWidget extends Disposable {
 
 		// Open file in editor
 		const openTextEditorOptions: ITextEditorOptions | undefined = range ? { selection: range } : undefined;
-		const options: OpenInternalOptions = {
+		const options: OpenOptions = {
 			fromUserGesture: true,
+			// Lets extensions, such as GitHub Pull Requests, open web links like other links in the workbench.
+			allowContributedOpeners: true,
 			openToSide: openOptions.openToSide,
 			editorOptions: {
 				...openTextEditorOptions,
@@ -320,7 +322,7 @@ export class FileAttachmentWidget extends AbstractChatAttachmentWidget {
 			if (attachment.kind === 'directory' && typeof attachment.imageCount === 'number') {
 				const maxImagesPerRequest = getImageAttachmentLimit(currentLanguageModel?.metadata);
 				if (maxImagesPerRequest !== undefined && attachment.imageCount > maxImagesPerRequest) {
-					this.renderFolderImageLimitWarning(attachment.imageCount, maxImagesPerRequest);
+					this.renderFolderImageLimitWarning(maxImagesPerRequest);
 				}
 			}
 		}
@@ -385,14 +387,13 @@ export class FileAttachmentWidget extends AbstractChatAttachmentWidget {
 		}, commonHoverLifecycleOptions));
 	}
 
-	private renderFolderImageLimitWarning(imageCount: number, limit: number) {
+	private renderFolderImageLimitWarning(limit: number) {
 		this.element.classList.add('warning');
 
 		const hoverElement = dom.$('div.chat-attached-context-hover');
 		hoverElement.textContent = localize(
 			'chat.folderImageLimitExceededHover',
-			"This folder contains {0} images, which exceeds the maximum of {1} images per request. Older images will not be sent.",
-			imageCount,
+			"This folder contains more than {0} images, which exceeds the maximum per request. Older images will not be sent.",
 			limit,
 		);
 		this._register(this.hoverService.setupDelayedHover(this.element, {
@@ -1125,7 +1126,7 @@ export class DefaultChatAttachmentWidget extends AbstractChatAttachmentWidget {
 				resource = link;
 				const resolver = options.gitHubResourceDetailsResolver ?? this._register(this.instantiationService.createInstance(GitHubResourceDetailsResolver));
 				const repository = URI.parse(`https://github.com/${target.owner}/${target.repo}`);
-				const open = (uri: URI) => { void this.openerService.open(uri, { openExternal: true }); };
+				const open = (uri: URI) => { void this.openerService.open(uri, { openExternal: true, allowContributedOpeners: true, fromUserGesture: true }); };
 				const createHover = () => resolver.createHover(attachment, {
 					kind: issue ? 'issue' : 'pullRequest',
 					target,
@@ -1950,6 +1951,9 @@ export class ElementChatAttachmentWidget extends AbstractChatAttachmentWidget {
 	}
 
 	private formatAncestorTag(ancestor: { tagName: string; id?: string; classNames?: string[] }): string {
+		if (ancestor.tagName.startsWith('#')) {
+			return ancestor.tagName;
+		}
 		const parts = [`<${ancestor.tagName}`];
 		if (ancestor.classNames?.length) {
 			parts.push(` class="${ancestor.classNames.join(' ')}"`);

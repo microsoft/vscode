@@ -6,9 +6,10 @@
 import assert from 'assert';
 import { $, append, getWindow } from '../../../../browser/dom.js';
 import { Button, unthemedButtonStyles } from '../../../../browser/ui/button/button.js';
-import { Dialog, IDialogStyles } from '../../../../browser/ui/dialog/dialog.js';
+import { Dialog, IDialogResult, IDialogStyles } from '../../../../browser/ui/dialog/dialog.js';
 import { unthemedInboxStyles } from '../../../../browser/ui/inputbox/inputBox.js';
 import { ICheckboxStyles } from '../../../../browser/ui/toggle/toggle.js';
+import { timeout } from '../../../../common/async.js';
 import { toDisposable } from '../../../../common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
@@ -178,6 +179,37 @@ suite('Dialog', () => {
 
 		dialog.dispose();
 		await result;
+	});
+
+	test('closes on a mouse down outside of it, but not inside of it, with closeOnClickOutside', async () => {
+		const container = append(document.body, $('.test-dialog-container'));
+		disposables.add(toDisposable(() => container.remove()));
+		let body!: HTMLElement;
+		const dialog = disposables.add(new Dialog(container, 'Message', ['OK', 'Cancel'], {
+			cancelId: 1,
+			closeOnClickOutside: true,
+			renderBody: element => { body = element; },
+			buttonStyles: unthemedButtonStyles,
+			checkboxStyles: unthemedCheckboxStyles,
+			inputBoxStyles: unthemedInboxStyles,
+			dialogStyles: unthemedDialogStyles,
+		}));
+		let result: IDialogResult | undefined;
+		const closed = dialog.show().then(value => result = value);
+
+		const mouseDown = (target: Element) => target.dispatchEvent(new (getWindow(target).MouseEvent)('mousedown', { bubbles: true, cancelable: true }));
+		mouseDown(body);
+		await timeout(0);
+		const afterInside = result;
+		mouseDown(container.querySelector('.monaco-dialog-modal-block')!);
+		await closed;
+
+		assert.deepStrictEqual({ afterInside, afterOutside: result }, {
+			afterInside: undefined,
+			afterOutside: { button: 1, checkboxChecked: undefined },
+		});
+
+		dialog.dispose();
 	});
 
 	test('keeps Tab inside a dialog with nothing to focus', async () => {

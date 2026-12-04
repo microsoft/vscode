@@ -181,6 +181,7 @@ export function isAgentHostCompletionVariableEntry(entry: IChatRequestVariableEn
 
 export interface IChatRequestDirectoryEntry extends IBaseChatRequestVariableEntry {
 	kind: 'directory';
+	/** Number of supported image files, capped at one above the largest known model limit. */
 	imageCount?: number;
 }
 
@@ -197,6 +198,7 @@ export const enum OmittedState {
 
 const CLAUDE_MESSAGES_MAX_IMAGES_PER_REQUEST = 20;
 const GEMINI_MAX_IMAGES_PER_REQUEST = 10;
+export const MAX_IMAGE_ATTACHMENT_LIMIT = Math.max(CLAUDE_MESSAGES_MAX_IMAGES_PER_REQUEST, GEMINI_MAX_IMAGES_PER_REQUEST);
 
 /**
  * Returns the image-attachment limit for the selected model.
@@ -863,10 +865,6 @@ export function isTerminalVariableEntry(obj: IChatRequestVariableEntry): obj is 
 	return obj.kind === 'terminalCommand';
 }
 
-export function isDebugVariableEntry(obj: IChatRequestVariableEntry): obj is IDebugVariableEntry {
-	return obj.kind === 'debugVariable';
-}
-
 export function isAgentFeedbackVariableEntry(obj: IChatRequestVariableEntry): obj is IAgentFeedbackVariableEntry {
 	return obj.kind === 'agentFeedback';
 }
@@ -915,10 +913,6 @@ export function isNotebookOutputVariableEntry(obj: IChatRequestVariableEntry): o
 
 export function isElementVariableEntry(obj: IChatRequestVariableEntry): obj is IElementVariableEntry {
 	return obj.kind === 'element';
-}
-
-export function isDiagnosticsVariableEntry(obj: IChatRequestVariableEntry): obj is IDiagnosticVariableEntry {
-	return obj.kind === 'diagnostic';
 }
 
 export function isChatRequestFileEntry(obj: IChatRequestVariableEntry): obj is IChatRequestFileEntry {

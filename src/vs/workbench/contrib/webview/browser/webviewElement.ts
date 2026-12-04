@@ -53,6 +53,7 @@ namespace WebviewState {
 
 	export class Initializing {
 		readonly type = Type.Initializing;
+		focusOnReady = false;
 
 		constructor(
 			public pendingMessages: Array<{
@@ -95,6 +96,8 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 	private _encodedWebviewOrigin: string | undefined;
 	private readonly _mountDisposables = this._register(new DisposableStore());
+	/** The element passed to the latest `mountTo`, which holds the iframe once its pending mount attaches it. */
+	private _mountContainer: HTMLElement | undefined;
 
 	protected get platform(): string { return 'browser'; }
 
@@ -111,7 +114,7 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		}
 	});
 
-	private readonly _expectedServiceWorkerVersion = 6; // Keep this in sync with the version in service-worker.js
+	private readonly _expectedServiceWorkerVersion = 8; // Keep this in sync with the version in service-worker.js
 
 	private _element: HTMLIFrameElement | undefined;
 	protected get element(): HTMLIFrameElement | undefined { return this._element; }
@@ -356,6 +359,7 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 		this.element?.remove();
 		this._element = undefined;
+		this._mountContainer = undefined;
 
 		this.resetHostChannel();
 		this._mountId = undefined;
@@ -501,6 +505,7 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 		this._mountDisposables.clear();
 		this.element.remove();
+		this._mountContainer = element;
 		this._windowId = targetWindow.vscodeWindowId;
 		this._mountId = generateUuid();
 		const mountId = this._mountId;
@@ -589,12 +594,16 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 				this.element?.classList.add('ready');
 
-				if (this._state.type === WebviewState.Type.Initializing) {
-					this._state.pendingMessages.forEach(({ channel, data, resolve }) => resolve(this.doPostMessage(channel, data)));
-				}
+				const previousState = this._state;
 				this._state = WebviewState.Ready;
-
 				this._readyListener.clear();
+
+				if (previousState.type === WebviewState.Type.Initializing) {
+					previousState.pendingMessages.forEach(({ channel, data, resolve }) => resolve(this.doPostMessage(channel, data)));
+					if (previousState.focusOnReady && targetWindow.document.activeElement === this._mountContainer && targetWindow.document.hasFocus()) {
+						this._doFocus();
+					}
+				}
 			}
 		});
 		this._readyListener.value = subscription;
@@ -678,10 +687,16 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 	}
 
 	public reinitializeAfterDismount(): void {
+		// The iframe has no parent until a pending mount attaches it, so remount into the mount's container instead.
+		const container = this._mountContainer;
+		if (!container) {
+			return;
+		}
+
 		this._state = new WebviewState.Initializing([]);
 		this.resetHostChannel();
 
-		this.mountTo(this.element!.parentElement!, getWindow(this.element));
+		this.mountTo(container, getWindow(container));
 		this.style();
 		this.reload();
 	}
@@ -1033,6 +1048,22 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			return;
 		}
 
+		const container = this._mountContainer;
+		if (container && this._state.type === WebviewState.Type.Initializing) {
+			// Focusing the iframe before its initial navigation finishes loses focus to the document body.
+			this._state.focusOnReady = true;
+			if (!container.hasAttribute('tabindex')) {
+				container.tabIndex = -1;
+			}
+			container.focus({ preventScroll: true });
+			return;
+		}
+
+		if (container && !container.ownerDocument.hasFocus()) {
+			// Element focus goes through the workbench's window activation; contentWindow.focus() alone does not.
+			container.ownerDocument.body.focus();
+		}
+
 		try {
 			this.element.contentWindow?.focus();
 		} catch {
@@ -1058,11 +1089,6 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			if (this.window?.document.activeElement && this.window.document.activeElement !== this.element && this.window.document.activeElement?.tagName !== 'BODY') {
 				return;
 			}
-
-			// It is possible for the webview to be contained in another window
-			// that does not have focus. As such, also focus the body of the
-			// webview's window to ensure it is properly receiving keyboard focus.
-			this.window?.document.body?.focus();
 
 			this._send('focus', undefined);
 		});

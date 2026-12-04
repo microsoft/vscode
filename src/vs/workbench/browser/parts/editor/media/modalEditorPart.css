@@ -125,6 +125,93 @@
 		}
 	}
 
+	/* Modal Editor Tabs: the editors of the group, in place of the title */
+	&.has-editor-tabs {
+		/* The tabs take the width they need before the actions get the rest, and shrink when there is too little */
+		grid-template-columns: auto minmax(0, max-content) auto 1fr;
+		padding-left: 0;
+
+		.modal-editor-title {
+			display: none;
+		}
+	}
+
+	.modal-editor-tabs {
+		grid-column: 2;
+		align-self: stretch;
+		overflow: hidden;
+	}
+
+	.modal-editor-tab-list {
+		display: flex;
+		height: 100%;
+	}
+
+	.modal-editor-tab {
+		position: relative;
+		display: flex;
+		align-items: center;
+		box-sizing: border-box;
+		padding: 0 var(--vscode-spacing-size100);
+		border-right: var(--vscode-strokeThickness) solid var(--vscode-tab-border, transparent);
+		font-size: var(--vscode-fontSize-body1);
+		white-space: nowrap;
+		cursor: pointer;
+		flex: 0 1 auto;
+		min-width: 0;
+		color: var(--vscode-tab-inactiveForeground);
+		background-color: var(--vscode-tab-inactiveBackground);
+
+		&:hover {
+			color: var(--vscode-tab-hoverForeground, var(--vscode-tab-inactiveForeground));
+			background-color: var(--vscode-tab-hoverBackground, var(--vscode-tab-inactiveBackground));
+		}
+
+		&.active {
+			box-shadow: inset 0 var(--vscode-strokeThickness) var(--vscode-tab-activeBorderTop, transparent);
+			color: var(--vscode-tab-activeForeground);
+			background-color: var(--vscode-tab-activeBackground);
+		}
+
+		&.active:hover {
+			color: var(--vscode-tab-hoverForeground, var(--vscode-tab-activeForeground));
+			background-color: var(--vscode-tab-hoverBackground, var(--vscode-tab-activeBackground));
+		}
+
+		/* The shared Modern UI tab styles paint these layers */
+		> :is(.modern-ui-editor-tab-fill, .tab-connected-edge) {
+			display: none;
+		}
+
+		/* A tab too wide for the header cuts its label short, so that every tab stays in reach */
+		.modal-editor-tab-label {
+			min-width: 0;
+			overflow: hidden;
+		}
+
+		.monaco-icon-label {
+			color: inherit;
+		}
+
+		/* As in the tabs of an editor group, the close action shows on the active tab, on hover and on focus */
+		.modal-editor-tab-actions {
+			/* Above the fill that Modern UI paints behind the selected tab, like the label */
+			position: relative;
+			z-index: 1;
+			flex: none;
+			margin-inline-start: var(--vscode-spacing-size40);
+
+			.action-label {
+				opacity: 0;
+			}
+		}
+
+		&:is(.active, :hover) .modal-editor-tab-actions .action-label,
+		.modal-editor-tab-actions .action-label:focus {
+			opacity: 1;
+		}
+	}
+
 	/* Modal Editor Navigation */
 	.modal-editor-navigation {
 		grid-column: 3;
@@ -192,6 +279,55 @@
 			opacity: 0.3;
 		}
 	}
+}
+
+/* Modern UI: geometry, colors and states of the tabs come from the shared editor tab styles */
+.modern-ui-tabs .monaco-modal-editor-block .modal-editor-header .modal-editor-tab {
+	padding-inline: var(--vscode-spacing-size80);
+}
+
+/* Connected tabs: the selected tab and the editor below it share one surface, as in editor groups. The other tabs sit on the header. */
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .monaco-modal-editor-block .modal-editor-header.has-editor-tabs {
+	/* The line below the header is the line below the tabs, which the selected tab opens into the editor through */
+	border-bottom-color: var(--modern-ui-connected-tab-border);
+
+	.modal-editor-tabs {
+		margin-bottom: calc(-1 * var(--vscode-strokeThickness));
+	}
+
+	.modal-editor-tab-list {
+		box-sizing: border-box;
+		--modern-ui-connected-tab-strip-background: transparent;
+		--modern-ui-editor-tab-active-background: var(--modern-ui-connected-tab-active-background);
+		--modern-ui-editor-tab-unfocused-active-background: var(--modern-ui-connected-tab-active-background);
+		--modern-ui-editor-tab-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
+		--modern-ui-editor-tab-unfocused-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
+		/* Room for the curve after the last tab, which the tabs clip at their end */
+		padding-inline-end: var(--modern-ui-connected-tab-shoulder-radius);
+	}
+
+	.modal-editor-tab {
+		align-self: stretch;
+	}
+
+	/* As in editor groups, the selected tab rises into the frame, whose line is its top */
+	.modal-editor-tab.active {
+		--modern-ui-connected-tab-fill-block-inset: calc(-1 * var(--vscode-strokeThickness));
+	}
+}
+
+/* The frame clips the top of the selected tab, so an accent set for it is painted just below, as in editor groups */
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .monaco-modal-editor-block .modal-editor-header.has-editor-tabs .modal-editor-tab.active > .tab-connected-edge {
+	background-image: linear-gradient(var(--modern-ui-editor-tab-custom-active-border-top, transparent) var(--vscode-strokeThickness), transparent var(--vscode-strokeThickness));
+	background-repeat: no-repeat;
+	background-origin: border-box;
+	background-position: 0 var(--vscode-strokeThickness);
+}
+
+/* Like the first editor tab, a selected first tab is flush with the frame */
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .monaco-modal-editor-block .modal-editor-tab.active:first-child > :is(.modern-ui-editor-tab-fill, .tab-connected-edge) {
+	border-start-start-radius: 0;
+	border-inline-start-color: transparent;
 }
 
 /** Compact Header: simplified header chrome opted in by individual editors */

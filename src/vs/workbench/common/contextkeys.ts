@@ -21,6 +21,8 @@ import { DEFAULT_EDITOR_ASSOCIATION, EditorResourceAccessor, isDiffEditorInput }
 //#region < --- Workbench --- >
 
 export const WorkbenchStateContext = new RawContextKey<string>('workbenchState', undefined, { type: 'string', description: localize('workbenchState', "The kind of workspace opened in the window, either 'empty' (no workspace), 'folder' (single folder) or 'workspace' (multi-root workspace)") });
+export const WorkbenchScopeContext = new RawContextKey<string>('workbenchScope', undefined, { type: 'string', description: localize('workbenchScope', "The scope of the window, either 'workspace' (its own folders and their sessions) or 'all' (all sessions, with folders following the focused session)") });
+export const WorkbenchModeContext = new RawContextKey<string>('workbenchMode', undefined, { type: 'string', description: localize('workbenchMode', "The mode of the window, either 'editor' (the editor experience) or 'agents' (the agents experience)") });
 export const WorkspaceFolderCountContext = new RawContextKey<number>('workspaceFolderCount', 0, localize('workspaceFolderCount', "The number of root folders in the workspace"));
 
 export const OpenFolderWorkspaceSupportContext = new RawContextKey<boolean>('openFolderWorkspaceSupport', true, true);
@@ -39,6 +41,7 @@ export const IsSessionsWindowContext = new RawContextKey<boolean>('isSessionsWin
 export const IsPhoneLayoutContext = new RawContextKey<boolean>('sessionsIsPhoneLayout', false, localize('sessionsIsPhoneLayout', "Whether the current layout is the phone layout"));
 
 export const HasWebFileSystemAccess = new RawContextKey<boolean>('hasWebFileSystemAccess', false, true); // Support for FileSystemAccess web APIs (https://wicg.github.io/file-system-access)
+export const IsEditContextSupportedContext = new RawContextKey<boolean>('isEditContextSupported', false, localize('isEditContextSupported', "Whether the browser supports the EditContext API"));
 
 export const EmbedderIdentifierContext = new RawContextKey<string | undefined>('embedderIdentifier', undefined, localize('embedderIdentifier', 'The identifier of the embedder according to the product service, if one is defined'));
 

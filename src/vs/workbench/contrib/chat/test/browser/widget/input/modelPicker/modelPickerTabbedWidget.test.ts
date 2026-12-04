@@ -57,9 +57,10 @@ import { markOnboardingTarget } from '../../../../../../onboarding/browser/spotl
 import { SpotlightPresentation } from '../../../../../../onboarding/browser/spotlight/spotlightPresentation.js';
 import { ISpotlightPayload, SPOTLIGHT_PRESENTATION_KIND } from '../../../../../../onboarding/browser/spotlight/spotlightTypes.js';
 import { IOnboardingScenario, OnboardingOutcome } from '../../../../../../onboarding/common/onboardingScenario.js';
-import { TestHostService, TestLayoutService } from '../../../../../../../test/browser/workbenchTestServices.js';
+import { TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../../../test/browser/workbenchTestServices.js';
 import '../../../../../browser/widget/input/modelPicker/media/modelPicker.css';
 import { NullTelemetryService } from '../../../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { TestDialogService } from '../../../../../../../../platform/dialogs/test/common/testDialogService.js';
 
 function model(id: string, configurable = true): ILanguageModelChatMetadataAndIdentifier {
 	return {
@@ -188,6 +189,7 @@ suite('TabbedModelPicker', () => {
 		comparisonModels?: ILanguageModelChatMetadataAndIdentifier[];
 		localModels?: IModelPickerLocalModels;
 		onCreateModelRouter?: () => void;
+		onEditModelRouter?: (file: URI) => void;
 	} = {}) {
 		const container = dom.append(document.body, dom.$('.monaco-workbench.monaco-reduce-motion'));
 		container.style.cssText = '--vscode-spacing-size60: 6px; --vscode-spacing-size160: 16px; --vscode-spacing-size200: 20px; --vscode-spacing-size280: 28px;';
@@ -314,6 +316,7 @@ suite('TabbedModelPicker', () => {
 			onTogglePin: (id, pinned) => { if (pinned) { pins.push(id); } },
 			onManageModels: () => { },
 			onCreateModelRouter: options.onCreateModelRouter,
+			onEditModelRouter: options.onEditModelRouter,
 			onDidToggleOtherModels: () => { },
 			onDidSearch: () => { },
 			onConfigurationChanged: (...change) => configurationChanges.push(change),
@@ -710,7 +713,7 @@ suite('TabbedModelPicker', () => {
 			const layout = new class extends TestLayoutService {
 				override getContainer() { return document.body; }
 			}();
-			const presentation = disposables.add(new SpotlightPresentation(layout, new TestHostService(), contextKeyService, new TestConfigurationService(), NullTelemetryService));
+			const presentation = disposables.add(new SpotlightPresentation(layout, new TestHostService(), contextKeyService, new TestConfigurationService(), NullTelemetryService, new TestDialogService(), new TestQuickInputService()));
 			const scenario: IOnboardingScenario<ISpotlightPayload> = {
 				id: 'test.compareModels',
 				trigger: { kind: 'auto' },
@@ -1609,6 +1612,19 @@ suite('TabbedModelPicker', () => {
 		});
 	});
 
+	test('a model router\'s Details open the router where routers are changed, when the chat offers that', () => {
+		const resource = URI.file('/routers/daily.model-router.yaml');
+		const router: ILanguageModelChatMetadataAndIdentifier = {
+			identifier: 'copilot/model-router:daily',
+			metadata: { ...model('Daily Driver', false).metadata, id: 'model-router:daily', detailsResource: resource, modelRouterRoutes: [{ model: 'First' }] },
+		};
+		const edited: string[] = [];
+		const { popup, picker, openedEditors } = createPicker({ models: [...models, router], selectedModelId: router.identifier, onEditModelRouter: file => edited.push(file.toString()) });
+		openDetails(popup, 'Daily Driver');
+		element(popup, '.chat-model-card-definition-file a').click();
+		assert.deepStrictEqual({ edited, opened: openedEditors, visible: picker.isVisible }, { edited: [resource.toString()], opened: [], visible: false });
+	});
+
 	test('required models without a source still explain the restriction', () => {
 		const { popup } = createPicker({ agentModelPreferences: { models: ['First'], required: true } });
 		const notice = element(popup, '.chat-model-picker-agent-notice');
@@ -2026,6 +2042,32 @@ suite('TabbedModelPicker', () => {
 			fullPrice: { height: '48px', featured: true, detail: 'Picks or combines the best models for your task', badge: 'Recommended', badgeStyle: 'fusion' },
 			fullPriceAriaLabel: 'Copilot Fusion, Recommended, Picks or combines the best models for your task, Effort Level: Standard',
 			auto: { height: '24px', featured: false, detail: '', badge: '10% discount', badgeStyle: 'preview' },
+		});
+	});
+
+	test('Copilot Fusion as the organization default says so on the line beneath its name, keeping its first line for its discount and effort level', () => {
+		const { popup } = createPicker({ models: [...models, createFusionModel()], policyDefault: 'auto', selectedModelId: models[0].identifier });
+		const row = Array.from(popup.querySelectorAll<HTMLElement>('.chat-model-picker-model')).find(candidate => candidate.querySelector('.title')?.textContent === copilotFusionName)!;
+		const title = element(row, '.title').getBoundingClientRect();
+		const orgDefault = element(row, '.chat-model-picker-org-default-badge').getBoundingClientRect();
+		const detail = element(row, '.detail').getBoundingClientRect();
+		const readout = element(row, '.action-list-item-toolbar .action-label');
+		assert.deepStrictEqual({
+			badges: Array.from(row.querySelectorAll('.action-item-badge'), badge => badge.textContent),
+			detail: row.querySelector('.detail')?.textContent,
+			orgDefaultBeneathName: orgDefault.top >= title.bottom,
+			orgDefaultBeforeDetail: orgDefault.right <= detail.left && orgDefault.top < detail.bottom && detail.top < orgDefault.bottom,
+			readout: readout.textContent,
+			readoutFits: readout.scrollWidth <= readout.clientWidth,
+			hover: row.title,
+		}, {
+			badges: ['10% discount', 'Org default'],
+			detail: 'Picks or combines the best models for your task',
+			orgDefaultBeneathName: true,
+			orgDefaultBeforeDetail: true,
+			readout: 'Standard',
+			readoutFits: true,
+			hover: 'Copilot Fusion selects a single model or orchestrates multiple models to complete your task.\nYour organization sets Copilot Fusion as the default for new chats. You can choose another model for this chat.',
 		});
 	});
 

@@ -11,7 +11,8 @@ import { Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { isObject } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { type ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { ModelSourceStatus, type ModelSource, type ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { MODEL_ROUTER_MODEL_SOURCE_FORMAT } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { AuthenticateTargetKind, type McpServerAuthenticateTarget } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { AuthRequiredReason } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -2385,6 +2386,27 @@ suite('modelRequiresAgentAuthentication', () => {
 			optionalResourceWithoutByok: false,
 			noProtectedResource: false,
 		});
+	});
+
+	test('bypasses it for a registered model source\'s model, but not for a registered model router or a model of the agent\'s own source', () => {
+		const sources: ModelSource[] = [
+			{ id: 'registered', provider: 'copilotcli', displayName: 'Mine', registration: { format: 'example.test/source@1', definition: {} }, state: { kind: ModelSourceStatus.Ready } },
+			// A model router routes to the agent's own models, with a decision the agent's account makes.
+			{ id: 'router', provider: 'copilotcli', displayName: 'Daily', registration: { format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: {} }, state: { kind: ModelSourceStatus.Ready } },
+			// The agent's own sources have no registration.
+			{ id: 'built-in', provider: 'copilotcli', displayName: 'Copilot', state: { kind: ModelSourceStatus.Ready } },
+		];
+		const withSources = { ...agent, provider: 'copilotcli', models: [{ id: 'mine', modelSourceId: 'registered' }, { id: 'routed', modelSourceId: 'router' }, { id: 'own', modelSourceId: 'built-in' }] } as AgentInfo;
+		// A host whose only registered source is a router, and whose sign-in is optional.
+		const onlyRouter = { ...withSources, models: [{ id: 'routed', modelSourceId: 'router' }, { id: 'own', modelSourceId: 'built-in' }], protectedResources: [{ ...requiredResource, required: false }] } as AgentInfo;
+
+		assert.deepStrictEqual({
+			registered: modelRequiresAgentAuthentication(withSources, { id: 'mine' }, sources),
+			router: modelRequiresAgentAuthentication(withSources, { id: 'routed' }, sources),
+			builtIn: modelRequiresAgentAuthentication(withSources, { id: 'own' }, sources),
+			// Listing a router does not make a host's optional sign-in required.
+			onlyRouterNoSelection: modelRequiresAgentAuthentication(onlyRouter, undefined, sources),
+		}, { registered: false, router: true, builtIn: true, onlyRouterNoSelection: false });
 	});
 });
 

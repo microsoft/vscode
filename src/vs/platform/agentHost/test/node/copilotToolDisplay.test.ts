@@ -1595,6 +1595,22 @@ suite('search tool display', () => {
 			codeComplete: 'Search code for `tool display mapping`',
 		});
 	});
+
+	test('native lexical search uses search grouping and query-aware messages', () => {
+		const displayName = getToolDisplayName('lexical_code_search', { toolTitle: 'GitHub Code Search' });
+		const parameters = { query: 'authentication middleware' };
+		assert.deepStrictEqual({
+			displayName,
+			kind: getToolKind('lexical_code_search'),
+			invocation: text(getInvocationMessage('lexical_code_search', displayName, parameters)),
+			complete: text(getPastTenseMessage('lexical_code_search', displayName, parameters, true)),
+		}, {
+			displayName: 'GitHub Code Search',
+			kind: 'search',
+			invocation: 'Search code for `authentication middleware`',
+			complete: 'Search code for `authentication middleware`',
+		});
+	});
 });
 
 suite('sql tool display', () => {
