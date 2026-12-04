@@ -567,12 +567,13 @@ class LiveHost {
 		test('sending the reply through VS Code\'s send path attributes it, and the reports land in NAP\'s outcomes', async () => {
 			const since = host.agent.observer.calls.length;
 			host.service.report(a.chat, { suggestionId: reply.id, action: 'shown' });
-			// The workbench writes the take on the AHP message; the provider reports it right before it sends the message.
-			await host.send(a.chat, a.context, reply.text, withNextActionSuggestion(undefined, { id: reply.id, acceptedChars: reply.text.length }));
+			// The workbench writes the take on the AHP message, the whole reply with no length; the provider reports it right
+			// before it sends the message.
+			await host.send(a.chat, a.context, reply.text, withNextActionSuggestion(undefined, { id: reply.id }));
 
 			assert.deepStrictEqual(host.agent.observer.callsOf('reportInteraction', since).map(c => ({ action: c.params.action, id: c.params.suggestionId, chars: c.params.acceptedChars, outcome: c.outcome })), [
 				{ action: 'shown', id: reply.id, chars: undefined, outcome: 'ok' },
-				{ action: 'taken', id: reply.id, chars: reply.text.length, outcome: 'ok' },
+				{ action: 'taken', id: reply.id, chars: undefined, outcome: 'ok' },
 			]);
 			const taken = host.agent.observer.calls.findIndex(c => c.method === 'nextActionPrediction.reportInteraction' && c.params.action === 'taken');
 			const sent = host.agent.observer.sends.findIndex(s => s.sessionId === a.sdkSessionId && s.prompt === reply.text);
@@ -611,6 +612,10 @@ class LiveHost {
 			const interactions = host.agent.observer.napTelemetry('prediction_interaction', actionId).map(p => p.action);
 			notes.interactions = interactions;
 			assert.ok(interactions.includes('shown') && interactions.includes('accepted'), `NAP's interactions: ${interactions.join(', ')}`);
+			// The whole reply taken is a full take.
+			const take = host.agent.observer.napTelemetry('prediction_interaction', actionId).find(p => p.action === 'accepted');
+			notes.take = { partial: take?.partial, accepted_chars: take?.accepted_chars };
+			assert.strictEqual(String(take?.partial), 'false', `The take: ${JSON.stringify(take)}`);
 			// The user removes the setting while no SDK session runs the chat: VS Code has nothing to write.
 			host.agent.configuration!.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: {} });
 			const opened = host.agent.observer.opened.length;

@@ -352,7 +352,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'used', requestId: 'ahp-1' }]);
 		});
 
-		test('a send from an input the reply was taken into carries its take, whatever it says; one before any take carries none', () => {
+		test('a send from an input the reply was taken into carries its take, whatever it says, with its length only for part of it; one before any take carries none', () => {
 			const { resource, connection, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'queue'), undefined);
@@ -361,10 +361,12 @@ suite('AgentHostNextActionPrediction', () => {
 			// A queued message is built before the chat service accepts it: from the services' state. The runtime decides.
 			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'run the tests please', 'queue'), { id: 'r', acceptedChars: 4 });
 			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'something else', 'queue'), { id: 'r', acceptedChars: 4 });
-			// A send is accepted first: its submission carries the suggestion.
+			// A send is accepted first: its submission carries the suggestion. The whole reply taken: a full take, no length.
+			fire({ state: 'accepted', acceptedChars: 13 });
+			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'queue'), { id: 'r' });
 			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests', kind: 'send', host: 'chatView', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, owner: NAP_OWNER, acceptedChars: 13 } });
 			suggestions.current.delete(resource);
-			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'send'), { id: 'r', acceptedChars: 13 });
+			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'send'), { id: 'r' });
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'send'), undefined);
 		});
 

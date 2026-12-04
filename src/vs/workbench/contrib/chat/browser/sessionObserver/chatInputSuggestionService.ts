@@ -57,7 +57,6 @@ interface IEntry {
 interface ISuggestionItem extends InlineCompletion {
 	readonly entry: IEntry;
 	readonly session: URI;
-	readonly prefixLength: number;
 	/** The words this input offers: the whole suggestion in the chat input, a question's own in its answer box. */
 	readonly text: string;
 	readonly answerRequestId?: string;
@@ -119,6 +118,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			onDidChangeInlineCompletions: Event.map(this._onDidChangeSuggestions.event, () => undefined),
 			provideInlineCompletions: (model, position, context, token) => this.provide(model, position, context, token),
 			handleItemDidShow: (_list, item) => this.onShown(item),
+			// The editor counts the accepted length from the start of the item's range, the whole input.
 			handlePartialAccept: (_list, item, _chars, info) => this.onAccepted(item, info.acceptedLength, true),
 			handleEndOfLifetime: (_list, item, reason) => this.onEnd(item, reason),
 			disposeInlineCompletions: () => { },
@@ -476,7 +476,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			range: new Range(1, 1, end.lineNumber, end.column),
 			entry,
 			session,
-			prefixLength: current.length,
 			text,
 			...(question ? { answerRequestId: question.requestId, questionIndex: question.index } : {}),
 		};
@@ -509,11 +508,12 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 	}
 
+	/** `chars`: how many of the suggestion's first characters the input holds after the accept, what it held before included. */
 	private onAccepted(item: ISuggestionItem, chars: number, partial: boolean): void {
 		const e = this.currentEntry(item);
 		if (e) {
-			const accepted = Math.max(0, chars);
-			e.accepted = { chars: accepted, text: item.text.slice(0, item.prefixLength + accepted) };
+			const accepted = Math.min(item.text.length, Math.max(0, chars));
+			e.accepted = { chars: accepted, text: item.text.slice(0, accepted) };
 			this.fire(item.session, e, partial ? 'partiallyAccepted' : 'accepted', { acceptedChars: accepted, ...(item.questionIndex !== undefined ? { questionIndex: item.questionIndex } : {}) });
 		}
 	}
@@ -527,7 +527,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			this.markShown(item.session, false);
 		}
 		if (reason.kind === InlineCompletionEndOfLifeReasonKind.Accepted) {
-			this.onAccepted(item, item.text.length - item.prefixLength, false);
+			this.onAccepted(item, item.text.length, false);
 		} else if (reason.kind === InlineCompletionEndOfLifeReasonKind.Rejected) {
 			e.dismissed = true;
 			this.fire(item.session, e, 'rejected');

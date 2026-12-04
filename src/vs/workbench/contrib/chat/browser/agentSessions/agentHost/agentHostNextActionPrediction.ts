@@ -134,6 +134,15 @@ export function presenceFor(chat: string, active: IActiveChatSession | undefined
 
 // ---- sessions the runtime doesn't run (CLIENTS.md 3.19) --------------------------------------
 
+/**
+ * A take of the reply: `acceptedChars` only when the user took part of it (a word-accept that leaves the rest), which the
+ * runtime counts as a partial take; a take of the whole reply has none.
+ */
+function replyTake(entry: ChatEntry, id: string, acceptedChars: number | undefined): INextActionSuggestionTake {
+	const text = entry.suggestions.find(s => s.id === id)?.text;
+	return { id, ...(acceptedChars !== undefined && text !== undefined && acceptedChars < text.length ? { acceptedChars } : {}) };
+}
+
 /** Whether the runtime runs the session itself, so it never reads it from a client's list. */
 export function isRuntimeSession(info: Pick<IChatSessionObservedInfo, 'provider' | 'harness'>): boolean {
 	return info.provider === 'copilotCli' || (info.provider === 'agentHost' && info.harness === 'copilot');
@@ -311,7 +320,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			entry.takenReply = undefined;
 			const id = !reply?.answers ? fromSuggestion : undefined;
 			if (id) {
-				this._submissions.push({ entry, resource: s.session, text: s.text, take: { id, acceptedChars: s.fromSuggestion!.acceptedChars }, at: Date.now() });
+				this._submissions.push({ entry, resource: s.session, text: s.text, take: replyTake(entry, id, s.fromSuggestion!.acceptedChars), at: Date.now() });
 			}
 		}));
 		this._register(this._drafts.onDidChangeDraftState(({ draft, state }) => {
@@ -682,7 +691,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		const answers = entry.suggestions.find(s => s.id === id)?.answers;
 		if (!answers && entry.replyId === id && (e.state === 'accepted' || e.state === 'partiallyAccepted')) {
-			entry.takenReply = { id, ...(e.acceptedChars !== undefined ? { acceptedChars: e.acceptedChars } : {}) };
+			entry.takenReply = replyTake(entry, id, e.acceptedChars);
 		}
 		const report = reportForSuggestionState({ ...e, id });
 		if (report) {

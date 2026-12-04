@@ -243,6 +243,7 @@ export interface IChatInputSuggestionEvent {
 	readonly session: URI;
 	readonly owner: string;
 	readonly state: ChatInputSuggestionState;
+	/** For a take: how many of the suggestion's first characters the input holds from it, a prefix typed before included. */
 	readonly acceptedChars?: number;
 	/** For an answer: the options the user picked when it was accepted. */
 	readonly selectedOptions?: readonly string[];

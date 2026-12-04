@@ -373,6 +373,23 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, 'r2']);
 	});
 
+	test('input suggestions: a take counts the suggestion\'s characters the input holds, the words taken before included', async () => {
+		const session = URI.parse('copilotcli:/s9');
+		const { service, states, submissions, provide, provider, input, accepted } = suggestionHarness(session);
+		service.setSuggestion('ext', session, { id: 'r1', text: 'Run the tests, then commit.' });
+		// A word-accept after the first words, typed or taken: the take is everything up to the word, as the editor counts it.
+		input.setValue('Run the');
+		const word = (await provide())!;
+		provider.handlePartialAccept?.({ items: [word] }, word, 6, { kind: 0, acceptedLength: 13 } as never);
+		// Tab then takes the rest: the whole suggestion, not the rest's length.
+		input.setValue('Run the tests,');
+		const rest = (await provide())!;
+		provider.handleEndOfLifetime?.({ items: [rest] }, rest, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
+		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run the tests, then commit.' });
+		assert.deepStrictEqual(states.filter(s => s.acceptedChars !== undefined).map(s => [s.state, s.acceptedChars]), [['partiallyAccepted', 13], ['accepted', 27]]);
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.acceptedChars), [27]);
+	});
+
 	test('input suggestions: a widget switching sessions drops the last session\'s ghost text before showing the new one\'s', async () => {
 		const a = URI.parse('agent-host-copilotcli:/a');
 		const b = URI.parse('agent-host-copilotcli:/b');
