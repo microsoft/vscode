@@ -7758,7 +7758,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 			const intended = inputModel.intendedModel;
 			return intended && intended.modelId !== state?.selectedModel?.identifier && chatModel.getRequests().length
-				? this._createModelSelection(intended.modelId, intended.configuration, this._getChatModelVendor(sessionResource))
+				? this._createModelSelection(intended.modelId, intended.configuration)
 				: undefined;
 		};
 		let initialDraft = hasLocalDraft ? this._inputStateToDraft(sessionResource, initialInputState) : undefined;
@@ -7949,9 +7949,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return false;
 	}
 
-	/** @param chatVendor The model vendor of the chat the selection is for, which names its model also while that model is not offered. */
-	private _createModelSelection(languageModelIdentifier: string | undefined, modelConfiguration: Record<string, unknown> | undefined, chatVendor?: string): ModelSelection | undefined {
-		const rawModelId = this._extractRawModelId(languageModelIdentifier, chatVendor);
+	private _createModelSelection(languageModelIdentifier: string | undefined, modelConfiguration: Record<string, unknown> | undefined): ModelSelection | undefined {
+		const rawModelId = this._extractRawModelId(languageModelIdentifier);
 		if (!rawModelId) {
 			return undefined;
 		}
@@ -8041,11 +8040,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * A foreign extension-host identifier (`${vendor}/${id}`) resolves to the
 	 * same model as this host publishes it, or `undefined` when it offers none.
 	 */
-	private _extractRawModelId(languageModelIdentifier: string | undefined, chatVendor?: string): string | undefined {
+	private _extractRawModelId(languageModelIdentifier: string | undefined): string | undefined {
 		if (!languageModelIdentifier) {
 			return undefined;
 		}
-		const vendors = [this._config.sessionType, ...this._config.modelIdentifierAliases ?? [], ...(chatVendor ? [chatVendor] : [])];
+		const vendors = [this._config.sessionType, ...this._config.modelIdentifierAliases ?? []];
 		for (const vendor of vendors) {
 			const prefix = vendor + ':';
 			if (languageModelIdentifier.startsWith(prefix)) {
@@ -8056,6 +8055,16 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const targetSessionType = this._languageModelsService.lookupLanguageModel(languageModelIdentifier)?.targetChatSessionType;
 		if (targetSessionType && languageModelIdentifier.startsWith(targetSessionType + ':')) {
 			return languageModelIdentifier.substring(targetSessionType.length + 1);
+		}
+		// Such a chat keeps naming its model while that model is not offered, as a model router yet to be registered again.
+		const { sessionType, provider } = this._config;
+		if (sessionType.endsWith(provider)) {
+			for (const agent of this._getRootState()?.agents ?? []) {
+				const prefix = `${sessionType.slice(0, sessionType.length - provider.length)}${agent.provider}:`;
+				if (languageModelIdentifier.startsWith(prefix)) {
+					return languageModelIdentifier.substring(prefix.length);
+				}
+			}
 		}
 		if (languageModelIdentifier.includes('/')) {
 			// Another pool's model, e.g. regular chat's: run it only as this host publishes that same model.

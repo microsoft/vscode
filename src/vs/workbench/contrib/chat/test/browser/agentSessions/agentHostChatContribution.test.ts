@@ -5946,6 +5946,7 @@ suite('AgentHostChatContribution', () => {
 				const vendor = `agent-host-${provider}`;
 				const fallbackModel = upcastPartial<ILanguageModelChatMetadata>({ id: 'fallback', name: 'Fallback', targetChatSessionType: vendor });
 				const { sessionHandler, agentHostService, chatService } = createContribution(disposables, { languageModels: new Map([[`${vendor}:fallback`, fallbackModel]]) });
+				agentHostService.setRootState({ agents: ['copilot', 'claude'].map(provider => ({ provider, displayName: provider, description: '', models: [] })), activeSessions: 0 });
 				const backendSession = AgentSession.uri('copilot', 'stand-in-draft');
 				const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/stand-in-draft' });
 				seedDraftSession(agentHostService, backendSession, 'Stand-in Draft');
@@ -5982,14 +5983,18 @@ suite('AgentHostChatContribution', () => {
 				// An input that holds the chat's model keeps the settings it has.
 				inputModel.setState({ selectedModel: router, modelConfiguration: { effort: 'medium' }, modelConfigurationIsTransient: false });
 				fireRemoteDraft(agentHostService, backendSession, { text: 'from the host again', origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } });
+				const whileItsModelShows = read();
+				// A draft of the chat's model, which the user chose, names it as the host does while it is not offered.
+				inputModel.setState({ inputText: 'chosen', selectedModelReason: ModelSelectionReason.UserSelection });
+				await timeout(500);
 				return {
 					drafts: agentHostService.dispatchedActions.map(({ action }) => action.type === ActionType.ChatDraftChanged ? `${action.draft?.text}: ${action.draft?.model?.id} ${JSON.stringify(action.draft?.model?.config)}` : action.type),
 					whileStandInShows,
-					whileItsModelShows: read(),
+					whileItsModelShows,
 				};
 			};
 			const expected = (vendor: string) => ({
-				drafts: ['next: model-router:daily {"effort":"low"}', 'first: fallback {"effort":"high"}'],
+				drafts: ['next: model-router:daily {"effort":"low"}', 'first: fallback {"effort":"high"}', 'chosen: model-router:daily {"effort":"medium"}'],
 				// The model with its own settings, not those of the one the input shows.
 				whileStandInShows: { model: `${vendor}:model-router:daily`, configuration: { effort: 'low' }, transient: true },
 				whileItsModelShows: { model: `${vendor}:model-router:daily`, configuration: { effort: 'medium' }, transient: false },
