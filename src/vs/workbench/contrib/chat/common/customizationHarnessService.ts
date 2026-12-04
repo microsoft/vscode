@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../base/common/codicons.js';
-import { derived, IObservable, ISettableObservable, observableValue } from '../../../../base/common/observable.js';
-import { IDisposable } from '../../../../base/common/lifecycle.js';
+import { constObservable, derived, IObservable, ISettableObservable, observableValue } from '../../../../base/common/observable.js';
+import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { IChatSessionContext } from './activeChatSessionService.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -524,7 +525,8 @@ export interface ICustomizationHarnessService {
 	readonly _serviceBrand: undefined;
 
 	/**
-	 * The currently active chat session resource.
+	 * The resource used for customization queries, including harness-specific untitled lookups.
+	 * Use `IActiveChatSessionService` to determine whether the current composer has a session.
 	 */
 	readonly activeSessionResource: IObservable<URI>;
 
@@ -551,10 +553,9 @@ export interface ICustomizationHarnessService {
 	getDescriptorForSession(sessionResource: URI): IHarnessDescriptor | undefined;
 
 	/**
-	 * Changes the active session. The new session's type must be present in
-	 * `availableHarnesses`.
+	 * Pins customization queries to an explicit session until the binding is disposed.
 	 */
-	setActiveSession(sessionResource: URI): void;
+	bindSession(sessionResource: URI): IDisposable;
 
 	/**
 	 * Returns the descriptor of the currently active harness.
@@ -679,7 +680,8 @@ export class CustomizationHarnessServiceBase implements ICustomizationHarnessSer
 	private readonly _providerListeners: IDisposable[] = [];
 	private _isDisposed = false;
 
-	private readonly _activeSessionResource: ISettableObservable<URI>;
+	private readonly _sessionBinding = observableValue<{ readonly resource: URI } | undefined>(this, undefined);
+	private readonly _activeSessionResource: IObservable<URI>;
 	readonly activeSessionResource: IObservable<URI>;
 
 	private readonly _activeHarness: IObservable<string>;
@@ -694,12 +696,26 @@ export class CustomizationHarnessServiceBase implements ICustomizationHarnessSer
 		staticHarnesses: readonly IHarnessDescriptor[],
 		defaultHarness: string,
 		private readonly promptsService: IPromptsService,
+		sessionContext: IObservable<IChatSessionContext | undefined> = constObservable(undefined),
 	) {
 		this._staticHarnesses = staticHarnesses;
 		this.promptsService = promptsService;
-		this._activeSessionResource = observableValue<URI>(this, this.getSessionResourceForHarness(defaultHarness));
+		const defaultResource = this.getSessionResourceForHarness(defaultHarness);
+		this._activeSessionResource = derived(this, reader => {
+			const binding = this._sessionBinding.read(reader);
+			if (binding) {
+				return binding.resource;
+			}
+			const context = sessionContext.read(reader);
+			return context?.sessionResource ?? (context?.sessionType ? this.getUntitledSessionResource(context.sessionType) : defaultResource);
+		});
 		this.activeSessionResource = this._activeSessionResource;
-		this._activeHarness = derived(this, reader => getChatSessionType(this._activeSessionResource.read(reader)));
+		this._activeHarness = derived(this, reader => {
+			const context = sessionContext.read(reader);
+			return this._sessionBinding.read(reader) || context?.sessionResource
+				? getChatSessionType(this._activeSessionResource.read(reader))
+				: context?.sessionType ?? defaultHarness;
+		});
 		this.activeHarness = this._activeHarness;
 		this._availableHarnesses = observableValue<readonly IHarnessDescriptor[]>(this, [...this._staticHarnesses]);
 		this.availableHarnesses = this._availableHarnesses;
@@ -776,12 +792,18 @@ export class CustomizationHarnessServiceBase implements ICustomizationHarnessSer
 		return this.findHarnessById(getChatSessionType(sessionResource));
 	}
 
-	setActiveSession(sessionResource: URI): void {
-		this._activeSessionResource.set(sessionResource, undefined);
+	bindSession(sessionResource: URI): IDisposable {
+		const binding = { resource: sessionResource };
+		this._sessionBinding.set(binding, undefined);
+		return toDisposable(() => {
+			if (this._sessionBinding.get() === binding) {
+				this._sessionBinding.set(undefined, undefined);
+			}
+		});
 	}
 
 	getActiveDescriptor(): IHarnessDescriptor {
-		const descriptor = this.getDescriptorForSession(this._activeSessionResource.get());
+		const descriptor = this.findHarnessById(this._activeHarness.get());
 		return descriptor ?? EMPTY_DESCRIPTOR;
 	}
 
@@ -893,6 +915,10 @@ export class CustomizationHarnessServiceBase implements ICustomizationHarnessSer
 		if (activeSessionResource && getChatSessionType(activeSessionResource) === harnessId) {
 			return activeSessionResource;
 		}
+		return this.getUntitledSessionResource(harnessId);
+	}
+
+	private getUntitledSessionResource(harnessId: string): URI {
 		if (harnessId === SessionType.Local) {
 			return LocalChatSessionUri.getNewSessionUri();
 		}
