@@ -34,6 +34,7 @@ import { COPILOT_HYDRA_FUSION_MAX_MODEL_ID, COPILOT_HYDRA_FUSION_MODEL_ID, isCop
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../../platform/storage/common/storage.js';
 import { COPILOT_VENDOR_ID, getLanguageModelProviderDisplayName, IModelControlEntry, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, isUserProvidedModel } from '../../../../common/languageModels.js';
 import { getAddModelsUnavailableReason, SessionType } from '../../../../common/chatSessionsService.js';
+import { IAgentHostModelSourceStatusService } from '../../../agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { ChatConfiguration, MANAGE_CHAT_COMMAND_ID, MODEL_ROUTERS_EDITOR_ID } from '../../../../common/constants.js';
 import { getLanguageModelDisplayNameWithSubscriptionSource } from '../../../../common/languageModelSourcePresentation.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../../services/chat/common/chatEntitlementService.js';
@@ -154,6 +155,8 @@ export class ModelPickerWidget extends Disposable {
 	private readonly _tabbedPickerHideListener = this._register(new MutableDisposable());
 	/** The organization support URL the open picker's Contact Admin links use. */
 	private _shownSupportUrl: string | undefined;
+	/** While the open picker shows Add Models: closes it when whether models can be added changes. */
+	private readonly _addModelsAvailabilityListener = this._register(new MutableDisposable());
 	/** The on-device rows of this picker, bound to the chat's Agent Host connection, with their refresh listener. */
 	private readonly _localModels = this._register(new MutableDisposable<DisposableStore>());
 	private _localModelsController: ModelPickerLocalModels | undefined;
@@ -212,6 +215,7 @@ export class ModelPickerWidget extends Disposable {
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
 		@IManagedSettingsService private readonly _managedSettingsService: IManagedSettingsService,
+		@IAgentHostModelSourceStatusService private readonly _modelSourceStatusService: IAgentHostModelSourceStatusService,
 	) {
 		super();
 		if (this._delegate.comparison) {
@@ -435,6 +439,11 @@ export class ModelPickerWidget extends Disposable {
 	setBadge(badge: ModelPickerBadge | undefined): void {
 		this._badge = badge;
 		this._updateBadge();
+	}
+
+	/** Why models can't be added for this chat's session, or `undefined` when they can. */
+	private _getAddModelsUnavailableReason(): string | undefined {
+		return getAddModelsUnavailableReason(this._delegate.getSessionType?.(), this._environmentService.remoteAuthority, authority => this._modelSourceStatusService.canServe(authority));
 	}
 
 	/**
@@ -721,6 +730,7 @@ export class ModelPickerWidget extends Disposable {
 		const trigger = detailsModelId ? this._configButton : this._nameButton;
 		this._tabbedPickerHideListener.value = picker.onDidHide(({ finishedComparison }) => {
 			this._tabbedPickerHideListener.clear();
+			this._addModelsAvailabilityListener.clear();
 			telemetrySession.close(whenModelConfigValuesSaved(context.configurationAccess));
 			this._nameButton?.setAttribute('aria-expanded', 'false');
 			this._configButton?.setAttribute('aria-expanded', 'false');
@@ -737,10 +747,17 @@ export class ModelPickerWidget extends Disposable {
 		});
 		trigger?.setAttribute('aria-expanded', 'true');
 		this._domNode?.classList.add('model-picker-active');
+		// The action's state is resolved on open: it changes as an agent host starts or stops calling BYOK models directly.
+		this._addModelsAvailabilityListener.value = context.showManageModels ? this._modelSourceStatusService.onDidChange(() => {
+			if (picker.isVisible && this._getAddModelsUnavailableReason() !== context.manageModelsDisabledReason) {
+				picker.hide();
+			}
+		}) : undefined;
 		picker.show(anchor, context, detailsModelId, focusConfiguration, this._contextViewLayer, options);
 		if (!picker.isVisible) {
 			// Nothing to show, e.g. every model was filtered out, so the open ends here.
 			this._tabbedPickerHideListener.clear();
+			this._addModelsAvailabilityListener.clear();
 			telemetrySession.close();
 			this._nameButton?.setAttribute('aria-expanded', 'false');
 			this._configButton?.setAttribute('aria-expanded', 'false');
@@ -807,7 +824,7 @@ export class ModelPickerWidget extends Disposable {
 		const presentation = this._delegate.getPresentationOptions();
 		const canShowManageModelsAction = presentation.showManageModelsAction && shouldShowManageModelsAction(this._entitlementService);
 		const manageModelsAction = canShowManageModelsAction ? createManageModelsAction(this._commandService, this._delegate.getSessionType?.()) : undefined;
-		const manageModelsDisabledReason = manageModelsAction ? getAddModelsUnavailableReason(this._delegate.getSessionType?.(), this._environmentService.remoteAuthority) : undefined;
+		const manageModelsDisabledReason = manageModelsAction ? this._getAddModelsUnavailableReason() : undefined;
 		const logModelPickerInteraction = (interaction: ChatModelPickerInteraction) => {
 			this._telemetryService.publicLog2<ChatModelPickerInteractionEvent, ChatModelPickerInteractionClassification>('chat.modelPickerInteraction', { interaction });
 		};

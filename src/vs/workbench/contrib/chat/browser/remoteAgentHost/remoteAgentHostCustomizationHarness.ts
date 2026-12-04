@@ -24,6 +24,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { AICustomizationManagementSection, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
 import { ICustomizationSyncProvider, type IHarnessDescriptor, type ICustomizationItemAction, type ICustomizationMarketplaceManagementProvider, type ICustomizationPluginInstallProvider, type ICustomizationMarketplaceSearchProvider, type ICustomizationMcpConfigurationProvider } from '../../common/customizationHarnessService.js';
 import type { ICustomizationMarketplaceInstallProvider } from '../../common/customizationMarketplaceInstallService.js';
+import type { ICustomizationHarness } from '../../common/customizationHarness/customizationHarness.js';
 import { AgentCustomizationItemProvider } from '../agentSessions/agentHost/agentCustomizationItemProvider.js';
 import { CustomizationType } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { Target } from '../../common/promptSyntax/promptTypes.js';
@@ -185,6 +186,7 @@ export function createRemoteAgentHarnessDescriptor(
 	agentLabel?: string,
 	pluginManagement?: RemotePluginManagementProvider,
 	catalogManagement?: ICustomizationMarketplaceInstallProvider & ICustomizationMarketplaceSearchProvider & ICustomizationMcpConfigurationProvider,
+	operations?: ICustomizationHarness,
 ): IHarnessDescriptor {
 	return {
 		id: harnessId,
@@ -206,5 +208,6 @@ export function createRemoteAgentHarnessDescriptor(
 			label: displayName,
 			addGlobal: (name, config) => catalogManagement.addGlobal(name, config),
 		} : undefined,
+		operations,
 	};
 }

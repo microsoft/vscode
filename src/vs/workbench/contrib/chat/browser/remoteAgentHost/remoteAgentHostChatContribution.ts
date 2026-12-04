@@ -35,6 +35,7 @@ import { IAgentHostActiveClientService } from '../agentSessions/agentHost/agentH
 import { IAgentHostSessionWorkingDirectoryResolver, RequestedWorkingDirectory } from '../agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { AgentCustomizationItemProvider } from '../agentSessions/agentHost/agentCustomizationItemProvider.js';
 import { AgentHostCustomizationMarketplaceInstallProvider } from '../agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
+import { AgentHostCustomizationHarness } from '../agentSessions/agentHost/agentHostCustomizationHarness.js';
 import { AgentHostSessionListController } from '../agentSessions/agentHost/agentHostSessionListController.js';
 import { AgentHostSessionListStore } from '../agentSessions/agentHost/agentHostSessionListStore.js';
 import { MovedChatEditorRetargeter } from '../agentSessions/agentHost/agentHostChatMoveEditors.js';
@@ -513,9 +514,16 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 						connectionAuthority: sanitized,
 						onDidChange: Event.map(connection.rootState.onDidChange, () => undefined),
 					},
+					undefined,
 				))
 				: undefined;
 			const pluginManagement = hasPlugins ? management : undefined;
+			const operations = reader.store.add(this._instantiationService.createInstance(AgentHostCustomizationHarness, sessionType, {
+				management,
+				// The harness is registered again when the connection's handshake changes.
+				capabilities: constObservable({ pluginManagement: hasPlugins, catalogManagement: hasCatalog }),
+				mcpConfigurationLabel: displayName,
+			}));
 			const itemProvider = reader.store.add(this._instantiationService.createInstance(AgentCustomizationItemProvider,
 				connection,
 				(customization, clientId, sessionResource) => pluginController.getItemActions(customization, clientId, sessionResource, pluginManagement),
@@ -537,6 +545,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 				agentLabel,
 				pluginManagement,
 				hasCatalog ? management : undefined,
+				operations,
 			);
 			reader.store.add(this._customizationHarnessService.registerExternalHarness(harnessDescriptor));
 		}));
