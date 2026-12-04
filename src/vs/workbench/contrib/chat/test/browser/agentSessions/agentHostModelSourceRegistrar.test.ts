@@ -1019,6 +1019,20 @@ suite('AgentHostModelRouterRegistrar', () => {
 		assert.deepStrictEqual(anew.actions.map(action => `${action.type === ActionType.RootModelSourceRemoved ? 'remove' : 'register'} ${action.modelSourceId}`), ['remove vscode.model-router/copilotcli/review', `register ${DAILY_ID}`]);
 	}));
 
+	test('a host that is back as another connection still has a router removed that it publishes late', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const { connection, fileService, start, connectAnew, sources } = await createRouterRegistrar({ publishAfterConfirming: true });
+		await start();
+		await fileService.del(joinPath(folder, 'daily.model-router.yaml'));
+		await settle();
+		const anew = connectAnew();
+		await settle();
+		// The host publishes the registration that the earlier connection asked for.
+		connection.publishPending();
+		await settle();
+
+		assert.deepStrictEqual({ removed: anew.actions.map(action => `${action.type === ActionType.RootModelSourceRemoved ? 'remove' : 'register'} ${action.modelSourceId}`), sources: sources() }, { removed: [`remove ${DAILY_ID}`], sources: [] });
+	}));
+
 	test('a host that took no routers for a while gets the router the user changed meanwhile', () => runWithFakedTimers({ startTime: 0 }, async () => {
 		const { write, start, setTakesRouters, requests } = await createRouterRegistrar();
 		await start();

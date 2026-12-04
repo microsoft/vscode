@@ -135,10 +135,14 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
 	/**
 	 * @param rootStateListener A listener to the connection's root state that was added before this registrar adds
 	 * its own, so that a host that stops taking routers pauses the registrar before it compares.
+	 * @param lateRemovals The removals that the registrar of the host's earlier connection still waited to make.
 	 */
-	constructor(readonly connection: IAgentConnection, rootStateListener: IDisposable, logService: ILogService) {
+	constructor(readonly connection: IAgentConnection, rootStateListener: IDisposable, logService: ILogService, lateRemovals?: ReadonlyMap<string, number>) {
 		super(connection, modelRouterModelSourceFormat, logService);
 		this._register(rootStateListener);
+		for (const [id, until] of lateRemovals ?? []) {
+			this._lateRemovals.set(id, until);
+		}
 		// A host that replays what a reconnecting client missed sends no snapshot, and may have stopped counting this window meanwhile.
 		const available = connection.connectionAvailable;
 		if (available) {
@@ -151,6 +155,11 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
 				wasAvailable = isAvailable;
 			}));
 		}
+	}
+
+	/** The removals this registrar still waits to make, for the registrar that takes over when the host is back as another connection. */
+	get lateRemovals(): ReadonlyMap<string, number> {
+		return this._lateRemovals;
 	}
 
 	override update(update: IConnectionModelSourceUpdate<IModelRouterModelSource>): void {
@@ -358,6 +367,7 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 	/** Brings every host in step with the routers. `removed` names the routers the user just removed. */
 	private _updateConnections(removed: ReadonlySet<string> = new Set()): void {
 		const infos = new Map(this._connectionsService.connections.map(info => [info.authority, info]));
+		const lateRemovals = new Map<string, ReadonlyMap<string, number>>();
 		for (const [authority, registrar] of [...this._connections]) {
 			const info = infos.get(authority);
 			if (!info) {
@@ -365,6 +375,7 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 				this._removedWhileAway.delete(authority);
 			} else if (info.connection && info.connection !== registrar.connection) {
 				// The host is back as another connection, which is still told what the user removed meanwhile.
+				lateRemovals.set(authority, new Map(registrar.lateRemovals));
 				this._connections.deleteAndDispose(authority);
 			}
 		}
@@ -375,7 +386,7 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 			let registrar = this._connections.get(authority);
 			// A connection made while routers are off gets nothing, so it needs no registrar yet.
 			if (!registrar && connection && this._reader) {
-				registrar = new ModelRouterConnectionRegistrar(connection, connection.rootState.onDidChange(() => this._onDidChangeRootState(authority)), this._logService);
+				registrar = new ModelRouterConnectionRegistrar(connection, connection.rootState.onDidChange(() => this._onDidChangeRootState(authority)), this._logService, lateRemovals.get(authority));
 				this._connections.set(authority, registrar);
 			}
 			if (!registrar) {
