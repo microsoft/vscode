@@ -15,3 +15,7 @@
 @vscode/windows-registry/*.txt
 @vscode/windows-registry/package.json
 !@vscode/windows-registry/dist/index.d.ts
+
+# Koffi is only used for the integrated browser's web sign-in on Windows and macOS.
+koffi/**
+@koromix/koffi-*/**
