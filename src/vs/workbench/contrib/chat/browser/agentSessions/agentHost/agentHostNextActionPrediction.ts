@@ -5,6 +5,7 @@
 
 import { RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
+import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
@@ -19,10 +20,13 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
+import type { ICodeEditor } from '../../../../../../editor/browser/editorBrowser.js';
+import { ICodeEditorService } from '../../../../../../editor/browser/services/codeEditorService.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionEvent, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService } from '../../chat.js';
+import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../sessionObserver/sessionObserver.contribution.js';
 import { agentHostNextActionPredictionRegistry, nextActionChatKey, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
@@ -369,6 +373,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 		@IStorageService private readonly _storage: IStorageService,
+		@ICodeEditorService private readonly _codeEditors: ICodeEditorService,
 	) {
 		super();
 		const registry = agentHostNextActionPredictionRegistry;
@@ -443,6 +448,16 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			this._updateMark(resolution.draft.session);
 		}));
 		this._register(this._observer.onDidChangeActiveSessions(() => this._presenceScheduler.schedule()));
+		// An answer box's focus is its input's (CLIENTS.md 3.10).
+		const answerFocus = this._register(new DisposableMap<ICodeEditor>());
+		const watchAnswerFocus = (editor: ICodeEditor) => answerFocus.set(editor, Event.any(editor.onDidFocusEditorText, editor.onDidBlurEditorText)(() => {
+			if (editor.getModel()?.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME) {
+				this._presenceScheduler.schedule();
+			}
+		}));
+		this._codeEditors.listCodeEditors().forEach(watchAnswerFocus);
+		this._register(this._codeEditors.onCodeEditorAdd(watchAnswerFocus));
+		this._register(this._codeEditors.onCodeEditorRemove(editor => answerFocus.deleteAndDispose(editor)));
 		this._register(this._hostService.onDidChangeFocus(() => this._presenceScheduler.schedule()));
 		this._register(this._observer.onDidChangeSessions(() => this._sessionsScheduler.schedule()));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
@@ -843,10 +858,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			const list = byConnection.get(entry.connection) ?? [];
 			const shareClientData = this._takesClientData(entry);
 			const draft = shareClientData && entry.resendDraft ? this._draftOf(resource) : undefined;
+			const focusedAnswer = shareClientData ? this._focusedAnswer(resource) : undefined;
 			if (shareClientData) {
 				entry.resendDraft = false;
 			}
-			list.push({ ...presenceFor(entry.chat, active, focused), ...(shareClientData ? { shareClientData: true } : {}), ...(draft ? { draft } : {}) });
+			list.push({ ...presenceFor(entry.chat, active, focused), ...(focusedAnswer ? { focusedAnswer } : {}), ...(shareClientData ? { shareClientData: true } : {}), ...(draft ? { draft } : {}) });
 			byConnection.set(entry.connection, list);
 		}
 		for (const connection of this._lastPresence.keys()) {
@@ -868,6 +884,13 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			});
 			this._lastPresence.set(connection, { key, sent });
 		}
+	}
+
+	/** The session's answer box that has focus here, by its request and the index of its question. */
+	private _focusedAnswer(resource: URI): IAgentHostNextActionPredictionPresence['focusedAnswer'] {
+		const uri = this._codeEditors.getFocusedCodeEditor()?.getModel()?.uri;
+		const question = uri && isEqual(getChatQuestionAnswerSessionResource(uri), resource) ? getChatQuestionAnswerQuestion(uri) : undefined;
+		return question?.requestId !== undefined ? { requestId: question.requestId, question: question.index } : undefined;
 	}
 
 	/** The window's unsent composer text for a session. */

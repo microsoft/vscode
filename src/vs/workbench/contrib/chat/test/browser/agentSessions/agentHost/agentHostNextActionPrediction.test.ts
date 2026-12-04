@@ -26,6 +26,8 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { InMemoryStorageService, type IStorageService } from '../../../../../../../platform/storage/common/storage.js';
+import type { ICodeEditor } from '../../../../../../../editor/browser/editorBrowser.js';
+import type { ICodeEditorService } from '../../../../../../../editor/browser/services/codeEditorService.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
@@ -285,6 +287,7 @@ suite('AgentHostNextActionPrediction', () => {
 				observe: options.observe,
 			});
 			const widgets: IChatWidget[] = [];
+			let focusedAnswer: URI | undefined;
 			const feeder = store.add(new AgentHostNextActionPredictionContribution(
 				suggestions as unknown as IChatInputSuggestionService,
 				drafts,
@@ -303,6 +306,10 @@ suite('AgentHostNextActionPrediction', () => {
 				}),
 				new NullLogService(),
 				options.storage ?? store.add(new InMemoryStorageService()),
+				upcastPartial<ICodeEditorService>({
+					listCodeEditors: () => [], onCodeEditorAdd: Event.None, onCodeEditorRemove: Event.None,
+					getFocusedCodeEditor: () => focusedAnswer ? upcastPartial<ICodeEditor>({ getModel: () => upcastPartial<ITextModel>({ uri: focusedAnswer! }) }) : null,
+				}),
 			));
 			if (!options.unbound) {
 				agentHostNextActionPredictionRegistry.bind(resource, chat, host.connection);
@@ -324,7 +331,8 @@ suite('AgentHostNextActionPrediction', () => {
 				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: id => id === NextActionPredictionEnabledSettingId }));
 			};
 			store.add(toDisposable(() => chatSessionAttentionRegistry.set(NAP_OWNER, resource, undefined)));
-			return { feeder, ...host, configuration, resource, chat, suggestions, drafts, notifications, activeSessions, activeChanged, fire, addHost, setEnabled, setComposer, connections };
+			const focusAnswer = (uri: URI | undefined) => focusedAnswer = uri;
+			return { feeder, ...host, configuration, resource, chat, suggestions, drafts, notifications, activeSessions, activeChanged, fire, addHost, setEnabled, setComposer, connections, focusAnswer };
 		}
 
 		test('renders the reply and reports each N2 outcome once', () => {
@@ -455,13 +463,22 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(reports.length, 3);
 		});
 
-		test('reports presence for the chats it shows', async () => {
-			const { resource, chat, presence, activeSessions, activeChanged, push } = setup();
+		test('reports presence for the chats it shows, with the answer box that has focus', async () => {
+			const { resource, chat, presence, activeSessions, activeChanged, push, focusAnswer } = setup();
 			push([]);
 			activeSessions.push({ resource, host: 'agentsWindow', windowKind: 'agents', windowFocused: true, inputFocused: true });
 			activeChanged.fire(activeSessions);
 			await timeout(80);
 			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat), { chat, clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true });
+			// An answer box of another session, then the second question of this session's request `ahp-1`.
+			focusAnswer(URI.from({ scheme: 'chatQuestionAnswer', path: '/a', query: 'agent-host-copilot:/other', fragment: 'q0of2@ahp-1' }));
+			activeChanged.fire(activeSessions);
+			await timeout(80);
+			assert.strictEqual(presence.at(-1)?.find(p => p.chat === chat)?.focusedAnswer, undefined);
+			focusAnswer(URI.from({ scheme: 'chatQuestionAnswer', path: '/b', query: resource.toString(), fragment: 'q1of2@ahp-1' }));
+			activeChanged.fire(activeSessions);
+			await timeout(80);
+			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat)?.focusedAnswer, { requestId: 'ahp-1', question: 1 });
 		});
 
 		test('identical host chat, session and suggestion IDs keep independent replies, drafts, outcomes and reconnect inputs', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

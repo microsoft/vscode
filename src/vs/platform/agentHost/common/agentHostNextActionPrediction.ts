@@ -88,13 +88,15 @@ export const agentHostNextActionPredictionPresenceValidator = vObj({
 	clientFocused: vBoolean(),
 	sessionVisible: vBoolean(),
 	inputFocused: vBoolean(),
+	/** The answer box that has focus, by the host's AHP input request id and the index of its question. */
+	focusedAnswer: vOptionalProp(vObj({ requestId: vString(), question: vNumber() })),
 	/** This client explicitly permits its drafts and outside sessions to be shared for this chat. */
 	shareClientData: vOptionalProp(vBoolean()),
 	/** The window's unsent composer text, sent when it (re)connects: the host dropped its input when it disconnected. */
 	draft: vOptionalProp(vString()),
 });
 
-/** Where one window shows a chat: the host picks the window that notifies from it, and reads the composer's focus. */
+/** Where one window shows a chat: the host picks the window that notifies from it, and reads its inputs' focus. */
 export type IAgentHostNextActionPredictionPresence = ValidatorType<typeof agentHostNextActionPredictionPresenceValidator>;
 
 const transcriptValidator = vObj({

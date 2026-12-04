@@ -187,7 +187,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.strictEqual(session.inputs.length, count);
 	});
 
-	test('a settled request\'s answer boxes are no longer unsent input; the composer stays', async () => {
+	test('a settled request\'s answer boxes are dropped without a word, as the runtime drops them; the composer stays', async () => {
 		const session = new FakeSession();
 		const { bridge } = createBridge(session);
 		bridge.start();
@@ -200,9 +200,29 @@ suite('CopilotNextActionPrediction', () => {
 		const count = session.inputs.length;
 		bridge.settleRequest('rt-1');
 		bridge.settleRequest('rt-unknown');
-		assert.deepStrictEqual(session.inputs.slice(count).map(i => ({ requestId: i.requestId, questionId: i.questionId, length: i.length, text: i.text, focused: i.focused })), [
-			{ requestId: 'rt-1', questionId: 'color', length: 0, text: undefined, focused: false },
-		]);
+		assert.strictEqual(session.inputs.length, count);
+		// Gone: a focus change sends the inputs that are left.
+		bridge.updatePresence('w', { ...sharingPresence, focusedAnswer: { requestId: 'ahp-2', question: 0 }, inputFocused: false });
+		assert.deepStrictEqual(session.inputs.slice(count).map(i => [i.requestId ?? 'composer', i.focused]), [['composer', false], ['rt-2', true]]);
+	});
+
+	test('each input reports its own focus, and only the focused one carries its text: the composer, or the answer box its window focused', () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.linkRequest('rt-1', 'ahp-1', ['color', 'size']);
+		bridge.updatePresence('w', { ...sharingPresence, inputFocused: false, focusedAnswer: { requestId: 'ahp-1', question: 1 } });
+		bridge.updateInput('w', { kind: 'composer', text: 'later' });
+		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'blue' });
+		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-1', questionId: 'size', text: 'large' });
+		const focus = () => session.inputs.map(i => [i.questionId ?? 'composer', i.focused, i.text]);
+		assert.deepStrictEqual(focus(), [['composer', false, undefined], ['color', false, undefined], ['size', true, 'large']]);
+		const count = session.inputs.length;
+		// Back in the composer: both inputs whose focus changed are sent again at once.
+		bridge.updatePresence('w', sharingPresence);
+		assert.deepStrictEqual(focus().slice(count), [['composer', true, 'later'], ['size', false, undefined]]);
+		// A window without focus has no focused input.
+		bridge.updatePresence('w', { ...sharingPresence, clientFocused: false });
+		assert.deepStrictEqual(focus().slice(count + 2), [['composer', false, undefined]]);
 	});
 
 	test('an answer box\'s unsent text is what 0.6.7 read as an answer\'s text: words and numbers, never a pick', () => {
@@ -353,7 +373,7 @@ suite('CopilotNextActionPrediction', () => {
 
 		bridge.updatePresence('client-a', sharingPresence);
 		bridge.updateInput('client-a', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'blu' });
-		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-answer:client-a:rt-1:color', version: session.inputs.at(-1)!.version, requestId: 'rt-1', questionId: 'color', length: 3, focused: true, text: 'blu' });
+		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-answer:client-a:rt-1:color', version: session.inputs.at(-1)!.version, requestId: 'rt-1', questionId: 'color', length: 3, focused: false }, 'an unfocused box keeps its text local');
 	});
 
 	test('an answer waits for its used report, and gives up after a second', async () => {

@@ -198,6 +198,7 @@ interface ITrackedInput {
 	readonly clientId: string;
 	readonly box: IAnswerBox | undefined;
 	readonly text: string;
+	readonly focused: boolean;
 }
 
 interface IRequestLink {
@@ -490,14 +491,29 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			}
 			return;
 		}
-		// The composer's focus is part of its input (CLIENTS.md 3.10): re-sent at once on a change.
-		const focused = (p: IAgentHostNextActionPredictionPresence | undefined) => !!p?.clientFocused && !!p.inputFocused;
-		if (focused(previous?.presence) !== focused(presence)) {
-			const tracked = this._inputs.get(composerInputId(clientId));
-			if (tracked) {
-				this._sendInput(clientId, tracked.box, tracked.text, focused(presence));
+		// An input's focus is part of it (CLIENTS.md 3.10): re-sent at once on a change.
+		for (const tracked of [...this._inputs.values()]) {
+			if (tracked.clientId === clientId) {
+				const focused = this._focused(clientId, tracked.box);
+				if (focused !== tracked.focused) {
+					this._sendInput(clientId, tracked.box, tracked.text, focused);
+				}
 			}
 		}
+	}
+
+	/** Whether a client's composer, or with `box` one of its answer boxes, has focus in a focused window. */
+	private _focused(clientId: string, box: IAnswerBox | undefined): boolean {
+		const presence = this._presence.get(clientId)?.presence;
+		if (!presence?.clientFocused) {
+			return false;
+		}
+		if (!box) {
+			return presence.inputFocused;
+		}
+		const answer = presence.focusedAnswer;
+		const runtimeRequestId = answer && this._ahpToRuntime.get(answer.requestId);
+		return !!answer && runtimeRequestId === box.requestId && this._runtimeToAhp.get(runtimeRequestId)?.questionIds?.[answer.question] === box.questionId;
 	}
 
 	/** A client's unsent text in this chat's composer or one of its answer boxes, from its AHP actions. */
@@ -507,17 +523,17 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			return;
 		}
 		if (input.kind === 'composer') {
-			this._sendInput(clientId, undefined, input.text, presence.clientFocused && presence.inputFocused);
+			this._sendInput(clientId, undefined, input.text, this._focused(clientId, undefined));
 			return;
 		}
 		const runtimeRequestId = this._ahpToRuntime.get(input.requestId);
 		if (runtimeRequestId) {
-			// Typing in an answer box focuses it.
-			this._sendInput(clientId, { requestId: runtimeRequestId, questionId: input.questionId }, input.text, input.text.length > 0);
+			const box = { requestId: runtimeRequestId, questionId: input.questionId };
+			this._sendInput(clientId, box, input.text, this._focused(clientId, box));
 		}
 	}
 
-	/** Sends the composer's input, or with `box` an answer box's, with its text. */
+	/** Sends the composer's input, or with `box` an answer box's: its text only while it has focus, the input NAP reads. */
 	private _sendInput(clientId: string, box: IAnswerBox | undefined, text: string, focused: boolean): void {
 		const inputId = box ? answerInputId(clientId, box.requestId, box.questionId) : composerInputId(clientId);
 		// Versions only grow for the connection's life, across bridges: a relaunched session's start below the old one's would be ignored.
@@ -529,10 +545,10 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			...where,
 			length: text.length,
 			focused,
-			...(text ? { text } : {}),
+			...(text && focused ? { text } : {}),
 		};
 		if (text) {
-			this._inputs.set(inputId, { clientId, box, text });
+			this._inputs.set(inputId, { clientId, box, text, focused });
 		} else {
 			this._inputs.delete(inputId);
 		}
@@ -544,11 +560,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			.catch(error => this._logService.trace('[NAP] updateInput dropped', error));
 	}
 
-	/**
-	 * The request was answered or ended, which closes its answer boxes: what was typed in them is no longer unsent input
-	 * (`length: 0`), and the input that counts is the composer again, as 0.6.7 read the chat input once an answer box
-	 * closed (nap-seams `chatSessionObserverService.ts` `watchAnswerBox`). Its question is done with.
-	 */
+	/** The request was answered or ended: the runtime drops its answer boxes itself, and its question is done with. */
 	settleRequest(runtimeRequestId: string | undefined): void {
 		if (!runtimeRequestId) {
 			return;
@@ -556,9 +568,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._questions.delete(runtimeRequestId);
 		this._questionWaiters.get(runtimeRequestId)?.complete();
 		this._questionWaiters.delete(runtimeRequestId);
-		for (const tracked of [...this._inputs.values()]) {
+		for (const [inputId, tracked] of [...this._inputs]) {
 			if (tracked.box?.requestId === runtimeRequestId) {
-				this._sendInput(tracked.clientId, tracked.box, '', false);
+				this._inputs.delete(inputId);
 			}
 		}
 	}
