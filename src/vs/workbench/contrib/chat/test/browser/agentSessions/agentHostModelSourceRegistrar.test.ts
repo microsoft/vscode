@@ -11,7 +11,7 @@ import { observableValue } from '../../../../../../base/common/observable.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import type { IDefaultChatAgent } from '../../../../../../base/common/product.js';
-import { isEqual, joinPath } from '../../../../../../base/common/resources.js';
+import { basename, dirname, extUri, extUriIgnorePathCase, isEqual, joinPath } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
@@ -33,10 +33,11 @@ import { TestConfigurationService } from '../../../../../../platform/configurati
 import type { ICopilotHomeService } from '../../../../../../platform/environment/common/copilotHome.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
-import { createFileSystemProviderError, FileSystemProviderErrorCode, FileType } from '../../../../../../platform/files/common/files.js';
+import { createFileSystemProviderError, FileSystemProviderErrorCode, FileType, type IStat } from '../../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { INotificationHandle, IPromptChoice, NotificationMessage, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
@@ -730,6 +731,26 @@ suite('ConnectionModelSourceRegistrar', () => {
 class UnreliableFileSystemProvider extends InMemoryFileSystemProvider {
 	/** Whether no folder can be listed, or the one folder that can't. */
 	unavailable: boolean | URI = false;
+	/** Whether a file is also read under a name that is spelled in another case, as on macOS and Windows. */
+	ignoresCase = false;
+
+	override async stat(resource: URI): Promise<IStat> {
+		return super.stat(await this._asSpelled(resource));
+	}
+
+	override async readFile(resource: URI): Promise<Uint8Array> {
+		return super.readFile(await this._asSpelled(resource));
+	}
+
+	/** The file as its folder spells its name. */
+	private async _asSpelled(resource: URI): Promise<URI> {
+		if (!this.ignoresCase) {
+			return resource;
+		}
+		const folder = dirname(resource);
+		const name = (await super.readdir(folder).catch(() => [])).find(([entry]) => entry.toLowerCase() === basename(resource).toLowerCase())?.[0];
+		return name ? joinPath(folder, name) : resource;
+	}
 
 	override async readdir(resource: URI): Promise<[string, FileType][]> {
 		if (this.unavailable === true || (this.unavailable && isEqual(this.unavailable, resource))) {
@@ -749,10 +770,11 @@ suite('AgentHostModelRouterRegistrar', () => {
 	const routerText = (guidance: string, name?: string) => [...(name ? [`name: ${name}`] : []), 'version: 1', 'description: Test.', 'routes:', '  - name: feature', '    model: claude-sonnet', '    when: Building.', `    guidance: ${guidance}`, ''].join('\n');
 
 	/** A host, a connection to it, and the user's folders, with `daily` in them. The registrar starts when asked to. */
-	async function createRouterRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly enabled?: boolean; readonly publishAfterConfirming?: boolean } = {}) {
+	async function createRouterRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly enabled?: boolean; readonly publishAfterConfirming?: boolean; readonly ignoresCase?: boolean } = {}) {
 		const disposables = store.add(new DisposableStore());
 		const fileService = disposables.add(new FileService(new NullLogService()));
 		const provider = disposables.add(new UnreliableFileSystemProvider());
+		provider.ignoresCase = options.ignoresCase === true;
 		disposables.add(fileService.registerProvider(Schemas.file, provider));
 		const root = disposables.add(new FakeRootSubscription({
 			agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { modelSourceRegistration: { formats: (options.formats ?? [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, MODEL_ROUTER_MODEL_SOURCE_FORMAT]).map(format => ({ format })) } } }],
@@ -787,6 +809,9 @@ suite('AgentHostModelRouterRegistrar', () => {
 					}
 				},
 				copilotHome,
+				new class extends mock<IUriIdentityService>() {
+					override readonly extUri = options.ignoresCase ? extUriIgnorePathCase : extUri;
+				},
 				new NullLogService(),
 			));
 			await settle();
@@ -931,6 +956,22 @@ suite('AgentHostModelRouterRegistrar', () => {
 		await settle();
 
 		assert.deepStrictEqual(requests(), [`register ${DAILY_ID}: Plan in the other folder.`, `register ${DAILY_ID}: Plan first.`]);
+	}));
+
+	test('a router whose file is renamed to another case of its name, where the file system ignores case, is still read from it', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const { provider, fileService, write, start, requests } = await createRouterRegistrar({ ignoresCase: true });
+		// The file names its router, so the router keeps its name when the file is renamed.
+		await write('daily.model-router.yaml', routerText('Plan first.', 'daily'));
+		await start();
+		// The folders list the new spelling after the old one, and the old one can still be read.
+		provider.ignoresCase = false;
+		await fileService.move(joinPath(folder, 'daily.model-router.yaml'), joinPath(folder, 'Daily.model-router.yaml'));
+		provider.ignoresCase = true;
+		await settle();
+		await write('Daily.model-router.yaml', routerText('Plan again.', 'daily'));
+		await settle();
+
+		assert.deepStrictEqual(requests(), [`register ${DAILY_ID}: Plan first.`, `register ${DAILY_ID}: Plan first.`, `register ${DAILY_ID}: Plan again.`]);
 	}));
 
 	test('a host that was reconnecting gets the routers the user changed and removed meanwhile', () => runWithFakedTimers({ startTime: 0 }, async () => {

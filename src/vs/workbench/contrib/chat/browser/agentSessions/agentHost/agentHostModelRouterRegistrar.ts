@@ -10,7 +10,7 @@ import { Event } from '../../../../../../base/common/event.js';
 import { StringSHA1 } from '../../../../../../base/common/hash.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable, type IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../base/common/observable.js';
-import { basename, isEqual, isEqualOrParent, joinPath } from '../../../../../../base/common/resources.js';
+import { basename, joinPath } from '../../../../../../base/common/resources.js';
 import type { URI } from '../../../../../../base/common/uri.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -23,6 +23,7 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { ICopilotHomeService } from '../../../../../../platform/environment/common/copilotHome.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
@@ -235,6 +236,7 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		@IFileService private readonly _fileService: IFileService,
 		@IPathService private readonly _pathService: IPathService,
 		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
+		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
@@ -299,7 +301,8 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		const gone: string[] = [];
 		for (const [name, last] of this._lastRead) {
 			const now = read.get(name);
-			if (now && isEqual(now.uri, last.uri)) {
+			// The same file, also when its name is now spelled in another case on a file system that ignores it.
+			if (now && this._uriIdentityService.extUri.isEqual(now.uri, last.uri)) {
 				continue;
 			}
 			const state = await this._readState(name, last.uri);
@@ -329,7 +332,7 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 
 	/** Whether the folders list the file `a` before the file `b`: it is in an earlier folder, or has an earlier name in the same one. */
 	private _comesBefore(a: URI, b: URI): boolean {
-		const folderOf = (uri: URI) => this._folders.findIndex(folder => isEqualOrParent(uri, folder));
+		const folderOf = (uri: URI) => this._folders.findIndex(folder => this._uriIdentityService.extUri.isEqualOrParent(uri, folder));
 		const folderOfA = folderOf(a);
 		const folderOfB = folderOf(b);
 		return folderOfA !== folderOfB ? folderOfA < folderOfB : basename(a).localeCompare(basename(b)) < 0;
