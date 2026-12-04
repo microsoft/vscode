@@ -116,7 +116,11 @@ class GitHubPullRequestArtifactResource extends Disposable {
 		// One line per change of what decides merging, so that a log shows how the pull request moved through its merge queue.
 		let loggedState: string | undefined;
 		this._register(autorun(reader => {
-			const state = describePullRequestState(this.snapshot.read(reader));
+			const snapshot = this.snapshot.read(reader);
+			if (!isSettledPullRequestSnapshot(snapshot)) {
+				return;
+			}
+			const state = describePullRequestState(snapshot);
 			if (state !== undefined && state !== loggedState) {
 				loggedState = state;
 				logService.info(`[GitHubPullRequestArtifact] ${target.owner}/${target.repo}#${target.number}: ${state}`);
@@ -1461,10 +1465,7 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 		try {
 			return await this.decide(context, isCurrent, decisions);
 		} finally {
-			// Every poll makes fragments loading or stale until they are read again; the decision on the read state follows.
-			const snapshot = this.resource.snapshot.get();
-			const settled = pullRequestFragments.every(fragment => snapshot[fragment].status !== 'loading' && snapshot[fragment].status !== 'stale');
-			if (decisions.length && settled && !this._store.isDisposed) {
+			if (decisions.length && isSettledPullRequestSnapshot(this.resource.snapshot.get()) && !this._store.isDisposed) {
 				this.logChange('automation', `Automation: ${decisions.join('; ')}`);
 			}
 		}
@@ -1641,6 +1642,15 @@ function getMergeQueueRemoval(snapshot: PullRequestSnapshot, authoritative: bool
 /** GitHub does not document a reason for a check timeout, so any reason naming one counts. */
 function isMergeQueueTimeout(reason: string): boolean {
 	return /timed?_?out/i.test(reason);
+}
+
+/**
+ * Whether every fragment that decides merging finished its last read. Every poll reads them again, which makes them
+ * loading or stale, clears a fragment's error until the read fails again, and leaves a fragment that never loaded
+ * without a value, so logs describe only settled state.
+ */
+function isSettledPullRequestSnapshot(snapshot: PullRequestSnapshot): boolean {
+	return pullRequestFragments.every(fragment => snapshot[fragment].status !== 'loading' && snapshot[fragment].status !== 'stale');
 }
 
 /**

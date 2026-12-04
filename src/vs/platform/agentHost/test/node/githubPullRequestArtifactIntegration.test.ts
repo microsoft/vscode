@@ -1094,15 +1094,20 @@ suite('GitHub pull request artifact integration', () => {
 		await f.service.whenIdle();
 		f.snapshot.set({ ...ready, mergeability: { ...ready.mergeability, complete: false, value: { ...ready.mergeability.value!, mergeable: 'UNKNOWN', mergeQueueEntryId: 'MQE1', mergeQueueEntryState: 'AWAITING_CHECKS', mergeQueuePosition: 2 } } }, undefined);
 		await timeout(1_000);
-		f.snapshot.set(removedFromQueue({ id: 'R1', reason: 'manual', removedAt: '2026-11-17T07:09:23Z', removedBy: 'octocat' }), undefined);
+		const removed = removedFromQueue({ id: 'R1', reason: 'manual', removedAt: '2026-11-17T07:09:23Z', removedBy: 'octocat' });
+		f.snapshot.set(removed, undefined);
 		await timeout(1_000);
 		await f.service.whenIdle();
-		// Polls make the fragments stale while they are read again, which must not log the same state and decisions again.
+		// GitHub keeps refusing the checks, which never loaded.
+		const failing = { ...removed, checks: { status: 'error' as const, complete: false, error: { kind: 'server' as const, statusCode: 502, message: 'Bad gateway' } } };
+		f.snapshot.set(failing, undefined);
+		await timeout(1_000);
+		// Each poll makes the fragments stale while they are read again and, like the pull request resource, clears an error
+		// until the read fails again. Neither may log the same state and decisions again.
 		f.onRefresh(async () => {
-			const current = f.snapshot.get();
-			f.snapshot.set({ ...current, core: { ...current.core, status: 'stale' }, mergeability: { ...current.mergeability, status: 'loading' } }, undefined);
+			f.snapshot.set({ ...failing, core: { ...failing.core, status: 'stale' }, mergeability: { ...failing.mergeability, status: 'loading' }, checks: { status: 'loading', complete: false } }, undefined);
 			await timeout(10);
-			f.snapshot.set(current, undefined);
+			f.snapshot.set(failing, undefined);
 		});
 		await timeout(125_000);
 		await f.service.whenIdle();
@@ -1130,6 +1135,8 @@ suite('GitHub pull request artifact integration', () => {
 			`${resource} ${state(`${mergeable} lastRemoval={${removal}}`)}`,
 			`${binding} Removed from the merge queue: ${removal}`,
 			`${binding} Automation: merge: not adding it to the merge queue again after its removal (${removal})`,
+			`${resource} open head=head base=main@base ${mergeable} lastRemoval={${removal}} checks=error unresolvedThreads=0 (feedback 0) errors=[checks: server 502 Bad gateway]`,
+			`${binding} Automation: merge: required checks are not ready`,
 		]);
 	}));
 
