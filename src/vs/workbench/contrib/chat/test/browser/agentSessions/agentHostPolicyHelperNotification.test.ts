@@ -7,7 +7,9 @@ import assert from 'assert';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { withSessionPolicyHelperDiagnosticsRevision, type IPolicyHelperDiagnostic } from '../../../../../../platform/agentHost/common/meta/agentPolicyHelperDiagnosticsMeta.js';
 import { withSessionPolicyHelperFailure, type ISessionPolicyHelperFailure } from '../../../../../../platform/agentHost/common/meta/agentPolicyHelperFailureMeta.js';
+import { type IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { type IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { createSessionState, SessionStatus, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
@@ -22,13 +24,15 @@ suite('AgentHostPolicyHelperNotification', () => {
 	const warning: ISessionPolicyHelperFailure = { level: 'warning', failureMode: 'ignore', previousPolicyRetained: true, helpUrl: 'https://docs.github.com/policy-helper' };
 	const error: ISessionPolicyHelperFailure = { level: 'error', failureMode: 'failClosed', previousPolicyRetained: false };
 
-	function setup(enabled: boolean, initial: ISessionPolicyHelperFailure | undefined) {
+	const backendSession = URI.parse('ahp-session://copilotcli/session-1');
+
+	function setup(enabled: boolean, initial: ISessionPolicyHelperFailure | undefined, diagnosticsRevision?: string, agentHostService = new TestAgentHostService()) {
 		const notificationService = new TestNotificationService();
 		const configurationService = new TestConfigurationService({ [PolicyHelperNoticeEnabledSettingId]: enabled });
-		const contribution = store.add(new AgentHostPolicyHelperNotification(notificationService, configurationService));
-		const subscription = store.add(new TestSessionSubscription(createState(initial)));
-		store.add(contribution.trackSession(sessionResource, subscription));
-		return { notificationService, configurationService, subscription };
+		const contribution = store.add(new AgentHostPolicyHelperNotification(notificationService, configurationService, agentHostService as unknown as IAgentHostService));
+		const subscription = store.add(new TestSessionSubscription(createState(initial, diagnosticsRevision)));
+		store.add(contribution.trackSession(sessionResource, backendSession, subscription));
+		return { notificationService, configurationService, subscription, agentHostService };
 	}
 
 	function snapshot(notificationService: TestNotificationService) {
@@ -84,7 +88,83 @@ suite('AgentHostPolicyHelperNotification', () => {
 		});
 		assert.deepStrictEqual({ hidden, shown: snapshot(notificationService).length }, { hidden: 0, shown: 1 });
 	});
+
+	test('shows a warning diagnostic with its remediation and link', async () => {
+		const agentHostService = new TestAgentHostService();
+		agentHostService.result = [{ code: 'proxy', severity: 'warning', message: 'Proxy is not set.', remediation: 'Ask IT to set it.', helpLink: { url: 'https://contoso.com/proxy', label: 'Proxy Docs' } }];
+		const { notificationService } = setup(true, undefined, 'rev-1', agentHostService);
+		await agentHostService.settled();
+		assert.deepStrictEqual({ calls: agentHostService.calls, notices: snapshot(notificationService) }, {
+			calls: [['copilotcli', backendSession.toString()]],
+			notices: [{
+				severity: ChatInputNotificationSeverity.Warning,
+				message: 'Proxy is not set.',
+				description: 'Ask IT to set it.',
+				actions: ['Proxy Docs'],
+				dismissible: false,
+				sessionResources: [sessionResource.toString()],
+			}],
+		});
+	});
+
+	test('shows info diagnostics as one notice and drops unsafe links', async () => {
+		const agentHostService = new TestAgentHostService();
+		agentHostService.result = [
+			{ code: 'a', severity: 'info', message: 'First.', helpLink: { url: 'http://contoso.com/a' } },
+			{ code: 'b', severity: 'info', message: 'Second.', remediation: 'Do this.', helpLink: { url: 'https://contoso.com/b' } },
+		];
+		const { notificationService } = setup(true, undefined, 'rev-1', agentHostService);
+		await agentHostService.settled();
+		assert.deepStrictEqual(snapshot(notificationService), [{
+			severity: ChatInputNotificationSeverity.Info,
+			message: 'Managed policy reported 2 messages',
+			description: 'First.\nSecond. Do this.',
+			actions: ['Learn More'],
+			dismissible: false,
+			sessionResources: [sessionResource.toString()],
+		}]);
+	});
+
+	test('keeps the failure and diagnostics notices separate, and clears diagnostics when the marker goes away', async () => {
+		const agentHostService = new TestAgentHostService();
+		agentHostService.result = [{ code: 'a', severity: 'warning', message: 'Check proxy.' }];
+		const { notificationService, subscription } = setup(true, error, 'rev-1', agentHostService);
+		await agentHostService.settled();
+		const both = snapshot(notificationService).map(notice => notice.severity);
+		subscription.setValue(createState(undefined, undefined));
+		assert.deepStrictEqual({ both, after: snapshot(notificationService) }, {
+			both: [ChatInputNotificationSeverity.Error, ChatInputNotificationSeverity.Warning],
+			after: [],
+		});
+	});
+
+	test('ignores a fetch that a newer marker replaced', async () => {
+		const agentHostService = new TestAgentHostService();
+		agentHostService.result = [{ code: 'old', severity: 'warning', message: 'Old.' }];
+		const { notificationService, subscription } = setup(true, undefined, 'rev-1', agentHostService);
+		agentHostService.result = [{ code: 'new', severity: 'info', message: 'New.' }];
+		subscription.setValue(createState(undefined, 'rev-2'));
+		await agentHostService.settled();
+		assert.deepStrictEqual(snapshot(notificationService).map(notice => notice.message), ['New.']);
+	});
 });
+
+class TestAgentHostService {
+	result: readonly IPolicyHelperDiagnostic[] | undefined;
+	readonly calls: [string, string][] = [];
+	private readonly _pending: Promise<unknown>[] = [];
+	getPolicyHelperDiagnostics(provider: string, session: URI): Promise<readonly IPolicyHelperDiagnostic[] | undefined> {
+		this.calls.push([provider, session.toString()]);
+		const result = this.result;
+		const promise = Promise.resolve().then(() => result);
+		this._pending.push(promise);
+		return promise;
+	}
+	async settled(): Promise<void> {
+		await Promise.all(this._pending);
+		await Promise.resolve();
+	}
+}
 
 class TestNotificationService implements IChatInputNotificationService {
 	declare readonly _serviceBrand: undefined;
@@ -125,7 +205,7 @@ class TestSessionSubscription implements IAgentSubscription<SessionState> {
 	}
 }
 
-function createState(failure: ISessionPolicyHelperFailure | undefined): SessionState {
+function createState(failure: ISessionPolicyHelperFailure | undefined, diagnosticsRevision?: string): SessionState {
 	return {
 		...createSessionState({
 			resource: 'ahp-session://copilotcli/session-1',
@@ -135,6 +215,6 @@ function createState(failure: ISessionPolicyHelperFailure | undefined): SessionS
 			createdAt: new Date().toISOString(),
 			modifiedAt: new Date().toISOString(),
 		}),
-		_meta: withSessionPolicyHelperFailure(undefined, failure),
+		_meta: withSessionPolicyHelperDiagnosticsRevision(withSessionPolicyHelperFailure(undefined, failure), diagnosticsRevision),
 	};
 }

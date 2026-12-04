@@ -8031,6 +8031,27 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	test('keeps Policy Helper diagnostics in memory and publishes a text-free revision', async () => {
+		const { session, runtime, stateManager } = await createAgentSession(disposables);
+		const fire = (policyHelperDiagnostics: unknown) => runtime.onSessionEvent?.({
+			type: 'session.managed_settings_resolved', id: 'policy', timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
+			data: {
+				source: 'policyHelper', serverManaged: false, deviceManaged: true, managedKeys: [], bypassPermissionsDisabled: false, failClosed: false,
+				policyHelperCapabilities: { structuredFailure: true, recheck: true, diagnostics: true },
+				policyHelperDiagnostics,
+			} as unknown as SessionEventPayload<'session.managed_settings_resolved'>['data'],
+		});
+		const marker = () => stateManager.getSessionSummary(session.sessionUri.toString())?._meta?.['vscode.policyHelperDiagnostics'];
+
+		fire([{ code: 'proxy', message: 'secret helper text', helpLink: { url: 'https://contoso.com' } }]);
+		const shown = { diagnostics: session.policyHelperDiagnostics, markerHasText: JSON.stringify(marker()).includes('secret'), hasRevision: typeof (marker() as { revision?: unknown } | undefined)?.revision === 'string' };
+		fire(undefined);
+		assert.deepStrictEqual({ shown, cleared: { diagnostics: session.policyHelperDiagnostics, marker: marker() } }, {
+			shown: { diagnostics: [{ code: 'proxy', severity: 'warning', message: 'secret helper text', helpLink: { url: 'https://contoso.com/' } }], markerHasText: false, hasRevision: true },
+			cleared: { diagnostics: [], marker: undefined },
+		});
+	});
+
 	test('maps internal attachment URIs to Copilot SDK path fields', async () => {
 		const fileUri = URI.file('/workspace/file.ts');
 		const selectionUri = URI.file('/workspace/selection.ts');

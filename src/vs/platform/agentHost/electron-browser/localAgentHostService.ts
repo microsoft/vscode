@@ -654,6 +654,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._getManagementService().listPluginInstallations(provider, session, chat);
 	}
 
+	getPolicyHelperDiagnostics(provider: string, session: URI) {
+		return this._getManagementService().getPolicyHelperDiagnostics(provider, session);
+	}
+
 	setPluginEnabled(provider: string, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void> {
 		return this._getManagementService().setPluginEnabled(provider, plugin, enabled, scope, session, chat);
 	}

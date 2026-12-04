@@ -21,6 +21,7 @@ import type { IAgentHostProcessExitEvent } from './agentHostProcessExit.js';
 import type { AgentHostPrewarmSkipReason, CodexModelProvider, IAgentTurnTelemetryCorrelation, IAgentHostClientTelemetryContext, IAgentProviderSendStageRecorder, IAgentProviderTurnTelemetryContext } from './agentHostTelemetry.js';
 import type { IAgentChatInputResponseMeta } from './meta/agentChatInputResponseMeta.js';
 import type { AgentPermissionDecisionSource } from './meta/agentPermissionResponseMeta.js';
+import type { IPolicyHelperDiagnostic } from './meta/agentPolicyHelperDiagnosticsMeta.js';
 import type { IChatSurfaceMeta } from './meta/agentChatSurfaceMeta.js';
 import type { IAgentChatUsage } from './meta/agentUsageMeta.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
@@ -2321,6 +2322,9 @@ export interface IAgent {
 
 	/** Refresh live Connector state, optionally reinitializing only the named Connector. */
 	refreshConnectorSessions?(forceConnectorName?: string): Promise<void>;
+
+	/** Returns the sanitized Policy Helper diagnostics of a live session. Local clients only. */
+	getPolicyHelperDiagnostics?(session: URI): Promise<readonly IPolicyHelperDiagnostic[]>;
 
 	/** List SDK-owned installations, excluding runtime-only and client-provided plugins. */
 	listPluginInstallations?(session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;

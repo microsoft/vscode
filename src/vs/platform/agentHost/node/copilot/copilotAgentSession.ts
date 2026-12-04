@@ -105,6 +105,7 @@ import { ActiveClientToolSet, structuralToolsEqual } from '../activeClientState.
 import { IAgentHostClientConnectionService } from '../agentHostClientConnectionService.js';
 import { readCanvasIcon, withCanvasIcon } from '../../common/meta/agentCanvasIconMeta.js';
 import { parseManagedSettingsPolicyHelperFailure, readSessionPolicyHelperFailure, withSessionPolicyHelperFailure, type IManagedSettingsPolicyHelperData } from '../../common/meta/agentPolicyHelperFailureMeta.js';
+import { parseManagedSettingsPolicyHelperDiagnostics, readSessionPolicyHelperDiagnosticsRevision, withSessionPolicyHelperDiagnosticsRevision, type IManagedSettingsPolicyHelperDiagnosticsData, type IPolicyHelperDiagnostic } from '../../common/meta/agentPolicyHelperDiagnosticsMeta.js';
 import { CopilotCanvasIconLoader } from './copilotCanvasIcons.js';
 import { AgentHostTelemetryReporter, toInitiatorTelemetry, type CanvasHostOpenOutcome, type IAgentHostEventClassification, type IAgentHostEventTelemetry, type ICanvasExtensionsReadyEvent, type ICanvasHostOpenEvent } from '../agentHostTelemetryReporter.js';
 import { AgentHostRepoInfoTelemetry, resolveRepoInfoRemote } from '../agentHostRepoInfoTelemetry.js';
@@ -2518,6 +2519,7 @@ export class CopilotAgentSession extends Disposable {
 	private _managedPluginActivity: string | undefined;
 	/** Shown while launching this session waits on slow managed settings. */
 	private _managedSettingsActivity: string | undefined;
+	private _policyHelperDiagnostics: readonly IPolicyHelperDiagnostic[] = [];
 	/** Last chat activity this session published for its launch and admission waits. */
 	private _publishedWaitActivity: string | undefined;
 	/** Plugin preparation failure reported while no turn was waiting; shown in the next sent turn. */
@@ -6750,6 +6752,7 @@ export class CopilotAgentSession extends Disposable {
 						}
 						if (isEqual(this.resourceUri, this._ownerSessionUri)) {
 							this._publishPolicyHelperFailure(event.data);
+							this._publishPolicyHelperDiagnostics(event.data);
 						}
 						void this._managedSettingsResolved.complete();
 					}
@@ -14695,6 +14698,33 @@ export class CopilotAgentSession extends Disposable {
 			return;
 		}
 		this._stateManager.setSessionMeta(owner, withSessionPolicyHelperFailure(summary._meta, parsed.failure));
+	}
+
+	/**
+	 * Keeps helper-authored diagnostics in host memory and publishes only an
+	 * opaque revision, so that helper text never reaches session state.
+	 */
+	private _publishPolicyHelperDiagnostics(data: IManagedSettingsPolicyHelperDiagnosticsData): void {
+		const diagnostics = parseManagedSettingsPolicyHelperDiagnostics(data);
+		if (equals(diagnostics, this._policyHelperDiagnostics)) {
+			return;
+		}
+		this._policyHelperDiagnostics = diagnostics;
+		const owner = this._ownerSessionUri.toString();
+		const summary = this._stateManager.getSessionSummary(owner);
+		if (!summary) {
+			return;
+		}
+		const revision = diagnostics.length > 0 ? generateUuid() : undefined;
+		if (revision === undefined && readSessionPolicyHelperDiagnosticsRevision(summary) === undefined) {
+			return;
+		}
+		this._stateManager.setSessionMeta(owner, withSessionPolicyHelperDiagnosticsRevision(summary._meta, revision));
+	}
+
+	/** The sanitized Policy Helper diagnostics of the last managed settings resolution. */
+	get policyHelperDiagnostics(): readonly IPolicyHelperDiagnostic[] {
+		return this._policyHelperDiagnostics;
 	}
 
 	private _publishWaitActivity(): void {

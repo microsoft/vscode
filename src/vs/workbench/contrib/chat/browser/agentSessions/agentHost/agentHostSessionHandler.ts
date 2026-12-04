@@ -896,7 +896,7 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 		private _historyTurns: readonly Turn[],
 		readonly historyLoadError: IChatSession['historyLoadError'],
 		readonly title: string | undefined,
-		backendSession: URI,
+		private readonly _backendSession: URI,
 		toLanguageModelId: (rawModelId: string) => string | undefined,
 		sessionSubscription: IAgentSubscription<SessionState> | undefined,
 		chatSubscription: IAgentSubscription<ChatState> | undefined,
@@ -963,7 +963,7 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 				const session = this._sessionState.read(reader).read(reader);
 				const chat = this._chatState.read(reader).read(reader);
 				return !this._disposed.read(reader) && canvases.available.read(reader) && session?.lifecycle === SessionLifecycle.Ready && chat
-					? { providerId: canvases.provider.providerId, session: backendSession, chat: URI.parse(chat.resource, true) }
+					? { providerId: canvases.provider.providerId, session: this._backendSession, chat: URI.parse(chat.resource, true) }
 					: undefined;
 			});
 			this.canvasContext = derived(this, reader => {
@@ -1014,7 +1014,7 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 		this._promptCacheTracking.clear();
 		this._promptCacheTracking.value = sessionSubscription ? this._promptCacheNotification?.trackSession(this.sessionResource, sessionSubscription) : undefined;
 		this._policyHelperTracking.clear();
-		this._policyHelperTracking.value = sessionSubscription ? this._policyHelperNotification?.trackSession(this.sessionResource, sessionSubscription) : undefined;
+		this._policyHelperTracking.value = sessionSubscription ? this._policyHelperNotification?.trackSession(this.sessionResource, this._backendSession, sessionSubscription) : undefined;
 		this._sandboxNotification.clear();
 		if (sessionSubscription) {
 			this._sandboxNotification.value = this._instantiationService.createInstance(AgentHostSandboxNotification, this.sessionResource, sessionSubscription);
