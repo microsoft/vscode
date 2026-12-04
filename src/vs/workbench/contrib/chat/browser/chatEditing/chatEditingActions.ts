@@ -384,18 +384,32 @@ function filterToUserAttachedContext(attachedContext: readonly IChatRequestVaria
 }
 
 function restoreRequestToMainInputIfEmpty(widget: IChatWidget | undefined, item: ChatTreeItem): IChatRequestVariableEntry[] | undefined {
-	if (!widget || !isRequestVM(item)) {
+	if (!isRequestVM(item)) {
+		return undefined;
+	}
+
+	return restoreMessageToMainInput(widget, item.messageText, item.attachedContext);
+}
+
+/**
+ * Restores a request message to the main chat input when the input is empty, or when it still
+ * holds exactly `replaceableText` (a message restored earlier). Returns the attachments to restore.
+ */
+function restoreMessageToMainInput(widget: IChatWidget | undefined, messageText: string, attachedContext: readonly IChatRequestVariableEntry[] | undefined, replaceableText?: string): IChatRequestVariableEntry[] | undefined {
+	if (!widget) {
 		return undefined;
 	}
 
 	const input = widget.inputPart;
-	if (input.inputEditor.getValue() || filterToUserAttachedContext(input.attachmentModel.attachments).length) {
+	const value = input.inputEditor.getValue();
+	const isEmpty = !value && !filterToUserAttachedContext(input.attachmentModel.attachments).length;
+	if (!isEmpty && (replaceableText === undefined || value !== replaceableText)) {
 		return undefined;
 	}
 
 	input.focus();
-	input.setValue(item.messageText, false);
-	return filterToUserAttachedContext(item.attachedContext);
+	input.setValue(messageText, false);
+	return filterToUserAttachedContext(attachedContext);
 }
 
 async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAccessor, sessionResource: URI, requestId: string): Promise<boolean> {
@@ -636,6 +650,11 @@ registerAction2(class StartOverAction extends Action2 {
 });
 
 registerAction2(class RestoreLastCheckpoint extends Action2 {
+	private static readonly widgetPrecondition = ContextKeyExpr.and(
+		ContextKeyExpr.or(ChatContextKeys.lockedToCodingAgent.negate(), ChatContextKeyExprs.isAgentHostSession),
+		ChatContextKeys.readOnly.negate()
+	);
+
 	constructor() {
 		super({
 			id: 'workbench.action.chat.restoreLastCheckpoint',
@@ -643,22 +662,22 @@ registerAction2(class RestoreLastCheckpoint extends Action2 {
 			f1: true,
 			category: CHAT_CATEGORY,
 			icon: Codicon.discard,
+			// The Command Palette evaluates preconditions in the active editor's context rather than the
+			// focused Chat view, so widget-scoped conditions are checked against the target widget in `run`.
 			precondition: ContextKeyExpr.and(
-				ChatContextKeys.inChatSession,
-				ContextKeyExpr.equals(`config.${ChatConfiguration.CheckpointsEnabled}`, true),
-				ContextKeyExpr.or(ChatContextKeys.lockedToCodingAgent.negate(), ChatContextKeyExprs.isAgentHostSession),
-				ChatContextKeys.readOnly.negate()
+				ChatContextKeys.enabled,
+				ContextKeyExpr.equals(`config.${ChatConfiguration.CheckpointsEnabled}`, true)
 			)
 		});
 	}
 
 	async run(accessor: ServicesAccessor, ...args: unknown[]) {
-		let item = args[0] as ChatTreeItem | undefined;
+		const item = args[0];
 		const chatWidgetService = accessor.get(IChatWidgetService);
 		const chatService = accessor.get(IChatService);
 		const widget = (isChatTreeItem(item) && chatWidgetService.getWidgetBySessionResource(item.sessionResource)) || chatWidgetService.lastFocusedWidget;
-		if (!isResponseVM(item) && !isRequestVM(item)) {
-			item = widget?.getFocus();
+		if (widget && !widget.scopedContextKeyService.contextMatchesRules(RestoreLastCheckpoint.widgetPrecondition)) {
+			return;
 		}
 
 		const sessionResource = widget?.viewModel?.sessionResource ?? (isChatTreeItem(item) ? item.sessionResource : undefined);
@@ -671,17 +690,29 @@ registerAction2(class RestoreLastCheckpoint extends Action2 {
 			return;
 		}
 
-		const checkpointRequest = chatModel.checkpoint;
+		// The last checkpoint is the one before the most recent request that has not
+		// already been rolled back by a previously restored checkpoint.
+		const requests = chatModel.getRequests();
+		const previousCheckpoint = chatModel.checkpoint;
+		const previousCheckpointIndex = previousCheckpoint ? requests.indexOf(previousCheckpoint) : -1;
+		const checkpointRequest = requests[(previousCheckpointIndex === -1 ? requests.length : previousCheckpointIndex) - 1];
 		if (!checkpointRequest) {
 			alert(localize('chat.restoreCheckpoint.none', 'There is no checkpoint to restore.'));
 			return;
 		}
 
-		widget?.viewModel?.model.setCheckpoint(checkpointRequest.id);
-		widget?.focusInput();
-		widget?.input.setValue(checkpointRequest.message.text, false);
+		chatModel.setCheckpoint(checkpointRequest.id);
+		const confirmed = await restoreSnapshotWithConfirmationByRequestId(accessor, sessionResource, checkpointRequest.id);
+		if (!confirmed) {
+			chatModel.setCheckpoint(previousCheckpoint?.id);
+			return;
+		}
 
-		await restoreSnapshotWithConfirmationByRequestId(accessor, sessionResource, checkpointRequest.id);
+		const replacesPreviousRestore = !!previousCheckpoint && widget?.inputPart.inputEditor.getValue() === previousCheckpoint.message.text;
+		const userAttachments = restoreMessageToMainInput(widget, checkpointRequest.message.text, checkpointRequest.attachedContext, previousCheckpoint?.message.text);
+		if (userAttachments && (userAttachments.length || replacesPreviousRestore)) {
+			await widget?.inputPart.restoreAttachments(userAttachments);
+		}
 	}
 });
 
