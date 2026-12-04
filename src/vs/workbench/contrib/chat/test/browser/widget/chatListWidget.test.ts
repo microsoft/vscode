@@ -404,6 +404,17 @@ suite('ChatListWidget', () => {
 		}, { retained: true, text: 'Unsaved change', description: 'Next week', editing: false });
 	});
 
+	test('reveals a newly loaded turn before the next batched list refresh', () => {
+		const { model, viewModel, widget } = createWidget();
+		widget.refresh();
+		model.addRequest({ text: 'Older turn', parts: [] }, { variables: [] }, 0);
+		const request = viewModel.getItems().find(isRequestVM)!;
+		const chatWidget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), { _visible: constObservable(true), _viewModel: viewModel, listWidget: widget });
+		chatWidget.reveal(request);
+		chatWidget.focus(request);
+		assert.strictEqual(chatWidget.getFocus(), request);
+	});
+
 	test('revealing a virtualized scheduled edit focuses its inline editor and preserves the main composer draft', async () => {
 		const { disposables, model, viewModel, container, widget } = createWidget({}, undefined, true);
 		container.style.position = 'fixed';

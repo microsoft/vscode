@@ -1,0 +1,53 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.sessions-search-editor,
+.sessions-chat-search {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+}
+
+.sessions-search-scope {
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
+}
+
+.sessions-search-files,
+.sessions-chat-search,
+.chat-search-results {
+	flex: 1;
+	min-height: 0;
+}
+
+.chat-search-query,
+.chat-search-summary {
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
+}
+
+.chat-search-summary {
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-search-match {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	height: 100%;
+	padding: 0 var(--vscode-spacing-size80);
+	line-height: 1.4;
+}
+
+.chat-search-match > .monaco-highlighted-label {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.chat-search-match .highlight {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	background-color: var(--vscode-searchEditor-findMatchBackground);
+	outline: var(--vscode-strokeThickness) solid var(--vscode-searchEditor-findMatchBorder);
+}
