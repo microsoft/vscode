@@ -51,7 +51,10 @@ export interface IDesiredModelSource<TSource> {
 export interface IConnectionModelSourceUpdate<TSource> {
 	/** The sources to register, or `undefined` to leave the host's registrations as they are for now. */
 	readonly sources: readonly TSource[] | undefined;
-	/** Whether to remove every source of the format, because no window of the user may register any. */
+	/**
+	 * Whether no window of the user may register any source of the format. When it turns on, this window removes the
+	 * host's sources of the format once; sources other clients register afterwards, such as over Mission Control, stay.
+	 */
 	readonly removeAll: boolean;
 	/** Tells, by registration ID, the sources the user just removed from this window's configuration. */
 	readonly isRemoved?: (id: string) => boolean;
@@ -103,7 +106,10 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 	/** Root state replaces a source's objects when it changes, so a host definition's key is computed once. */
 	private readonly _hostDefinitionKeys = new WeakMap<object, string | undefined>();
 	private _sources: readonly TSource[] | undefined;
-	private _removeAll = false;
+	/** The latest `removeAll`, or `undefined` before the first update. */
+	private _removeAll: boolean | undefined;
+	/** `removeAll` turned on and the host's sources haven't been removed yet. */
+	private _removeAllPending = false;
 
 	constructor(
 		protected readonly _connection: IAgentConnection,
@@ -134,6 +140,7 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 
 	update({ sources, removeAll, isRemoved }: IConnectionModelSourceUpdate<TSource>): void {
 		this._sources = sources;
+		this._removeAllPending = removeAll && (this._removeAllPending || this._removeAll === false);
 		this._removeAll = removeAll;
 		if (isRemoved) {
 			this._removeSources(isRemoved);
@@ -227,7 +234,8 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 				this._removedElsewhere.add(id);
 			}
 		}
-		if (this._removeAll) {
+		if (this._removeAllPending) {
+			this._removeAllPending = false;
 			for (const id of current.keys()) {
 				if (this._format.ownsId(id)) {
 					this._removeSource(id);
