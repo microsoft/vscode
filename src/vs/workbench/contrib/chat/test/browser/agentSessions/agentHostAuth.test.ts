@@ -3610,9 +3610,8 @@ suite('resolveAuthenticationInteractively', () => {
 			logPrefix: '[Test]', isCurrent: () => true,
 			authenticate: async request => { forwarded.push(request.resource); },
 		};
-		await interactive.request(protectedResource, options);
-		await interactive.request(protectedResource, options);
-		assert.deepStrictEqual({ prompts: commands.calls.length, forwarded }, { prompts: 2, forwarded: [] });
+		const outcomes = [await interactive.request(protectedResource, options), await interactive.request(protectedResource, options)];
+		assert.deepStrictEqual({ prompts: commands.calls.length, forwarded, outcomes }, { prompts: 2, forwarded: [], outcomes: ['dismissed', 'dismissed'] });
 	});
 
 	test('explicit recovery cannot forward credentials after its connection becomes stale', async () => {
