@@ -22,25 +22,28 @@ suite('ChatRichLink', () => {
 		const anchor = mainWindow.document.createElement('a');
 		container.appendChild(anchor);
 		const link = store.add(ChatRichLink.mount(anchor, mainWindow.document.createElement('span')));
-		const states = (['session', 'chat', 'pullRequest'] as const).map(kind => {
+		const states = (['session', 'chat'] as const).map(kind => {
 			const colors = (['pending', 'warning', 'pending'] as const).map(status => {
 				link.update({ kind, status: { kind: status, label: status } });
 				return mainWindow.getComputedStyle(anchor.querySelector('.chat-rich-link-primary-status')!).color;
 			});
 			return { kind, colors };
 		});
+		link.update({ kind: 'pullRequest', status: { kind: 'open', label: 'Open' }, secondaryStatus: { kind: 'pending', label: 'Checks pending' } });
+		const pendingChecksColor = mainWindow.getComputedStyle(anchor.querySelector('.chat-rich-link-secondary-status')!).color;
 		container.style.setProperty('--vscode-textLink-foreground', '#654321');
 		link.update({ kind: 'session', status: { kind: 'pending', label: 'Working' } });
 
 		assert.deepStrictEqual({
 			states,
+			pendingChecksColor,
 			customizedSpinnerColor: mainWindow.getComputedStyle(anchor.querySelector('.monaco-pixel-spinner')!).color,
 		}, {
 			states: [
 				{ kind: 'session', colors: ['rgb(18, 52, 86)', 'rgb(171, 205, 239)', 'rgb(18, 52, 86)'] },
 				{ kind: 'chat', colors: ['rgb(18, 52, 86)', 'rgb(171, 205, 239)', 'rgb(18, 52, 86)'] },
-				{ kind: 'pullRequest', colors: ['rgb(171, 205, 239)', 'rgb(171, 205, 239)', 'rgb(171, 205, 239)'] },
 			],
+			pendingChecksColor: 'rgb(171, 205, 239)',
 			customizedSpinnerColor: 'rgb(101, 67, 33)',
 		});
 	});
