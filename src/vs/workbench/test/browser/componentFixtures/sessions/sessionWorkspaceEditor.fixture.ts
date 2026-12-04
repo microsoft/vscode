@@ -23,6 +23,9 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ContextViewService } from '../../../../../platform/contextview/browser/contextViewService.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { SESSION_WORKSPACE_EDITOR_WIDTH, SessionWorkspaceEditorWidget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorInput.js';
@@ -52,7 +55,7 @@ const docs = URI.file('/Users/me/work/vscode-docs');
 const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/vscode-copilot-chat' });
 const AGENTS: IRecentSessionWorkspace = { uri: URI.file('/Users/me/AgentsWorkspaces/Agents.code-workspace'), name: 'VS Code Agents', folders: [vscode, docs, remote], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' };
 
-type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName';
+type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName';
 
 /** The window the modal shows over, and the modal part's compact header and border, which it fits the content with. */
 const WINDOW_WIDTH = 1000;
@@ -94,6 +97,11 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'openColors'),
 	}),
+	EditAppearanceColorsEnabled: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'enableAppearanceColors'),
+	}),
 	// The keyboard on the second folder row: its focus outline, and its actions, Set as Default and Remove Folder
 	EditFolderRowFocused: defineComponentFixture({
 		labels: { kind: 'screenshot' },
@@ -121,7 +129,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'openColors', '#ff8800'),
 	}),
-	// The name cleared: its error under the field, which says that the workspace keeps its saved name
+	// The name cleared: no error, and Save disabled, as Create is for a new workspace without a name
 	EditEmptyName: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'clearName'),
@@ -313,12 +321,19 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 		return;
 	}
 
-	if (interaction === 'openColors') {
+	if (interaction === 'openColors' || interaction === 'enableAppearanceColors') {
 		const colorButton = editorHost.querySelector<HTMLElement>('.session-workspace-editor-color-button');
 		if (!colorButton) {
 			throw new Error('Expected the color button in the Name field.');
 		}
 		colorButton.click();
+		if (interaction === 'enableAppearanceColors') {
+			const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			await configuration.setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
+			configuration.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+				override affectsConfiguration(key: string): boolean { return key === AppearanceCustomizationSettings.ENABLED; }
+			}());
+		}
 		return;
 	}
 

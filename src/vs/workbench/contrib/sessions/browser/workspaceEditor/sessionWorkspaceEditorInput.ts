@@ -102,7 +102,7 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	/** The group that the editor edits, as it saved it last: the one it was opened on, or the one it created. */
 	get group(): ISessionGroup | undefined { return this._target.kind === 'group' ? this._target.group : undefined; }
 
-	/** Resolves once the editor closed and saved pending changes, with the workspace, or `undefined` if none was created. */
+	/** Resolves once the editor closed and a Create or Save in progress finished, with the workspace, or `undefined` if none was created. */
 	whenClosed(): Promise<IRecentSessionWorkspace | undefined> {
 		return this._closed.p;
 	}
