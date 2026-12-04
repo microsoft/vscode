@@ -1439,7 +1439,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		// Shown when a voice response arrived while this session was unfocused and
 		// is held until it is (mirrors the main window's sessions viewer).
 		const pendingVoiceIndicator = DOM.append(titleRow, $('.session-pending-voice-indicator'));
-		const attentionIndicator = DOM.append(titleRow, $('.session-attention-indicator'));
+		const attentionIndicator = DOM.append(titleRow, $('.session-nap-attention'));
 		const comparisonAttemptStatus = DOM.append(titleRow, $('span.session-comparison-attempt-status'));
 		const comparisonAttemptStatusLabel = DOM.append(comparisonAttemptStatus, $('span.session-comparison-attempt-status-label'));
 		// The list opens a session on click and on Gesture `tap` (touch).
@@ -1651,7 +1651,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		const attentionResources = [element.resource, element.mainChat.get().resource];
 		const renderAttention = () => {
 			const attention = chatSessionAttentionRegistry.get(...attentionResources);
-			template.attentionIndicator.className = 'session-attention-indicator' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
+			template.attentionIndicator.className = 'session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
 			template.attentionIndicator.setAttribute('aria-label', attention?.tooltip ?? '');
 		};
 		renderAttention();

@@ -294,7 +294,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 						h('div.agent-session-title@title'),
 						h('div.agent-session-pinned-indicator@pinnedIndicator'),
 						h('div.agent-session-pending-voice-indicator@pendingVoiceIndicator'),
-						h('div.agent-session-attention-indicator@attentionIndicator'),
+						h('div.agent-session-nap-attention@attentionIndicator'),
 						h('div.agent-session-title-toolbar@titleToolbar'),
 					]),
 					h('div.agent-session-details-row', [
@@ -430,7 +430,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 		// Next Action Prediction calling the user to the session (e.g. a steer to review), until it clears it.
 		const renderAttention = () => {
 			const attention = chatSessionAttentionRegistry.get(sessionResource);
-			template.attentionIndicator.className = 'agent-session-attention-indicator' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
+			template.attentionIndicator.className = 'agent-session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
 			template.attentionIndicator.title = attention?.tooltip ?? '';
 		};
 		renderAttention();
