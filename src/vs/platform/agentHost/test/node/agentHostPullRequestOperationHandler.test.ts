@@ -3,8 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type Anthropic from '@anthropic-ai/sdk';
-import type { CCAModel } from '@vscode/copilot-api';
 import assert from 'assert';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
@@ -46,33 +44,24 @@ import { AgentHostStateManager, creationTimeChatStorageResource } from '../../no
 import { AgentHostUtilityModelService } from '../../node/agentHostUtilityModelService.js';
 import { NullByokLmBridgeRegistry } from '../../node/byokLmBridgeRegistry.js';
 import type { IAgentBranchNameGenerator, IAgentBranchNameGeneratorRequest } from '../../node/shared/agentBranchNameGenerator.js';
-import type { ICopilotApiService, ICopilotApiServiceRequestOptions, ICopilotUtilityChatCompletionRequest } from '../../node/shared/copilotApiService.js';
+import type { ICopilotApiService } from '../../node/shared/copilotApiService.js';
+import type { ICopilotUtilityChatCompletionRequest, ICopilotUtilityModelService } from '../../node/shared/copilotUtilityModelService.js';
 import { chatTurnStarted } from '../common/chatActionBuilders.js';
 import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { createTestGitHubEndpointService } from './testGitHubEndpointService.js';
 import { createTestPullRequest, createTestPullRequestSummary } from './testGitHubService.js';
 
-class TestCopilotApiService implements ICopilotApiService {
+class TestCopilotUtilityModelService implements ICopilotUtilityModelService {
 	declare readonly _serviceBrand: undefined;
 
-	readonly calls: { token: string; request: ICopilotUtilityChatCompletionRequest; options?: ICopilotApiServiceRequestOptions }[] = [];
+	readonly calls: { token: string; request: ICopilotUtilityChatCompletionRequest; cancellationToken?: CancellationToken }[] = [];
 	response = 'Generated PR title\n\nGenerated PR description.';
 	error: Error | undefined;
 	onUtilityChatCompletion: (() => void) | undefined;
 
-	messages(_githubToken: string, _request: Anthropic.MessageCreateParamsStreaming, _options?: ICopilotApiServiceRequestOptions): AsyncGenerator<Anthropic.MessageStreamEvent>;
-	messages(_githubToken: string, _request: Anthropic.MessageCreateParamsNonStreaming, _options?: ICopilotApiServiceRequestOptions): Promise<Anthropic.Message>;
-	messages(): AsyncGenerator<Anthropic.MessageStreamEvent> | Promise<Anthropic.Message> {
-		throw new Error('not used');
-	}
-	async countTokens(): Promise<Anthropic.MessageTokensCount> { throw new Error('not used'); }
-	async models(): Promise<CCAModel[]> { return []; }
-	async responses(): Promise<Response> { throw new Error('not used'); }
-	async resolveRestrictedTelemetryContext() { return { restrictedTelemetryEnabled: false, trackingId: undefined, telemetryEndpoint: undefined }; }
-	async resolveApiEndpoint() { return undefined; }
-	async utilityChatCompletion(githubToken: string, request: ICopilotUtilityChatCompletionRequest, options?: ICopilotApiServiceRequestOptions): Promise<string> {
-		this.calls.push({ token: githubToken, request, options });
+	async chatCompletion(githubToken: string, request: ICopilotUtilityChatCompletionRequest, cancellationToken?: CancellationToken): Promise<string> {
+		this.calls.push({ token: githubToken, request, cancellationToken });
 		this.onUtilityChatCompletion?.();
 		if (this.error) {
 			throw this.error;
@@ -269,7 +258,7 @@ function createAuthenticationService(disposables: Pick<DisposableStore, 'add'>, 
 	}(new NullLogService()));
 }
 
-function setup(disposables: Pick<DisposableStore, 'add'>, gitService: TestGitService, gitHubClient: TestGitHubClient | IAgentHostGitHubService, options?: { authenticationService?: IAgentHostAuthenticationService; copilotApiService?: TestCopilotApiService; withCopilotToken?: boolean; turns?: Turn[]; draft?: boolean; autoMergeMethod?: PullRequestMergeMethod; enableAgentMerge?: boolean; agentMergeAvailable?: boolean; sessionAgentMergeEnabled?: boolean; agentMergeDefaults?: Partial<AgentMergeConfiguration>; agentMergeOverrides?: AgentMergeSessionOverrides; agentMergeControllerState?: AgentMergeControllerState; baseBranch?: string; withoutRecordedBase?: boolean; branchPrefix?: string; workingDirectory?: string; logService?: ILogService; autopilotAvailable?: boolean; autopilotResult?: IPullRequestAutopilotResult | Error }): { handler: AgentHostPullRequestOperationHandler; autopilotCalls: { session: string; artifactId: string; options: IPullRequestAutopilotOptions }[]; session: URI; stateManager: AgentHostStateManager; createdEvents: string[]; createdOwners: string[]; createdConversationChats: (string | undefined)[]; createdBranches: string[]; sessionConfigUpdates: Record<string, unknown>[]; sessionConfigValues: Record<string, unknown>; copilotApiService: TestCopilotApiService; branchNameGenerator: TestBranchNameGenerator } {
+function setup(disposables: Pick<DisposableStore, 'add'>, gitService: TestGitService, gitHubClient: TestGitHubClient | IAgentHostGitHubService, options?: { authenticationService?: IAgentHostAuthenticationService; copilotUtilityModelService?: TestCopilotUtilityModelService; withCopilotToken?: boolean; turns?: Turn[]; draft?: boolean; autoMergeMethod?: PullRequestMergeMethod; enableAgentMerge?: boolean; agentMergeAvailable?: boolean; sessionAgentMergeEnabled?: boolean; agentMergeDefaults?: Partial<AgentMergeConfiguration>; agentMergeOverrides?: AgentMergeSessionOverrides; agentMergeControllerState?: AgentMergeControllerState; baseBranch?: string; withoutRecordedBase?: boolean; branchPrefix?: string; workingDirectory?: string; logService?: ILogService; autopilotAvailable?: boolean; autopilotResult?: IPullRequestAutopilotResult | Error }): { handler: AgentHostPullRequestOperationHandler; autopilotCalls: { session: string; artifactId: string; options: IPullRequestAutopilotOptions }[]; session: URI; stateManager: AgentHostStateManager; createdEvents: string[]; createdOwners: string[]; createdConversationChats: (string | undefined)[]; createdBranches: string[]; sessionConfigUpdates: Record<string, unknown>[]; sessionConfigValues: Record<string, unknown>; copilotUtilityModelService: TestCopilotUtilityModelService; branchNameGenerator: TestBranchNameGenerator } {
 	const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 	const session = URI.parse('agent:/session');
 	const createdEvents: string[] = [];
@@ -321,7 +310,7 @@ function setup(disposables: Pick<DisposableStore, 'add'>, gitService: TestGitSer
 		repo: 'vscode',
 	});
 	stateManager.setSessionMeta(session.toString(), sessionMeta);
-	const copilotApiService = options?.copilotApiService ?? new TestCopilotApiService();
+	const copilotUtilityModelService = options?.copilotUtilityModelService ?? new TestCopilotUtilityModelService();
 	const branchNameGenerator = new TestBranchNameGenerator();
 	const sessionConfigValues: Record<string, unknown> = {
 		...(options?.sessionAgentMergeEnabled !== undefined || options?.agentMergeOverrides ? {
@@ -364,7 +353,7 @@ function setup(disposables: Pick<DisposableStore, 'add'>, gitService: TestGitSer
 		override getProviderForSession() { return undefined; }
 		override getProviderForChat() { return undefined; }
 	}();
-	const utilityModelService = new AgentHostUtilityModelService(true, configurationService, copilotApiService, new NullByokLmBridgeRegistry(), providerService, stateManager, authenticationService, gitHubEndpointService, logService, createTestChatOwnershipService(stateManager), new class extends mock<IAgentHostSessionStateStore>() { override peek() { return undefined; } }(), NullTelemetryService);
+	const utilityModelService = new AgentHostUtilityModelService(true, configurationService, new class extends mock<ICopilotApiService>() { }(), copilotUtilityModelService, new NullByokLmBridgeRegistry(), providerService, stateManager, authenticationService, gitHubEndpointService, logService, createTestChatOwnershipService(stateManager), new class extends mock<IAgentHostSessionStateStore>() { override peek() { return undefined; } }(), NullTelemetryService);
 	return {
 		handler: new AgentHostPullRequestOperationHandler(
 			options?.draft ?? false,
@@ -397,7 +386,7 @@ function setup(disposables: Pick<DisposableStore, 'add'>, gitService: TestGitSer
 		createdBranches,
 		sessionConfigUpdates,
 		sessionConfigValues,
-		copilotApiService,
+		copilotUtilityModelService,
 		branchNameGenerator,
 	};
 }
@@ -423,14 +412,14 @@ suite('AgentHostPullRequestOperationHandler', () => {
 
 	test('PR preparation uses requester repository and Copilot sources rather than global credentials', async () => {
 		const requests: { resource: string; session: string | undefined }[] = [];
-		const { handler, session, copilotApiService } = setup(disposables, new TestGitService(), new TestGitHubClient(), { withCopilotToken: true });
+		const { handler, session, copilotUtilityModelService } = setup(disposables, new TestGitService(), new TestGitHubClient(), { withCopilotToken: true });
 		await handler.prepare({ channel: buildSessionChangesetUri(session.toString()), operationId: PREPARE_PULL_REQUEST_OPERATION_ID }, CancellationToken.None, {
 			getCredential: request => {
 				requests.push({ resource: request.resource, session: request.session });
 				return { resource: request.resource, token: 'requester-token', expiresAt: undefined, revision: 1 };
 			},
 		});
-		assert.deepStrictEqual({ requests, utilityTokens: copilotApiService.calls.map(call => call.token) }, {
+		assert.deepStrictEqual({ requests, utilityTokens: copilotUtilityModelService.calls.map(call => call.token) }, {
 			requests: [
 				{ resource: GITHUB_REPO_PROTECTED_RESOURCE.resource, session: session.toString() },
 				{ resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource, session: session.toString() },
@@ -458,7 +447,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 				gitService.uncommitted = true;
 				const gitHubClient = new TestGitHubClient();
 				const configuration = { baseBranch: 'main', workingDirectory: URI.file('/repo').toString(), withCopilotToken: true, sessionAgentMergeEnabled: true };
-				const { handler, session, sessionConfigUpdates, createdEvents, copilotApiService } = setup(disposables, gitService, gitHubClient, configuration);
+				const { handler, session, sessionConfigUpdates, createdEvents, copilotUtilityModelService } = setup(disposables, gitService, gitHubClient, configuration);
 				const channel = buildSessionChangesetUri(session.toString());
 				const prepared = readPullRequestDetailsResult(await handler.prepare({ channel, operationId: PREPARE_PULL_REQUEST_OPERATION_ID }, CancellationToken.None));
 				const expectedContext = prepared.context;
@@ -480,7 +469,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 					? handler.invoke({ channel, operationId: 'create-pr', _meta: createPullRequestOperationMeta({ ...submittedOptions, expectedContext }) }, CancellationToken.None)
 					: handler.prepare({ channel, operationId: PREPARE_PULL_REQUEST_OPERATION_ID, _meta: createPullRequestValidationMeta(expectedContext) }, CancellationToken.None),
 					/Reopen Create PR/);
-				assert.deepStrictEqual({ git: gitService.calls, github: gitHubClient.calls, sessionConfigUpdates, createdEvents, generations: copilotApiService.calls.length },
+				assert.deepStrictEqual({ git: gitService.calls, github: gitHubClient.calls, sessionConfigUpdates, createdEvents, generations: copilotUtilityModelService.calls.length },
 					{ git: [], github: [], sessionConfigUpdates: [], createdEvents: [], generations: 1 });
 			});
 		}
@@ -521,14 +510,14 @@ suite('AgentHostPullRequestOperationHandler', () => {
 		gitService.gitState = { branchName: 'feature/test' };
 		gitService.uncommitted = true;
 		const gitHubClient = new TestGitHubClient();
-		const { handler, session, sessionConfigUpdates, copilotApiService } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true });
+		const { handler, session, sessionConfigUpdates, copilotUtilityModelService } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true });
 		const channel = buildSessionChangesetUri(session.toString());
 		const prepared = readPullRequestDetailsResult(await handler.prepare({ channel, operationId: PREPARE_PULL_REQUEST_OPERATION_ID }, CancellationToken.None));
 		assert.ok(prepared.context);
 		gitService.calls.length = 0;
 		gitHubClient.calls.length = 0;
 		const result = await handler.prepare({ channel, operationId: PREPARE_PULL_REQUEST_OPERATION_ID, _meta: createPullRequestValidationMeta(prepared.context) }, CancellationToken.None);
-		assert.deepStrictEqual({ result, git: gitService.calls, github: gitHubClient.calls, sessionConfigUpdates, generations: copilotApiService.calls.length },
+		assert.deepStrictEqual({ result, git: gitService.calls, github: gitHubClient.calls, sessionConfigUpdates, generations: copilotUtilityModelService.calls.length },
 			{ result: {}, git: [], github: [], sessionConfigUpdates: [], generations: 1 });
 	});
 
@@ -615,7 +604,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			stateManager.addChat(otherSession, otherSessionChat, creationTimeChatStorageResource(otherSession, otherSessionChat, buildDefaultChatUri(otherSession)), { turns: [userTurn(conversations[3])], workingDirectories: [repo] });
 			const channel = buildBranchChangesetUri(buildFolderChangesetOwnerUri(session.toString(), getWorkingDirectoryScopeId([repo])));
 			const generatedFrom = () => {
-				const prompt = context.copilotApiService.calls.at(-1)?.request.messages.find(m => m.role === 'user')?.content ?? '';
+				const prompt = context.copilotUtilityModelService.calls.at(-1)?.request.messages.find(m => m.role === 'user')?.content ?? '';
 				return conversations.filter(conversation => prompt.includes(conversation));
 			};
 			return { ...context, gitService, gitHubClient, channel, generatedFrom, chats: { peerChat, otherFolderChat, otherSessionChat } };
@@ -716,7 +705,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			gitService.gitState = { branchName: 'release', baseBranchName: 'release' };
 			const gitHubClient = new TestGitHubClient();
 			gitHubClient.repository = repositoryResponse({ allow_auto_merge: false, allow_merge_commit: false, allow_rebase_merge: false });
-			const { handler, session, createdEvents, sessionConfigUpdates, branchNameGenerator, copilotApiService } = setup(disposables, gitService, gitHubClient, {
+			const { handler, session, createdEvents, sessionConfigUpdates, branchNameGenerator, copilotUtilityModelService } = setup(disposables, gitService, gitHubClient, {
 				withCopilotToken: true,
 				agentMergeAvailable,
 				sessionAgentMergeEnabled: true,
@@ -734,7 +723,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			});
 
 			const result = await handler.prepare({ channel: buildSessionChangesetUri(session.toString()), operationId: PREPARE_PULL_REQUEST_OPERATION_ID }, CancellationToken.None);
-			const prompt = copilotApiService.calls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
+			const prompt = copilotUtilityModelService.calls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
 
 			assert.deepStrictEqual({
 				details: readPullRequestDetailsResult(result),
@@ -796,17 +785,17 @@ suite('AgentHostPullRequestOperationHandler', () => {
 		test(`preparation reports ${reason} with empty editable fields and still allows manual creation`, async () => {
 			const gitService = new TestGitService();
 			const gitHubClient = new TestGitHubClient();
-			const copilotApiService = new TestCopilotApiService();
+			const copilotUtilityModelService = new TestCopilotUtilityModelService();
 			if (reason === 'model failure') {
-				copilotApiService.error = new Error('Utility model unavailable');
+				copilotUtilityModelService.error = new Error('Utility model unavailable');
 			} else if (reason === 'invalid response') {
-				copilotApiService.response = '\n \t';
+				copilotUtilityModelService.response = '\n \t';
 			}
-			const { handler, session } = setup(disposables, gitService, gitHubClient, { withCopilotToken: reason !== 'missing token', copilotApiService });
+			const { handler, session } = setup(disposables, gitService, gitHubClient, { withCopilotToken: reason !== 'missing token', copilotUtilityModelService });
 			const channel = buildSessionChangesetUri(session.toString());
 
 			const details = readPullRequestDetailsResult(await handler.prepare({ channel, operationId: PREPARE_PULL_REQUEST_OPERATION_ID }, CancellationToken.None));
-			const callsBeforeCreate = { git: [...gitService.calls], octo: [...gitHubClient.calls], utility: copilotApiService.calls.length };
+			const callsBeforeCreate = { git: [...gitService.calls], octo: [...gitHubClient.calls], utility: copilotUtilityModelService.calls.length };
 			await handler.invoke({ channel, operationId: 'create-pr', _meta: createPullRequestOperationMeta(submittedOptions) }, CancellationToken.None);
 
 			assert.deepStrictEqual({
@@ -816,7 +805,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 				callsBeforeCreate,
 				submittedTitle: gitHubClient.lastTitle,
 				submittedBody: gitHubClient.lastBody,
-				utilityCalls: copilotApiService.calls.length,
+				utilityCalls: copilotUtilityModelService.calls.length,
 			}, {
 				title: '',
 				description: '',
@@ -1061,10 +1050,10 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			source.cancel();
 			throw new Error('Request aborted');
 		});
-		const { handler, session, copilotApiService, sessionConfigUpdates, createdEvents } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true, logService });
+		const { handler, session, copilotUtilityModelService, sessionConfigUpdates, createdEvents } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true, logService });
 
 		await assert.rejects(() => handler.prepare({ channel: buildSessionChangesetUri(session.toString()), operationId: PREPARE_PULL_REQUEST_OPERATION_ID }, source.token), /cancelled/);
-		assert.deepStrictEqual({ gitCalls: gitService.calls, utilityCalls: copilotApiService.calls, sessionConfigUpdates, createdEvents, warnings }, {
+		assert.deepStrictEqual({ gitCalls: gitService.calls, utilityCalls: copilotUtilityModelService.calls, sessionConfigUpdates, createdEvents, warnings }, {
 			gitCalls: [], utilityCalls: [], sessionConfigUpdates: [], createdEvents: [], warnings: [],
 		});
 	});
@@ -1073,14 +1062,14 @@ suite('AgentHostPullRequestOperationHandler', () => {
 		const gitService = new TestGitService();
 		const gitHubClient = new TestGitHubClient();
 		const source = disposables.add(new CancellationTokenSource());
-		const { handler, session, copilotApiService, createdEvents } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true });
-		copilotApiService.onUtilityChatCompletion = () => source.cancel();
+		const { handler, session, copilotUtilityModelService, createdEvents } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true });
+		copilotUtilityModelService.onUtilityChatCompletion = () => source.cancel();
 
 		await assert.rejects(() => handler.prepare({ channel: buildSessionChangesetUri(session.toString()), operationId: PREPARE_PULL_REQUEST_OPERATION_ID }, source.token), /cancelled/);
 		assert.deepStrictEqual({
 			gitCalls: gitService.calls,
 			octoCalls: gitHubClient.calls,
-			aborted: copilotApiService.calls[0].options?.signal?.aborted,
+			aborted: copilotUtilityModelService.calls[0].cancellationToken?.isCancellationRequested,
 			createdEvents,
 		}, {
 			gitCalls: ['computeSessionFileDiffs'],
@@ -1094,7 +1083,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 		const gitService = new TestGitService();
 		gitService.uncommitted = true;
 		const gitHubClient = new TestGitHubClient();
-		const { handler, session, copilotApiService } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true });
+		const { handler, session, copilotUtilityModelService } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true });
 
 		const result = await handler.invoke({
 			channel: buildSessionChangesetUri(session.toString()),
@@ -1107,7 +1096,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			body: gitHubClient.lastBody,
 			message: result.message,
 			octoCalls: gitHubClient.calls,
-			utilityCalls: copilotApiService.calls,
+			utilityCalls: copilotUtilityModelService.calls,
 			gitCalls: gitService.calls,
 		}, {
 			title: submittedOptions.title,
@@ -1223,7 +1212,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 		test(`submitted options enable ${autoMergeMethod} auto-merge`, async () => {
 			const gitService = new TestGitService();
 			const gitHubClient = new TestGitHubClient();
-			const { handler, session, copilotApiService, sessionConfigUpdates } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true });
+			const { handler, session, copilotUtilityModelService, sessionConfigUpdates } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true });
 
 			await handler.invoke({
 				channel: buildSessionChangesetUri(session.toString()),
@@ -1235,7 +1224,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 				octoCalls: gitHubClient.calls,
 				title: gitHubClient.lastTitle,
 				body: gitHubClient.lastBody,
-				utilityCalls: copilotApiService.calls,
+				utilityCalls: copilotUtilityModelService.calls,
 				sessionConfigUpdates,
 			}, {
 				octoCalls: ['repositories.get:microsoft/vscode', 'pullRequests.list:feature/test', 'createPullRequest:false', `enableAutoMerge:PR_node_123:${autoMergeMethod}`],
@@ -1437,7 +1426,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			} else {
 				gitHubClient.existing = existing;
 			}
-			const { handler, session, createdEvents, copilotApiService } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true });
+			const { handler, session, createdEvents, copilotUtilityModelService } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true });
 
 			const result = await handler.invoke({
 				channel: buildSessionChangesetUri(session.toString()),
@@ -1445,7 +1434,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 				_meta: createPullRequestOperationMeta({ ...submittedOptions, autoMergeMethod: 'SQUASH' }),
 			}, CancellationToken.None);
 
-			assert.deepStrictEqual({ message: result.message, octo: gitHubClient.calls, createdEvents, utilityCalls: copilotApiService.calls }, {
+			assert.deepStrictEqual({ message: result.message, octo: gitHubClient.calls, createdEvents, utilityCalls: copilotUtilityModelService.calls }, {
 				message: { markdown: 'Pull request [#8](https://github.com/microsoft/vscode/pull/8) already exists; enabled auto-merge (squash).' },
 				octo: ['repositories.get:microsoft/vscode', 'pullRequests.list:feature/test', ...(existingAfterFailure ? ['createPullRequest:false', 'pullRequests.list:feature/test'] : []), 'enableAutoMerge:PR_8:SQUASH'],
 				createdEvents: ['agent:/session:https://github.com/microsoft/vscode/pull/8'],
@@ -1653,8 +1642,8 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			baseBranchName: 'main',
 		};
 		const gitHubClient = new TestGitHubClient();
-		const copilotApiService = new TestCopilotApiService();
-		copilotApiService.response = 'add-retry-logic';
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		copilotUtilityModelService.response = 'add-retry-logic';
 		const turns: Turn[] = [{
 			id: 'turn-1',
 			message: { text: 'Add retry logic', origin: { kind: MessageKind.User } },
@@ -1663,7 +1652,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			state: TurnState.Complete,
 		}];
 		const { handler, session, createdBranches, branchNameGenerator } = setup(disposables, gitService, gitHubClient, {
-			copilotApiService,
+			copilotUtilityModelService,
 			withCopilotToken: true,
 			turns,
 			branchPrefix: 'users/test/',
@@ -1675,7 +1664,7 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			gitCalls: gitService.calls,
 			requestedBaseBranches: gitService.requestedBaseBranches,
 			branchGenerationTokens: branchNameGenerator.requests.map(request => request.githubToken),
-			utilityCallTokens: copilotApiService.calls.map(call => call.token),
+			utilityCallTokens: copilotUtilityModelService.calls.map(call => call.token),
 			pushOptions: gitService.pushOptions,
 			createHead: gitHubClient.lastHead,
 			createBase: gitHubClient.lastBase,
@@ -1956,9 +1945,9 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			let invalidations = 0;
 			disposables.add(client.onDidInvalidate(() => { invalidations++; }));
 			const source = disposables.add(new CancellationTokenSource());
-			const { handler, session, copilotApiService, createdEvents } = setup(disposables, new TestGitService(), service, { withCopilotToken: true, autoMergeMethod: 'SQUASH' });
+			const { handler, session, copilotUtilityModelService, createdEvents } = setup(disposables, new TestGitService(), service, { withCopilotToken: true, autoMergeMethod: 'SQUASH' });
 			if (scenario.renewal === 'before create') {
-				copilotApiService.onUtilityChatCompletion = renewToken;
+				copilotUtilityModelService.onUtilityChatCompletion = renewToken;
 			}
 
 			const operation = handler.invoke({ channel: buildSessionChangesetUri(session.toString()), operationId: 'create-pr' }, source.token);
@@ -2063,14 +2052,14 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			usage: undefined,
 			state: TurnState.Complete,
 		}];
-		const { handler, session, copilotApiService } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true, turns });
+		const { handler, session, copilotUtilityModelService } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true, turns });
 
 		const result = await handler.invoke({ channel: buildSessionChangesetUri(session.toString()), operationId: AgentHostPullRequestOperationHandler.OPERATION_CREATE_PR }, CancellationToken.None);
 
-		const userContent = copilotApiService.calls[0]?.request.messages.find(m => m.role === 'user')?.content ?? '';
+		const userContent = copilotUtilityModelService.calls[0]?.request.messages.find(m => m.role === 'user')?.content ?? '';
 		assert.deepStrictEqual({
 			message: result.message,
-			token: copilotApiService.calls[0]?.token,
+			token: copilotUtilityModelService.calls[0]?.token,
 			title: gitHubClient.lastTitle,
 			body: gitHubClient.lastBody,
 			includesUserRequest: userContent.includes('Add retry logic to the uploader'),
@@ -2101,11 +2090,11 @@ suite('AgentHostPullRequestOperationHandler', () => {
 			const uri = URI.joinPath(workingDirectory, file).toString();
 			return { before: { uri, content: { uri } }, after: { uri, content: { uri } }, diff: { added: 12, removed: 3 } };
 		});
-		const { handler, session, copilotApiService } = setup(disposables, gitService, new TestGitHubClient(), { withCopilotToken: true, workingDirectory: workingDirectory.toString() });
+		const { handler, session, copilotUtilityModelService } = setup(disposables, gitService, new TestGitHubClient(), { withCopilotToken: true, workingDirectory: workingDirectory.toString() });
 
 		await handler.prepare({ channel: buildSessionChangesetUri(session.toString()), operationId: PREPARE_PULL_REQUEST_OPERATION_ID }, CancellationToken.None);
 
-		const userContent = copilotApiService.calls[0]?.request.messages.find(m => m.role === 'user')?.content ?? '';
+		const userContent = copilotUtilityModelService.calls[0]?.request.messages.find(m => m.role === 'user')?.content ?? '';
 		const changedFiles = /Changed files:\n(?<list>[\s\S]*?)(?:\n\n|$)/.exec(userContent)?.groups?.list.split('\n') ?? [];
 		assert.deepStrictEqual(changedFiles, files.map(file => `- Edit: ${file} (+12 -3)`));
 	});
@@ -2115,12 +2104,12 @@ suite('AgentHostPullRequestOperationHandler', () => {
 	test('falls back to branch-name title and description without a Copilot token', async () => {
 		const gitService = new TestGitService();
 		const gitHubClient = new TestGitHubClient();
-		const { handler, session, copilotApiService } = setup(disposables, gitService, gitHubClient);
+		const { handler, session, copilotUtilityModelService } = setup(disposables, gitService, gitHubClient);
 
 		await handler.invoke({ channel: buildSessionChangesetUri(session.toString()), operationId: AgentHostPullRequestOperationHandler.OPERATION_CREATE_PR }, CancellationToken.None);
 
 		assert.deepStrictEqual({
-			utilityCalls: copilotApiService.calls.length,
+			utilityCalls: copilotUtilityModelService.calls.length,
 			title: gitHubClient.lastTitle,
 			body: gitHubClient.lastBody,
 		}, {
@@ -2135,9 +2124,9 @@ suite('AgentHostPullRequestOperationHandler', () => {
 	test('falls back to branch-name title and description when generation fails', async () => {
 		const gitService = new TestGitService();
 		const gitHubClient = new TestGitHubClient();
-		const copilotApiService = new TestCopilotApiService();
-		copilotApiService.error = new Error('utility model unavailable');
-		const { handler, session } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true, copilotApiService });
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		copilotUtilityModelService.error = new Error('utility model unavailable');
+		const { handler, session } = setup(disposables, gitService, gitHubClient, { withCopilotToken: true, copilotUtilityModelService });
 
 		const result = await handler.invoke({ channel: buildSessionChangesetUri(session.toString()), operationId: AgentHostPullRequestOperationHandler.OPERATION_CREATE_PR }, CancellationToken.None);
 

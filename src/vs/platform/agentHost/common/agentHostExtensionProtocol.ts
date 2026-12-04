@@ -41,6 +41,7 @@ import type { ArtifactIntegrationRequest, ArtifactIntegrationResponse, ArtifactI
 import type { ArtifactIntegrationDescriptor } from '../../artifactIntegrations/common/artifactIntegration.js';
 import { AgentHostCopilotExtensionsCapabilityMetaKey } from './meta/agentHostCopilotExtensionsMeta.js';
 import type { IAgentHostCustomizationManagementCommandMap } from './agentHostCustomizationManagement.js';
+import type { IAgentHostCatalogManagementCommandMap } from './agentHostCatalogManagement.js';
 import { AgentHostPluginManagementCapability } from './meta/agentHostCustomizationManagementMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
@@ -407,7 +408,7 @@ export interface IAgentHostGitHubEnvironmentRegistration {
 	readonly name: string;
 }
 
-export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationManagementCommandMap {
+export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationManagementCommandMap, IAgentHostCatalogManagementCommandMap {
 	[ListManagedWorktreesExtensionMethod]: {
 		params: ValidatorType<typeof listManagedWorktreesParamsValidator>;
 		result: IAgentHostManagedWorktree[];

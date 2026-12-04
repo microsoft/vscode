@@ -72,7 +72,7 @@ import { readSessionSandboxPolicy, type ISessionSandboxPolicy } from '../../../.
 import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ResolveSessionConfigResult, type SessionConfigPropertySchema, type SessionConfigSchema, type SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, MessageKind, ModelSelection, type PluginCustomization, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { SessionOriginKind, type SessionOrigin } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, isChatAction, isSessionAction, NotificationType, type SessionSummaryChanges } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -5157,6 +5157,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	private readonly _chatConfigIdleTimers = this._register(new DisposableMap<string, IDisposable>());
 	/** Backend chats active in a visible session, whose config subscriptions are held without an idle timer. */
 	private readonly _pinnedChatConfigs = new Set<string>();
+	/** Followers of the draft agent of each shown chat, keyed by client chat and backend chat; see {@link _syncDraftAgentFollowers}. */
+	private readonly _draftAgentFollowers = this._register(new DisposableMap<string, IDisposable>());
+	private _draftAgentFollowersConnection: IAgentConnection | undefined;
 	private readonly _chatConfigReferences = new CounterSet<string>();
 	private readonly _sessionConfigLeases = this._register(new DisposableStore());
 	private readonly _runningSessionConfigResolveSeq = new Map<string, number>();
@@ -5358,6 +5361,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			this._onDidChangeChatCatalogs.read(reader);
 			this._syncActiveChatConfigPins(reader, readShownSessions(this._sessionHostService, reader));
 		}));
+		// A shown chat's picker follows the agent of its draft, which another client or the host can change.
+		this._register(autorun(reader => this._syncDraftAgentFollowers(reader, readShownSessions(this._sessionHostService, reader))));
 		this._register(this._onDidChangeSessionsImmediately(() => {
 			if (this.connection?.connectionAvailable) {
 				this._getArtifactIntegrations().setConnection(this.connection);
@@ -10485,6 +10490,90 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	}
 
 	/**
+	 * Keeps the picker selection of each shown chat in step with its `ChatState.draft.agent`, which
+	 * another client or the host can change. Only shown chats are followed: their composers already
+	 * subscribe the chat, so following them fetches no transcript of its own.
+	 */
+	private _syncDraftAgentFollowers(reader: IReader, visible: readonly IShownSession[]): void {
+		// A shown chat's backend chat can become known only when its session state arrives.
+		this._backendSessionsChanged.read(reader);
+		const connection = this.connection;
+		if (connection !== this._draftAgentFollowersConnection) {
+			this._draftAgentFollowers.clearAndDisposeAll();
+			this._draftAgentFollowersConnection = connection;
+		}
+		const followed = new Map<string, { readonly sessionId: string; readonly chatResource: URI; readonly backendChat: URI }>();
+		for (const { session, chat } of connection ? visible : []) {
+			if (session.providerId !== this.id) {
+				continue;
+			}
+			// Without a chat, the shown chat is the session's default chat, which its resource addresses.
+			const chatResource = chat?.resource ?? session.resource;
+			const backendChat = this.getBackendChatResource(chatResource);
+			// Only chats the session's catalog lists, so a chat the host does not know (yet) is never subscribed.
+			if (backendChat && this._lastSessionStates.get(session.sessionId)?.chats.some(summary => summary.resource === backendChat.toString())) {
+				followed.set(`${chatResource.toString()}\n${backendChat.toString()}`, { sessionId: session.sessionId, chatResource, backendChat });
+			}
+		}
+		for (const key of [...this._draftAgentFollowers.keys()]) {
+			if (!followed.has(key)) {
+				this._draftAgentFollowers.deleteAndDispose(key);
+			}
+		}
+		for (const [key, { sessionId, chatResource, backendChat }] of followed) {
+			if (connection && !this._draftAgentFollowers.has(key)) {
+				this._draftAgentFollowers.set(key, this._followDraftAgent(connection, sessionId, chatResource, backendChat));
+			}
+		}
+	}
+
+	/**
+	 * Applies each change of the chat's draft agent to its picker selection. A draft that is
+	 * cleared (on send) or keeps its agent carries no new selection, so a selection made in this
+	 * window is not reverted while its own draft sync is pending. A running chat that is shown
+	 * again also takes the agent its draft got while it was hidden; a new session's draft does
+	 * not, as its picker holds the selection until the first send.
+	 */
+	private _followDraftAgent(connection: IAgentConnection, sessionId: string, chatResource: URI, backendChat: URI): IDisposable {
+		const store = new DisposableStore();
+		const chat = store.add(connection.getSubscription(StateComponents.Chat, backendChat, 'BaseAgentHostSessionsProvider.draftAgentFollower')).object;
+		const apply = (draft: Message) => {
+			const agentUri = draft.agent && connection.resourceUris.fromAgentHost(URI.parse(draft.agent.uri)).toString();
+			const agent = agentUri ? { uri: agentUri, name: '' } : undefined;
+			const newSession = this._getNewSession(sessionId);
+			if (newSession) {
+				if (newSession.getSelectedAgent()?.uri !== agentUri) {
+					this.setAgent(sessionId, agent);
+				}
+				return;
+			}
+			const rawId = this._sessionKeyFromChatId(sessionId);
+			const cached = rawId ? this._sessionCache.get(rawId) : undefined;
+			if (cached && cached.getChatMode(chatResource)?.id !== agentUri) {
+				cached.setChatAgent(chatResource, agent);
+				this._onDidChangeSessions.fire({ added: [], removed: [], changed: [cached] });
+			}
+		};
+		let lastDraft = chat.value instanceof Error ? undefined : chat.value?.draft;
+		if (lastDraft && !this._getNewSession(sessionId)) {
+			apply(lastDraft);
+		}
+		store.add(chat.onDidChange(state => {
+			const draft = state.draft;
+			if (!draft || draft === lastDraft) {
+				return;
+			}
+			const previous = lastDraft;
+			lastDraft = draft;
+			if (previous && previous.agent?.uri === draft.agent?.uri) {
+				return;
+			}
+			apply(draft);
+		}));
+		return store;
+	}
+
+	/**
 	 * Bump the idle-release timer for `sessionId` and lazily create the
 	 * underlying subscription if needed. Called from query paths
 	 * ({@link getSessionByResource}, {@link getSessionConfig}) that depend on
@@ -11534,6 +11623,13 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._chatConfigSubscriptions.clearAndDisposeAll();
 		this._failedChatConfigs.clear();
 		this._onDidChangeChatConfigSubscriptions.trigger(undefined);
+		// Draft agent followers subscribe chats of this connection; they follow again once the new connection's session states arrive.
+		this._draftAgentFollowers.clearAndDisposeAll();
+		this._draftAgentFollowersConnection = connection;
+		store.add(toDisposable(() => {
+			this._draftAgentFollowers.clearAndDisposeAll();
+			this._draftAgentFollowersConnection = undefined;
+		}));
 		for (const sessionId of this._sessionChatDetailsReferences.activeSessionIds) {
 			this._sessionStateErrorRetries.delete(sessionId);
 			this._sessionStateIdleTimers.deleteAndDispose(sessionId);

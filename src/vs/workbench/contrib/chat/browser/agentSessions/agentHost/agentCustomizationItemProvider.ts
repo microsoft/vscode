@@ -80,7 +80,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 
 	constructor(
 		private readonly _connection: Pick<IAgentConnection, 'clientId' | 'resourceUris'>,
-		private readonly _getItemActions: ((customization: PluginCustomization, clientId: string | undefined) => ICustomizationItemAction[] | undefined) | undefined,
+		private readonly _getItemActions: ((customization: PluginCustomization, clientId: string | undefined, sessionResource: URI) => ICustomizationItemAction[] | undefined) | undefined,
 		private readonly _resolveSyncedOrigin: ((syncedUri: URI) => ISyncedCustomizationOrigin | undefined) | undefined,
 		@IFileService private readonly _fileService: IFileService,
 		@ILogService private readonly _logService: ILogService,
@@ -176,7 +176,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 			userInvocable: undefined,
 			actions: [
 				...(clientId === undefined ? getAgentHostPluginEnablementActions(this._customAgentsService, undefined, sessionResource, customization, this._customAgentsService.getWorkingDirectories(sessionResource).length > 0) : []),
-				...(this._getItemActions?.(customization, clientId) ?? []),
+				...(this._getItemActions?.(customization, clientId, sessionResource) ?? []),
 			],
 		};
 	}

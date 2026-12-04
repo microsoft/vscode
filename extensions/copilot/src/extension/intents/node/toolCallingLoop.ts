@@ -338,7 +338,6 @@ function formatHookContext(reasons: readonly string[]): string {
 export abstract class ToolCallingLoop<TOptions extends IToolCallingLoopOptions = IToolCallingLoopOptions> extends Disposable {
 	private static NextToolCallId = Date.now();
 
-	private static readonly TASK_COMPLETE_TOOL_NAME = 'task_complete';
 	private static readonly VOICE_PROGRESS_TOOL_NAME = 'report_voice_progress';
 
 	private toolCallResults: Record<string, LanguageModelToolResult2> = Object.create(null);
@@ -601,7 +600,7 @@ export abstract class ToolCallingLoop<TOptions extends IToolCallingLoopOptions =
 
 		// might have called task_complete alongside other tools in an earlier round
 		const calledTaskComplete = this.toolCallRounds.some(
-			round => round.toolCalls.some(tc => tc.name === ToolCallingLoop.TASK_COMPLETE_TOOL_NAME)
+			round => round.toolCalls.some(tc => tc.name === ToolName.CoreTaskComplete)
 		);
 		if (calledTaskComplete) {
 			this.taskCompleted = true;
@@ -926,7 +925,7 @@ export abstract class ToolCallingLoop<TOptions extends IToolCallingLoopOptions =
 
 	protected hasProductiveToolCalls(round: IToolCallRound): boolean {
 		return round.toolCalls.some(toolCall =>
-			toolCall.name !== ToolCallingLoop.TASK_COMPLETE_TOOL_NAME
+			toolCall.name !== ToolName.CoreTaskComplete
 			&& toolCall.name !== ToolCallingLoop.VOICE_PROGRESS_TOOL_NAME
 		);
 	}
@@ -964,11 +963,11 @@ export abstract class ToolCallingLoop<TOptions extends IToolCallingLoopOptions =
 		if (this.options.request.permissionLevel !== 'autopilot') {
 			return availableTools;
 		}
-		if (availableTools.some(t => t.name === ToolCallingLoop.TASK_COMPLETE_TOOL_NAME)) {
+		if (availableTools.some(t => t.name === ToolName.CoreTaskComplete)) {
 			return availableTools;
 		}
 		const taskCompleteTool = this._instantiationService.invokeFunction(
-			accessor => accessor.get(IToolsService).getTool(ToolCallingLoop.TASK_COMPLETE_TOOL_NAME)
+			accessor => accessor.get(IToolsService).getTool(ToolName.CoreTaskComplete)
 		);
 		if (taskCompleteTool) {
 			this._logService.info('[ToolCallingLoop] Added task_complete tool for autopilot mode');

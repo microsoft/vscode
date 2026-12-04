@@ -642,6 +642,7 @@ export function defineServerToolsTests(context: IAgentHostE2ETestContext): void 
 		const session = await createSession('sessions-workspace');
 		const otherWorkspace = join(session.workspace, 'other');
 		mkdirSync(otherWorkspace);
+		ownCodexProtectedDirectories(otherWorkspace, config.provider, context.isLinux);
 		const other = await addSession('sessions-workspace-other', otherWorkspace);
 		await materializeSession(other, 'turn-sessions-workspace-target', 'WORKSPACE_TARGET_READY');
 		context.client.clearReceived();

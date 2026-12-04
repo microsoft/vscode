@@ -794,7 +794,7 @@ suite('AgentsBanner sign-in card', () => {
 
 	test('shows signed-out users the card of the selected style, and logs the triggers in every arm once the page is shown', async () => {
 		const states = [];
-		for (const style of [WelcomeSignInStyle.Button, WelcomeSignInStyle.CopilotCard, WelcomeSignInStyle.GitHubCard, WelcomeSignInStyle.CompactCard, 'unknown']) {
+		for (const style of [WelcomeSignInStyle.Button, WelcomeSignInStyle.CopilotCard, WelcomeSignInStyle.GitHubCard, WelcomeSignInStyle.CompactCard, WelcomeSignInStyle.ModelsCard, WelcomeSignInStyle.GitHubModelsCard, WelcomeSignInStyle.CopilotModelsCard, WelcomeSignInStyle.CompactModelsCard, 'unknown']) {
 			const banner = createBannerWithSignInCard(style, { exposed: false });
 			const beforeExposure = (await banner.state()).triggers;
 			banner.setExposed(true);
@@ -809,6 +809,10 @@ suite('AgentsBanner sign-in card', () => {
 			{ style: 'copilotCard', card: 'copilotCard', text: 'Build software with GitHub Copilot agentsTry the free GitHub Copilot featuresHand off tasks to powerful agents that plan, code and testRun several agents at once in the new Agents window', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
 			{ style: 'githubCard', card: 'githubCard', text: 'Connect VS Code to GitHubWork with your pull requests and issuesClone and publish your repositoriesUse GitHub Copilot to chat, edit and run agents', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
 			{ style: 'compactCard', card: 'compactCard', text: 'Sign in with GitHub to use GitHub Copilot and work with your pull requests, issues and repositories.', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'modelsCard', card: 'modelsCard', text: 'Use leading AI models with GitHub CopilotChat with GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and moreHand off tasks to powerful agents that plan, code and testWork with your pull requests, issues and repositories', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'githubModelsCard', card: 'githubModelsCard', text: 'Connect VS Code to GitHubWork with your pull requests and issuesClone and publish your repositoriesChat with GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and more', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'copilotModelsCard', card: 'copilotModelsCard', text: 'Build software with GitHub Copilot agentsPick from GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and moreHand off tasks to powerful agents that plan, code and testRun several agents at once in the new Agents window', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
+			{ style: 'compactModelsCard', card: 'compactModelsCard', text: 'Sign in with GitHub to use GitHub Copilot with GPT\u00a0Astra, Claude\u00a0Opus, Gemini\u00a0Neon and more.', button: 'Sign in to GitHub', primary: true, beforeExposure: [], triggers: cardTriggers },
 			// Values that are no longer supported show the button.
 			{ style: 'unknown', ...button },
 		]);
