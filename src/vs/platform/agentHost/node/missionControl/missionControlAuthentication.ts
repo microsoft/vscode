@@ -11,6 +11,7 @@ import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import type { IMissionControlCredentialSealingRequest } from '../../common/agentService.js';
 import { sealAgentHostCredential } from '../../common/agentHostCredentialSealing.js';
 import type { AuthenticateParams } from '../../common/agent.js';
+import type { IRelayAuthenticatedParams } from '../../common/state/sessionTransport.js';
 import type { IHostEncryptionKey } from '../../common/cloudSandboxAgentHost.js';
 import { AhpErrorCodes, isModelSourceAuthenticateTarget, JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { CategorizedConnectionError } from '../../common/connectionTelemetry.js';
@@ -94,7 +95,7 @@ export class MissionControlSealing extends Disposable {
 		return { 'copilot.encryptionKeys': this.advertisedKeys.map(key => ({ keyId: key.key_id, use: key.use, algorithm: key.algorithm, publicKey: key.public_key })) };
 	}
 
-	async open(token: string, use: KeyUse, resource: string): Promise<{ token: string; connection?: Record<string, unknown>; target?: Record<string, unknown> }> {
+	async open(token: string, use: KeyUse, resource: string): Promise<{ token: string; connection?: Record<string, unknown>; target?: Record<string, unknown>; registration?: string }> {
 		if (this._store.isDisposed) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidRequest, 'Mission Control sealing is closed');
 		}
@@ -142,11 +143,16 @@ export class MissionControlSealing extends Disposable {
 				|| (inner.ctx.resource !== undefined && inner.ctx.resource !== resource)
 				|| (inner.ctx.connection !== undefined && !isObject(inner.ctx.connection))
 				|| (inner.ctx.target !== undefined && !isObject(inner.ctx.target))
-				// A model source key must name the resource and source it was sealed for.
-				|| (use === 'model-source-token' && (inner.ctx.resource === undefined || inner.ctx.target === undefined))) {
+				|| (inner.ctx.registration !== undefined && typeof inner.ctx.registration !== 'string')
+				// A model source key must name the resource, source and registration it was sealed for.
+				|| (use === 'model-source-token' && (inner.ctx.resource === undefined || inner.ctx.target === undefined || inner.ctx.registration === undefined))) {
 				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Invalid sealed authentication context');
 			}
-			return { token: inner.value, connection: inner.ctx.connection, ...(inner.ctx.target ? { target: inner.ctx.target } : {}) };
+			return {
+				token: inner.value, connection: inner.ctx.connection,
+				...(inner.ctx.target ? { target: inner.ctx.target } : {}),
+				...(typeof inner.ctx.registration === 'string' ? { registration: inner.ctx.registration } : {}),
+			};
 		} catch (error) {
 			if (error instanceof ProtocolError) {
 				throw error;
@@ -238,7 +244,7 @@ export class MissionControlAuthentication extends Disposable {
 	private _expiresAt: number | undefined;
 	private _authorizationGeneration = 0;
 	private _identityAttempt = 0;
-	private _identityValidation: Promise<AuthenticateParams> | undefined;
+	private _identityValidation: Promise<IRelayAuthenticatedParams> | undefined;
 
 	constructor(
 		private readonly _sealing: MissionControlSealing,
@@ -319,7 +325,7 @@ export class MissionControlAuthentication extends Disposable {
 		};
 	}
 
-	async authenticate(params: AuthenticateParams): Promise<AuthenticateParams> {
+	async authenticate(params: AuthenticateParams): Promise<IRelayAuthenticatedParams> {
 		if (this._closed || !this._isCurrentIdentityAuthority()) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidRequest, 'Relay authentication is closed');
 		}
@@ -353,7 +359,7 @@ export class MissionControlAuthentication extends Disposable {
 		}
 	}
 
-	private async _authenticate(params: AuthenticateParams, identity: boolean, generation: number, attempt: number, checkAuthorization?: () => void): Promise<AuthenticateParams> {
+	private async _authenticate(params: AuthenticateParams, identity: boolean, generation: number, attempt: number, checkAuthorization?: () => void): Promise<IRelayAuthenticatedParams> {
 		const modelSource = isModelSourceAuthenticateTarget(params.target) ? params.target : undefined;
 		const opened = await this._sealing.open(params.token ?? '', identity ? 'auth-token' : modelSource ? 'model-source-token' : 'mcp-auth-token', params.resource);
 		if (this._closed || generation !== this._generation || !this._isCurrentIdentityAuthority()) {
@@ -407,7 +413,8 @@ export class MissionControlAuthentication extends Disposable {
 			this._checkExpiration();
 		}
 		if (!identity) {
-			return { ...params, token: opened.token };
+			// The caller checks the registration against the source it holds before applying a model source key.
+			return { ...params, token: opened.token, ...(modelSource ? { modelSourceRegistration: opened.registration } : {}) };
 		}
 		const { expiresIn: _expiresIn, ...validatedParams } = params;
 		return {

@@ -13,7 +13,7 @@ import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { AgentHostClientConnectionKind, AgentHostTransportKind } from '../../common/agentHostTelemetry.js';
 import { emitConnectionDiagnostic, getConnectionDiagnosticError, type IConnectionDiagnosticEvent } from '../../common/connectionDiagnostics.js';
 import type { AhpServerNotification, JsonRpcNotification, JsonRpcParseErrorResponse, JsonRpcRequest, JsonRpcResponse, ProtocolMessage } from '../../common/state/sessionProtocol.js';
-import type { IProtocolServer, IProtocolTransport } from '../../common/state/sessionTransport.js';
+import type { IProtocolServer, IProtocolTransport, IRelayAuthenticatedParams } from '../../common/state/sessionTransport.js';
 import { DEFAULT_MAX_CHUNK_BYTES, Reassembler } from '../../common/webPubSub/chunking.js';
 import { buildPublish, parseInbound, RELIABLE_JSON_SUBPROTOCOL, type SendToGroupCommand } from '../../common/webPubSub/framing.js';
 import { parseGroupName } from '../../common/webPubSub/groups.js';
@@ -177,7 +177,7 @@ class MissionControlLane extends Disposable implements IProtocolTransport {
 	get relayHandshakeMeta(): Record<string, unknown> | undefined {
 		return { ...this._authentication?.handshakeMeta, 'copilot.keepAliveTimeoutMs': relayKeepAliveTimeoutMs, ...(this.passive ? { 'copilot.passive': true } : {}) };
 	}
-	relayAuthenticate(params: AuthenticateParams): Promise<AuthenticateParams> {
+	relayAuthenticate(params: AuthenticateParams): Promise<IRelayAuthenticatedParams> {
 		if (!this._authentication) {
 			throw new Error('Relay authentication is unavailable');
 		}

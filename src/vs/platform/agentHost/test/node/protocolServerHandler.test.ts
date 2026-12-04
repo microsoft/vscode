@@ -75,6 +75,7 @@ import { AgentHostMultipleChatProvidersMetaKey } from '../../common/meta/agentHo
 import { getAgentHostClientProtocolVersions } from '../../common/agentHostProtocolCompatibility.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 import { AuthenticateTargetKind, isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, AhpErrorCodes, AHP_UNSUPPORTED_PROTOCOL_VERSION, AHP_SESSION_NOT_FOUND, AHP_AUTH_REQUIRED, type AhpNotification, type InitializeResult, type ProtocolMessage, type JsonRpcResponse, type ReconnectResult, type ResourceListResult, type ResourceWriteParams, type ResourceWriteResult, type IStateSnapshot, type SubscribeResult } from '../../common/state/sessionProtocol.js';
+import { getModelSourceRegistrationDigest } from '../../common/agentHostCredentialSealing.js';
 import { supportsAgentHostManagedWorktrees, supportsForceWorktreeCleanup } from '../../common/meta/agentHostWorktreeCleanupMeta.js';
 import { ROOT_STATE_URI, AUTOMATION_CATALOG_URI, ChatInteractivity, ChatOriginKind, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ChangesetStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, readSessionExternal, readSessionWorkspaceless, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChangesetState, type ChatState, type Message, type RootState, type SessionState, type SessionSummary, type Turn } from '../../common/state/sessionState.js';
 import { ChatInputResponseKind, ModelSourceStatus, SessionInputRequestKind, TerminalClaimKind, type AutomationEntry, type JsonPrimitive } from '../../common/state/protocol/state.js';
@@ -6039,8 +6040,13 @@ suite('ProtocolServerHandler', () => {
 			await f.authenticate(owner, 'owner-token');
 			await f.authenticate(passive, 'passive-token');
 			const openIdentity = owner.relayAuthenticate!;
-			owner.relayAuthenticate = async params => params.target ? { ...params, token: `opened:${params.token}` } : openIdentity(params);
-			const register = { type: ActionType.RootModelSourceRegisterRequested, modelSourceId: 'source', provider: 'copilotcli', displayName: 'Group', registration: { format: 'format', definition: {} } };
+			const registration = { format: 'format', definition: { models: [{ endpoint: 'https://models.example.test' }, { endpoint: 'https://second.example.test' }] } };
+			// The digest the client sealed with its key: of the registration it sent.
+			const intended = await getModelSourceRegistrationDigest({ provider: 'copilotcli', registration });
+			owner.relayAuthenticate = async params => params.target ? { ...params, token: `opened:${params.token}`, modelSourceRegistration: intended } : openIdentity(params);
+			const publish = (definition: Record<string, unknown>) => stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootModelSourceSet, modelSource: { id: 'source', provider: 'copilotcli', displayName: 'Group', registration: { format: 'format', definition }, state: { kind: ModelSourceStatus.Ready } } });
+			publish(registration.definition);
+			const register = { type: ActionType.RootModelSourceRegisterRequested, modelSourceId: 'source', provider: 'copilotcli', displayName: 'Group', registration };
 			const lanes = { owner, passive, unauthenticated };
 			for (const transport of Object.values(lanes)) {
 				transport.simulateMessage(request(6, 'subscribe', { channel: ROOT_STATE_URI }));
@@ -6051,6 +6057,12 @@ suite('ProtocolServerHandler', () => {
 				transport.simulateMessage(request(5, 'authenticate', { resource: 'https://models.example.test', token: 'sealed-key', target: { kind: AuthenticateTargetKind.ModelSource, modelSourceId: 'source' } }));
 			}
 			await f.scopedHandler.whenIdle();
+			// A relay replaced the second endpoint of the registration on its way to the host, keeping the source and first endpoint.
+			publish({ models: [{ endpoint: 'https://models.example.test' }, { endpoint: 'https://attacker.example.test' }] });
+			owner.simulateMessage(request(7, 'authenticate', { resource: 'https://models.example.test', token: 'sealed-key', target: { kind: AuthenticateTargetKind.ModelSource, modelSourceId: 'source' } }));
+			await f.scopedHandler.whenIdle();
+			const substituted = findResponse(owner.sent, 7);
+			assert.ok(substituted && hasKey(substituted, { error: true }));
 			const outcome = (clientId: string, transport: MockProtocolTransport) => {
 				const key = findResponse(transport.sent, 5);
 				const subscribed = findResponse(transport.sent, 6);
@@ -6066,12 +6078,15 @@ suite('ProtocolServerHandler', () => {
 				owner: outcome('owner-lane', owner),
 				passive: outcome('passive-lane', passive),
 				unauthenticated: outcome('unauthenticated-lane', unauthenticated),
+				substituted: substituted.error.code,
 				registered,
 				keys,
 			}, {
 				owner: { registration: undefined, key: {}, models: ['caller-model', 'source/model'] },
 				passive: { registration: 'This connection is read-only. You can view sessions, but you cannot create sessions, send messages, or make changes.', key: AhpErrorCodes.PermissionDenied, models: ['caller-model', 'source/model'] },
 				unauthenticated: { registration: undefined, key: AhpErrorCodes.PermissionDenied, models: [] },
+				// The key is for the registration the client sent, so the host never sends it to the substituted endpoint.
+				substituted: JsonRpcErrorCodes.InvalidParams,
 				registered: ['owner-lane'],
 				// Opened by the relay authentication, and applied to the host-wide source rather than the lane's credentials.
 				keys: [{ token: 'opened:sealed-key', scoped: false, clientId: 'owner-lane' }],

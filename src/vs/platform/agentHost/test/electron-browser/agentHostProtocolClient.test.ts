@@ -73,6 +73,7 @@ import type { IConnectionDiagnosticEvent } from '../../common/connectionDiagnost
 import type { IAgentHostFirstResponseDiagnostic } from '../../common/otel/agentHostTiming.js';
 import { AgentHostAuthenticationPendingError } from '../../common/agentHostAdvertisedAuthentication.js';
 import type { IMissionControlCredentialSealingRequest } from '../../common/agentService.js';
+import { getModelSourceRegistrationDigest } from '../../common/agentHostCredentialSealing.js';
 import { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement, AgentHostCatalogManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
 import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 
@@ -6951,8 +6952,8 @@ suite('AgentHostProtocolClient', () => {
 			});
 		}
 
-		for (const scenario of ['sealed', 'missing-key', 'untrusted'] as const) {
-			test(`model source credentials cross a relay only sealed to a trusted key, bound to their source: ${scenario}`, async () => {
+		for (const scenario of ['sealed', 'missing-key', 'untrusted', 'unbound'] as const) {
+			test(`model source credentials cross a relay only sealed to a trusted key, bound to their source and registration: ${scenario}`, async () => {
 				const sealed: IMissionControlCredentialSealingRequest[] = [];
 				const { client, transports } = createFactoryClient(undefined, undefined, undefined, undefined, undefined, undefined, scenario === 'untrusted' ? {} : {
 					sealAuthenticationToken: async request => {
@@ -6967,8 +6968,9 @@ suite('AgentHostProtocolClient', () => {
 				await connecting;
 				const resource = 'https://models.example.test';
 				const target = { kind: AuthenticateTargetKind.ModelSource as const, modelSourceId: 'source' };
+				const modelSource = { provider: 'copilotcli', registration: { format: 'format', definition: { endpoint: resource } } };
 				const capable = client.canAuthenticateModelSources();
-				const authenticating = client.authenticate({ resource, token: 'api-key', target });
+				const authenticating = client.authenticate({ resource, token: 'api-key', target }, scenario === 'unbound' ? undefined : { modelSource });
 				if (scenario === 'sealed') {
 					const request = await waitForRequestAtWithin(transports[0], 'authenticate', 0);
 					transports[0].fireMessage({ jsonrpc: '2.0', id: request.id, result: {} });
@@ -6978,14 +6980,17 @@ suite('AgentHostProtocolClient', () => {
 					const params = request.params as { token: string; target: unknown };
 					assert.deepStrictEqual({ capable, sealed, sent: { token: params.token, target: params.target } }, {
 						capable: true,
-						sealed: [{ token: 'api-key', resource, key: { key_id: 'key', public_key: 'public-key', algorithm: 'x25519-sealedbox', use: 'model-source-token' }, challenge, target }],
+						sealed: [{
+							token: 'api-key', resource, key: { key_id: 'key', public_key: 'public-key', algorithm: 'x25519-sealedbox', use: 'model-source-token' }, challenge, target,
+							registration: await getModelSourceRegistrationDigest(modelSource),
+						}],
 						sent: { token: 'copilot-sealed.v1.key.ciphertext', target },
 					});
 				} else {
-					await assert.rejects(authenticating, /only sealed to an independently trusted host key/);
+					await assert.rejects(authenticating, scenario === 'unbound' ? /only bound to the registration/ : /only sealed to an independently trusted host key/);
 					assert.deepStrictEqual({
 						capable, sealed, authenticationSent: transports[0].sentMessages.some(message => hasKey(message, { method: true }) && message.method === 'authenticate'),
-					}, { capable: false, sealed: [], authenticationSent: false });
+					}, { capable: scenario === 'unbound', sealed: [], authenticationSent: false });
 				}
 			});
 		}

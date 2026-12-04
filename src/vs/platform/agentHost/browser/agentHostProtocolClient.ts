@@ -53,9 +53,10 @@ import { FileSystemProviderErrorCode, toFileSystemProviderErrorCode } from '../.
 import { ConfigurationTarget, ConfigurationTargetToString, IConfigurationService } from '../../configuration/common/configuration.js';
 import { AgentPolicyError, type AgentProvider, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, type AgentExtensionMode, type AgentExtensionSource, type AgentExtensionStatus, IAgentCreateChatRequestOptions, IAgentCreateChatWorkspace, IAgentCreateSessionConfig, type IAgentExtensionInventory, IAgentResolveSessionConfigParams, IAgentSessionConfigCompletionsParams, IAgentSessionMetadata, AuthenticateParams, AuthenticateResult, IMcpNotification } from '../common/agent.js';
 import { isPolicyResolutionErrorData } from '../common/meta/errorMeta.js';
-import { AGENT_HOST_DEBUG_LOGS_CHUNK_BYTES, AGENT_HOST_DEBUG_LOGS_MAX_ENTRIES, IAgentConnection, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IMissionControlCredentialSealingRequest, type IAgentImportSessionOptions } from '../common/agentService.js';
+import { AGENT_HOST_DEBUG_LOGS_CHUNK_BYTES, AGENT_HOST_DEBUG_LOGS_MAX_ENTRIES, IAgentConnection, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, type AgentHostDebugLogsArtifactKind, type IAgentHostAuthenticateOptions, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IAgentHostModelSourceRegistration, type IMissionControlCredentialSealingRequest, type IAgentImportSessionOptions } from '../common/agentService.js';
 import { readAgentHostAuthenticationEncryption, type IAgentHostAuthenticationEncryption } from '../common/meta/agentHostAuthenticationEncryption.js';
 import { sealAgentHostCredential } from './agentHostCredentialSealing.js';
+import { getModelSourceRegistrationDigest } from '../common/agentHostCredentialSealing.js';
 import { supportsAgentHostDebugLogsCancellation } from '../common/meta/agentHostDebugLogsMeta.js';
 import { AcknowledgeAutomationDeletionExtensionMethod, AnswerShellAuthenticationExtensionMethod, CancelWorktreeDiskUsageExtensionMethod, MeasureWorktreeDiskUsageExtensionMethod, AgentHostSessionMoveUnsupportedError, MoveAgentHostSessionExtensionMethod, supportsAgentHostSessionMove, CompleteSavedChatContinuationExtensionMethod, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, ListAgentExtensionsExtensionMethod, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, SetAgentHostDetachedWorktreeArchivedExtensionMethod, SetChatWorkspaceExtensionMethod, StopBackgroundWorkExtensionMethod, DeleteAutomationExtensionMethod, supportsAgentHostChatStateFile, supportsAgentHostCreateChatWorkspace, supportsAgentHostDevContainerEngines, supportsAgentHostDevContainers, type IAgentHostExtensionCommandMap, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, ReadSavedChatExtensionMethod, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, type IAgentHostGitHubEnvironmentRegistration } from '../common/agentHostExtensionProtocol.js';
 import { agentHostGitHubEnvironmentStatusValidator, getAgentHostGitHubEnvironmentStatus, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
@@ -3013,7 +3014,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		});
 	}
 
-	private _encryptAuthentication(params: CommandMap['authenticate']['params']): CommandMap['authenticate']['params'] | Promise<CommandMap['authenticate']['params']> {
+	private _encryptAuthentication(params: CommandMap['authenticate']['params'], modelSource?: IAgentHostModelSourceRegistration): CommandMap['authenticate']['params'] | Promise<CommandMap['authenticate']['params']> {
 		if (!params.token || params.token.startsWith('copilot-sealed.')) {
 			return params;
 		}
@@ -3021,13 +3022,17 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (!this._isWebPubSubRelay()) {
 				return params;
 			}
-			// Through a relay, a model source's key travels only sealed to a host key this client trusts independently, bound to its source.
+			// Through a relay, a model source's key travels only sealed to a host key this client trusts independently,
+			// bound to its source and to the registration this client means it for.
 			try {
 				const encryption = this._readModelSourceEncryption();
 				if (!encryption || !this._trustedAuthenticationTokenSealer) {
 					throw new Error('Model source credentials are sent through a relay only sealed to an independently trusted host key.');
 				}
-				return this._sealAuthentication(params, encryption, this._trustedAuthenticationTokenSealer, params.target);
+				if (!modelSource) {
+					throw new Error('Model source credentials are sent through a relay only bound to the registration they are for.');
+				}
+				return this._sealAuthentication(params, encryption, this._trustedAuthenticationTokenSealer, { target: params.target, registration: modelSource });
 			} catch (error) {
 				throw new AuthenticationEncryptionError(getErrorMessage(error));
 			}
@@ -3075,10 +3080,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		return encryption?.challenge !== undefined ? encryption : undefined;
 	}
 
-	private async _sealAuthentication(params: CommandMap['authenticate']['params'], encryption: IAgentHostAuthenticationEncryption, seal: (request: IMissionControlCredentialSealingRequest) => Promise<string>, target?: ModelSourceAuthenticateTarget): Promise<CommandMap['authenticate']['params']> {
+	private async _sealAuthentication(params: CommandMap['authenticate']['params'], encryption: IAgentHostAuthenticationEncryption, seal: (request: IMissionControlCredentialSealingRequest) => Promise<string>, modelSource?: { readonly target: ModelSourceAuthenticateTarget; readonly registration: IAgentHostModelSourceRegistration }): Promise<CommandMap['authenticate']['params']> {
 		try {
 			const token = await seal({
-				token: params.token, resource: params.resource, key: encryption.key, challenge: encryption.challenge, ...(target ? { target } : {}),
+				token: params.token, resource: params.resource, key: encryption.key, challenge: encryption.challenge,
+				...(modelSource ? { target: modelSource.target, registration: await getModelSourceRegistrationDigest(modelSource.registration) } : {}),
 			});
 			if (!/^copilot-sealed\.v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
 				throw new Error('Local credential encryption returned an invalid sealed token.');
@@ -3092,7 +3098,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 	}
 
-	async authenticate(params: AuthenticateParams): Promise<AuthenticateResult> {
+	async authenticate(params: AuthenticateParams, options?: IAgentHostAuthenticateOptions): Promise<AuthenticateResult> {
 		const transport = this._transport;
 		const normalizedParams = this._normalizeAuthenticationParams(params);
 		const key = this._authenticationKey(normalizedParams);
@@ -3107,7 +3113,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			channel: ROOT_STATE_URI,
 			...normalizedParams,
 			scopes: normalizedParams.scopes ? [...normalizedParams.scopes] : undefined,
-		}, { authenticationToken: operation.token });
+		}, { authenticationToken: operation.token, modelSource: options?.modelSource });
 		if (operation.token.isCancellationRequested) {
 			throw new CancellationError();
 		}
@@ -4346,7 +4352,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private async _dispatchRequest<TResult>(
 		method: string,
 		params: unknown,
-		options: { readonly bypassInitializeQueue?: boolean; readonly allowIncompatibleUpgrade?: boolean; readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly acceptResult?: (result: unknown) => void; readonly authenticationToken?: CancellationToken } = {},
+		options: { readonly bypassInitializeQueue?: boolean; readonly allowIncompatibleUpgrade?: boolean; readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly acceptResult?: (result: unknown) => void; readonly authenticationToken?: CancellationToken; readonly modelSource?: IAgentHostModelSourceRegistration } = {},
 	): Promise<TResult> {
 		if (options.authenticationToken?.isCancellationRequested) {
 			throw new CancellationError();
@@ -4409,7 +4415,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		if (method === 'authenticate') {
 			const transport = this._transport;
 			const handshake = this._authenticationHandshake;
-			const encryption = this._encryptAuthentication(params as CommandMap['authenticate']['params']);
+			const encryption = this._encryptAuthentication(params as CommandMap['authenticate']['params'], options.modelSource);
 			if (encryption instanceof Promise) {
 				const encrypted = await this._raceClose(raceCancellationError(encryption, options.authenticationToken ?? CancellationToken.None), transport);
 				if (transport !== this._transport || handshake !== this._authenticationHandshake || current !== this._state

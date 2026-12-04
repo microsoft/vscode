@@ -17,7 +17,7 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import type { AuthenticateParams, AuthenticateResult } from '../../../../../../platform/agentHost/common/agent.js';
-import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection, type IAgentHostAuthenticateOptions, type IAgentHostModelSourceRegistration } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService, type IAgentHostConnectionInfo } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, getByokEndpointsCredentialResource, getByokModelSourceId, MAX_BYOK_ENDPOINTS_MODELS, readByokEndpointsDefinition } from '../../../../../../platform/agentHost/common/byokModelSource.js';
@@ -161,10 +161,14 @@ class FakeConnection extends mock<IAgentConnection>() {
 		});
 	}
 
-	override async authenticate(params: AuthenticateParams): Promise<AuthenticateResult> {
+	override async authenticate(params: AuthenticateParams, options?: IAgentHostAuthenticateOptions): Promise<AuthenticateResult> {
 		this.keys.push({ token: params.token, ...(params.expiresIn !== undefined ? { expiresIn: params.expiresIn } : {}), accountId: params.accountId });
+		this.keyRegistrations.push(options?.modelSource);
 		return { authenticated: true };
 	}
+
+	/** The registration each key was delivered for, as the window passed it. */
+	readonly keyRegistrations: (IAgentHostModelSourceRegistration | undefined)[] = [];
 
 	/** The retention of each registration this window requested. */
 	get retentions(): (ModelSourceRetentionPolicy | undefined)[] {
@@ -720,10 +724,12 @@ suite('AgentHostModelSourceRegistrar', () => {
 		root.apply({ type: ActionType.RootActiveSessionsChanged, activeSessions: 2 });
 		await timeout(0);
 
-		assert.deepStrictEqual({ withoutHostKey, withHostKey, afterHostKey: { canServe: statusService.canServe('host'), serving: statusService.isServing('host') } }, {
+		assert.deepStrictEqual({ withoutHostKey, withHostKey, keyRegistrations: connection.keyRegistrations, afterHostKey: { canServe: statusService.canServe('host'), serving: statusService.isServing('host') } }, {
 			withoutHostKey: { actions: 0, canServe: false },
 			// Without asking: the key reaches only the host, which the user owns.
 			withHostKey: { retentions: [ModelSourceRetentionPolicy.ContributingClient], keys: ['key-1'], canServe: true, serving: true },
+			// Each key is bound to the registration this window sent, not to the copy the host, or a relay, reports.
+			keyRegistrations: [{ provider: 'copilotcli', registration: { format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, definition: connection.definitions[0] } }],
 			afterHostKey: { canServe: false, serving: false },
 		});
 	});

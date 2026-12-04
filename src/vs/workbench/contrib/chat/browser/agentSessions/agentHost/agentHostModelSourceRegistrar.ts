@@ -772,6 +772,9 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 				...(credential.expiresIn !== undefined ? { expiresIn: credential.expiresIn } : {}),
 				...(source.accountId !== undefined ? { accountId: source.accountId } : {}),
 				target: { kind: AuthenticateTargetKind.ModelSource, modelSourceId: existing.id },
+			}, {
+				// This window's own registration, which a relay can't change, rather than the host's reported copy.
+				modelSource: { provider: entry.request.provider, registration: entry.request.registration },
 			});
 			// Renewed well before the lease ends. A lease that ends anyway, such as while the window sleeps, is reported as expired.
 			if (credential.expiresIn !== undefined && isCurrent()) {
