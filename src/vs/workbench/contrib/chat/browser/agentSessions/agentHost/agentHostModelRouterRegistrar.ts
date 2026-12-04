@@ -10,7 +10,7 @@ import { Event } from '../../../../../../base/common/event.js';
 import { StringSHA1 } from '../../../../../../base/common/hash.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../base/common/observable.js';
-import { basename, isEqual, joinPath } from '../../../../../../base/common/resources.js';
+import { basename, isEqual, isEqualOrParent, joinPath } from '../../../../../../base/common/resources.js';
 import type { URI } from '../../../../../../base/common/uri.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -43,7 +43,7 @@ const enum RouterFileState {
 	Gone,
 	/** The file has errors or could not be read. */
 	Unreadable,
-	/** The file holds the router, which a file of the same name in an earlier folder now comes before. */
+	/** The file holds the router, which the folders no longer list from it. */
 	Same,
 }
 
@@ -205,6 +205,8 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 	private readonly _removedWhileDisconnected = new Map<string, Set<string>>();
 	private readonly _reading = this._register(new MutableDisposable<DisposableStore>());
 	private _reader: UserModelRouterSource | undefined;
+	/** The folders the routers are read from, in the order in which a name found in one wins over a later one. */
+	private _folders: readonly URI[] = [];
 	private readonly _rescan = this._register(new RunOnceScheduler(() => { void this._scan(); }, RESCAN_DELAY_MS));
 	private _scanGeneration = 0;
 	/** The routers to register, or `undefined` while they are not known: before the folders were read, and while routers are turned off. */
@@ -247,7 +249,8 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		}
 		const userHome = this._pathService.userHome({ preferLocal: true });
 		const store = new DisposableStore();
-		this._reader = store.add(new UserModelRouterSource([userModelRouterFolder(userHome), joinPath(this._copilotHomeService.home, MODEL_ROUTER_FOLDER)], userHome, this._fileService, this._logService));
+		this._folders = [userModelRouterFolder(userHome), joinPath(this._copilotHomeService.home, MODEL_ROUTER_FOLDER)];
+		this._reader = store.add(new UserModelRouterSource(this._folders, userHome, this._fileService, this._logService));
 		store.add(this._reader.onDidChange(() => this._rescan.schedule()));
 		this._reading.value = store;
 		this._updateConnections();
@@ -276,8 +279,9 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 				read.set(file.name, { source, uri: file.uri });
 			}
 		}
-		// A router that is no longer read from its file keeps its last version while that file can't be read as a router:
-		// another file of its name, which the folders list meanwhile, does not replace it.
+		// A router that is no longer read from its file keeps its last version while that file can't be read as a router,
+		// and while it still holds the router and no file that comes before it does: another file of its name, which
+		// the folders list meanwhile, does not replace it.
 		const gone: string[] = [];
 		for (const [name, last] of this._lastRead) {
 			const now = read.get(name);
@@ -285,7 +289,7 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 				continue;
 			}
 			const state = await this._readState(name, last.uri);
-			if (state === RouterFileState.Unreadable || (state === RouterFileState.Same && !now)) {
+			if (state === RouterFileState.Unreadable || (state === RouterFileState.Same && !(now && this._comesBefore(now.uri, last.uri)))) {
 				read.delete(name);
 				sources.set(name, last.source);
 			} else if (!now) {
@@ -307,6 +311,14 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		}
 		this._sources = [...sources.values()];
 		this._updateConnections(new Set(gone));
+	}
+
+	/** Whether the folders list the file `a` before the file `b`: it is in an earlier folder, or has an earlier name in the same one. */
+	private _comesBefore(a: URI, b: URI): boolean {
+		const folderOf = (uri: URI) => this._folders.findIndex(folder => isEqualOrParent(uri, folder));
+		const folderOfA = folderOf(a);
+		const folderOfB = folderOf(b);
+		return folderOfA !== folderOfB ? folderOfA < folderOfB : basename(a).localeCompare(basename(b)) < 0;
 	}
 
 	/** What the file that the router `name` was read from holds now. A file that can't be read says nothing of its router. */

@@ -11,7 +11,7 @@ import { observableValue } from '../../../../../../base/common/observable.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import type { IDefaultChatAgent } from '../../../../../../base/common/product.js';
-import { joinPath } from '../../../../../../base/common/resources.js';
+import { isEqual, joinPath } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
@@ -728,10 +728,11 @@ suite('ConnectionModelSourceRegistrar', () => {
 
 /** A file system whose folders can stop being listable, as when a disk or a share is unavailable. */
 class UnreliableFileSystemProvider extends InMemoryFileSystemProvider {
-	unavailable = false;
+	/** Whether no folder can be listed, or the one folder that can't. */
+	unavailable: boolean | URI = false;
 
 	override async readdir(resource: URI): Promise<[string, FileType][]> {
-		if (this.unavailable) {
+		if (this.unavailable === true || (this.unavailable && isEqual(this.unavailable, resource))) {
 			throw createFileSystemProviderError('The folder is unavailable', FileSystemProviderErrorCode.Unavailable);
 		}
 		return super.readdir(resource);
@@ -903,12 +904,17 @@ suite('AgentHostModelRouterRegistrar', () => {
 		});
 	}));
 
-	test('a router that the first folder gets too is registered from there', () => runWithFakedTimers({ startTime: 0 }, async () => {
-		const { fileService, write, start, requests } = await createRouterRegistrar();
+	test('a router that the first folder gets too is registered from there, and stays that one while the first folder can\'t be listed', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const { provider, fileService, write, start, requests } = await createRouterRegistrar();
+		const other = joinPath(home, '.copilot', 'model-routers');
 		await fileService.del(joinPath(folder, 'daily.model-router.yaml'));
-		await write('daily.model-router.yaml', routerText('Plan in the other folder.'), joinPath(home, '.copilot', 'model-routers'));
+		await write('daily.model-router.yaml', routerText('Plan in the other folder.'), other);
 		await start();
 		await write('daily.model-router.yaml', routerText('Plan first.'));
+		await settle();
+		// The folders now list the other folder's file as `daily`, while the first folder's file still holds it.
+		provider.unavailable = folder;
+		await write('notes.txt', 'Something else changed.', other);
 		await settle();
 
 		assert.deepStrictEqual(requests(), [`register ${DAILY_ID}: Plan in the other folder.`, `register ${DAILY_ID}: Plan first.`]);
