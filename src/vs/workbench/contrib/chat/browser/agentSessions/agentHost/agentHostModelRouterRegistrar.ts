@@ -106,8 +106,8 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
 	/** Sources this window asked to register that the host has not confirmed and published yet. */
 	private readonly _registering = new Set<string>();
 	/**
-	 * Routers the user removed while their registration was under way, with the time to stop waiting for it.
-	 * The host has no source to remove yet, so each is removed once the host publishes it.
+	 * Routers the user removed while a registration of theirs was under way, with the time to stop waiting for it.
+	 * The host may publish that registration after the removal, so each is removed whenever the host has it.
 	 */
 	private readonly _lateRemovals = new Map<string, number>();
 	/** Whether the routers to register are not known for now: nothing is registered or removed meanwhile. */
@@ -131,6 +131,13 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
 
 	override update(update: IConnectionModelSourceUpdate<IModelRouterModelSource>): void {
 		this._paused = update.sources === undefined;
+		if (update.isRemoved) {
+			for (const id of this._registering) {
+				if (update.isRemoved(id)) {
+					this._lateRemovals.set(id, Date.now() + LATE_REMOVAL_MS);
+				}
+			}
+		}
 		super.update(update);
 	}
 
@@ -144,9 +151,7 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
 	}
 
 	protected override _onDidForget(id: string): void {
-		if (this._registering.delete(id) && !this._getCurrentModelSource(id)) {
-			this._lateRemovals.set(id, Date.now() + LATE_REMOVAL_MS);
-		}
+		this._registering.delete(id);
 	}
 
 	protected override _onDidSync(desired: ReadonlyMap<string, IDesiredModelSource<IModelRouterModelSource>>, current: ReadonlyMap<string, ModelSource>): void {
@@ -155,10 +160,9 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
 		}
 		for (const [id, until] of [...this._lateRemovals]) {
 			if (desired.has(id) || Date.now() > until) {
-				// The user added the router back, or the registration never arrived.
+				// The user added the router back, or the registration is not coming any more.
 				this._lateRemovals.delete(id);
 			} else if (current.has(id)) {
-				this._lateRemovals.delete(id);
 				this._removeSource(id);
 			}
 		}
@@ -319,7 +323,9 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		}
 		for (const [authority, info] of infos) {
 			let registrar = this._connections.get(authority);
-			if (!info.connection) {
+			const connection = info.connection;
+			// A host that is reconnecting has no connection for now, or has one that is not available.
+			if (!connection || connection.connectionAvailable?.get() === false) {
 				if (registrar) {
 					// Nothing is registered until the host is back. It keeps what was registered, to tell what changed meanwhile.
 					registrar.update({ sources: undefined, removeAll: false });
@@ -329,7 +335,7 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 				}
 				continue;
 			}
-			if (!registersModelRouters(info.connection.clientConnectionKind)) {
+			if (!registersModelRouters(connection.clientConnectionKind)) {
 				continue;
 			}
 			if (!registrar) {
@@ -337,7 +343,7 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 				if (!this._reader) {
 					continue;
 				}
-				registrar = new ModelRouterConnectionRegistrar(info.connection, this._logService);
+				registrar = new ModelRouterConnectionRegistrar(connection, this._logService);
 				this._connections.set(authority, registrar);
 			}
 			let removedNames = removed;

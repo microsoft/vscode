@@ -132,8 +132,12 @@ class FakeConnection extends mock<IAgentConnection>() {
 
 	/** Restores the connection after it was lost, with the host replaying what was missed: no snapshot follows. */
 	reconnect(): void {
-		this._connectionAvailable.set(false, undefined);
-		this._connectionAvailable.set(true, undefined);
+		this.setAvailable(false);
+		this.setAvailable(true);
+	}
+
+	setAvailable(available: boolean): void {
+		this._connectionAvailable.set(available, undefined);
 	}
 
 	/** Publishes the sources a host that confirms first hasn't published yet. */
@@ -882,23 +886,35 @@ suite('AgentHostModelRouterRegistrar', () => {
 	}));
 
 	test('a host that was reconnecting gets the routers the user changed and removed meanwhile', () => runWithFakedTimers({ startTime: 0 }, async () => {
-		const { fileService, write, start, setConnected, requests, sources } = await createRouterRegistrar();
-		await write('review.model-router.yaml', routerText('Review first.'));
-		await start();
-		setConnected(false);
-		await write('daily.model-router.yaml', routerText('Plan again.'));
-		await fileService.del(joinPath(folder, 'review.model-router.yaml'));
-		await settle();
-		const whileReconnecting = requests().length;
-		// The host kept both routers: the window was not away for long.
-		setConnected(true);
-		await settle();
+		// A host that is reconnecting has no connection, or keeps one that is not available.
+		const results = [];
+		for (const keepsConnection of [false, true]) {
+			const { connection, fileService, write, start, setConnected, requests, sources } = await createRouterRegistrar();
+			const setReconnecting = (reconnecting: boolean) => {
+				if (keepsConnection) {
+					connection.setAvailable(!reconnecting);
+				}
+				setConnected(keepsConnection || !reconnecting);
+			};
+			await write('review.model-router.yaml', routerText('Review first.'));
+			await start();
+			setReconnecting(true);
+			await write('daily.model-router.yaml', routerText('Plan again.'));
+			await fileService.del(joinPath(folder, 'review.model-router.yaml'));
+			await settle();
+			const whileReconnecting = requests().length;
+			// The host kept both routers: the window was not away for long.
+			setReconnecting(false);
+			await settle();
+			results.push({ whileReconnecting, requests: requests().slice(whileReconnecting), sources: sources() });
+		}
 
-		assert.deepStrictEqual({ whileReconnecting, requests: requests().slice(whileReconnecting), sources: sources() }, {
+		const expected = {
 			whileReconnecting: 2,
 			requests: ['remove vscode.model-router/copilotcli/review', `register ${DAILY_ID}: Plan again.`],
 			sources: [DAILY_ID],
-		});
+		};
+		assert.deepStrictEqual(results, [expected, expected]);
 	}));
 
 	test('registers its routers again after a reconnect in which the host replays that it removed them', () => runWithFakedTimers({ startTime: 0 }, async () => {
@@ -936,6 +952,25 @@ suite('AgentHostModelRouterRegistrar', () => {
 			beforePublication: { requests: 1, sources: [] },
 			whileReconnecting: 1,
 			requests: [`register ${DAILY_ID}: Plan first.`, `remove ${DAILY_ID}`],
+			sources: [],
+		});
+	}));
+
+	test('removes a router the user deleted while a newer version of it was being registered', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const { connection, fileService, write, start, requests, sources } = await createRouterRegistrar({ publishAfterConfirming: true });
+		await start();
+		connection.publishPending();
+		await settle();
+		await write('daily.model-router.yaml', routerText('Plan again.'));
+		await settle();
+		await fileService.del(joinPath(folder, 'daily.model-router.yaml'));
+		await settle();
+		// The host publishes the newer version only after it removed the router.
+		connection.publishPending();
+		await settle();
+
+		assert.deepStrictEqual({ requests: requests(), sources: sources() }, {
+			requests: [`register ${DAILY_ID}: Plan first.`, `register ${DAILY_ID}: Plan again.`, `remove ${DAILY_ID}`, `remove ${DAILY_ID}`],
 			sources: [],
 		});
 	}));
