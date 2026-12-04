@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { $ } from '../../../../base/browser/dom.js';
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
-import { IListRenderer, IListVirtualDelegate } from '../../../../base/browser/ui/list/list.js';
+import { IIdentityProvider, IListRenderer, IListVirtualDelegate, NotSelectableGroupId } from '../../../../base/browser/ui/list/list.js';
 import { ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
@@ -71,5 +71,37 @@ suite('List commands', () => {
 		runCommand('list.expandSelectionDown');
 
 		assert.deepStrictEqual(list.getSelection(), [1, 2]);
+	});
+
+	// Items that are multiples of 10 are headers that can't be selected
+	const identityProvider: IIdentityProvider<number> = {
+		getId: element => String(element),
+		getGroupId: element => element % 10 === 0 ? NotSelectableGroupId : 1,
+	};
+
+	test('Shift+Arrow from a tree header does not select the header', () => {
+		const { instantiationService, listService, runCommand } = createServices();
+		const tree = listService.lastFocusedList = store.add(instantiationService.createInstance(WorkbenchObjectTree<number>, 'test', $('div'), delegate, [renderer], { accessibilityProvider, identityProvider }));
+		tree.layout(200);
+		tree.setChildren(null, [{ element: 10 }, { element: 11 }, { element: 12 }]);
+		tree.setFocus([10]);
+
+		runCommand('list.expandSelectionDown');
+
+		assert.deepStrictEqual(tree.getSelection(), [11]);
+	});
+
+	test('Shift+Arrow keeps the list selection when it crosses a header', () => {
+		const { instantiationService, listService, runCommand } = createServices();
+		const list = listService.lastFocusedList = store.add(instantiationService.createInstance(WorkbenchList<number>, 'test', $('div'), delegate, [renderer], { accessibilityProvider, identityProvider }));
+		list.layout(200);
+		list.splice(0, 0, [11, 20, 21]);
+		list.setSelection([0]);
+		list.setFocus([0]);
+
+		runCommand('list.expandSelectionDown');
+		runCommand('list.expandSelectionDown');
+
+		assert.deepStrictEqual(list.getSelection(), [0, 2]);
 	});
 });
