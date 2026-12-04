@@ -461,7 +461,7 @@ suite('BrowserPluginGitCommandService', () => {
 
 		test('rejects missing metadata and invalid pinned SHAs', async () => {
 			await assert.rejects(service.checkout(targetDir, 'main'), /no cached metadata/);
-			await assert.rejects(service.checkoutCommit(targetDir, 'short'), /not a full SHA-1/);
+			await assert.rejects(service.checkoutCommit(targetDir, 'short'), /not a full commit hash/);
 		});
 	});
 
