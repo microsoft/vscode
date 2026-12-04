@@ -343,6 +343,7 @@ suite('Copilot PermissionPicker', () => {
 		store.add(configurationService.onDidChangeConfigurationEmitter);
 		const managedSandboxEnforced = observableValue('managedSandboxEnforced', false);
 		const sandboxEnabled = observableValue<boolean | undefined>('sandboxEnabled', undefined);
+		const hostDefault = observableValue('hostDefault', false);
 		let allowBypass: boolean | undefined;
 		const managedSettingsChanged = store.add(new Emitter<void>());
 		const managedSettingsService: IManagedSettingsService = {
@@ -382,6 +383,7 @@ suite('Copilot PermissionPicker', () => {
 				getSandboxToggleProvider: () => 'copilotcli',
 				getSandboxToggleSettingId: () => sandboxSettingId,
 				sandboxEnabled,
+				sandboxHostDefaultEnabled: hostDefault,
 				setSandboxEnabled: enabled => { writes.push({ session: 'test-session', enabled }); },
 				managedSandboxEnforced,
 			},
@@ -400,9 +402,9 @@ suite('Copilot PermissionPicker', () => {
 			for (const bypass of [undefined, false, true]) {
 				allowBypass = bypass;
 				for (const configured of [AgentSandboxEnabledValue.Off, AgentSandboxEnabledValue.On]) {
-					await configurationService.setUserConfiguration(sandboxSettingId, configured);
+					hostDefault.set(configured === AgentSandboxEnabledValue.On, undefined);
+					await configurationService.setUserConfiguration(sandboxSettingId, configured === AgentSandboxEnabledValue.On ? AgentSandboxEnabledValue.Off : AgentSandboxEnabledValue.On);
 					const toggle = picker['_getSandboxStandaloneToggle']()!;
-					const initiallyChecked = toggle.checked;
 					writes.length = 0;
 					toggle.onChange(false);
 					toggle.onChange(true);
@@ -412,8 +414,8 @@ suite('Copilot PermissionPicker', () => {
 						disabled,
 						title: managed
 							? disabled ? 'Sandboxing is required by your organization' : 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.'
-							: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
-						writes: disabled ? [] : (initiallyChecked ? [false, true] : [true]).map(enabled => ({ session: 'test-session', enabled })),
+							: 'Sandboxing restricts file and network access for terminal commands. This chat uses the agent host\'s default unless you choose On or Off.',
+						writes: disabled ? [] : (managed || hostDefault.get() ? [false, true] : [true]).map(enabled => ({ session: 'test-session', enabled })),
 					});
 				}
 			}
@@ -455,7 +457,7 @@ suite('Copilot PermissionPicker', () => {
 		assert.deepStrictEqual(visibleStates, [
 			{ disabled: true, rowDisabled: true, title: 'Sandboxing is required by your organization', hasHover: true },
 			{ disabled: false, rowDisabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.', hasHover: false },
-			{ disabled: false, rowDisabled: false, title: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.', hasHover: false },
+			{ disabled: false, rowDisabled: false, title: 'Sandboxing restricts file and network access for terminal commands. This chat uses the agent host\'s default unless you choose On or Off.', hasHover: false },
 			{ disabled: false, rowDisabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.', hasHover: false },
 			{ disabled: true, rowDisabled: true, title: 'Sandboxing is required by your organization', hasHover: true },
 		]);
@@ -700,7 +702,6 @@ suite('Copilot PermissionPicker', () => {
 	test('updates the shield icon when sandbox configuration finishes resolving', () => {
 		const sandboxSettingId = 'test.sandbox.enabled';
 		const configurationService = new TestConfigurationService();
-		configurationService.setUserConfiguration(sandboxSettingId, AgentSandboxEnabledValue.On);
 		const isResolving = observableValue('isResolving', true);
 		const sandboxEnabled = observableValue<boolean | undefined>('sandboxEnabled', undefined);
 		const sandboxConfirmedEnabled = observableValue<boolean | undefined>('sandboxConfirmedEnabled', true);
@@ -714,6 +715,7 @@ suite('Copilot PermissionPicker', () => {
 			setSandboxEnabled: () => { },
 			isResolving,
 			sandboxEnabled,
+			sandboxHostDefaultEnabled: constObservable(true),
 			sandboxConfirmedEnabled,
 			sandboxApplyFailed,
 			sandboxDevContainer,

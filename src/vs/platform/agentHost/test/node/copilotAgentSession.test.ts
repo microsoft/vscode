@@ -146,7 +146,7 @@ import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.
 import { CopilotConnectorToolName } from '../../common/copilotConnectorToolNames.js';
 import { withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.js';
-import { AgentHostSandboxConfigKey, AgentHostSandboxKey } from '../../common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, AgentHostSandboxKey, defaultAgentHostSandbox } from '../../common/sandboxConfigSchema.js';
 import { ISessionSandboxPaths, SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, SESSION_SANDBOX_PATHS_CHANGED, SESSION_SANDBOX_PATHS_KEY } from '../../common/sandboxPathGrant.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { ISessionSandboxPathService, SessionSandboxPathService } from '../../node/sessionSandboxPathService.js';
@@ -18963,10 +18963,12 @@ suite('CopilotAgentSession', () => {
 		test('per-request sandbox: applies the configured policy on Windows', async () => {
 			const sandbox = {
 				[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+				[AgentHostSandboxKey.AllowLocalNetwork]: false,
 				[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['C:/src3/'], readonlyPaths: ['C:\\src3\\'] },
 			};
 			const { session, mockSession } = await createAgentSession(disposables, {
-				rootValues: { [AgentHostSandboxConfigKey.Sandbox]: sandbox },
+				rootValues: { [AgentHostSandboxConfigKey.SandboxDefaults]: sandbox },
+				configValues: { [SessionConfigKey.SandboxPreferences]: { [AgentHostSandboxKey.AllowLocalNetwork]: true } },
 				platform: 'win32',
 			});
 
@@ -18974,6 +18976,7 @@ suite('CopilotAgentSession', () => {
 
 			assert.deepStrictEqual(mockSession.sandboxConfigUpdates.at(-1), expectedSessionSandboxConfig('win32', {
 				...sandbox,
+				[AgentHostSandboxKey.AllowLocalNetwork]: true,
 				[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['C:\\src3\\'] },
 			}));
 		});
@@ -19015,6 +19018,7 @@ suite('CopilotAgentSession', () => {
 
 			assert.deepStrictEqual(mockSession.sandboxConfigUpdates, [
 				expectedSessionSandboxConfig('linux', {
+					...defaultAgentHostSandbox,
 					[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
 				}),
 				{ enabled: false },

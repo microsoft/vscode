@@ -370,9 +370,12 @@ suite('LocalAgentHostServiceClient events', () => {
 		const titleOnlyChat = URI.parse('agent-chat://test/session/title-only');
 		const modelChat = URI.parse('agent-chat://test/session/model');
 		const promptChat = URI.parse('agent-chat://test/session/prompt');
+		const configuredChat = URI.parse('agent-chat://test/session/configured');
+		const config = { sandboxEnabled: 'on', sandboxPreferences: { allowLocalNetwork: false } };
 
 		await service.createChat(session, titleOnlyChat, { title: 'Title only' });
 		await service.createChat(session, modelChat, { title: 'Model title', model: { id: 'model-1' } });
+		await service.createChat(session, configuredChat, { config });
 		await service.createChat(session, promptChat, {
 			title: 'Prompt title',
 			model: { id: 'model-2' },
@@ -410,7 +413,7 @@ suite('LocalAgentHostServiceClient events', () => {
 				session,
 				chat: modelChat,
 				options: { title: 'Model title', model: { id: 'model-1' } },
-			}],
+			}, { session, chat: configuredChat, options: { config } }],
 		});
 	});
 

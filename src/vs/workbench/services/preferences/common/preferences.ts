@@ -11,7 +11,7 @@ import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IRange } from '../../../../editor/common/core/range.js';
 import { IEditorContribution } from '../../../../editor/common/editorCommon.js';
-import { ConfigurationTarget } from '../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, type IConfigurationUpdateOverrides } from '../../../../platform/configuration/common/configuration.js';
 import { ConfigurationDefaultValueSource, ConfigurationScope, EditPresentationTypes, IExtensionInfo } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IExtensionDescription } from '../../../../platform/extensions/common/extensions.js';
@@ -235,10 +235,19 @@ export interface IOpenKeybindingsEditorOptions extends IKeybindingsEditorOptions
 
 export const IPreferencesService = createDecorator<IPreferencesService>('preferencesService');
 
+export interface IUserSettingSaveEvent {
+	readonly key: string;
+	readonly target: ConfigurationTarget;
+	readonly saved: Promise<void>;
+}
+
 export interface IPreferencesService {
 	readonly _serviceBrand: undefined;
 
 	readonly onDidDefaultSettingsContentChanged: Event<URI>;
+	/** A user setting is being saved by this window's Settings editor, not reloaded from disk. */
+	readonly onWillSaveUserSetting: Event<IUserSettingSaveEvent>;
+	updateSetting(key: string, value: unknown, overrides: IConfigurationUpdateOverrides, target: ConfigurationTarget): Promise<void>;
 
 	userSettingsResource: URI;
 	workspaceSettingsResource: URI | null;

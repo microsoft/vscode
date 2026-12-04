@@ -1171,12 +1171,13 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 
 		test(`${kind} passes the launch sandbox config when the SDK session opens and repeats it for older runtimes`, async () => {
 			const fixture = setup(kind);
-			fixture.configuration.updateSessionConfig(fixture.owner, { sandboxEnabled: 'on' });
+			fixture.configuration.updateRootConfig({ sandboxDefaults: { enabled: 'off', allowLocalNetwork: false } });
+			fixture.configuration.updateSessionConfig(fixture.owner, { sandboxEnabled: 'on', sandboxPreferences: { allowLocalNetwork: true } });
 
 			store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
 
 			const opened = fixture.captured?.permissions?.sandbox;
-			assert.deepStrictEqual({ opened, updates: fixture.updates.filter(update => update.sandboxConfig).map(update => update.sandboxConfig) }, { opened: fixture.sandbox.getLaunchConfig(), updates: [opened] });
+			assert.deepStrictEqual({ opened, localNetwork: opened?.userPolicy?.network?.allowLocalNetwork, updates: fixture.updates.filter(update => update.sandboxConfig).map(update => update.sandboxConfig) }, { opened: fixture.sandbox.getLaunchConfig(), localNetwork: true, updates: [opened] });
 		});
 
 		test(`${kind} reopens without the open-time sandbox config when managed policy rejects it`, async () => {

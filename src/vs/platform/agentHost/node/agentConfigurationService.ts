@@ -654,6 +654,11 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 	}
 
 	seedChatConfig(chat: ProtocolURI, values: Readonly<Record<string, unknown>>, schema?: SessionConfigSchema): IAgentChatConfigurationSeed {
+		const selection = values[SessionConfigKey.SandboxEnabled];
+		const rules = values[SessionConfigKey.SandboxPreferences];
+		if (selection !== undefined || rules !== undefined) {
+			this._logService.trace(`[AgentConfigurationService] Seeding chat sandbox: enablementSource=${selection === 'on' || selection === 'off' ? 'chat' : 'host'}, hasChatRules=${!!rules && typeof rules === 'object' && Object.keys(rules).length > 0}`);
+		}
 		const seed = { values: { ...values }, schema };
 		this._chatConfigSeeds.set(chat, seed);
 		if (schema) {

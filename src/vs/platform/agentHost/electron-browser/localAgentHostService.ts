@@ -44,6 +44,7 @@ import type { IAgentHostMcpAuthenticationRequest } from '../common/agentHostExte
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from '../common/agentHostSavedChat.js';
 import type { AgentCanvasOpenAnswer, AgentCanvasOpenResult, AgentProvider, AgentSandboxCertificateOperation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationPreparation, IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from '../common/agent.js';
 import { AgentHostClientConnectionKind } from '../common/agentHostTelemetry.js';
+import { withNewChatSandboxPreferences } from '../common/sandboxConfigSchema.js';
 import type { IAgentHostFirstResponseDiagnostic } from '../common/otel/agentHostTiming.js';
 import type { IChatUserInteractionTiming } from '../../otel/common/chatUserInteraction.js';
 import {
@@ -561,7 +562,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 				throw new Error('Cannot create local agent host session without a provider.');
 			}
 			const session = config.session ?? AgentSession.uri(config.provider, generateUuid());
-			const promise = this._getManagementService().createSessionWithExtensions({ ...config, session });
+			const root = this.rootState.value;
+			const promise = this._getManagementService().createSessionWithExtensions({ ...config, session, config: withNewChatSandboxPreferences(config.provider, config.config, root instanceof Error ? undefined : root?.config) });
 			this._requireClient().trackSessionCreate(session, promise);
 			return promise;
 		}
@@ -1012,7 +1014,7 @@ function hasSessionExtensions(config: IAgentCreateSessionConfig): boolean {
 function hasChatExtensions(options: IAgentCreateChatRequestOptions): boolean {
 	// AHP carries the first message's model/agent selection and client identity.
 	// The management channel cannot preserve that admission path.
-	return options.model !== undefined && options.initialMessage === undefined;
+	return (options.model !== undefined || options.config !== undefined) && options.initialMessage === undefined;
 }
 
 /**

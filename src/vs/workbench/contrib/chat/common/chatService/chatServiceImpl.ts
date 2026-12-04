@@ -54,6 +54,7 @@ import { ChatMcpServersStarting, ChatPendingRequestChangeClassification, ChatPen
 import { ChatRequestTelemetry, ChatServiceTelemetry, getChatSessionTelemetryIds } from './chatServiceTelemetry.js';
 import { IRemoteChatHistoryScheduler, IRemoteChatSessionRestoreOptions, IRemoteChatSessionRestoreResult, RemoteChatSessionRestorer } from './remoteChatSessionRestorer.js';
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { MessageKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { isCopilotAgentHostProvider } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { IChatSession, IChatSessionsService, IChatSessionServerRequest, isAgentHostTarget, isTerminalCommandPrompt, localChatSessionType } from '../chatSessionsService.js';
 import { ChatSessionStore, IChatSessionEntryMetadata } from '../model/chatSessionStore.js';
@@ -1724,6 +1725,13 @@ export class ChatService extends Disposable implements IChatService {
 		};
 
 		if (options?.queue) {
+			const session = this._remoteSessionRestorers.get(sessionResource)?.session;
+			if (isSubmission && !options.isSystemInitiated && !options.hideFromTranscript && (!options.agentHostMessageOrigin || options.agentHostMessageOrigin.kind === MessageKind.User) && session?.prepareForUserQueue) {
+				await session.prepareForUserQueue();
+				if (this._sessionModels.get(sessionResource) !== model || model.isReadOnly.get() || model.isInputBlocked.get()) {
+					return { kind: 'rejected', reason: localize('chat.queueUnavailable', "The chat can no longer accept this message."), newSessionResource };
+				}
+			}
 			const queued = this.queuePendingRequest(model, sessionResource, request, options, transferredMode);
 			notifyAccepted();
 			if (!options.pauseQueue) {

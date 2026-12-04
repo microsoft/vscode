@@ -16,7 +16,7 @@ import { rootReducer, sessionReducer, chatReducer, changesetReducer, annotations
 import { createRootState, createSessionState, createChatState, createDefaultChatSummary, chatSummaryFromState, parseSubagentSessionUri, isAhpChatChannel, isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, isChatInSessionReadAggregate, isSessionStatusArchived, isSessionStatusRead, mergeSessionWithDefaultChat, isAhpRootChannel, readSessionExternal, SessionLifecycle, withHostBuildInfo, withSessionStatusFlag, type AutomationState, type AutomationRunState, type Changeset, type ChangesetState, type AnnotationsState, type ChatConfigState, type ChatState, type ChatSummary, type Customization, type ISessionWithDefaultChat, type Message, type RootState, type SessionConfigState, type SessionMeta, type SessionState, type SessionSummary, type ToolCallState, type Turn, type URI, ROOT_STATE_URI, ChangesetStatus, ChatOriginKind, IHostBuildInfo, SessionStatus, ResponsePartKind, ToolCallStatus } from '../common/state/sessionState.js';
 import { AgentHostTelemetryLevelConfigKey, IPermissionsValue, platformRootSchema, telemetryLevelToAgentHostConfigValue } from '../common/agentHostSchema.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
-import { sandboxConfigSchema } from '../common/sandboxConfigSchema.js';
+import { readSandboxPreferences, sandboxConfigSchema } from '../common/sandboxConfigSchema.js';
 import { parseChangesetUri } from '../common/changesetUri.js';
 import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
 import { AgentHostChangesetStateCache, type IAgentHostChangesetStateRetentionOptions } from './agentHostChangesetStateCache.js';
@@ -2989,6 +2989,17 @@ export class AgentHostStateManager extends Disposable {
 				sandboxConfigSchema.values(action.config);
 			} catch (error) {
 				if (!origin || !(error instanceof ProtocolError)) {
+					throw error;
+				}
+				this.rejectClientAction(channel, action, origin, error.message);
+				return undefined;
+			}
+		}
+		if (action.type === ActionType.ChatConfigChanged || action.type === ActionType.SessionConfigChanged) {
+			try {
+				readSandboxPreferences(action.config);
+			} catch (error) {
+				if (!origin || !(error instanceof Error)) {
 					throw error;
 				}
 				this.rejectClientAction(channel, action, origin, error.message);

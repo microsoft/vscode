@@ -236,6 +236,8 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			...configProvider,
 			id: context.providerId,
 			sessionConfig: configProvider,
+			onDidChangeRootConfig: Event.None,
+			getRootConfig: () => undefined,
 			getModelsSnapshot: () => upcastPartial<ISessionModelsSnapshot>({ models }),
 			getModelPickerOptions: () => ({ showAutoModel: true, useGroupedModelPicker: false, showFeatured: false, showUnavailableFeatured: false, showManageModelsAction: false }),
 			getAutomationModelConfiguration: () => assert.fail('A live picker must not use automation configuration'),

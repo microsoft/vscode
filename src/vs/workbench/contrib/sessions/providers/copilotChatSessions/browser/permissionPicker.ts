@@ -23,7 +23,6 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
-import { AgentSandboxEnabledSettingValue, isAgentSandboxEnabledValue } from '../../../../../../platform/sandbox/common/settings.js';
 import { maybeConfirmElevatedPermissionLevel } from '../../../../chat/common/chatPermissionWarnings.js';
 import { ChatConfiguration, ChatPermissionLevel, isChatPermissionLevel } from '../../../../chat/common/constants.js';
 import { getOrganizationDefaultApprovalLevel } from '../../../../chat/common/agentHostConfigPolicy.js';
@@ -93,6 +92,7 @@ export interface IPermissionPickerDelegate {
 	readonly sandboxToggleSettingId?: IObservable<string | undefined>;
 	readonly getSandboxToggleProvider?: () => string | undefined;
 	readonly sandboxEnabled?: IObservable<boolean | undefined>;
+	readonly sandboxHostDefaultEnabled?: IObservable<boolean>;
 	readonly sandboxConfirmedEnabled?: IObservable<boolean | undefined>;
 	readonly sandboxApplyFailed?: IObservable<boolean>;
 	readonly sandboxSelectionRejected?: IObservable<boolean>;
@@ -263,6 +263,7 @@ export class PermissionPicker extends Disposable {
 			this._delegate.isApplicable?.read(reader);
 			this._delegate.managedSandboxEnforced?.read(reader);
 			this._delegate.sandboxEnabled?.read(reader);
+			this._delegate.sandboxHostDefaultEnabled?.read(reader);
 			this._delegate.sandboxConfirmedEnabled?.read(reader);
 			this._delegate.sandboxApplyFailed?.read(reader);
 			this._delegate.sandboxSelectionRejected?.read(reader);
@@ -475,6 +476,7 @@ export class PermissionPicker extends Disposable {
 			}
 			this._delegate.managedSandboxEnforced?.read(reader);
 			this._delegate.sandboxEnabled?.read(reader);
+			this._delegate.sandboxHostDefaultEnabled?.read(reader);
 			this._delegate.sandboxConfirmedEnabled?.read(reader);
 			const preserveSandboxSelection = this._delegate.sandboxApplyFailed?.read(reader) === true
 				|| this._delegate.sandboxSelectionRejected?.read(reader) === true;
@@ -631,14 +633,13 @@ export class PermissionPicker extends Disposable {
 	}
 
 	private _readSandboxToggleState() {
-		const settingId = this._delegate.getSandboxToggleSettingId?.();
 		return {
 			provider: this._delegate.getSandboxToggleProvider?.(),
 			sessionEnabled: this._delegate.sandboxEnabled?.get(),
 			confirmedEnabled: this._delegate.sandboxConfirmedEnabled?.get(),
 			applyFailed: this._delegate.sandboxApplyFailed?.get(),
 			rejectedSelection: this._delegate.sandboxSelectionRejected?.get(),
-			globalEnabled: settingId !== undefined && isAgentSandboxEnabledValue(this.configurationService.getValue<AgentSandboxEnabledSettingValue>(settingId)),
+			globalEnabled: this._delegate.sandboxHostDefaultEnabled?.get() === true,
 			managedEnabled: this._delegate.managedSandboxEnforced?.get() === true,
 			allowsBypass: (this._delegate.managedSandboxAllowsBypass ?? this.agentHostEnablementService.managedSandboxAllowsBypass).get(),
 			devContainer: this._delegate.sandboxDevContainer?.get(),

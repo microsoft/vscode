@@ -119,6 +119,12 @@ Local and per-address remote frontend summary caches use a separate generation f
 
 Sandboxed Copilot Agent Host sessions with Canvas enabled request read/write access to the shared `<COPILOT_HOME>/extension-data/` directory, subject to sandbox policy. When the launch configuration grants that path, the host creates it before SDK create or resume so the first canvas save works on a fresh Copilot home. This default does not grant the parent Copilot home or the extension source directories.
 
+An independent Copilot chat takes its creating VS Code profile's explicit personal sandbox settings. Without an assigned host sandbox profile, sending or queueing a user message refreshes that profile's rules for the chat, but not its saved sandbox On/Off selection. A User Settings editor change also updates the selected, locally used chat after the save succeeds. Opening history, switching profiles, or observing another window's settings write does not update a chat.
+
+The host stores each profile's explicit rules separately from direct chat choices. Windows that use the same Settings file identify it with the same machine-local opaque ID; they do not send its URI to the host. Resetting a setting removes that source's override, revealing the saved chat rule or host baseline. Runtime-managed restrictions still apply. Neither resolving nor editing these rules writes to the shared host defaults. Forks, side chats and tool-spawned children retain their source or parent semantics. Where the peer-chat transport cannot carry requested rules before startup, the client refuses the additional chat and offers starting a new session instead.
+
+An agent host that does not advertise per-chat sandbox rules (no `sandboxDefaults` in its root schema) keeps one set of sandbox values for all of its chats, as before chats kept their own. `AgentHostSandboxSettingsForwarder` writes this window's effective sandbox settings to that host's root `sandbox` value, so the last window to write wins there. For each chat, VS Code sends only the sandbox On/Off choice and never blocks a chat or message because of the missing capability. A host that keeps its own defaults never receives a window's settings. A chat without stored rules, saved before the host supported them or created by an older window, keeps using the root `sandbox` value and never takes a profile's rules.
+
 `AgentHostSessionAdapter` is the stable `ISession` facade for a committed Agent Host session. It:
 
 - preserves provider resource identity;

@@ -390,7 +390,7 @@ export const platformSessionSchema = createSchema({
 	[SessionConfigKey.SandboxEnabled]: schemaProperty<SessionSandboxEnabled>({
 		type: 'string',
 		title: localize('agentHost.sessionConfig.sandboxEnabled', "Sandbox"),
-		description: localize('agentHost.sessionConfig.sandboxEnabledDescription', "Sandbox behavior for this session. Default follows the global setting."),
+		description: localize('agentHost.sessionConfig.sandboxEnabledDescription', "Sandbox behavior for this chat. Default follows the agent host's sandbox settings."),
 		enum: ['default', 'on', 'off'],
 		sessionMutable: true,
 		chatMutable: true,

@@ -24,6 +24,7 @@ import { hasKey } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { newAgentHostSessionUri } from '../common/agentHostSessionIdentity.js';
+import { withNewChatSandboxPreferences } from '../common/sandboxConfigSchema.js';
 import { AgentHostChatUrisCapabilityMetaKey, AgentHostSessionUrisCapabilityMetaKey } from '../common/meta/agentHostSessionUrisMeta.js';
 import { readRelayKeepAliveTimeout } from '../common/meta/relayConnectionMeta.js';
 import { supportsAgentHostWorktreeDiskUsage } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
@@ -2407,7 +2408,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			_meta: meta,
 			provider,
 			workingDirectories: config?.workingDirectories?.map(d => this._toHostUri(d).toString()),
-			config: config?.config,
+			config: withNewChatSandboxPreferences(provider, config?.config, root instanceof Error ? undefined : root?.config),
 			activeClient: config?.activeClient,
 			progressToken: config?.progressToken,
 		}), session).then(() => session);
@@ -3326,6 +3327,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	async createChat(session: URI, chat: URI, options?: IAgentCreateChatRequestOptions): Promise<void> {
+		if (options?.config && Object.keys(options.config).length > 0) {
+			throw new Error(localize('agentHost.createChatConfigUnsupported', "This connection can't apply your settings before starting an additional chat. Start a new session instead."));
+		}
 		const workspace = options?.workspace;
 		// A host that does not advertise the extension would ignore the request and create a chat in the session's workspace.
 		if (workspace && !supportsAgentHostCreateChatWorkspace(this._initializeResult.get())) {

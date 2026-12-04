@@ -3366,6 +3366,14 @@ suite('AgentHostProtocolClient', () => {
 			}
 		});
 
+		test('does not send a remote peer creation that would discard sandbox preferences', async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport, getAgentHostExtensionInitializeResultMeta());
+			transport.sentMessages.length = 0;
+			await assert.rejects(client.createChat(sessionUri, chatUri, { config: { sandboxPreferences: { allowNetwork: false } } }), /Start a new session instead/);
+			assert.deepStrictEqual(transport.sentMessages, []);
+		});
+
 		test('sends a requested chat workspace only to a host that advertises it', async () => {
 			const unsupported = createClient();
 			await connectClient(unsupported.client, unsupported.transport, { 'vscode.detachedWorktrees': true });

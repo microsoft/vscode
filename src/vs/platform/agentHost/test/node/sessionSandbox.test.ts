@@ -131,6 +131,54 @@ suite('Session sandbox configuration', () => {
 		});
 	});
 
+	test('only a chat without its own sandbox preferences uses the values windows write for the whole host', () => {
+		const { configuration, create } = setupSession();
+		configuration.updateRootConfig({ sandbox: { enabled: 'on', allowNetwork: false }, sandboxDefaults: { enabled: 'off', allowNetwork: true } });
+		const resolve = (session: string) => {
+			const sandbox = getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'linux');
+			return { enabled: sandbox.enabled, allowNetwork: sandbox.allowNetwork };
+		};
+		assert.deepStrictEqual({
+			shared: resolve(create('shared', { [SessionConfigKey.SandboxEnabled]: 'default' })),
+			own: resolve(create('own', { [SessionConfigKey.SandboxPreferences]: {} })),
+		}, {
+			shared: { enabled: 'on', allowNetwork: false },
+			own: { enabled: 'off', allowNetwork: true },
+		});
+	});
+
+	test('an assigned host sandbox profile overrides personal userSettings layers', () => {
+		const { configuration, create } = setupSession();
+		configuration.updateRootConfig({
+			sandboxDefaults: { enabled: 'on', allowNetwork: true, allowLocalNetwork: false },
+			sandboxProfile: { id: 'strict', name: 'Strict', sandbox: { allowNetwork: false } },
+		});
+		const session = create('profile-over-user-settings', {
+			sandboxPreferences: {
+				userSettings: [{ source: 'profile-a', rules: { allowNetwork: true, allowLocalNetwork: true } }],
+			},
+		});
+		const result = getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'linux');
+		assert.deepStrictEqual({ allowNetwork: result.allowNetwork, allowLocalNetwork: result.allowLocalNetwork }, {
+			allowNetwork: false,
+			allowLocalNetwork: false,
+		});
+	});
+
+	test('personal filesystem lists replace only the specified lists of the host profile and baseline', () => {
+		const { configuration, create } = setupSession();
+		configuration.updateRootConfig({
+			sandboxDefaults: { 'fileSystem.userConfiguredPaths': { deniedPaths: ['/baseline'] }, 'fileSystem.linux': { denyRead: ['/host'] } },
+			sandboxProfile: { id: 'named', name: 'Named', sandbox: { 'fileSystem.userConfiguredPaths': { readonlyPaths: ['/profile'] }, 'fileSystem.linux': { allowRead: ['/profile'] } } },
+		});
+		const session = create('personal-paths', { sandboxPreferences: { 'fileSystem.userConfiguredPaths': { readonlyPaths: [], readwritePaths: ['/chat'] }, 'fileSystem.linux': { allowRead: [] } } });
+		const result = getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'linux');
+		assert.deepStrictEqual([result['fileSystem.userConfiguredPaths'], result['fileSystem.linux']], [
+			{ deniedPaths: ['/baseline'], readonlyPaths: [], readwritePaths: ['/chat'] },
+			{ denyRead: ['/host'], allowRead: [] },
+		]);
+	});
+
 	test('session path upgrades reach every peer but not other sessions, and managed lists remain authoritative', () => {
 		const { configuration, create, registerChat } = setupSession();
 		const owner = create('path-owner');
@@ -161,6 +209,25 @@ suite('Session sandbox configuration', () => {
 			afterPolicyRemoval: { readonlyPaths: ['/keep', '/read'], readwritePaths: ['/inherited', '/upgrade'], deniedPaths: ['/secret'] },
 			base: { readonlyPaths: ['/upgrade', '/keep'], readwritePaths: ['/inherited'], deniedPaths: ['/secret'] },
 		});
+
+	});
+
+	test('explicit profile rules take precedence over chat rules within managed restrictions', () => {
+		const { configuration, create } = setupSession();
+		const paths = AgentHostSandboxKey.UserConfiguredPaths;
+		const session = create('resumed', {
+			sandboxEnabled: 'on',
+			sandboxPreferences: {
+				allowLocalNetwork: false, [paths]: { readonlyPaths: ['/chat'], deniedPaths: ['/denied'] },
+				userSettings: [{ source: 'active', rules: { allowLocalNetwork: true, [paths]: { readonlyPaths: [] } } }],
+			},
+		});
+		const target = { session, chat: buildDefaultChatUri(session) };
+		const personal = getSessionSandboxConfig(configuration, target, 'linux');
+		configuration.setSessionSandboxPolicy(session, { enabled: true, allowLocalNetwork: false });
+		assert.deepStrictEqual([personal.enabled, personal.allowLocalNetwork, personal[paths], Object.hasOwn(personal, 'userSettings'), getSessionSandboxConfig(configuration, target).allowLocalNetwork], [
+			'on', true, { readwritePaths: [], readonlyPaths: [], deniedPaths: ['/denied'] }, false, false,
+		]);
 	});
 
 	test('workspace paths compose before Session upgrades and managed filesystem lists', () => {

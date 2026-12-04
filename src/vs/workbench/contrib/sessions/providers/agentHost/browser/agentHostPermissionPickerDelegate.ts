@@ -55,6 +55,7 @@ export class AgentHostPermissionPickerDelegate extends Disposable implements IPe
 	readonly managedSandboxEnforced: IObservable<boolean>;
 	readonly managedSandboxAllowsBypass: IObservable<boolean>;
 	readonly sandboxEnabled: IObservable<boolean | undefined>;
+	readonly sandboxHostDefaultEnabled: IObservable<boolean>;
 	readonly sandboxConfirmedEnabled: IObservable<boolean | undefined>;
 	readonly sandboxApplyFailed: IObservable<boolean>;
 	readonly sandboxSelectionRejected: IObservable<boolean>;
@@ -137,7 +138,7 @@ export class AgentHostPermissionPickerDelegate extends Disposable implements IPe
 		this._sandboxState = derived(this, reader => {
 			providersChanged.read(reader);
 			const session = this._session.read(reader);
-			return new AgentHostSessionSandbox(session, this._chat.read(reader)?.resource, session && this._sessionsProvidersService.getProvider(session.providerId, session.sessionId), this._configurationService, agentHostEnablementService, environmentService).state;
+			return new AgentHostSessionSandbox(session, this._chat.read(reader)?.resource, session && this._sessionsProvidersService.getProvider(session.providerId, session.sessionId), agentHostEnablementService, environmentService).state;
 		}).flatten();
 		this.managedSandboxEnforced = this._sandboxState.map(state => state.managedEnabled);
 		this.managedSandboxAllowsBypass = this._sandboxState.map(state => state.allowsBypass);
@@ -145,6 +146,7 @@ export class AgentHostPermissionPickerDelegate extends Disposable implements IPe
 		this.sandboxDevContainerSupported = this._sandboxState.map(state => state.devContainerSandboxSupported);
 		this.sandboxConfirmedEnabled = this._sandboxState.map(state => state.confirmedEnabled);
 		this.sandboxEnabled = this._sandboxState.map(state => state.sessionEnabled);
+		this.sandboxHostDefaultEnabled = this._sandboxState.map(state => state.globalEnabled);
 		this.sandboxApplyFailed = this._sandboxState.map(state => state.applyFailed === true);
 		this.sandboxSelectionRejected = this._sandboxState.map(state => state.rejectedSelection === true);
 		this.sandboxToggleSettingId = this._sandboxState.map(state => state.provider ? AgentSandboxSettingId.AgentSandboxEnabled : undefined);

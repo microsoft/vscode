@@ -23,7 +23,7 @@ import { AgentSubscriptionManager, IAgentSubscription } from '../../../../../../
 import { type ComponentToState, StateComponents } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { ResolveSessionConfigResult, SessionConfigCompletionsResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { SessionState, SessionSummary } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { RootState, SessionState, SessionSummary } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { INotification, NotificationType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { IStateSnapshot } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
@@ -95,6 +95,7 @@ suite('AgentHostGenericConfigChips', () => {
 		const restarted = disposables.add(new Emitter<void>());
 		const exited = disposables.add(new Emitter<number>());
 		const agentHost = new class extends mock<IAgentHostService>() {
+			override readonly rootState = createSubscription<RootState>();
 			override readonly initializeResult = constObservable(undefined);
 			override readonly onAgentHostStart = restarted.event;
 			override readonly onAgentHostExit = exited.event;
@@ -833,6 +834,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 			},
 		};
 		const connection = new class extends mock<IAgentConnection>() {
+			override readonly rootState = createSubscription<RootState>();
 			override readonly initializeResult = constObservable(undefined);
 			override readonly onDidNotification = Event.None;
 			acquired = 0;
@@ -1141,6 +1143,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 				return subscribeCalls === 1 ? initial.p : { resource: resource.toString(), state, fromSeq: 0 };
 			}, () => { }));
 			const connection = new class extends mock<IAgentConnection>() {
+				override readonly rootState = manager.rootState;
 				override readonly initializeResult = constObservable(undefined);
 				override readonly onDidNotification = notifications.event;
 				override getSubscription<T extends StateComponents>(kind: T, resource: URI, owner: string): IReference<IAgentSubscription<ComponentToState[T]>> {

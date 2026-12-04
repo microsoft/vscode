@@ -104,7 +104,7 @@ suite('AgentHostSandboxToggle', () => {
 			toggles: [
 				{
 					label: 'Sandboxing for terminal',
-					title: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
+					title: 'Sandboxing restricts file and network access for terminal commands. This chat uses the agent host\'s default unless you choose On or Off.',
 					checked: false,
 					disabled: false,
 				},

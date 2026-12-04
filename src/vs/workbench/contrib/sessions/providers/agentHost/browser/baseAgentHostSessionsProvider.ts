@@ -69,7 +69,8 @@ import { getLegacySessionInitiator, readSessionInitiator, withSessionInitiator, 
 import type { Implementation } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { getSessionApplication } from '../../../../../services/sessions/common/sessionApplication.js';
 import { readSessionSandboxPolicy, type ISessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
-import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
+import { readChatSandboxStates, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
+import { AgentHostSandboxConfigKey } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ResolveSessionConfigResult, type SessionConfigPropertySchema, type SessionConfigSchema, type SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, type ProtectedResourceMetadata, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -90,7 +91,7 @@ import { AgentHostDownloadProgress } from '../../../../chat/browser/agentSession
 import { composeSessionActiveClient, IAgentCustomizationScope, IAgentHostActiveClientService } from '../../../../chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { IAgentHostMcpAppToolsService } from '../../../../chat/browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
 import type { IAgentHostSessionCreation } from '../../../../chat/browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
-import { getAgentHostEffectiveChatConfig, hostAppliesSessionConfigToDefaultChat, hostPublishesCompleteChatConfig } from '../../../../chat/browser/agentSessions/agentHost/applyAgentHostSessionConfig.js';
+import { getAgentHostEffectiveChatConfig, hostAppliesSessionConfigToDefaultChat, hostPublishesCompleteChatConfig, readAgentHostChatSandboxState } from '../../../../chat/browser/agentSessions/agentHost/applyAgentHostSessionConfig.js';
 import { AgentHostBackgroundShellOutputs } from '../../../../chat/browser/agentSessions/agentHost/agentHostBackgroundShells.js';
 import { IChatWidgetService } from '../../../../chat/browser/chat.js';
 import { AgentHostCanvas } from '../../../../canvases/common/agentHostCanvas.js';
@@ -105,6 +106,7 @@ import { fromAgentHostFileUri, getAgentHostCustomizationUri } from '../../../../
 import { AutomationModelConfiguration } from '../../../browser/automationModelConfiguration.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, getChatPermissionLevelFromDefaultConfiguration, isChatPermissionLevel, type IChatDefaultConfiguration } from '../../../../chat/common/constants.js';
 import { getAgentHostApprovalDefault, getChatDefaultConfiguration, isAutoApprovePolicyRestricted, normalizeAgentHostApprovalConfig, normalizeSessionConfigValue } from '../../../../chat/common/agentHostConfigPolicy.js';
+import { AgentHostSandboxSettingsSource, captureSandboxPreferences, getInitialSandboxConfig, resolveInitialSandboxConfig, supportsChatSandboxPreferences, withSupportedSandboxConfig } from '../../../../chat/common/agentHostSandboxPreferences.js';
 import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { getRegisteredLanguageModels, getVisibleLanguageModelsForTarget, resolveConfiguredModel, resolveModelIdentifier, resolveModelIdentifierFromLanguageModels } from '../../../../chat/common/modelSelection.js';
 import { canInitializeCodexWithoutGitHub } from '../../../../../services/agentHost/browser/codexAccountService.js';
@@ -552,6 +554,7 @@ function isGloballyRememberedSessionConfigKey(property: string): boolean {
 		&& property !== 'effectiveAutoTier'
 		&& property !== agentModelConfigurationReportKey
 		&& property !== SessionConfigKey.SandboxEnabled
+		&& property !== SessionConfigKey.SandboxPreferences
 		&& !UNSAFE_SESSION_CONFIG_KEYS.has(property);
 }
 
@@ -3608,6 +3611,7 @@ interface INewSessionConstructionContext {
 	 * present from the very first `resolveConfig`/`createSession`.
 	 */
 	readonly initialConfigValues?: Record<string, unknown>;
+	readonly resolveSandboxPreferences?: ReturnType<typeof captureSandboxPreferences>;
 	readonly resolveInitialPermissionConfig?: (config: ResolveSessionConfigResult) => Record<string, unknown>;
 	readonly initialModeId?: string;
 	/**
@@ -3805,6 +3809,7 @@ class NewSession extends Disposable {
 	private readonly _initialMetadata: Record<string, unknown> | undefined;
 	private readonly _initialSessionTemplate: IAutomationSessionTemplate | undefined;
 	private readonly _resolveInitialPermissionConfig: INewSessionConstructionContext['resolveInitialPermissionConfig'];
+	private readonly _resolveSandboxPreferences: INewSessionConstructionContext['resolveSandboxPreferences'];
 	private readonly _initialModeId: string | undefined;
 	private readonly _initialWorktreeConfiguration: ISessionWorktreeConfiguration | undefined;
 	private readonly _initialPullRequestUrl: string | undefined;
@@ -3855,6 +3860,7 @@ class NewSession extends Disposable {
 		this._initialMetadata = ctx.initialMetadata;
 		this._initialSessionTemplate = initialSessionTemplate;
 		this._resolveInitialPermissionConfig = ctx.resolveInitialPermissionConfig;
+		this._resolveSandboxPreferences = ctx.resolveSandboxPreferences;
 		this._initialModeId = ctx.initialModeId;
 		this._initialWorktreeConfiguration = ctx.initialWorktreeConfiguration;
 		this._initialPullRequestUrl = ctx.initialPullRequestUrl;
@@ -4204,6 +4210,7 @@ class NewSession extends Disposable {
 	private get _requiresResolvedInitialConfig(): boolean {
 		const values = this._config?.values ?? this._unresolvedConfigValues;
 		return !!this._resolveInitialPermissionConfig || !!this._initialModeId || !!this._initialPullRequestUrl
+			|| values?.[SessionConfigKey.SandboxEnabled] !== undefined || values?.[SessionConfigKey.SandboxPreferences] !== undefined
 			|| values?.[SessionConfigKey.AutoApprove] !== undefined || values?.approvalMode !== undefined
 			|| isAutoApprovePolicyRestricted(this._configurationService, this._config?.schema);
 	}
@@ -4313,7 +4320,13 @@ class NewSession extends Disposable {
 			if (!this._hasResolvedConfig || !this._config) {
 				const permissions = !this._hasResolvedConfig ? this._resolveInitialPermissionConfig?.(discovered) : undefined;
 				const worktree = !this._hasResolvedConfig ? this._getInitialWorktreeConfig(discovered) : undefined;
-				const initial = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, values ?? {})), ...worktree, ...permissions };
+				const initial = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, withSupportedSandboxConfig(discovered.schema, values ?? {}))), ...worktree, ...permissions };
+				if (!this._hasResolvedConfig && this._resolveSandboxPreferences && supportsChatSandboxPreferences(discovered.schema)) {
+					initial[SessionConfigKey.SandboxPreferences] = await this._resolveSandboxPreferences();
+					if (seq !== this._configRequestSeq) {
+						return false;
+					}
+				}
 				if (Object.entries(initial).some(([key, value]) => !equals(value, discovered.values[key]))) {
 					const resolveWith = (config: Record<string, unknown>) => connection.resolveSessionConfig({
 						provider: this.agentProvider,
@@ -5029,6 +5042,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 * frames received in {@link _attachConnectionListeners}.
 	 */
 	private readonly _downloadProgress: AgentHostDownloadProgress;
+	private readonly _sandboxSettingsSource: AgentHostSandboxSettingsSource;
 
 	/**
 	 * Temporary sessions that have been sent (first turn dispatched) but not yet
@@ -5346,6 +5360,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			}
 		}));
 		this._downloadProgress = this._register(this._instantiationService.createInstance(AgentHostDownloadProgress));
+		this._sandboxSettingsSource = this._instantiationService.createInstance(AgentHostSandboxSettingsSource);
 		this._register(toDisposable(() => {
 			for (const cached of this._sessionCache.values()) {
 				cached.dispose();
@@ -6390,7 +6405,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (initialPermissionId && !permissionConfig && getAgentHostSessionPermissionOptions(sessionType.id, false, true).length > 0) {
 			throw new Error(`Agent '${sessionType.id}' does not support permission '${initialPermissionId}'.`);
 		}
+		const sandboxConfig = initialAutomationConfiguration ? {} : getInitialSandboxConfig(this._baseConfigurationService, sessionType.id, connection?.clientConnectionKind);
 		const initialConfigValues = {
+			...sandboxConfig,
 			...baseInitialConfigValues,
 			...permissionConfig,
 			...(initialModeId ? { [SessionConfigKey.Mode]: initialModeId } : {}),
@@ -6412,6 +6429,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				authenticationPending: this.authenticationPending,
 				logService: this._logService,
 				initialConfigValues,
+				resolveSandboxPreferences: baseInitialConfigValues?.[SessionConfigKey.SandboxPreferences] === undefined ? captureSandboxPreferences(sandboxConfig, this._sandboxSettingsSource, connection?.clientConnectionKind) : undefined,
 				initialModeId,
 				// A draft's isolation and base branch, which its template leaves to the definition
 				initialWorktreeConfiguration: quickChat || !initialAutomationConfiguration?.isolationMode && !initialAutomationConfiguration?.branch ? undefined : {
@@ -6984,15 +7002,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return this._readChatSandboxState(sessionId, chat)?.rejectedSelection === true;
 	}
 
-	/**
-	 * The sandbox state the host applied for a chat. A subagent runs in the runtime of the chat that spawned
-	 * it. A host that does not track sandboxing per chat, or a chat without its own state, has the session's.
-	 */
 	private _readChatSandboxState(sessionId: string, chat: URI): ISessionSandboxState | undefined {
 		const state = this._lastSessionStates.get(sessionId);
-		const backendChat = this.getBackendChatResource(chat)?.toString();
-		const chain = backendChat !== undefined ? getChatConfigChain(state?.chats, backendChat) : [];
-		return chain.map(candidate => readChatSandboxState(state, candidate)).find(candidate => candidate !== undefined) ?? readSessionSandboxState(state);
+		return state && readAgentHostChatSandboxState(state, this.getBackendChatResource(chat)?.toString());
 	}
 
 	getSessionConfig(sessionId: string, chat: URI): ResolveSessionConfigResult | undefined {
@@ -9654,6 +9666,11 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			throw new Error(`Session '${chatId}' does not support multiple chats`);
 		}
 		const chatProvider = this._resolveNewChatProvider(cached, harness);
+		const provider = chatProvider ?? cached.agentProvider;
+		// An older host gives the new chat its own sandbox settings, as before chats had their own.
+		const sandboxConfig = this.getRootConfig()?.schema.properties[AgentHostSandboxConfigKey.SandboxDefaults]
+			? await resolveInitialSandboxConfig(this._baseConfigurationService, provider, connection.clientConnectionKind, this._sandboxSettingsSource)
+			: {};
 
 		const sessionUri = cached.backendUri;
 		const chatUri = URI.parse(newAgentHostChatUri(sessionUri.toString(), this._backendDefaultChat(sessionUri, undefined), this.connection?.initializeResult.get()));
@@ -9671,7 +9688,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const createOptions: IAgentCreateChatRequestOptions = chatProvider
 			? { provider: chatProvider }
 			: { model: cached.modelSelection };
-		await connection.createChat(sessionUri, chatUri, createOptions);
+		await connection.createChat(sessionUri, chatUri, Object.keys(sandboxConfig).length ? { ...createOptions, config: sandboxConfig } : createOptions);
 
 		let chat: IChat;
 		try {

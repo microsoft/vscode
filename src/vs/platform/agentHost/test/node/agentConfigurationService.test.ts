@@ -17,7 +17,7 @@ import { AGENT_CUSTOMIZATION_SETTINGS_META_KEY, getAgentCustomizationSettingsEnt
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { RootConfigState } from '../../common/state/protocol/state.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { buildDefaultChatUri, buildChatUri, buildSubagentSessionUri, ChatOriginKind, SessionStatus, type SessionSummary } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, buildChatUri, buildSubagentSessionUri, ChatOriginKind, ROOT_STATE_URI, SessionStatus, type SessionSummary } from '../../common/state/sessionState.js';
 import { AgentConfigurationService, seedMultipleChatProvidersFromEnvironment, getEffectiveWorkingDirectories, getSessionSummaryWorkingDirectories } from '../../node/agentConfigurationService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { ChatProvidersConfigKey, chatProvidersRootConfigSchema } from '../../common/agentHostChatProviders.js';
@@ -547,6 +547,38 @@ suite('AgentConfigurationService', () => {
 			noProxy: ['localhost'],
 		});
 		fs.rmSync(directory, { recursive: true, force: true });
+	});
+
+	test('keeps the values windows write for the whole host apart from the host defaults across a restart', async () => {
+		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-config-'));
+		const resource = URI.file(join(directory, 'agent-host-config.json'));
+		const persisted = { enabled: 'on', allowLocalNetwork: false };
+		try {
+			fs.writeFileSync(resource.fsPath, JSON.stringify({ sandbox: persisted }));
+			const start = () => {
+				const state = disposables.add(new AgentHostStateManager(new NullLogService()));
+				return { state, config: disposables.add(new AgentConfigurationService(state, new NullLogService(), resource)) };
+			};
+			const { state, config } = start();
+			const loaded = config.getRootConfigValues();
+			const rejected: string[] = [];
+			disposables.add(state.onDidRejectClientAction(event => rejected.push(event.origin!.clientId)));
+			state.dispatchClientAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { sandbox: { enabled: 'off' } } }, { clientId: 'old-window', clientSeq: 1 });
+			config.persistRootConfig();
+			await config.whenIdle();
+			const restarted = start().config.getRootConfigValues();
+			assert.deepStrictEqual({
+				advertised: !!state.rootState.config?.schema.properties.sandbox, rejected,
+				loaded: { sandbox: loaded.sandbox, defaults: loaded.sandboxDefaults },
+				restarted: { sandbox: restarted.sandbox, defaults: restarted.sandboxDefaults },
+			}, {
+				advertised: true, rejected: [],
+				loaded: { sandbox: persisted, defaults: undefined },
+				restarted: { sandbox: { enabled: 'off' }, defaults: undefined },
+			});
+		} finally {
+			fs.rmSync(directory, { recursive: true, force: true });
+		}
 	});
 
 	test('restores persisted platform root settings when the host restarts', async () => {

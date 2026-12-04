@@ -27,9 +27,9 @@ import { autorun, constObservable, observableValue } from '../../../../../../../
 import { isWeb } from '../../../../../../../../base/common/platform.js';
 import { DeferredPromise, timeout } from '../../../../../../../../base/common/async.js';
 import { URI } from '../../../../../../../../base/common/uri.js';
-import { mock, upcastPartial } from '../../../../../../../../base/test/common/mock.js';
+import { mock } from '../../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
-import { type IConfigurationChangeEvent, type IConfigurationOverrides, IConfigurationService, IConfigurationValue } from '../../../../../../../../platform/configuration/common/configuration.js';
+import { type IConfigurationOverrides, IConfigurationService, IConfigurationValue } from '../../../../../../../../platform/configuration/common/configuration.js';
 import { COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY, COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY, IManagedSettingsService, ManagedSettingsData } from '../../../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { TestInstantiationService } from '../../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ResolveSessionConfigResult, SessionConfigPropertySchema } from '../../../../../../../../platform/agentHost/common/state/protocol/commands.js';
@@ -423,6 +423,7 @@ suite('AgentHostPermissionPickerDelegate', () => {
 			const settingId = AgentSandboxSettingId.AgentSandboxEnabled;
 			const configuration = new TestConfigurationService({ [settingId]: 'on' });
 			const { delegate, provider } = setup(store, { ...makeActiveSession(), providerId }, 'autoApprove', () => pending.p, undefined, configuration);
+			provider.config!.values[SessionConfigKey.SandboxEnabled] = 'on';
 			provider.sandboxStates.set(SESSION_ID, false);
 			provider.pendingDevContainerDrafts.add(SESSION_ID);
 			provider.fireChange();
@@ -451,7 +452,7 @@ suite('AgentHostPermissionPickerDelegate', () => {
 				beforeSourceResolution: { setting: settingId, checked: true, confirmed: undefined },
 				beforeContainerResolution: { setting: settingId, checked: true, confirmed: undefined },
 				inherited: { setting: settingId, checked: true, confirmed: undefined },
-				choices: [true, false, true],
+				choices: [false, false, true],
 				source: { setting: settingId, checked: false, confirmed: false },
 				writes: [],
 			});
@@ -680,8 +681,8 @@ suite('AgentHostPermissionPickerDelegate', () => {
 		toggle.onChange(false);
 		onHide?.();
 		assert.deepStrictEqual({ beforeHostResolution, afterHostResolution, initial, enabled, disabled, managed, writes: provider.setCalls, global: configurationService.getValue(settingId), menuUpdates }, {
-			beforeHostResolution: { label: 'Allow all', sandboxIcon: true, accessibleSandboxed: true, toggleAvailable: true },
-			afterHostResolution: { label: 'Allow all', sandboxIcon: true, accessibleSandboxed: true, menuHides: 0 },
+			beforeHostResolution: { label: 'Allow all', sandboxIcon: false, accessibleSandboxed: false, toggleAvailable: true },
+			afterHostResolution: { label: 'Allow all', sandboxIcon: false, accessibleSandboxed: false, menuHides: 0 },
 			initial: { label: 'Allow all', sandboxIcon: false, accessibleSandboxed: false },
 			enabled: { label: 'Allow all', sandboxIcon: true, accessibleSandboxed: true },
 			disabled: { label: 'Allow all', sandboxIcon: false, accessibleSandboxed: false },
@@ -876,7 +877,7 @@ suite('AgentHostPermissionPickerDelegate', () => {
 		});
 	});
 
-	test('composer follows the checked permissions toggle across defaults, overrides, policy, and schema changes', async () => {
+	test('composer follows the checked permissions toggle across defaults, overrides, policy, and schema changes', () => {
 		const session = makeActiveSession();
 		const configuration = new TestConfigurationService();
 		store.add(configuration.onDidChangeConfigurationEmitter);
@@ -886,9 +887,8 @@ suite('AgentHostPermissionPickerDelegate', () => {
 		store.add(autorun(reader => values.push(sandbox.checked.read(reader))));
 		const pickerValues = [delegate.getSandboxToggle()?.checked];
 
-		const setting = AgentSandboxSettingId.AgentSandboxEnabled;
-		await configuration.setUserConfiguration(setting, 'on');
-		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === setting }));
+		provider.rootConfig = { schema: { type: 'object', properties: { sandboxDefaults: { type: 'object', title: 'Sandbox Defaults' } } }, values: { sandboxDefaults: { enabled: 'on' } } };
+		provider.fireRootChange();
 		pickerValues.push(delegate.getSandboxToggle()?.checked);
 		provider.config!.values[SessionConfigKey.SandboxEnabled] = 'off';
 		provider.fireChange();

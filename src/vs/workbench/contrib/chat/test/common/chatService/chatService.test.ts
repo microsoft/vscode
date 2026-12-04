@@ -703,6 +703,34 @@ suite('ChatService', () => {
 		assert.deepStrictEqual(accepted, [undefined, { kind: MessageKind.Agent }, { kind: MessageKind.Tool }]);
 	});
 
+	test('a local queued submission waits for provider settings; background messages do not refresh them', async () => {
+		const type = SessionType.AgentHostCopilot;
+		const sessions = new MockChatSessionsService();
+		const started = new DeferredPromise<void>();
+		const applied = new DeferredPromise<void>();
+		sessions.setContributions([{ type, name: 'Test', displayName: 'Test', description: '' }]);
+		testDisposables.add(sessions.registerChatSessionContentProvider(type, {
+			provideChatSessionContent: async sessionResource => ({
+				sessionResource, history: [], onWillDispose: Event.None, dispose() { },
+				prepareForUserQueue: () => { started.complete(); return applied.p; },
+			}),
+		}));
+		instantiationService.stub(IChatSessionsService, sessions);
+		const service = createChatService();
+		const resource = URI.from({ scheme: type, path: '/queued-settings' });
+		const model = await getOrRestoreModel(service, resource);
+		assert.ok(model);
+		const options = { queue: ChatRequestQueueKind.Queued, pauseQueue: true };
+		const background = await service.sendRequest(resource, 'background', { ...options, isSystemInitiated: true });
+		const queued = service.sendRequest(resource, 'queued', options);
+		await started.p;
+		const before = model.getPendingRequests().map(p => p.request.message.text);
+		await applied.complete();
+		assert.deepStrictEqual([background.kind, before, (await queued).kind, model.getPendingRequests().map(p => p.request.message.text)], [
+			'queued', ['background'], 'queued', ['background', 'queued'],
+		]);
+	});
+
 	async function createSurveySession(sessionType: string, provider?: string) {
 		const sessions = new MockChatSessionsService();
 		sessions.setContributions([{ type: sessionType, name: 'Test', displayName: 'Test', description: '', agentHostProviderId: provider }]);
