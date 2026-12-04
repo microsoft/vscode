@@ -9,7 +9,9 @@ import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
+import { basename } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
+import { isUUID } from '../../../../base/common/uuid.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { nullExtensionDescription } from '../../../services/extensions/common/extensions.js';
@@ -180,7 +182,7 @@ suite('ExtHostCustomEditors backups', () => {
 		});
 	});
 
-	test('does not reuse backup destinations after a document is reopened', async () => {
+	test('suggests a new UUID destination for every backup, also after reopening', async () => {
 		for (let i = 0; i < 2; i++) {
 			await editors.$createCustomDocument(resource, viewType, undefined, undefined, CancellationToken.None);
 			const backup = editors.$backup(resource, viewType, CancellationToken.None);
@@ -189,6 +191,8 @@ suite('ExtHostCustomEditors backups', () => {
 			await editors.$disposeCustomDocument(resource, viewType);
 		}
 
-		assert.notStrictEqual(backups[0].destination, backups[1].destination);
+		// A counter would restart in a new extension host and reuse the destination of a restored backup
+		const names = backups.map(backup => basename(URI.parse(backup.destination)));
+		assert.deepStrictEqual({ uuids: names.map(isUUID), distinct: names[0] !== names[1] }, { uuids: [true, true], distinct: true });
 	});
 });
