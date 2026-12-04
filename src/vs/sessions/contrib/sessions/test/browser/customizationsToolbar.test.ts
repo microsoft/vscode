@@ -70,6 +70,7 @@ import { SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsSidebarCust
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { IsPhoneLayoutContext, SessionIdContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../../../workbench/contrib/chat/common/constants.js';
+import { IActiveChatSessionService } from '../../../../../workbench/contrib/chat/common/activeChatSessionService.js';
 
 suite('Customizations toolbar', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -77,6 +78,7 @@ suite('Customizations toolbar', () => {
 
 	function telemetryInstantiationService(onActivation: () => void = () => { }) {
 		const instantiationService = workbenchInstantiationService({}, disposables);
+		instantiationService.stub(IActiveChatSessionService, { activeContext: constObservable(undefined) });
 		instantiationService.stubInstance(ChatCustomizationsTelemetry, new class extends mock<ChatCustomizationsTelemetry>() {
 			override logInteraction() { onActivation(); }
 		});
@@ -93,9 +95,11 @@ suite('Customizations toolbar', () => {
 		const targeted: (URI | undefined)[] = [];
 		const descriptor = upcastPartial<IHarnessDescriptor>({ id: 'copilot', label: 'Copilot', icon: Codicon.copilot });
 		const harnessService = new class extends mock<ICustomizationHarnessService>() {
+			override readonly activeSessionResource = constObservable(URI.parse('copilot:/session'));
 			override readonly activeHarness = constObservable('copilot');
 			override readonly availableHarnesses = constObservable([descriptor]);
 			override getActiveDescriptor() { return descriptor; }
+			override bindSession() { return toDisposable(() => { }); }
 		};
 		const workspaceService = new class extends mock<IAICustomizationWorkspaceService>() {
 			override readonly activeProjectLabel = constObservable('vscode');
@@ -165,6 +169,7 @@ suite('Customizations toolbar', () => {
 		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({ mainContainer: container }));
 		const discovery = new DeferredPromise<ICustomizationMigrationHint | undefined>();
 		const resource = URI.parse('copilot:/session');
+		instantiationService.stub(IActiveChatSessionService, { activeContext: constObservable({ sessionResource: resource }), getContext: target => ({ sessionResource: target }) });
 		instantiationService.stubInstance(ChatCustomizationsHover, {
 			getExplicitSessionResource: () => undefined,
 			getSessionResource: () => resource,
@@ -193,7 +198,7 @@ suite('Customizations toolbar', () => {
 
 		assert.deepStrictEqual({ descriptions, targeted, visibleShortcuts }, {
 			descriptions: ['(Copilot · vscode · Cloud)'],
-			targeted: [undefined],
+			targeted: [resource],
 			visibleShortcuts: [],
 		});
 	});
@@ -206,7 +211,7 @@ suite('Customizations toolbar', () => {
 			override readonly activeHarness = constObservable(descriptor.id);
 			override readonly availableHarnesses = constObservable([descriptor]);
 			override getActiveDescriptor() { return descriptor; }
-			override setActiveSession() { effects.push('harness'); }
+			override bindSession() { effects.push('harness'); return toDisposable(() => { }); }
 		}();
 		instantiationService.stub(ICustomizationHarnessService, harnessService);
 		instantiationService.stub(IFocusedSessionHostService, focusedSessionHostServiceOf(constObservable(undefined)));
@@ -610,7 +615,7 @@ suite('Customizations toolbar', () => {
 			runCount: 1,
 			activationCount: 1,
 			disabled: { state: 'true', label: 'Customization. Choose a workspace or a chat before managing customizations.' },
-			restored: { state: 'false', label: 'Customization' },
+			restored: { state: 'false', label: null },
 		});
 	});
 
