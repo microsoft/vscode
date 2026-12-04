@@ -817,8 +817,6 @@ export class InteractiveFlowchartController {
 
 		const pill = document.createElement('div');
 		pill.className = 'mme-edge-pill';
-		pill.style.left = `${screenPt.x - containerRect.left}px`;
-		pill.style.top = `${Math.max(8, screenPt.y - containerRect.top - 28)}px`;
 		pill.addEventListener('pointerdown', e => e.stopPropagation());
 
 		const addBtn = (text: string, title: string, active: boolean, onClick: () => void, danger = false) => {
@@ -866,6 +864,25 @@ export class InteractiveFlowchartController {
 		}
 
 		this._floatingLayer.appendChild(pill);
+
+		// Position above the edge midpoint when there is room, otherwise flip below so it is never clipped.
+		const margin = 4;
+		const gap = 14;
+		const pillW = pill.offsetWidth || 120;
+		const pillH = pill.offsetHeight || 28;
+		const relX = screenPt.x - containerRect.left;
+		const relY = screenPt.y - containerRect.top;
+		const viewW = Math.max(containerRect.width, document.documentElement.clientWidth);
+		const viewH = Math.max(containerRect.height, document.documentElement.clientHeight);
+		const clampedLeft = Math.max(margin + pillW / 2, Math.min(viewW - margin - pillW / 2, relX));
+		const aboveTop = relY - gap - pillH;
+		const belowTop = relY + gap;
+		const clampedTop = aboveTop >= margin
+			? aboveTop
+			: Math.min(Math.max(margin, belowTop), Math.max(margin, viewH - margin - pillH));
+		pill.style.left = `${Math.round(clampedLeft)}px`;
+		pill.style.top = `${Math.round(clampedTop)}px`;
+
 		this._actionPill = pill;
 	}
 
@@ -959,7 +976,7 @@ export class InteractiveFlowchartController {
 			}
 			.mme-edge-pill {
 				position: absolute;
-				transform: translate(-50%, -100%);
+				transform: translateX(-50%);
 				pointer-events: auto;
 				display: inline-flex;
 				align-items: center;
