@@ -36,15 +36,32 @@ export function resolveCustomEndpointUrl(url: string, apiType?: CustomEndpointAp
 		return url;
 	}
 
+	return `${toVersionedBaseUrl(url)}${customEndpointApiPath(apiType)}`;
+}
+
+/**
+ * The URL a Custom Endpoint group with a `url` lists its models from (`/models`
+ * on the same API base as {@link resolveCustomEndpointUrl}). A URL naming an API
+ * path is used as written for requests, so its models are listed next to that
+ * path, without adding a version segment.
+ */
+export function resolveCustomEndpointModelsUrl(url: string): string {
+	const apiPath = /\/(?:chat\/completions|responses|messages)(?:[/?#]|$)/.exec(url);
+	if (apiPath) {
+		return `${url.slice(0, apiPath.index)}/models`;
+	}
+	return `${toVersionedBaseUrl(url)}/models`;
+}
+
+/** A base URL without a trailing slash, with `/v1` added unless it already ends in a version segment. */
+function toVersionedBaseUrl(url: string): string {
 	if (url.endsWith('/')) {
 		url = url.slice(0, -1);
 	}
-
-	const apiPath = customEndpointApiPath(apiType);
 	if (/\/v\d+$/.test(url)) {
-		return `${url}${apiPath}`;
+		return url;
 	}
-	return `${url}/v1${apiPath}`;
+	return `${url}/v1`;
 }
 
 function customEndpointApiPath(apiType: CustomEndpointApiType | undefined): string {
