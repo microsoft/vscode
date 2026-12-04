@@ -909,12 +909,13 @@ suite('ChatInputModelSelectionController', () => {
 		controller.syncFromConversationState(inherited, undefined, 'test', 'chat:one');
 		controller.applyConfiguredDefault();
 		const firstRequestOn = controller.currentModel.get()?.identifier;
-		// The conversation now has history, the setting names another model, and its model leaves.
+		// The conversation now has history, the setting names another model, and both earlier models leave.
 		state.isEmpty = false;
 		state.configuredModel = laterConfigured.metadata.id;
+		state.models = [laterConfigured];
+		modelChanges.fire('both-gone');
 		state.models = [inherited, laterConfigured];
-		modelChanges.fire('configured-gone');
-		modelChanges.fire('later-refresh');
+		modelChanges.fire('inherited-back');
 
 		assert.deepStrictEqual({ firstRequestOn, current: controller.currentModel.get()?.identifier, reason: controller.selectionReason }, {
 			firstRequestOn: configured.identifier,
