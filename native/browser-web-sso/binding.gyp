@@ -32,7 +32,7 @@
 					"xcode_settings": {
 						"CLANG_CXX_LANGUAGE_STANDARD": "c++20",
 						"CLANG_ENABLE_OBJC_ARC": "YES",
-						"MACOSX_DEPLOYMENT_TARGET": "11.0",
+						"MACOSX_DEPLOYMENT_TARGET": "12.0",
 						"OTHER_CFLAGS": [
 							"-fstack-protector-strong"
 						]
