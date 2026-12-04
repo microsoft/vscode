@@ -436,12 +436,6 @@ export class IconSelectBox extends Disposable {
 		this.focusIcon(Math.max(0, this.renderedIcons.findIndex(item => getItemId(item) === this.currentIconId)));
 	}
 
-	/** Focuses the options, with the current option, or else the first option, as the active option. */
-	focusOptions(): void {
-		this.iconsContainer?.focus();
-		this.focusIcon(Math.max(0, this.renderedIcons.findIndex(item => getItemId(item) === this.currentIconId)));
-	}
-
 	focusNext(): void {
 		this.focusIcon(this.focusedItemIndex + 1);
 	}

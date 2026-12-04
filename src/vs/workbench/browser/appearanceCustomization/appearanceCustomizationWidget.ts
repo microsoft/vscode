@@ -506,39 +506,35 @@ class AppearanceIconSearch extends Disposable {
 
 	/**
 	 * One emoji entered in the search, as an operating system emoji picker or a paste inserts it, is applied at once,
-	 * even after typed search text. The search clears and focus moves to the grid, where the emoji is now the current
-	 * option, so the picker closes while the menu stays open.
+	 * even after typed search text. The search then clears and keeps focus, with the emoji as its active option, so an
+	 * emoji picker that stays open, as the Windows one does, inserts each further emoji into it; the last one wins.
 	 *
-	 * An emoji picker may insert through a composition that stays open while the picker does, so its emoji applies as
-	 * soon as the composition holds it. An input method's own script is still converting, perhaps to an emoji among its
-	 * candidates, and is judged only when the composition ends.
+	 * An emoji picker may insert through a composition, so its emoji applies as soon as the composition holds it, and
+	 * the search clears when the composition ends: changing the text during a composition can lose the next insertion.
+	 * An input method's own script is still converting, perhaps to an emoji among its candidates, and is judged only
+	 * when the composition ends.
 	 */
 	private listenForEmoji(): void {
 		const search = this.picker.searchBox;
 		const hasNonAscii = (text: string) => [...text].some(character => character.codePointAt(0)! > 0x7f);
-		let applying = false;
-		const apply = (inserted: string | null | undefined) => {
-			if (applying) {
-				return;
-			}
+		/** Applies the emoji the search holds, if any, and returns whether it holds one. */
+		const apply = (inserted: string | null | undefined): boolean => {
 			// Inserted text still in the search is judged on its own, so earlier typing does not hide an emoji
 			const emoji = (inserted && search.value.includes(inserted) ? toSingleEmoji(inserted) : undefined) ?? toSingleEmoji(search.value);
 			// Digits, # and * are emoji characters too, but typed bare they are a search
 			if (!emoji || !hasNonAscii(emoji)) {
-				return;
+				return false;
 			}
-			this.model.apply({ icon: emoji });
-			applying = true;
-			try {
-				search.value = '';
-				// Leaving the search ends an open composition, which may commit the emoji into it again
-				this.picker.focusOptions();
-			} finally {
-				applying = false;
+			if (this.model.icon !== emoji) {
+				this.model.apply({ icon: emoji });
+				// Focus stays in the search, so nothing else says the icon changed
+				status(localize('emojiApplied', "Icon set to {0}", emoji));
 			}
-			if (toSingleEmoji(search.value) === emoji) {
-				search.value = '';
-			}
+			return true;
+		};
+		const clear = () => {
+			search.value = '';
+			this.picker.focus();
 		};
 		let composition: { converting: boolean } | undefined;
 		this._register(dom.addDisposableListener(search.inputElement, 'compositionstart', () => { composition = { converting: false }; }));
@@ -550,10 +546,16 @@ class AppearanceIconSearch extends Disposable {
 		}));
 		this._register(dom.addDisposableListener(search.inputElement, 'compositionend', (e: CompositionEvent) => {
 			composition = undefined;
-			apply(e.data);
+			if (apply(e.data)) {
+				clear();
+			}
 		}));
 		this._register(dom.addDisposableListener(search.inputElement, dom.EventType.INPUT, e => {
-			if (!composition?.converting) {
+			if (!composition) {
+				if (apply((e as InputEvent).data)) {
+					clear();
+				}
+			} else if (!composition.converting) {
 				apply((e as InputEvent).data);
 			}
 		}));

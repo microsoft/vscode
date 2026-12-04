@@ -539,12 +539,11 @@ suite('AppearanceCustomization', () => {
 		assert.deepStrictEqual({ searched, cleared, applied }, { searched: { ...opened }, cleared: { ...opened }, applied: { ...opened } });
 	});
 
-	test('one emoji entered in the search applies at once, clears the search and moves focus to the grid with the menu open', () => {
+	test('one emoji entered in the search applies at once and clears the search, which keeps focus with the emoji active, with the menu open', () => {
 		const { openMenu, query, queryAll, panel, patches } = setup();
 		const menu = openMenu();
 		menu.trigger(1);
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
-		const grid = query('.icon-select-icons-container')!;
 		const first = () => queryAll('.icon-select-icons-container [role="option"]')[0];
 		input.focus();
 		// Searches, including bare digits, which are emoji characters too, are not applied
@@ -552,17 +551,48 @@ suite('AppearanceCustomization', () => {
 		type(input, '1');
 		const searched = { patches: patches.length, value: input.value };
 		type(input, ' 🚀 ');
-		const applied = { open: panel()?.dataset.appearanceProperty, value: input.value, gridFocused: dom.getActiveElement() === grid, first: first().ariaLabel, current: first().getAttribute('aria-current') };
+		const applied = { open: panel()?.dataset.appearanceProperty, value: input.value, searchFocused: dom.getActiveElement() === input, first: first().ariaLabel, current: first().getAttribute('aria-current'), active: input.getAttribute('aria-activedescendant') === first().id };
 		// Without its presentation selector, an emoji is still recognized and applied fully qualified
-		input.focus();
 		type(input, '❤');
-		const unqualified = { value: input.value, gridFocused: dom.getActiveElement() === grid };
+		const unqualified = { value: input.value, searchFocused: dom.getActiveElement() === input };
 		menu.dispose();
 		assert.deepStrictEqual({ searched, applied, unqualified, patches }, {
 			searched: { patches: 0, value: '1' },
-			applied: { open: 'icon', value: '', gridFocused: true, first: 'Emoji: 🚀', current: 'true' },
-			unqualified: { value: '', gridFocused: true },
+			applied: { open: 'icon', value: '', searchFocused: true, first: 'Emoji: 🚀', current: 'true', active: true },
+			unqualified: { value: '', searchFocused: true },
 			patches: [{ icon: '🚀' }, { icon: '❤\uFE0F' }],
+		});
+	});
+
+	test('every emoji a picker that stays open inserts is applied, the last one winning, with the search kept focused and empty', () => {
+		const { openMenu, query, panel, patches } = setup();
+		const menu = openMenu();
+		menu.trigger(1);
+		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
+		input.focus();
+		const searchState = () => ({ value: input.value, searchFocused: dom.getActiveElement() === input });
+		const compose = (emoji: string) => {
+			input.dispatchEvent(new CompositionEvent('compositionstart'));
+			input.dispatchEvent(new CompositionEvent('compositionupdate', { data: emoji }));
+			input.value = emoji;
+			input.dispatchEvent(new InputEvent('input', { data: emoji, inputType: 'insertCompositionText', isComposing: true, bubbles: true }));
+			input.dispatchEvent(new CompositionEvent('compositionend', { data: emoji }));
+			return searchState();
+		};
+		const insert = (emoji: string) => {
+			input.value = emoji;
+			input.dispatchEvent(new InputEvent('input', { data: emoji, inputType: 'insertText', bubbles: true }));
+			return searchState();
+		};
+		// Picking the current emoji again changes nothing
+		const picks = [compose('🚀'), compose('🎉'), insert('🍕'), compose('🍕')];
+		const open = !!panel();
+		menu.dispose();
+		const kept = { value: '', searchFocused: true };
+		assert.deepStrictEqual({ picks, open, patches }, {
+			picks: [kept, kept, kept, kept],
+			open: true,
+			patches: [{ icon: '🚀' }, { icon: '🎉' }, { icon: '🍕' }],
 		});
 	});
 
@@ -590,12 +620,11 @@ suite('AppearanceCustomization', () => {
 		});
 	});
 
-	test('an emoji picker composing its emoji, after any keyword it searched for, applies it without waiting for the composition to end', () => {
+	test('an emoji picker composing its emoji, after any keyword it searched for, applies it at once, and the search clears when the composition ends', () => {
 		const { openMenu, query, panel, patches } = setup();
 		const menu = openMenu();
 		menu.trigger(1);
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
-		const grid = query('.icon-select-icons-container')!;
 		input.focus();
 		input.dispatchEvent(new CompositionEvent('compositionstart'));
 		input.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'rock' }));
@@ -603,16 +632,15 @@ suite('AppearanceCustomization', () => {
 		const searching = { patches: patches.length, value: input.value };
 		input.dispatchEvent(new CompositionEvent('compositionupdate', { data: '🚀' }));
 		type(input, '🚀');
-		const picked = { open: !!panel(), value: input.value, gridFocused: dom.getActiveElement() === grid };
-		// A composition ending later, even with the emoji committed again, applies nothing more
-		input.value = '🚀';
+		// The composition's text is left alone until it ends
+		const picked = { open: !!panel(), value: input.value, searchFocused: dom.getActiveElement() === input };
 		input.dispatchEvent(new CompositionEvent('compositionend', { data: '🚀' }));
-		const ended = { open: !!panel(), value: input.value };
+		const ended = { open: !!panel(), value: input.value, searchFocused: dom.getActiveElement() === input };
 		menu.dispose();
 		assert.deepStrictEqual({ searching, picked, ended, patches }, {
 			searching: { patches: 0, value: 'rock' },
-			picked: { open: true, value: '', gridFocused: true },
-			ended: { open: true, value: '' },
+			picked: { open: true, value: '🚀', searchFocused: true },
+			ended: { open: true, value: '', searchFocused: true },
 			patches: [{ icon: '🚀' }],
 		});
 	});
@@ -646,14 +674,19 @@ suite('AppearanceCustomization', () => {
 		targetWindow.dispatchEvent(new FocusEvent('blur'));
 		const afterBlur = !!panel();
 		type(input, '🎉');
-		const afterEmoji = { open: !!panel(), value: input.value, gridFocused: dom.getActiveElement() === query('.icon-select-icons-container') };
+		const afterEmoji = { open: !!panel(), value: input.value, searchFocused: dom.getActiveElement() === input };
+		// The picker can still insert into the search after taking window focus again
+		targetWindow.dispatchEvent(new FocusEvent('blur'));
+		const afterSecondBlur = !!panel();
 		// Outside the search, losing window focus closes the panel as it closes a menu
+		query('.icon-select-icons-container')!.focus();
 		targetWindow.dispatchEvent(new FocusEvent('blur'));
 		const closed = { open: !!panel(), summaries: summaries.length };
 		opened.dispose();
-		assert.deepStrictEqual({ searchFocused, afterBlur, afterEmoji, closed, patches }, {
+		assert.deepStrictEqual({ searchFocused, afterBlur, afterEmoji, afterSecondBlur, closed, patches }, {
 			searchFocused: true, afterBlur: true,
-			afterEmoji: { open: true, value: '', gridFocused: true },
+			afterEmoji: { open: true, value: '', searchFocused: true },
+			afterSecondBlur: true,
 			closed: { open: false, summaries: 1 }, patches: [{ icon: '🎉' }],
 		});
 	});
