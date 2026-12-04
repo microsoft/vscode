@@ -955,7 +955,7 @@ export class AutomationHistorySection extends Disposable {
 
 	private async openRunSession(resource: URI): Promise<void> {
 		try {
-			const resolved = this.sessionsManagementService.getSession(resource) ? resource : await this.sessionsManagementService.resolveSessionResource(resource, 'open');
+			const resolved = await this.sessionsManagementService.resolveSessionResource(resource, 'automationHistory');
 			if (!this.sessionsManagementService.getSession(resolved)) {
 				throw new Error(localize('automationRunSessionUnavailable', "The cloud session is not available yet. Try again or open it on GitHub."));
 			}

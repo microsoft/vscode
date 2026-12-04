@@ -144,7 +144,7 @@ import { getInlineRequestAttachments, recoverAttachmentMentions } from '../../co
 import { ChatEditorOptions } from './chatOptions.js';
 import { ChatInputNotificationWidget } from './input/chatInputNotificationWidget.js';
 import { ChatCodeBlockContentProvider, CodeBlockPart } from './chatContentParts/codeBlockPart.js';
-import { autorun, autorunPerKeyedItem, autorunSelfDisposable, constObservable, derived, IObservable, observableFromEvent, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, autorunHandleChanges, autorunPerKeyedItem, autorunSelfDisposable, constObservable, derived, IObservable, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
@@ -1470,7 +1470,30 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		store.add(toDisposable(() => this.clearStickyProgress()));
 		store.add(Event.once(viewModel.onDidDisposeModel)(() => store.dispose()));
 		const changed = observableSignalFromEvent(this, Event.any(viewModel.onDidChange, this.configService.onDidChangeConfiguration));
-		store.add(autorun(reader => {
+		const coalescedChange = observableSignal(this);
+		let hasPendingChange = false;
+		store.add(autorunHandleChanges({
+			changeTracker: {
+				createChangeSummary: () => undefined,
+				// A response can change many times in one task, and each update reads all of its parts.
+				handleChange: context => {
+					if (context.didChange(coalescedChange) || this.getStickyProgressResponse() !== this.stickyProgressResponse) {
+						return true;
+					}
+					if (!hasPendingChange) {
+						hasPendingChange = true;
+						queueMicrotask(() => {
+							hasPendingChange = false;
+							if (!store.isDisposed) {
+								coalescedChange.trigger(undefined);
+							}
+						});
+					}
+					return false;
+				},
+			},
+		}, reader => {
+			coalescedChange.read(reader);
 			changed.read(reader);
 			const response = viewModel.getItems().findLast(isResponseVM);
 			response?.model.isIncomplete.read(reader);
@@ -1489,10 +1512,16 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			&& this.configService.getValue<boolean>(ChatConfiguration.ProgressBorder) !== true;
 	}
 
+	/** The response whose working progress stays visible while scrolling: the latest one, while it is in progress. */
+	private getStickyProgressResponse(): IChatResponseViewModel | undefined {
+		const response = this.viewModel?.getItems().findLast(isResponseVM);
+		return response && !response.isComplete && !response.isCanceled && this.isStickyProgressEnabled() ? response : undefined;
+	}
+
 	private updateStickyProgressContent(): void {
 		const container = this.stickyProgressContainer;
-		const response = this.viewModel?.getItems().findLast(isResponseVM);
-		if (this._store.isDisposed || !container || !response || response.isComplete || response.isCanceled || !this.isStickyProgressEnabled()) {
+		const response = this.getStickyProgressResponse();
+		if (this._store.isDisposed || !container || !response) {
 			this.clearStickyProgress();
 			return;
 		}

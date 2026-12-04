@@ -36,6 +36,7 @@ import { getComputerUseActivationAnswers, withComputerUseActivationCard, withCom
 import { createShellAuthenticationRequest } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
 import { ConfirmationOptionKind, McpAuthRequiredReason } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostResourceUriMapper, toAgentHostContentUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { DebugPausedLocationNoteDisplayKind, DebugSessionAttachmentDisplayKind, DebugSessionConsoleAttachmentDisplayKind, DebugVariableAttachmentDisplayKind, toDebugSessionAttachmentMeta, toDebugVariableAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { parseWorkPresentation } from '../../../../../../platform/agentHost/common/workPresentation.js';
 import { buildSubagentChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, createErrorResponsePart, MessageAttachmentKind, MessageKind, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolCallConfirmationReason, ToolResultContentType, TurnState, ResponsePartKind, readUsageInfoMeta, withMessageHiddenFromTranscript, withMessageRequestHiddenFromTranscript, withMessageSystemInitiatedLabel, type ActiveTurn, type ChatInputAnswer, type ICompletedToolCall, type ToolCallPendingConfirmationState, type ToolCallRunningState, type Turn, type ToolCallResponsePart, ToolCallCancellationReason, type Message, type ToolResultContent } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -601,6 +602,152 @@ suite('stateToProgressAdapter', () => {
 		assert.deepStrictEqual(restored?.map(({ kind, name, value }) => ({ kind, name, value })), [
 			{ kind: 'generic', name: 'notes.bin', value: 'not base64' },
 			{ kind: 'generic', name: 'screenshot.png', value: 'screenshot.png' },
+		]);
+	});
+
+	test('restores debug session, console, paused-location note, and distinct debug variables', () => {
+		const sessionMeta = toDebugSessionAttachmentMeta({
+			debugSessionId: 'debug-1',
+			sessionType: 'node',
+			sessionState: 'stopped',
+			requestType: 'launch',
+			hasConsoleOutput: true,
+		});
+		const variableMeta = toDebugVariableAttachmentMeta({
+			id: 'debug-variable:scope-1',
+			expression: 'count',
+			value: '42',
+			type: 'number',
+		});
+
+		const restored = messageAttachmentsToVariableData([
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'Launch Server',
+				displayKind: DebugSessionAttachmentDisplayKind,
+				modelRepresentation: 'Debug session "Launch Server" (id: debug-1, type: node, request: launch, state: stopped)',
+				_meta: sessionMeta,
+			},
+			{
+				type: MessageAttachmentKind.Resource,
+				uri: URI.file('/session/attachments/console.log').toString(),
+				label: 'Launch Server debug-console.log',
+				displayKind: DebugSessionConsoleAttachmentDisplayKind,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'Replay Session',
+				displayKind: DebugSessionAttachmentDisplayKind,
+				modelRepresentation: 'Debug session "Replay Session" (id: debug-2, type: python, state: running)',
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'count',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "count" of type number with value: 42',
+				_meta: variableMeta,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'count',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "count" with value: 7',
+				_meta: toDebugVariableAttachmentMeta({ id: 'debug-variable:scope-2', expression: 'count', value: '7' }),
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'replayedVar',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "replayedVar" with value: ok',
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'app.ts',
+				displayKind: DebugPausedLocationNoteDisplayKind,
+				modelRepresentation: 'The debugger is currently paused at this location: /workspace/app.ts:10',
+			},
+		], 'local')?.variables;
+
+		assert.deepStrictEqual(restored?.map(v => ({
+			kind: v.kind,
+			id: v.id.startsWith('debug-paused-location-note:') ? 'debug-paused-location-note' : v.kind === 'debugVariable' && v.name === 'replayedVar' ? 'legacy-variable' : v.id,
+			name: v.name,
+			value: URI.isUri(v.value) ? v.value.toString() : v.value,
+			debugSessionId: v.kind === 'debugSession' ? v.debugSessionId : undefined,
+			sessionType: v.kind === 'debugSession' ? v.sessionType : undefined,
+			expression: v.kind === 'debugVariable' ? v.expression : undefined,
+			type: v.kind === 'debugVariable' ? v.type : undefined,
+		})), [
+			{
+				kind: 'debugSession',
+				id: 'debug-session:debug-1',
+				name: 'Launch Server',
+				value: 'Debug session "Launch Server" (id: debug-1, type: node, request: launch, state: stopped)',
+				debugSessionId: 'debug-1',
+				sessionType: 'node',
+				expression: undefined,
+				type: undefined,
+			},
+			{
+				kind: 'file',
+				id: URI.file('/session/attachments/console.log').toString(),
+				name: 'Launch Server debug-console.log',
+				value: URI.file('/session/attachments/console.log').toString(),
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: undefined,
+				type: undefined,
+			},
+			{
+				kind: 'debugSession',
+				id: 'debug-session:Replay Session',
+				name: 'Replay Session',
+				value: 'Debug session "Replay Session" (id: debug-2, type: python, state: running)',
+				debugSessionId: '',
+				sessionType: 'debug',
+				expression: undefined,
+				type: undefined,
+			},
+			{
+				kind: 'debugVariable',
+				id: 'debug-variable:scope-1',
+				name: 'count',
+				value: '42',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: 'count',
+				type: 'number',
+			},
+			{
+				kind: 'debugVariable',
+				id: 'debug-variable:scope-2',
+				name: 'count',
+				value: '7',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: 'count',
+				type: undefined,
+			},
+			{
+				kind: 'debugVariable',
+				id: 'legacy-variable',
+				name: 'replayedVar',
+				value: 'Debug variable "replayedVar" with value: ok',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: 'replayedVar',
+				type: undefined,
+			},
+			{
+				kind: 'generic',
+				id: 'debug-paused-location-note',
+				name: 'app.ts',
+				value: 'The debugger is currently paused at this location: /workspace/app.ts:10',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: undefined,
+				type: undefined,
+			},
 		]);
 	});
 
@@ -1751,11 +1898,10 @@ suite('stateToProgressAdapter', () => {
 		});
 
 		test('restores the Auto selection reason with the routing part', () => {
-			const reason = 'Auto selected gpt-5.4-mini to prioritize cost efficiency, alongside model fit for this task.';
 			const turn = createTurn({
 				usage: {
 					model: 'gpt-5.4-mini',
-					_meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: reason } },
+					_meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: 'Auto selected gpt-5.4-mini to prioritize cost efficiency, alongside model fit for this task.' } },
 				},
 			});
 			const lookup = makeLookup('agent-host-copilot:', { 'gpt-5.4-mini': 'GPT-5.4 mini' });
@@ -1766,8 +1912,25 @@ suite('stateToProgressAdapter', () => {
 			if (response.type !== 'response') { return; }
 
 			assert.deepStrictEqual(response.parts, [
-				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason } },
+				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason: 'Auto selected GPT-5.4 mini to prioritize cost efficiency, alongside model fit for this task.' } },
 			]);
+		});
+
+		test('the Auto selection reason names the model it picked by its display name', () => {
+			const reasonFor = (chosenModel: string, name: string | undefined, selectionReason: string) =>
+				usageInfoToAutoModeResolution({ model: chosenModel, _meta: { autoModeResolved: { chosenModel, selectionReason } } }, name)?.resolved?.reason;
+
+			assert.deepStrictEqual({
+				endsTheSentence: reasonFor('gpt-6.1-terra', 'GPT-6.1 Terra', 'Copilot Fusion selected gpt-6.1-terra.'),
+				besideLongerIds: reasonFor('gpt-5', 'GPT-5', 'Auto selected gpt-5 over gpt-5-mini and gpt-5.4 for its fit.'),
+				alreadyNamed: reasonFor('o3', 'OpenAI/o3', 'Auto selected OpenAI/o3 for its fit.'),
+				unknownModel: reasonFor('raptor-mini', undefined, 'Auto selected raptor-mini for its fit.'),
+			}, {
+				endsTheSentence: 'Copilot Fusion selected GPT-6.1 Terra.',
+				besideLongerIds: 'Auto selected GPT-5 over gpt-5-mini and gpt-5.4 for its fit.',
+				alreadyNamed: 'Auto selected OpenAI/o3 for its fit.',
+				unknownModel: 'Auto selected raptor-mini for its fit.',
+			});
 		});
 
 		test('drops a routing part that never resolved from restored history', () => {

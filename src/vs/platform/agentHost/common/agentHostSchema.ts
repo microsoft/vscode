@@ -1272,7 +1272,7 @@ export const platformRootSchema = createSchema({
 	[ModelRouterEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.modelRouterEnabled.title', "Model Routers"),
-		description: localize('agentHost.config.modelRouterEnabled.description', "Whether model routers from ~/.agents/model-routers are offered as Copilot models."),
+		description: localize('agentHost.config.modelRouterEnabled.description', "Whether model routers are offered as Copilot models: the routers in ~/.agents/model-routers and ~/.copilot/model-routers, and the routers that clients register."),
 		default: false,
 	}),
 	[ModelRouterDecisionModelConfigKey]: schemaProperty<string>({

@@ -5,6 +5,7 @@
 
 import { Emitter, type Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, toDisposable, type IDisposable } from '../../../base/common/lifecycle.js';
+import type { URI } from '../../../base/common/uri.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import type { IAgentHostMcpAuthenticationRequest, IAgentHostWorkspaceTrustRequest } from '../common/agentHostExtensionProtocol.js';
 import { AgentHostClientConnectionKind } from '../common/agentHostTelemetry.js';
@@ -47,6 +48,8 @@ export interface IAgentHostClientConnectionSource {
 	requestWorkspaceTrust(clientId: string, request: IAgentHostWorkspaceTrustRequest): Promise<boolean>;
 	/** Requests silent MCP authentication from connected clients. */
 	requestMcpAuthentication(request: IAgentHostMcpAuthenticationRequest): Promise<boolean>;
+	/** The folders on this host that the client recently used, most recent first; none when it doesn't report them. */
+	listRecentFolders?(clientId: string): Promise<readonly URI[]>;
 }
 
 export const IAgentHostClientConnectionService = createDecorator<IAgentHostClientConnectionService>('agentHostClientConnectionService');
@@ -73,6 +76,11 @@ export interface IAgentHostClientConnectionService {
 	requestWorkspaceTrust(clientId: string, request: IAgentHostWorkspaceTrustRequest): Promise<boolean>;
 	/** Requests silent MCP authentication, stopping at the first successful source. */
 	requestMcpAuthentication(request: IAgentHostMcpAuthenticationRequest): Promise<boolean>;
+	/**
+	 * The folders on this host that the connected client recently used, most recent first. Empty when the client is not
+	 * connected or doesn't report them.
+	 */
+	listRecentFolders(clientId: string): Promise<readonly URI[]>;
 }
 
 export class AgentHostClientConnectionService extends Disposable implements IAgentHostClientConnectionService {
@@ -211,5 +219,14 @@ export class AgentHostClientConnectionService extends Disposable implements IAge
 			}
 		}
 		return Promise.reject(new Error(`Cannot request workspace trust because client ${clientId} is not connected.`));
+	}
+
+	async listRecentFolders(clientId: string): Promise<readonly URI[]> {
+		for (const source of this._sources) {
+			if (source.isClientConnected(clientId)) {
+				return await source.listRecentFolders?.(clientId) ?? [];
+			}
+		}
+		return [];
 	}
 }

@@ -29,7 +29,9 @@ export type ClientForwardingDescription = ValidatorType<typeof describeClientFor
 
 /**
  * Host → client: connects one of the client's agents for connection `connection` to the host's socket, numbered by the
- * host. The request succeeds once the client is connected; the host sends data only after that.
+ * host. The request succeeds once the client is connected; the host sends data only after that. The message of a failure
+ * names the Node.js error code like Node.js's own, e.g., `connect ECONNREFUSED 127.0.0.1:50123`, and starts with `ENOENT`
+ * when the client has no such agent, so the host can report why connecting failed.
  */
 export const OpenClientForwardingExtensionMethod = 'vscode/forwarding/open';
 export const openClientForwardingParamsValidator = vObj({ connection: vNumber(), socket: clientForwardingSocketValidator });
@@ -42,7 +44,10 @@ export const clientForwardingDataParamsValidator = vObj({ connection: vNumber(),
 export const ClientForwardingCloseNotification = 'vscode/forwarding/close';
 export const clientForwardingCloseParamsValidator = vObj({ connection: vNumber() });
 
-/** Host → client: a Git credential helper operation, answered with the client's Git credentials like a helper's output. */
+/**
+ * Host → client: a Git credential helper operation, answered with the client's Git credentials like a helper's output.
+ * The message of a failure starts with `ENOENT` when the client has no Git.
+ */
 export const ClientGitCredentialExtensionMethod = 'vscode/forwarding/gitCredential';
 export const clientGitCredentialOperationValidator = vEnum('get', 'store', 'erase');
 export type ClientGitCredentialOperation = ValidatorType<typeof clientGitCredentialOperationValidator>;
