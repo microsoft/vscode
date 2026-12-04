@@ -26,7 +26,7 @@ import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
-import { ConnectionModelSourceRegistrar, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
+import { ConnectionModelSourceRegistrar, type IConnectionModelSourceUpdate, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
 
 /** Starts the registration ID of a model router that a window registers with agent hosts. */
 const MODEL_ROUTER_MODEL_SOURCE_ID_PREFIX = 'vscode.model-router/';
@@ -110,6 +110,8 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
 	 * The host has no source to remove yet, so each is removed once the host publishes it.
 	 */
 	private readonly _lateRemovals = new Map<string, number>();
+	/** Whether the routers to register are not known for now: nothing is registered or removed meanwhile. */
+	private _paused = true;
 
 	constructor(readonly connection: IAgentConnection, logService: ILogService) {
 		super(connection, modelRouterModelSourceFormat, logService);
@@ -125,6 +127,11 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
 				wasAvailable = isAvailable;
 			}));
 		}
+	}
+
+	override update(update: IConnectionModelSourceUpdate<IModelRouterModelSource>): void {
+		this._paused = update.sources === undefined;
+		super.update(update);
 	}
 
 	protected override _onWillRegister(id: string): void {
@@ -143,6 +150,9 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
 	}
 
 	protected override _onDidSync(desired: ReadonlyMap<string, IDesiredModelSource<IModelRouterModelSource>>, current: ReadonlyMap<string, ModelSource>): void {
+		if (this._paused) {
+			return;
+		}
 		for (const [id, until] of [...this._lateRemovals]) {
 			if (desired.has(id) || Date.now() > until) {
 				// The user added the router back, or the registration never arrived.

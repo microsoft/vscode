@@ -918,18 +918,23 @@ suite('AgentHostModelRouterRegistrar', () => {
 		});
 	}));
 
-	test('removes a router the user deleted while its registration was under way, once the host publishes it', () => runWithFakedTimers({ startTime: 0 }, async () => {
-		const { connection, fileService, start, requests, sources } = await createRouterRegistrar({ publishAfterConfirming: true });
+	test('removes a router the user deleted while its registration was under way, once the host publishes it and is connected', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const { connection, fileService, start, setConnected, requests, sources } = await createRouterRegistrar({ publishAfterConfirming: true });
 		await start();
 		await fileService.del(joinPath(folder, 'daily.model-router.yaml'));
 		await settle();
 		const beforePublication = { requests: requests().length, sources: sources() };
+		setConnected(false);
 		connection.publishPending();
 		await settle();
+		const whileReconnecting = requests().length;
+		setConnected(true);
+		await settle();
 
-		assert.deepStrictEqual({ beforePublication, requests: requests(), sources: sources() }, {
+		assert.deepStrictEqual({ beforePublication, whileReconnecting, requests: requests(), sources: sources() }, {
 			// The host has nothing to remove yet.
 			beforePublication: { requests: 1, sources: [] },
+			whileReconnecting: 1,
 			requests: [`register ${DAILY_ID}: Plan first.`, `remove ${DAILY_ID}`],
 			sources: [],
 		});
