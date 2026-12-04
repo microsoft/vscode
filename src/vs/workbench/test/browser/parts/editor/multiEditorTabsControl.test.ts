@@ -1621,6 +1621,47 @@ suite('MultiEditorTabsControl', () => {
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, wrapped: true, contained: true, trimmed: true, ellipsis: 'ellipsis' })));
 	});
 
+	test('wrapped Legacy Fit rows preserve compact and shrink pinned tab widths', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		root.classList.remove('modern-ui-tabs', 'modern-ui-connected-editor-tabs');
+		const editors = openNamedEditors(['pinned-a.ts', 'pinned-b.ts', 'pinned-c.ts', 'unpinned.ts']);
+		control.dispose();
+		container.replaceChildren();
+		for (const editor of editors.slice(0, 3)) {
+			model.stick(editor);
+		}
+		const results = [];
+		for (const pinnedTabSizing of ['compact', 'shrink'] as const) {
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing: 'fit', pinnedTabSizing, pinnedTabsOnSeparateRow: true, wrapTabs: true, editorActionsLocation: 'hidden' };
+			const multiRowControl = disposables.add(instantiationService.createInstance(MultiRowEditorControl, container, editorPartsView, groupsView, groupView, model, undefined, false, false));
+			multiRowControl.updateOptions(oldOptions, partOptions);
+			multiRowControl.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+			await layoutConnectedGroup(group, pinnedTabSizing === 'compact' ? 110 : 230, multiRowControl);
+			const bar = container.querySelector<HTMLElement>('.tabs-and-actions-container')!;
+			const tabs = Array.from(bar.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+			const stickyClass = pinnedTabSizing === 'compact' ? 'sticky-compact' : 'sticky-shrink';
+			const rowEndTabs = tabs.filter(tab => tab.classList.contains(stickyClass) && tab.classList.contains('last-in-row') && !!tab.nextElementSibling);
+			results.push({
+				pinnedTabSizing,
+				wrapped: bar.classList.contains('wrapping'),
+				rowEndWidths: rowEndTabs.map(tab => tab.getBoundingClientRect().width),
+			});
+			multiRowControl.dispose();
+			container.replaceChildren();
+		}
+		assert.deepStrictEqual(results.map(result => ({
+			pinnedTabSizing: result.pinnedTabSizing,
+			wrapped: result.wrapped,
+			hasRowEndTab: result.rowEndWidths.length > 0,
+			rowEndWidthsWithinLimit: result.rowEndWidths.every(width => width <= (result.pinnedTabSizing === 'compact' ? 38 : 80)),
+		})), [
+			{ pinnedTabSizing: 'compact', wrapped: true, hasRowEndTab: true, rowEndWidthsWithinLimit: true },
+			{ pinnedTabSizing: 'shrink', wrapped: true, hasRowEndTab: true, rowEndWidthsWithinLimit: true },
+		]);
+	});
+
 	test('wrapped Legacy fit tabs grow to fill their row beyond the unwrapped cap', async () => {
 		const group = connectedGroup();
 		const root = group.closest<HTMLElement>('.monaco-workbench')!;
