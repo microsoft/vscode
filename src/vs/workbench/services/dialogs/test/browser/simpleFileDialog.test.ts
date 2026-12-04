@@ -208,14 +208,21 @@ suite('SimpleFileDialog', () => {
 			});
 		});
 
-		test('allows multiple folders when folder selection is enabled', async () => {
-			const anotherFolder = resources.joinPath(root, 'another');
-			await fileService.createFolder(anotherFolder);
+		test('folder pickers stay single-select so folder rows navigate', async () => {
 			const { picker, result } = await openDialog({ canSelectFolders: true });
-			picker.selectedItems = picker.items.filter(item => item.isFolder && item.pickable);
+			const folder = picker.items.find(item => resources.isEqual(resources.removeTrailingPathSeparator(item.uri), childFolder));
+			assert.ok(folder);
+			picker.activeItems = [folder];
 			picker.accept();
+			await timeout(0);
+			const navigated = picker.value;
+			picker.hide();
 
-			assert.deepStrictEqual((await result)?.map(uri => uri.path), [anotherFolder.path, childFolder.path]);
+			assert.deepStrictEqual({ canSelectMany: picker.canSelectMany, navigated, result: await result }, {
+				canSelectMany: false,
+				navigated: '/root/child/',
+				result: undefined,
+			});
 		});
 
 		test('save dialogs remain single-select', async () => {

@@ -8,11 +8,14 @@ import { isCancellationError } from '../../../../base/common/errors.js';
 import { Iterable } from '../../../../base/common/iterator.js';
 import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { LinkedList } from '../../../../base/common/linkedList.js';
+import { matchesSomeScheme, Schemas } from '../../../../base/common/network.js';
 import { isWeb } from '../../../../base/common/platform.js';
+import { hasKey } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as languages from '../../../../editor/common/languages.js';
 import * as nls from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ViewColumn } from '../../../../platform/editor/common/editor.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IExternalOpener, IExternalUriOpenContext, IOpenerService, OpenInternalOptions } from '../../../../platform/opener/common/opener.js';
@@ -29,11 +32,16 @@ export interface IExternalOpenerProvider {
 	getOpeners(targetUri: URI): AsyncIterable<IExternalUriOpener>;
 }
 
+export type ExternalUriOpenerCanOpenResult = languages.ExternalUriOpenerPriority | {
+	readonly priority: languages.ExternalUriOpenerPriority;
+	readonly targetUri?: URI;
+};
+
 export interface IExternalUriOpener {
 	readonly id: string;
 	readonly label: string;
 
-	canOpen(uri: URI, token: CancellationToken): Promise<languages.ExternalUriOpenerPriority>;
+	canOpen(uri: URI, token: CancellationToken): Promise<ExternalUriOpenerCanOpenResult>;
 
 	/**
 	 * @param href The link to open, after port forwarding, as written. Openers that pass it on as a
@@ -84,6 +92,11 @@ export interface ILinkHandler {
 interface IValidOpener {
 	readonly opener: IExternalUriOpener;
 	readonly priority: languages.ExternalUriOpenerPriority;
+	readonly targetUri?: URI;
+}
+
+function normalizeCanOpenResult(result: ExternalUriOpenerCanOpenResult): { readonly priority: languages.ExternalUriOpenerPriority; readonly targetUri?: URI } {
+	return typeof result === 'number' ? { priority: result } : result;
 }
 
 /**
@@ -93,16 +106,16 @@ interface IValidOpener {
  * The first preferred opener wins. Otherwise a single opener of `Default` priority wins, and several
  * prompt. Optional openers never win or prompt on their own.
  */
-function chooseOpener(validOpeners: readonly IValidOpener[]): IExternalUriOpener | typeof defaultExternalUriOpenerId | 'prompt' {
+function chooseOpener(validOpeners: readonly IValidOpener[]): IValidOpener | typeof defaultExternalUriOpenerId | 'prompt' {
 	const best = validOpeners.at(0);
 	if (best?.priority === languages.ExternalUriOpenerPriority.Preferred) {
-		return best.opener;
+		return best;
 	}
 	const defaultPriorityOpeners = validOpeners.filter(value => value.priority === languages.ExternalUriOpenerPriority.Default);
 	if (defaultPriorityOpeners.length === 0) {
 		return defaultExternalUriOpenerId;
 	}
-	return defaultPriorityOpeners.length === 1 ? defaultPriorityOpeners[0].opener : 'prompt';
+	return defaultPriorityOpeners.length === 1 ? defaultPriorityOpeners[0] : 'prompt';
 }
 
 function getDefaultOpenerLabel(): string {
@@ -142,24 +155,75 @@ export class ExternalUriOpenerService extends Disposable implements IExternalUri
 
 		const requestedOpener = this.getRequestedOpener(allOpeners, targetUri, ctx.preferredOpenerId);
 		if (requestedOpener) {
-			return requestedOpener !== defaultExternalUriOpenerId && requestedOpener.openExternalUri(href, ctx, token);
+			if (requestedOpener === defaultExternalUriOpenerId) {
+				return false;
+			}
+			let resolvedTargetUri: URI | undefined;
+			try {
+				resolvedTargetUri = normalizeCanOpenResult(await requestedOpener.canOpen(ctx.sourceUri, token)).targetUri;
+			} catch (e) {
+				if (isCancellationError(e)) {
+					return false;
+				}
+				this.logService.error(e);
+			}
+			return this.openWithOpener(requestedOpener, href, ctx, token, resolvedTargetUri);
 		}
 
 		const validOpeners = await this.getValidOpeners(allOpeners, ctx.sourceUri, token);
 		const choice = chooseOpener(validOpeners);
 		if (choice === 'prompt') {
-			return this.showOpenerPrompt(validOpeners.map(value => value.opener), href, ctx, token);
+			return this.showOpenerPrompt(validOpeners, href, ctx, token);
 		}
-		return choice !== defaultExternalUriOpenerId && choice.openExternalUri(href, ctx, token);
+		return choice !== defaultExternalUriOpenerId && this.openWithOpener(choice.opener, href, ctx, token, choice.targetUri);
+	}
+
+	private async openWithOpener(opener: IExternalUriOpener, href: string, ctx: IExternalUriOpenContext, token: CancellationToken, targetUri?: URI): Promise<boolean> {
+		if (targetUri) {
+			if (matchesSomeScheme(targetUri, Schemas.http, Schemas.https, Schemas.command)) {
+				this.logService.warn(`ExternalUriOpener '${opener.id}' returned unsupported targetUri scheme '${targetUri.scheme}'.`);
+				return false;
+			}
+			return this.openerService.open(targetUri, {
+				fromUserGesture: true,
+				allowContributedOpeners: false,
+				...(ctx.viewColumn === ViewColumn.Beside ? { openToSide: true } : undefined),
+				...(ctx.sourceWindowId !== undefined ? { sourceWindowId: ctx.sourceWindowId } : undefined),
+			});
+		}
+		return opener.openExternalUri(href, ctx, token);
+	}
+
+	private wrapOpener(opener: IExternalUriOpener, precomputedTargetUri?: URI): IExternalUriOpener {
+		return {
+			id: opener.id,
+			label: opener.label,
+			canOpen: (uri, token) => opener.canOpen(uri, token),
+			openExternalUri: async (href, ctx, token) => {
+				let targetUri = precomputedTargetUri;
+				if (!targetUri) {
+					try {
+						targetUri = normalizeCanOpenResult(await opener.canOpen(ctx.sourceUri, token)).targetUri;
+					} catch (e) {
+						if (isCancellationError(e)) {
+							return false;
+						}
+						this.logService.error(e);
+					}
+				}
+				return this.openWithOpener(opener, href, ctx, token, targetUri);
+			},
+		};
 	}
 
 	async getOpener(targetUri: URI, ctx: { sourceUri: URI }, token: CancellationToken): Promise<IExternalUriOpener | undefined> {
 		const allOpeners = await this.getAllOpenersForUri(targetUri);
 		const requestedOpener = this.getRequestedOpener(allOpeners, targetUri, undefined);
 		if (requestedOpener) {
-			return requestedOpener === defaultExternalUriOpenerId ? undefined : requestedOpener;
+			return requestedOpener === defaultExternalUriOpenerId ? undefined : this.wrapOpener(requestedOpener);
 		}
-		return (await this.getValidOpeners(allOpeners, ctx.sourceUri, token)).at(0)?.opener;
+		const best = (await this.getValidOpeners(allOpeners, ctx.sourceUri, token)).at(0);
+		return best ? this.wrapOpener(best.opener, best.targetUri) : undefined;
 	}
 
 	async getLinkHandlers(href: string, token: CancellationToken): Promise<readonly ILinkHandler[]> {
@@ -172,7 +236,7 @@ export class ExternalUriOpenerService extends Disposable implements IExternalUri
 		const validOpeners = await this.getValidOpeners(allOpeners, targetUri, token);
 		const requestedOpener = this.getRequestedOpener(allOpeners, targetUri, undefined);
 		const choice = requestedOpener ?? chooseOpener(validOpeners);
-		const defaultHandlerId = choice === 'prompt' ? undefined : choice === defaultExternalUriOpenerId ? choice : choice.id;
+		const defaultHandlerId = choice === 'prompt' ? undefined : choice === defaultExternalUriOpenerId ? choice : hasKey(choice, { opener: true }) ? choice.opener.id : choice.id;
 		const openers = validOpeners.map(value => value.opener);
 		if (requestedOpener && requestedOpener !== defaultExternalUriOpenerId && !openers.includes(requestedOpener)) {
 			openers.unshift(requestedOpener);
@@ -206,7 +270,8 @@ export class ExternalUriOpenerService extends Disposable implements IExternalUri
 	private async getValidOpeners(allOpeners: ReadonlyMap<string, IExternalUriOpener>, sourceUri: URI, token: CancellationToken): Promise<IValidOpener[]> {
 		const openers = await Promise.all(Array.from(allOpeners.values(), async (opener): Promise<IValidOpener | undefined> => {
 			try {
-				return { opener, priority: await opener.canOpen(sourceUri, token) };
+				const { priority, targetUri } = normalizeCanOpenResult(await opener.canOpen(sourceUri, token));
+				return { opener, priority, targetUri };
 			} catch (e) {
 				if (!isCancellationError(e)) {
 					this.logService.error(e);
@@ -245,28 +310,28 @@ export class ExternalUriOpenerService extends Disposable implements IExternalUri
 	}
 
 	private async showOpenerPrompt(
-		openers: ReadonlyArray<IExternalUriOpener>,
+		openers: ReadonlyArray<IValidOpener>,
 		href: string,
 		ctx: IExternalUriOpenContext,
 		token: CancellationToken
 	): Promise<boolean> {
-		type PickItem = IQuickPickItem & { opener?: IExternalUriOpener | 'configureDefault' };
+		type PickItem = IQuickPickItem & { entry?: IValidOpener | 'configureDefault' };
 
-		const items: Array<PickItem | IQuickPickSeparator> = openers.map((opener): PickItem => {
+		const items: Array<PickItem | IQuickPickSeparator> = openers.map((entry): PickItem => {
 			return {
-				label: opener.label,
-				opener: opener
+				label: entry.opener.label,
+				entry
 			};
 		});
 		items.push(
 			{
 				label: getDefaultOpenerLabel(),
-				opener: undefined
+				entry: undefined
 			},
 			{ type: 'separator' },
 			{
 				label: nls.localize('selectOpenerConfigureTitle', "Configure default opener..."),
-				opener: 'configureDefault'
+				entry: 'configureDefault'
 			});
 
 		const picked = await this.quickInputService.pick(items, {
@@ -278,16 +343,16 @@ export class ExternalUriOpenerService extends Disposable implements IExternalUri
 			return true;
 		}
 
-		if (typeof picked.opener === 'undefined') {
+		if (typeof picked.entry === 'undefined') {
 			return false; // Fallback to default opener
-		} else if (picked.opener === 'configureDefault') {
+		} else if (picked.entry === 'configureDefault') {
 			await this.preferencesService.openUserSettings({
 				jsonEditor: true,
 				revealSetting: { key: externalUriOpenersSettingId, edit: true }
 			});
 			return true;
 		} else {
-			return picked.opener.openExternalUri(href, ctx, token);
+			return this.openWithOpener(picked.entry.opener, href, ctx, token, picked.entry.targetUri);
 		}
 	}
 }

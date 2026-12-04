@@ -322,7 +322,7 @@ export class FileAttachmentWidget extends AbstractChatAttachmentWidget {
 			if (attachment.kind === 'directory' && typeof attachment.imageCount === 'number') {
 				const maxImagesPerRequest = getImageAttachmentLimit(currentLanguageModel?.metadata);
 				if (maxImagesPerRequest !== undefined && attachment.imageCount > maxImagesPerRequest) {
-					this.renderFolderImageLimitWarning(attachment.imageCount, maxImagesPerRequest);
+					this.renderFolderImageLimitWarning(maxImagesPerRequest);
 				}
 			}
 		}
@@ -387,14 +387,13 @@ export class FileAttachmentWidget extends AbstractChatAttachmentWidget {
 		}, commonHoverLifecycleOptions));
 	}
 
-	private renderFolderImageLimitWarning(imageCount: number, limit: number) {
+	private renderFolderImageLimitWarning(limit: number) {
 		this.element.classList.add('warning');
 
 		const hoverElement = dom.$('div.chat-attached-context-hover');
 		hoverElement.textContent = localize(
 			'chat.folderImageLimitExceededHover',
-			"This folder contains {0} images, which exceeds the maximum of {1} images per request. Older images will not be sent.",
-			imageCount,
+			"This folder contains more than {0} images, which exceeds the maximum per request. Older images will not be sent.",
 			limit,
 		);
 		this._register(this.hoverService.setupDelayedHover(this.element, {
@@ -1952,6 +1951,9 @@ export class ElementChatAttachmentWidget extends AbstractChatAttachmentWidget {
 	}
 
 	private formatAncestorTag(ancestor: { tagName: string; id?: string; classNames?: string[] }): string {
+		if (ancestor.tagName.startsWith('#')) {
+			return ancestor.tagName;
+		}
 		const parts = [`<${ancestor.tagName}`];
 		if (ancestor.classNames?.length) {
 			parts.push(` class="${ancestor.classNames.join(' ')}"`);

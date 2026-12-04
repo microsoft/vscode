@@ -23,7 +23,6 @@ import { basename } from '../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { localize } from '../../../../nls.js';
 import { MenuWorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
-import { IMissionControlEnvironmentService } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -102,7 +101,6 @@ export class AutomationsModalWidget extends Disposable {
 		@IHoverService hoverService: IHoverService,
 		@IKeybindingService keybindingService: IKeybindingService,
 		@IRemoteAgentHostService remoteAgentHostService: IRemoteAgentHostService,
-		@IMissionControlEnvironmentService missionControlEnvironmentService: IMissionControlEnvironmentService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@ILogService private readonly logService: ILogService,
 		@IChatService chatService: IChatService,
@@ -339,7 +337,7 @@ export class AutomationsModalWidget extends Disposable {
 			const managementEnabled = !!configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId)
 				&& !!configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING)
 				&& !!configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
-			const remoteStatus = getAutomationRemoteStatusPresentation(automationService.unavailableProviders.read(reader), remoteAgentHostService.configuredEntries, missionControlEnvironmentService.hosts.read(reader).map(host => host.id), managementEnabled);
+			const remoteStatus = getAutomationRemoteStatusPresentation(automationService.unavailableProviders.read(reader), remoteAgentHostService.configuredEntries, managementEnabled);
 			const connected = getConnectedAutomationRemoteCount(remoteStatus.tunnelEntries, remoteAgentHostService.connections);
 			const reasons = getUnavailableAutomationsReasons(remoteStatus.visibleUnavailableProviders);
 			if (managementEnabled && remoteStatus.tunnelEntries.length > 0) {
@@ -350,7 +348,7 @@ export class AutomationsModalWidget extends Disposable {
 			}
 			warningText.textContent = reasons.join(' ');
 			this.warnings.hidden = reasons.length === 0;
-			const hasWarning = remoteStatus.visibleUnavailableProviders.length > 0 || managementEnabled && connected < remoteStatus.tunnelEntries.length;
+			const hasWarning = remoteStatus.visibleUnavailableProviders.length > 0;
 			warningIcon.hidden = !hasWarning;
 			this.warnings.classList.toggle('has-warning', hasWarning);
 			this.renderRows();
@@ -475,9 +473,12 @@ export class AutomationsModalWidget extends Disposable {
 			button.element.setAttribute('aria-pressed', String(category === this.category));
 		}
 		const state = this.automationService.catalogueState.get();
+		const unavailableProviders = this.automationService.unavailableProviders.get();
+		const showUnavailableMessage = state === 'unavailable'
+			&& (unavailableProviders.length === 0 || getUnavailableAutomationsReasons(unavailableProviders).length > 0);
 		this.message.textContent = state === 'loading' ? localize('automations.modal.loading', "Loading automations...")
 			: state === 'error' ? localize('automations.modal.error', "The catalogue could not be read completely. Use Refresh to try again.")
-				: state === 'unavailable' ? localize('automations.modal.unavailable', "Some providers are unavailable. Showing available automations.")
+				: showUnavailableMessage ? localize('automations.modal.unavailable', "Some providers are unavailable. Showing available automations.")
 					: localize('automations.modal.count', "{0} automations found", this.rows.length);
 		this.renderDetail();
 	}

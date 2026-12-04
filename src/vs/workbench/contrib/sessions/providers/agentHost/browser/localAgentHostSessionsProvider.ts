@@ -352,6 +352,10 @@ export class LocalAgentHostSessionsProvider extends DevContainerAgentHostSession
 		this._connectionsService.registerSessionResource(backendSession, undefined, provider);
 	}
 
+	protected override unregisterBackendSession(backendSession: URI): void {
+		this._connectionsService.unregisterSessionResource(backendSession);
+	}
+
 	protected override batchBackendRegistrations<T>(fn: () => T): T {
 		return this._connectionsService.batchSessionResolutionChanges(fn);
 	}

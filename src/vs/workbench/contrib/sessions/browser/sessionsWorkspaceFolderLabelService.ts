@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { basename, removeTrailingPathSeparator } from '../../../../base/common/resources.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService, IWorkspaceFolder, WorkbenchMode } from '../../../../platform/workspace/common/workspace.js';
@@ -12,8 +13,9 @@ import { IWorkspaceFolderLabelService } from '../../../services/workspaces/commo
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 
 /**
- * Labels workspace folders by the sessions they belong to, such as a worktree by its repository's name. Applies in the
- * Agents window, and in an editor window while it is in Agents mode; other editor windows keep the default labels.
+ * Labels workspace folders by the sessions they belong to: a folder in its root, such as the root itself or a
+ * subfolder of a repository, by its directory, and a worktree by its repository's name. Applies in the Agents
+ * window, and in an editor window while it is in Agents mode; other editor windows keep the default labels.
  */
 export class SessionsWorkspaceFolderLabelService implements IWorkspaceFolderLabelService {
 
@@ -38,8 +40,11 @@ export class SessionsWorkspaceFolderLabelService implements IWorkspaceFolderLabe
 				.flatMap(session => session.workspace.get()?.folders ?? [])
 				.find(folder => this.isWorkspaceFolder(folder, workspaceFolder));
 		if (folder) {
+			if (this.isInRoot(folder)) {
+				return basename(folder.workingDirectory) || folder.workingDirectory.path;
+			}
 			const repositoryName = folder.name;
-			if (verbose && !this.uriIdentityService.extUri.isEqual(folder.root, folder.workingDirectory)) {
+			if (verbose) {
 				const branchName = folder.gitRepository?.branchName ?? this.labelService.getUriBasenameLabel(folder.workingDirectory);
 				return `${repositoryName} (${branchName})`;
 			}
@@ -47,6 +52,13 @@ export class SessionsWorkspaceFolderLabelService implements IWorkspaceFolderLabe
 		}
 
 		return this.labelService.getUriBasenameLabel(workspaceFolder.uri);
+	}
+
+	/**
+	 * Whether the folder works in its root rather than in a worktree outside of it.
+	 */
+	private isInRoot(folder: ISessionFolder): boolean {
+		return this.uriIdentityService.extUri.isEqualOrParent(removeTrailingPathSeparator(folder.workingDirectory), removeTrailingPathSeparator(folder.root));
 	}
 
 	private isWorkspaceFolder(folder: ISessionFolder, workspaceFolder: IWorkspaceFolder): boolean {

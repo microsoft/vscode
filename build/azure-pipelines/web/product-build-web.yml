@@ -210,12 +210,26 @@ jobs:
           displayName: Upload NLS Metadata
 
       - ${{ if parameters.mobile }}:
+        - template: ../common/restore-playwright-browsers.yml@self
+
+        # Installs every browser, like the Linux test jobs, because they share the browsers cache.
+        - script: |
+            set -e
+            trap 'echo "##vso[task.logissue type=warning]Installing Playwright for the mobile smoke test failed; continuing without a mobile archive."' ERR
+            ./build/azure-pipelines/linux/apt-retry.sh sudo apt-get install -y libgtk-3-0 libgbm1
+            pnpm run playwright-install
+          displayName: Install Playwright browsers for the mobile smoke test
+          retryCountOnTaskFailure: 3
+
+        # The smoke test opens a session on the scripted mock Agent Host, which runs from the transpiled out/.
         - script: |
             set -e
             trap 'echo "##vso[task.logissue type=warning]Mobile build or validation failed; continuing without a mobile archive."' ERR
             pnpm run test-mobile
             node --test build/lib/test/mobileWebPublication.test.ts
             pnpm run bundle-mobile
+            pnpm run transpile-client
+            pnpm run smoketest-mobile
             mkdir -p "$(Build.ArtifactStagingDirectory)/out/web"
             tar --owner=0 --group=0 --transform='s,^out-mobile,vscode-web-mobile,' \
               -czf "$(Build.ArtifactStagingDirectory)/out/web/vscode-web-mobile.tar.gz" \

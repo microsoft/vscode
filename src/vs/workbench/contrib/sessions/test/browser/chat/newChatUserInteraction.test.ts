@@ -118,6 +118,7 @@ suite('Sessions - New chat user-perceived TTFP', () => {
 		type Send = (query: string, attachments?: IChatRequestVariableEntry[], background?: boolean, interaction?: NewChatUserInteraction) => Promise<boolean>;
 		const owner = {
 			send: Reflect.get(newSession ? NewChatWidget.prototype : NewChatInSessionWidget.prototype, '_send') as Send,
+			_store: { isDisposed: false },
 			_session: constObservable(h.session),
 			_chat: constObservable(undefined),
 			_paneChat: shownChatOf(constObservable(h.session), h.session.activeChat),
@@ -129,6 +130,10 @@ suite('Sessions - New chat user-perceived TTFP', () => {
 			_pendingBackgroundSends: { set: () => { }, deleteAndDispose: () => { } },
 			agentFeedbackService: { removeFeedback: () => { } },
 			_getWorkspaceRoots: () => [],
+			_reconcileDraftBeforeSend: async (session: ISession) => session,
+			_isCurrentSendTarget: () => true,
+			_hasSelectionFollowedFrom: () => false,
+			_getComparisonIntent: () => undefined,
 			newSessionComposerService: { notifyWillSendRequest: () => { } },
 			sessionsManagementService: {
 				sendNewChatRequest: (_session: ISession, options: ISendRequestOptions) => dispatch(options),

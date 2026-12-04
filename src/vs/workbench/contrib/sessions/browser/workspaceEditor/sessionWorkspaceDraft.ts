@@ -5,7 +5,7 @@
 
 import { basename } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { ISessionWorkspaceUpdate } from '../../common/sessionWorkspaces.js';
+import { ISessionWorkspaceUpdate } from '../../../../services/sessions/common/sessionWorkspaces.js';
 
 /** A workspace as the Workspace editor edits it. */
 export interface ISessionWorkspaceDraft {
@@ -90,11 +90,11 @@ export class SessionWorkspaceDraftModel {
 		}
 	}
 
-	/** The update that turns `applied` into this draft, or `undefined` when they are the same. */
+	/** The update that turns `applied` into this draft, or `undefined` when they are the same. An empty name keeps the applied name. */
 	getUpdate(applied: ISessionWorkspaceDraft): ISessionWorkspaceUpdate | undefined {
 		const draft = this.draft;
-		const nameChanged = draft.name !== applied.name;
-		const foldersChanged = draft.folders.length !== applied.folders.length || draft.folders.some((folder, index) => !this.isEqual(folder, applied.folders[index]));
+		const nameChanged = !!draft.name && draft.name !== applied.name;
+		const foldersChanged = !this.isSameFolders(draft.folders, applied.folders);
 		const iconChanged = draft.icon !== applied.icon;
 		const colorChanged = draft.color !== applied.color;
 		if (!nameChanged && !foldersChanged && !iconChanged && !colorChanged) {
@@ -106,5 +106,41 @@ export class SessionWorkspaceDraftModel {
 			icon: iconChanged ? draft.icon ?? null : undefined,
 			color: colorChanged ? draft.color ?? null : undefined,
 		};
+	}
+
+	/**
+	 * Takes a change made to the workspace elsewhere, from `applied` to `current`: each field that the user did not change
+	 * since `applied` becomes `current`'s, and each one they did change stays theirs. Returns whether the draft changed.
+	 * @param saving The workspace as a save in progress writes it, while one is: a field that `current` has as `applied` or
+	 * as `saving` was not changed elsewhere, and a field the user changed since the save started stays theirs.
+	 */
+	rebase(applied: ISessionWorkspaceDraft, current: ISessionWorkspaceDraft, saving: ISessionWorkspaceDraft = applied): boolean {
+		const draft = this.draft;
+		const changedElsewhere = <T>(get: (workspace: ISessionWorkspaceDraft) => T, same: (a: T, b: T) => boolean) =>
+			same(get(draft), get(saving)) && !same(get(current), get(applied)) && !same(get(current), get(saving));
+		const sameValue = <T>(a: T, b: T) => a === b;
+		let changed = false;
+		if (changedElsewhere(workspace => workspace.name, sameValue)) {
+			this._name = current.name;
+			this._nameEdited = true;
+			changed = true;
+		}
+		if (changedElsewhere(workspace => workspace.folders, (a, b) => this.isSameFolders(a, b))) {
+			this._folders = [...current.folders];
+			changed = true;
+		}
+		if (changedElsewhere(workspace => workspace.icon, sameValue)) {
+			this._icon = current.icon;
+			changed = true;
+		}
+		if (changedElsewhere(workspace => workspace.color, sameValue)) {
+			this._color = current.color;
+			changed = true;
+		}
+		return changed;
+	}
+
+	private isSameFolders(a: readonly URI[], b: readonly URI[]): boolean {
+		return a.length === b.length && a.every((folder, index) => this.isEqual(folder, b[index]));
 	}
 }

@@ -71,6 +71,8 @@ export interface IEntraLoginOptions {
 	 * picker appears when there is more than one.
 	 */
 	readonly microsoftAccount?: vscode.AuthenticationSessionAccountInformation;
+	/** {@link microsoftAccount} is the caller's, so the confirmation offers no other Microsoft account. */
+	readonly keepMicrosoftAccount?: boolean;
 }
 
 /** What renewing a session needs to know about the session it is renewing. */
@@ -192,7 +194,7 @@ export class EntraTokenExchange {
 			const discovery = await this.exchange(endpoint, microsoft.token, DISCOVERY_SCOPES);
 			const account = await this.discoverAccount(discovery.token);
 
-			const choice = await this.confirmAccount(account);
+			const choice = await this.confirmAccount(account, options?.keepMicrosoftAccount);
 			if (choice === Confirmation.UseDifferentAccount) {
 				// The user has told us the account we reached for is the wrong one, so a remembered
 				// preference must not survive into the retry.
@@ -399,7 +401,7 @@ export class EntraTokenExchange {
 		}
 	}
 
-	private async confirmAccount(account: IGitHubUserInfo): Promise<Confirmation> {
+	private async confirmAccount(account: IGitHubUserInfo, keepMicrosoftAccount: boolean | undefined): Promise<Confirmation> {
 		// The handle alone. `name` is free text the account holder sets, and this modal is the one
 		// place where the string being shown decides whether we mint a token as this identity.
 		const identity = `@${account.accountName}`;
@@ -408,7 +410,7 @@ export class EntraTokenExchange {
 		const choice = await this._confirmation.show(
 			vscode.l10n.t("Your organization's Microsoft sign-in is linked to this GitHub account:\n\n{0}\n\nSign in to GitHub with this account?", identity),
 			signIn,
-			useDifferent);
+			...(keepMicrosoftAccount ? [] : [useDifferent]));
 		switch (choice) {
 			case signIn: return Confirmation.SignIn;
 			case useDifferent: return Confirmation.UseDifferentAccount;

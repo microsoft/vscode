@@ -1263,7 +1263,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			metadata: { widgetViewKind: this.options.widgetViewKindTag },
 		}));
 		this._modelSelectionRuntime = {
-			getCurrentSessionType: () => this._currentSessionType ?? this.getCurrentSessionType(),
+			getCurrentSessionType: () => this.modelTargetSessionType,
 			isEmpty: () => !this._inputModel || this._chatSessionIsEmpty,
 			getModels: sessionType => this.getModelsForSessionType(sessionType),
 			getAllModels: () => this.getAllMergedModels(),
@@ -1594,7 +1594,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	}
 
 	private getSelectedModelTarget(): string | undefined {
-		const sessionType = this._currentSessionType;
+		// The same session type the model is validated against, including before a chat is bound.
+		const sessionType = this.modelTargetSessionType;
 		return sessionType && this.sessionTypeHasOwnModelPool(sessionType) ? sessionType : undefined;
 	}
 

@@ -26,6 +26,10 @@ import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/cont
 import { DEFAULT_SESSIONS_GROUPINGS, SessionsView, SessionsViewGroupingState } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { createListHarness, createTestSession } from './sessionsListTestUtils.js';
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
+import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
+
+/** The environment of the Agents window, which adopts the Sessions list state of older builds. */
+const agentsWindowEnvironment = upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true });
 
 interface ITreeNodeOutput {
 	readonly type: string;
@@ -62,8 +66,8 @@ suite('Sessions - Sessions list tools', () => {
 		const configurationService = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
 		void configurationService.setUserConfiguration(SESSIONS_LIST_AGENT_TOOLS_SETTING, true);
 		const storageService = harness.instantiationService.get(IStorageService);
-		storageService.store('sessionsListControl.localGroups', JSON.stringify({ groups: options.groups ?? [], membership: options.memberships ?? {}, sectionMembership: {} }), StorageScope.PROFILE, StorageTarget.MACHINE);
-		const orderService = harness.store.add(new SessionSectionOrderService(storageService));
+		storageService.store('sessionsListControl.localGroups', JSON.stringify({ groups: options.groups ?? [], membership: options.memberships ?? {}, sectionMembership: {} }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const orderService = harness.store.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment));
 		harness.instantiationService.stub(ISessionSectionOrderService, orderService);
 		harness.instantiationService.stub(ISessionGroupsService, harness.store.add(new SessionGroupsService(storageService, upcastPartial<ISessionsManagementService>({
 			onDidChangeSessions: Event.None,
@@ -80,7 +84,7 @@ suite('Sessions - Sessions list tools', () => {
 			getSessions: () => harness.managementService.sessions,
 			getInFlightNewSessionRequests: () => [],
 			getSession: resource => harness.managementService.getSession(resource),
-		}), orderService)));
+		}), orderService, agentsWindowEnvironment)));
 
 		const state = { grouping: SessionsGrouping.Workspace, sorting: SessionsSorting.Created, compact: false, separateGroupsAndWorkspaces: false };
 		const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(400, 800), {

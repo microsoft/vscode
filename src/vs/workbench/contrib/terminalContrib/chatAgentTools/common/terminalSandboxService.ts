@@ -263,6 +263,14 @@ export class TerminalSandboxService extends Disposable implements ITerminalSandb
 		return this._runSandboxPrerequisiteCommand(command, sessionResource, token, options);
 	}
 
+	async runSandboxCommand(argv: readonly string[], sessionResource: URI | undefined, token: CancellationToken, options: ISandboxDependencyInstallOptions): Promise<ISandboxDependencyInstallResult> {
+		if (!argv.length) {
+			throw new Error('Sandbox command is empty');
+		}
+		const command = argv.map(argument => this._quoteShellArgument(argument)).join(' ');
+		return this._runSandboxPrerequisiteCommand(command, sessionResource, token, options);
+	}
+
 	private async _runSandboxPrerequisiteCommand(command: string, sessionResource: URI | undefined, token: CancellationToken, options: ISandboxDependencyInstallOptions): Promise<ISandboxDependencyInstallResult> {
 		const instance = await options.createTerminal();
 
@@ -293,6 +301,10 @@ export class TerminalSandboxService extends Disposable implements ITerminalSandb
 					attachListener();
 				}
 			}));
+			const onDidFinishCommand = options.onDidFinishCommand?.(instance);
+			if (onDidFinishCommand) {
+				store.add(onDidFinishCommand(exitCode => resolveOnce(exitCode)));
+			}
 
 			// Handle terminal disposal
 			store.add(instance.onDisposed(() => resolveOnce(undefined)));

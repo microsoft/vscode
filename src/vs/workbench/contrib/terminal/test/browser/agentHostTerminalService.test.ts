@@ -17,8 +17,8 @@ import { IAgentConnection } from '../../../../../platform/agentHost/common/agent
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionType } from '../../../../../platform/agentHost/common/state/protocol/actions.js';
-import { TerminalClaimKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
-import type { ClientAnnotationsAction, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../../platform/agentHost/common/state/sessionActions.js';
+import { TerminalClaimKind, type TerminalContentPart } from '../../../../../platform/agentHost/common/state/protocol/state.js';
+import type { ActionEnvelope, ClientAnnotationsAction, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../../platform/agentHost/common/state/sessionActions.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IExtensionTerminalProfile, IShellLaunchConfig, ITerminalChildProcess } from '../../../../../platform/terminal/common/terminal.js';
@@ -93,6 +93,8 @@ class TestAgentConnection extends mock<IAgentConnection>() {
 	createTerminalCallCount = 0;
 	disposeTerminalCallCount = 0;
 	disposedSubscriptions = 0;
+	/** The terminal history the host's snapshot replays when a pty attaches or reconnects. */
+	terminalContent: TerminalContentPart[] = [];
 	readonly dispatchedActions: (SessionAction | TerminalAction | ClientAnnotationsAction | IRootConfigChangedAction)[] = [];
 
 	constructor(override readonly clientId = 'test-client', override readonly clientConnectionKind: AgentHostClientConnectionKind = AgentHostClientConnectionKind.Local) {
@@ -112,16 +114,28 @@ class TestAgentConnection extends mock<IAgentConnection>() {
 	}
 
 	override getSubscription<T>(): IReference<IAgentSubscription<T>> {
+		const onDidApplyAction = this._onDidApplyAction;
 		return {
 			object: {
-				value: { title: 'Test Terminal', content: [], claim: { kind: TerminalClaimKind.Client, clientId: this.clientId } },
+				value: { title: 'Test Terminal', content: this.terminalContent, claim: { kind: TerminalClaimKind.Client, clientId: this.clientId } },
 				verifiedValue: undefined,
 				onDidChange: Event.None,
 				onWillApplyAction: Event.None,
-				onDidApplyAction: Event.None,
+				onDidApplyAction: onDidApplyAction.event,
 			} as IAgentSubscription<T>,
 			dispose: () => { this.disposedSubscriptions++; },
 		};
+	}
+
+	private readonly _onDidApplyAction = new Emitter<ActionEnvelope>();
+
+	/** Delivers an action the host applied to a terminal, such as the end of a command its shell reported. */
+	fireTerminalAction(action: TerminalAction): void {
+		this._onDidApplyAction.fire({ channel: '', action, serverSeq: 1, origin: undefined });
+	}
+
+	disposeEmitters(): void {
+		this._onDidApplyAction.dispose();
 	}
 }
 
@@ -137,6 +151,7 @@ suite('AgentHostTerminalService', () => {
 	setup(() => {
 		terminalService = new TestTerminalService(store);
 		connection = new TestAgentConnection();
+		store.add({ dispose: () => connection.disposeEmitters() });
 		profileProviders = new Map();
 		contributedProfiles = [];
 		remoteHosts = [];
@@ -188,6 +203,52 @@ suite('AgentHostTerminalService', () => {
 			{ name: undefined, icon: undefined, hostLabel: isWeb ? undefined : 'devbox', isRemotePty: true },
 			{ name: undefined, icon: ThemeIcon.fromId(Codicon.chatSparkle.id), hostLabel: isWeb ? undefined : 'buildbox', isRemotePty: true },
 		]);
+	});
+
+	test('reports the exit code of the command that starts after subscribing, not of commands in the history the terminal attaches with', async () => {
+		const otherConnection = new TestAgentConnection('other-client');
+		store.add({ dispose: () => otherConnection.disposeEmitters() });
+		connection.terminalContent = [{ type: 'command', commandId: 'earlier', commandLine: 'ls', output: '', timestamp: 0, isComplete: true, exitCode: 1 }];
+		const instance = await service.createTerminal(connection);
+		const other = await service.createTerminal(otherConnection);
+		const finished: (number | undefined)[] = [];
+		const otherFinished: (number | undefined)[] = [];
+		store.add(service.onDidFinishCommand(instance)!(exitCode => finished.push(exitCode)));
+		store.add(service.onDidFinishCommand(other)!(exitCode => otherFinished.push(exitCode)));
+		await terminalService.createPty(0).start();
+		await terminalService.createPty(1).start();
+
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandExecuted, commandId: 'install', commandLine: 'sudo apt-get install -y bubblewrap', timestamp: 1 });
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandFinished, commandId: 'install', exitCode: 100, durationMs: 5 });
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandExecuted, commandId: 'next', commandLine: 'echo next', timestamp: 2 });
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandFinished, commandId: 'next', exitCode: 0, durationMs: 1 });
+
+		assert.deepStrictEqual({ finished, otherFinished, notAgentHost: service.onDidFinishCommand(store.add(new TestTerminalInstance())) }, {
+			finished: [100],
+			otherFinished: [],
+			notAgentHost: undefined,
+		});
+	});
+
+	test('ignores replayed completions of earlier commands after a reconnect and reports the command that finished meanwhile', async () => {
+		const instance = await service.createTerminal(connection);
+		const pty = terminalService.createPty(0);
+		await pty.start();
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandExecuted, commandId: 'install', commandLine: 'sudo apt-get install -y slirp4netns', timestamp: 1 });
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandFinished, commandId: 'install', exitCode: 0, durationMs: 5 });
+		const finished: (number | undefined)[] = [];
+		store.add(service.onDidFinishCommand(instance)!(exitCode => finished.push(exitCode)));
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandExecuted, commandId: 'modprobe', commandLine: 'sudo modprobe nf_conntrack', timestamp: 2 });
+
+		const reconnected = new TestAgentConnection('reconnected-client');
+		store.add({ dispose: () => reconnected.disposeEmitters() });
+		reconnected.terminalContent = [
+			{ type: 'command', commandId: 'install', commandLine: 'sudo apt-get install -y slirp4netns', output: '', timestamp: 1, isComplete: true, exitCode: 0, durationMs: 5 },
+			{ type: 'command', commandId: 'modprobe', commandLine: 'sudo modprobe nf_conntrack', output: '', timestamp: 2, isComplete: true, exitCode: 1, durationMs: 3 },
+		];
+		assert.strictEqual(await pty.reconnect(reconnected), true);
+
+		assert.deepStrictEqual(finished, [1]);
 	});
 
 	test('a renamed host renames its profile, which still opens a terminal on it', async () => {

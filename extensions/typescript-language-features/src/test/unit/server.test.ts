@@ -12,6 +12,7 @@ import Tracer from '../../logging/tracer';
 import { NodeRequestCanceller } from '../../tsServer/cancellation.electron';
 import type * as Proto from '../../tsServer/protocol/protocol';
 import { SingleTsServer, TsServerProcess } from '../../tsServer/server';
+import { StderrTail } from '../../tsServer/serverProcess.electron';
 import { ServerType } from '../../typescriptService';
 import { nulToken } from '../../utils/cancellation';
 
@@ -75,6 +76,19 @@ suite.skip('Server', () => {
 		const onWrite2 = process.onWrite();
 		server.executeImpl('geterr', {}, { isAsync: false, token: nulToken, expectsResult: true });
 		assert.strictEqual((await onWrite2).seq, 1);
+	});
+});
+
+suite('TS Server stderr', () => {
+	test('keeps the fatal error of a crash without its native stack frames', async () => {
+		const stderr = new stream.PassThrough();
+		const tail = new StderrTail(stderr);
+
+		stderr.write('<--- Last few GCs --->\n\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n----- Native stack trace -----\n\n 1: 0x10f5d7c30 node::OOMErrorHandler(char const*, v8::OOMDetails const&) [/Applications/Code.app/Electron Framework]\n');
+		stderr.write(' 2: 00007FF7B7D5A3EF node::OOMErrorHandler+114207\r\n112: 0x181af4d7c start [/usr/lib/dyld]\n');
+		await new Promise(resolve => setImmediate(resolve));
+
+		assert.strictEqual(tail.read(), '<--- Last few GCs --->\n\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n----- Native stack trace -----\n\n');
 	});
 });
 

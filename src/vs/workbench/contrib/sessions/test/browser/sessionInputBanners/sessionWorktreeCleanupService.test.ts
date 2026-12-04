@@ -25,6 +25,8 @@ import { IQuickInputService } from '../../../../../../platform/quickinput/common
 import { IProgress, IProgressOptions, IProgressService, IProgressStep, ProgressLocation } from '../../../../../../platform/progress/common/progress.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../browser/sessionsListModelService.js';
+import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
+import { ISessionsProvider } from '../../../common/sessionsProvider.js';
 import { ISessionAttentionService } from '../../../common/sessionAttentionService.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IUserDataProfile, IUserDataProfilesService, toUserDataProfile } from '../../../../../../platform/userDataProfile/common/userDataProfile.js';
@@ -36,6 +38,36 @@ import { AGENT_SESSIONS_STORAGE_CLEANUP_SUGGESTION_SETTING, getWorktreeCleanupId
 
 suite('SessionWorktreeCleanupService', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const startsRunning of ['beforeConfirmation', 'duringConfirmation', 'duringPreparation'] as const) {
+		test(`protects the open running session (${startsRunning})`, async () => {
+			const status = observableValue('status', SessionStatus.Completed);
+			const session = { ...createSession('open', oldDate()), status };
+			const archived: string[] = [];
+			const service = disposables.add(createService([session], true, () => 100, undefined, undefined, [session], undefined, undefined, undefined, undefined, {
+				dialogService: upcastPartial<IDialogService>({
+					confirm: async () => {
+						if (startsRunning === 'duringConfirmation') {
+							status.set(SessionStatus.InProgress, undefined);
+						}
+						return { confirmed: true };
+					}
+				}),
+				onPrepare: async () => {
+					if (startsRunning === 'duringPreparation') {
+						status.set(SessionStatus.InProgress, undefined);
+					}
+				},
+				onArchive: async session => { archived.push(session.sessionId); },
+			}));
+			const rows = await service.getWorktrees(0);
+			if (startsRunning === 'beforeConfirmation') {
+				status.set(SessionStatus.InProgress, undefined);
+			}
+			await assert.rejects(service.cleanupWorktrees(rows), /session is still running/);
+			assert.deepStrictEqual({ state: (await service.getWorktrees(0))[0].cleanupState, archived }, { state: 'running', archived: [] });
+		});
+	}
 
 	function managedWorktree(worktree = '/repo.worktrees/unlinked'): IManagedSessionWorktree {
 		return { providerId: 'test', repository: URI.file('/repo').toString(), worktree: URI.file(worktree).toString(), branch: 'agents/unlinked', cleanupStatus: { state: 'unknown' } };
@@ -281,6 +313,7 @@ suite('SessionWorktreeCleanupService', () => {
 		const workspace = original.workspace.get()!;
 		const remote: ISession = {
 			...original,
+			providerId: 'ssh-686f7374',
 			workspace: constObservable({
 				...workspace,
 				folders: workspace.folders.map(folder => ({
@@ -295,6 +328,7 @@ suite('SessionWorktreeCleanupService', () => {
 		const unlinked = managedWorktree();
 		const remoteUnlinked = {
 			...managedWorktree('/repo.worktrees/remote'),
+			providerId: remote.providerId,
 			worktree: URI.from({ scheme: 'vscode-agent-host', authority: 'remote', path: '/repo.worktrees/remote' }).toString(),
 		};
 		const measured: string[] = [];
@@ -306,6 +340,9 @@ suite('SessionWorktreeCleanupService', () => {
 			return 1;
 		}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
 			listManagedWorktrees: async () => [unlinked, remoteUnlinked],
+			getProvider: <T extends ISessionsProvider>(id: string) => upcastPartial<ISessionsProvider>({
+				environment: id === remote.providerId ? { id, label: 'build-server' } : { id: 'local', label: 'Local' },
+			}) as T,
 			canCleanupWorktree: () => true,
 			onArchive: async session => { cleaned.push(session.sessionId); },
 			onCleanup: async () => ({ state: 'pending' }),
@@ -318,12 +355,12 @@ suite('SessionWorktreeCleanupService', () => {
 			rows: rows.map(getWorktreeCleanupId),
 			measured,
 			publishedRemote: published.some(ids => ids.includes('remote') || ids.includes(getWorktreeCleanupId({ unlinkedWorktree: remoteUnlinked, sizeBytes: undefined, worktreeCount: 1 }))),
-			cleaned, hostInConfirmation: confirmations[0].includes('Remote hosts: remote'), remoteTitle: getWorktreeCleanupTitle(rows[1]),
+			cleaned, hostInConfirmation: confirmations[0].includes('Machines: Local, build-server'), remoteTitle: getWorktreeCleanupTitle(rows[1]),
 		}, {
-			rows: ['local', 'remote', `managed:test:${unlinked.worktree}`, `managed:test:${remoteUnlinked.worktree}`],
+			rows: ['local', 'remote', `managed:test:${unlinked.worktree}`, `managed:${remote.providerId}:${remoteUnlinked.worktree}`],
 			measured: ['local', 'remote'],
 			publishedRemote: true,
-			cleaned: ['local', 'remote', unlinked.worktree, remoteUnlinked.worktree], hostInConfirmation: true, remoteTitle: 'remote (remote)',
+			cleaned: ['local', 'remote', unlinked.worktree, remoteUnlinked.worktree], hostInConfirmation: true, remoteTitle: 'remote',
 		});
 	});
 
@@ -1696,9 +1733,9 @@ suite('SessionWorktreeCleanupService', () => {
 		await service.cleanupWorktrees([archivedCandidate]);
 		await service.cleanupWorktrees([activeCandidate, archivedCandidate]);
 		assert.deepStrictEqual(dialogs, [
-			{ message: 'Clean up 1 worktree?', detail: 'Sessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
-			{ message: 'Clean up 1 worktree?', detail: 'Sessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
-			{ message: 'Clean up 2 worktrees?', detail: 'Sessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
+			{ message: 'Clean up 1 worktree?', detail: 'Machines: Unavailable Host\n\nSessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
+			{ message: 'Clean up 1 worktree?', detail: 'Machines: Unavailable Host\n\nSessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
+			{ message: 'Clean up 2 worktrees?', detail: 'Machines: Unavailable Host\n\nSessions will be marked as done. Changes are saved to their branches; ignored files are deleted. You can restore sessions later.' },
 		]);
 	});
 
@@ -2444,6 +2481,7 @@ function createService(
 	configurationService = new TestConfigurationService({ [AGENT_SESSIONS_STORAGE_CLEANUP_SUGGESTION_SETTING]: enabled }),
 	onDidChangeSessions: Event<ISessionsChangeEvent> = Event.None,
 	overrides: {
+		readonly getProvider?: ISessionsProvidersService['getProvider'];
 		readonly profileStorages?: ReadonlyMap<IUserDataProfile, IStorageService>;
 		readonly getSessions?: ISessionsManagementService['getSessions'];
 		readonly progressService?: IProgressService;
@@ -2497,6 +2535,7 @@ function createService(
 				return fn(storage);
 			},
 		}),
+		upcastPartial<ISessionsProvidersService>({ getProvider: overrides.getProvider ?? (() => undefined) }),
 	);
 }
 

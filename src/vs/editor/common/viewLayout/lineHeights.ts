@@ -17,6 +17,12 @@ const enum PendingChangeKind {
 	LinesInserted,
 }
 
+/** A line with a custom height (see {@link LineHeightsManager.getCustomLineHeights}). */
+export interface ICustomLineHeight {
+	readonly lineNumber: number;
+	readonly height: number;
+}
+
 type PendingChange =
 	| { readonly kind: PendingChangeKind.InsertOrChange; readonly decorationId: string; readonly startLineNumber: number; readonly endLineNumber: number; readonly lineHeight: number }
 	| { readonly kind: PendingChangeKind.Remove; readonly decorationId: string }
@@ -78,6 +84,8 @@ export class LineHeightsManager {
 	private _invalidIndex: number = Infinity;
 	private _defaultLineHeight: number;
 	private _hasPending: boolean = false;
+	/** {@link getCustomLineHeights}, until the heights change. */
+	private _customLineHeights: readonly ICustomLineHeight[] | undefined;
 
 	constructor(defaultLineHeight: number, customLineHeightData: CustomLineHeightData[]) {
 		this._defaultLineHeight = defaultLineHeight;
@@ -113,6 +121,25 @@ export class LineHeightsManager {
 		return this._defaultLineHeight;
 	}
 
+	/**
+	 * The lines with a custom height, in order, each once with its height.
+	 * The same array is returned until the heights change, so callers can
+	 * compare it with the last one they got.
+	 */
+	public getCustomLineHeights(): readonly ICustomLineHeight[] {
+		this._commit();
+		if (!this._customLineHeights) {
+			const result: ICustomLineHeight[] = [];
+			for (const customLine of this._orderedCustomLines) {
+				if (result.length === 0 || result[result.length - 1].lineNumber !== customLine.lineNumber) {
+					result.push({ lineNumber: customLine.lineNumber, height: customLine.maximumSpecialHeight });
+				}
+			}
+			this._customLineHeights = result;
+		}
+		return this._customLineHeights;
+	}
+
 	public getAccumulatedLineHeightsIncludingLineNumber(lineNumber: number): number {
 		this._commit();
 		const searchIndex = this._binarySearchOverOrderedCustomLinesArray(lineNumber);
@@ -144,6 +171,7 @@ export class LineHeightsManager {
 		const changes = this._pendingChanges;
 		this._pendingChanges = [];
 		this._hasPending = false;
+		this._customLineHeights = undefined;
 
 		const stagedInserts: CustomLine[] = [];
 		const stagedIdMap = new ArrayMap<string, CustomLine>();

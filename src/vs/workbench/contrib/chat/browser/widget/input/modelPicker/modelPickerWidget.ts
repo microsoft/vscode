@@ -39,6 +39,7 @@ import { getLanguageModelDisplayNameWithSubscriptionSource } from '../../../../c
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../../services/chat/common/chatEntitlementService.js';
 import { IModelPickerDelegate } from './modelPickerActionItem.js';
 import { CHAT_SETUP_ACTION_ID } from '../../../actions/chatActions.js';
+import { hasModelRoutersEditor } from '../../../chatManagement/modelRoutersEditorInput.js';
 import { IUriIdentityService } from '../../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { GitHubPaths, IDefaultAccountService } from '../../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IUpdateService } from '../../../../../../../platform/update/common/update.js';
@@ -683,14 +684,14 @@ export class ModelPickerWidget extends Disposable {
 	}
 
 	/**
-	 * Opens the model routers in the Language Models editor, where a router is made. Offered where that editor lists
-	 * them: a local Copilot chat with model routers turned on.
+	 * Opens the model routers in the Language Models editor, where a router is made, with the router that `file` defines
+	 * open to be changed when given. Offered where that editor lists them: a local Copilot chat with model routers turned on.
 	 */
-	private _getCreateModelRouter(): (() => void) | undefined {
+	private _getOpenModelRouters(): ((file?: URI) => void) | undefined {
 		const sessionType = this._delegate.getSessionType?.();
 		const applies = this._configurationService.getValue<boolean>(ModelRouterEnabledSettingId) === true
 			&& sessionType === SessionType.AgentHostCopilot;
-		return applies ? () => { this._commandService.executeCommand(MANAGE_CHAT_COMMAND_ID, undefined, sessionType, MODEL_ROUTERS_EDITOR_ID); } : undefined;
+		return applies ? file => { this._commandService.executeCommand(MANAGE_CHAT_COMMAND_ID, undefined, sessionType, MODEL_ROUTERS_EDITOR_ID, file); } : undefined;
 	}
 
 	/** Updates an open picker's on-device rows in place, keeping keyboard focus on the row, and an on-device model's readout. */
@@ -801,6 +802,7 @@ export class ModelPickerWidget extends Disposable {
 		const restrictedMode = availability.reason === ModelPickerUnavailableReason.Restricted;
 		const unavailable = availability.reason !== undefined;
 		const models = unavailable ? [] : pickerModels;
+		const openModelRouters = unavailable ? undefined : this._getOpenModelRouters();
 		const comparisonModels = unavailable ? [] : this._delegate.getComparisonModels?.();
 		const presentation = this._delegate.getPresentationOptions();
 		const canShowManageModelsAction = presentation.showManageModelsAction && shouldShowManageModelsAction(this._entitlementService);
@@ -869,7 +871,9 @@ export class ModelPickerWidget extends Disposable {
 			onSelect,
 			onTogglePin,
 			onManageModels: () => manageModelsAction?.run(),
-			onCreateModelRouter: unavailable ? undefined : this._getCreateModelRouter(),
+			onCreateModelRouter: openModelRouters && (() => openModelRouters()),
+			// Without that editor in this window, a router's details link to its file.
+			onEditModelRouter: openModelRouters && hasModelRoutersEditor() ? openModelRouters : undefined,
 			onDidToggleOtherModels,
 			onDidSearch: () => telemetrySession.logSearch(),
 			onConfigurationChanged: (model, group, key, fromValue, toValue, requestedAt) => {

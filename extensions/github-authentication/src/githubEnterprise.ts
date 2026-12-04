@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import { CANCELLATION_ERROR } from './common/errors';
 import { enterpriseUrisSetting } from './common/enterpriseConfiguration';
 import { getEnterpriseStorageKey, getEnterpriseUriKey, migrateEnterpriseStorage } from './common/enterpriseStorage';
+import { Sequencer } from './common/utils';
 import { GitHubSessionEngine, UriEventHandler } from './github';
 
 interface EnterpriseHost {
@@ -42,7 +43,7 @@ export class GitHubEnterpriseAuthenticationProvider implements vscode.Authentica
 	readonly onDidChangeSessions = this._onDidChangeSessions.event;
 	private _hosts = new Map<string, EnterpriseHost>();
 	private readonly _disposeCancellation = new vscode.CancellationTokenSource();
-	private _pendingUpdate: Promise<void> = Promise.resolve();
+	private readonly _updates = new Sequencer();
 	private _registration: vscode.Disposable | undefined;
 	private _configurationError = vscode.l10n.t('Configure {0} before signing in to GitHub Enterprise.', enterpriseUrisSetting);
 
@@ -60,7 +61,7 @@ export class GitHubEnterpriseAuthenticationProvider implements vscode.Authentica
 				throw error;
 			}
 		};
-		return this._pendingUpdate = this._pendingUpdate.then(update, update);
+		return this._updates.queue(update);
 	}
 
 	private handleUpdateError(error: unknown): void {

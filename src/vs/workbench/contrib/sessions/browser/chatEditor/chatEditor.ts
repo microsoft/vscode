@@ -6,6 +6,7 @@
 import { registerContentDropTarget } from '../../../../browser/dnd.js';
 import { $ } from '../../../../../base/browser/dom.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
+import { pixelSpinnerIcon } from '../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -434,8 +435,8 @@ export function getChatEditorInputDetails(session: ISession, chat: IChat, name: 
 	const isRead = chat.isRead.read(reader);
 	const isArchived = chat.isArchived.read(reader);
 	const statusIcon = sessionsListModelService.getStatusIcon(status, isRead, isArchived, getChatCompletedStateIcon(session, chat, reader, agentMergeConfiguration));
-	// A tab shows a chat in progress spinning, as other work in progress shows; it stands still while motion is reduced.
-	const icon = status === SessionStatus.InProgress ? { ...ThemeIcon.modify(Codicon.loading, 'spin'), color: statusIcon.color } : statusIcon;
+	// A tab shows a chat in progress with the pixel spinner, as the sessions list does; it stands still while motion is reduced.
+	const icon = status === SessionStatus.InProgress ? { ...pixelSpinnerIcon, color: statusIcon.color } : statusIcon;
 	const longTitle = [...getSessionChatAncestors(session, chat, reader), name].join(' / ');
 	const ariaLabel = localize('chatEditorInputAria', "{0}, {1}", longTitle, getSessionConversationStatusAriaLabel(status));
 	return { icon, longTitle, ariaLabel: !isRead && !isArchived ? localize('chatEditorInputUnreadAria', "{0}, unread", ariaLabel) : ariaLabel };

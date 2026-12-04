@@ -669,6 +669,27 @@ suite('AgentConfigurationService', () => {
 		fs.rmSync(directory, { recursive: true, force: true });
 	});
 
+	test('restores a persisted auto-approval policy restriction until a client republishes policy', async () => {
+		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-config-'));
+		const resource = URI.file(join(directory, 'agent-host-config.json'));
+		const firstManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const firstService = disposables.add(new AgentConfigurationService(firstManager, new NullLogService(), resource));
+		firstService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		await firstService.whenIdle();
+
+		const restartedManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const restartedService = disposables.add(new AgentConfigurationService(restartedManager, new NullLogService(), resource));
+		const restored = restartedService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey);
+		restartedService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: false });
+
+		assert.deepStrictEqual({
+			restored,
+			republished: restartedService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey),
+		}, { restored: true, republished: false });
+		await restartedService.whenIdle();
+		fs.rmSync(directory, { recursive: true, force: true });
+	});
+
 	test('seeds provider configuration into the initial root snapshot', () => {
 		const localManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		disposables.add(new AgentConfigurationService(localManager, new NullLogService(), undefined, [{

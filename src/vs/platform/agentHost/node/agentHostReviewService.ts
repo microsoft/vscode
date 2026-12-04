@@ -12,7 +12,7 @@ import { ILogService } from '../../log/common/log.js';
 import { AgentSession } from '../common/agent.js';
 import { buildFolderChangesetOwnerUri, ChangesetKind, parseChangesetUri, parseFolderChangesetOwnerUri } from '../common/changesetUri.js';
 import { getWorkingDirectoryScopeId } from '../common/agentHostWorkingDirectories.js';
-import { EMPTY_TREE_OBJECT, IAgentHostGitService } from '../common/agentHostGitService.js';
+import { IAgentHostGitService } from '../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { buildReviewedRefName, IAgentHostReviewService } from '../common/agentHostReviewService.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
@@ -237,14 +237,13 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 		}
 
 		const reviewedRef = buildReviewedRefName(this._sanitizedOwnerId(session));
-		let reviewedCommit = await this._gitService.revParse(repoRoot, reviewedRef);
 		const folderOwner = parseFolderChangesetOwnerUri(session);
-		let legacyReviewedCommit: string | undefined;
-		if (!reviewedCommit && folderOwner) {
-			const legacyReviewedRef = buildReviewedRefName(this._sanitizedOwnerId(folderOwner.sessionUri));
-			legacyReviewedCommit = await this._gitService.revParse(repoRoot, legacyReviewedRef);
-			reviewedCommit = legacyReviewedCommit;
-		}
+		// The session's legacy ref, which counts only without the owner's own, is looked up alongside it.
+		const [ownReviewedCommit, legacyReviewedCommit] = await Promise.all([
+			this._gitService.revParse(repoRoot, reviewedRef),
+			folderOwner ? this._gitService.revParse(repoRoot, buildReviewedRefName(this._sanitizedOwnerId(folderOwner.sessionUri))) : undefined,
+		]);
+		const reviewedCommit = ownReviewedCommit || legacyReviewedCommit;
 		if (!reviewedCommit && options?.requireReviewedCommit) {
 			return undefined;
 		}
@@ -254,14 +253,12 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 			return undefined;
 		}
 
-		const baselineTree = baselineCommit !== EMPTY_TREE_OBJECT
-			? await this._gitService.revParse(repoRoot, `${baselineCommit}^{tree}`)
-			: EMPTY_TREE_OBJECT;
+		const baselineTree = await this._gitService.revParse(repoRoot, `${baselineCommit}^{tree}`);
 		if (!baselineTree) {
 			return undefined;
 		}
 
-		if (legacyReviewedCommit) {
+		if (!ownReviewedCommit && legacyReviewedCommit) {
 			await this._gitService.updateRef(repoRoot, reviewedRef, legacyReviewedCommit);
 		}
 		const reviewedTree = reviewedCommit

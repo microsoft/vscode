@@ -28,7 +28,7 @@ import { assertRecordedAhpSnapshot } from '../harness/ahpSnapshot.js';
 import { summarizeAnthropicRequest, summarizeResponsesRequest, type IReadableAnthropicRequest } from '../harness/capiWireCodec.js';
 import { fetchSessionWithChat, getActionEnvelope, isActionNotification, defaultChatChannel } from '../../serverIntegrationTestHelpers.js';
 import { providerHostOnlyTest, type IAgentHostE2ETestContext } from './e2eTestContext.js';
-import { createTestDirectory } from '../harness/testDirectories.js';
+import { createTestDirectory, ownCodexProtectedDirectories } from '../harness/testDirectories.js';
 
 export function defineCoreTests(context: IAgentHostE2ETestContext): void {
 	const { config, createdSessions, tempDirs } = context;
@@ -331,6 +331,7 @@ export function defineCoreTests(context: IAgentHostE2ETestContext): void {
 			assert.ok(interactiveInputPrompt);
 			const workspace = createTestDirectory(join(tmpdir(), 'ahp-input-drafts-'));
 			tempDirs.push(workspace);
+			ownCodexProtectedDirectories(workspace, config.provider, context.isLinux);
 			const session = await createRealSession(context.client, config, `input-drafts-${response}-${synchronizedOnly}-${config.provider}`, createdSessions, URI.file(workspace));
 			const chat = defaultChatChannel(session);
 			let clientSeq = await prepareInputSession(session);

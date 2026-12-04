@@ -284,19 +284,23 @@ export class PullRequestMutationService extends Disposable implements PullReques
 						return toMergeResult(response.data);
 					});
 					this._resources.invalidatePullRequest(preparation.ref, ['core', 'checks', 'mergeability']);
+					this._logService?.info(`[PullRequestMutationService] Merged ${describeTarget(preparation)} with ${options.method}${result.sha ? ` as ${result.sha}` : ''}`);
 					return { outcome: 'succeeded', sha: result.sha, message: result.message };
 				} catch (error) {
 					if (!isAmbiguousMutationError(error)) {
 						throw error;
 					}
+					this._logService?.warn(`[PullRequestMutationService] Merging ${describeTarget(preparation)} had an uncertain outcome (${describeMutationError(error)}); reading the pull request to reconcile it`);
 					this._resources.invalidatePullRequest(preparation.ref, ['core']);
 					try {
 						await state.subscription.refresh('core', undefined, { authoritative: true });
-					} catch {
+					} catch (readError) {
 						// A failed read cannot show that the merge was not applied.
+						this._logService?.warn(`[PullRequestMutationService] Could not read ${describeTarget(preparation)} to reconcile its merge (${describeMutationError(readError)})`);
 						throw error;
 					}
 					const reconciled = state.resource.snapshot.get().core.value;
+					this._logService?.info(`[PullRequestMutationService] Reconciled the merge of ${describeTarget(preparation)}: the pull request is ${reconciled?.state ?? 'unknown'} at head ${reconciled?.headSha ?? 'unknown'}`);
 					if (reconciled?.state === 'merged') {
 						return { outcome: 'reconciled', message: 'Pull request was merged' };
 					}
@@ -325,6 +329,7 @@ export class PullRequestMutationService extends Disposable implements PullReques
 					throw new GitHubRequestError('Merge queue is not authoritatively required for this pull request', 'validation');
 				}
 				if (mergeability.mergeQueueEntryId) {
+					this._logService?.info(`[PullRequestMutationService] ${describeTarget(preparation)} is already in the merge queue (entry ${mergeability.mergeQueueEntryId}, ${mergeability.mergeQueueEntryState ?? 'unknown state'})`);
 					return { outcome: 'alreadyQueued', mergeQueueEntryId: mergeability.mergeQueueEntryId };
 				}
 				const pullRequestId = snapshot.core.value?.id;
@@ -339,19 +344,24 @@ export class PullRequestMutationService extends Disposable implements PullReques
 						cancellationToken,
 					);
 					this._resources.invalidatePullRequest(preparation.ref, ['core', 'mergeability']);
+					this._logService?.info(`[PullRequestMutationService] Added ${describeTarget(preparation)} to the merge queue (entry ${entryId})`);
 					return { outcome: 'succeeded', mergeQueueEntryId: entryId };
 				} catch (error) {
 					if (!isAmbiguousMutationError(error)) {
 						throw error;
 					}
+					this._logService?.warn(`[PullRequestMutationService] Adding ${describeTarget(preparation)} to the merge queue had an uncertain outcome (${describeMutationError(error)}); reading the pull request to reconcile it`);
 					this._resources.invalidatePullRequest(preparation.ref, ['mergeability']);
 					try {
 						await state.subscription.refresh('mergeability', undefined, { authoritative: true });
-					} catch {
+					} catch (readError) {
 						// A failed read cannot show that the pull request was not enqueued.
+						this._logService?.warn(`[PullRequestMutationService] Could not read ${describeTarget(preparation)} to reconcile adding it to the merge queue (${describeMutationError(readError)})`);
 						throw error;
 					}
-					const entryId = state.resource.snapshot.get().mergeability.value?.mergeQueueEntryId;
+					const reconciled = state.resource.snapshot.get().mergeability.value;
+					const entryId = reconciled?.mergeQueueEntryId;
+					this._logService?.info(`[PullRequestMutationService] Reconciled adding ${describeTarget(preparation)} to the merge queue: ${entryId ? `queued (entry ${entryId}, ${reconciled.mergeQueueEntryState ?? 'unknown state'})` : `not queued at head ${reconciled?.headSha ?? 'unknown'}`}`);
 					if (entryId) {
 						return { outcome: 'reconciled', mergeQueueEntryId: entryId };
 					}
@@ -583,7 +593,7 @@ export class PullRequestMutationService extends Disposable implements PullReques
 			this._logService?.debug(`[PullRequestMutationService] ${operation} completed for ${target} in ${this._clock.now() - startedAt}ms`);
 			return result;
 		} catch (error) {
-			this._logService?.debug(`[PullRequestMutationService] ${operation} failed for ${target} after ${this._clock.now() - startedAt}ms (${mutationErrorKind(error)})`);
+			this._logService?.debug(`[PullRequestMutationService] ${operation} failed for ${target} after ${this._clock.now() - startedAt}ms (${describeMutationError(error)})`);
 			throw error;
 		}
 	}
@@ -624,6 +634,14 @@ function mutationErrorKind(error: unknown): string {
 		return `${error.kind}${error.statusCode === undefined ? '' : `:${error.statusCode}`}`;
 	}
 	return error instanceof Error ? error.name : typeof error;
+}
+
+function describeMutationError(error: unknown): string {
+	return error instanceof Error ? `${mutationErrorKind(error)}: ${error.message}` : mutationErrorKind(error);
+}
+
+function describeTarget(preparation: PullRequestMergePreparation): string {
+	return `${preparation.ref.owner}/${preparation.ref.repo}#${preparation.ref.number} at head ${preparation.expectedHeadSha}`;
 }
 
 function withOperationMarker(body: string, operationId: string): string {

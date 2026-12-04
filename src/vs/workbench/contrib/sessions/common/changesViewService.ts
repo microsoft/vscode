@@ -6,7 +6,7 @@
 import { constObservable, IObservable, IReader } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IChat, ISession, ISessionChangeset, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionChangesSummary, ISessionFileChange } from '../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionChangeset, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionChangesSummary, ISessionFileChange, ISessionWorkspace } from '../../../services/sessions/common/session.js';
 import { ChangesViewMode, IsolationMode } from './changes.js';
 import type { IChangesRepository, IChangesRepositoryGroup } from './changesRepositories.js';
 
@@ -206,6 +206,12 @@ export interface IChangesViewService {
 	 * A repository whose changes failed is listed with its failure, also without items; one without items otherwise is left out.
 	 */
 	groupByRepository<T>(items: readonly T[], getResource: (item: T) => URI, repositories: readonly IChangesRepository[], failures?: readonly ISessionChangesetFolderFailure[]): IChangesRepositoryGroup<T>[];
+
+	/**
+	 * The root of the one repository that all of the several folders of `workspace` are in, whose Changes are not grouped,
+	 * for labelling them relative to it; `undefined` for a workspace of one folder or of several repositories.
+	 */
+	getSharedRepositoryRoot(workspace: ISessionWorkspace | undefined): URI | undefined;
 
 	/** Selects the changeset of `chat` of `session`, which default to those of the main window. */
 	setChangesetId(changesetId: string | undefined, session?: ISession, chat?: IChat): void;

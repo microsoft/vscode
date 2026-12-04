@@ -9,10 +9,10 @@ import { UriTemplate } from '../../../../../../base/common/uriTemplate.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
-import { disposableTimeout, raceCancellation } from '../../../../../../base/common/async.js';
+import { disposableTimeout, raceCancellation, raceCancellationError } from '../../../../../../base/common/async.js';
 import { cancelOnDispose, CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
+import { CancellationError, getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
 import { StringSHA1 } from '../../../../../../base/common/hash.js';
 import { Disposable, DisposableResourceMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
@@ -44,6 +44,7 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { canLog, ILogger, ILoggerService, ILogService, log, LogLevel } from '../../../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { CopilotConnectorsError, ICopilotConnectorsService } from '../../aiCustomization/copilotConnectorsService.js';
+import { getConnectorRowPresentation, isConnectorConnectAction } from '../../aiCustomization/connectorPresentation.js';
 import { AuthenticationSession } from '../../../../../services/authentication/common/authentication.js';
 import { localize } from '../../../../../../nls.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
@@ -275,6 +276,8 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	private readonly _mcpAutoAuthentication = new Map<string, IMcpAutoAuthenticationAttempt>();
 	private _copilotConnectorAuthorizationInstance: AgentHostCopilotConnectorAuthorization | undefined;
 	private readonly _mcpAuthenticationVerifications = this._register(new DisposableStore());
+	/** Connector sign-ins that can wait on browser consent, ended when their session or this service goes away. */
+	private readonly _connectorSignIns = this._register(new DisposableResourceMap<DisposableStore>());
 	/** Bounds how long Sign In waits for a server to leave the authentication-required state. */
 	protected _mcpAuthenticationVerificationTimeoutMs = MCP_AUTHENTICATION_VERIFICATION_TIMEOUT_MS;
 
@@ -516,6 +519,7 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	protected _disposeMcpDiagnostics(sessionResource: URI): void {
 		this._mcpDiagnosticSessions.delete(sessionResource);
 		this._mcpLogRegistry.disposeForSession(sessionResource);
+		this._connectorSignIns.deleteAndDispose(sessionResource);
 		// Also drop the session's auth attempts.
 		const prefix = `${sessionResource.toString()}\n`;
 		for (const key of this._mcpAutoAuthentication.keys()) {
@@ -619,8 +623,18 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	 */
 	private async _authorizeCopilotConnectorMcpServer(sessionResource: URI, target: IAgentHostCustomizationTarget, server: McpServerCustomization, label: string, challenge: string): Promise<boolean> {
 		const connectorName = readMcpServerConnectorName(server);
-		if (!await this._copilotConnectorAuthorization.authorize(label, request => target.authenticate(request))) {
-			return false;
+		let sessionSignIns = this._connectorSignIns.get(sessionResource);
+		if (!sessionSignIns) {
+			sessionSignIns = new DisposableStore();
+			this._connectorSignIns.set(sessionResource, sessionSignIns);
+		}
+		const signIn = sessionSignIns.add(new DisposableStore());
+		try {
+			if (!await this._copilotConnectorAuthorization.authorize(label, connectorName, request => target.authenticate(request), cancelOnDispose(signIn))) {
+				return false;
+			}
+		} finally {
+			sessionSignIns.delete(signIn);
 		}
 		const verification = this._verifyMcpAuthentication(sessionResource, server.id, challenge, true);
 		// Refresh queues behind work in every live session; the verification deadline and disposal still release Sign In.
@@ -898,12 +912,21 @@ class AgentHostCopilotConnectorAuthorization {
 
 	/**
 	 * Authorizes Connectors for the same account and forwards the resulting Copilot credential to the host, so it
-	 * is the credential Connector requests use before the Connector restarts.
+	 * is the credential Connector requests use before the Connector restarts. A Connector whose own connection the
+	 * catalog reports as broken or missing is connected again first, because no credential can repair that.
 	 */
-	async authorize(label: string, authenticate: Parameters<typeof authenticateCopilotConnectorCredential>[2]): Promise<boolean> {
+	async authorize(label: string, connectorName: string | undefined, authenticate: Parameters<typeof authenticateCopilotConnectorCredential>[2], token: CancellationToken): Promise<boolean> {
 		let authorized: AuthenticationSession;
 		try {
-			authorized = await this._copilotConnectorsService.authorize(CancellationToken.None);
+			// Each step can wait on work that does not observe the token, such as session reconciliation.
+			authorized = await raceCancellationError(this._copilotConnectorsService.authorize(CancellationToken.None), token);
+			const connector = connectorName === undefined ? undefined : (await raceCancellationError(this._copilotConnectorsService.refresh(token), token)).find(connector => connector.name === connectorName);
+			if (connector && isConnectorConnectAction(getConnectorRowPresentation(connector).action)) {
+				await raceCancellationError(this._copilotConnectorsService.connect(connector.name, token), token);
+			}
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
 		} catch (error) {
 			if (isCancellationError(error)) {
 				status(localize('agentHost.mcpAuthenticationCancelled', "Authentication for {0} was cancelled.", label));

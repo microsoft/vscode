@@ -221,7 +221,10 @@
 		}
 	}
 
-	/* Inline search input — replaces label + actions when active */
+	.sessions-inbox-scope .scope-chevron {
+		display: none;
+	}
+
 	.agent-sessions-find-widget-container {
 		flex: 1;
 		min-width: 0;

@@ -609,8 +609,9 @@ export class AccessibleView extends Disposable {
 		this._accessibleViewGoToSymbolSupported.set(this._goToSymbolsSupported() ? this.getSymbols()?.length! > 0 : false);
 	}
 
-	private _getStableUri(providerId: string): URI {
-		return URI.from({ path: `accessible-view-${providerId}`, scheme: Schemas.accessibleView });
+	private _getStableUri(provider: AccesibleViewContentProvider): URI {
+		// Untrusted content gets a model of its own, which is never synchronized to extensions.
+		return URI.from({ path: `accessible-view-${provider.id}`, scheme: Schemas.accessibleView, query: provider.options.untrustedContent ? 'untrusted' : undefined });
 	}
 
 	private _updateContent(provider: AccesibleViewContentProvider, updatedContent?: string): void {
@@ -654,14 +655,16 @@ export class AccessibleView extends Disposable {
 		const previousScrollTop = isSameProvider ? this._editorWidget.getScrollTop() : undefined;
 		this._currentProvider = provider;
 		this._accessibleViewCurrentProviderId.set(provider.id);
+		this._editorWidget.updateOptions({ links: !provider.options.untrustedContent });
 		const verbose = this._verbosityEnabled();
 		this._updateContent(provider, updatedContent);
 		this.calculateCodeBlocks(this._currentContent);
 		this._updateContextKeys(provider, true);
 		const widgetIsFocused = this._editorWidget.hasTextFocus() || this._editorWidget.hasWidgetFocus();
-		const stableUri = this._getStableUri(provider.id);
-		this._getTextModel(stableUri).then((model) => {
-			if (!model) {
+		const stableUri = this._getStableUri(provider);
+		this._getTextModel(stableUri, !!provider.options.untrustedContent).then((model) => {
+			// A newer render owns the content by now, and it can be for a model that extensions must not read.
+			if (!model || this._currentProvider !== provider) {
 				return;
 			}
 			// Update the content of the existing model instead of creating a new one
@@ -772,7 +775,9 @@ export class AccessibleView extends Disposable {
 		this._renderDisposables.value = disposableStore;
 		disposableStore.add(this._editorWidget.onKeyDown((e) => {
 			if (e.keyCode === KeyCode.Enter) {
-				this._commandService.executeCommand('editor.action.openLink');
+				if (!provider.options.untrustedContent) {
+					this._commandService.executeCommand('editor.action.openLink');
+				}
 			} else if (e.keyCode === KeyCode.Escape || shouldHide(e.browserEvent, this._keybindingService, this._configurationService)) {
 				hide(e);
 			} else if (e.keyCode === KeyCode.KeyH && provider.options.readMoreUrl) {
@@ -825,13 +830,13 @@ export class AccessibleView extends Disposable {
 		this._editorWidget.layout({ width, height });
 	}
 
-	private async _getTextModel(resource: URI): Promise<ITextModel | null> {
+	private async _getTextModel(resource: URI, isForSimpleWidget: boolean): Promise<ITextModel | null> {
 		const existing = this._modelService.getModel(resource);
 		if (existing && !existing.isDisposed()) {
 			return existing;
 		}
 		// Create an empty model - content will be set via setValue() to preserve cursor position
-		return this._modelService.createModel('', null, resource, false);
+		return this._modelService.createModel('', null, resource, isForSimpleWidget);
 	}
 
 	private _goToSymbolsSupported(): boolean {

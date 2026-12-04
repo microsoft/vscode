@@ -40,6 +40,7 @@ import {
 	webSearchPastTenseMessage,
 } from './codexMapAppServerEvents.js';
 import { unwrapShellInvocation } from './codexShellCommand.js';
+import { CodexItemToolName } from './codexToolNames.js';
 import { parseCodexDelegation } from './codexDelegation.js';
 import { buildCodexThreadOpenLink, extractCodexCreatedThreadDirectives, getCodexThreadCoordinationCall, type ICodexThreadCoordinationCall } from './codexThreadCoordination.js';
 import { getServerToolDisplay } from '../shared/serverToolGroups.js';
@@ -345,7 +346,7 @@ function shellToolCall(item: CommandExecutionItem, command: string, toolCallId: 
 	return {
 		status: ToolCallStatus.Completed,
 		toolCallId,
-		toolName: 'shell',
+		toolName: CodexItemToolName.Shell,
 		displayName: 'Run shell command',
 		_meta: toToolCallMeta({ toolKind: 'terminal' }),
 		invocationMessage: command,
@@ -365,7 +366,7 @@ function webSearchToolCallPart(item: Extract<ThreadItem, { type: 'webSearch' }>)
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'web_search',
+			toolName: CodexItemToolName.WebSearch,
 			displayName: 'Web search',
 			_meta: toToolCallMeta({ toolKind: 'search' }),
 			invocationMessage: webSearchInvocationMessage(query),
@@ -386,7 +387,7 @@ function imageGenerationToolCallPart(item: Extract<ThreadItem, { type: 'imageGen
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'image_gen.imagegen',
+			toolName: CodexItemToolName.ImageGeneration,
 			displayName: labels.displayName,
 			invocationMessage: labels.invocationMessage,
 			toolInput: codexImageGenerationToolInput(item.revisedPrompt),
@@ -408,7 +409,7 @@ function fileChangeToolCallPart(item: Extract<ThreadItem, { type: 'fileChange' }
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'file_edit',
+			toolName: CodexItemToolName.FileEdit,
 			displayName: 'Apply file changes',
 			invocationMessage: summary,
 			confirmed: ToolCallConfirmationReason.NotNeeded,
@@ -427,7 +428,7 @@ function compactionToolCallPart(): ToolCallResponsePart {
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'compact',
+			toolName: CodexItemToolName.Compact,
 			displayName: labels.displayName,
 			invocationMessage: labels.invocationMessage,
 			confirmed: ToolCallConfirmationReason.NotNeeded,

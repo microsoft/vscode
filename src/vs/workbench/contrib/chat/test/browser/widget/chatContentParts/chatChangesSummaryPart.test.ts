@@ -184,7 +184,7 @@ suite('ChatCheckpointFileChangesSummaryContentPart', () => {
 		undoOffered.set(true, undefined);
 		states.push(readRow());
 
-		const labelOrder = ['monaco-icon-label-container', 'insertions-and-deletions', 'chat-summary-list-icon-actions'];
+		const labelOrder = ['monaco-icon-label-iconpath', 'monaco-icon-label-container', 'insertions-and-deletions', 'chat-summary-list-icon-actions'];
 		assert.deepStrictEqual(states, [
 			{ withLinkActions: false, labelOrder, actions: ['Keep'] },
 			{ withLinkActions: false, labelOrder, actions: ['Keep', 'Undo'] },

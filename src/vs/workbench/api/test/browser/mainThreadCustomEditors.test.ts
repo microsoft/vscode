@@ -271,6 +271,23 @@ suite('MainThreadCustomEditors', () => {
 		assert.deepStrictEqual(unexpectedErrors, []);
 	});
 
+	test('only custom text editors restore documents independently of retained webviews', async () => {
+		const text = createCustomEditors({ createCustomDocument: async () => ({ editable: false }), textEditor: true });
+		const textInput = text.createInput().input;
+		await textInput.resolve();
+		const binary = createCustomEditors({ createCustomDocument: async () => ({ editable: false }) });
+		const binaryInput = binary.createInput().input;
+		await binaryInput.resolve();
+		assert.deepStrictEqual({
+			text: textInput.webview.options.canRestoreOnRestart,
+			binary: binaryInput.webview.options.canRestoreOnRestart,
+		}, { text: true, binary: false });
+		textInput.dispose();
+		binaryInput.dispose();
+		await timeout(0);
+		assert.deepStrictEqual(unexpectedErrors, []);
+	});
+
 	test('unregistering a text provider removes navigation from still-open panels', async () => {
 		const fixture = createCustomEditors({ createCustomDocument: async () => ({ editable: false }), textEditor: true, capabilities: { supportsNavigation: true } });
 		const first = fixture.createInput().input;

@@ -104,6 +104,27 @@ suite('git.repositories.deleteWorktree', () => {
 		});
 	});
 
+	test('keeps the main repository open when deleting a worktree inside it that is not open', async () => {
+		const nestedWorktreePath = path.join(root, '.worktrees', 'nested');
+		await git.exec(root, ['worktree', 'add', '-b', 'nested', nestedWorktreePath]);
+		const repository = await openRepository(root);
+		await repository.status();
+
+		await commands.executeCommand('git.repositories.deleteWorktree', repository.rootUri, { id: nestedWorktreePath });
+
+		assert.deepStrictEqual({
+			errors,
+			worktreeExists: fs.existsSync(nestedWorktreePath),
+			repositoryOpen: api.getRepository(Uri.file(root))?.rootUri.fsPath,
+			head: repository.state.HEAD?.name
+		}, {
+			errors: [],
+			worktreeExists: false,
+			repositoryOpen: Uri.file(root).fsPath,
+			head: 'main'
+		});
+	});
+
 	test('does not delete the worktree of the repository it is run on when the main repository is not open', async () => {
 		const worktree = await openRepository(worktreePath);
 

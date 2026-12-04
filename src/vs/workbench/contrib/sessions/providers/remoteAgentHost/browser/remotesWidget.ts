@@ -529,7 +529,7 @@ export class RemotesWidget extends Disposable {
 				void this.manageRemote(entry.remote, 'rename');
 			} else if (action === 'copyAddress') {
 				void this.copyAddress(entry.remote.id);
-			} else if (action === 'locationPreference' && (entry.remote.kind === 'tunnel' || entry.remote.kind === 'ssh')) {
+			} else if (action === 'locationPreference' && ((entry.remote.kind === 'tunnel' && !entry.remote.editorBound) || entry.remote.kind === 'ssh')) {
 				this.openDetails(entry.remote, 'runBehavior');
 			} else if (action === 'troubleshoot') {
 				this.openDetails(entry.remote, 'troubleshoot');

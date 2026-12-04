@@ -14100,6 +14100,18 @@ declare module 'vscode' {
 		export const workspaceFile: Uri | undefined;
 
 		/**
+		 * Whether the editor manages the workspace for agent sessions, rather than the user
+		 * opening it. A workspace that the user opened is not agent-managed, even when agents
+		 * work in it.
+		 *
+		 * The {@linkcode workspace.workspaceFolders workspace folders} of an agent-managed
+		 * workspace follow the active agent session and can change when the user switches
+		 * sessions. Sessions can span projects, so resources outside the current folders can
+		 * still be part of the user's work.
+		 */
+		export const isAgentManaged: boolean;
+
+		/**
 		 * An event that is emitted when a workspace folder is added or removed.
 		 *
 		 * **Note:** this event will not fire if the first workspace folder is added, removed or changed,

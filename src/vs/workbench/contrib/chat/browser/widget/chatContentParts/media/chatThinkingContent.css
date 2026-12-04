@@ -320,10 +320,18 @@
 	--chat-conversation-label-left: var(--vscode-spacing-size160);
 }
 
-/* Anchor the footer to the list's integer-sized row, not the fractional streaming content height. */
+/* Anchor the footer to the list's integer-sized row, not the fractional streaming content height.
+	The correction is a layout offset rather than a transform: a transform is snapped to device pixels
+	separately from the fractional position it corrects, so the painted row would shift by a pixel as
+	the fraction changes even though its layout position stays the same. For the same reason the list
+	keeps its rows on whole device pixels here, and the footer takes back the distance they moved. */
 .interactive-session .chat-list-scrolled-to-bottom .interactive-response.chat-persistent-progress.chat-progress-scroll-target > .value > .chat-working-progress,
 .interactive-session .chat-list-scrolled-to-bottom .interactive-response.chat-persistent-progress.chat-progress-scroll-target > .value > .chat-working-progress-anchor > .chat-working-progress {
-	translate: 0 var(--chat-response-height-rounding, 0px);
+	position: relative;
+	/* Layout truncates a length to 1/64 of a device pixel. Computed to be a whole number of those, the
+		offset can come out just short and lose the last one, so it is scaled up a little, as the list
+		does for its rows. */
+	top: calc((var(--chat-response-height-rounding, 0px) - var(--chat-list-scroll-alignment, 0px)) * 1.001);
 }
 
 .chat-working-progress-anchor {

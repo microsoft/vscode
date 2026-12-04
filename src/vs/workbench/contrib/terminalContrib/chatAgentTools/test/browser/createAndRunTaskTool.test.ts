@@ -18,7 +18,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IToolInvocation, IToolInvocationPreparationContext } from '../../../../chat/common/tools/languageModelToolsService.js';
 import { ITaskService, Task } from '../../../../tasks/common/taskService.js';
 import { ITerminalService } from '../../../../terminal/browser/terminal.js';
-import { CreateAndRunTaskTool } from '../../browser/tools/task/createAndRunTaskTool.js';
+import { CreateAndRunTaskTool, CreateAndRunTaskToolData } from '../../browser/tools/task/createAndRunTaskTool.js';
 
 suite('CreateAndRunTaskTool', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -83,6 +83,24 @@ suite('CreateAndRunTaskTool', () => {
 			...overrides,
 		};
 	}
+
+	test('fails without a live invocation context even when its origin is known', async () => {
+		const { tool, fileOperations, getRunCount } = createTool();
+		const result = await tool.invoke(invocation({
+			context: undefined,
+			originatingChatResource: URI.parse('vscode-chat-session://test'),
+		}), async () => 0, { report: () => { } }, CancellationToken.None);
+
+		assert.deepStrictEqual({
+			error: result.toolResultError,
+			fileOperations,
+			runCount: getRunCount(),
+		}, {
+			error: 'This task tool requires a live chat request.',
+			fileOperations: [],
+			runCount: 0,
+		});
+	});
 
 	test('rejects an existing task without writing or running', async () => {
 		const existingTask = { _label: parameters.task.label } as Task;
@@ -160,7 +178,7 @@ suite('CreateAndRunTaskTool', () => {
 		]);
 	});
 
-	test('requires confirmation and escapes model-controlled markdown', async () => {
+	test('requires chat context and manual confirmation, and escapes model-controlled markdown', async () => {
 		const { tool } = createTool();
 		const maliciousParameters = {
 			...parameters,
@@ -175,9 +193,13 @@ suite('CreateAndRunTaskTool', () => {
 		const escapedWorkspaceFolder = new MarkdownString().appendText(workspaceFolder.fsPath).value;
 
 		assert.deepStrictEqual({
+			requiresChatContext: CreateAndRunTaskToolData.requiresChatContext,
+			offersDefaultApproval: !!CreateAndRunTaskToolData.canRequestPreApproval,
 			allowAutoConfirm: prepared?.confirmationMessages?.allowAutoConfirm,
 			message: typeof prepared?.confirmationMessages?.message === 'string' ? prepared.confirmationMessages.message : prepared?.confirmationMessages?.message?.value,
 		}, {
+			requiresChatContext: true,
+			offersDefaultApproval: false,
 			allowAutoConfirm: false,
 			message: `Task&nbsp;'\\[build\\]\\(command:workbench.action.closeWindow\\)'&nbsp;will&nbsp;be&nbsp;created&nbsp;in&nbsp;'${escapedWorkspaceFolder}'&nbsp;and&nbsp;run&nbsp;with&nbsp;this&nbsp;command:\n\`\`\`shell\necho \`\`\` run build\n\`\`\`\n`,
 		});

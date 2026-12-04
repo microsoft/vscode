@@ -92,7 +92,7 @@ export class MdLinkOpener {
 
 		switch (resolved.kind) {
 			case 'external':
-				await openExternal(uri);
+				await openExternal(uri, viewColumn);
 				return;
 
 			case 'folder':
@@ -147,11 +147,12 @@ function isValidPosition(position: lsp.Position): boolean {
 		&& Number.isInteger(position.character) && position.character >= 0;
 }
 
-async function openExternal(uri: vscode.Uri): Promise<void> {
-	if (uri.scheme === 'http' || uri.scheme === 'https') {
-		await vscode.env.openExternal(uri, { allowContributedOpeners: true });
+async function openExternal(uri: vscode.Uri, viewColumn?: vscode.ViewColumn): Promise<void> {
+	const openToSide = viewColumn === vscode.ViewColumn.Beside;
+	if (uri.scheme === 'http' || uri.scheme === 'https' || (openToSide && uri.scheme === 'agent-host-session')) {
+		await vscode.env.openExternal(uri, { allowContributedOpeners: true, openToSide });
 	} else {
-		await vscode.commands.executeCommand('vscode.open', uri);
+		await vscode.commands.executeCommand('vscode.open', uri, viewColumn);
 	}
 }
 

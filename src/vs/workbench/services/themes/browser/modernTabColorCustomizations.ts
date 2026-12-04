@@ -17,7 +17,7 @@ import { resolveTabDividerBorderCustomization } from '../common/tabDividerColor.
  * to derive from them (e.g. `tab.unfocusedInactiveForeground` derives transitively from `tab.inactiveForeground`
  * and `tab.activeForeground`), so customizing any related color flows through `getColor` into the derived value.
  */
-function resolveLegacyTabColor(theme: ColorThemeData, legacyColorId: ColorIdentifier, modernColorIds: readonly ColorIdentifier[], ...relatedLegacyColorIds: ColorIdentifier[]): Color | undefined {
+export function resolveLegacyTabColor(theme: ColorThemeData, legacyColorId: ColorIdentifier, modernColorIds: readonly ColorIdentifier[], ...relatedLegacyColorIds: ColorIdentifier[]): Color | undefined {
 	if (modernColorIds.some(id => theme.getColorCustomization(id))) {
 		return undefined;
 	}

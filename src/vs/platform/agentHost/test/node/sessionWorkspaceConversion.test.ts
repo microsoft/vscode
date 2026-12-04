@@ -270,6 +270,7 @@ suite('SessionWorkspaceConversionService', () => {
 				gitRefreshes.push(session);
 			}
 		}();
+		const pullRequestLinks: string[] = [];
 		const service = disposables.add(new SessionWorkspaceConversionService(chatIsolationHost ?? {
 			runWithChatCatalogLock: (_session, operation) => operation(),
 			prepareChatWorkingDirectory: async () => { throw new Error('Single-chat isolation must not require multi-root preparation'); },
@@ -285,6 +286,7 @@ suite('SessionWorkspaceConversionService', () => {
 					type: ActionType.SessionChatUpdated, chat: chat.toString(), changes: { workingDirectories: [directory.toString()] },
 				});
 			},
+			linkChatPullRequest: async (_session, _chat, url, _credentials, baseBranch) => { pullRequestLinks.push(`link ${url} against ${baseBranch}`); },
 		}, stateManager, providerService, sessionDataService, worktreeIsolation, configurationService, clientConnections, turnService, serverToolHost, logService, gitStateService, createTestChatOwnershipService(stateManager), stateStore, disposables.add(new AgentHostAuthenticationService(logService))));
 		const session = URI.from({ scheme: providerId, path: '/workspace-less' });
 		const chat = URI.parse(buildDefaultChatUri(session));
@@ -300,7 +302,7 @@ suite('SessionWorkspaceConversionService', () => {
 			_meta: withSessionWorkspaceless(undefined, true),
 			defaultChat: buildDefaultChatUri(session.toString()),
 		});
-		return { service, stateStore, stateManager, configurationService, sessionDataService, database, agent, session, chat, scratch, continuations, outcomeKindsAtContinuation, deferredContinuations, continuationCredentials, failedContinuations, trustRequests, connectedClientIds, refreshedServerTools, serverToolHost, gitRefreshes };
+		return { service, stateStore, stateManager, configurationService, sessionDataService, database, agent, session, chat, scratch, continuations, outcomeKindsAtContinuation, deferredContinuations, continuationCredentials, failedContinuations, trustRequests, connectedClientIds, refreshedServerTools, serverToolHost, gitRefreshes, pullRequestLinks };
 	}
 
 	function setSessionConfig(harness: ReturnType<typeof createHarness>, values: Record<string, unknown>): void {
@@ -1844,6 +1846,168 @@ suite('SessionWorkspaceConversionService', () => {
 		}
 	}
 
+	for (const target of ['single', 'peer'] as const) {
+		test(`a workspace change for a pull request checks it out in the ${target} chat's new worktree and links it once the chat moved`, async () => {
+			const destination = URI.file('/workspace/destination');
+			const worktree = URI.file('/workspace/destination.worktrees/pr-42');
+			const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+			const isolation = new TestWorktreeIsolation(worktree);
+			const prepared: (string | undefined)[] = [];
+			const links: string[] = [];
+			const host: IChatIsolationHost = {
+				runWithChatCatalogLock: (_session, operation) => operation(),
+				prepareChatWorkingDirectory: async (_session, _directory, options) => {
+					prepared.push(options.isolation === 'worktree' ? options.pullRequestUrl : undefined);
+					return { directory: worktree, release: async () => assert.fail('Must retain successful destination') };
+				},
+				setChatWorkingDirectory: async (session, chat, directory, replaceSessionWorkspace) => {
+					if (replaceSessionWorkspace) {
+						harness.stateManager.dispatchServerAction(session.toString(), {
+							type: ActionType.SessionWorkingDirectoryReplaced,
+							directory: harness.stateManager.getSessionSummary(session.toString())!.workingDirectories![0],
+							replacement: directory.toString(),
+						});
+						harness.stateManager.dispatchServerAction(chat.toString(), { type: ActionType.ChatWorkingDirectorySet, directory: directory.toString() });
+					}
+					harness.stateManager.dispatchServerAction(session.toString(), {
+						type: ActionType.SessionChatUpdated, chat: chat.toString(), changes: { workingDirectories: [directory.toString()] },
+					});
+				},
+				linkChatPullRequest: async (session, chat, url) => { links.push(`${url} to ${chat.toString()} of ${session.toString()}`); },
+			};
+			const harness = createHarness(isolation, async () => true, new TestSessionDatabase(), 'copilot', host);
+			makeFolderSession(harness);
+			const peer = URI.parse(buildChatUri(harness.session, 'peer'));
+			if (target === 'single') {
+				harness.agent.getDescriptor = () => ({ provider: 'copilot', displayName: 'Copilot', description: '' });
+			} else {
+				harness.stateManager.addChat(harness.session.toString(), peer.toString(), creationTimeChatStorageResource(harness.session.toString(), peer.toString(), buildDefaultChatUri(harness.session.toString())), { workingDirectories: [harness.scratch.toString()] });
+			}
+			const chat = target === 'peer' ? peer : harness.chat;
+			const provider: IAgent = harness.agent;
+			provider.setChatWorkingDirectory = async () => { };
+			provider.getChatCustomizations = async () => [];
+			startTurn(harness.stateManager, chat);
+			harness.service.requestSessionWorkspaceUpdate(chat, 'turn-1', destination, true, 'client-1', undefined, { pullRequestUrl });
+			completeTurn(harness.stateManager, chat);
+			await harness.service.updateSessionWorkspace(chat.toString(), 'turn-1');
+			assert.deepStrictEqual({
+				worktreeConfigPullRequest: isolation.requests.map(request => request.config?.[SessionConfigKey.PullRequestUrl]),
+				prepared,
+				links,
+				directory: harness.stateManager.getSessionState(harness.session.toString())?.chats.find(candidate => candidate.resource === chat.toString())?.workingDirectories,
+				persistedPullRequest: harness.stateManager.getSessionState(harness.session.toString())?.config?.values[SessionConfigKey.PullRequestUrl],
+			}, {
+				worktreeConfigPullRequest: target === 'single' ? [pullRequestUrl] : [],
+				prepared: target === 'single' ? [] : [pullRequestUrl],
+				links: [`${pullRequestUrl} to ${chat.toString()} of ${harness.session.toString()}`],
+				directory: [worktree.toString()],
+				persistedPullRequest: undefined,
+			});
+			assert.match(harness.continuations[0].message.text, /Only this chat now uses the worktree at .*\. It has pull request https:\/\/github\.com\/microsoft\/vscode\/pull\/42 checked out\./);
+		});
+	}
+
+	test('prepares the folder only once the user trusts it, and restores the preparation when the chat then does not move into it', async () => {
+		const destination = URI.file('/workspace/destination');
+		const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+		const events: Record<string, string[]> = {};
+		for (const [outcome, trusted] of [['cancelled', true], ['trustDeclined', false], ['providerFailed', true], ['moved', true]] as const) {
+			const log: string[] = events[outcome] = [];
+			const harness = createHarness(new TestWorktreeIsolation(URI.file('/workspace/destination.worktrees/unused')), async (_clientId, { workspace }) => {
+				log.push(`trust ${URI.parse(workspace).fsPath}`);
+				return trusted;
+			});
+			makeFolderSession(harness);
+			harness.agent.getDescriptor = () => ({ provider: 'copilot', displayName: 'Copilot', description: '' });
+			harness.agent.getChatCustomizations = async () => [];
+			if (outcome === 'providerFailed') {
+				const provider: IAgent = harness.agent;
+				provider.setChatWorkingDirectory = async () => { throw new Error('The provider cannot change its folder.'); };
+			}
+			startTurn(harness.stateManager, harness.chat);
+			harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', destination, false, 'client-1', undefined, {
+				pullRequestUrl,
+				prepareFolder: async () => {
+					log.push('prepare');
+					return { baseBranch: 'refs/remotes/origin/release', restore: async () => { log.push('restore'); } };
+				},
+			});
+			if (outcome === 'cancelled') {
+				harness.service.cancel(harness.chat.toString(), 'turn-1');
+			} else {
+				completeTurn(harness.stateManager, harness.chat);
+				await harness.service.updateSessionWorkspace(harness.chat.toString(), 'turn-1');
+			}
+			log.push(...harness.pullRequestLinks);
+		}
+		const trust = `trust ${destination.fsPath}`;
+		assert.deepStrictEqual(events, {
+			cancelled: [],
+			trustDeclined: [trust],
+			providerFailed: [trust, 'prepare', 'restore'],
+			moved: [trust, 'prepare', `link ${pullRequestUrl} against refs/remotes/origin/release`],
+		});
+	});
+
+	test('prepares the folder of a workspace-less session only while it is unchanged after trust, and restores it when the provider works elsewhere', async () => {
+		const destination = URI.file('/workspace/requested');
+		const authoritative = URI.file('/workspace/authoritative');
+		const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+		const events: Record<string, string[]> = {};
+		for (const outcome of ['archivedDuringTrust', 'providerFailed', 'redirected', 'moved'] as const) {
+			const log: string[] = events[outcome] = [];
+			const harness = createHarness(undefined, async (_clientId, { workspace }) => {
+				log.push(`trust ${URI.parse(workspace).fsPath}`);
+				if (outcome === 'archivedDuringTrust') {
+					harness.stateManager.dispatchServerAction(harness.session.toString(), { type: ActionType.SessionIsArchivedChanged, isArchived: true });
+				}
+				return true;
+			});
+			// The mock agent's own change of working directory fails, as `providerFailed` expects.
+			const provider: IAgent = harness.agent;
+			if (outcome === 'redirected') {
+				provider.setWorkingDirectory = async () => { throw new AgentWorkingDirectoryChangedError(authoritative, 'SDK returned a different directory'); };
+			} else if (outcome === 'moved') {
+				provider.setWorkingDirectory = async () => { };
+			}
+			startTurn(harness.stateManager, harness.chat);
+			harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', destination, false, 'client-1', undefined, {
+				pullRequestUrl,
+				prepareFolder: async () => {
+					log.push('prepare');
+					return { baseBranch: 'refs/remotes/origin/release', restore: async () => { log.push('restore'); } };
+				},
+			});
+			completeTurn(harness.stateManager, harness.chat);
+			await updateSessionWorkspace(harness);
+			log.push(...harness.pullRequestLinks);
+		}
+		const trust = `trust ${destination.fsPath}`;
+		assert.deepStrictEqual(events, {
+			archivedDuringTrust: [trust],
+			providerFailed: [trust, 'prepare', 'restore'],
+			redirected: [trust, 'prepare', 'restore', `trust ${authoritative.fsPath}`],
+			moved: [trust, 'prepare', `link ${pullRequestUrl} against refs/remotes/origin/release`],
+		});
+	});
+
+	test('a new worktree checks out only the pull request it is requested for, not the one its session was created from', async () => {
+		const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+		const requested: (string | undefined)[] = [];
+		for (const requestedPullRequestUrl of [undefined, pullRequestUrl]) {
+			const isolation = new TestWorktreeIsolation(URI.file('/workspace/project.worktrees/task'));
+			const harness = createHarness(isolation);
+			setSessionConfig(harness, { [SessionConfigKey.PullRequestUrl]: 'https://github.com/microsoft/vscode/pull/1' });
+			startTurn(harness.stateManager, harness.chat);
+			harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', URI.file('/workspace/project'), true, 'client-1', undefined, requestedPullRequestUrl ? { pullRequestUrl: requestedPullRequestUrl } : undefined);
+			completeTurn(harness.stateManager, harness.chat);
+			await updateSessionWorkspace(harness);
+			requested.push(...isolation.requests.map(request => request.config?.[SessionConfigKey.PullRequestUrl] as string | undefined));
+		}
+		assert.deepStrictEqual(requested, [undefined, pullRequestUrl]);
+	});
+
 	for (const peerFolder of ['shared', 'own'] as const) {
 		test(`workspace tool moves a peer with a ${peerFolder} scratch folder of a workspace-less session to a new worktree`, async () => {
 			const destination = URI.file('/workspace/destination');
@@ -2214,6 +2378,48 @@ suite('SessionWorkspaceConversionService', () => {
 			directory: harness.stateManager.getSessionSummary(harness.session.toString())?.workingDirectories,
 			continuations: harness.continuations,
 		}, { pending: false, directory: [harness.scratch.toString()], continuations: [] });
+	});
+
+	test('checks whether a chat can change its workspace and requires trust in a folder as moving the chat does', async () => {
+		const trustRequests: string[] = [];
+		const harness = createHarness(undefined, async (clientId, { workspace }) => {
+			trustRequests.push(`${clientId} ${URI.parse(workspace).fsPath}`);
+			return !workspace.endsWith('untrusted');
+		});
+		makeFolderSession(harness);
+		startTurn(harness.stateManager, harness.chat);
+		const outcome = async (operation: () => unknown) => {
+			try {
+				await operation();
+				return 'ok';
+			} catch (error) {
+				return (error as Error).message;
+			}
+		};
+		const results = {
+			active: await outcome(() => harness.service.assertCanUpdateSessionWorkspace(harness.chat, 'turn-1', 'client-1')),
+			otherTurn: await outcome(() => harness.service.assertCanUpdateSessionWorkspace(harness.chat, 'other-turn', 'client-1')),
+			noClient: await outcome(() => harness.service.assertCanUpdateSessionWorkspace(harness.chat, 'turn-1', undefined)),
+			// Worktrees are not available to this harness's host.
+			toWorktree: await outcome(() => harness.service.assertCanUpdateSessionWorkspace(harness.chat, 'turn-1', 'client-1', URI.file('/clone'))),
+			trusted: await outcome(() => harness.service.requireWorkspaceTrust(harness.chat, URI.file('/trusted'), 'client-1')),
+			untrusted: await outcome(() => harness.service.requireWorkspaceTrust(harness.chat, URI.file('/untrusted'), 'client-1')),
+		};
+		harness.configurationService.updateChatConfig({ session: harness.session.toString(), chat: harness.chat.toString() }, { [SessionConfigKey.AutoApprove]: 'autoApprove' });
+		const autoApproved = await outcome(() => harness.service.requireWorkspaceTrust(harness.chat, URI.file('/untrusted'), 'client-1'));
+		harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', URI.file('/destination'), false, 'client-1');
+		const pending = await outcome(() => harness.service.assertCanUpdateSessionWorkspace(harness.chat, 'turn-1', 'client-1'));
+		assert.deepStrictEqual({ ...results, autoApproved, pending, trustRequests }, {
+			active: 'ok',
+			otherTurn: 'Session workspace conversion must be requested from the active turn.',
+			noClient: 'Session workspace conversion requires a turn initiated by a connected VS Code client.',
+			toWorktree: `This chat's workspace cannot be changed to a new worktree of ${URI.file('/clone').fsPath}. The chat already uses a worktree of it, or worktrees are not available for it.`,
+			trusted: 'ok',
+			untrusted: `Workspace trust was not granted for '${URI.file('/untrusted').fsPath}'`,
+			autoApproved: 'ok',
+			pending: 'This chat\'s workspace cannot be changed.',
+			trustRequests: [`client-1 ${URI.file('/trusted').fsPath}`, `client-1 ${URI.file('/untrusted').fsPath}`],
+		});
 	});
 
 	for (const failure of ['trust', 'provider', 'uncertain'] as const) {
@@ -2786,7 +2992,10 @@ suite('SessionWorkspaceConversionService', () => {
 		completePriorTurn(harness.stateManager, harness.chat);
 		startTurn(harness.stateManager, harness.chat);
 		await harness.database.setMetadata(AH_META_WORKSPACELESS_DB_KEY, 'true');
-		harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', workspaceFolder, true, 'client-1');
+		const credentials: IAgentHostCredentialSource = {
+			getCredential: request => ({ resource: request.resource, token: 'turn-sponsor', revision: 1, expiresAt: undefined }),
+		};
+		harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', workspaceFolder, true, 'client-1', credentials);
 		completeTurn(harness.stateManager, harness.chat);
 
 		await updateSessionWorkspace(harness);
@@ -2802,6 +3011,7 @@ suite('SessionWorkspaceConversionService', () => {
 				prompt: request.prompt,
 				isolation: request.config?.[SessionConfigKey.Isolation],
 				branch: request.config?.[SessionConfigKey.Branch],
+				sponsor: request.credentialSource?.getCredential({ resource: 'https://api.github.com' })?.token,
 			})),
 			trustRequests: harness.trustRequests,
 			providerCalls,
@@ -2824,6 +3034,7 @@ suite('SessionWorkspaceConversionService', () => {
 				prompt: 'Implement the feature',
 				isolation: 'worktree',
 				branch: 'main',
+				sponsor: 'turn-sponsor',
 			}],
 			trustRequests: [{
 				clientId: 'client-1',

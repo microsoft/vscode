@@ -20,6 +20,8 @@ const Fields = Object.freeze({
 	displayName: 'displayName',
 	selector: 'selector',
 	priority: 'priority',
+	when: 'when',
+	maxFileSize: 'maxFileSize',
 	accessibilityHelpContent: 'accessibilityHelpContent',
 });
 
@@ -99,6 +101,15 @@ const customEditorsContributionSchema = {
 				}
 			],
 			default: CustomEditorPriority.default
+		},
+		[Fields.when]: {
+			type: 'string',
+			markdownDescription: nls.localize('contributes.when', 'Condition which must be true to enable the custom editor. When it is false, the custom editor is not offered, and resources associated with it open in the text editor.'),
+		},
+		[Fields.maxFileSize]: {
+			type: 'number',
+			minimum: 0,
+			markdownDescription: nls.localize('contributes.maxFileSize', 'Maximum size in bytes of files the custom editor is used for automatically. Larger files open in the text editor unless the user explicitly picks the custom editor with `Reopen Editor With`.'),
 		},
 		[Fields.accessibilityHelpContent]: {
 			type: 'string',

@@ -21,9 +21,10 @@ import { readAgentModelRouterRoutesMeta, readAgentModelRouterSwitchingMeta, read
 import { readAgentManagedModelDefaults, readAgentModelConfigurationDefaults } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { readAgentModelByokIdentifier } from '../../../../../../platform/agentHost/common/agentModelByokMeta.js';
 import { readAgentModelGroupId, readAgentModelSourceId } from '../../../../../../platform/agentHost/common/agentModelSource.js';
+import { parseByokModelSourceId } from '../../../../../../platform/agentHost/common/byokModelSource.js';
 import { getReasoningEffortDescription, getReasoningEffortLabel } from '../../../../../../platform/agentHost/common/reasoningEffort.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { readModelRouterDescription, readModelRouterUri } from '../../../../../../platform/agentHost/common/modelRouter.js';
+import { isModelRouterRow, readModelRouterDescription, readModelRouterUri } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
 import { AUTO_RAW_MODEL_ID, COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelChatProvider, ILanguageModelConfigurationSchema, ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -181,7 +182,7 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 				const modelDiscount = hasDiscount && !fusion ? discountPercent : undefined;
 				const { detail, description } = this._routingPresentationFor(m, promotionDiscount ?? modelDiscount);
 				// A model router keeps its description, and its warning is shown beside it as one.
-				const routerWarning = readModelRouterUri(m) ? notices?.rowWarning : undefined;
+				const routerWarning = isModelRouterRow(m) ? notices?.rowWarning : undefined;
 				const tooltip = routerWarning ? description : notices?.rowWarning ?? description;
 				const warningText = routerWarning ? { modelRouter: routerWarning, ...notices?.warningText } : notices?.warningText;
 				const byokModelIdentifier = readAgentModelByokIdentifier(m);
@@ -252,15 +253,19 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 			});
 	}
 
-	/** A model router's file, its routes and whether it switches between them, which its details in the model picker show. Other models have none of these. */
+	/**
+	 * A model router's routes, whether it switches between them, and its file when it has one on the
+	 * agent host, which its details in the model picker show. Other models have none of these.
+	 */
 	private _modelRouterDetailsFor(model: SessionModelInfo): Pick<ILanguageModelChatMetadata, 'detailsResource' | 'modelRouterRoutes' | 'modelRouterSwitching'> {
-		const routerUri = readModelRouterUri(model);
-		if (!routerUri) {
+		if (!isModelRouterRow(model)) {
 			return {};
 		}
+		// A router a client registered with the host has no file there.
+		const routerUri = readModelRouterUri(model);
 		const modelRouterSwitching = readAgentModelRouterSwitchingMeta(model);
 		return {
-			detailsResource: this._fromAgentHost(URI.parse(routerUri)),
+			...(routerUri ? { detailsResource: this._fromAgentHost(URI.parse(routerUri)) } : {}),
 			modelRouterRoutes: readAgentModelRouterRoutesMeta(model),
 			...(modelRouterSwitching ? { modelRouterSwitching } : {}),
 		};
@@ -487,7 +492,9 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 		// `vscode-on-device/` prefix names the sentinel provider that serves it,
 		// not a vendor the user added.
 		const isLocalModelRow = !!readLocalModelRowMeta(model) || model.id.startsWith(`${LOCAL_MODEL_SENTINEL_PROVIDER_NAME}/`);
-		const groupVendorId = explicitGroupId ?? (slash > 0 && !isLocalModelRow ? model.id.slice(0, slash) : model.provider);
+		// A VS Code BYOK provider group registered as a model source groups with its vendor, like the bridged copy of its models.
+		const byokSource = model.modelSourceId !== undefined ? parseByokModelSourceId(model.modelSourceId) : undefined;
+		const groupVendorId = explicitGroupId ?? byokSource?.vendor ?? (slash > 0 && !isLocalModelRow ? model.id.slice(0, slash) : model.provider);
 		if (!groupVendorId) {
 			return undefined;
 		}

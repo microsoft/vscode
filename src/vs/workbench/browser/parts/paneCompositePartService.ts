@@ -14,7 +14,7 @@ import { PanelPart } from './panel/panelPart.js';
 import { SidebarPart } from './sidebar/sidebarPart.js';
 import { IPaneComposite } from '../../common/panecomposite.js';
 import { ViewContainerLocation } from '../../common/views.js';
-import { IPaneCompositePartService } from '../../services/panecomposite/browser/panecomposite.js';
+import { IPaneCompositePartService, IPinnedViewContainerState } from '../../services/panecomposite/browser/panecomposite.js';
 import { Disposable, DisposableStore } from '../../../base/common/lifecycle.js';
 import { IPaneCompositePart } from './paneCompositePart.js';
 import { SINGLE_WINDOW_PARTS } from '../../services/layout/browser/layoutService.js';
@@ -25,6 +25,7 @@ export class PaneCompositePartService extends Disposable implements IPaneComposi
 
 	readonly onDidPaneCompositeOpen: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
 	readonly onDidPaneCompositeClose: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
+	readonly onDidChangePinnedViewContainers: Event<ViewContainerLocation>;
 
 	private readonly paneCompositeParts = new Map<ViewContainerLocation, IPaneCompositePart>();
 
@@ -46,6 +47,7 @@ export class PaneCompositePartService extends Disposable implements IPaneComposi
 		const eventDisposables = this._register(new DisposableStore());
 		this.onDidPaneCompositeOpen = Event.any(...viewContainerLocations.map(loc => Event.map(this.paneCompositeParts.get(loc)!.onDidPaneCompositeOpen, composite => { return { composite, viewContainerLocation: loc }; }, eventDisposables)));
 		this.onDidPaneCompositeClose = Event.any(...viewContainerLocations.map(loc => Event.map(this.paneCompositeParts.get(loc)!.onDidPaneCompositeClose, composite => { return { composite, viewContainerLocation: loc }; }, eventDisposables)));
+		this.onDidChangePinnedViewContainers = Event.any(...viewContainerLocations.map(loc => Event.map(this.paneCompositeParts.get(loc)!.onDidChangePinnedViewContainers, () => loc, eventDisposables)));
 	}
 
 	getRegistryId(viewContainerLocation: ViewContainerLocation): string {
@@ -82,6 +84,14 @@ export class PaneCompositePartService extends Disposable implements IPaneComposi
 
 	getPaneCompositeIds(viewContainerLocation: ViewContainerLocation): string[] {
 		return this.getPartByLocation(viewContainerLocation).getPaneCompositeIds();
+	}
+
+	getPinnedViewContainers(viewContainerLocation: ViewContainerLocation): IPinnedViewContainerState[] {
+		return this.getPartByLocation(viewContainerLocation).getPinnedViewContainers();
+	}
+
+	setWindowPinnedViewContainers(viewContainerLocation: ViewContainerLocation, pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void {
+		this.getPartByLocation(viewContainerLocation).setWindowPinnedViewContainers(pinnedViewContainers);
 	}
 
 	getProgressIndicator(id: string, viewContainerLocation: ViewContainerLocation): IProgressIndicator | undefined {

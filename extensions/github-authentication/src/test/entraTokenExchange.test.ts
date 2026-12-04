@@ -12,6 +12,7 @@ import { IGitHubUserInfo } from '../common/gitHubAccount';
 import { IHttpClient, IHttpRequest, IHttpResponse } from '../common/http';
 import { Log } from '../common/logger';
 import { IMicrosoftAuthentication } from '../common/microsoftAuthentication';
+import { SecretStorageMemento } from '../common/secretStorageMemento';
 import {
 	EntraTokenExchange,
 	EntraTokenExchangeError,
@@ -19,7 +20,7 @@ import {
 	IConfirmationDialog,
 	IEntraRenewal
 } from '../entraTokenExchange';
-import { TestMemento } from './testMemento';
+import { TestSecretStorage } from './testSecretStorage';
 
 /** What `GitHubServer` derives as its endpoints for github.com. */
 const TOKEN_EXCHANGE_URL = 'https://github.com/login/oauth/access_token';
@@ -70,7 +71,11 @@ interface IHarness {
 	readonly lookups: string[];
 	/** The real mapping table the exchange wrote to. */
 	readonly accountLinks: AccountLinks;
+	/** The storage that accountLinks keeps its links in. */
+	readonly secrets: TestSecretStorage;
 	readonly confirmations: string[];
+	/** The buttons each confirmation offered. */
+	readonly offered: string[][];
 	/** The token each `DELETE /applications/{client_id}/token` asked to revoke, in order. */
 	readonly revocations: string[];
 }
@@ -114,11 +119,12 @@ suite('EntraTokenExchange', () => {
 		const acquisitions: IAcquisition[] = [];
 		const lookups: string[] = [];
 		const confirmations: string[] = [];
+		const offered: string[][] = [];
 		const revocations: string[] = [];
 
-		const memento = new TestMemento();
-		memento.updateError = overrides.storageError;
-		const accountLinks = new AccountLinks(memento, STORAGE_KEY, logger);
+		const secrets = new TestSecretStorage();
+		secrets.writeError = overrides.storageError;
+		const accountLinks = new AccountLinks(new SecretStorageMemento(secrets, `${STORAGE_KEY}/`, logger), logger);
 
 		const microsoft: IMicrosoftAuthentication = {
 			getToken: async request => {
@@ -175,6 +181,7 @@ suite('EntraTokenExchange', () => {
 		const confirmation: IConfirmationDialog = {
 			show: async (message, ...actions) => {
 				confirmations.push(message);
+				offered.push(actions);
 				const action = overrides.choose?.(confirmations.length - 1) ?? Action.SignIn;
 				return action === Action.Cancel ? undefined : actions[action];
 			}
@@ -191,7 +198,7 @@ suite('EntraTokenExchange', () => {
 			accountLinks,
 			http,
 			confirmation);
-		return { exchange, requests, acquisitions, lookups, accountLinks, confirmations, revocations };
+		return { exchange, requests, acquisitions, lookups, accountLinks, secrets, confirmations, offered, revocations };
 	}
 
 	/** Runs a login and reports the failure classification rather than the thrown object. */
@@ -271,7 +278,7 @@ suite('EntraTokenExchange', () => {
 			confirmations: harness.confirmations,
 			// Written once the user has agreed to be this account, so a later window can mint a token
 			// for it without asking again.
-			linked: harness.accountLinks.microsoftAccountFor('mona_contoso'),
+			linked: await harness.accountLinks.microsoftAccountFor('mona_contoso'),
 			result
 		}, {
 			// The discovery token never becomes the session and is never seen again, and the token
@@ -300,7 +307,7 @@ suite('EntraTokenExchange', () => {
 			acquisitions: told.acquisitions,
 			// The row is what later lets a fresh window mint a token for this identity with nothing
 			// shown, so a sign in the user backed out of must not leave one behind.
-			cancelledLink: backedOut.accountLinks.microsoftAccountFor('mona_contoso')
+			cancelledLink: await backedOut.accountLinks.microsoftAccountFor('mona_contoso')
 		}, {
 			acquisitions: [{ silent: false, forceNewSession: false, accountId: 'entra-oid' }],
 			cancelledLink: undefined
@@ -314,10 +321,13 @@ suite('EntraTokenExchange', () => {
 
 		assert.deepStrictEqual({
 			token: result.token,
-			linked: harness.accountLinks.microsoftAccountFor('mona_contoso')
+			linked: await harness.accountLinks.microsoftAccountFor('mona_contoso'),
+			stored: await harness.secrets.get(`${STORAGE_KEY}/mona_contoso`)
 		}, {
 			token: 'gho_granted',
-			linked: undefined
+			// Held by this window, as a memento keeps a value it could not write, but never stored.
+			linked: 'mona@contoso.com',
+			stored: undefined
 		});
 	});
 
@@ -339,12 +349,14 @@ suite('EntraTokenExchange', () => {
 	test('choosing a different account repeats the acquisition and the discovery', async () => {
 		const harness = createHarness({ choose: call => call === 0 ? Action.UseDifferentAccount : Action.SignIn });
 
+		// A Microsoft account the exchange may change, as one reached through a GitHub account's link.
 		const result = await harness.exchange.login(['read:user', 'user:email'], { microsoftAccount: MICROSOFT_ACCOUNT });
 
 		assert.deepStrictEqual({
 			acquisitions: harness.acquisitions,
 			subjectTokens: harness.requests.map(request => formOf(request).subject_token),
 			scopes: harness.requests.map(request => formOf(request).scope),
+			offered: harness.offered,
 			token: result.token
 		}, {
 			// The user has told us the account we reached for is the wrong one, so the retry both
@@ -355,7 +367,29 @@ suite('EntraTokenExchange', () => {
 			],
 			subjectTokens: ['entra-1', 'entra-2', 'entra-2'],
 			scopes: ['read:user', 'read:user', 'read:user user:email'],
+			offered: [
+				['Sign in with SSO', 'Use a Different Microsoft Account'],
+				['Sign in with SSO', 'Use a Different Microsoft Account']
+			],
 			token: 'gho_granted'
+		});
+	});
+
+	test('a sign in that keeps its Microsoft account offers no other Microsoft account', async () => {
+		const harness = createHarness({ choose: call => call === 0 ? Action.UseDifferentAccount : Action.Cancel });
+		const kept = { microsoftAccount: MICROSOFT_ACCOUNT, keepMicrosoftAccount: true };
+
+		const failure = await harness.exchange.login(['read:user'], kept).then(() => 'no failure', (e: Error) => e.message);
+
+		assert.deepStrictEqual({
+			failure,
+			offered: harness.offered,
+			acquisitions: harness.acquisitions
+		}, {
+			// With only one button, reaching for the second is backing out.
+			failure: 'Cancelled',
+			offered: [['Sign in with SSO']],
+			acquisitions: [{ silent: false, forceNewSession: false, accountId: 'entra-oid' }]
 		});
 	});
 
@@ -568,7 +602,7 @@ suite('EntraTokenExchange', () => {
 			lookups: harness.lookups,
 			// Neither account may be remembered. The user never agreed to @someone_else, and no token
 			// was published for @mona_contoso.
-			links: harness.accountLinks.linkedAccounts()
+			links: await harness.accountLinks.linkedAccounts()
 		}, {
 			failure: EntraTokenExchangeFailure.AccountMismatch,
 			lookups: ['token gho_discovery', 'token gho_granted'],
@@ -619,7 +653,7 @@ suite('EntraTokenExchange', () => {
 			// The token came from the caller, and no one was asked anything.
 			acquisitions: harness.acquisitions.length,
 			confirmations: harness.confirmations.length,
-			links: harness.accountLinks.linkedAccounts()
+			links: await harness.accountLinks.linkedAccounts()
 		}, {
 			account: ACCOUNT,
 			exchanges: [{ subject: 'entra-probe', scope: 'read:user' }],

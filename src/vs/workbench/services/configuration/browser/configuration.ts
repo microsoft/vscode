@@ -800,20 +800,26 @@ class FileServiceBasedWorkspaceConfiguration extends Disposable {
 	}
 
 	async load(workspaceIdentifier: IWorkspaceIdentifier, configurationParseOptions: ConfigurationParseOptions): Promise<void> {
-		if (!this._workspaceIdentifier || this._workspaceIdentifier.id !== workspaceIdentifier.id) {
+		// A window can show another workspace file under its own workspace id
+		if (!this._workspaceIdentifier || this._workspaceIdentifier.id !== workspaceIdentifier.id || this._workspaceIdentifier.configPath.toString() !== workspaceIdentifier.configPath.toString()) {
 			this._workspaceIdentifier = workspaceIdentifier;
 			this.workspaceConfigurationModelParser = new WorkspaceConfigurationModelParser(this._workspaceIdentifier.id, this.logService);
 			dispose(this.workspaceConfigWatcher);
 			this.workspaceConfigWatcher = this._register(this.watchWorkspaceConfigurationFile());
 		}
+		const parser = this.workspaceConfigurationModelParser;
+		const identifier = this._workspaceIdentifier;
 		let contents = '';
 		try {
-			contents = await this.resolveContent(this._workspaceIdentifier);
+			contents = await this.resolveContent(identifier);
 		} catch (error) {
-			const exists = await this.fileService.exists(this._workspaceIdentifier.configPath);
+			const exists = await this.fileService.exists(identifier.configPath);
 			if (exists) {
 				this.logService.error(error);
 			}
+		}
+		if (parser !== this.workspaceConfigurationModelParser) {
+			return; // a load of another workspace file started meanwhile: this read is stale
 		}
 		this.workspaceConfigurationModelParser.parse(contents, configurationParseOptions);
 		this.consolidate();

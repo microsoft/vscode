@@ -13,7 +13,7 @@ import { prepareOwnerOnlyDirectory } from './localAgentHostMetadata.js';
 import { shellEscape } from './sshRemoteAgentHostHelpers.js';
 import { devContainerServerCacheMount } from './devContainerServerCache.js';
 import { devContainerSandboxRunArgs } from './devContainerSandbox.js';
-import { checked, ICommandResult, isRecord, writeAtomic } from './devContainerSamples.js';
+import { checked, checkedDevContainer, ICommandResult, isRecord, writeAtomic } from './devContainerSamples.js';
 import { devContainerStateFallbackTarget, getDevContainerStateMount, getDevContainerStateVolumeLabels, getDevContainerStateVolumeName, isDevContainerRunning, isDevContainerStateVolumeFor } from './devContainerState.js';
 
 /** Docker label that identifies the environment that owns a volume. */
@@ -202,7 +202,7 @@ export async function prepareDevContainerEnvironment(source: IDevContainerEnviro
 	if (isRecord(result) && typeof result.containerId === 'string' && result.containerId) {
 		commands.onContainerStarted(result.containerId);
 	}
-	checked(up, 'devcontainer up');
+	checkedDevContainer(up, 'devcontainer up');
 	if (errors.length || !isRecord(result) || result.outcome !== 'success' || typeof result.containerId !== 'string' || !result.containerId || typeof result.remoteUser !== 'string' || !result.remoteUser || result.remoteWorkspaceFolder !== workspace) {
 		throw new Error(localize('devContainerEnvironment.invalidUpResult', "The Dev Container CLI returned an invalid environment container."));
 	}
@@ -213,7 +213,7 @@ export async function prepareDevContainerEnvironment(source: IDevContainerEnviro
 	// Containers created with the setting on keep their volume, so they are linked even if it is off now.
 	await commands.linkUserState?.(result.containerId, result.remoteUser, cliArgs, keepExistingFolders);
 	if (persistUserState) {
-		const lifecycleOutput = checked(await commands.devcontainer(['run-user-commands', '--log-level', 'debug', ...cliArgs, '--container-id', result.containerId]), 'devcontainer run-user-commands');
+		const lifecycleOutput = checkedDevContainer(await commands.devcontainer(['run-user-commands', '--log-level', 'debug', ...cliArgs, '--container-id', result.containerId]), 'devcontainer run-user-commands');
 		const lifecycleResult: unknown = JSON.parse(lifecycleOutput.trim().split(/\r?\n/).at(-1)!);
 		if (!isRecord(lifecycleResult) || lifecycleResult.outcome !== 'success') {
 			throw new Error(localize('devContainerEnvironment.lifecycleFailed', "The Dev Container environment's lifecycle commands failed: {0}", lifecycleOutput));

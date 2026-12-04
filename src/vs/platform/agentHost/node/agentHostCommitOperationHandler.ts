@@ -8,7 +8,7 @@ import { CancellationToken } from '../../../base/common/cancellation.js';
 import { captureCredentialSource, type IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
-import { AgentSession } from '../common/agent.js';
+import { AgentCompletionRequestError, AgentSession, AgentUtilityModelUnavailableError } from '../common/agent.js';
 import { IAgentHostAuthenticationService } from './agentHostAuthenticationService.js';
 import { IAgentHostGitHubEndpointService } from './agentHostGitHubEndpointService.js';
 import { parseChangesetUri } from '../common/changesetUri.js';
@@ -18,7 +18,7 @@ import { AHP_AUTH_REQUIRED, AHP_SESSION_NOT_FOUND, JsonRpcErrorCodes, ProtocolEr
 import { type ISessionFileDiff, type SessionState } from '../common/state/sessionState.js';
 import { ILogService } from '../../log/common/log.js';
 import { IAgentHostGitService } from '../common/agentHostGitService.js';
-import { CopilotApiError, ICopilotApiService } from './shared/copilotApiService.js';
+import { ICopilotUtilityModelService } from './shared/copilotUtilityModelService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 import { resolveChangesetOwnerScope } from './agentHostBranchChangesetScope.js';
 
@@ -35,23 +35,13 @@ export class AgentHostCommitOperationHandler implements IChangesetOperationHandl
 		@IAgentHostAuthenticationService private readonly _authenticationService: IAgentHostAuthenticationService,
 		@IAgentHostGitHubEndpointService private readonly _gitHubEndpointService: IAgentHostGitHubEndpointService,
 		@IAgentHostGitService private readonly _gitService: IAgentHostGitService,
-		@ICopilotApiService private readonly _copilotApiService: ICopilotApiService,
+		@ICopilotUtilityModelService private readonly _copilotUtilityModelService: ICopilotUtilityModelService,
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 	) { }
 
 	async invoke(params: InvokeChangesetOperationParams, token: CancellationToken, source?: IAgentHostCredentialSource): Promise<InvokeChangesetOperationResult> {
-		source = this.captureCredentialSource(params, source);
-		const abortController = new AbortController();
-		if (token.isCancellationRequested) {
-			abortController.abort();
-		}
-		const cancellationListener = token.onCancellationRequested(() => abortController.abort());
-		try {
-			return await this._invoke(params, token, abortController.signal, source);
-		} finally {
-			cancellationListener.dispose();
-		}
+		return this._invoke(params, token, this.captureCredentialSource(params, source));
 	}
 
 	captureCredentialSource(params: InvokeChangesetOperationParams, source?: IAgentHostCredentialSource): IAgentHostCredentialSource | undefined {
@@ -65,7 +55,7 @@ export class AgentHostCommitOperationHandler implements IChangesetOperationHandl
 		}, [this._gitHubEndpointService.getRepoResource(), { ...this._gitHubEndpointService.getCopilotResource(), required: false }]) : undefined;
 	}
 
-	private async _invoke(params: InvokeChangesetOperationParams, token: CancellationToken, signal: AbortSignal, source?: IAgentHostCredentialSource): Promise<InvokeChangesetOperationResult> {
+	private async _invoke(params: InvokeChangesetOperationParams, token: CancellationToken, source?: IAgentHostCredentialSource): Promise<InvokeChangesetOperationResult> {
 		const parsed = parseChangesetUri(params.channel);
 		if (!parsed) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Not an uncommitted changeset URI: ${params.channel}`);
@@ -119,12 +109,15 @@ export class AgentHostCommitOperationHandler implements IChangesetOperationHandl
 
 		let message: string;
 		try {
-			message = this._cleanCommitMessage(await this._copilotApiService.utilityChatCompletion(authToken, {
+			message = this._cleanCommitMessage(await this._copilotUtilityModelService.chatCompletion(authToken, {
 				messages: this._buildCommitMessagePrompt(workingDirectory, branchName, diffs),
 				telemetry: { source: 'gitCommitMessageGenerator', agentSessionId: AgentSession.id(sessionUri) },
-			}, { signal }));
+			}, token));
 		} catch (err) {
 			this._throwIfCancelled(token);
+			if (err instanceof AgentUtilityModelUnavailableError) {
+				throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.commit.noUtilityModel', "Your Copilot account has no model to generate a commit message."));
+			}
 			if (this._isAuthFailure(err)) {
 				throw new ProtocolError(
 					AHP_AUTH_REQUIRED,
@@ -216,8 +209,8 @@ export class AgentHostCommitOperationHandler implements IChangesetOperationHandl
 	}
 
 	private _isAuthFailure(err: unknown): boolean {
-		if (err instanceof CopilotApiError) {
-			return err.status === 401 || err.status === 403;
+		if (err instanceof AgentCompletionRequestError && err.statusCode !== undefined) {
+			return err.statusCode === 401 || err.statusCode === 403;
 		}
 		const message = err instanceof Error ? err.message : String(err);
 		return /\b(401|403)\b/.test(message)

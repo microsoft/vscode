@@ -11,7 +11,7 @@ import { joinPath } from '../../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { FileChangesEvent, FileChangeType, IFileService } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NullFilesConfigurationService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
@@ -33,13 +33,22 @@ suite('Files - FilesFilter', () => {
 			findClosestRoot: () => null,
 		});
 
-		const fileService = instantiationService.get(IFileService);
+		const fileService = instantiationService.get(IFileService) as TestFileService;
 		const configurationService = instantiationService.get(IConfigurationService);
 		const root = new ExplorerItem(instantiationService.get(IWorkspaceContextService).getWorkspace().folders[0].uri, fileService, configurationService, NullFilesConfigurationService, undefined, true);
 		const createItem = (parent: ExplorerItem, name: string, isDirectory: boolean) => new ExplorerItem(joinPath(parent.resource, name), fileService, configurationService, NullFilesConfigurationService, parent, isDirectory);
 		const filter = ds.add(instantiationService.createInstance(FilesFilter));
 
-		return { root, createItem, filter, fileService: fileService as TestFileService };
+		const loadIgnoreFile = async (parent: ExplorerItem, contents: string) => {
+			const item = createItem(parent, '.gitignore', false);
+			fileService.setContent(contents);
+			const loaded = Event.toPromise(filter.onDidChange);
+			filter.filter(item, TreeVisibility.Visible);
+			await loaded;
+			return item;
+		};
+
+		return { root, createItem, filter, fileService, loadIgnoreFile };
 	}
 
 	test('shows exclude exceptions and the folders that lead to them without marking those folders as excluded', () => {
@@ -74,11 +83,8 @@ suite('Files - FilesFilter', () => {
 	});
 
 	test('gitignored folders that lead to an exception are not ignored', async () => {
-		const { root, createItem, filter, fileService } = createFilter({ '!build/keep.txt': true }, true);
-		fileService.setContent('build/\nout/\n');
-		const changed = Event.toPromise(filter.onDidChange);
-		filter.filter(createItem(root, '.gitignore', false), TreeVisibility.Visible);
-		await changed;
+		const { root, createItem, filter, loadIgnoreFile } = createFilter({ '!build/keep.txt': true }, true);
+		await loadIgnoreFile(root, 'build/\nout/\n');
 
 		const build = createItem(root, 'build', true);
 		assert.deepStrictEqual({
@@ -90,5 +96,65 @@ suite('Files - FilesFilter', () => {
 			exception: false,
 			ignoredFolder: true,
 		});
+	});
+
+	test('saving a repeatedly visited ignore file replaces its previous rules', async () => {
+		const { root, createItem, filter, fileService } = createFilter({}, true);
+		const ignoreFile = createItem(root, '.gitignore', false);
+		const file = createItem(root, 'test.txt', false);
+		fileService.setContent('test.txt');
+		const loaded = Event.toPromise(filter.onDidChange);
+		filter.filter(ignoreFile, TreeVisibility.Visible);
+		filter.filter(ignoreFile, TreeVisibility.Visible);
+		await loaded;
+		const before = filter.filter(file, TreeVisibility.Visible);
+
+		fileService.setContent('\nnode_modules');
+		const updated = Event.toPromise(filter.onDidChange);
+		fileService.fireFileChanges(new FileChangesEvent([{ resource: ignoreFile.resource, type: FileChangeType.UPDATED }], false));
+		await updated;
+		assert.deepStrictEqual([before, filter.filter(file, TreeVisibility.Visible)], [false, true]);
+	});
+
+	test('a nested ignore file inherits rules discovered later and stops inheriting deleted rules', async () => {
+		const { root, createItem, filter, fileService, loadIgnoreFile } = createFilter({}, true);
+		const nested = createItem(root, 'Node_Modules', true);
+		const file = createItem(nested, 'test.txt', false);
+		await loadIgnoreFile(nested, '');
+		const rootIgnore = await loadIgnoreFile(root, 'test.txt');
+		const before = filter.filter(file, TreeVisibility.Visible);
+		fileService.fireFileChanges(new FileChangesEvent([{ resource: rootIgnore.resource, type: FileChangeType.DELETED }], false));
+		assert.deepStrictEqual([before, filter.filter(file, TreeVisibility.Visible)], [false, true]);
+	});
+
+	test('notifies once after removing all deleted ignore rules and reconnecting surviving rules', async () => {
+		const { root, createItem, filter, fileService, loadIgnoreFile } = createFilter({}, true);
+		const parent = createItem(root, 'parent', true);
+		const kept = createItem(parent, 'kept', true);
+		const removed = createItem(parent, 'removed', true);
+		const nested = createItem(removed, 'nested', true);
+		await loadIgnoreFile(root, 'root.txt');
+		const parentIgnore = await loadIgnoreFile(parent, 'parent.txt');
+		await loadIgnoreFile(kept, 'kept.txt');
+		await loadIgnoreFile(removed, 'removed.txt');
+		await loadIgnoreFile(nested, 'nested.txt');
+
+		const files = [
+			createItem(kept, 'root.txt', false),
+			createItem(kept, 'parent.txt', false),
+			createItem(kept, 'kept.txt', false),
+			createItem(nested, 'removed.txt', false),
+			createItem(nested, 'nested.txt', false),
+		];
+		const visible = () => files.filter(file => filter.filter(file, TreeVisibility.Visible)).map(file => file.name);
+		const before = visible();
+		const notifications: string[][] = [];
+		ds.add(filter.onDidChange(() => notifications.push(visible())));
+		fileService.fireFileChanges(new FileChangesEvent([
+			{ resource: removed.resource, type: FileChangeType.DELETED },
+			{ resource: parentIgnore.resource, type: FileChangeType.DELETED },
+		], false));
+
+		assert.deepStrictEqual({ before, notifications }, { before: [], notifications: [['parent.txt', 'removed.txt', 'nested.txt']] });
 	});
 });

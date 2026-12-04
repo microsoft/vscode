@@ -5,6 +5,7 @@
 
 
 import { Raw, RenderPromptResult } from '@vscode/prompt-tsx';
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, suite, test, vi } from 'vitest';
 import type { ChatLanguageModelToolReference, ChatPromptReference, ChatRequest, ExtendedChatResponsePart, LanguageModelChat, LanguageModelToolInformation } from 'vscode';
 import { IChatMLFetcher } from '../../../../platform/chat/common/chatMLFetcher';
@@ -313,6 +314,31 @@ suite('defaultIntentRequestHandler', () => {
 				response: 'response to tool call',
 			},
 		]);
+	});
+
+	test('toolCallDetails keeps task_complete readable and hashes only the standard custom counts', () => {
+		const request = new TestChatRequest();
+		const turn = new Turn(getTurnId(), { type: 'user', message: request.prompt }, undefined);
+		const builder = accessor.get(IInstantiationService).createInstance(ChatTelemetryBuilder, Date.now(), sessionId, undefined, true, request, undefined);
+		const reporter = builder.makeRequest(new TestIntent(), ChatLocation.Panel, new Conversation(sessionId, [turn]), [], 0, [], endpoint, 2, 0);
+		const names = ['task_complete', 'private_tool', 'private_tool'];
+		const round = new ToolCallRound('', names.map((name, i) => ({ name, id: String(i), arguments: '{}' })), 0);
+		const tools = [...new Set(names)].map(name => ({ name, description: name, inputSchema: {}, tags: [], source: undefined }));
+		const standard = vi.spyOn(telemetry, 'sendMSFTTelemetryEvent');
+		const internal = vi.spyOn(telemetry, 'sendInternalMSFTTelemetryEvent');
+		const enhanced = vi.spyOn(telemetry, 'sendEnhancedGHTelemetryEvent');
+
+		reporter.sendToolCallingTelemetry([round], tools, 'maxToolCalls');
+
+		const raw = { task_complete: 1, private_tool: 2 };
+		const hashedName = `sha256:${createHash('sha256').update('private_tool').digest('hex')}`;
+		for (const [spy, event, counts] of [
+			[standard, 'toolCallDetails', { task_complete: 1, [hashedName]: 2 }],
+			[internal, 'toolCallDetailsInternal', raw],
+			[enhanced, 'toolCallDetailsExternal', raw],
+		] as const) {
+			expect(spy).toHaveBeenCalledWith(event, expect.objectContaining({ toolCounts: JSON.stringify(counts) }), expect.objectContaining({ totalToolCalls: 3 }));
+		}
 	});
 
 	test('voice editAgent emits investigating fallback through the actual handler', async () => {

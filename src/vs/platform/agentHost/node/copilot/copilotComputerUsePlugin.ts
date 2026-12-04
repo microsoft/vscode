@@ -40,12 +40,12 @@ export interface IComputerUsePluginRelease {
  * from other hosts. An older pin is safe. A modified plugin is not.
  */
 export const COMPUTER_USE_PLUGIN_RELEASE: IComputerUsePluginRelease = {
-	version: '0.1.97',
+	version: '0.1.102',
 	sha256: {
-		'darwin-arm64': 'b0ef83825147d6d07e63a4167554dff5dbb5c9ebc551fcccc6e68e894513c854',
-		'darwin-x64': 'b960807a58955891e227016929c0d1ae6e0dac77ec429dba0282b8cbbe193457',
-		'win32-arm64': 'e7105b221e2e7769c288736c821327a7bcd0a6bfc06c9503ef0d23a09d86405a',
-		'win32-x64': '6ebfb26420db67f3eaa2a9901240b731933a90060d291ab3197b5533296d0b0c',
+		'darwin-arm64': 'ebdde6d8af9afb866fd351032c139376827260cd20f1669687f5a86f247b3e07',
+		'darwin-x64': 'b7cadf030ef24353ac05aa9259f3b249b83416565a382f3a5bccd528973fd14c',
+		'win32-arm64': '2fada8710acec93baca337e6b59f04f6e657f9b9349bbfac37e239cf7520421a',
+		'win32-x64': '04445664837ddb1ccfe1d32484ab54b28cbb24bfb4e4a72d1cda569e9c9564ad',
 	},
 	urlTemplate: 'https://github.com/github/computer-use-plugin/releases/download/v{version}/computer-use-v{version}-{target}.zip',
 };

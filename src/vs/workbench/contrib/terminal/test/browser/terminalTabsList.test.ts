@@ -11,6 +11,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, isDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { isLinux } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastDeepPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -59,11 +60,10 @@ suite('TerminalTabsAccessibilityProvider', () => {
 suite('TerminalTabbedView', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('keeps the tab list viewport sized when hidden chat terminals change and the pane expands', async () => {
+	function createTabbedView() {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		const registeredTerminal = store.add(new Emitter<ITerminalInstance>());
-		const terminal = createInstance(1, 'zsh');
-		let hiddenTerminals: ITerminalInstance[] = [];
+		const hiddenTerminals: ITerminalInstance[] = [];
 		instantiationService.stub(ITerminalService, new class extends mock<ITerminalService>() {
 			override readonly onAnyInstanceTitleChange = Event.None;
 			override readonly onAnyInstanceIconChange = Event.None;
@@ -124,6 +124,31 @@ suite('TerminalTabbedView', () => {
 		const list = Reflect.get(view, '_tabList');
 		assert.ok(list instanceof TerminalTabList);
 		view.layout(500, 200);
+		return { view, container, groupService, list, hiddenTerminals, registeredTerminal };
+	}
+
+	(isLinux ? test : test.skip)('routes a middle press on an inactive split background to the clicked terminal', () => {
+		const { container, groupService } = createTabbedView();
+		const groups = container.querySelector<HTMLElement>('.terminal-groups-container')!;
+		const received: number[] = [];
+		const split = [1, 2].map(instanceId => {
+			const pane = append(groups, $('.terminal-split-pane'));
+			const domElement = append(pane, $('.terminal-wrapper'));
+			return upcastDeepPartial<ITerminalInstance>({
+				instanceId, domElement, handleMouseEvent: async () => { received.push(instanceId); }
+			});
+		});
+		groupService.instances = split;
+		groupService.activeGroup = upcastDeepPartial<ITerminalGroup>({ terminalInstances: split });
+		groupService.activeInstance = split[1];
+		const host = append(split[0].domElement, $('.terminal-xterm-host'));
+		host.dispatchEvent(new MouseEvent('mousedown', { button: 1, bubbles: true }));
+		assert.deepStrictEqual(received, [split[0].instanceId]);
+	});
+
+	test('keeps the tab list viewport sized when hidden chat terminals change and the pane expands', async () => {
+		const { view, container, groupService, list, hiddenTerminals, registeredTerminal } = createTabbedView();
+		const terminal = createInstance(1, 'zsh');
 
 		const tabs = container.querySelector<HTMLElement>('.tabs-container');
 		const listElement = container.querySelector<HTMLElement>('.tabs-list');
@@ -144,10 +169,10 @@ suite('TerminalTabbedView', () => {
 			height: listElement.clientHeight
 		});
 		const withoutChat = measure();
-		hiddenTerminals = [terminal];
+		hiddenTerminals.push(terminal);
 		registeredTerminal.fire(terminal);
 		const withChat = measure();
-		hiddenTerminals = [];
+		hiddenTerminals.length = 0;
 		registeredTerminal.fire(terminal);
 		const restored = measure();
 		assert.deepStrictEqual([withoutChat, withChat, restored], [

@@ -14,7 +14,7 @@ import { IManagedSettingsFreshness, MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED } fr
 export const GitHubPaths = {
 	copilotSettings: 'settings/copilot/features',
 	billingBudgets: 'settings/copilot/features?utm_source=vscode',
-	copilotUpgrade: 'github-copilot/upgrade?utm_source=vscode',
+	copilotUpgrade: 'github-copilot/pro/signup?utm_source=vscode',
 } as const;
 
 /**
@@ -70,6 +70,11 @@ export interface IDefaultAccountProvider {
 
 	refresh(options?: IDefaultAccountRefreshOptions): Promise<IDefaultAccount | null>;
 	signIn(options?: { additionalScopes?: readonly string[];[key: string]: unknown }): Promise<IDefaultAccount | null>;
+
+	/**
+	 * Signs out the default account: removes its sessions and clears its extension usage and access.
+	 * A Microsoft account's linked GitHub account is signed out first.
+	 */
 	signOut(): Promise<void>;
 
 	/**
@@ -110,6 +115,11 @@ export interface IDefaultAccountService {
 	setDefaultAccountProvider(provider: IDefaultAccountProvider): void;
 	refresh(options?: IDefaultAccountRefreshOptions): Promise<IDefaultAccount | null>;
 	signIn(options?: { additionalScopes?: readonly string[];[key: string]: unknown }): Promise<IDefaultAccount | null>;
+
+	/**
+	 * Signs out the default account: removes its sessions and clears its extension usage and access.
+	 * A Microsoft account's linked GitHub account is signed out first.
+	 */
 	signOut(): Promise<void>;
 
 	/**

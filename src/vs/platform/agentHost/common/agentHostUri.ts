@@ -186,6 +186,23 @@ export function isAgentHostContentRefUri(agentHostUri: URI): boolean {
 }
 
 /**
+ * Whether the URI represents a host filesystem path under {@link AGENT_HOST_SCHEME}
+ * (either bare/normalized without `_ah` metadata, or wrapping a `file:` URI at the
+ * same path without a separate authority or `contentRef` marker).
+ */
+export function isAgentHostFileUri(agentHostUri: URI): boolean {
+	if (agentHostUri.scheme !== AGENT_HOST_SCHEME) {
+		return false;
+	}
+	const encoded = agentHostUri.query ? new URLSearchParams(agentHostUri.query).get(AGENT_HOST_META_PARAM) : null;
+	if (!encoded) {
+		return true;
+	}
+	const meta = readAgentHostUriMeta(agentHostUri);
+	return !!meta && !meta.contentRef && meta.scheme === Schemas.file && !meta.authority && meta.path === undefined;
+}
+
+/**
  * Extracts the original URI from a {@link AGENT_HOST_SCHEME} URI.
  *
  * The inverse of {@link toAgentHostUri}.

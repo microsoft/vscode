@@ -194,7 +194,7 @@ suite('ChangesetSessionCoordinator', () => {
 		const uri = URI.parse(resource);
 		const restore = async () => assert.fail('Unsupported changesets must not restore their owner');
 
-		assert.strictEqual(await coordinator.tryHandleSubscribe(uri, restore), false);
+		assert.strictEqual(await coordinator.tryHandleSubscribe(uri, restore, async () => { }), false);
 		await coordinator.restoreSessionIfChangesetSubscription(uri, restore);
 		assert.strictEqual(stateManager.getSnapshot(resource), undefined);
 
@@ -206,22 +206,25 @@ suite('ChangesetSessionCoordinator', () => {
 		}, { subscribed: false, refreshes: [] });
 	});
 
-	test('routes compare-turns changesets for both session and chat owners', async () => {
+	test('routes compare-turns changesets for both session and chat owners after resolving their turns', async () => {
 		const { coordinator, stateManager, changesets } = createEnvironment();
 		const session = AgentSession.uri('mock', 'compare-turns').toString();
 		const chat = buildDefaultChatUri(session);
 		createSession(stateManager, session);
-		const computed: string[] = [];
+		const calls: string[] = [];
 		changesets.computeCompareTurnsChangeset = async (owner, originalTurnId, modifiedTurnId) => {
 			const resource = buildCompareTurnsChangesetUri(owner, originalTurnId, modifiedTurnId);
-			computed.push(resource);
+			calls.push(`compute ${resource}`);
 			return resource;
 		};
 		const resources = [session, chat].map(owner => buildCompareTurnsChangesetUri(owner, 'turn-1', 'turn-2'));
 		for (const resource of resources) {
-			assert.strictEqual(await coordinator.tryHandleSubscribe(URI.parse(resource), async () => session), true);
+			assert.strictEqual(await coordinator.tryHandleSubscribe(URI.parse(resource), async () => session, async owner => { calls.push(`resolve ${owner}`); }), true);
 		}
-		assert.deepStrictEqual(computed, resources);
+		assert.deepStrictEqual(calls, [
+			`resolve ${session}`, `compute ${resources[0]}`,
+			`resolve ${chat}`, `compute ${resources[1]}`,
+		]);
 	});
 
 	for (const cancelled of [false, true]) {
@@ -1092,7 +1095,7 @@ suite('ChangesetSessionCoordinator', () => {
 		createSession(environment.stateManager, session, 'file:///repo/worktree');
 		const changeset = buildWorkingSetChangesetUri(session);
 
-		const handled = await environment.coordinator.tryHandleSubscribe(URI.parse(changeset), async () => session);
+		const handled = await environment.coordinator.tryHandleSubscribe(URI.parse(changeset), async () => session, async () => { });
 		environment.coordinator.onFirstSubscriber(URI.parse(changeset));
 		await tick();
 		const subscribed = {

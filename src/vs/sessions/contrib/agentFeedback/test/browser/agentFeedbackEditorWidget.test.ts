@@ -8,6 +8,7 @@ import { $, append, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { IRenderedMarkdown, MarkdownRenderOptions } from '../../../../../base/browser/markdownRenderer.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { IAction } from '../../../../../base/common/actions.js';
+import { IDefaultAccount } from '../../../../../base/common/defaultAccount.js';
 import { Event as BaseEvent } from '../../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../../base/common/htmlContent.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -71,6 +72,7 @@ suite('AgentFeedbackEditorWidget', () => {
 	interface ITestWidgetOptions {
 		readonly expanded?: boolean;
 		readonly accountName?: string;
+		readonly defaultAccount?: IDefaultAccount;
 		readonly comments?: readonly ISessionEditorComment[];
 		readonly markdownRenderer?: IMarkdownRendererService;
 		readonly renderEditor?: boolean;
@@ -97,12 +99,12 @@ suite('AgentFeedbackEditorWidget', () => {
 		});
 		services.set(IDefaultAccountService, new class extends mock<IDefaultAccountService>() {
 			override readonly onDidChangeDefaultAccount = BaseEvent.None;
-			override readonly currentDefaultAccount = options.accountName ? {
+			override readonly currentDefaultAccount = options.defaultAccount ?? (options.accountName ? {
 				accountName: options.accountName,
 				authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false },
 				sessionId: 'test',
 				enterprise: false,
-			} : null;
+			} : null);
 		});
 		services.set(IAgentFeedbackService, new class extends mock<IAgentFeedbackService>() {
 			override setNavigationAnchor(_sessionResource: URI, commentId: string): void { navigations.push(commentId); }
@@ -260,6 +262,21 @@ suite('AgentFeedbackEditorWidget', () => {
 				actions: ['More Actions...', 'Edit', 'Delete'], expandHidden: true,
 			});
 		}, comment, { accountName: 'reviewer', expanded: false });
+	});
+
+	test('names the linked GitHub account of a Microsoft account as the author of its own comment', () => {
+		withWidget(({ domNode }) => {
+			assert.deepStrictEqual({ author: domNode.querySelector('.agent-feedback-widget-author')?.textContent }, { author: '@alex_contoso' });
+		}, comment, {
+			defaultAccount: {
+				authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false },
+				accountName: 'alex@contoso.com',
+				sessionId: 'microsoft-session',
+				enterprise: false,
+				linkedGitHubAccount: { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, accountName: 'alex_contoso', sessionId: 'github-session', enterprise: false },
+			},
+			expanded: false,
+		});
 	});
 
 	for (const { kind, author, agentAuthored } of [

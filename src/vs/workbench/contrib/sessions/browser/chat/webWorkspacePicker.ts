@@ -27,7 +27,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { IProgressService } from '../../../../../platform/progress/common/progress.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
-import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';

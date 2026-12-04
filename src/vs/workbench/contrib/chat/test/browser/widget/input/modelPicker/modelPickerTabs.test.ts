@@ -503,24 +503,86 @@ suite('Model picker destinations', () => {
 		], Array.from({ length: 4 }, () => ['GPT-6.1 Sol', 'GPT-6 Sol', 'GPT-5.6 Sol']));
 	});
 
-	test('a retiring model sinks below the models that are staying', () => {
-		// Alphabetically "Alpha" leads, so only the retirement can move it last.
+	test('a retiring model is folded away and sinks below the models that are staying', () => {
+		// "Alpha" leads alphabetically, is the newest of its line and is on offer, so only
+		// the retirement can fold it away and move it last.
 		const base = createModel('alpha', 'Alpha');
-		const alpha = { ...base, metadata: { ...base.metadata, warningText: { model_pending_deprecation: 'Retiring soon.' } } };
-		const sections = buildModelPickerSections({
+		const alpha = { ...base, metadata: { ...base.metadata, promo: { id: 'p', discountPercent: 25, message: 'Save now.' }, warningText: { model_pending_deprecation: 'Retiring soon.' } } };
+		const sections = (selectedModelId: string | undefined) => buildModelPickerSections({
 			models: [alpha, claude, gemini],
-			selectedModelId: undefined,
+			selectedModelId,
 			pinnedModelIds: [],
-			controlModels: {
-				'alpha': { label: 'Alpha', exists: true, demoted: true },
-				'claude-sonnet-5': { label: 'Claude Sonnet 5', exists: true, demoted: true },
-				'gemini-3-1-pro': { label: 'Gemini 3.1 Pro', exists: true, demoted: true },
-			},
+			controlModels: { 'gemini-3-1-pro': { label: 'Gemini 3.1 Pro', exists: true, demoted: true } },
 			showSuggested: true,
 		});
+		const names = (models: readonly ILanguageModelChatMetadataAndIdentifier[]) => models.map(model => model.metadata.name);
 		assert.deepStrictEqual(
-			sections.other.map(model => model.metadata.name),
-			['Claude Sonnet 5', 'Gemini 3.1 Pro', 'Alpha'],
+			{
+				suggested: names(sections(undefined).suggested),
+				other: names(sections(undefined).other),
+				// The model in use is never folded away, even when it is retiring.
+				selectedSuggested: names(sections(alpha.identifier).suggested),
+			},
+			{ suggested: ['Claude Sonnet 5'], other: ['Gemini 3.1 Pro', 'Alpha'], selectedSuggested: ['Alpha', 'Claude Sonnet 5'] },
+		);
+	});
+
+	test('each brand lists its models from most to least expensive', () => {
+		const priced = (id: string, name: string, cost: Partial<ILanguageModelChatMetadata>) => {
+			const model = createModel(id, name);
+			return { ...model, metadata: { ...model.metadata, ...cost } };
+		};
+		const sonnetFast = priced('claude-sonnet-5.5-fast', 'Claude Sonnet 5.5 (fast mode)', { inputCost: 30, outputCost: 150 });
+		const sections = buildModelPickerSections({
+			models: [
+				priced('claude-haiku-5.5', 'Claude Haiku 5.5', { inputCost: 1, outputCost: 5 }),
+				priced('claude-opus-5.5', 'Claude Opus 5.5', { inputCost: 5, outputCost: 25 }),
+				priced('claude-sonnet-5.5', 'Claude Sonnet 5.5', { inputCost: 3, outputCost: 15 }),
+				sonnetFast,
+				// Not every Gemini model has token prices, so the multiplier ranks them all.
+				priced('gemini-4-carbon', 'Gemini 4 Carbon', { multiplierNumeric: 3, inputCost: 1, outputCost: 2 }),
+				priced('gemini-4-hydrogen', 'Gemini 4 Hydrogen', { multiplierNumeric: 1 }),
+				priced('gemini-4-neon', 'Gemini 4 Neon', { multiplierNumeric: 6 }),
+				priced('gpt-6-luna', 'GPT-6 Luna', { priceCategory: 'low' }),
+				priced('gpt-6.1-terra', 'GPT-6.1 Terra', { priceCategory: 'medium' }),
+				priced('gpt-6.2-astra', 'GPT-6.2 Astra', { priceCategory: 'very_high' }),
+				priced('gpt-6.2-sol', 'GPT-6.2 Sol', { priceCategory: 'high' }),
+				// With no cost known, a brand keeps name order.
+				createModel('mai-code-2-flash', 'MAI Code 2 Flash'),
+				createModel('mai-code-2', 'MAI Code 2'),
+			],
+			// The faster twin costs more, but its row ranks by the standard twin so it stays put.
+			selectedModelId: sonnetFast.identifier,
+			pinnedModelIds: [],
+			controlModels: {},
+			showSuggested: false,
+		});
+		assert.deepStrictEqual(sections.other.map(model => model.metadata.name), [
+			'Claude Opus 5.5', 'Claude Sonnet 5.5 (fast mode)', 'Claude Haiku 5.5',
+			'Gemini 4 Neon', 'Gemini 4 Carbon', 'Gemini 4 Hydrogen',
+			'GPT-6.2 Astra', 'GPT-6.2 Sol', 'GPT-6.1 Terra', 'GPT-6 Luna',
+			'MAI Code 2', 'MAI Code 2 Flash',
+		]);
+	});
+
+	test('models rank by the cost the account is shown, and versioned brands stay newest first', () => {
+		const priced = (id: string, name: string, cost: Partial<ILanguageModelChatMetadata>) => {
+			const model = createModel(id, name);
+			return { ...model, metadata: { ...model.metadata, ...cost } };
+		};
+		// The multiplier and token prices disagree, so only the billing mode decides.
+		const models = [
+			priced('example-wide', 'Example Wide', { multiplierNumeric: 1, inputCost: 50, outputCost: 50 }),
+			priced('example-deep', 'Example Deep', { multiplierNumeric: 3, inputCost: 1, outputCost: 1 }),
+			// Each name is a brand of its own, still ordered newest first.
+			createModel('o3', 'o3'),
+			createModel('o4', 'o4'),
+		];
+		const names = (isUBB: boolean) => buildModelPickerSections({ models, selectedModelId: undefined, pinnedModelIds: [], controlModels: {}, showSuggested: false, isUBB })
+			.other.map(model => model.metadata.name);
+		assert.deepStrictEqual(
+			{ requests: names(false), credits: names(true) },
+			{ requests: ['Example Deep', 'Example Wide', 'o4', 'o3'], credits: ['Example Wide', 'Example Deep', 'o4', 'o3'] },
 		);
 	});
 

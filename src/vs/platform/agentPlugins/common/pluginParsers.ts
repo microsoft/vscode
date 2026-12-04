@@ -6,7 +6,7 @@
 import { parse as parseJSONC } from '../../../base/common/json.js';
 import { cloneAndChange, equals as objectEquals } from '../../../base/common/objects.js';
 import { isAbsolute } from '../../../base/common/path.js';
-import { isWindows } from '../../../base/common/platform.js';
+import { isWindows, OperatingSystem } from '../../../base/common/platform.js';
 import { basename, extname, isEqualOrParent, joinPath, normalizePath, isEqual as isURLEquals, dirname, getComparisonKey } from '../../../base/common/resources.js';
 import { escapeRegExpCharacters } from '../../../base/common/strings.js';
 import { hasKey, Mutable } from '../../../base/common/types.js';
@@ -183,8 +183,11 @@ export interface IPluginFormatConfig {
 	readonly pluginRootEnvVars: readonly string[];
 	/** The canonical plugin-root variable exposed to hook commands. */
 	readonly hookPluginRoot?: IPluginRootInterpolation;
-	/** Parses hooks from a JSON object using the format's conventions. */
-	parseHooks(hookUri: URI, json: unknown, pluginUri: URI, workspaceRoot: URI | undefined, userHome: URI): IParsedHookGroup[];
+	/**
+	 * Parses hooks from a JSON object using the format's conventions.
+	 * @param targetOs The operating system the plugin's files are on, when it can differ from the one VS Code runs on.
+	 */
+	parseHooks(hookUri: URI, json: unknown, pluginUri: URI, workspaceRoot: URI | undefined, userHome: URI, targetOs?: OperatingSystem): IParsedHookGroup[];
 }
 
 export type PluginComponent = 'commands' | 'skills' | 'agents' | 'rules' | 'hooks' | 'mcpServers' | 'automations';
@@ -202,8 +205,8 @@ const COPILOT_FORMAT: IPluginFormatConfig = {
 	pluginRootTokens: LEGACY_PLUGIN_ROOT_TOKENS,
 	pluginRootEnvVars: LEGACY_PLUGIN_ROOT_ENV_VARS,
 	hookPluginRoot: PLUGIN_ROOT,
-	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome) {
-		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT);
+	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome, targetOs) {
+		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT, targetOs);
 	},
 };
 
@@ -219,8 +222,8 @@ const CLAUDE_FORMAT: IPluginFormatConfig = {
 	pluginRootTokens: LEGACY_PLUGIN_ROOT_TOKENS,
 	pluginRootEnvVars: LEGACY_PLUGIN_ROOT_ENV_VARS,
 	hookPluginRoot: CLAUDE_PLUGIN_ROOT,
-	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome) {
-		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, CLAUDE_PLUGIN_ROOT);
+	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome, targetOs) {
+		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, CLAUDE_PLUGIN_ROOT, targetOs);
 	},
 };
 
@@ -231,8 +234,8 @@ const OPEN_PLUGIN_FORMAT: IPluginFormatConfig = {
 	pluginRootTokens: LEGACY_PLUGIN_ROOT_TOKENS,
 	pluginRootEnvVars: LEGACY_PLUGIN_ROOT_ENV_VARS,
 	hookPluginRoot: PLUGIN_ROOT,
-	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome) {
-		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT);
+	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome, targetOs) {
+		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT, targetOs);
 	},
 };
 
@@ -256,8 +259,8 @@ const AGENT_PLUGIN_FORMAT: IPluginFormatConfig = {
 	pluginRootTokens: [],
 	pluginRootEnvVars: [],
 	hookPluginRoot: PLUGIN_ROOT,
-	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome) {
-		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT);
+	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome, targetOs) {
+		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT, targetOs);
 	},
 };
 
@@ -640,20 +643,37 @@ export function shellQuotePluginRootInCommand(command: string, fsPath: string, t
 	});
 }
 
+function isWindowsTarget(targetOs: OperatingSystem | undefined): boolean {
+	return targetOs === undefined ? isWindows : targetOs === OperatingSystem.Windows;
+}
+
+/**
+ * Returns the path of a plugin resource as the operating system the plugin is on writes it.
+ * `URI.fsPath` uses the separators of the operating system VS Code runs on, which is wrong
+ * for a plugin on a remote with a different one, such as WSL opened from Windows.
+ */
+function toTargetFsPath(uri: URI, targetOs: OperatingSystem | undefined): string {
+	const targetIsWindows = isWindowsTarget(targetOs);
+	if (targetIsWindows === isWindows) {
+		return uri.fsPath;
+	}
+	return targetIsWindows ? uri.fsPath.replace(/\//g, '\\') : uri.path;
+}
+
 /**
  * Applies the plugin-root convention for a plugin hook command.
  */
-export function interpolateHookCommandPluginRoot(hook: Record<string, unknown>, pluginUri: URI, format: PluginFormat): Record<string, unknown> {
+export function interpolateHookCommandPluginRoot(hook: Record<string, unknown>, pluginUri: URI, format: PluginFormat, targetOs?: OperatingSystem): Record<string, unknown> {
 	const root = PLUGIN_FORMAT_CONFIGS[format].hookPluginRoot;
-	return root ? interpolateHookCommandRoot(hook, pluginUri, root) : hook;
+	return root ? interpolateHookCommandRoot(hook, pluginUri, root, targetOs) : hook;
 }
 
-function interpolateHookCommandRoot(hook: Record<string, unknown>, pluginUri: URI, root: IPluginRootInterpolation): Record<string, unknown> {
-	const fsPath = pluginUri.fsPath;
+function interpolateHookCommandRoot(hook: Record<string, unknown>, pluginUri: URI, root: IPluginRootInterpolation, targetOs: OperatingSystem | undefined): Record<string, unknown> {
+	const fsPath = toTargetFsPath(pluginUri, targetOs);
 	const result = cloneAndChange(hook, value => typeof value === 'string' ? value.replaceAll(root.token, fsPath) : undefined) as Record<string, unknown>;
 	for (const field of ['command', 'windows', 'linux', 'osx', 'bash', 'powershell'] as const) {
 		if (typeof hook[field] === 'string') {
-			const shell = field === 'windows' || field === 'powershell' || (field === 'command' && isWindows) ? 'powershell' : 'posix';
+			const shell = field === 'windows' || field === 'powershell' || (field === 'command' && isWindowsTarget(targetOs)) ? 'powershell' : 'posix';
 			result[field] = shellQuotePluginRootInCommand(hook[field], fsPath, root.token, shell);
 		}
 	}
@@ -719,20 +739,21 @@ export function interpolateMcpPluginRoot(
  * Applies Agent Plugins v1 MCP path semantics, which intentionally differ from legacy plugin interpolation.
  * Only stdio args, env values, and cwd expand `PLUGIN_ROOT`; `./` commands resolve against the plugin root and remote fields remain literal.
  */
-function interpolateAgentPluginMcpRoot(def: IMcpServerDefinition, pluginRoot: URI): IMcpServerDefinition | undefined {
+function interpolateAgentPluginMcpRoot(def: IMcpServerDefinition, pluginRoot: URI, targetOs: OperatingSystem | undefined): IMcpServerDefinition | undefined {
 	const config = def.configuration;
 	if (config.type !== McpServerType.LOCAL) {
 		return def;
 	}
 
-	const replace = (value: string) => value.replaceAll(PLUGIN_ROOT.token, pluginRoot.fsPath);
+	const pluginFsPath = toTargetFsPath(pluginRoot, targetOs);
+	const replace = (value: string) => value.replaceAll(PLUGIN_ROOT.token, pluginFsPath);
 	const local: Mutable<IMcpStdioServerConfiguration> = { ...config };
 	if (local.command.startsWith('./')) {
 		const commandUri = normalizePath(joinPath(pluginRoot, local.command));
 		if (!isEqualOrParent(commandUri, pluginRoot)) {
 			return undefined;
 		}
-		local.command = commandUri.fsPath;
+		local.command = toTargetFsPath(commandUri, targetOs);
 	}
 	if (local.args) {
 		local.args = local.args.map(replace);
@@ -746,7 +767,7 @@ function interpolateAgentPluginMcpRoot(def: IMcpServerDefinition, pluginRoot: UR
 			local.env[key] = replace(value);
 		}
 	}
-	local.env[PLUGIN_ROOT.envVar] = pluginRoot.fsPath;
+	local.env[PLUGIN_ROOT.envVar] = pluginFsPath;
 
 	return { ...def, configuration: local };
 }
@@ -978,11 +999,12 @@ export function interpolateHookPluginRoot(
 	workspaceRoot: URI | undefined,
 	userHome: URI,
 	root: IPluginRootInterpolation,
+	targetOs?: OperatingSystem,
 ): IParsedHookGroup[] {
 	const typedJson = json as { hooks?: Record<string, unknown[]> };
 
 	const mutateHookCommand = (hook: Record<string, unknown>): void => {
-		Object.assign(hook, interpolateHookCommandRoot(hook, pluginUri, root));
+		Object.assign(hook, interpolateHookCommandRoot(hook, pluginUri, root, targetOs));
 	};
 
 	for (const lifecycle of Object.values(typedJson.hooks ?? {})) {
@@ -1004,9 +1026,10 @@ export function interpolateHookPluginRoot(
 		}
 	}
 
+	const pluginFsPath = toTargetFsPath(pluginUri, targetOs);
 	const replacer = (v: unknown): unknown => {
 		return typeof v === 'string'
-			? v.replaceAll(root.token, pluginUri.fsPath)
+			? v.replaceAll(root.token, pluginFsPath)
 			: undefined;
 	};
 
@@ -1405,6 +1428,7 @@ async function readMcpServers(
 	paths: readonly URI[],
 	formatConfig: IPluginFormatConfig,
 	fileService: IFileService,
+	targetOs: OperatingSystem | undefined,
 ): Promise<readonly IMcpServerDefinition[]> {
 	const merged = new Map<string, IMcpServerDefinition>();
 	for (const mcpPath of paths) {
@@ -1412,7 +1436,7 @@ async function readMcpServers(
 			continue;
 		}
 		const json = await readJsonFile(mcpPath, fileService);
-		for (const def of parseMcpServerDefinitionMap(mcpPath, json, pluginUri, formatConfig)) {
+		for (const def of parseMcpServerDefinitionMap(mcpPath, json, pluginUri, formatConfig, targetOs)) {
 			if (!merged.has(def.name)) {
 				merged.set(def.name, def);
 			}
@@ -1426,8 +1450,9 @@ export async function readPluginMcpServers(
 	paths: readonly URI[],
 	format: IPluginFormatConfig,
 	fileService: IFileService,
+	targetOs?: OperatingSystem,
 ): Promise<readonly IMcpServerDefinition[]> {
-	return readMcpServers(pluginUri, paths, format, fileService);
+	return readMcpServers(pluginUri, paths, format, fileService, targetOs);
 }
 
 export function parseMcpServerDefinitionMap(
@@ -1435,13 +1460,14 @@ export function parseMcpServerDefinitionMap(
 	raw: unknown,
 	pluginRoot: URI,
 	formatConfig: IPluginFormatConfig,
+	targetOs?: OperatingSystem,
 ): IMcpServerDefinition[] {
 	const mcpServers = resolveMcpServersMap(raw);
 	if (!mcpServers) {
 		return [];
 	}
 
-	const pluginFsPath = pluginRoot.fsPath;
+	const pluginFsPath = toTargetFsPath(pluginRoot, targetOs);
 	const definitions: IMcpServerDefinition[] = [];
 	for (const [name, configValue] of Object.entries(mcpServers)) {
 		const configuration = normalizeMcpServerConfiguration(configValue);
@@ -1457,7 +1483,7 @@ export function parseMcpServerDefinitionMap(
 			customization: makeMcpServerCustomization(definitionURI, name),
 		};
 		if (formatConfig.format === PluginFormat.AgentPlugin) {
-			const interpolated = interpolateAgentPluginMcpRoot(def, pluginRoot);
+			const interpolated = interpolateAgentPluginMcpRoot(def, pluginRoot, targetOs);
 			if (!interpolated) {
 				continue;
 			}

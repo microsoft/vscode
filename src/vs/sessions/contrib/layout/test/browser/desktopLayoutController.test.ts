@@ -4,11 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { errorHandler } from '../../../../../base/common/errors.js';
 import { isEqual } from '../../../../../base/common/resources.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { constObservable, ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -31,12 +32,13 @@ import { IEditorService } from '../../../../../workbench/services/editor/common/
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
 import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
-import { ISessionFileChange, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISession, ISessionFileChange, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { SESSIONS_FLOATING_DETAILS_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { DesktopChangesEditorTransitionContext, DesktopLayoutContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { DesktopChangesTabAvailableContext, DesktopChangesTabMissingContext, HasDockedDetailsContext, DesktopFilesTabAvailableContext, DesktopFilesTabMissingContext } from '../../../../common/agentsWindowContextKeys.js';
 import { SessionChangesEditorInput } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditorInput.js';
 import { BrowserEditorInput } from '../../../../../workbench/contrib/browserView/common/browserEditorInput.js';
+import { CanvasInput } from '../../../../../workbench/contrib/canvases/common/canvas.js';
 import { ChatEditorInput } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatEditor.js';
 import { CustomEditorInput } from '../../../../../workbench/contrib/customEditor/browser/customEditorInput.js';
 import { FileEditorInput } from '../../../../../workbench/contrib/files/browser/editors/fileEditorInput.js';
@@ -411,6 +413,72 @@ suite('DesktopLayoutController', () => {
 				});
 			});
 		}
+	}
+
+	for (const isCreated of [false, true]) {
+		test(`[desktop] hides details revealed beside a canvas in a ${isCreated ? 'created' : 'draft'} session`, async () => {
+			createDesktopController({ activateAux: true, desktopLayout: true });
+			const session = makeSession(URI.parse('session:canvas'), { isCreated, status: isCreated ? SessionStatus.Completed : SessionStatus.Untitled });
+			harness.activeSessionObs.set(session, undefined);
+			harness.visibleSessionsObs.set([session], undefined);
+			await settle();
+			harness.activeEditorInput = makeFileEditor();
+			harness.onDidActiveEditorChange.fire();
+			harness.layoutService.setPartHidden(false, Parts.EDITOR_PART);
+			harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+			await settle();
+
+			const canvas = Object.create(CanvasInput.prototype) as CanvasInput;
+			Object.defineProperty(canvas, 'resource', { value: URI.parse('session-canvas:/test') });
+			harness.activeEditorInput = canvas;
+			harness.onDidActiveEditorChange.fire();
+			await settle();
+			let detailsFocused = false;
+			const hasFocus = sinon.stub(harness.layoutService, 'hasFocus').callsFake(part => part === Parts.AUXILIARYBAR_PART && detailsFocused);
+			store.add(toDisposable(() => hasFocus.restore()));
+			const focusPart = sinon.stub(harness.layoutService, 'focusPart');
+			store.add(toDisposable(() => focusPart.restore()));
+			const state = () => ({
+				editor: harness.layoutService.isVisible(Parts.EDITOR_PART, mainWindow),
+				details: harness.layoutService.isVisible(Parts.AUXILIARYBAR_PART),
+			});
+			const canvasSelected = state();
+			detailsFocused = true;
+			harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+			await settle();
+			const detailsRevealed = state();
+			const focusRestored = focusPart.calledOnceWithExactly(Parts.EDITOR_PART, mainWindow);
+			detailsFocused = false;
+			harness.activeEditorInput = makeFileEditor();
+			harness.onDidActiveEditorChange.fire();
+			await settle();
+			const fileSelected = state();
+			harness.activeEditorInput = canvas;
+			harness.onDidActiveEditorChange.fire();
+			await settle();
+			harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+			harness.layoutService.setPartHidden(true, Parts.EDITOR_PART);
+			await settle();
+			const detailsOnly = state();
+			harness.layoutService.setPartHidden(false, Parts.EDITOR_PART);
+			await settle();
+			const editorRestored = state();
+			harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+			harness.activeEditorInput = makeFileEditor();
+			harness.onDidActiveEditorChange.fire();
+			await settle();
+			const fileSelectedDuringReveal = state();
+
+			assert.deepStrictEqual({ canvasSelected, detailsRevealed, focusRestored, fileSelected, detailsOnly, editorRestored, fileSelectedDuringReveal }, {
+				canvasSelected: { editor: true, details: false },
+				detailsRevealed: { editor: true, details: false },
+				focusRestored: true,
+				fileSelected: { editor: true, details: true },
+				detailsOnly: { editor: false, details: true },
+				editorRestored: { editor: true, details: false },
+				fileSelectedDuringReveal: { editor: true, details: true },
+			});
+		});
 	}
 
 	test('[desktop] keeps editor and detail visibility unchanged when switching sessions', async () => {
@@ -1687,13 +1755,13 @@ suite('DesktopLayoutController', () => {
 		});
 	});
 
-	for (const composition of [
-		{ editor: false, auxiliaryBar: true },
-		{ editor: true, auxiliaryBar: true },
-		{ editor: true, auxiliaryBar: false },
-		{ editor: false, auxiliaryBar: false },
+	for (const { composition, noWorkspace } of [
+		{ composition: { editor: false, auxiliaryBar: true }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: true, auxiliaryBar: true }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: true, auxiliaryBar: false }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: false, auxiliaryBar: false }, noWorkspace: { editor: false, auxiliaryBar: false } },
 	]) {
-		test(`[desktop] draft replacement preserves ${JSON.stringify(composition)} after managed tabs settle`, async () => {
+		test(`[desktop] draft replacement shows ${JSON.stringify(composition)} as Editor only in No workspace and restores it after managed tabs settle`, async () => {
 			createDesktopController({ desktopLayout: true, activateAux: true });
 			const workspace = makeSession(URI.parse('session:workspace'), { isCreated: false, status: SessionStatus.Untitled });
 			const quickChat = makeSession(URI.parse('session:quick'), { isQuickChat: true, isCreated: false, status: SessionStatus.Untitled });
@@ -1702,21 +1770,69 @@ suite('DesktopLayoutController', () => {
 			await timeout(0);
 			harness.partVisibility.set(Parts.EDITOR_PART, composition.editor);
 			harness.partVisibility.set(Parts.AUXILIARYBAR_PART, composition.auxiliaryBar);
-			harness.setPartHiddenCalls.length = 0;
+			const visibility = () => ({
+				editor: harness.partVisibility.get(Parts.EDITOR_PART),
+				auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
+			});
 
 			harness.activeSessionObs.set(quickChat, undefined);
 			await timeout(0);
+			const noWorkspaceVisibility = visibility();
 			harness.activeSessionObs.set(replacement, undefined);
 			await timeout(0);
 
 			assert.deepStrictEqual({
-				editor: harness.partVisibility.get(Parts.EDITOR_PART),
-				auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
-				visibilityChanges: harness.setPartHiddenCalls,
+				noWorkspace: noWorkspaceVisibility,
+				restored: visibility(),
 			}, {
-				...composition,
-				visibilityChanges: [],
+				noWorkspace,
+				restored: composition,
 			});
+		});
+	}
+
+	async function enterNoWorkspaceFromDetailsOnlyDraft(chatLayoutMode: 'session-shared' | 'chat-shared' | 'chat'): Promise<ISession> {
+		createDesktopController({ desktopLayout: true, activateAux: true, chatLayoutMode, workspaceFolders: [{ uri: URI.file('/repo') }] });
+		const workspace = makeSession(URI.parse('session:workspace'), { isCreated: false, status: SessionStatus.Untitled });
+		const quickChat = makeSession(URI.parse('session:quick'), { isQuickChat: true, isCreated: false, status: SessionStatus.Untitled });
+		harness.activeSessionObs.set(workspace, undefined);
+		await timeout(0);
+		harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+		harness.layoutService.setPartHidden(true, Parts.EDITOR_PART);
+		harness.onDidReplaceSession.fire({ from: workspace, to: quickChat });
+		harness.activeSessionObs.set(quickChat, undefined);
+		await timeout(0);
+		return quickChat;
+	}
+
+	async function chooseWorkspace(from: ISession): Promise<{ editor: boolean | undefined; auxiliaryBar: boolean | undefined }> {
+		const replacement = makeSession(URI.parse('session:replacement'), { isCreated: false, status: SessionStatus.Untitled });
+		harness.onDidReplaceSession.fire({ from, to: replacement });
+		harness.activeSessionObs.set(replacement, undefined);
+		await timeout(0);
+		return {
+			editor: harness.partVisibility.get(Parts.EDITOR_PART),
+			auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
+		};
+	}
+
+	for (const mode of ['session-shared', 'chat-shared', 'chat'] as const) {
+		test(`[desktop] ${mode}: changing the agent in No workspace still restores a Details-only draft when a workspace is chosen`, async () => {
+			const quickChat = await enterNoWorkspaceFromDetailsOnlyDraft(mode);
+			const otherAgentQuickChat = makeSession(URI.parse('session:quick-other-agent'), { isQuickChat: true, isCreated: false, status: SessionStatus.Untitled });
+			harness.onDidReplaceSession.fire({ from: quickChat, to: otherAgentQuickChat });
+			harness.activeSessionObs.set(otherAgentQuickChat, undefined);
+			await timeout(0);
+
+			assert.deepStrictEqual(await chooseWorkspace(otherAgentQuickChat), { editor: false, auxiliaryBar: true });
+		});
+
+		test(`[desktop] ${mode}: closing and reopening the side pane in No workspace keeps it Editor-only when a workspace is chosen`, async () => {
+			const quickChat = await enterNoWorkspaceFromDetailsOnlyDraft(mode);
+			harness.layoutService.toggleSidePane();
+			harness.layoutService.toggleSidePane();
+
+			assert.deepStrictEqual(await chooseWorkspace(quickChat), { editor: true, auxiliaryBar: false });
 		});
 	}
 

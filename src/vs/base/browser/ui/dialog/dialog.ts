@@ -71,6 +71,8 @@ export interface IDialogOptions {
 	readonly disableCloseAction?: boolean;
 	readonly disableCloseButton?: boolean;
 	readonly disableDefaultAction?: boolean;
+	/** Closes the dialog, like Escape, when the user presses the mouse outside of it. */
+	readonly closeOnClickOutside?: boolean;
 	/**
 	 * Temporary escape hatch for dialogs that embed widgets whose popups mount
 	 * at window root (outside the dialog DOM). Needed because the focus trap
@@ -529,6 +531,17 @@ export class Dialog extends Disposable {
 					close();
 				}
 			}, true));
+
+			// On mouse down rather than click, so that selecting text in the dialog doesn't close it when the mouse is released outside
+			const modalElement = this.modalElement;
+			if (this.options.closeOnClickOutside && !this.options.disableCloseAction && modalElement) {
+				this._register(addDisposableListener(modalElement, EventType.MOUSE_DOWN, e => {
+					if (e.target === modalElement) {
+						EventHelper.stop(e, true);
+						close();
+					}
+				}));
+			}
 
 			// Detect focus out
 			this._register(addDisposableListener(this.element, 'focusout', e => {

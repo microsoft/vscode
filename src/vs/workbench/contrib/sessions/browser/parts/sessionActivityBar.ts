@@ -12,6 +12,7 @@ import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.
 import { IManagedHoverContent } from '../../../../../base/browser/ui/hover/hover.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Color } from '../../../../../base/common/color.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { autorun, constObservable, derived, IObservable, IReader, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -44,6 +45,8 @@ import { IWindowCommandContext } from '../../../../common/windowCommandContext.j
 import { isPhoneLayout } from '../../../../browser/parts/sessions/mobileLayout.js';
 import { findSessionActivityBarExternalHost, ISessionActivityBarExternalHost, observeSessionActivityBarSize, SESSION_ACTIVITY_BAR_COLUMN_WIDTH } from '../../../../browser/parts/sessions/sessionActivityBarHost.js';
 import { SubmenuFlyout } from '../../../../browser/parts/sessions/submenuFlyout.js';
+import { MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND } from '../../../../common/theme.js';
+import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 
 /**
  * A vertical activity bar of icon-only actions that open session tabs and toggle the panel and side panel, docked by {@link ChatViewSessionActivityBar}:
@@ -73,6 +76,7 @@ export class SessionActivityBar extends Disposable {
 		@IInstantiationService instantiationService: IInstantiationService,
 		@ISessionActivityBarActivityService activityService: ISessionActivityBarActivityService,
 		@IStorageService storageService: IStorageService,
+		@IThemeService themeService: IThemeService,
 	) {
 		super();
 
@@ -115,6 +119,22 @@ export class SessionActivityBar extends Disposable {
 		this.element.classList.add('session-activity-bar');
 		this.visible = activityBar.visible;
 		this.onDidChangeEntries = activityBar.onDidChangeEntries;
+
+		const updateHoverColors = () => {
+			const theme = themeService.getColorTheme();
+			if (!(theme instanceof ColorThemeData)) {
+				this.element.classList.remove('custom-hover-colors');
+				return;
+			}
+			const baseTheme = theme.getBaseTheme();
+			const colorIds = [MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, 'modernActivityBar.hoverForeground', 'modernActivityBar.hoverBackground'];
+			// User and transient overrides keep the activity bar's paired palette; otherwise use the toolbar palette.
+			this.element.classList.toggle('custom-hover-colors', colorIds.some(id =>
+				!!theme.getColorCustomization(id) || !Color.equals(theme.getColor(id) ?? null, baseTheme.getColor(id) ?? null)
+			));
+		};
+		updateHoverColors();
+		this._register(themeService.onDidColorThemeChange(updateHoverColors));
 
 		const keys = new Map<string, IContextKey<boolean>>();
 		this._register(autorun(reader => {

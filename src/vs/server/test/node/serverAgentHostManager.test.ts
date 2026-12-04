@@ -15,6 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/comm
 import { IChannel, IChannelClient } from '../../../base/parts/ipc/common/ipc.js';
 import { IAgentHostConnection, IAgentHostStarter } from '../../../platform/agentHost/common/agent.js';
 import { AgentHostIpcChannels } from '../../../platform/agentHost/common/agentService.js';
+import { AgentHostRestartRequestedExitCode } from '../../../platform/agentHost/common/agentHostProcessExit.js';
 import { getConnectionDiagnosticError } from '../../../platform/agentHost/common/connectionDiagnostics.js';
 import { NullLogService, NullLoggerService } from '../../../platform/log/common/log.js';
 import { NullTelemetryServiceShape } from '../../../platform/telemetry/common/telemetryUtils.js';
@@ -575,6 +576,18 @@ suite('ServerAgentHostManager', () => {
 				isError: true,
 			},
 		}]);
+	});
+
+	test('restarts a host that exits at a client\'s request without reporting a crash or using the restart budget', async () => {
+		const manager = createManager();
+		await waitForStart(manager);
+
+		for (let i = 0; i < 7; i++) {
+			starter.fireProcessExit(AgentHostRestartRequestedExitCode);
+			await waitForStart(manager);
+		}
+
+		assert.deepStrictEqual({ startCount: starter.startCount, errors: telemetryService.errorEvents }, { startCount: 8, errors: [] });
 	});
 
 	test('reports process start failure', async () => {

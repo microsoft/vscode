@@ -50,7 +50,7 @@ import { AgentServerToolHost } from '../../../node/shared/agentServerToolHost.js
 import { createArtifactServerToolGroup } from '../../../node/shared/artifactServerTools.js';
 import { sessionServerToolDefinitions } from '../../../node/shared/sessionServerTools.js';
 import { AgentConfigurationService, IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
-import { AgentHostWorkspaceTrustConfigKey } from '../../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostWorkspaceTrustConfigKey } from '../../../common/agentHostSchema.js';
 import { IAgentHostWorktreeIsolation, NullAgentHostWorktreeIsolation } from '../../../node/shared/worktreeIsolation.js';
 import { IAgentHostCustomizationEnablementService } from '../../../node/agentHostCustomizationEnablementService.js';
 import { AgentHostStateManager, creationTimeChatStorageResource, IAgentHostStateManager } from '../../../node/agentHostStateManager.js';
@@ -5582,6 +5582,25 @@ suite('CodexAgent live approvals', () => {
 			assert.deepStrictEqual({ duringTurn, approvalPolicy: next.params.approvalPolicy, fullAccess: next.params.permissions === ':danger-full-access', approvalsReviewer: next.params.approvalsReviewer }, { duringTurn: [], approvalPolicy, fullAccess, approvalsReviewer });
 		});
 	}
+
+	test('downgrades the reviewer under a managed restriction after the saved permissions changed during the turn', async () => {
+		const harness = await setup('auto-review');
+		const turn = await harness.start('first');
+		// Network access changes the sandbox profile, so the selection cannot change the running turn.
+		harness.stateManager.setSessionConfig(harness.session.toString(), await harness.agent.resolveChatConfig({ config: { [CodexSessionConfigKey.PermissionsPreset]: 'auto-review', [CodexSessionConfigKey.NetworkAccessEnabled]: true } }));
+		harness.select('full-access');
+		await timeout(0);
+		const pending = readNextRequest(harness.peer.outbound);
+		harness.agent['_configurationService'].updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		const request = await pending;
+		harness.peer.push({ id: request.id, result: { status: 'applied' } });
+		assert.deepStrictEqual({ permissions: turn.params.permissions, reviewer: turn.params.approvalsReviewer, method: request.method, params: request.params }, {
+			permissions: 'vscode-workspace',
+			reviewer: 'auto_review',
+			method: 'turn/settings/update',
+			params: { threadId: harness.threadId, turnId: 'app-first', approvalsReviewer: 'user' },
+		});
+	});
 
 	test('does not send a queued update to a replacement turn', async () => {
 		const harness = await setup();

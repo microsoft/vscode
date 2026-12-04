@@ -259,6 +259,20 @@ export function findBestMatchingModel(
 }
 
 /**
+ * The model in `pool` that is `model` itself, published under another identifier: the agent-host copy
+ * of the same BYOK model, or a first-party model with the same id. Unlike {@link findBestMatchingModel},
+ * a shared family or name never matches, so the result can run in `model`'s place.
+ */
+export function findSameModel(
+	model: ILanguageModelChatMetadataAndIdentifier,
+	pool: readonly ILanguageModelChatMetadataAndIdentifier[],
+): ILanguageModelChatMetadataAndIdentifier | undefined {
+	// For BYOK models the billing identity is the bridged key's model identifier.
+	return pool.find(candidate => isSameBillingIdentity(model, candidate)
+		&& (isByokModel(model.metadata) || (!!model.metadata.id && candidate.metadata.id === model.metadata.id)));
+}
+
+/**
  * Determines whether the current model should be reset because it is no longer
  * compatible with the current mode, session, or availability.
  *

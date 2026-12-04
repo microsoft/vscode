@@ -84,6 +84,7 @@ export class RemoteEnvironmentDetails extends Disposable {
 	private selectedPreference: RemoteAgentHostLocationPreference | undefined;
 	private readonly currentChoices: { value: RemoteAgentHostLocationPreference; element: HTMLElement; label: string; detail: string; option: HTMLElement }[] = [];
 	private saveButton: Button | undefined;
+	private saveHint: HTMLElement | undefined;
 	private reportLink: Link | undefined;
 	private info: IRemoteTroubleshootingInfo | undefined;
 	private infoRequest = 0;
@@ -202,8 +203,7 @@ export class RemoteEnvironmentDetails extends Disposable {
 				localize('remotes.runTunnelLimits', "If this Dev Tunnel is shared by VS Code, keep that remote window open to stay connected.")));
 		}
 		const actionSection = dom.append(this.body, dom.$('section.remotes-run-actions'));
-		const saveHint = dom.append(actionSection, dom.$('p.remotes-run-hint', { id: generateUuid() },
-			localize('remotes.runSaveEffects', "Your choice applies on the next connection. Existing sessions are not moved.")));
+		const saveHint = this.saveHint = dom.append(actionSection, dom.$('p.remotes-run-hint', { id: generateUuid() }));
 		actionSection.append(this.footer, this.feedback);
 		const actions = this.footer;
 		this.button(actions, localize('remotes.cancelDetails', "Cancel"), () => this.delegate.close());
@@ -237,6 +237,11 @@ export class RemoteEnvironmentDetails extends Disposable {
 			return;
 		}
 		const connected = RemoteAgentHostConnectionStatus.isConnected(this.remote.connectionStatus);
+		if (this.saveHint) {
+			this.saveHint.textContent = connected
+				? localize('remotes.runSaveEffectsConnected', "Saving reconnects this environment so your choice applies right away. Existing sessions are not moved.")
+				: localize('remotes.runSaveEffects', "Your choice applies the next time you connect. Existing sessions are not moved.");
+		}
 		this.saveButton.label = connected ? localize('remotes.saveRunBehavior', "Save and Reconnect") : localize('remotes.saveRunBehaviorOnly', "Save");
 		this.saveButton.setTitle(connected
 			? localize('remotes.saveRunBehaviorConnected', "Save the selected behavior and reconnect this environment.")

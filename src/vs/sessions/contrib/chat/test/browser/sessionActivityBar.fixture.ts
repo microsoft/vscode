@@ -19,7 +19,7 @@ import { IContextViewService } from '../../../../../platform/contextview/browser
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { PromptTimelineRulerRail } from '../../../../../workbench/contrib/chat/browser/promptTimeline/promptTimelineRulerRail.js';
-import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices, waitForFixtureCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
+import { ComponentFixtureAdditionalTheme, ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices, waitForFixtureCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import type { IChatWidgetFixtureHandle, IFixtureMessage } from '../../../../../workbench/test/browser/componentFixtures/chat/chatWidget.fixture.js';
 import { AbstractChatView } from '../../../../../workbench/contrib/sessions/browser/parts/chatView.js';
 import { ChatViewSessionActivityBar } from '../../../../../workbench/contrib/sessions/browser/parts/sessionActivityBar.js';
@@ -83,7 +83,7 @@ const sidePanelGroup = (entries: readonly IFixtureEntry[]) => entries.map(entry 
 const workspaceChatEntries = [fixtureToggleSidePanel, ...sidePanelGroup([fixtureChanges, fixtureFiles, fixtureBrowser, fixtureCanvas]), fixtureTerminal, fixtureTogglePanel];
 const highContrastThemes: ['darkHighContrast', 'lightHighContrast'] = ['darkHighContrast', 'lightHighContrast'];
 
-function activityBarFixture(options: IFixtureOptions, additionalThemes?: typeof highContrastThemes) {
+function activityBarFixture(options: IFixtureOptions, additionalThemes?: readonly ComponentFixtureAdditionalTheme[]) {
 	return defineComponentFixture({
 		// Keep the flaky submenu fixture available for manual exploration only.
 		labels: { kind: options.openSubmenu ? 'animated' : 'screenshot' },
@@ -118,7 +118,8 @@ export default defineThemedFixtureGroup({ path: 'sessions/sessionActivityBar/' }
 	Moved: activityBarFixture({ dragBy: 60 }),
 	AtBottom: activityBarFixture({ dragBy: 2000 }),
 	// A chat window: the strip in a column of its own beside the chat's card, as the main window's, at the compact size unless the normal one is chosen.
-	ChatWindowColumn: activityBarFixture({ chatWindowColumn: 'default' }, highContrastThemes),
+	ChatWindowColumn: activityBarFixture({ chatWindowColumn: 'default' }, [...highContrastThemes, 'light2026']),
+	ChatWindowColumnChecked: activityBarFixture({ chatWindowColumn: 'default', githubReferenceCount: 1, githubChecked: true }, [...highContrastThemes, 'light2026']),
 	ChatWindowColumnCompact: activityBarFixture({ chatWindowColumn: 'compact' }, highContrastThemes),
 	ChatWindowColumnNormalSize: activityBarFixture({ chatWindowColumn: 'default', size: MenuActivityBarSize.Normal }),
 	ChatWindowColumnNormalSizeCompact: activityBarFixture({ chatWindowColumn: 'compact', size: MenuActivityBarSize.Normal }),

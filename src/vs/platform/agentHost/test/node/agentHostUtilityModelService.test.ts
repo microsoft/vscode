@@ -15,7 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService } from '../../../log/common/log.js';
 import type { ITelemetryData, ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService, NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
-import { COPILOT_CLI_AGENT_PROVIDER_ID, GITHUB_COPILOT_PROTECTED_RESOURCE, type IAgent, type IAgentChats, type IAgentModelInfo, type IAgentHostAuthTokenRequest } from '../../common/agent.js';
+import { AgentModelSourceUnavailableError, AgentUtilityModelUnavailableError, COPILOT_CLI_AGENT_PROVIDER_ID, GITHUB_COPILOT_PROTECTED_RESOURCE, type IAgent, type IAgentChats, type IAgentModelInfo, type IAgentHostAuthTokenRequest, type IAgentCompletionRequest, type IAgentCompletionResult } from '../../common/agent.js';
 import type { IByokLmBridgeConnection, IByokLmChatRequest, IByokLmChatResult, IByokLmModelInfo } from '../../common/agentHostByokLm.js';
 import { AgentHostByokModelsEnabledConfigKey, AgentHostByokUtilityModelDefaultConfigKey, AgentHostUtilitySmallModelConfigKey } from '../../common/agentHostSchema.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
@@ -27,7 +27,8 @@ import type { IAgentHostProviderService } from '../../node/agentHostProviderServ
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { AgentHostUtilityModelService, AgentHostUtilityModelUnavailableError } from '../../node/agentHostUtilityModelService.js';
 import type { IByokLmBridgeRegistry } from '../../node/byokLmBridgeRegistry.js';
-import type { ICopilotApiService, ICopilotUtilityChatCompletionRequest } from '../../node/shared/copilotApiService.js';
+import type { ICopilotApiService } from '../../node/shared/copilotApiService.js';
+import type { ICopilotUtilityChatCompletionRequest, ICopilotUtilityModelService } from '../../node/shared/copilotUtilityModelService.js';
 import type { IAgentHostGitHubTelemetryContext, TelemetryMeasurements, TelemetryProps } from '../../node/agentHostRestrictedTelemetry.js';
 import { createTestGitHubEndpointService } from './testGitHubEndpointService.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
@@ -43,7 +44,11 @@ const BYOK_MODELS: readonly IByokLmModelInfo[] = [
 const AGENT_MODELS: readonly IAgentModelInfo[] = [
 	{ provider: 'copilot', id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', supportsVision: false },
 	{ provider: 'copilot', id: 'azure/work/gpt-5', name: 'GPT-5', supportsVision: false, _meta: createAgentModelByokMeta('azure/work/gpt-5') },
+	{ provider: 'copilot', id: 'modelsource~abc/gpt-x', name: 'GPT X', supportsVision: false, modelSourceId: 'vscode.byok/copilotcli/customendpoint/Example', _meta: createAgentModelByokMeta('customendpoint/Example/gpt-x') },
 ];
+const SOURCE_MODEL = 'modelsource~abc/gpt-x';
+/** The model of a source that was removed: the catalog no longer lists it. */
+const WITHDRAWN_SOURCE_MODEL = 'modelsource~def/gpt-y';
 
 interface IScenario {
 	readonly authenticationService?: IAgentHostAuthenticationService;
@@ -71,9 +76,15 @@ interface IScenario {
 	readonly telemetryService?: ITelemetryService;
 	/** Token usage the BYOK bridge reports. */
 	readonly byokUsage?: IByokLmChatResult['usage'];
+	/** Whether the agent can call {@link SOURCE_MODEL} at its source's endpoint now; defaults to `true`. */
+	readonly sourceServable?: boolean;
+	/** Token usage a model source completion reports. */
+	readonly sourceUsage?: IAgentCompletionResult['usage'];
 	/** Whether looking up the Copilot account for telemetry fails. */
 	readonly copilotAccountUnavailable?: boolean;
 	readonly onCopilotRequest?: (request: ICopilotUtilityChatCompletionRequest) => void;
+	/** Whether the Copilot account lists no utility model. */
+	readonly copilotUtilityModelUnavailable?: boolean;
 }
 
 class RecordingTelemetryService extends NullTelemetryServiceShape {
@@ -103,12 +114,17 @@ suite('AgentHostUtilityModelService', () => {
 			}
 		}();
 		const copilotCalls: string[] = [];
-		const copilotApiService = upcastPartial<ICopilotApiService>({
-			utilityChatCompletion: async (token, request) => {
+		const copilotUtilityModelService = upcastPartial<ICopilotUtilityModelService>({
+			chatCompletion: async (token, request) => {
 				copilotCalls.push(token);
 				scenario.onCopilotRequest?.(request);
+				if (scenario.copilotUtilityModelUnavailable) {
+					throw new AgentUtilityModelUnavailableError('no utility model');
+				}
 				return 'copilot text';
 			},
+		});
+		const copilotApiService = upcastPartial<ICopilotApiService>({
 			resolveRestrictedTelemetryContext: async token => {
 				if (scenario.copilotAccountUnavailable) {
 					throw new Error('account unavailable');
@@ -131,9 +147,18 @@ suite('AgentHostUtilityModelService', () => {
 			getServingConnection: () => rendererConnected ? connection : undefined,
 			onDidChangeModels: () => Disposable.None,
 		});
+		const sourceRequests: { model: string; request: IAgentCompletionRequest }[] = [];
 		const agent = upcastPartial<IAgent>({
 			id: scenario.agentId ?? COPILOT_CLI_AGENT_PROVIDER_ID,
-			models: constObservable(rendererConnected ? AGENT_MODELS : AGENT_MODELS.filter(m => !m._meta)),
+			completeWithModelSource: async (model, request) => {
+				if (model !== SOURCE_MODEL || scenario.sourceServable === false) {
+					throw new AgentModelSourceUnavailableError('unavailable');
+				}
+				sourceRequests.push({ model, request });
+				return { text: 'source text', usage: scenario.sourceUsage };
+			},
+			// The agent drops bridged BYOK models while no renderer serves them, and keeps its model sources' models.
+			models: constObservable(rendererConnected ? AGENT_MODELS : AGENT_MODELS.filter(m => !m._meta || m.modelSourceId !== undefined)),
 			chats: upcastPartial<IAgentChats>({
 				getModel: () => scenario.mainModel ? { id: scenario.mainModel } : undefined,
 			}),
@@ -141,6 +166,7 @@ suite('AgentHostUtilityModelService', () => {
 		const providerService = new class extends mock<IAgentHostProviderService>() {
 			override getProviderForSession() { return agent; }
 			override getProviderForChat() { return agent; }
+			override getProviders() { return [agent]; }
 		}();
 		const authenticationService = scenario.authenticationService ?? disposables.add(new class extends AgentHostAuthenticationService {
 			override getSessionCredentialSource(resource: string) {
@@ -170,7 +196,7 @@ suite('AgentHostUtilityModelService', () => {
 				state: TurnState.Complete,
 			}]);
 		}
-		const service = new AgentHostUtilityModelService(scenario.byokUtilityModelsSupported ?? true, configurationService, copilotApiService, bridgeRegistry, providerService, stateManager, authenticationService, createTestGitHubEndpointService(), new NullLogService(), createTestChatOwnershipService(stateManager), new class extends mock<IAgentHostSessionStateStore>() { override peek() { return undefined; } }(), scenario.telemetryService ?? NullTelemetryService);
+		const service = new AgentHostUtilityModelService(scenario.byokUtilityModelsSupported ?? true, configurationService, copilotApiService, copilotUtilityModelService, bridgeRegistry, providerService, stateManager, authenticationService, createTestGitHubEndpointService(), new NullLogService(), createTestChatOwnershipService(stateManager), new class extends mock<IAgentHostSessionStateStore>() { override peek() { return undefined; } }(), scenario.telemetryService ?? NullTelemetryService);
 
 		let result: string;
 		try {
@@ -181,8 +207,9 @@ suite('AgentHostUtilityModelService', () => {
 		// BYOK calls report after the Copilot account for telemetry resolves.
 		await timeout(0);
 		return includeInput
-			? { result, byokRequests }
-			: { result, copilotCalls, byokRequests: byokRequests.map(r => `${r.vendor}|${r.modelId}`) };
+			? { result, byokRequests, sourceRequests }
+			// Direct calls to a model source's model are listed as `source|<model>`.
+			: { result, copilotCalls, byokRequests: [...byokRequests.map(r => `${r.vendor}|${r.modelId}`), ...sourceRequests.map(r => `source|${r.model}`)] };
 	}
 
 	for (const available of [false, true]) {
@@ -209,6 +236,12 @@ suite('AgentHostUtilityModelService', () => {
 		};
 		assert.deepStrictEqual(await run({ chat: 'ahp-chat:/peer', chatCredentialSource: source }), {
 			result: 'copilot text', copilotCalls: ['chat-token'], byokRequests: [],
+		});
+	});
+
+	test('reports a Copilot account without a utility model as unavailable', async () => {
+		assert.deepStrictEqual(await run({ copilotUtilityModelUnavailable: true }), {
+			result: 'unavailable: copilotUtilityModelUnavailable', copilotCalls: ['copilot-token'], byokRequests: [],
 		});
 	});
 
@@ -292,6 +325,33 @@ suite('AgentHostUtilityModelService', () => {
 			disconnectedCopilotOverrideFallsBack: { utilitySmallModel: 'copilot/gpt-4.1', rendererConnected: false },
 			disconnectedOverrideWithByokDisabled: { utilitySmallModel: 'ollama/llama3', byokModelsEnabled: false, rendererConnected: false },
 			disconnectedOtherProviderSlashId: { mainModel: 'org/model', agentId: 'codex', rendererConnected: false },
+			// A registered model source's model is the user's own, and the agent calls it directly.
+			sourceMainDefaultsToCopilot: { mainModel: SOURCE_MODEL },
+			sourceMainNone: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'none' },
+			sourceMainMainAgent: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent' },
+			remoteSourceMainMainAgent: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent', byokUtilityModelsSupported: false },
+			disconnectedSourceMainMainAgent: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent', rendererConnected: false },
+			// While the source can't serve its model, the bridge serves the window's copy of it.
+			unservableSourceMainMainAgent: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent', sourceServable: false },
+			disconnectedUnservableSourceMainMainAgent: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent', sourceServable: false, rendererConnected: false },
+			remoteUnservableSourceMainMainAgent: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent', sourceServable: false, byokUtilityModelsSupported: false },
+			// A chat saved on the bridged copy, which the bridge stopped listing, uses the source's model.
+			bridgedCopyOfSourceMainMainAgent: { mainModel: 'customendpoint/Example/gpt-x', byokUtilityModelDefault: 'mainAgent' },
+			bridgedCopyOfSourceMainCopilotDefault: { mainModel: 'customendpoint/Example/gpt-x' },
+			// The bridge doesn't list a model a source serves, so an override naming it resolves to the source's model.
+			sourceOverride: { mainModel: 'claude-sonnet-4.5', utilitySmallModel: 'customendpoint/gpt-x' },
+			disconnectedSourceOverride: { utilitySmallModel: 'customendpoint/gpt-x', rendererConnected: false },
+			unservableSourceOverride: { utilitySmallModel: 'customendpoint/gpt-x', sourceServable: false },
+			sourceOverrideWithByokDisabled: { utilitySmallModel: 'customendpoint/gpt-x', byokModelsEnabled: false },
+			remoteIgnoresSourceOverride: { utilitySmallModel: 'customendpoint/gpt-x', byokUtilityModelsSupported: false },
+			sourceMainNoneWithOverride: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'none', utilitySmallModel: 'ollama/llama3' },
+			remoteSourceMainNone: { mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'none', byokUtilityModelsSupported: false },
+			// The agent calls a source's model without a renderer.
+			disconnectedSourceMainCopilotDefault: { mainModel: SOURCE_MODEL, rendererConnected: false },
+			withdrawnSourceMainNone: { mainModel: WITHDRAWN_SOURCE_MODEL, byokUtilityModelDefault: 'none' },
+			remoteWithdrawnSourceMainNone: { mainModel: WITHDRAWN_SOURCE_MODEL, byokUtilityModelDefault: 'none', byokUtilityModelsSupported: false },
+			remoteWithdrawnSourceMainMainAgent: { mainModel: WITHDRAWN_SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent', byokUtilityModelsSupported: false },
+			remoteWithdrawnSourceMainCopilotDefault: { mainModel: WITHDRAWN_SOURCE_MODEL, byokUtilityModelsSupported: false },
 		};
 		const results: Record<string, unknown> = {};
 		for (const [name, scenario] of Object.entries(scenarios)) {
@@ -299,6 +359,8 @@ suite('AgentHostUtilityModelService', () => {
 		}
 
 		const copilot = { result: 'copilot text', copilotCalls: ['copilot-token'], byokRequests: [] };
+		const direct = { result: 'source text', copilotCalls: [], byokRequests: [`source|${SOURCE_MODEL}`] };
+		const bridgedCopy = { result: 'byok text', copilotCalls: [], byokRequests: ['customendpoint|Example/gpt-x'] };
 		const signedOut = { result: 'unavailable: copilotSignInRequired', copilotCalls: [], byokRequests: [] };
 		const byokUnavailable = { result: 'unavailable: byokModelUnavailable', copilotCalls: [], byokRequests: [] };
 		assert.deepStrictEqual(results, {
@@ -332,6 +394,28 @@ suite('AgentHostUtilityModelService', () => {
 			disconnectedCopilotOverrideFallsBack: copilot,
 			disconnectedOverrideWithByokDisabled: copilot,
 			disconnectedOtherProviderSlashId: copilot,
+			sourceMainDefaultsToCopilot: copilot,
+			sourceMainNone: { result: 'unavailable: notConfigured', copilotCalls: [], byokRequests: [] },
+			sourceMainMainAgent: direct,
+			remoteSourceMainMainAgent: direct,
+			disconnectedSourceMainMainAgent: direct,
+			unservableSourceMainMainAgent: bridgedCopy,
+			disconnectedUnservableSourceMainMainAgent: byokUnavailable,
+			remoteUnservableSourceMainMainAgent: byokUnavailable,
+			bridgedCopyOfSourceMainMainAgent: direct,
+			bridgedCopyOfSourceMainCopilotDefault: copilot,
+			sourceOverride: direct,
+			disconnectedSourceOverride: direct,
+			unservableSourceOverride: bridgedCopy,
+			sourceOverrideWithByokDisabled: copilot,
+			remoteIgnoresSourceOverride: copilot,
+			sourceMainNoneWithOverride: { result: 'byok text', copilotCalls: [], byokRequests: ['ollama|llama3'] },
+			remoteSourceMainNone: { result: 'unavailable: notConfigured', copilotCalls: [], byokRequests: [] },
+			disconnectedSourceMainCopilotDefault: copilot,
+			withdrawnSourceMainNone: { result: 'unavailable: notConfigured', copilotCalls: [], byokRequests: [] },
+			remoteWithdrawnSourceMainNone: { result: 'unavailable: notConfigured', copilotCalls: [], byokRequests: [] },
+			remoteWithdrawnSourceMainMainAgent: byokUnavailable,
+			remoteWithdrawnSourceMainCopilotDefault: copilot,
 		});
 	});
 
@@ -348,6 +432,16 @@ suite('AgentHostUtilityModelService', () => {
 				],
 				modelOptions: { temperature: 0.1, top_p: 1, max_tokens: 32 },
 			}],
+			sourceRequests: [],
+		});
+	});
+
+	test('forwards the utility messages and output cap to a model source completion', async () => {
+		const result = await run({ mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent' }, true);
+		assert.deepStrictEqual(result, {
+			result: 'source text',
+			byokRequests: [],
+			sourceRequests: [{ model: SOURCE_MODEL, request: { system: 'rules', prompt: 'request', maxOutputTokens: 32 } }],
 		});
 	});
 
@@ -362,6 +456,8 @@ suite('AgentHostUtilityModelService', () => {
 			await run({ mainModel: 'claude-sonnet-4.5', copilotToken: false, telemetryService });
 			await run({ utilitySmallModel: 'ollama/llama3', copilotToken: false, telemetryService });
 			await run({ utilitySmallModel: 'ollama/llama3', copilotAccountUnavailable: true, telemetryService });
+			await run({ mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent', copilotAccountUnavailable: true, sourceUsage: { inputTokens: 20, outputTokens: 5, reasoningTokens: 2 }, telemetryService });
+			await run({ mainModel: SOURCE_MODEL, byokUtilityModelDefault: 'mainAgent', sourceServable: false, byokUtilityModelsSupported: false, telemetryService });
 
 			const properties = { source: 'title', initiatorType: 'agent', requestKind: 'conversation-background' };
 			const byokSuccess = { ...properties, outcome: 'success' };
@@ -377,6 +473,8 @@ suite('AgentHostUtilityModelService', () => {
 					// Without a Copilot account, BYOK calls report on the Microsoft stream only.
 					byokMicrosoft,
 					byokMicrosoft,
+					// A model source completion reports as a BYOK call; a source that can't serve its model reaches no model.
+					{ stream: 'microsoft', name: 'agentHost.utilityModelCall', data: { ...byokSuccess, ...byokMeasurements, agentSessionId: 'session', model: 'byokModel' } },
 				],
 			});
 		} finally {

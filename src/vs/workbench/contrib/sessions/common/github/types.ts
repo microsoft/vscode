@@ -87,6 +87,11 @@ export interface IGitHubPullRequest {
 	readonly headRef: string;
 	readonly headSha: string;
 	readonly baseRef: string;
+	/**
+	 * The commit of the base branch that GitHub compares the pull request with. It moves with the merge base, such as
+	 * when the head merges the base branch, rather than with every commit to the base branch.
+	 */
+	readonly baseSha: string;
 	readonly isDraft: boolean;
 	readonly createdAt: string;
 	readonly updatedAt: string;
@@ -165,7 +170,6 @@ export interface IGitHubPullRequestMergeability {
 
 export interface IGitHubPullRequestReview {
 	readonly id: number;
-	readonly nodeId: string;
 	readonly author: IGitHubUser;
 	readonly state: string;
 	readonly submittedAt: string | undefined;

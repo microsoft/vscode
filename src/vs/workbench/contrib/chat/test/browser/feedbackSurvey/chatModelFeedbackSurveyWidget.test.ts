@@ -124,6 +124,17 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 		return container.querySelector('.chat-feedback-survey-list-item.active')?.textContent ?? undefined;
 	}
 
+	test('centers the survey and acknowledgement titles with their close button', () => {
+		const alignment = [false, true].map(isSubmitted => {
+			const { container } = createWidget({ isSubmitted });
+			container.style.cssText = 'width: 400px; --vscode-fontSize-heading3: 13px; --vscode-fontWeight-semiBold: 600; --vscode-spacing-size80: 8px; --vscode-spacing-size160: 16px; --vscode-strokeThickness: 1px; --vscode-chat-requestBorder: #888;';
+			const title = container.querySelector<HTMLElement>('.chat-feedback-survey-title')!.getBoundingClientRect();
+			const button = container.querySelector<HTMLElement>('.chat-feedback-survey-header .chat-card-icon-button')!.getBoundingClientRect();
+			return Math.abs((title.top + title.bottom - button.top - button.bottom) / 2) < 0.5;
+		});
+		assert.deepStrictEqual(alignment, [true, true]);
+	});
+
 	test('moves the active option with the arrow keys and answers on Enter', () => {
 		const { container, answers } = createWidget();
 		const list = container.querySelector<HTMLElement>('.chat-feedback-survey-list')!;

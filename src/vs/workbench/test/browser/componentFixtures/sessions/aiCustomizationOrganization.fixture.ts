@@ -12,6 +12,8 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { createAgentHostResourceUriMapper } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { withCustomizationDiscoveryMeta } from '../../../../../platform/agentHost/common/meta/customizationDiscoveryMeta.js';
+import { CustomizationEnablementKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { CustomizationLoadStatus, CustomizationType, type ChildCustomization, type Customization, type DirectoryCustomization, type PluginCustomization } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
@@ -589,6 +591,31 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/organizat
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: ctx => renderOrganization(ctx, { harness: 'agentHost', section: AICustomizationManagementSection.Hooks, height: 520 }),
+	}),
+	AgentHostHooksWithDisabledPlugin: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: ctx => renderOrganization(ctx, {
+			harness: 'agentHost',
+			section: AICustomizationManagementSection.Hooks,
+			height: 400,
+			agentHostCustomizations: [true, false].map(enabled => ({
+				type: CustomizationType.Plugin,
+				id: enabled ? 'code-quality' : 'security-checks',
+				uri: `file:///plugins/${enabled ? 'code-quality' : 'security-checks'}`,
+				name: enabled ? 'Code Quality' : 'Security Checks',
+				enablement: [{ kind: CustomizationEnablementKind.Global, enabled }],
+				load: { kind: CustomizationLoadStatus.Loaded },
+				children: ['preToolUse', 'sessionStart'].map(hookType => ({
+					type: CustomizationType.Hook,
+					id: `${enabled}-${hookType}`,
+					uri: `file:///plugins/${enabled ? 'code-quality' : 'security-checks'}/hooks/${hookType}.json`,
+					name: hookType,
+					enabled: true,
+					_meta: withCustomizationDiscoveryMeta(undefined, { source: 'plugin', hookType }),
+				})),
+			})),
+		}),
 	}),
 	AgentHostHooksWithLoadErrorsNarrow: defineComponentFixture({
 		labels: { kind: 'screenshot' },

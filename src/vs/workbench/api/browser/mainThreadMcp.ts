@@ -10,8 +10,7 @@ import { Emitter } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../base/common/lifecycle.js';
 import { autorun, ISettableObservable, observableValue } from '../../../base/common/observable.js';
 import Severity from '../../../base/common/severity.js';
-import { URI, UriComponents } from '../../../base/common/uri.js';
-import { generateUuid } from '../../../base/common/uuid.js';
+import { URI } from '../../../base/common/uri.js';
 import * as nls from '../../../nls.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
@@ -22,7 +21,6 @@ import { IAllowedMcpServersService } from '../../../platform/mcp/common/mcpManag
 import { McpServerPolicyValues } from '../../../platform/mcp/common/allowedMcpServers.js';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
 import { ISecretStorageService } from '../../../platform/secrets/common/secrets.js';
-import { IWorkbenchMcpGatewayService } from '../../contrib/mcp/common/mcpGatewayService.js';
 import { IMcpMessageTransport, IMcpRegistry } from '../../contrib/mcp/common/mcpRegistryTypes.js';
 import { extensionPrefixedIdentifier, McpCollectionDefinition, McpCollectionProvenance, McpCollectionSortOrder, McpConnectionState, McpServerDefinition, McpServerLaunch, McpServerTransportType, McpServerTrust, mcpOAuthClientSecretStorageKey, UserInteractionRequiredError } from '../../contrib/mcp/common/mcpTypes.js';
 import { IMcpEnterpriseManagedAuthIdpConfig, mcpEnterpriseManagedAuthIdpSection } from '../../contrib/mcp/common/mcpConfiguration.js';
@@ -53,7 +51,6 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 		servers: ISettableObservable<readonly McpServerDefinition[]>;
 		dispose(): void;
 	}>());
-	private readonly _gateways = this._register(new DisposableMap<string, DisposableStore>());
 
 	constructor(
 		private readonly _extHostContext: IExtHostContext,
@@ -67,7 +64,6 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 		@IExtensionService private readonly _extensionService: IExtensionService,
 		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
-		@IWorkbenchMcpGatewayService private readonly _mcpGatewayService: IWorkbenchMcpGatewayService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ISecretStorageService private readonly _secretStorageService: ISecretStorageService,
 		@IAllowedMcpServersService private readonly _allowedMcpServersService: IAllowedMcpServersService,
@@ -572,38 +568,6 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 			serverMetadataSource: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How authorization server metadata was discovered (resourceMetadata, wellKnown, or default)' };
 		};
 		this._telemetryService.publicLog2<IAuthMetadataSource, McpAuthSetupClassification>('mcp/authSetup', data);
-	}
-
-	async $startMcpGateway(chatSessionResource?: UriComponents): Promise<{ servers: { label: string; address: URI }[]; gatewayId: string } | undefined> {
-		const result = await this._mcpGatewayService.createGateway(
-			this._extHostContext.extensionHostKind === ExtensionHostKind.Remote,
-			chatSessionResource ? URI.revive(chatSessionResource) : undefined,
-		);
-		if (!result) {
-			return undefined;
-		}
-
-		if (this._store.isDisposed) {
-			result.dispose();
-			return undefined;
-		}
-
-		const gatewayId = generateUuid();
-		const store = new DisposableStore();
-		store.add(result);
-		store.add(result.onDidChangeServers(servers => {
-			this._proxy.$onDidChangeGatewayServers(gatewayId, servers.map(s => ({ label: s.label, address: s.address })));
-		}));
-		this._gateways.set(gatewayId, store);
-
-		return {
-			servers: result.servers.map(s => ({ label: s.label, address: s.address })),
-			gatewayId,
-		};
-	}
-
-	$disposeMcpGateway(gatewayId: string): void {
-		this._gateways.deleteAndDispose(gatewayId);
 	}
 
 	private async loginPrompt(mcpLabel: string, providerLabel: string, recreatingSession: boolean): Promise<boolean> {

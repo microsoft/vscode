@@ -16,10 +16,10 @@ suite('IconSelectBox', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const icons = [Codicon.add, Codicon.lightbulb, Codicon.vm, Codicon.repoForked, Codicon.gitPullRequest, Codicon.terminal, Codicon.beaker, Codicon.rocket];
 
-	function setup() {
+	function setup(getIconSearchTerms?: (icon: typeof icons[number]) => readonly string[] | undefined) {
 		const host = append(mainWindow.document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
-		const box = disposables.add(new IconSelectBox({ icons, inputBoxStyles: unthemedInboxStyles, showIconInfo: true }));
+		const box = disposables.add(new IconSelectBox({ icons, inputBoxStyles: unthemedInboxStyles, showIconInfo: true, getIconSearchTerms }));
 		append(host, box.domNode);
 		box.layout(new Dimension(150, 260));
 		const input = box.domNode.querySelector<HTMLInputElement>('input')!;
@@ -210,6 +210,27 @@ suite('IconSelectBox', () => {
 			caption: box.domNode.querySelector('.icon-select-id-label')?.textContent,
 			highlights: [...box.domNode.querySelectorAll('.icon-select-id-label .highlight')].map(element => element.textContent),
 		}, { caption: 'Icon name: rocket', highlights: ['rock'] });
+	});
+
+	test('additional search terms filter without highlighting the icon name', () => {
+		const { box, input, grid, search } = setup(icon => icon.id === 'rocket' ? ['space flight'] : undefined);
+		search('SPACE flight');
+		assert.deepStrictEqual({
+			options: [...grid.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.ariaLabel),
+			active: input.getAttribute('aria-activedescendant'),
+			label: box.domNode.querySelector('.icon-select-id-label')?.textContent,
+			highlights: box.domNode.querySelectorAll('.icon-select-id-label .highlight').length,
+		}, { options: ['rocket'], active: `${box.domId}_icons_0`, label: 'Icon name: rocket', highlights: 0 });
+		search('not present');
+		assert.strictEqual(grid.querySelectorAll('[role="option"]').length, 0);
+		search('');
+		assert.strictEqual(grid.querySelectorAll('[role="option"]').length, icons.length);
+	});
+
+	test('additional search terms are opt-in', () => {
+		const { grid, search } = setup();
+		search('space flight');
+		assert.strictEqual(grid.querySelectorAll('[role="option"]').length, 0);
 	});
 
 	test('icon selection uses its own neutral colors without overriding Quick Input tokens', () => {

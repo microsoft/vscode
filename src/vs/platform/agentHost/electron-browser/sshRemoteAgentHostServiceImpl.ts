@@ -176,6 +176,7 @@ export class SSHRelayClientFactory implements ISSHRelayClientFactory {
 class SSHConnectionFactory extends Disposable implements IRemoteAgentHostConnectionFactory {
 	readonly kind = RemoteAgentHostEntryType.SSH;
 	readonly entries: IObservable<readonly IRemoteAgentHostEntry[]>;
+	readonly knownEntries: IObservable<readonly IRemoteAgentHostEntry[]>;
 	readonly disconnectedEntries: IObservable<readonly IRemoteAgentHostEntry[]>;
 
 	private readonly _stagedConfigurations = new Map<string, SSHAgentHostConnectionRequest>();
@@ -211,7 +212,8 @@ class SSHConnectionFactory extends Disposable implements IRemoteAgentHostConnect
 			),
 			() => ({ entries: readSSHRemoteAgentHostEntries(this._storageService), disconnected: readDisconnectedRemoteAgentHostAddresses(this._storageService) }),
 		);
-		// Both views derive from one source so a reader never sees an entry in neither.
+		// All views derive from one source so a reader never sees an entry in neither.
+		this.knownEntries = derived(this, reader => stored.read(reader).entries);
 		this.entries = derived(this, reader => {
 			const { entries, disconnected } = stored.read(reader);
 			return entries.filter(entry => !disconnected.has(getEntryAddress(entry)));

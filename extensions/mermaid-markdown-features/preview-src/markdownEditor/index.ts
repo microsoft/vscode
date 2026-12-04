@@ -92,7 +92,13 @@ async function main(): Promise<void> {
 		reportSize();
 	};
 
-	const contentListener = client.onDidChangeContent(() => { void render(); });
+	const contentListener = client.onDidChangeContent(event => {
+		if (event.force) {
+			// A reused frame is bound to a new logical editor whose content height is unset; re-report the height.
+			reportedHeight = undefined;
+		}
+		void render();
+	});
 	const themeObserver = new MutationObserver(() => {
 		applyThemeKind();
 		if (themeTracker.refresh()) {

@@ -54,7 +54,8 @@ export interface IAgentHostCheckpointService {
 	 * Captures the session's baseline (turn/0) checkpoint in each of
 	 * `workingDirectories`. Idempotent per repository: a directory that
 	 * already has a baseline ref is skipped, as is one that is not a git
-	 * work tree (folder-isolation against a non-git folder). Best-effort —
+	 * work tree (folder-isolation against a non-git folder). Nothing is
+	 * captured while the `gitTurnCheckpoints` root config is off. Best-effort —
 	 * a failure for one repository does not stop the others.
 	 *
 	 * Called once per session, immediately after the session's working
@@ -75,7 +76,8 @@ export interface IAgentHostCheckpointService {
 	 * changes made between turns are not attributed to the new turn. Overlapping
 	 * turns in one session are excluded from Git attribution because their
 	 * shared working-tree edits cannot be separated; those turns use tracked
-	 * file edits instead.
+	 * file edits instead. Turns that start while the `gitTurnCheckpoints` root
+	 * config is off capture nothing.
 	 */
 	captureTurnStartCheckpoint(sessionUri: URI, chatUri: URI, turnId: string, workingDirectories: readonly URI[] | undefined): Promise<void>;
 
@@ -84,7 +86,8 @@ export interface IAgentHostCheckpointService {
 	 * chained to the matching turn-start checkpoint when available.
 	 * Persists the ref against the turn via `ISessionDatabase.setTurnCheckpointRef`
 	 * once at least one repository captured successfully. A directory that is
-	 * not git-backed, or has no baseline, is skipped.
+	 * not git-backed, or has no baseline, is skipped, as is a turn whose start
+	 * captured no checkpoint.
 	 *
 	 * If the captured tree OID matches the parent's tree OID (no-op turn)
 	 * the parent ref is recorded against the turn rather than creating a
@@ -146,7 +149,8 @@ export interface IAgentHostCheckpointService {
 	 * `refs/agents/<sid>/checkpoints/turn/<N>` namespace (same OIDs), seeds the
 	 * session database per-turn checkpoint index keyed by the supplied ordered
 	 * {@link turnIds} (the baseline and per-turn commits stay discoverable by the
-	 * ref-name convention), and drops the legacy refs. Best-effort and idempotent;
+	 * ref-name convention), and drops the legacy refs. While the `gitTurnCheckpoints`
+	 * root config is off, only drops the legacy refs. Best-effort and idempotent;
 	 * a no-op when the working directory is not git-backed or no legacy refs exist.
 	 * Optional so fixtures that don't exercise migration can omit it.
 	 */

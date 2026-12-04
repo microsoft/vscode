@@ -244,6 +244,8 @@ class StubProvider extends mock<CloudSandboxSessionsProvider>() {
 class TestCloudSandboxContribution extends CloudSandboxAgentHostContribution {
 	readonly stubProviders = new Map<string, StubProvider>();
 	declare catalogTasks: Map<string, ICloudSandboxTask>;
+	/** The actions the catalog is initialized with, which the contribution implements. */
+	declare catalogActions: Parameters<CloudSandboxTaskSessionsProvider['initialize']>[0];
 	materializeTasks = true;
 	private readonly _materializing = new Set<string>();
 	/** Jitter applied to automatic polls; deterministic so timing assertions hold. */
@@ -283,10 +285,11 @@ class TestCloudSandboxContribution extends CloudSandboxAgentHostContribution {
 
 	protected override _instantiateCatalog(): CloudSandboxTaskSessionsProvider {
 		const tasks = this.catalogTasks = new Map<string, ICloudSandboxTask>();
+		const contribution = this;
 		return new class extends mock<CloudSandboxTaskSessionsProvider>() {
 			override readonly id = CLOUD_SANDBOX_TASK_PROVIDER_ID;
 			override get order() { return 0; }
-			override initialize(): void { }
+			override initialize(actions: Parameters<CloudSandboxTaskSessionsProvider['initialize']>[0]): void { contribution.catalogActions = actions; }
 			override attach(): void { }
 			override detach(): void { }
 			override clear(): void { tasks.clear(); }
@@ -3939,6 +3942,28 @@ suite('CloudSandboxAgentHostContribution discovery refresh', () => {
 			});
 		}));
 	}
+
+	test('discovers a task a link names by ID, also without the session feed', async () => {
+		const older = discoveredSession({ taskId: 'older-task' });
+		const taskBatches: (readonly string[] | undefined)[] = [];
+		const harness = await createContribution(store, [], {
+			sessionFeedEnabled: false,
+			listSessions: async (_token, options) => {
+				taskBatches.push(options?.taskIds);
+				return options?.taskIds?.includes(older.taskId)
+					? { kind: 'incremental', sessions: [older], removedTaskIds: [] }
+					: { kind: 'complete', sessions: [] };
+			},
+		});
+		const scansBefore = taskBatches.length;
+
+		await harness.contribution.catalogActions.discover(older.taskId);
+
+		assert.deepStrictEqual({ reads: taskBatches.slice(scansBefore), listed: [...harness.contribution.catalogTasks.keys()] }, {
+			reads: [[older.taskId]],
+			listed: [older.taskId],
+		});
+	});
 
 	test('polling-only discovery never negotiates a feed and polls on the normal interval', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		let negotiations = 0;

@@ -103,25 +103,3 @@ export async function withAutomationDialogPersistenceTelemetry<T>(
 		throw error;
 	}
 }
-
-export type AutomationConfigureOutcome = 'created' | 'updated' | 'blocked' | 'failed';
-
-type AutomationConfigureOutcomeEvent = {
-	operation: AutomationDialogOperation | 'unknown';
-	outcome: AutomationConfigureOutcome;
-};
-
-type AutomationConfigureOutcomeClassification = {
-	operation: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether configureAutomation attempted a create, update, or could not parse the operation.' };
-	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether configureAutomation created, updated, was blocked before persistence, or failed unexpectedly.' };
-	owner: 'ulugbekna';
-	comment: 'Tracks configureAutomation outcomes without collecting arguments, definition content, model IDs, paths, or Automation identifiers.';
-};
-
-export function logAutomationConfigureOutcome(
-	telemetryService: ITelemetryService,
-	operation: AutomationConfigureOutcomeEvent['operation'],
-	outcome: AutomationConfigureOutcome,
-): void {
-	telemetryService.publicLog2<AutomationConfigureOutcomeEvent, AutomationConfigureOutcomeClassification>('automation.configureOutcome', { operation, outcome });
-}

@@ -163,6 +163,8 @@ export interface IShouldAutoApproveOptions {
 	readonly isWriteDestApproved?: (dest: string) => boolean;
 	/** Implicit terminal rules; omitted uses shared defaults and an empty object disables them. */
 	readonly defaultRules?: typeof defaultTerminalAutoApproveRules;
+	/** Allow unmatched commands when the runtime already classified the outstanding request as read-only. */
+	readonly allowUnmatchedCommands?: boolean;
 	/**
 	 * Shell grammar to parse the command line with. PowerShell commands are
 	 * parsed with the PowerShell grammar. Sub-command rules are matched
@@ -306,7 +308,7 @@ export class CommandAutoApprover extends Disposable {
 				result = 'approved';
 			} else {
 				result = defaultCommandLineDenied ? 'denied' : this._matchSingleCommand(subCommand, rules, isPowerShell);
-				if (result !== 'denied' && defaultCommandLineAllowed) {
+				if (result !== 'denied' && (defaultCommandLineAllowed || options?.allowUnmatchedCommands)) {
 					result = 'approved';
 				}
 			}

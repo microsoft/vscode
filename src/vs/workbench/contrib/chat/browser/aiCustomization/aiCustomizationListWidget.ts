@@ -56,7 +56,7 @@ import { generateCustomizationDebugReport } from './aiCustomizationDebugPanel.js
 import { getCustomizationSecondaryText, MiddleEllipsisPathLabel } from './aiCustomizationListWidgetUtils.js';
 import { renderCustomizationMarketplaceIcon } from './aiCustomizationPresentation.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { ICustomizationHarnessService, ICustomizationSectionNotice } from '../../common/customizationHarnessService.js';
+import { getCustomizationDisabledLabel, ICustomizationHarnessService, ICustomizationSectionNotice } from '../../common/customizationHarnessService.js';
 import { CustomizationOrganizationPolicyNotice, getOrganizationManagedTooltip, OrganizationManagedTag } from './customizationOrganizationPolicy.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -155,6 +155,7 @@ interface IAICustomizationItemTemplateData {
 	readonly actionBar: ActionBar;
 	readonly typeIcon: HTMLElement;
 	readonly nameLabel: HighlightedLabel;
+	readonly disabledLabel: HTMLElement;
 	readonly badge: HTMLElement;
 	readonly managedTag: OrganizationManagedTag;
 	readonly statusIcon: HTMLElement;
@@ -347,6 +348,7 @@ class AICustomizationItemRenderer implements IListRenderer<IFileItemEntry, IAICu
 		const textContainer = DOM.append(leftSection, $('.item-text'));
 		const nameRow = DOM.append(textContainer, $('.item-name-row'));
 		const nameLabel = disposables.add(new HighlightedLabel(DOM.append(nameRow, $('.item-name'))));
+		const disabledLabel = DOM.append(nameRow, $('.inline-badge.item-disabled-label'));
 		const badge = DOM.append(nameRow, $('.inline-badge.item-badge'));
 		const managedTag = disposables.add(new OrganizationManagedTag(nameRow, this.hoverService));
 		const statusIcon = DOM.append(nameRow, $('.item-status-icon'));
@@ -374,6 +376,7 @@ class AICustomizationItemRenderer implements IListRenderer<IFileItemEntry, IAICu
 			actionBar,
 			typeIcon,
 			nameLabel,
+			disabledLabel,
 			badge,
 			managedTag,
 			statusIcon,
@@ -441,6 +444,9 @@ class AICustomizationItemRenderer implements IListRenderer<IFileItemEntry, IAICu
 
 		// Apply disabled styling
 		templateData.container.classList.toggle('disabled', element.disabled);
+		const disabledLabel = getHookDisabledLabel(element);
+		templateData.disabledLabel.textContent = disabledLabel ?? '';
+		templateData.disabledLabel.style.display = disabledLabel ? '' : 'none';
 
 		// Name with highlights — nameMatches are pre-computed against the formatted display name
 		const displayName = element.displayName ?? formatDisplayName(element.name);
@@ -799,13 +805,21 @@ export function getCustomizationItemStatusLabel(item: IAICustomizationListItem):
 	}
 }
 
+function getHookDisabledLabel(item: IAICustomizationListItem): string | undefined {
+	return item.promptType === PromptsType.hook && item.disabled && item.disabledReason?.source === 'plugin'
+		? getCustomizationDisabledLabel(item.disabledReason)
+		: undefined;
+}
+
 export function getCustomizationItemAriaLabel(item: IAICustomizationListItem, sourceLabel?: string): string {
 	const displayName = item.displayName ?? formatDisplayName(item.name);
 	const secondaryText = sourceLabel ?? getCustomizationSecondaryText(item.description, item.filename, item.promptType);
 	const statusLabel = getCustomizationItemStatusLabel(item);
 	const accessibleSecondaryText = [secondaryText, statusLabel, item.statusMessage, item.organizationControl ? getOrganizationManagedTooltip(item.organizationControl) : undefined].filter(Boolean).join('. ');
 	const nameAndDescription = accessibleSecondaryText ? localize('itemAriaLabel', "{0}. {1}", displayName, accessibleSecondaryText) : displayName;
-	return item.disabled ? localize('itemAriaLabelDisabled', "{0}, disabled", nameAndDescription) : nameAndDescription;
+	const disabledLabel = getHookDisabledLabel(item);
+	return disabledLabel ? localize('itemAriaLabelDisabledReason', "{0}, Disabled because its plugin is disabled", nameAndDescription)
+		: item.disabled ? localize('itemAriaLabelDisabled', "{0}, disabled", nameAndDescription) : nameAndDescription;
 }
 
 export function getMultiRootWorkspaceRelativeFilename(item: IAICustomizationListItem, workspaceContextService: IWorkspaceContextService, labelService: ILabelService): string {

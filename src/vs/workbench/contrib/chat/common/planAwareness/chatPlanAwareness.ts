@@ -11,7 +11,7 @@ import { localize } from '../../../../../nls.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { logExperimentTrigger, logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { IQuotaSnapshot } from '../../../../services/chat/common/chatEntitlementService.js';
-import { AUTO_RAW_MODEL_ID } from '../languageModels.js';
+import { AUTO_RAW_MODEL_ID, ILanguageModelChatMetadata } from '../languageModels.js';
 import { AGENT_MD_FILENAME, CLAUDE_LOCAL_MD_FILENAME, CLAUDE_MD_FILENAME, getPromptFileType } from '../promptSyntax/config/promptFileLocations.js';
 import { PromptsType } from '../promptSyntax/promptTypes.js';
 
@@ -169,6 +169,8 @@ export interface IPlanModelInfo {
 	readonly inputCost?: number;
 	/** How capable the model is: `powerful`, `versatile` or `lightweight`. */
 	readonly category?: string;
+	/** Warnings by category, for example that the model is retiring. */
+	readonly warningText?: ILanguageModelChatMetadata['warningText'];
 }
 
 const MODEL_FAMILIES: readonly { readonly name: string; readonly pattern: RegExp }[] = [
@@ -249,23 +251,38 @@ function compareModelCapability(a: IPlanModelInfo, b: IPlanModelInfo): number {
 		|| a.name.localeCompare(b.name);
 }
 
-/** The model line without its version, for example `claude opus` for `Claude Opus 5.5`. */
+/**
+ * The model line without its version and its variants in parentheses, for example
+ * `claude opus` for `Claude Opus 5.5` and `Claude Opus 4.8 (fast mode) (preview)`.
+ */
 function getModelLine(name: string): string {
-	return name.replace(/\d+(?:\.\d+)*/g, '').replace(/[\s-]+/g, ' ').trim().toLowerCase();
+	return name.replace(/\([^)]*\)/g, '').replace(/\d+(?:\.\d+)*/g, '').replace(/[\s-]+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * Orders the newer version of a model line first and, within a version, the
+ * base model before its variants, such as `(fast mode)`, whose names are longer.
+ */
+function compareLineVersions(a: IPlanModelInfo, b: IPlanModelInfo): number {
+	return compareVersions(getModelVersion(a.name), getModelVersion(b.name))
+		|| b.name.length - a.name.length;
 }
 
 /**
  * The most capable of the given models. Older versions of a model line can cost
  * more than the newest one, so only the newest version of each line competes,
- * for example `Claude Opus 5.5` over `Claude Opus 4.6`, and then the most
- * capable line wins, for example `GPT-6 Astra` over `GPT-6.1 Sol`.
+ * for example `Claude Opus 5.5` over `Claude Opus 4.6` or over
+ * `Claude Opus 4.8 (fast mode)`, and then the most capable line wins, for example
+ * `GPT-6 Astra` over `GPT-6.1 Sol`. Retiring models only compete when all of
+ * the models are retiring.
  */
 function getMostCapableModel<T extends IPlanModelInfo>(models: readonly T[]): T | undefined {
+	const staying = models.filter(model => !ILanguageModelChatMetadata.isRetiring(model));
 	const newest = new Map<string, T>();
-	for (const model of models) {
+	for (const model of staying.length ? staying : models) {
 		const line = getModelLine(model.name);
 		const current = newest.get(line);
-		if (!current || compareVersions(getModelVersion(model.name), getModelVersion(current.name)) > 0) {
+		if (!current || compareLineVersions(model, current) > 0) {
 			newest.set(line, model);
 		}
 	}
@@ -996,9 +1013,9 @@ export const enum ChatWelcomeTreatment {
 	InactiveDays = 'chatPlanChatWelcomeInactiveDays',
 }
 
-export const DEFAULT_CHAT_WELCOME_INACTIVE_DAYS = 21;
+export const DEFAULT_CHAT_WELCOME_INACTIVE_DAYS = 14;
 /** Users who sent this many Copilot requests recently use Copilot, so the empty Chat view shows no plan. */
-export const CHAT_WELCOME_ACTIVE_REQUESTS = 2;
+export const CHAT_WELCOME_ACTIVE_REQUESTS = 3;
 
 export interface IChatWelcomeContext {
 	/** Whether the setting shows the plan. */

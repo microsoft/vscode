@@ -821,6 +821,9 @@ export class EditorCloudSandboxSessionContribution extends CloudSandboxSessionCo
 export class EditorCloudSandboxContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.editorCloudSandbox';
 
+	/** The cloud sandbox chats of this window, when it supports them. */
+	readonly sandboxSessions: EditorCloudSandboxSessionContribution | undefined;
+
 	constructor(
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 		@IInstantiationService instantiationService: IInstantiationService,
@@ -830,7 +833,7 @@ export class EditorCloudSandboxContribution extends Disposable implements IWorkb
 		// Server-web does not ship the GitHub authentication browser bundle needed by discovery (#344852).
 		const isServerWeb = isWeb && productService.embedderIdentifier === 'server-distro';
 		if (!environmentService.isSessionsWindow && !isServerWeb) {
-			this._register(instantiationService.createInstance(EditorCloudSandboxSessionContribution));
+			this.sandboxSessions = this._register(instantiationService.createInstance(EditorCloudSandboxSessionContribution));
 		}
 	}
 }

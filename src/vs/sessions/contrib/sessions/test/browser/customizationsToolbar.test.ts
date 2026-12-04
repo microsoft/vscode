@@ -69,6 +69,7 @@ import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.j
 import { SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsSidebarCustomizationsCategories } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { IsPhoneLayoutContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { ChatAgentLocation, ChatConfiguration } from '../../../../../workbench/contrib/chat/common/constants.js';
 
 suite('Customizations toolbar', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -119,9 +120,21 @@ suite('Customizations toolbar', () => {
 			instantiationService,
 			harnessService,
 			disposables.add(new MockContextKeyService()),
-			new TestConfigurationService(),
 			disposables.add(new InMemoryStorageService()),
 		));
+
+		const placements = [true, false].map(showInChatInput => {
+			const values = new Map<string, boolean | string>([
+				[ChatContextKeys.enabled.key, true],
+				[ChatContextKeys.location.key, ChatAgentLocation.Chat],
+				[`config.${ChatConfiguration.ChatCustomizationsShowInChatInput}`, showInChatInput],
+			]);
+			const context: IContext = { getValue: <T>(key: string) => values.get(key) as T | undefined };
+			return [MenuId.ChatExecute, Menus.SidebarCustomizationsEntryPoint, Menus.SessionBarToolbar, Menus.NewSessionGlobalToolbar].map(menu =>
+				MenuRegistry.getMenuItems(menu).filter(isIMenuItem)
+					.some(item => item.command.id === 'sessions.openCustomizationsAtLocation' && item.when?.evaluate(context)));
+		});
+		assert.deepStrictEqual(placements, [[true, true, false, false], [false, true, false, false]]);
 
 		await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_AI_CUSTOMIZATIONS_COMMAND_ID)!.handler(accessor));
 
@@ -247,7 +260,6 @@ suite('Customizations toolbar', () => {
 				override getActiveDescriptor() { return upcastPartial<IHarnessDescriptor>({ hiddenSections: [] }); }
 			},
 			disposables.add(new MockContextKeyService()),
-			new TestConfigurationService(),
 			disposables.add(new InMemoryStorageService()),
 		));
 		const palette = MenuRegistry.getMenuItems(MenuId.CommandPalette).filter(isIMenuItem).find(item => item.command.id === EXTENSIONS_VIEWLET_ID);
@@ -305,7 +317,6 @@ suite('Customizations toolbar', () => {
 				override getActiveDescriptor() { return upcastPartial<IHarnessDescriptor>({ hiddenSections: activeHarness.get() === 'vscode' ? [] : [AICustomizationManagementSection.Extensions] }); }
 			},
 			contextKeyService,
-			configurationService,
 			disposables.add(new InMemoryStorageService()),
 		));
 
@@ -610,7 +621,6 @@ suite('Customizations toolbar', () => {
 					override getActiveDescriptor() { return upcastPartial<IHarnessDescriptor>({ hiddenSections: [] }); }
 				},
 				contextKeyService,
-				configurationService,
 				storageService,
 			);
 			return {

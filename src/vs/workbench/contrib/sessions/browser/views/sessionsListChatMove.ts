@@ -153,16 +153,18 @@ export interface ISessionsListChatDropTarget {
 	readonly chat: IChat | undefined;
 	/** The half of the nested chat row `chat` the pointer is over; ignored over a session's own row. */
 	readonly position: 'before' | 'after';
+	/** The custom group whose rows, other than its sessions', the pointer is over (e.g. its header). */
+	readonly groupId?: string;
 }
 
 /**
  * Where a chat dropped in the sessions list moves: into `session` after `after` (first when `undefined`), either at the
  * insertion point before or after a nested chat row (`position` `'before'`/`'after'`) or at its end when dropped
- * anywhere on the session's row (`'over'`); or into a new session.
+ * anywhere on the session's row (`'over'`); or into a new session, which joins the custom group `groupId` when given.
  */
 export type SessionsListChatDrop =
 	| { readonly kind: 'session'; readonly session: ISession; readonly after: IChat | undefined; readonly position: 'before' | 'after' | 'over' }
-	| { readonly kind: 'newSession' };
+	| { readonly kind: 'newSession'; readonly groupId?: string };
 
 /**
  * Where `chat` of `source` moves when dropped on `target` in the sessions list, or `undefined` when it can't move there
@@ -170,6 +172,7 @@ export type SessionsListChatDrop =
  * - anywhere on a session's row: into that session, at its end (to the end of its own session);
  * - on the top or bottom half of a session's nested chat row: into that session before or after that row, which
  *   reorders it within its own session;
+ * - on a custom group's header: into a new session in that group;
  * - anywhere else (empty space, a section or folder header): into a new session.
  * Positions are anchored in the order of the session's chats, whatever order the list shows them in.
  * When the list doesn't show the session's chats in that order (`positionsShown` false), a chat can't be reordered in
@@ -180,7 +183,7 @@ export type SessionsListChatDrop =
 export function getSessionsListChatDrop(source: ISession, chat: IChat, target: ISessionsListChatDropTarget | undefined, positionsShown: boolean, crossAgent?: boolean): SessionsListChatDrop | undefined {
 	const session = target?.session;
 	if (!target || !session) {
-		return { kind: 'newSession' };
+		return target?.groupId !== undefined ? { kind: 'newSession', groupId: target.groupId } : { kind: 'newSession' };
 	}
 	const isOwnSession = session.sessionId === source.sessionId;
 	if (!positionsShown && isOwnSession) {

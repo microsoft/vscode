@@ -8,8 +8,16 @@ import * as platform from '../../../base/common/platform.js';
 import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
-import { IKeyboardLayoutData, INativeKeyboardLayoutService } from '../common/keyboardLayoutService.js';
+import { IKeyboardLayoutData, INativeKeyboardLayoutService, WAYLAND_KEYMAP_SETTING_ID } from '../common/keyboardLayoutService.js';
 import { ILifecycleMainService, LifecycleMainPhase } from '../../lifecycle/electron-main/lifecycleMainService.js';
+import { IStateService } from '../../state/node/state.js';
+import { IConfigurationService } from '../../configuration/common/configuration.js';
+
+/**
+ * Remembers the default value of the `keyboard.waylandKeymap` setting, as windows report it,
+ * because experiments assign defaults in windows only and main reads the layout first.
+ */
+const WAYLAND_KEYMAP_STATE_KEY = 'keyboardLayout.waylandKeymap';
 
 export const IKeyboardLayoutMainService = createDecorator<IKeyboardLayoutMainService>('keyboardLayoutMainService');
 
@@ -26,7 +34,9 @@ export class KeyboardLayoutMainService extends Disposable implements INativeKeyb
 	private _keyboardLayoutData: IKeyboardLayoutData | null;
 
 	constructor(
-		@ILifecycleMainService lifecycleMainService: ILifecycleMainService
+		@ILifecycleMainService lifecycleMainService: ILifecycleMainService,
+		@IStateService private readonly _stateService: IStateService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService
 	) {
 		super();
 		this._initPromise = null;
@@ -48,7 +58,19 @@ export class KeyboardLayoutMainService extends Disposable implements INativeKeyb
 	private async _doInitialize(): Promise<void> {
 		const nativeKeymapMod = await import('native-keymap');
 
-		this._keyboardLayoutData = readKeyboardLayoutData(nativeKeymapMod);
+		// native-keymap picks its backend on the first read and keeps it, also for the change listener.
+		// Only set the variable for that read, so that processes started later don't inherit it.
+		const forceX11 = platform.isLinux && !process.env['NATIVE_KEYMAP_BACKEND'] && !this._isWaylandKeymapEnabled();
+		if (forceX11) {
+			process.env['NATIVE_KEYMAP_BACKEND'] = 'x11';
+		}
+		try {
+			this._keyboardLayoutData = readKeyboardLayoutData(nativeKeymapMod);
+		} finally {
+			if (forceX11) {
+				delete process.env['NATIVE_KEYMAP_BACKEND'];
+			}
+		}
 		if (!platform.isCI) {
 			// See https://github.com/microsoft/vscode/issues/152840
 			// Do not register the keyboard layout change listener in CI because it doesn't work
@@ -63,6 +85,19 @@ export class KeyboardLayoutMainService extends Disposable implements INativeKeyb
 	public async getKeyboardLayoutData(): Promise<IKeyboardLayoutData> {
 		await this._initialize();
 		return this._keyboardLayoutData!;
+	}
+
+	public async setWaylandKeymapDefault(enabled: boolean): Promise<void> {
+		this._stateService.setItem(WAYLAND_KEYMAP_STATE_KEY, enabled);
+	}
+
+	private _isWaylandKeymapEnabled(): boolean {
+		// A value in the user's settings applies at once, an experiment's value from the next start
+		const userValue = this._configurationService.inspect<boolean>(WAYLAND_KEYMAP_SETTING_ID).userValue;
+		if (typeof userValue === 'boolean') {
+			return userValue;
+		}
+		return this._stateService.getItem<boolean>(WAYLAND_KEYMAP_STATE_KEY, true) !== false;
 	}
 }
 

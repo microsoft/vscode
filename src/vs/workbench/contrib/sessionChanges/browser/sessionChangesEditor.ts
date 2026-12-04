@@ -281,14 +281,15 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 	/** The multi-diff input of the view model the editor shows. */
 	private readonly _shownMultiDiffInput = observableValue<MultiDiffEditorInput | undefined>(this, undefined);
 	/**
-	 * Whether the editor shows no diffs while those of the changes of the input are still resolving: the multi-diff keeps
-	 * the documents it shows until those of all the changes resolved or failed to, then its view model computes their diffs.
+	 * Whether the diffs of the changes of the input are still resolving: the multi-diff keeps the documents it shows until
+	 * those of all the changes resolved or failed to, then its view model computes their diffs.
 	 */
-	private readonly _inputDiffsResolvingObs = derived(this, reader => {
+	private readonly _diffsResolvingObs = derived(this, reader => {
 		const viewModel = this.widget?.viewModel.read(reader);
-		return !!viewModel && viewModel.items.read(reader).length === 0
-			&& ((this._shownMultiDiffInput.read(reader)?.isResolvingDocuments.read(reader) ?? false) || viewModel.isLoading.read(reader));
+		return !!viewModel && ((this._shownMultiDiffInput.read(reader)?.isResolvingDocuments.read(reader) ?? false) || viewModel.isLoading.read(reader));
 	});
+	/** Whether the editor shows no diffs while those of the changes of the input are still resolving. */
+	private readonly _inputDiffsResolvingObs = derived(this, reader => this._diffsResolvingObs.read(reader) && this.widget?.viewModel.read(reader)?.items.read(reader).length === 0);
 	/** The input whose diffs this editor resolves to show instead of those of another input, which it no longer shows. */
 	private readonly _resolvingInput = observableValue<SessionChangesEditorInput | undefined>(this, undefined);
 	/**
@@ -477,9 +478,11 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 		const loadingEnd = this._register(new MutableDisposable());
 		let loadingSince: number | undefined;
 		this._register(autorun(reader => {
-			const loading = this._changesPendingObs.read(reader);
+			const pending = this._changesPendingObs.read(reader);
 			const visible = this._paneVisible.read(reader);
-			this.bodyContainer?.classList.toggle('changes-loading', loading);
+			this.bodyContainer?.classList.toggle('changes-loading', pending);
+			// Also while it keeps the diffs of before, such as of another changeset or base branch, until these replace them.
+			const loading = pending || this._diffsResolvingObs.read(reader);
 			this._showProgressAgain.read(reader);
 			if (loading && visible) {
 				loadingEnd.clear();
@@ -592,7 +595,7 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 
 		// Create Pull Request (and related) actions render on the right of the header row.
 		const operations = this.hostLayoutService.editorsBindSessionContext ? append(right, $('.session-changes-editor-header-operations')) : right;
-		store.add(instantiationService.createInstance(ChangesActionsBar, operations, this._scope, new Set<string>()));
+		store.add(instantiationService.createInstance(ChangesActionsBar, operations, this._scope, new Set<string>(), undefined));
 
 		// Where no editor part offers them, the diff actions of the header row of the Agents window follow, with its More Actions.
 		if (this.hostLayoutService.editorsBindSessionContext) {

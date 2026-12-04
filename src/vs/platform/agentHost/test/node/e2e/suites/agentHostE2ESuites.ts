@@ -22,7 +22,6 @@ import { defineMultipleChatProvidersTests } from './multipleChatProvidersSuite.j
 import { defineChatMoveTests } from './chatMoveSuite.js';
 import { defineMcpPluginTests } from './mcpPluginSuite.js';
 import { defineMcpSideChannelTests } from './mcpSideChannelSuite.js';
-import { defineProviderCheckpointTests } from './providerCheckpointSuite.js';
 import { defineProviderErrorTests } from './providerErrorSuite.js';
 import { defineCopilotRuntimeMcpTests } from './copilotRuntimeMcpSuite.js';
 import { defineStateOperationsTests } from './stateOperationsSuite.js';
@@ -196,7 +195,6 @@ function defineSuite(config: IAgentHostE2EProviderConfig, options: IDefineOption
 		defineChangesetTests(context);
 		defineMcpPluginTests(context);
 		defineMcpSideChannelTests(context);
-		defineProviderCheckpointTests(context);
 		defineProviderErrorTests(context);
 		defineServerToolsTests(context);
 		defineCustomizationDiscoveryTests(context);

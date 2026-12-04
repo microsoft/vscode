@@ -7,14 +7,18 @@ import { IIconSelectBoxOptions, IconSelectBox } from '../../../../base/browser/u
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { Emitter } from '../../../../base/common/event.js';
+import { codiconSearchTerms } from '../../../../base/common/codiconsMetadata.js';
+import { getCodiconFontCharacters } from '../../../../base/common/codiconsUtil.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import * as dom from '../../../../base/browser/dom.js';
 import { localize } from '../../../../nls.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { getButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { listHoverBackground, quickInputForeground } from '../../../../platform/theme/common/colorRegistry.js';
+import { getIconRegistry } from '../../../../platform/theme/common/iconRegistry.js';
 import './iconSelectBox.css';
 
 export const WorkbenchIconSelectBoxFocusContextKey = new RawContextKey<boolean>('iconSelectBoxFocus', false);
@@ -44,7 +48,30 @@ export class WorkbenchIconSelectBox extends IconSelectBox {
 		options: IWorkbenchIconSelectBoxOptions,
 		@IContextKeyService contextKeyService: IContextKeyService
 	) {
-		super(options);
+		super({
+			...options,
+			getIconSearchTerms: options.getIconSearchTerms ?? (icon => {
+				const characters = getCodiconFontCharacters();
+				let id = icon.id;
+				let codepoint = characters[id];
+				if (codepoint === undefined) {
+					const visited = new Set<string>();
+					while (!visited.has(id)) {
+						visited.add(id);
+						const defaults = getIconRegistry().getIcon(id)?.defaults;
+						if (!ThemeIcon.isThemeIcon(defaults)) {
+							break;
+						}
+						id = defaults.id;
+						codepoint = characters[id];
+						if (codepoint !== undefined) {
+							break;
+						}
+					}
+				}
+				return codepoint === undefined ? undefined : codiconSearchTerms[`\\${codepoint.toString(16)}`];
+			}),
+		});
 		if (options.showResetButton) {
 			const footer = dom.append(this.domNode, dom.$('.icon-select-reset'));
 			dom.append(footer, dom.$('hr', { 'aria-hidden': 'true' }));

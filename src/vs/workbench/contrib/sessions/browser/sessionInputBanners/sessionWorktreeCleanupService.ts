@@ -27,8 +27,9 @@ import { ISessionsListModelService, readSessionPinnedIds } from '../sessionsList
 import { IUserDataProfilesService } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { IUserDataProfileStorageService } from '../../../../../platform/userDataProfile/common/userDataProfileStorageService.js';
 import { ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
-import { ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { ISession, ISessionEnvironment, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { IManagedSessionWorktree, ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 
 export const CLEANUP_THRESHOLD_BYTES = 5 * ByteSize.GB;
 export const LOW_DISK_SPACE_BYTES = 5 * ByteSize.GB;
@@ -116,8 +117,13 @@ export function getWorktreeCleanupTitle(worktree: ISessionWorktreeCleanupCandida
 	} else {
 		title = worktree.session?.title.get() || (worktree.unlinkedWorktree ? worktree.unlinkedWorktree.branch || basename(URI.parse(worktree.unlinkedWorktree.worktree)) : localize('sessionWorktreeCleanup.untitled', "Untitled session"));
 	}
-	const hosts = getWorktreeCleanupHosts(worktree);
-	return hosts.length ? localize('sessionWorktreeCleanup.remoteTitle', "{0} ({1})", title, hosts.join(', ')) : title;
+	return title;
+}
+
+export function getWorktreeCleanupEnvironment(worktree: ISessionWorktreeCleanupCandidate, providers: ISessionsProvidersService): ISessionEnvironment {
+	const providerId = worktree.session ? worktree.session.providerId : worktree.unlinkedWorktree.providerId;
+	return providers.getProvider(providerId, worktree.session?.sessionId)?.environment
+		?? { id: providerId, label: localize('sessionWorktreeCleanup.unknownHost', "Unavailable Host") };
 }
 
 function getWorktreeCleanupHosts(owner: WorktreeCleanupOwner): readonly string[] {
@@ -246,6 +252,7 @@ export class SessionWorktreeCleanupService extends Disposable implements ISessio
 		@ICommandService private readonly commandService: ICommandService,
 		@IUserDataProfilesService private readonly userDataProfilesService: IUserDataProfilesService,
 		@IUserDataProfileStorageService private readonly userDataProfileStorageService: IUserDataProfileStorageService,
+		@ISessionsProvidersService private readonly sessionsProvidersService: ISessionsProvidersService,
 	) {
 		super();
 		this._register(this.configurationService.onDidChangeConfiguration(event => {
@@ -729,15 +736,14 @@ export class SessionWorktreeCleanupService extends Disposable implements ISessio
 		if (session.isArchived.get()) {
 			return 'archived';
 		}
-		// A worktree that any window shows is never offered for cleanup.
-		if (this.sessionHostService.isShown(session.resource)) {
-			return 'active';
-		}
 		if (session.status.get() === SessionStatus.InProgress) {
 			return 'running';
 		}
 		if (session.status.get() === SessionStatus.NeedsInput) {
 			return 'needsInput';
+		}
+		if (this.sessionHostService.isShown(session.resource)) {
+			return 'active';
 		}
 		if (session.updatedAt.get().getTime() > cutoff) {
 			return 'recent';
@@ -905,7 +911,7 @@ export class SessionWorktreeCleanupService extends Disposable implements ISessio
 		}
 
 		const worktreeCount = selected.reduce((total, candidate) => total + candidate.worktreeCount, 0);
-		const hosts = [...new Set(selected.flatMap(candidate => getWorktreeCleanupHosts(candidate)))];
+		const hosts = [...new Set(selected.map(candidate => getWorktreeCleanupEnvironment(candidate, this.sessionsProvidersService).label))];
 		const detail = force
 			? localize('worktreeCleanup.forceDetail', "This permanently deletes the selected worktrees and all uncommitted changes, including ignored and untracked files, without saving them. This cannot be undone. Worktrees will be removed even if another session or chat is using them or their branch changed since they were listed. Those sessions or chats may stop working. Committed changes, branches, and session history are kept.")
 			: selected.some(candidate => candidate.unlinkedWorktree)
@@ -919,7 +925,7 @@ export class SessionWorktreeCleanupService extends Disposable implements ISessio
 				: worktreeCount === 1
 					? localize('worktreeCleanup.confirm.one', "Clean up 1 worktree?")
 					: localize('worktreeCleanup.confirm.many', "Clean up {0} worktrees?", worktreeCount),
-			detail: hosts.length ? localize('worktreeCleanup.confirm.hosts', "{0}\n\nRemote hosts: {1}", detail, hosts.join(', ')) : detail,
+			detail: localize('worktreeCleanup.confirm.hosts', "Machines: {0}\n\n{1}", hosts.join(', '), detail),
 			primaryButton: force ? localize('worktreeCleanup.forcePrimary', "Force Remove") : localize('worktreeCleanup.confirm.primary', "Clean Up"),
 		});
 		if (!confirmation.confirmed) {
@@ -952,6 +958,12 @@ export class SessionWorktreeCleanupService extends Disposable implements ISessio
 					if (unavailableReason) {
 						throw new Error(unavailableReason);
 					}
+					const assertNotRunning = () => {
+						if (getWorktreeCleanupSessions(candidate).some(session => session.status.get() === SessionStatus.InProgress)) {
+							throw new Error(localize('worktreeCleanup.runningSession', "A session is still running. Wait for it to finish before cleaning up its worktree."));
+						}
+					};
+					assertNotRunning();
 					if (force && getWorktreeCleanupSessions(candidate).some(session => !session.isArchived.get())) {
 						throw new Error(localize('worktreeCleanup.forceNotArchived', "Only sessions marked as done can have their worktrees forcibly removed."));
 					}
@@ -977,6 +989,7 @@ export class SessionWorktreeCleanupService extends Disposable implements ISessio
 								break;
 							}
 							if (!session.isArchived.get()) {
+								assertNotRunning();
 								await this.sessionsManagementService.archiveSession(session);
 							}
 						}

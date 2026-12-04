@@ -29,7 +29,7 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { FileKind } from '../../../../platform/files/common/files.js';
-import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { IListService } from '../../../../platform/list/browser/listService.js';
@@ -1224,50 +1224,7 @@ export function registerTerminalActions() {
 			mac: { primary: KeyMod.WinCtrl | KeyMod.Shift | KeyCode.Backquote },
 			weight: KeybindingWeight.WorkbenchContrib
 		},
-		run: async (c, accessor, args) => {
-			let eventOrOptions = isObject(args) ? args as MouseEvent | ICreateTerminalOptions : undefined;
-			const workspaceContextService = accessor.get(IWorkspaceContextService);
-			const commandService = accessor.get(ICommandService);
-			const editorGroupsService = accessor.get(IEditorGroupsService);
-			const folders = workspaceContextService.getWorkspace().folders;
-			if (eventOrOptions && isMouseEvent(eventOrOptions) && (eventOrOptions.altKey || eventOrOptions.ctrlKey)) {
-				await c.service.createTerminal({ location: { splitActiveTerminal: true } });
-				return;
-			}
-
-			if (c.service.isProcessSupportRegistered) {
-				eventOrOptions = !eventOrOptions || isMouseEvent(eventOrOptions) ? {} : eventOrOptions;
-
-				if (isAuxiliaryWindow(getActiveWindow()) && !eventOrOptions.location) {
-					eventOrOptions.location = { viewColumn: editorGroupToColumn(editorGroupsService, editorGroupsService.activeGroup) };
-				}
-
-				const resolvedLocation = await c.service.resolveLocation(eventOrOptions.location) ?? c.configService.defaultLocation;
-				const panelDefaultCwd = resolvedLocation === TerminalLocation.Panel ? c.service.getPanelDefaultCwd() : undefined;
-				let instance: ITerminalInstance | undefined;
-				if (eventOrOptions.cwd || panelDefaultCwd || folders.length <= 1) {
-					// Allow terminal service to handle the path when there is only a
-					// single root or a context-specific default is available.
-					instance = await c.service.createTerminal(eventOrOptions);
-				} else {
-					const cwd = (await pickTerminalCwd(accessor))?.cwd;
-					if (!cwd) {
-						// Don't create the instance if the workspace picker was canceled
-						return;
-					}
-					eventOrOptions.cwd = cwd;
-					instance = await c.service.createTerminal(eventOrOptions);
-				}
-				c.service.setActiveInstance(instance);
-				await focusActiveTerminal(instance, c);
-			} else {
-				if (c.profileService.contributedProfiles.length > 0) {
-					commandService.executeCommand(TerminalCommandId.NewWithProfile);
-				} else {
-					commandService.executeCommand(TerminalCommandId.Toggle);
-				}
-			}
-		}
+		run: (c, accessor, args) => createNewTerminal(c, accessor, args)
 	});
 
 	async function killInstance(c: ITerminalServicesCollection, instance: ITerminalInstance | undefined): Promise<void> {
@@ -1650,6 +1607,52 @@ export function refreshTerminalActions(detectedProfiles: ITerminalProfile[]): ID
 
 function getResourceOrActiveInstance(c: ITerminalServicesCollection, resource: unknown): ITerminalInstance | undefined {
 	return c.service.getInstanceFromResource(toOptionalUri(resource)) || c.service.activeInstance;
+}
+
+export async function createNewTerminal(c: ITerminalServicesCollection, accessor: ServicesAccessor, args?: unknown): Promise<void> {
+	let eventOrOptions = isObject(args) ? args as MouseEvent | ICreateTerminalOptions : undefined;
+	const workspaceContextService = accessor.get(IWorkspaceContextService);
+	const commandService = accessor.get(ICommandService);
+	const editorGroupsService = accessor.get(IEditorGroupsService);
+	const instantiationService = accessor.get(IInstantiationService);
+	const folders = workspaceContextService.getWorkspace().folders;
+	if (eventOrOptions && isMouseEvent(eventOrOptions) && (eventOrOptions.altKey || eventOrOptions.ctrlKey)) {
+		await c.service.createTerminal({ location: { splitActiveTerminal: true } });
+		return;
+	}
+
+	if (c.service.isProcessSupportRegistered) {
+		eventOrOptions = !eventOrOptions || isMouseEvent(eventOrOptions) ? {} : eventOrOptions;
+
+		if (isAuxiliaryWindow(getActiveWindow()) && !eventOrOptions.location) {
+			eventOrOptions.location = { viewColumn: editorGroupToColumn(editorGroupsService, editorGroupsService.activeGroup) };
+		}
+
+		const resolvedLocation = await c.service.resolveLocation(eventOrOptions.location) ?? c.configService.defaultLocation;
+		const panelDefaultCwd = resolvedLocation === TerminalLocation.Panel ? c.service.getPanelDefaultCwd() : undefined;
+		let instance: ITerminalInstance | undefined;
+		if (eventOrOptions.cwd || panelDefaultCwd || folders.length <= 1) {
+			// Allow terminal service to handle the path when there is only a
+			// single root or a context-specific default is available.
+			instance = await c.service.createTerminal(eventOrOptions);
+		} else {
+			const cwd = (await instantiationService.invokeFunction(pickTerminalCwd))?.cwd;
+			if (!cwd) {
+				// Don't create the instance if the workspace picker was canceled
+				return;
+			}
+			eventOrOptions.cwd = cwd;
+			instance = await c.service.createTerminal(eventOrOptions);
+		}
+		c.service.setActiveInstance(instance);
+		await focusActiveTerminal(instance, c);
+	} else {
+		if (c.profileService.contributedProfiles.length > 0) {
+			commandService.executeCommand(TerminalCommandId.NewWithProfile);
+		} else {
+			commandService.executeCommand(TerminalCommandId.Toggle);
+		}
+	}
 }
 
 async function pickTerminalCwd(accessor: ServicesAccessor, cancel?: CancellationToken): Promise<WorkspaceFolderCwdPair | undefined> {

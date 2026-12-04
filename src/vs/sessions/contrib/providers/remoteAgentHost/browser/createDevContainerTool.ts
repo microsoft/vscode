@@ -22,7 +22,7 @@ import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/ac
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, IDevContainerAgentHostService, isDevContainerHandoffEnabled, LocalDevContainerEnvironmentHost } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerWslcEnabledSettingId, IDevContainerAgentHostService, isDevContainerHandoffEnabled, isDevContainerWslcEnabled, LocalDevContainerEnvironmentHost } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { getDevContainerSourceEntry } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/devContainerSource.js';
 import { IRemoteSessionService, IRemoteSessionWorkspace } from '../../../remoteSessions/common/remoteSessions.js';
@@ -197,6 +197,7 @@ export class CreateDevContainerTool implements IToolImpl {
 		if (approvedCall === undefined) {
 			throw new Error(localize('createDevContainer.notPrepared', "The Dev Container was not created because the host of its confirmation is no longer known. Call the tool again."));
 		}
+		this.ensureEngineEnabled(approvedCall.engine);
 		const hosts = this.getHosts();
 		const approved = hosts.find(host => host.id === approvedCall.hostId);
 		if (!approved) {
@@ -211,7 +212,15 @@ export class CreateDevContainerTool implements IToolImpl {
 		if (engine !== undefined && !isDevContainerEngine(engine)) {
 			throw new Error(localize('createDevContainer.invalidEngine', "{0} must be {1} or {2}.", 'engine', 'docker', 'wslc'));
 		}
+		this.ensureEngineEnabled(engine);
 		return engine;
+	}
+
+	/** Throws when new Dev Containers cannot use the engine, also when that changed after the user confirmed the call. */
+	private ensureEngineEnabled(engine: DevContainerEngine | undefined): void {
+		if (engine === 'wslc' && !isDevContainerWslcEnabled(this.configurationService)) {
+			throw new Error(localize('createDevContainer.wslcDisabled', "New Dev Containers cannot use WSL containers (wslc) while {0} is disabled.", DevContainerWslcEnabledSettingId));
+		}
 	}
 
 	private resolveHost(parameters: unknown, chatResource: URI | undefined): IDevContainerHost {
@@ -226,8 +235,11 @@ export class CreateDevContainerTool implements IToolImpl {
 			throw new Error(localize('createDevContainer.invalidHost', "{0} must be a non-empty string.", 'host'));
 		}
 		const hosts = this.getHosts();
+		const wslcEnabled = isDevContainerWslcEnabled(this.configurationService);
 		if (!hosts.length) {
-			throw new Error(localize('createDevContainer.noHosts', "No host can run Dev Containers. Start Docker or install WSL containers on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker."));
+			throw new Error(wslcEnabled
+				? localize('createDevContainer.noHosts', "No host can run Dev Containers. Start Docker or install WSL containers on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker.")
+				: localize('createDevContainer.noHostsWithoutWslc', "No host can run Dev Containers. Start Docker on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker."));
 		}
 		const sessionHostAddress = requested === undefined ? this.getSessionHostAddress(chatResource) : undefined;
 		const host = requested !== undefined ? hosts.find(host => host.id === requested)
@@ -237,7 +249,9 @@ export class CreateDevContainerTool implements IToolImpl {
 			const available = JSON.stringify(hosts.map(({ id, label }) => ({ id, label })));
 			throw new Error(requested !== undefined
 				? localize('createDevContainer.unknownHost', "Dev Containers cannot be created on {0} now. Available hosts: {1}", requested, available)
-				: localize('createDevContainer.hostRequired', "Neither Docker nor WSL containers are available on this computer. Choose a host: {0}", available));
+				: wslcEnabled
+					? localize('createDevContainer.hostRequired', "Neither Docker nor WSL containers are available on this computer. Choose a host: {0}", available)
+					: localize('createDevContainer.hostRequiredWithoutWslc', "Docker is not available on this computer. Choose a host: {0}", available));
 		}
 		return host;
 	}

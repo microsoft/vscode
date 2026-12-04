@@ -161,13 +161,13 @@
 	min-height: 24px;
 }
 
-/* Transparent ghost style for secondary action buttons (e.g. "View Usage") */
+/* Transparent ghost style for secondary action buttons (e.g. "View Usage"). Dimmed with colors rather than with
+	opacity, which would render the label without subpixel antialiasing. */
 .chat-input-notification-widget .chat-input-notification-action-button.secondary:not(.filled) {
 	border: none;
 	background: transparent;
-	color: var(--vscode-foreground);
+	color: color-mix(in srgb, var(--vscode-foreground) 80%, transparent);
 	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
-	opacity: 0.8;
 }
 
 .chat-input-notification-widget .chat-input-notification-actions.compact .chat-input-notification-action-button:not(.icon-only) {
@@ -182,6 +182,10 @@
 	border: var(--vscode-strokeThickness) solid var(--vscode-button-secondaryBorder, var(--vscode-button-border, transparent));
 }
 
+.chat-input-notification-widget .chat-input-notification-action-button.secondary.outlined:not(.filled):not(:hover) {
+	border-color: color-mix(in srgb, var(--vscode-button-secondaryBorder, var(--vscode-button-border, transparent)) 80%, transparent);
+}
+
 .chat-input-notification-widget .chat-input-notification-action-button.icon-only {
 	width: var(--vscode-spacing-size240);
 	min-width: var(--vscode-spacing-size240);
@@ -194,7 +198,7 @@
 
 .chat-input-notification-widget .chat-input-notification-action-button.secondary:not(.filled):hover {
 	background: var(--vscode-toolbar-hoverBackground);
-	opacity: 1;
+	color: var(--vscode-foreground);
 }
 
 /* Progress of a running operation: the standard progress bar under the title, aligned with it. */

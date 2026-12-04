@@ -4,8 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { StringSHA1 } from '../../../base/common/hash.js';
+import { Schemas } from '../../../base/common/network.js';
 import { extUriBiasedIgnorePathCase, IExtUri } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
+
+/** Whether `folder` names a local folder by its path alone: an absolute `file` URI without a query or fragment. */
+export function isLocalFolderUri(folder: URI): boolean {
+	return folder.scheme === Schemas.file && folder.path.startsWith('/') && !folder.query && !folder.fragment;
+}
 
 /**
  * Returns `true` when a session spans more than one effective working

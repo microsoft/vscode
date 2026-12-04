@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { resolveRemoteAgentHostEntryAuthority, sshAuthorityString } from '../../../../platform/agentHost/common/remoteAgentHostAuthority.js';
 import { IRemoteAgentHostLocationPreferenceService } from '../../../../platform/agentHost/common/remoteAgentHostLocationPreference.js';
 import { computeSSHConnectionKey, ISSHRemoteAgentHostService } from '../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { ITunnelAgentHostService } from '../../../../platform/agentHost/common/tunnelAgentHost.js';
@@ -12,13 +13,14 @@ import { toLocalAgentHostSessionType } from '../../../../platform/agentHost/comm
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
 import { isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID, REMOTE_AGENT_HOST_PROVIDER_PREFIX } from '../common/agentHostSessionsProvider.js';
-import { encodeHex, VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { AGENT_HOST_SCHEME, fromAgentHostUri, LOCAL_AGENT_HOST_AUTHORITY } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { ISessionsProvider } from '../common/sessionsProvider.js';
 import { findDevContainerSample } from '../../../../platform/agentHost/common/devContainerSamples.js';
 import { localize } from '../../../../nls.js';
+
+export { resolveRemoteAgentHostEntryAuthority, sshAuthorityString };
 
 export interface IDevContainerSourceWorkspace {
 	readonly folderUri: URI;
@@ -65,43 +67,6 @@ function getRemoteAgentHostEntry(
 		return undefined;
 	}
 	return remoteAgentHostService.getEntryByAddress(provider.remoteAddress);
-}
-
-export function resolveRemoteAgentHostEntryAuthority(entry: IRemoteAgentHostEntry): string | undefined {
-	switch (entry.connection.type) {
-		case RemoteAgentHostEntryType.SSH:
-			return `ssh-remote+${sshAuthorityString(entry.connection.sshConfigHost ? { hostName: entry.connection.sshConfigHost } : entry.connection)}`;
-		case RemoteAgentHostEntryType.Tunnel:
-			return `tunnel+${entry.connection.label ?? `${entry.connection.tunnelId}.${entry.connection.clusterId}`}`;
-		case RemoteAgentHostEntryType.WSL:
-			return `wsl+${entry.connection.distro}`;
-		case RemoteAgentHostEntryType.DevContainer: {
-			if (entry.connection.repository) {
-				return `dev-container+${encodeHex(VSBuffer.fromString(JSON.stringify(entry.connection.repository)))}`;
-			}
-			if (entry.connection.environmentId !== undefined) {
-				const volume = entry.connection.volume;
-				// Dev Containers opens a volume folder without a configuration in the container that its labels identify. It
-				// accepts only SSH and Tunnel parent authorities and identifies WSL by a host path, which a volume does not
-				// have, so it uses this computer's Docker engine. That is a WSL distribution's only if it has the volume.
-				const wsl = entry.connection.hostAuthority?.startsWith('wsl+');
-				if (!volume || (wsl && !entry.connection.volumeOnLocalDockerEngine)) {
-					return undefined;
-				}
-				const parentAuthority = wsl ? undefined : entry.connection.hostAuthority;
-				return `dev-container+${encodeHex(VSBuffer.fromString(JSON.stringify({ volumeName: volume.volumeName, folder: volume.folder })))}${parentAuthority ? `@${parentAuthority}` : ''}`;
-			}
-			let { hostPath, hostAuthority } = entry.connection;
-			if (hostAuthority?.startsWith('wsl+')) {
-				// Dev Containers identifies WSL through a UNC host path, not an @wsl parent authority.
-				hostPath = `\\\\wsl.localhost\\${hostAuthority.slice('wsl+'.length)}${hostPath.replace(/\//g, '\\')}`;
-				hostAuthority = undefined;
-			}
-			return `dev-container+${encodeHex(VSBuffer.fromString(hostPath))}${hostAuthority ? `@${hostAuthority}` : ''}`;
-		}
-		default:
-			return undefined;
-	}
 }
 
 /** Resolves an Agent Host folder for the Editor window, or returns undefined when no remote resolver supports it. */
@@ -191,27 +156,4 @@ export function notifyEditorWindowSessionUnsupported(notificationService: INotif
 	notificationService.info(reason === 'differentAgentHost'
 		? localize('openInVSCode.differentAgentHostSessionUnsupported', "The session's folder was opened in a new editor window, but the session can't be opened there. This window is connected to a different agent host on the remote machine than the one its editor windows use.")
 		: localize('openInVSCode.sessionUnsupported', "The session's folder was opened in a new editor window, but editor windows can't open sessions from this kind of remote."));
-}
-
-/**
- * Encodes an SSH host into the authority string of the Remote - SSH extension, mirroring its
- * `HostInfo.toAuthorityString`. The string identifies the remote, e.g. for recently opened folders.
- * An SSH config alias is passed as the host name without user or port.
- */
-export function sshAuthorityString(host: { readonly hostName: string; readonly user?: string; readonly port?: number }): string {
-	const hostName = host.hostName;
-	if (!host.user && !host.port && hostName.toLowerCase() === hostName && !/[\/\\+]/.test(hostName)) {
-		return hostName;
-	}
-
-	const obj: Record<string, string | number> = { hostName };
-	if (host.user) {
-		obj.user = host.user;
-	}
-	if (host.port) {
-		obj.port = host.port;
-	}
-
-	const json = JSON.stringify(obj);
-	return encodeHex(VSBuffer.fromString(json));
 }

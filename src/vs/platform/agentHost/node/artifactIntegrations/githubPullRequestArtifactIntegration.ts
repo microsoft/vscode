@@ -15,20 +15,21 @@ import { IObservable, IReader, autorun, derived, observableSignalFromEvent, obse
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
-import { ArtifactAction, ArtifactActionRejectedError, ArtifactAuthenticationRequest, ArtifactAuthenticationRequiredError, ArtifactAvailability, ArtifactContributionView, ArtifactDetails, ArtifactDetailsItem, ArtifactGroupPresentation, ArtifactIcon, ArtifactJsonValue, ArtifactPreparation, ArtifactPrompt, ArtifactRecord, ArtifactResourceMatch, ArtifactRun, IArtifactActionContext, IArtifactAutomationContext, IArtifactBindingContext, IArtifactDetailsModel, IArtifactIntegration, IArtifactIntegrationBinding, IArtifactResourceContext, isArtifactOptionEnabled, isArtifactRunSettled } from '../../../artifactIntegrations/common/artifactIntegration.js';
+import { ArtifactAction, ArtifactActionRejectedError, ArtifactAuthenticationRequest, ArtifactAuthenticationRequiredError, ArtifactAvailability, ArtifactContributionView, ArtifactDetails, ArtifactDetailsItem, ArtifactGroupPresentation, ArtifactIcon, ArtifactJsonValue, ArtifactPreparation, ArtifactPrompt, ArtifactRecord, ArtifactResourceMatch, ArtifactRun, ArtifactSectionPresentation, IArtifactActionContext, IArtifactAutomationContext, IArtifactBindingContext, IArtifactDetailsModel, IArtifactIntegration, IArtifactIntegrationBinding, IArtifactResourceContext, isArtifactOptionEnabled, isArtifactRunSettled } from '../../../artifactIntegrations/common/artifactIntegration.js';
 import { ArtifactConfigurationConflictError, ArtifactRetryLimitError } from '../../../artifactIntegrations/common/artifactIntegrationStore.js';
 import { IGitHubAccountClient } from '../../../github/common/account/account.js';
-import { FragmentState, GitHubFragmentError, PullRequestCheck, PullRequestCore, PullRequestMergeability, PullRequestMergeQueueRemoval, PullRequestRef, PullRequestReviewThread, PullRequestSnapshot, PullRequestSubscription, firstCredentialFailure } from '../../../github/common/githubPullRequestService.js';
+import { FragmentState, GitHubFragmentError, PullRequestCheck, PullRequestCore, PullRequestMergeability, PullRequestMergeQueueRemoval, PullRequestRef, PullRequestReview, PullRequestReviewThread, PullRequestSnapshot, PullRequestSubscription, firstCredentialFailure } from '../../../github/common/githubPullRequestService.js';
 import { IGitHubClient } from '../../../github/common/githubService.js';
 import { GitHubRequestError, isSamlEnforcementError } from '../../../github/common/githubTransport.js';
 import { ApiRequestError, MutationUncertainError } from '../../../github/common/missionControl/missionControlClient.js';
 import { isPullRequestFeedbackAuthor } from '../../../github/common/pullRequestFeedback.js';
+import { classifyRequiredPullRequestChecks } from '../../../github/common/pullRequestRequiredChecks.js';
 import { ILogService } from '../../../log/common/log.js';
 import { IAgentHostCredentialSource, getCapturedCredentialSourceKey, isAuthRequiredError } from '../../common/agentHostCredentials.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { AgentHostGitHubArtifactIgnoredChecksConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
-import { GitHubPullRequestArtifactTarget, getPullRequestArtifactCheckState, getPullRequestArtifactChecks, getPullRequestArtifactFailedChecks, getPullRequestArtifactMissingRequiredChecks, getPullRequestArtifactThreads, gitHubPullRequestArtifactIntegrationId, gitHubPullRequestArtifactOptions, gitHubPullRequestArtifactWorkspaceSettingsKey, isArtifactDataObject, isCurrentPullRequestFragment, isPullRequestArtifactMergeable, isPullRequestArtifactReadyForReview, parseGitHubPullRequestArtifact, readGitHubPullRequestArtifactWorkspaceSettings } from '../../common/githubPullRequestArtifact.js';
+import { GitHubPullRequestArtifactTarget, getPullRequestArtifactCheckState, getPullRequestArtifactChecks, getPullRequestArtifactFailedChecks, getPullRequestArtifactMergeBlocker, getPullRequestArtifactMissingRequiredChecks, getPullRequestArtifactReviews, getPullRequestArtifactThreads, gitHubPullRequestArtifactIntegrationId, gitHubPullRequestArtifactOptions, gitHubPullRequestArtifactWorkspaceSettingsKey, isArtifactDataObject, isCurrentPullRequestFragment, isPullRequestArtifactMergeable, isPullRequestArtifactReadyForReview, parseGitHubPullRequestArtifact, readGitHubPullRequestArtifactWorkspaceSettings } from '../../common/githubPullRequestArtifact.js';
 import { ActionType, AuthRequiredReason } from '../../common/state/sessionActions.js';
 import { getPullRequestRepairActivityLabel } from '../../common/systemTurnActivity.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
@@ -38,10 +39,12 @@ import { resolveRepoInfoRemote } from '../agentHostRepoInfoTelemetry.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
 import { AgentHostArtifactEventService, IAgentHostArtifactEventService } from './agentHostArtifactRuntime.js';
 
-const pullRequestFragments = ['core', 'reviewThreads', 'checks', 'mergeability'] as const;
+const pullRequestFragments = ['core', 'submittedReviews', 'reviewThreads', 'checks', 'mergeability'] as const;
 const caller = 'agentHost.pullRequest';
 const resolvedThreadReadLag = 30_000;
 const reviewThreadIcon: ArtifactIcon = { id: 'comment-discussion', colorId: 'editorWarning.foreground' };
+const approvedIcon: ArtifactIcon = { id: 'check', colorId: 'charts.green' };
+const changesRequestedIcon: ArtifactIcon = { id: 'request-changes', colorId: 'errorForeground' };
 const checkStateOrder = { pending: 0, failed: 1, skipped: 2, passed: 3 };
 const automationPollInterval = 60_000;
 /** How long a checkout probe stands when no Git state refresh reports a change, for a chat whose folder nobody watches. */
@@ -104,11 +107,25 @@ class GitHubPullRequestArtifactResource extends Disposable {
 		/** Runs a mutation with an API client for the same account as the observing client. */
 		readonly withApiClient: <T>(cancellationToken: CancellationToken, operation: (api: IGitHubAccountClient) => Promise<T>) => Promise<T>,
 		private readonly requestAuthentication: (error: GitHubFragmentError) => void,
+		logService: ILogService,
 	) {
 		super();
 		this.client = this._register(client).object;
 		this.subscription = this._register(this.client.pullRequests.subscribePullRequest(ref, this.interests()));
 		this.snapshot = this.subscription.resource.snapshot;
+		// One line per change of what decides merging, so that a log shows how the pull request moved through its merge queue.
+		let loggedState: string | undefined;
+		this._register(autorun(reader => {
+			const snapshot = this.snapshot.read(reader);
+			if (!isSettledPullRequestSnapshot(snapshot)) {
+				return;
+			}
+			const state = describePullRequestState(snapshot);
+			if (state !== undefined && state !== loggedState) {
+				loggedState = state;
+				logService.info(`[GitHubPullRequestArtifact] ${target.owner}/${target.repo}#${target.number}: ${state}`);
+			}
+		}));
 		this._register(autorun(reader => {
 			const snapshot = this.snapshot.read(reader);
 			const failure = firstCredentialFailure(snapshot, pullRequestFragments);
@@ -173,7 +190,7 @@ class GitHubPullRequestArtifactResource extends Disposable {
 		return {
 			priority: this.detailsLeases ? 'interactive' as const : 'background' as const,
 			core: true as const,
-			conversation: { reviewThreads: true, includeBodies: true },
+			conversation: { submittedReviews: true, reviewThreads: true, includeBodies: true },
 			checks: { required: true, includeOptional: true },
 			mergeability: true as const,
 		};
@@ -281,7 +298,7 @@ export class GitHubPullRequestArtifactIntegration implements IArtifactIntegratio
 					} finally {
 						api.dispose();
 					}
-				}, error => this.requestAuthentication(target, error));
+				}, error => this.requestAuthentication(target, error), this.logService);
 			} catch (error) {
 				client.dispose();
 				throw error;
@@ -407,6 +424,8 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 	private nextAutomationPollAt: number | undefined;
 	private reconcilingRun = false;
 	private nextReconciliationAt = 0;
+	private readonly logPrefix: string;
+	private readonly loggedChanges = new Map<string, string>();
 
 	constructor(
 		private readonly resource: GitHubPullRequestArtifactResource,
@@ -420,6 +439,8 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 		gitState: IAgentHostGitStateService,
 	) {
 		super();
+		this.logPrefix = `[GitHubPullRequestArtifact] ${resource.target.owner}/${resource.target.repo}#${resource.target.number} in ${context.session}:`;
+		this.log(`Bound with checkpoint ${JSON.stringify(context.state.read().value ?? null)}`);
 		const sessionGitRefreshes = Event.filter(gitState.onDidRefreshSessionGitState, key => key === context.session || stateManager.getChatOwner(key) === context.session);
 		// An agent may have changed a checkout nobody watches during its turn.
 		const sessionTurnEnds = Event.filter(stateManager.onDidEmitEnvelope, envelope => envelope.action.type === ActionType.ChatTurnComplete && stateManager.getChatOwner(envelope.channel) === context.session);
@@ -435,7 +456,7 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 		this._register(autorun(reader => this.pruneResolvedThreads(resource.snapshot.read(reader).reviewThreads)));
 		this._register(autorun(reader => {
 			resource.snapshot.read(reader);
-			void this.mergeQueueTracking.queue(() => this.trackMergeQueue()).catch(error => this.logService.warn('[GitHubPullRequestArtifact] Could not track the merge queue', error));
+			void this.mergeQueueTracking.queue(() => this.trackMergeQueue()).catch(error => this.logService.warn(`${this.logPrefix} Could not track the merge queue`, error));
 		}));
 		this._register(autorun(reader => {
 			resource.snapshot.read(reader);
@@ -463,6 +484,7 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 			const checks = hasCore && open && hasPresentationData(snapshot.checks, core.headSha) && snapshot.checks.value.headSha === core.headSha
 				? getPullRequestArtifactChecks(snapshot) : [];
 			const threads = hasCore && hasPresentationData(snapshot.reviewThreads, core?.headSha) ? this.threads(snapshot, reader) : [];
+			const reviews = hasCore && open && hasPresentationData(snapshot.submittedReviews) ? getPullRequestArtifactReviews(snapshot) : undefined;
 			const checkStates = checks.map(checkPresentationState);
 			const failed = checkStates.filter(state => state === 'failed').length;
 			const passed = checkStates.filter(state => state === 'passed').length;
@@ -509,6 +531,7 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 						label: localize('prArtifact.conflicts', "Conflicts"),
 						description: localize('prArtifact.conflictsSummary', "This pull request has merge conflicts."),
 					}] : []),
+					...(reviews ? getReviewsPresentation(reviews) : []),
 					...(threads.length ? [{
 						id: 'comments', detailsId: 'comments', icon: reviewThreadIcon, label: String(threads.length),
 						description: localize('prArtifact.commentsSummary', "{0} unresolved review threads.", threads.length),
@@ -818,6 +841,28 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 			?? localize('prArtifact.notApplicable', "This action is not currently applicable, or its state is still loading.");
 	}
 
+	/** Why {@link applicable} is false for an action, in English for logs. */
+	private notApplicableReason(actionId: string, snapshot: PullRequestSnapshot, automatic: boolean): string {
+		if (this.resource.authenticationError.get()) {
+			return 'GitHub requires authentication';
+		}
+		if (!isCurrentPullRequestFragment(snapshot.core)) {
+			return `the pull request state is not current (${snapshot.core.status})`;
+		}
+		if (snapshot.core.value.state !== 'open') {
+			return `the pull request is ${snapshot.core.value.state}`;
+		}
+		switch (actionId) {
+			case 'merge':
+			case 'enqueue': return getPullRequestArtifactMergeBlocker(snapshot, automatic) ?? 'the base branch does not require a merge queue';
+			case 'markReady': return !snapshot.core.value.draft ? 'the pull request is not a draft' : 'the pull request is not ready for review yet';
+			case 'addressReviews': return 'no unresolved review feedback';
+			case 'fixCI': return 'no failing required checks';
+			case 'resolveConflicts': return 'no conflicts, and the branch is not behind its base';
+			default: return 'not applicable';
+		}
+	}
+
 	private actionPresentationDisabledReason(actionId: string, snapshot: PullRequestSnapshot): string | undefined {
 		const availability = this.availability(snapshot);
 		if (availability.kind !== 'available') {
@@ -915,7 +960,7 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 			workspaces[chat] = checkout ? { kind: 'ready', checkout } : { kind: 'missing' };
 			conclusive = true;
 		} catch (error) {
-			this.logService.warn('[GitHubPullRequestArtifact] Could not verify chat checkout', error);
+			this.logService.warn(`${this.logPrefix} Could not verify chat checkout`, error);
 			workspaces[chat] = { kind: 'unavailable', reason: toErrorMessage(error) };
 		}
 		if (revision === this.workspaceRevision) {
@@ -944,8 +989,11 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 			return;
 		}
 		const queuedHead = readCheckpoint(this.context.state.read().value).queuedHead;
-		if (core.state === 'open' && getQueuedMergeability(snapshot)) {
+		const queued = core.state === 'open' ? getQueuedMergeability(snapshot) : undefined;
+		if (queued) {
 			if (queuedHead !== core.headSha) {
+				this.loggedChanges.delete('mergeQueue');
+				this.log(`Entered the merge queue at head ${core.headSha} (entry ${queued.mergeQueueEntryId}, ${queued.mergeQueueEntryState ?? 'unknown state'}${queuedHead ? `; it was last queued at head ${queuedHead}` : ''})`);
 				await this.writeCheckpoint(previous => ({ ...previous, queuedHead: core.headSha }));
 			}
 			return;
@@ -957,14 +1005,19 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 		const removal = core.state === 'open' && core.headSha === queuedHead ? getMergeQueueRemoval(snapshot, false) : undefined;
 		// Leaving the queue shows in mergeability before GitHub reports why; without a reason, wait for it.
 		if (core.state === 'open' && core.headSha === queuedHead && !removal) {
+			this.logChange('mergeQueue', `Left the merge queue at head ${queuedHead}; waiting for GitHub to report why`);
 			return;
 		}
+		this.log(core.state === 'merged' ? `Left the merge queue: merged${core.mergedAt ? ` at ${core.mergedAt}` : ''}`
+			: core.state === 'closed' ? `Left the merge queue: closed at head ${core.headSha}`
+				: removal ? `Removed from the merge queue: ${describeMergeQueueRemoval(removal)}`
+					: `Left the merge queue: the head changed from ${queuedHead} to ${core.headSha}`);
 		await this.writeCheckpoint(({ queuedHead: _, ...previous }) => previous);
 		if (removal && this.context.postNotice) {
 			try {
 				await this.context.postNotice(localize('prArtifact.mergeQueueRemovalNotice', "#{0}: {1}", this.resource.target.number, getMergeQueueRemovalPresentation(removal).description));
 			} catch (error) {
-				this.logService.warn('[GitHubPullRequestArtifact] Could not post the merge queue removal notice', error);
+				this.logService.warn(`${this.logPrefix} Could not post the merge queue removal notice`, error);
 			}
 		}
 	}
@@ -976,6 +1029,22 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 		});
 	}
 
+	private log(message: string, level: 'info' | 'warn' = 'info'): void {
+		this.logService[level](`${this.logPrefix} ${message}`);
+	}
+
+	/** Logs `message` unless it was the last one logged about `topic`, so that state evaluated on every poll only logs its changes. */
+	private logChange(topic: string, message: string): void {
+		if (this.loggedChanges.get(topic) !== message) {
+			this.loggedChanges.set(topic, message);
+			this.log(message);
+		}
+	}
+
+	private logRun(context: IArtifactActionContext, message: string, level: 'info' | 'warn' = 'info'): void {
+		this.log(`${context.run.actionId} run ${context.run.id} (${context.run.source}): ${message}`, level);
+	}
+
 	private promptAction(id: 'addressReviews' | 'fixCI' | 'resolveConflicts', iconId: string, label: string): ArtifactAction {
 		return { id, iconId, label, activityLabel: getPullRequestRepairActivityLabel(id), kind: 'prompt', prepare: (context, token) => this.preparePrompt(id, context, token) };
 	}
@@ -984,10 +1053,17 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 		const snapshot = await this.resource.refresh(token);
 		const chat = context.run.chat;
 		if (!this.applicable(id, snapshot, false) || !snapshot.core.value || !chat || !this.isRequestedHead(context, snapshot)) {
+			this.logRun(context, `skipped while preparing: ${!this.applicable(id, snapshot, false) ? this.notApplicableReason(id, snapshot, false)
+				: !chat ? 'the run has no chat' : `the run was requested for head ${isArtifactDataObject(context.run.input) ? String(context.run.input.headSha) : 'unknown'}, but the head is ${snapshot.core.value?.headSha}`}`);
 			return { kind: 'skip', reason: this.actionDisabledReason(id, snapshot) };
 		}
 		const core = snapshot.core.value;
 		const checkout = await this.checkout(chat, core);
+		const location = checkout ? `in ${checkout.directory} at ${checkout.commit}${checkout.dirty ? ' with uncommitted changes' : ''}` : 'without a matching checkout';
+		const mergeQueueFailures = getMergeQueueRemoval(snapshot, true)?.failedChecks ?? [];
+		const failures = id !== 'fixCI' ? '' : `; failed checks [${listNames(getPullRequestArtifactFailedChecks(snapshot).map(check => check.name))}]`
+			+ (mergeQueueFailures.length ? `; merge queue failures [${listNames(mergeQueueFailures.map(check => check.name))}]` : '');
+		this.logRun(context, `prompting at head ${core.headSha} ${location}${failures}`);
 		const configuration = this.context.configuration.get();
 		if (configuration.values.merge === 'ifUnchanged') {
 			await this.writeCheckpoint(previous => {
@@ -1100,66 +1176,106 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 		return !!option && isArtifactOptionEnabled(option, configuration.values[option.id]) && configuration.generations[option.id] === context.run.generation;
 	}
 
+	/** Why a code action cannot act on `snapshot` for its run, in English for logs, or `undefined` when it can. */
+	private codeActionBlocker(id: 'markReady' | 'merge' | 'enqueue', context: IArtifactActionContext, snapshot: PullRequestSnapshot): string | undefined {
+		const automatic = context.run.source === 'automation';
+		if (!this.applicable(id, snapshot, automatic)) {
+			return this.notApplicableReason(id, snapshot, automatic);
+		}
+		if (!this.isRequestedHead(context, snapshot)) {
+			return `the run was requested for head ${isArtifactDataObject(context.run.input) ? String(context.run.input.headSha) : 'unknown'}, but the head is ${snapshot.core.value?.headSha}`;
+		}
+		const removal = this.isAuthorizedAfterRemoval(context, snapshot) ? undefined : getMergeQueueRemoval(snapshot, true);
+		return removal ? `the merge queue removed it (${describeMergeQueueRemoval(removal)}), and the run was not requested for that removal` : undefined;
+	}
+
 	private codeAction(id: 'markReady' | 'merge' | 'enqueue', iconId: string, label: string): ArtifactAction {
 		return {
 			id, iconId, label, kind: 'code', executionScope: 'resource',
 			prepare: async (context, token) => {
+				const automatic = context.run.source === 'automation';
 				const snapshot = await this.resource.refresh(token);
-				if (!this.applicable(id, snapshot, context.run.source === 'automation') || !this.isRequestedHead(context, snapshot)) {
+				if (!this.applicable(id, snapshot, automatic) || !this.isRequestedHead(context, snapshot)) {
+					this.logRun(context, `skipped while preparing: ${this.codeActionBlocker(id, context, snapshot)}`);
 					return { kind: 'skip', reason: this.actionDisabledReason(id, snapshot) };
 				}
 				if (!this.isAuthorizedAfterRemoval(context, snapshot)) {
+					this.logRun(context, `skipped while preparing: ${this.codeActionBlocker(id, context, snapshot)}`);
 					return { kind: 'skip', reason: localize('prArtifact.removalNotAuthorized', "The pull request was removed from the merge queue, and automatic merging does not add it again for this removal.") };
 				}
 				const headSha = snapshot.core.value!.headSha;
 				await this.writeCheckpoint(previous => ({ ...previous, mutation: { runId: context.run.id, headSha, phase: 'preparing' } }));
+				this.logRun(context, `prepared at head ${headSha}`);
 				return {
 					kind: 'ready',
 					value: {
 						run: async ({ token, runId }) => {
-							CancellationToken.throwIfCanceled(token);
-							const current = await this.resource.refresh(token);
-							if (current.core.value?.headSha !== headSha || !this.applicable(id, current, context.run.source === 'automation') || !this.isAuthorizedAfterRemoval(context, current)) {
-								return { kind: 'skipped', reason: localize('prArtifact.stateChanged', "The pull request changed before the action could run.") };
-							}
-							if (id === 'markReady') {
-								if (!current.core.value.id) {
-									throw new Error(localize('prArtifact.missingId', "GitHub did not provide the pull request's identity."));
+							try {
+								CancellationToken.throwIfCanceled(token);
+								const current = await this.resource.refresh(token);
+								if (current.core.value?.headSha !== headSha || !this.applicable(id, current, automatic) || !this.isAuthorizedAfterRemoval(context, current)) {
+									this.logRun(context, `skipped before dispatch: ${current.core.value?.headSha !== headSha ? `the head changed from ${headSha} to ${current.core.value?.headSha}` : this.codeActionBlocker(id, context, current)}`);
+									return { kind: 'skipped', reason: localize('prArtifact.stateChanged', "The pull request changed before the action could run.") };
 								}
-								await this.writeCheckpoint(previous => ({ ...previous, mutation: { runId: context.run.id, headSha, phase: 'dispatching' } }));
+								if (id === 'markReady') {
+									if (!current.core.value.id) {
+										throw new Error(localize('prArtifact.missingId', "GitHub did not provide the pull request's identity."));
+									}
+									await this.writeCheckpoint(previous => ({ ...previous, mutation: { runId: context.run.id, headSha, phase: 'dispatching' } }));
+									if (!this.isInvocationCurrent(context, token)) {
+										this.logRun(context, 'skipped before dispatch: its automation was turned off or changed');
+										return { kind: 'skipped', reason: localize('prArtifact.authorizationChanged', "The action's authorization changed before it could run.") };
+									}
+									const pullRequestId = current.core.value.id;
+									this.logRun(context, `marking head ${headSha} ready for review`);
+									await this.resource.mutate(() => this.resource.withApiClient(token, api => api.pullRequests.markReadyForReview(pullRequestId, token, { caller })), token);
+									this.github.pullRequests.invalidatePullRequest(this.resource.ref, ['core', 'mergeability']);
+									this.logRun(context, 'GitHub marked it ready for review');
+									return { kind: 'completed', summary: localize('prArtifact.markedReady', "Pull request marked ready for review.") };
+								}
+								const preparation = await this.resource.withAuthentication(() => this.github.mutations.prepareMerge(this.resource.ref, headSha, token), token);
+								const prepared = preparation.snapshot;
+								this.logRun(context, `GitHub merge preparation: ${describePullRequestState(prepared) ?? 'no pull request state'}`);
+								const removal = this.isAuthorizedAfterRemoval(context, prepared) ? undefined : getMergeQueueRemoval(prepared, true);
+								const preparedBlocker = prepared.core.value?.headSha !== headSha ? `the head changed from ${headSha} to ${prepared.core.value?.headSha}`
+									: getPullRequestArtifactMergeBlocker(prepared, automatic)
+									?? (id === 'enqueue' && !prepared.mergeability.value?.mergeQueueRequired ? 'the base branch no longer requires a merge queue'
+										: removal ? `the merge queue removed it (${describeMergeQueueRemoval(removal)}), and the run was not requested for that removal` : undefined);
+								if (preparedBlocker) {
+									this.logRun(context, `skipped after GitHub's merge preparation: ${preparedBlocker}`);
+									return { kind: 'skipped', reason: localize('prArtifact.mergeChanged', "GitHub's merge requirements changed.") };
+								}
+								const checkoutBlocker = automatic ? await this.mergeCheckoutBlocker() : undefined;
+								if (checkoutBlocker) {
+									this.logRun(context, `skipped before dispatch: ${checkoutBlocker}`);
+									return { kind: 'skipped', reason: localize('prArtifact.repairsChanged', "The checkout changed or could not be verified. Review it before enabling automatic merging again.") };
+								}
+								const mergeability = prepared.mergeability.value!;
+								const method = mergeability.mergeQueueRequired ? undefined : (['SQUASH', 'MERGE', 'REBASE'] as const).find(method => mergeability.allowedMergeMethods.includes(method));
+								if (!mergeability.mergeQueueRequired && !method) {
+									throw new Error(localize('prArtifact.noMergeMethod', "The repository does not allow a supported merge method."));
+								}
+								// Reconciliation can only rule out an effect when it knows which mutation was dispatched.
+								await this.writeCheckpoint(previous => ({ ...previous, mutation: { runId: context.run.id, headSha, operation: method ? 'merge' : 'enqueue', phase: 'dispatching' } }));
 								if (!this.isInvocationCurrent(context, token)) {
+									this.logRun(context, 'skipped before dispatch: its automation was turned off or changed');
 									return { kind: 'skipped', reason: localize('prArtifact.authorizationChanged', "The action's authorization changed before it could run.") };
 								}
-								const pullRequestId = current.core.value.id;
-								await this.resource.mutate(() => this.resource.withApiClient(token, api => api.pullRequests.markReadyForReview(pullRequestId, token, { caller })), token);
-								this.github.pullRequests.invalidatePullRequest(this.resource.ref, ['core', 'mergeability']);
-								return { kind: 'completed', summary: localize('prArtifact.markedReady', "Pull request marked ready for review.") };
+								const authorization = { confirmed: true as const, authorizationId: runId };
+								if (!method) {
+									this.logRun(context, `adding head ${headSha} to the merge queue`);
+									const result = await this.resource.mutate(() => this.github.mutations.enqueue(preparation, authorization, token), token);
+									this.logRun(context, `${result.outcome === 'alreadyQueued' ? 'GitHub reported it as already queued' : result.outcome === 'reconciled' ? 'GitHub confirmed after an uncertain response that it was queued' : 'GitHub queued it'} (entry ${result.mergeQueueEntryId})`);
+									return { kind: 'completed', summary: localize('prArtifact.enqueued', "Pull request added to the merge queue.") };
+								}
+								this.logRun(context, `merging head ${headSha} with method ${method}`);
+								const result = await this.resource.mutate(() => this.github.mutations.merge(preparation, { method, authorization }, token), token);
+								this.logRun(context, `${result.outcome === 'reconciled' ? 'GitHub confirmed after an uncertain response that it was merged' : 'GitHub merged it'}${result.sha ? ` as ${result.sha}` : ''}`);
+								return { kind: 'completed', summary: localize('prArtifact.mergeCompleted', "Pull request merged.") };
+							} catch (error) {
+								this.logRun(context, isCancellationError(error) ? 'cancelled' : `failed: ${describeError(error)}`, isCancellationError(error) ? 'info' : 'warn');
+								throw error;
 							}
-							const preparation = await this.resource.withAuthentication(() => this.github.mutations.prepareMerge(this.resource.ref, headSha, token), token);
-							if (preparation.snapshot.core.value?.headSha !== headSha || !isPullRequestArtifactMergeable(preparation.snapshot, context.run.source === 'automation')
-								|| (id === 'enqueue' && !preparation.snapshot.mergeability.value?.mergeQueueRequired) || !this.isAuthorizedAfterRemoval(context, preparation.snapshot)) {
-								return { kind: 'skipped', reason: localize('prArtifact.mergeChanged', "GitHub's merge requirements changed.") };
-							}
-							if (context.run.source === 'automation' && !await this.unchangedForMerge()) {
-								return { kind: 'skipped', reason: localize('prArtifact.repairsChanged', "The checkout changed or could not be verified. Review it before enabling automatic merging again.") };
-							}
-							const mergeability = preparation.snapshot.mergeability.value!;
-							const method = mergeability.mergeQueueRequired ? undefined : (['SQUASH', 'MERGE', 'REBASE'] as const).find(method => mergeability.allowedMergeMethods.includes(method));
-							if (!mergeability.mergeQueueRequired && !method) {
-								throw new Error(localize('prArtifact.noMergeMethod', "The repository does not allow a supported merge method."));
-							}
-							// Reconciliation can only rule out an effect when it knows which mutation was dispatched.
-							await this.writeCheckpoint(previous => ({ ...previous, mutation: { runId: context.run.id, headSha, operation: method ? 'merge' : 'enqueue', phase: 'dispatching' } }));
-							if (!this.isInvocationCurrent(context, token)) {
-								return { kind: 'skipped', reason: localize('prArtifact.authorizationChanged', "The action's authorization changed before it could run.") };
-							}
-							const authorization = { confirmed: true as const, authorizationId: runId };
-							if (!method) {
-								await this.resource.mutate(() => this.github.mutations.enqueue(preparation, authorization, token), token);
-								return { kind: 'completed', summary: localize('prArtifact.enqueued', "Pull request added to the merge queue.") };
-							}
-							await this.resource.mutate(() => this.github.mutations.merge(preparation, { method, authorization }, token), token);
-							return { kind: 'completed', summary: localize('prArtifact.mergeCompleted', "Pull request merged.") };
 						},
 					},
 				};
@@ -1167,39 +1283,52 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 			reconcile: async (context, token) => {
 				const mutation = readCheckpoint(this.context.state.read().value).mutation;
 				if (mutation?.runId === context.run.id && mutation.phase === 'preparing') {
+					this.logRun(context, 'reconciled as not executed: it did not get past preparation');
 					return { kind: 'notExecuted' };
 				}
 				const snapshot = await this.resource.refresh(token);
+				const recorded = mutation?.runId === context.run.id
+					? `${mutation.phase ?? 'recorded'} ${mutation.operation ?? id} at head ${mutation.headSha}`
+					: `no dispatch recorded for it (the checkpoint is for run ${mutation?.runId ?? 'none'})`;
+				const state = describePullRequestState(snapshot) ?? 'no pull request state';
 				if (mutation?.runId === context.run.id && snapshot.core.value?.headSha === mutation.headSha && isCurrentPullRequestFragment(snapshot.core)
 					&& (id === 'markReady' ? !snapshot.core.value.draft : snapshot.core.value.state === 'merged'
 						|| (isCurrentPullRequestFragment(snapshot.mergeability, mutation.headSha) && !!snapshot.mergeability.value.mergeQueueEntryId))) {
+					this.logRun(context, `reconciled as completed: ${recorded}; ${state}`);
 					return { kind: 'completed', summary: localize('prArtifact.reconciled', "GitHub confirmed the pull request action's result.") };
 				}
 				// A direct merge takes effect when GitHub accepts it and cannot be undone, so a pull request that is still open
 				// at the same head was not merged. Queue entries can leave again, and older checkpoints did not record the operation.
 				if (id === 'merge' && mutation?.runId === context.run.id && mutation.operation === 'merge' && isCurrentPullRequestFragment(snapshot.core)
 					&& snapshot.core.value.state === 'open' && snapshot.core.value.headSha === mutation.headSha) {
+					this.logRun(context, `reconciled as not executed: ${recorded}; ${state}`);
 					return { kind: 'notExecuted' };
 				}
+				// Reconciliation is retried while the outcome stays unknown.
+				this.logChange(`reconcile:${context.run.id}`, `${context.run.actionId} run ${context.run.id} (${context.run.source}): outcome still unknown: ${recorded}; ${state}`);
 				return { kind: 'indeterminate', reason: localize('prArtifact.uncertain', "GitHub has not confirmed this action's outcome. It will not be repeated automatically.") };
 			},
 		};
 	}
 
-	private async unchangedForMerge(): Promise<boolean> {
+	/**
+	 * Why automatic merging of only unchanged pull requests must not merge now, in English for logs, or `undefined` when
+	 * it may, or when automatic merging is not limited to unchanged pull requests.
+	 */
+	private async mergeCheckoutBlocker(): Promise<string | undefined> {
 		const configuration = this.context.configuration.get();
 		if (configuration.values.merge !== 'ifUnchanged') {
-			return true;
+			return undefined;
 		}
 		const checkpoint = readCheckpoint(this.context.state.read().value);
 		const core = this.resource.snapshot.get().core.value;
 		if (!core) {
-			return false;
+			return 'the pull request has not loaded';
 		}
 		const repair = checkpoint.generation === configuration.generations.merge ? checkpoint.repair : null;
 		// Repairs can push from any checkout, so one that moved the head changed the pull request.
 		if (repair?.headSha !== undefined && repair.headSha !== core.headSha) {
-			return false;
+			return `a repair moved the head from ${repair.headSha} to ${core.headSha}`;
 		}
 		try {
 			// Without a verified repair checkout, the recording chat's checkout must stay clean.
@@ -1209,13 +1338,18 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 			}
 			const checkout = await this.checkout(chat, core);
 			if (!checkout) {
-				this.logService.trace(`[GitHubPullRequestArtifact] ${chat} has no checkout of ${core.headRef}; automatic merging is blocked`);
-				return false;
+				return `${chat} has no checkout of ${core.headRef}`;
 			}
-			return !checkout.dirty && (!repair?.directory || (checkout.directory === repair.directory && checkout.commit === repair.commit));
+			if (checkout.dirty) {
+				return `the checkout ${checkout.directory} has uncommitted changes`;
+			}
+			if (repair?.directory && (checkout.directory !== repair.directory || checkout.commit !== repair.commit)) {
+				return `the checkout changed from ${repair.directory} at ${repair.commit} to ${checkout.directory} at ${checkout.commit}`;
+			}
+			return undefined;
 		} catch (error) {
-			this.logService.warn('[GitHubPullRequestArtifact] Could not verify unchanged checkout; automatic merging is blocked', error);
-			return false;
+			this.logService.warn(`${this.logPrefix} Could not verify unchanged checkout; automatic merging is blocked`, error);
+			return `the checkout could not be verified: ${toErrorMessage(error)}`;
 		}
 	}
 
@@ -1233,6 +1367,7 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 			running = true;
 			try {
 				const configuration = this.context.configuration.get();
+				this.logChange('configuration', `Automation configuration revision ${configuration.revision}: ${gitHubPullRequestArtifactOptions.filter(option => isArtifactOptionEnabled(option, configuration.values[option.id])).map(option => `${option.id}=${String(configuration.values[option.id])}`).join(', ') || 'nothing enabled'}`);
 				if ((refreshRequested || this.refreshedAutomationRevision !== configuration.revision)
 					&& context.runs.get().every(run => isArtifactRunSettled(run) && !run.indeterminate)) {
 					refreshRequested = false;
@@ -1248,20 +1383,24 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 					scheduler.schedule(retryAfter);
 				}
 			} catch (error) {
+				if (error instanceof ArtifactRetryLimitError && !store.isDisposed) {
+					this.log(`Automation ${error.optionId} was turned off after reaching its attempt limit; its last run was ${error.lastRunId}`);
+				}
 				if (store.isDisposed || isCancellationError(error) || error instanceof ArtifactRetryLimitError) {
 					return;
 				}
 				if (error instanceof GitHubRequestError && (error.kind === 'authentication' || error.kind === 'authorization')) {
+					this.logChange('automation', `Automation paused: GitHub refused the credential (${error.kind})`);
 					return;
 				}
 				if (error instanceof ArtifactConfigurationConflictError) {
 					pending = true;
 				} else if (error instanceof GitHubRequestError && ['network', 'timeout', 'rateLimit', 'server', 'overloaded'].includes(error.kind)) {
-					this.logService.warn('[GitHubPullRequestArtifact] Could not refresh automation; retrying', error);
+					this.logService.warn(`${this.logPrefix} Could not refresh automation; retrying`, error);
 					refreshRequested = true;
 					scheduler.schedule(undispatchedRetryDelay);
 				} else {
-					this.logService.error('[GitHubPullRequestArtifact] Automation failed', error);
+					this.logService.error(`${this.logPrefix} Automation failed`, error);
 					this.automationError.set(toErrorMessage(error), undefined);
 				}
 			} finally {
@@ -1317,18 +1456,37 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 			&& run.input.headSha === headSha && typeof run.input.afterMergeQueueRemoval === 'string');
 	}
 
+	/**
+	 * Evaluates automation, and logs what it decided for each enabled option whenever that changes, so that a log shows
+	 * why automation did or did not act, such as why it did not add a pull request to its merge queue.
+	 */
 	private async evaluate(context: IArtifactAutomationContext, isCurrent: () => boolean): Promise<number | undefined> {
+		const decisions: string[] = [];
+		try {
+			return await this.decide(context, isCurrent, decisions);
+		} finally {
+			if (decisions.length && isSettledPullRequestSnapshot(this.resource.snapshot.get()) && !this._store.isDisposed) {
+				this.logChange('automation', `Automation: ${decisions.join('; ')}`);
+			}
+		}
+	}
+
+	private async decide(context: IArtifactAutomationContext, isCurrent: () => boolean, decisions: string[]): Promise<number | undefined> {
 		if (this.resource.authenticationError.get()) {
+			decisions.push('paused until GitHub accepts the credential');
 			return;
 		}
 		const configuration = this.context.configuration.get();
 		const runs = context.runs.get();
-		if (runs.some(run => !isArtifactRunSettled(run))) {
+		const unsettled = runs.find(run => !isArtifactRunSettled(run));
+		if (unsettled) {
+			decisions.push(`waiting for ${unsettled.actionId} run ${unsettled.id} (${unsettled.state})`);
 			return;
 		}
 		const uncertain = runs.find(run => run.indeterminate);
 		if (uncertain) {
 			if (uncertain.actionKind === 'code' && (uncertain.actionId === 'markReady' || uncertain.actionId === 'merge' || uncertain.actionId === 'enqueue')) {
+				decisions.push(`${uncertain.actionId} run ${uncertain.id} has an uncertain outcome; reconciling it with GitHub`);
 				if (this.reconcilingRun) {
 					return undispatchedRetryDelay;
 				}
@@ -1345,12 +1503,15 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 				}
 				return Math.max(0, this.nextReconciliationAt - Date.now());
 			}
+			decisions.push(`${uncertain.actionId} run ${uncertain.id} has an uncertain outcome`);
 			return;
 		}
 		const checkpoint = readCheckpoint(this.context.state.read().value);
 		if (configuration.values.merge === 'ifUnchanged' && checkpoint.generation === configuration.generations.merge && checkpoint.repair) {
-			if (!await this.unchangedForMerge()) {
+			const blocker = await this.mergeCheckoutBlocker();
+			if (blocker) {
 				if (isCurrent()) {
+					this.log(`Turning off automatic merging of unchanged pull requests: ${blocker}`);
 					await context.disableAutomation('merge', configuration.revision, localize('prArtifact.mergeDisabled', "Automatic merging was turned off because the repair checkout changed or could no longer be verified. Review it before enabling automatic merging again."));
 				}
 				return;
@@ -1358,23 +1519,36 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 		}
 		const snapshot = this.resource.snapshot.get();
 		if (!isCurrent() || !isCurrentPullRequestFragment(snapshot.core) || snapshot.core.value.state !== 'open') {
+			if (isCurrentPullRequestFragment(snapshot.core) && snapshot.core.value.state !== 'open') {
+				decisions.push(`idle: the pull request is ${snapshot.core.value.state}`);
+			}
 			return;
 		}
 		let retryAfter: number | undefined;
 		for (const id of ['markReady', 'resolveConflicts', 'addressReviews', 'fixCI', 'merge'] as const) {
 			const option = gitHubPullRequestArtifactOptions.find(option => option.id === id)!;
-			if (!isArtifactOptionEnabled(option, configuration.values[id]) || !this.applicable(id, snapshot, true)) {
+			if (!isArtifactOptionEnabled(option, configuration.values[id])) {
+				continue;
+			}
+			if (!this.applicable(id, snapshot, true)) {
+				decisions.push(`${id}: ${this.notApplicableReason(id, snapshot, true)}`);
 				continue;
 			}
 			if (id === 'addressReviews' || id === 'fixCI' || id === 'resolveConflicts') {
 				if (!this.context.artifact.origin) {
+					decisions.push(`${id}: the chat that recorded the artifact is unknown`);
 					continue;
 				}
-			} else if (id === 'merge' && !await this.unchangedForMerge()) {
-				continue;
+			} else if (id === 'merge') {
+				const blocker = await this.mergeCheckoutBlocker();
+				if (blocker) {
+					decisions.push(`merge: ${blocker}`);
+					continue;
+				}
 			}
 			const removal = id === 'merge' ? getMergeQueueRemoval(snapshot, true) : undefined;
 			if (removal && !this.mayRequeueAutomatically(removal, snapshot.core.value.headSha, runs)) {
+				decisions.push(`merge: not adding it to the merge queue again after its removal (${describeMergeQueueRemoval(removal)})`);
 				continue;
 			}
 			if (!isCurrent()) {
@@ -1386,10 +1560,13 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 				const retryable = !previous.dispatched && (previous.state === 'skipped' || previous.state === 'failed' || previous.state === 'interrupted')
 					|| previous.actionKind === 'prompt' && previous.dispatched && (previous.state === 'completed' || previous.state === 'failed');
 				if (!retryable) {
+					decisions.push(`${id}: run ${previous.id} already ${previous.state}${previous.dispatched ? ' after dispatch' : ''} for this state`);
 					continue;
 				}
-				const delay = previous.updatedAt + (previous.dispatched ? unchangedRepairCooldown : undispatchedRetryDelay) - Date.now();
+				const retryAt = previous.updatedAt + (previous.dispatched ? unchangedRepairCooldown : undispatchedRetryDelay);
+				const delay = retryAt - Date.now();
 				if (delay > 0) {
+					decisions.push(`${id}: retrying run ${previous.id} (${previous.state}) at ${new Date(retryAt).toISOString()}`);
 					retryAfter = Math.min(retryAfter ?? delay, delay);
 					continue;
 				}
@@ -1398,12 +1575,14 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 					return;
 				}
 			}
-			await context.runAutomation({
+			const headSha = snapshot.core.value.headSha;
+			const run = await context.runAutomation({
 				optionId: id, actionId: id, configurationRevision: configuration.revision, occurrenceKey,
 				reason: this.actions.find(action => action.id === id)!.label,
-				input: { headSha: snapshot.core.value.headSha, ...(removal ? { afterMergeQueueRemoval: removal.id } : {}) },
+				input: { headSha, ...(removal ? { afterMergeQueueRemoval: removal.id } : {}) },
 				...(previous ? { retryOf: previous.id } : {}),
 			});
+			decisions.push(`${id}: requested run ${run.id} for head ${headSha}${removal ? ` after its merge queue removal ${removal.id}` : ''}${previous ? ` as a retry of run ${previous.id}` : ''}`);
 			return;
 		}
 		return retryAfter;
@@ -1414,6 +1593,27 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 function hasPresentationData<T>(fragment: FragmentState<T>, headSha?: string): fragment is FragmentState<T> & { readonly value: T } {
 	return fragment.value !== undefined && !fragment.error && (fragment.status === 'ready' || fragment.status === 'loading' || fragment.status === 'stale')
 		&& (headSha === undefined || fragment.headSha === headSha);
+}
+
+/** The review state section: change requests block merging, so they take the place of approvals while any remain. */
+function getReviewsPresentation(reviews: ReturnType<typeof getPullRequestArtifactReviews>): ArtifactSectionPresentation[] {
+	const reviewers = (list: readonly PullRequestReview[]) => list.flatMap(review => review.author ? [review.author.login] : []).join(', ');
+	const { approved, changesRequested } = reviews;
+	if (changesRequested.length) {
+		return [{
+			id: 'reviews', detailsId: 'main', icon: changesRequestedIcon, label: String(changesRequested.length),
+			description: localize('prArtifact.changesRequestedSummary', "Changes requested by {0}.", reviewers(changesRequested)),
+		}];
+	}
+	if (approved.length) {
+		return [{
+			id: 'reviews', detailsId: 'main', icon: approvedIcon, label: String(approved.length),
+			description: approved.length === 1
+				? localize('prArtifact.approvalSummary', "1 approval of the latest commit, by {0}.", reviewers(approved))
+				: localize('prArtifact.approvalsSummary', "{0} approvals of the latest commit, by {1}.", approved.length, reviewers(approved)),
+		}];
+	}
+	return [];
 }
 
 /**
@@ -1442,6 +1642,89 @@ function getMergeQueueRemoval(snapshot: PullRequestSnapshot, authoritative: bool
 /** GitHub does not document a reason for a check timeout, so any reason naming one counts. */
 function isMergeQueueTimeout(reason: string): boolean {
 	return /timed?_?out/i.test(reason);
+}
+
+/**
+ * Whether every fragment that decides merging finished its last read. Every poll reads them again, which makes them
+ * loading or stale, clears a fragment's error until the read fails again, and leaves a fragment that never loaded
+ * without a value, so logs describe only settled state.
+ */
+function isSettledPullRequestSnapshot(snapshot: PullRequestSnapshot): boolean {
+	return pullRequestFragments.every(fragment => snapshot[fragment].status !== 'loading' && snapshot[fragment].status !== 'stale');
+}
+
+/**
+ * The pull request state that decides merging and its merge queue, in English for logs, or `undefined` before it loaded.
+ * It leaves out what changes on every read, such as fragment statuses and the estimated time to merge, so it only changes
+ * when the pull request does.
+ */
+function describePullRequestState(snapshot: PullRequestSnapshot): string | undefined {
+	const core = snapshot.core.value;
+	if (!core) {
+		return undefined;
+	}
+	const parts = [`${core.state}${core.draft ? ' draft' : ''}`, `head=${core.headSha}`, `base=${core.baseRef}@${core.baseSha}`];
+	const mergeability = snapshot.mergeability.value;
+	if (mergeability) {
+		parts.push(
+			`mergeable=${mergeability.mergeable}`,
+			`mergeState=${mergeability.mergeStateStatus ?? 'unknown'}`,
+			`review=${mergeability.reviewDecision ?? 'none'}`,
+			`canMerge=${mergeability.viewerCanMerge}`,
+			`queueRequired=${mergeability.queueRequirementKnown ? mergeability.mergeQueueRequired : 'unknown'}`,
+			`autoMerge=${mergeability.autoMergeEnabled}`,
+			...mergeability.mergeQueueEntryId ? [`queue={${mergeability.mergeQueueEntryState ?? 'unknown state'}${mergeability.mergeQueuePosition !== undefined ? ` at position ${mergeability.mergeQueuePosition}` : ''}, entry ${mergeability.mergeQueueEntryId}}`] : [],
+			...mergeability.mergeQueueRemoval ? [`lastRemoval={${describeMergeQueueRemoval(mergeability.mergeQueueRemoval)}}`] : [],
+			...mergeability.headSha !== core.headSha ? [`mergeabilityHead=${mergeability.headSha}`] : [],
+		);
+	} else {
+		parts.push(`mergeability=${snapshot.mergeability.status}`);
+	}
+	const checks = snapshot.checks.value;
+	if (checks) {
+		const { everyCheck, failed, missing, pending } = classifyRequiredPullRequestChecks(checks);
+		parts.push(
+			`checks=${failed.length ? `failed[${listNames(failed.map(check => check.name))}]` : pending ? 'pending' : 'passed'}`,
+			...missing.length ? [`missingChecks=[${listNames(missing)}]`] : [],
+			...everyCheck ? [`noRequiredChecks${checks.expectedSuitesComplete ? '' : ' suitesIncomplete'}`] : [],
+			...checks.requiredContexts === undefined ? ['requiredChecksUnknown'] : [],
+			...checks.headSha !== core.headSha ? [`checksHead=${checks.headSha}`] : [],
+		);
+	} else {
+		parts.push(`checks=${snapshot.checks.status}`);
+	}
+	const threads = snapshot.reviewThreads.value;
+	if (threads) {
+		parts.push(`unresolvedThreads=${threads.filter(thread => !thread.isResolved).length} (feedback ${getPullRequestArtifactThreads(snapshot).length})`);
+	}
+	const errors = pullRequestFragments.flatMap(fragment => {
+		const error = snapshot[fragment].error;
+		return error ? [`${fragment}: ${error.kind}${error.statusCode !== undefined ? ` ${error.statusCode}` : ''} ${error.message}`] : [];
+	});
+	if (errors.length) {
+		parts.push(`errors=[${errors.join('; ')}]`);
+	}
+	return parts.join(' ');
+}
+
+function describeMergeQueueRemoval(removal: PullRequestMergeQueueRemoval): string {
+	return [
+		removal.reason, `at ${removal.removedAt}`,
+		...removal.removedBy ? [`by ${removal.removedBy}`] : [],
+		...removal.mergeGroupSha ? [`merge group ${removal.mergeGroupSha}`] : [],
+		...removal.failedChecks?.length ? [`failed [${listNames(removal.failedChecks.map(check => check.name))}]`] : [],
+		`event ${removal.id}`,
+	].join(', ');
+}
+
+function listNames(names: readonly string[]): string {
+	return names.length > 10 ? `${names.slice(0, 10).join(', ')}, and ${names.length - 10} more` : names.join(', ');
+}
+
+function describeError(error: unknown): string {
+	return error instanceof GitHubRequestError
+		? `${error.kind}${error.statusCode !== undefined ? ` ${error.statusCode}` : ''}: ${error.message}`
+		: toErrorMessage(error);
 }
 
 /** The compact label, icon and plain-text explanation of a pull request's last removal from its merge queue. */

@@ -30,11 +30,11 @@ suite('SessionsWindowOpenTelemetry', () => {
 
 	test('emits one window session start when initialized', () => {
 		const telemetryService = new TestDataTelemetryService();
-		new SessionsWindowSessionStartTelemetry(AgentsWindowOpenSource.TitleBar, false, telemetryService);
+		new SessionsWindowSessionStartTelemetry(AgentsWindowOpenSource.TitleBar, false, true, telemetryService);
 
 		assert.deepStrictEqual(telemetryService.events, [{
 			name: 'agents/windowSessionStart',
-			data: { sessionStart: true, source: 'titleBar', hasPreviouslyStartedSession: false },
+			data: { sessionStart: true, source: 'titleBar', hasPreviouslyStartedSession: false, hasSessionArgument: true },
 		}]);
 	});
 

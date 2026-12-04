@@ -85,6 +85,8 @@ export const SessionSectionHasRootFolderContext = new RawContextKey<boolean>('se
 export const SessionSectionWorkspaceKindContext = new RawContextKey<'known' | 'folder' | ''>('sessionSection.workspaceKind', '');
 /** Whether a workspace row under the separate Workspaces header lists a workspace on this computer, which an editor window can open. */
 export const SessionSectionWorkspaceIsLocalContext = new RawContextKey<boolean>('sessionSection.workspaceIsLocal', false);
+/** Whether what a section opens in a window is on this computer: its workspace file or folder, else its {@link ISessionSection.rootFolder}. */
+export const SessionSectionOpensLocallyContext = new RawContextKey<boolean>('sessionSection.opensLocally', false);
 export const SessionGroupHasVisibleSessionsContext = new RawContextKey<boolean>('sessionGroup.hasVisibleSessions', false);
 export const SessionGroupIsEmptyContext = new RawContextKey<boolean>('sessionGroup.isEmpty', false);
 export const SessionGroupIsComparisonContext = new RawContextKey<boolean>('sessionGroup.isComparison', false);
@@ -123,8 +125,18 @@ export interface ISessionSection {
 	 * folder.
 	 */
 	readonly rootFolder?: URI;
-	/** The workspace that a workspace row lists while Group by Workspace separates groups and workspaces. */
+	/**
+	 * The local `.code-workspace` file that the session of {@link rootFolder} records as created in, of a workspace section:
+	 * what opening the section opens, rather than the root folder. Unset for a session created for folders alone.
+	 */
+	readonly workspaceFile?: URI;
+	/** The workspace that a section of Group by Workspace lists: a row under the separate Workspaces header, or a section whose sessions are all in it. */
 	readonly workspace?: ISessionSectionWorkspace;
+	/**
+	 * The user's workspaces that a workspace row without sessions lists under its label while Group by Workspace keeps
+	 * groups and workspaces together: several when their names are the same. New sessions of the row start in one of them.
+	 */
+	readonly listedWorkspaces?: readonly URI[];
 }
 
 /** A workspace that a section lists: its `.code-workspace` file, or the folder a standalone workspace is. */
@@ -211,6 +223,9 @@ export class SessionChatItem {
 }
 
 export type ISessionChatItem = SessionChatItem;
+
+/** Where a comparison participant session sits in its group's connector line. */
+export type SessionGroupConnectorPosition = 'middle' | 'last';
 
 export type SessionListItem = ISession | SessionChatItem | ISessionSection | ISessionGroupItem | ISessionShowMore | ISessionPlaceholder | IPendingSessionItem;
 

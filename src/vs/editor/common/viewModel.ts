@@ -148,6 +148,11 @@ export interface IViewLayout {
 	getVerticalOffsetForLineNumber(lineNumber: number, includeViewZones?: boolean): number;
 	getVerticalOffsetAfterLineNumber(lineNumber: number, includeViewZones?: boolean): number;
 	getLineHeightForLineNumber(lineNumber: number): number;
+	/**
+	 * The lines with a custom height (`lineHeight` decorations and font
+	 * tokens), in order. The same array is returned until the heights change.
+	 */
+	getCustomLineHeights(): readonly { readonly lineNumber: number; readonly height: number }[];
 	getWhitespaceAtVerticalOffset(verticalOffset: number): IViewWhitespaceViewportData | null;
 
 	/**

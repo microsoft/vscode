@@ -97,8 +97,6 @@ async function webviewPreloads(ctx: PreloadContext) {
 	// with aux windows. This code is running from within an `iframe`
 	// where there is only one `window` object anyway.
 
-	const userAgent = navigator.userAgent;
-	const isChrome = (userAgent.indexOf('Chrome') >= 0);
 	const textEncoder = new TextEncoder();
 	const textDecoder = new TextDecoder();
 
@@ -589,84 +587,90 @@ async function webviewPreloads(ctx: PreloadContext) {
 		}
 	};
 
-	let previousDelta: number | undefined;
-	let scrollTimeout: Timeout | undefined;
-	let scrolledElement: Element | undefined;
-	let lastTimeScrolled: number | undefined;
-	function flagRecentlyScrolled(node: Element, deltaY?: number) {
-		scrolledElement = node;
-		if (deltaY === undefined) {
-			lastTimeScrolled = Date.now();
-			previousDelta = undefined;
-			node.setAttribute('recentlyScrolled', 'true');
-			clearTimeout(scrollTimeout);
-			scrollTimeout = setTimeout(() => { scrolledElement?.removeAttribute('recentlyScrolled'); }, 300);
-			return true;
+	const RECENT_SCROLL_TIMEOUT_MS = 300;
+	const INERTIA_DETECTION_DELAY_MS = 400;
+	const INERTIA_TAIL_TIMEOUT_MS = 50;
+	const NEW_SCROLL_DELTA_THRESHOLD = 8;
+	const SUBPIXEL_SCROLL_TOLERANCE = 2;
+
+	let recentScroll: { element: Element; lastScrolledAt: number; previousDelta: number | undefined; timeout: Timeout } | undefined;
+
+	function clearRecentScroll(): void {
+		if (recentScroll) {
+			clearTimeout(recentScroll.timeout);
+			recentScroll = undefined;
 		}
-
-		if (node.hasAttribute('recentlyScrolled')) {
-			if (lastTimeScrolled && Date.now() - lastTimeScrolled > 400) {
-				// it has been a while since we actually scrolled
-				// if scroll velocity increases significantly, it's likely a new scroll event
-				if (!!previousDelta && deltaY < 0 && deltaY < previousDelta - 8) {
-					clearTimeout(scrollTimeout);
-					scrolledElement?.removeAttribute('recentlyScrolled');
-					return false;
-				} else if (!!previousDelta && deltaY > 0 && deltaY > previousDelta + 8) {
-					clearTimeout(scrollTimeout);
-					scrolledElement?.removeAttribute('recentlyScrolled');
-					return false;
-				}
-
-				// the tail end of a smooth scrolling event (from a trackpad) can go on for a while
-				// so keep swallowing it, but we can shorten the timeout since the events occur rapidly
-				clearTimeout(scrollTimeout);
-				scrollTimeout = setTimeout(() => { scrolledElement?.removeAttribute('recentlyScrolled'); }, 50);
-			} else {
-				clearTimeout(scrollTimeout);
-				scrollTimeout = setTimeout(() => { scrolledElement?.removeAttribute('recentlyScrolled'); }, 300);
-			}
-
-			previousDelta = deltaY;
-			return true;
-		}
-
-		return false;
 	}
 
-	function eventTargetShouldHandleScroll(event: WheelEvent) {
+	function rescheduleRecentScrollClear(delayMs: number): void {
+		if (recentScroll) {
+			clearTimeout(recentScroll.timeout);
+			recentScroll.timeout = setTimeout(clearRecentScroll, delayMs);
+		}
+	}
+
+	function markRecentlyScrolled(node: Element): void {
+		clearRecentScroll();
+		recentScroll = {
+			element: node,
+			lastScrolledAt: Date.now(),
+			previousDelta: undefined,
+			timeout: setTimeout(clearRecentScroll, RECENT_SCROLL_TIMEOUT_MS)
+		};
+	}
+
+	function isNewScrollGesture(previousDelta: number, deltaY: number): boolean {
+		return (deltaY < 0 && deltaY < previousDelta - NEW_SCROLL_DELTA_THRESHOLD)
+			|| (deltaY > 0 && deltaY > previousDelta + NEW_SCROLL_DELTA_THRESHOLD);
+	}
+
+	function trySwallowRecentScroll(node: Element, deltaY: number): boolean {
+		if (recentScroll?.element !== node) {
+			return false;
+		}
+
+		if (Date.now() - recentScroll.lastScrolledAt > INERTIA_DETECTION_DELAY_MS) {
+			if (recentScroll.previousDelta !== undefined && isNewScrollGesture(recentScroll.previousDelta, deltaY)) {
+				clearRecentScroll();
+				return false;
+			}
+			// Trackpad inertia tails emit rapidly, so shorten the timeout once past the initial window.
+			rescheduleRecentScrollClear(INERTIA_TAIL_TIMEOUT_MS);
+		} else {
+			rescheduleRecentScrollClear(RECENT_SCROLL_TIMEOUT_MS);
+		}
+
+		// Trackpads can emit deltaY === 0 mid-inertia (#208920); keep the last non-zero velocity baseline.
+		if (deltaY !== 0) {
+			recentScroll.previousDelta = deltaY;
+		}
+		return true;
+	}
+
+	function hasScrollableOverflowY(node: Element): boolean {
+		const overflowY = window.getComputedStyle(node).overflowY;
+		return overflowY !== 'hidden' && overflowY !== 'visible' && overflowY !== 'clip';
+	}
+
+	function tryHandleScrollInTarget(event: WheelEvent): boolean {
 		for (let node = event.target as Node | null; node; node = node.parentNode) {
 			if (!(node instanceof Element) || node.id === 'container' || node.classList.contains('cell_container') || node.classList.contains('markup') || node.classList.contains('output_container')) {
 				return false;
 			}
 
-			// scroll up
-			if (event.deltaY < 0 && node.scrollTop > 0) {
-				// there is still some content to scroll
-				flagRecentlyScrolled(node);
+			// Keep hasScrollableOverflowY last so getComputedStyle only runs when geometric scroll room exists.
+			if (event.deltaY < 0 && node.scrollTop > 0 && hasScrollableOverflowY(node)) {
+				markRecentlyScrolled(node);
 				return true;
 			}
 
-			// scroll down
-			if (event.deltaY > 0 && node.scrollTop + node.clientHeight < node.scrollHeight) {
-				// per https://developer.mozilla.org/en-US/docs/Web/API/Element/scrollHeight
-				// scrollTop is not rounded but scrollHeight and clientHeight are
-				// so we need to check if the difference is less than some threshold
-				if (node.scrollHeight - node.scrollTop - node.clientHeight < 2) {
-					continue;
-				}
-
-				// if the node is not scrollable, we can continue. We don't check the computed style always as it's expensive
-				const overflowY = window.getComputedStyle(node).overflowY;
-				if (overflowY === 'hidden' || overflowY === 'visible') {
-					continue;
-				}
-
-				flagRecentlyScrolled(node);
+			// scrollTop is unrounded while scrollHeight/clientHeight are integers, so require >= 2px remaining.
+			if (event.deltaY > 0 && node.scrollHeight - node.scrollTop - node.clientHeight >= SUBPIXEL_SCROLL_TOLERANCE && hasScrollableOverflowY(node)) {
+				markRecentlyScrolled(node);
 				return true;
 			}
 
-			if (flagRecentlyScrolled(node, event.deltaY)) {
+			if (trySwallowRecentScroll(node, event.deltaY)) {
 				return true;
 			}
 		}
@@ -675,19 +679,22 @@ async function webviewPreloads(ctx: PreloadContext) {
 	}
 
 	const handleWheel = (event: WheelEvent & { wheelDeltaX?: number; wheelDeltaY?: number; wheelDelta?: number }) => {
-		if (event.defaultPrevented || eventTargetShouldHandleScroll(event)) {
+		if (event.defaultPrevented) {
 			return;
 		}
+		if (tryHandleScrollInTarget(event)) {
+			return;
+		}
+		clearRecentScroll();
 		postNotebookMessage<webviewMessages.IWheelMessage>('did-scroll-wheel', {
 			payload: {
 				deltaMode: event.deltaMode,
 				deltaX: event.deltaX,
 				deltaY: event.deltaY,
 				deltaZ: event.deltaZ,
-				// Refs https://github.com/microsoft/vscode/issues/146403#issuecomment-1854538928
-				wheelDelta: event.wheelDelta && isChrome ? (event.wheelDelta / window.devicePixelRatio) : event.wheelDelta,
-				wheelDeltaX: event.wheelDeltaX && isChrome ? (event.wheelDeltaX / window.devicePixelRatio) : event.wheelDeltaX,
-				wheelDeltaY: event.wheelDeltaY && isChrome ? (event.wheelDeltaY / window.devicePixelRatio) : event.wheelDeltaY,
+				wheelDelta: event.wheelDelta,
+				wheelDeltaX: event.wheelDeltaX,
+				wheelDeltaY: event.wheelDeltaY,
 				detail: event.detail,
 				shiftKey: event.shiftKey,
 				type: event.type

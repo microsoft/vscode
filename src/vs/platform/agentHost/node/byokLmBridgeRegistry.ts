@@ -3,9 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { disposableTimeout } from '../../../base/common/async.js';
+import { CancellationToken } from '../../../base/common/cancellation.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
-import { IByokLmBridgeConnection, IByokLmModelInfo } from '../common/agentHostByokLm.js';
+import { getByokLmAgentModelId, IByokLmBridgeConnection, IByokLmModelInfo } from '../common/agentHostByokLm.js';
 
 export const IByokLmBridgeRegistry = createDecorator<IByokLmBridgeRegistry>('byokLmBridgeRegistry');
 
@@ -49,6 +51,18 @@ export interface IByokLmBridgeRegistry {
 	 * All serving windows expose the same models, so any one is a valid target.
 	 */
 	getServingConnection(): IByokLmBridgeConnection | undefined;
+
+	/**
+	 * Waits for the serving window to list the model with the agent model id
+	 * `agentModelId` (see `getByokLmAgentModelId`). Resolves `true` once it does,
+	 * and `false` when it does not within `timeoutMs` or `token` is cancelled.
+	 *
+	 * A renderer reports its BYOK models only once its extensions registered
+	 * them, well after it connects, and an empty snapshot does not tell "none
+	 * configured" from "not loaded yet" — so a caller that needs one specific
+	 * model waits for that model rather than for the first snapshot.
+	 */
+	whenModelAvailable(agentModelId: string, timeoutMs: number, token: CancellationToken): Promise<boolean>;
 
 	/**
 	 * Subscribe to changes in the set of registered connections (a renderer
@@ -133,6 +147,30 @@ export class ByokLmBridgeRegistry implements IByokLmBridgeRegistry {
 		return this._servingEntry()?.connection;
 	}
 
+	whenModelAvailable(agentModelId: string, timeoutMs: number, token: CancellationToken): Promise<boolean> {
+		const isAvailable = () => this.getModels().some(model => getByokLmAgentModelId(model) === agentModelId);
+		if (isAvailable()) {
+			return Promise.resolve(true);
+		}
+		if (token.isCancellationRequested) {
+			return Promise.resolve(false);
+		}
+		return new Promise<boolean>(resolve => {
+			const store = new DisposableStore();
+			const settle = (available: boolean) => {
+				store.dispose();
+				resolve(available);
+			};
+			store.add(this.onDidChangeModels(() => {
+				if (isAvailable()) {
+					settle(true);
+				}
+			}));
+			store.add(token.onCancellationRequested(() => settle(false)));
+			disposableTimeout(() => settle(false), timeoutMs, store);
+		});
+	}
+
 	/**
 	 * A serving connection (`models` defined), preferring one whose model set is
 	 * non-empty. All serving windows expose the same models, so any populated one
@@ -198,6 +236,10 @@ export class NullByokLmBridgeRegistry implements IByokLmBridgeRegistry {
 
 	getServingConnection(): IByokLmBridgeConnection | undefined {
 		return undefined;
+	}
+
+	whenModelAvailable(): Promise<boolean> {
+		return Promise.resolve(false);
 	}
 
 	onDidChangeModels(): IDisposable {

@@ -1798,7 +1798,7 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 
 		const state = await changesetState(buildCompareTurnsChangesetUri(sessionUri, 'turn-same', 'turn-same'));
 		assert.deepStrictEqual({ status: state.status, files: state.files }, { status: 'ready', files: [] });
-	}, false);
+	});
 
 	conformanceTest(context, 'comparing two turns reports the changes between their checkpoints', async function () {
 		const workspace = createGitWorkspace('ahp-compare-turns-edit-');

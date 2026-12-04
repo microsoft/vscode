@@ -775,6 +775,7 @@ suite('aiCustomizationListWidget', () => {
 				whenSectionLoaded: async () => { },
 				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
 			});
+
 			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
 			document.body.appendChild(widget.element);
 			disposables.add(toDisposable(() => widget.element.remove()));
@@ -807,6 +808,58 @@ suite('aiCustomizationListWidget', () => {
 				command: 'npm run lint',
 				commandDisplay: '',
 				pathDisplay: 'none',
+			});
+		});
+
+		test('hook rows explain disabled parent plugins and clear the label when re-enabled', async () => {
+			const normalizer = new AICustomizationItemNormalizer(instaService.get(ILabelService), new class extends mock<IProductService>() { }());
+			const plugin = { id: 'guard', name: 'Guard', uri: 'file:///plugins/guard' };
+			const hook: ICustomizationItem = {
+				uri: URI.file('/plugins/guard/hooks.json'),
+				type: PromptsType.hook,
+				name: 'Pre Tool Use',
+				source: PromptsStorage.plugin,
+				enabled: false,
+				disabledReason: { source: 'plugin', plugin },
+				pluginUri: URI.parse(plugin.uri),
+				extensionId: undefined,
+				badge: 'Existing badge',
+			};
+			const items = observableValue<readonly IAICustomizationListItem[]>('hooks', [normalizer.normalizeItem(hook, PromptsType.hook)]);
+			instaService.stub(IAICustomizationItemsModel, {
+				getItems: () => items,
+				getCount: () => observableValue('test', 1),
+				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
+				whenSectionLoaded: async () => { },
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+			});
+			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
+			document.body.appendChild(widget.element);
+			disposables.add(toDisposable(() => widget.element.remove()));
+			setLayoutHeights(widget, 500);
+			await widget.setSection(AICustomizationManagementSection.Hooks);
+			widget.layout(800, 500);
+
+			const readRow = () => {
+				const row = widget.element.querySelector('.ai-customization-list-item');
+				const label = row?.querySelector<HTMLElement>('.item-disabled-label');
+				return {
+					label: label?.textContent,
+					display: label?.style.display,
+					badge: row?.querySelector('.item-badge')?.textContent,
+					aria: getCustomizationItemAriaLabel(items.get()[0], 'Plugin: Guard'),
+				};
+			};
+			const disabled = readRow();
+			items.set([normalizer.normalizeItem({ ...hook, enabled: true, disabledReason: undefined }, PromptsType.hook)], undefined);
+			const enabled = readRow();
+			items.set([normalizer.normalizeItem({ ...hook, disabledReason: undefined }, PromptsType.hook)], undefined);
+
+			assert.deepStrictEqual({ disabled, enabled, individuallyDisabled: readRow() }, {
+				disabled: { label: 'Disabled (Plugin)', display: '', badge: 'Existing badge', aria: 'Pre Tool Use. Plugin: Guard, Disabled because its plugin is disabled' },
+				enabled: { label: '', display: 'none', badge: 'Existing badge', aria: 'Pre Tool Use. Plugin: Guard' },
+				individuallyDisabled: { label: '', display: 'none', badge: 'Existing badge', aria: 'Pre Tool Use. Plugin: Guard, disabled' },
 			});
 		});
 

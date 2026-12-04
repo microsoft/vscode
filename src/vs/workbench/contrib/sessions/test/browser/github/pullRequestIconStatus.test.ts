@@ -204,7 +204,7 @@ suite('Pull request presentation state', () => {
 	test('presents a closed draft pull request as closed', () => {
 		const livePullRequest: IGitHubPullRequest = {
 			number: 42, title: 'Closed draft', body: '', state: GitHubPullRequestState.Closed,
-			author: { login: 'author', avatarUrl: '' }, headRef: 'feature', headSha: 'head', baseRef: 'main',
+			author: { login: 'author', avatarUrl: '' }, headRef: 'feature', headSha: 'head', baseRef: 'main', baseSha: 'base',
 			isDraft: true, createdAt: '', updatedAt: '', mergedAt: undefined, mergeable: undefined, mergeableState: 'unknown',
 		};
 		const service = new class extends mock<IGitHubService>() {

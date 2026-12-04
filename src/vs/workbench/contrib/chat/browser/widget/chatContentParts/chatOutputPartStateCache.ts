@@ -13,6 +13,8 @@ export interface IOutputPartState {
 	height: number;
 	webviewState?: string;
 	showingSource?: boolean;
+	/** Set while the height no longer follows the content, because the content kept changing it. The hold applies at that chat width only, and only while the hash still matches everything else that the content is laid out from, such as its text and font. */
+	heightHold?: { readonly width: number; readonly layoutHash: number };
 }
 
 export const IChatOutputPartStateCache = createDecorator<IChatOutputPartStateCache>('IChatOutputPartStateCache');
@@ -70,6 +72,7 @@ export class ChatOutputPartStateCache implements IChatOutputPartStateCache {
 						height: state.height,
 						webviewState: typeof state.webviewState === 'string' ? state.webviewState : undefined,
 						showingSource: typeof state.showingSource === 'boolean' ? state.showingSource : undefined,
+						heightHold: typeof state.heightHold?.width === 'number' && typeof state.heightHold.layoutHash === 'number' ? { width: state.heightHold.width, layoutHash: state.heightHold.layoutHash } : undefined,
 					});
 				}
 			}

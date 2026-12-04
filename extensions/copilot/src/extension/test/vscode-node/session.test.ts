@@ -19,7 +19,7 @@ const PUBLIC_GITHUB_AUTHORIZATION_SERVER = Uri.parse('https://github.com/login/o
 
 suite('Session tests', function () {
 	const testingServiceCollection = createExtensionTestingServices();
-	testingServiceCollection.define(ITelemetryUserConfig, new SyncDescriptor(TelemetryUserConfigImpl, ['test', false]));
+	testingServiceCollection.define(ITelemetryUserConfig, new SyncDescriptor(TelemetryUserConfigImpl, ['test']));
 	const accessor = testingServiceCollection.createTestingAccessor();
 
 	let sandbox: sinon.SinonSandbox;

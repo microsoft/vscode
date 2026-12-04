@@ -1,0 +1,961 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { Emitter } from '../../../../../base/common/event.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../../platform/storage/common/storage.js';
+import { IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
+import { IPaneComposite } from '../../../../common/panecomposite.js';
+import { EditorGroupLayout, GroupOrientation, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
+import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
+import { IPartsLayoutState, IWorkbenchLayoutService, Position } from '../../../../services/layout/browser/layoutService.js';
+import { IPaneCompositePartService, IPinnedViewContainerState } from '../../../../services/panecomposite/browser/panecomposite.js';
+import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
+import { NAMED_LAYOUTS_ENABLED_SETTING } from '../../browser/namedLayouts.js';
+import { NamedLayoutsService, shareProfilePinnedViewContainersUnlessNamedLayoutActive } from '../../browser/namedLayoutsService.js';
+
+suite('NamedLayoutsService', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const LAYOUT_STORAGE_KEY_PREFIX = 'workbench.namedLayouts.layout.';
+
+	function partsState(sideBarVisible: boolean, panelPosition: Position, viewContainerId = 'workbench.view.explorer'): IPartsLayoutState {
+		return {
+			sideBar: { visible: sideBarVisible, size: 300, viewContainerId },
+			panel: { visible: true, size: 250, position: panelPosition, maximized: false },
+			auxiliaryBar: { visible: false, size: 300, maximized: false }
+		};
+	}
+
+	const singleGroup: EditorGroupLayout = { orientation: GroupOrientation.HORIZONTAL, groups: [{ size: 1 }] };
+	const twoGroups: EditorGroupLayout = { orientation: GroupOrientation.HORIZONTAL, groups: [{ size: 0.5 }, { size: 0.5 }] };
+	const threeGroups: EditorGroupLayout = { orientation: GroupOrientation.HORIZONTAL, groups: [{ size: 0.3333 }, { size: 0.3333 }, { size: 0.3333 }] };
+
+	const explorer: IPinnedViewContainerState = { id: 'workbench.view.explorer', pinned: true };
+	const search: IPinnedViewContainerState = { id: 'workbench.view.search', pinned: true };
+	const gitlens: IPinnedViewContainerState = { id: 'gitlens', pinned: true };
+
+	/** The pinned view containers of the profile, which a layout stores when the window does not change them. */
+	const profilePinned = {
+		sideBarPinnedViewContainers: [explorer, search],
+		panelPinnedViewContainers: [{ id: 'terminal', pinned: true }],
+		auxiliaryBarPinnedViewContainers: [],
+	};
+
+	function defaultLayoutState(storageService: TestStorageService): { editorGroups?: EditorGroupLayout } | null {
+		return JSON.parse(storageService.get('workbench.namedLayouts.defaultLayout', StorageScope.WORKSPACE) ?? 'null');
+	}
+
+	/**
+	 * A window whose parts and editor groups show what was applied last, and whose Zen mode hides the parts until it ends.
+	 * A part keeps the view container that it shows when what applies has none that the window has. Applying editor groups
+	 * restores a maximized panel, as it activates an editor group. A maximized editor group reports the size of all groups
+	 * together, as the grid does. The bars of the parts show the pinned view containers of the window while it has its own,
+	 * and else those of the profile. With `restore`, the window starts with that layout active, as stored, and with the
+	 * arrangement that it restores itself. With `defaultLayout`, the stored state of the default layout. With
+	 * `missingViewContainers`, the view containers that the window does not have. With `disabled`, named layouts are
+	 * disabled, and with `sideBarWindowPinned`, the window has its own pinned view containers of the side bar, as stored
+	 * for its workspace. With `otherViewContainers`, registered view containers that the pinned view containers of the bars do not
+	 * have, which a bar adds, pinned, to those that the window gets. The layout service reports the window restored, including its
+	 * editors, once `whenRestored` resolves.
+	 */
+	function createWindow(restore?: { layout: Record<string, unknown>; defaultLayout?: Record<string, unknown>; zenMode?: boolean; groupMaximized?: boolean; parts?: IPartsLayoutState; editorGroups?: EditorGroupLayout; missingViewContainers?: string[]; disabled?: boolean; sideBarWindowPinned?: IPinnedViewContainerState[]; otherViewContainers?: string[]; whenRestored?: Promise<void> }) {
+		const storageService = store.add(new TestStorageService());
+		const configurationService = new TestConfigurationService({ [NAMED_LAYOUTS_ENABLED_SETTING]: !restore?.disabled });
+		const onDidChangeZenMode = store.add(new Emitter<boolean>());
+		const onDidChangeGroupMaximized = store.add(new Emitter<boolean>());
+		const onDidChangeViewContainers = store.add(new Emitter<{ added: { container: ViewContainer; location: ViewContainerLocation }[]; removed: { container: ViewContainer; location: ViewContainerLocation }[] }>());
+		const window = {
+			parts: restore?.parts ?? partsState(true, Position.BOTTOM),
+			partsApplied: 0,
+			missingViewContainers: new Set(restore?.missingViewContainers),
+			/** The parts of the view containers that are not in the primary side bar. */
+			viewContainerLocations: new Map<string, ViewContainerLocation>([['terminal', ViewContainerLocation.Panel]]),
+			/** Registered view containers that the pinned view containers of the bars do not have. */
+			otherViewContainers: new Set(restore?.otherViewContainers),
+			profilePinned: new Map<ViewContainerLocation, readonly IPinnedViewContainerState[]>([
+				[ViewContainerLocation.Sidebar, profilePinned.sideBarPinnedViewContainers],
+				[ViewContainerLocation.Panel, profilePinned.panelPinnedViewContainers],
+				[ViewContainerLocation.AuxiliaryBar, profilePinned.auxiliaryBarPinnedViewContainers],
+			]),
+			windowPinned: new Map<ViewContainerLocation, readonly IPinnedViewContainerState[]>(restore?.sideBarWindowPinned ? [[ViewContainerLocation.Sidebar, restore.sideBarWindowPinned]] : []),
+			editorGroups: restore?.editorGroups ?? singleGroup,
+			editorGroupsApplied: 0,
+			/** Whether an editor refuses to move, so that a layout with fewer editor groups does not apply. */
+			editorMoveVetoed: false,
+			zenMode: false,
+			partsBeforeZenMode: undefined as IPartsLayoutState | undefined,
+			groupMaximized: false,
+		};
+
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IStorageService, storageService);
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IExtensionService, { whenInstalledExtensionsRegistered: () => Promise.resolve(true) });
+		const getViewContainerLocation = (id: string) => window.viewContainerLocations.get(id) ?? ViewContainerLocation.Sidebar;
+		instantiationService.stub(IViewDescriptorService, {
+			getViewContainerById: (id: string) => window.missingViewContainers.has(id) ? null : upcastPartial<ViewContainer>({ id }),
+			getViewContainerLocation: (viewContainer: ViewContainer) => getViewContainerLocation(viewContainer.id),
+			onDidChangeViewContainers: onDidChangeViewContainers.event,
+		});
+		const getPinned = (location: ViewContainerLocation) => window.windowPinned.get(location) ?? window.profilePinned.get(location)!;
+		const onDidChangePinnedViewContainers = store.add(new Emitter<ViewContainerLocation>());
+		/** Changes the pinned view containers that a bar shows, which are the window's own while it has them, as the bar or another window of the profile does. */
+		const setPinned = (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[]) => {
+			(window.windowPinned.has(location) ? window.windowPinned : window.profilePinned).set(location, pinned);
+			onDidChangePinnedViewContainers.fire(location);
+		};
+		const onDidPaneCompositeClose = store.add(new Emitter<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>());
+		instantiationService.stub(IPaneCompositePartService, {
+			getPinnedViewContainers: (location: ViewContainerLocation) => [...getPinned(location)],
+			setWindowPinnedViewContainers: (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[] | undefined) => {
+				if (pinned) {
+					// The bar adds the registered view containers that they do not have, pinned, and stores them
+					const added = [...window.otherViewContainers].filter(id => !window.missingViewContainers.has(id) && getViewContainerLocation(id) === location && !pinned.some(viewContainer => viewContainer.id === id));
+					window.windowPinned.set(location, [...pinned, ...added.map(id => ({ id, pinned: true }))]);
+				} else {
+					window.windowPinned.delete(location);
+				}
+				onDidChangePinnedViewContainers.fire(location);
+			},
+			onDidPaneCompositeClose: onDidPaneCompositeClose.event,
+			onDidChangePinnedViewContainers: onDidChangePinnedViewContainers.event,
+		});
+		/** Enables or disables named layouts, as the user does in the settings. */
+		const setEnabled = async (enabled: boolean) => {
+			await configurationService.setUserConfiguration(NAMED_LAYOUTS_ENABLED_SETTING, enabled);
+			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === NAMED_LAYOUTS_ENABLED_SETTING }));
+		};
+		const toggleZenMode = () => {
+			if (window.zenMode) {
+				window.parts = window.partsBeforeZenMode!;
+			} else {
+				window.partsBeforeZenMode = window.parts;
+				window.parts = { ...window.parts, sideBar: { ...window.parts.sideBar, visible: false }, panel: { ...window.parts.panel, visible: false } };
+			}
+			window.zenMode = !window.zenMode;
+			onDidChangeZenMode.fire(window.zenMode);
+		};
+		const showViewContainer = <T extends { readonly viewContainerId?: string }>(part: T, current: T): T => {
+			if (part.viewContainerId && !window.missingViewContainers.has(part.viewContainerId)) {
+				return part;
+			}
+			const { viewContainerId: _viewContainerId, ...rest } = part;
+			return { ...rest, ...(current.viewContainerId ? { viewContainerId: current.viewContainerId } : {}) } as T;
+		};
+		instantiationService.stub(IWorkbenchLayoutService, {
+			whenRestored: restore?.whenRestored ?? Promise.resolve(),
+			getPartsLayoutState: () => window.parts,
+			applyPartsLayoutState: (state: IPartsLayoutState) => {
+				window.parts = {
+					sideBar: showViewContainer(state.sideBar, window.parts.sideBar),
+					panel: showViewContainer(state.panel, window.parts.panel),
+					auxiliaryBar: showViewContainer(state.auxiliaryBar, window.parts.auxiliaryBar),
+				};
+				window.partsApplied++;
+			},
+			toggleZenMode,
+			isZenModeActive: () => window.zenMode,
+			onDidChangeZenMode: onDidChangeZenMode.event,
+		});
+		const toggleMaximizeGroup = () => {
+			window.groupMaximized = !window.groupMaximized;
+			onDidChangeGroupMaximized.fire(window.groupMaximized);
+		};
+		instantiationService.stub(IEditorGroupsService, {
+			mainPart: upcastPartial<IEditorPart>({
+				getLayout: () => {
+					if (!window.groupMaximized) {
+						return window.editorGroups;
+					}
+					const allGroups = window.editorGroups.groups.reduce((sum, group) => sum + (group.size ?? 0), 0);
+					return { ...window.editorGroups, groups: window.editorGroups.groups.map((group, index) => index === 0 ? { ...group, size: allGroups } : group) };
+				},
+				applyLayout: (layout: EditorGroupLayout) => {
+					if (window.editorMoveVetoed && layout.groups.length < window.editorGroups.groups.length) {
+						return false;
+					}
+					window.editorGroups = layout;
+					window.editorGroupsApplied++;
+					window.groupMaximized = false;
+					window.parts = { ...window.parts, panel: { ...window.parts.panel, maximized: false } };
+					return true;
+				},
+				hasMaximizedGroup: () => window.groupMaximized,
+				toggleMaximizeGroup,
+				onDidChangeGroupMaximized: onDidChangeGroupMaximized.event,
+			})
+		});
+
+		/** The stored layouts, each with its name and the parts that are stored for it. */
+		const storedLayouts = () => {
+			const layouts = new Map<string, Record<string, unknown>>();
+			for (const key of storageService.keys(StorageScope.APPLICATION).filter(key => key.startsWith(LAYOUT_STORAGE_KEY_PREFIX)).sort()) {
+				const { id, part } = /^(?<id>.+)\.(?<part>\w+)$/.exec(key.slice(LAYOUT_STORAGE_KEY_PREFIX.length))!.groups!;
+				const value = storageService.get(key, StorageScope.APPLICATION)!;
+				layouts.set(id, { ...layouts.get(id), [part]: part === 'name' ? value : JSON.parse(value) });
+			}
+			return [...layouts.values()];
+		};
+		/** Stores a part as another window does. A string is stored as it is, so that it can be JSON that does not parse into what it says. */
+		const storeFromOtherWindow = (id: string, part: string, value: unknown) => storageService.store(`${LAYOUT_STORAGE_KEY_PREFIX}${id}.${part}`, typeof value === 'string' ? value : JSON.stringify(value), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
+		/** Removes a layout as another window does, which removes its name first. */
+		const removeFromOtherWindow = (id: string) => {
+			const keys = storageService.keys(StorageScope.APPLICATION).filter(key => key.startsWith(`${LAYOUT_STORAGE_KEY_PREFIX}${id}.`));
+			for (const key of keys.sort((a, b) => Number(b.endsWith('.name')) - Number(a.endsWith('.name')))) {
+				storageService.remove(key, StorageScope.APPLICATION, true);
+			}
+		};
+		/**
+		 * Removes a view container of a part, as an extension is uninstalled or the profile switches. A part that shows it closes it, and
+		 * opens the fallback in its place, or hides without one. Its bar unpins it, then drops it. All before the window learns of the removal,
+		 * as the views service, the part and the bar do.
+		 */
+		const removeViewContainer = (id: string, location: ViewContainerLocation, fallback?: string) => {
+			window.missingViewContainers.add(id);
+			const remove = <T extends { readonly visible: boolean; readonly viewContainerId?: string; readonly maximized?: boolean }>(part: T): T => {
+				if (!part.visible || part.viewContainerId !== id) {
+					return part;
+				}
+				onDidPaneCompositeClose.fire({ composite: upcastPartial<IPaneComposite>({ getId: () => id }), viewContainerLocation: location });
+				return fallback ? { ...part, viewContainerId: fallback } : { ...part, visible: false, ...(part.maximized !== undefined ? { maximized: false } : {}) };
+			};
+			const { sideBar, panel, auxiliaryBar } = window.parts;
+			window.parts = location === ViewContainerLocation.Sidebar ? { ...window.parts, sideBar: remove(sideBar) } : location === ViewContainerLocation.Panel ? { ...window.parts, panel: remove(panel) } : { ...window.parts, auxiliaryBar: remove(auxiliaryBar) };
+			dropFromBar(id, location);
+			onDidChangeViewContainers.fire({ added: [], removed: [{ container: upcastPartial<ViewContainer>({ id }), location }] });
+		};
+		/** Drops a view container from the bar of a part, which unpins it first, storing each, as the bar does. */
+		const dropFromBar = (id: string, location: ViewContainerLocation) => {
+			if (getPinned(location).some(viewContainer => viewContainer.id === id && viewContainer.pinned)) {
+				setPinned(location, getPinned(location).map(viewContainer => viewContainer.id === id ? { ...viewContainer, pinned: false } : viewContainer));
+			}
+			setPinned(location, getPinned(location).filter(viewContainer => viewContainer.id !== id));
+		};
+		/**
+		 * Adds a view container to the bar of a part, as an extension is installed: the bar pins it last, before the window learns of it,
+		 * or with `storedLater`, after, as a bar that was created again after the window listens after it.
+		 */
+		const addViewContainer = (id: string, location: ViewContainerLocation, storedLater = false) => {
+			window.missingViewContainers.delete(id);
+			if (location !== ViewContainerLocation.Sidebar) {
+				window.viewContainerLocations.set(id, location);
+			}
+			const pin = () => setPinned(location, [...getPinned(location), { id, pinned: true }]);
+			if (!storedLater) {
+				pin();
+			}
+			onDidChangeViewContainers.fire({ added: [{ container: upcastPartial<ViewContainer>({ id }), location }], removed: [] });
+			if (storedLater) {
+				pin();
+			}
+		};
+
+		if (restore) {
+			storageService.store('workbench.namedLayouts.activeLayout', 'restored', StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			if (restore.defaultLayout) {
+				storageService.store('workbench.namedLayouts.defaultLayout', JSON.stringify(restore.defaultLayout), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			}
+			for (const [part, value] of Object.entries(restore.layout)) {
+				storeFromOtherWindow('restored', part, value);
+			}
+			if (restore.zenMode) {
+				toggleZenMode();
+			}
+			if (restore.groupMaximized) {
+				toggleMaximizeGroup();
+			}
+		}
+
+		const service = store.add(instantiationService.createInstance(NamedLayoutsService));
+
+		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeViewContainer, addViewContainer, dropFromBar, getPinned, setPinned, setEnabled };
+	}
+
+	/** Collects the keys of the layouts that this window writes. */
+	function trackWrites(storageService: TestStorageService): string[] {
+		const written: string[] = [];
+		const listenerStore = store.add(new DisposableStore());
+		listenerStore.add(storageService.onDidChangeValue(StorageScope.APPLICATION, undefined, listenerStore)(e => {
+			if (!e.external) {
+				written.push(e.key.slice(LAYOUT_STORAGE_KEY_PREFIX.length));
+			}
+		}));
+		return written;
+	}
+
+	test('creating a layout makes it the active layout, and switching saves the layout that was active and applies the other one, also the default layout', async () => {
+		const { service, window, storageService, storedLayouts } = createWindow();
+
+		const debug = (await service.createLayout('  Debug  '))!;
+		window.parts = partsState(false, Position.RIGHT, 'workbench.view.debug');
+		window.editorGroups = { orientation: GroupOrientation.HORIZONTAL, groups: [{ size: 330 }, { size: 330 }, { size: 1340 }] };
+
+		await service.switchLayout(service.layouts[0]);
+		const onDefault = { active: service.activeLayout.name, parts: window.parts, editorGroups: window.editorGroups, activeLayoutStored: storageService.get('workbench.namedLayouts.activeLayout', StorageScope.WORKSPACE) };
+
+		await service.switchLayout(debug);
+		const onDebug = { active: service.activeLayout.name, parts: window.parts, editorGroups: window.editorGroups, defaultLayout: JSON.parse(storageService.get('workbench.namedLayouts.defaultLayout', StorageScope.WORKSPACE)!) };
+
+		const debugParts = partsState(false, Position.RIGHT, 'workbench.view.debug');
+		const debugEditorGroups = { orientation: GroupOrientation.HORIZONTAL, groups: [{ size: 0.165 }, { size: 0.165 }, { size: 0.67 }] };
+		assert.deepStrictEqual({ layouts: service.layouts.map(layout => layout.name), onDefault, onDebug, stored: storedLayouts() }, {
+			layouts: ['Default', 'Debug'],
+			onDefault: { active: 'Default', parts: partsState(true, Position.BOTTOM), editorGroups: singleGroup, activeLayoutStored: undefined },
+			onDebug: { active: 'Debug', parts: debugParts, editorGroups: debugEditorGroups, defaultLayout: { ...partsState(true, Position.BOTTOM), editorGroups: singleGroup } },
+			stored: [{ name: 'Debug', ...debugParts, editorGroups: debugEditorGroups, ...profilePinned }],
+		});
+	});
+
+	test('saving writes only the values that this window changed, under the key of their part, so that what another window saves into the same layout is kept', async () => {
+		const { service, window, storageService, storedLayouts, storeFromOtherWindow } = createWindow();
+		const debug = (await service.createLayout('Debug'))!;
+		const otherSideBar = { ...partsState(true, Position.BOTTOM).sideBar, size: 400 };
+		const otherPanel = partsState(true, Position.RIGHT).panel;
+		const otherEditorGroups = { orientation: GroupOrientation.VERTICAL, groups: [{ size: 0.5 }, { size: 0.5 }] };
+		storeFromOtherWindow(debug.id, 'sideBar', otherSideBar);
+		storeFromOtherWindow(debug.id, 'panel', otherPanel);
+		storeFromOtherWindow(debug.id, 'editorGroups', otherEditorGroups);
+
+		const written = trackWrites(storageService);
+		window.parts = partsState(false, Position.BOTTOM);
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ written, stored: storedLayouts() }, {
+			written: [`${debug.id}.sideBar`],
+			stored: [{ name: 'Debug', ...partsState(false, Position.BOTTOM), sideBar: { ...otherSideBar, visible: false }, panel: otherPanel, editorGroups: otherEditorGroups, ...profilePinned }],
+		});
+	});
+
+	test('a layout keeps a view container that the window does not have, as its extension is not installed in the profile, while the window saves other changes of its part, until another view container opens there, and the window does not apply the part for it as it starts', async () => {
+		const reviewSideBar = { visible: true, size: 300, viewContainerId: 'gitlens' };
+		const { service, window, storedLayouts } = createWindow({ layout: { name: 'Review', ...partsState(true, Position.BOTTOM), sideBar: reviewSideBar }, missingViewContainers: ['gitlens'] });
+		await service.saveLayout();
+		const restored = { partsApplied: window.partsApplied, sideBar: window.parts.sideBar };
+
+		window.parts = { ...window.parts, sideBar: { ...window.parts.sideBar, size: 400 } };
+		await service.saveLayout();
+		const resized = storedLayouts()[0].sideBar;
+
+		window.parts = { ...window.parts, sideBar: { ...window.parts.sideBar, viewContainerId: 'workbench.view.search' } };
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ restored, resized, replaced: storedLayouts()[0].sideBar }, {
+			restored: { partsApplied: 0, sideBar: partsState(true, Position.BOTTOM).sideBar },
+			resized: { ...reviewSideBar, size: 400 },
+			replaced: { ...reviewSideBar, size: 400, viewContainerId: 'workbench.view.search' },
+		});
+	});
+
+	test('a view container that goes away while its layout is active, as an extension is uninstalled or the profile switches, stays in the layout until another view container opens in its part, and shows when the layout next applies where the window has it', async () => {
+		const { service, window, storedLayouts, removeViewContainer } = createWindow();
+		const review = (await service.createLayout('Review'))!;
+		window.parts = partsState(true, Position.BOTTOM, 'gitlens');
+		await service.saveLayout();
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
+		await service.saveLayout();
+		const kept = { shown: window.parts.sideBar.viewContainerId, stored: storedLayouts()[0].sideBar };
+
+		window.missingViewContainers.delete('gitlens');
+		await service.switchLayout(service.layouts[0]);
+		await service.switchLayout(review);
+		const shownAgain = window.parts.sideBar.viewContainerId;
+
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
+		window.parts = { ...window.parts, sideBar: { ...window.parts.sideBar, viewContainerId: 'workbench.view.search' } };
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ kept, shownAgain, replaced: storedLayouts()[0].sideBar }, {
+			kept: { shown: 'workbench.view.explorer', stored: partsState(true, Position.BOTTOM, 'gitlens').sideBar },
+			shownAgain: 'gitlens',
+			replaced: partsState(true, Position.BOTTOM, 'workbench.view.search').sideBar,
+		});
+	});
+
+	test('a view container that the user opened before the view container of the layout goes away replaces it in the layout, as the part did not show the one that went away', async () => {
+		const { service, window, storedLayouts, removeViewContainer } = createWindow();
+		window.parts = partsState(true, Position.BOTTOM, 'gitlens');
+		await service.createLayout('Review');
+		window.parts = { ...window.parts, sideBar: { ...window.parts.sideBar, viewContainerId: 'workbench.view.extensions' } };
+
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
+		await service.saveLayout();
+
+		assert.deepStrictEqual(storedLayouts()[0].sideBar, partsState(true, Position.BOTTOM, 'workbench.view.extensions').sideBar);
+	});
+
+	test('a view container that the user opened and that goes away before the layout is saved replaces the view container of the layout, also when its part hides, and keeps what another window saved, also the view container of the layout that goes away', async () => {
+		const { service, window, storedLayouts, removeViewContainer, storeFromOtherWindow } = createWindow();
+		const auxiliaryBar = { visible: true, size: 300, maximized: false, viewContainerId: 'workbench.view.chat' };
+		const panel = { ...window.parts.panel, viewContainerId: 'extension.panel' };
+		window.parts = { ...window.parts, panel, auxiliaryBar };
+		const review = (await service.createLayout('Review'))!;
+		window.parts = { ...window.parts, sideBar: { ...window.parts.sideBar, viewContainerId: 'gitlens' }, auxiliaryBar: { ...auxiliaryBar, viewContainerId: 'extension.chat' } };
+		const panelOtherWindow = { ...panel, viewContainerId: 'terminal' };
+		storeFromOtherWindow(review.id, 'panel', panelOtherWindow);
+		storeFromOtherWindow(review.id, 'sideBar', { ...partsState(true, Position.BOTTOM).sideBar, size: 400 });
+
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.search');
+		removeViewContainer('extension.chat', ViewContainerLocation.AuxiliaryBar);
+		removeViewContainer('extension.panel', ViewContainerLocation.Panel, 'workbench.panel.output');
+		await service.saveLayout();
+
+		const { sideBar, panel: storedPanel, auxiliaryBar: storedAuxiliaryBar } = storedLayouts()[0];
+		assert.deepStrictEqual({ sideBar, panel: storedPanel, auxiliaryBar: storedAuxiliaryBar }, {
+			sideBar: { ...partsState(true, Position.BOTTOM, 'gitlens').sideBar, size: 400 },
+			panel: panelOtherWindow,
+			auxiliaryBar: { ...auxiliaryBar, viewContainerId: 'extension.chat' },
+		});
+	});
+
+	test('a part that hides as its last view container goes away stays visible in the layout, and keeps the size that the user changed', async () => {
+		const { service, window, storedLayouts, removeViewContainer } = createWindow();
+		const auxiliaryBar = { visible: true, size: 300, maximized: true, viewContainerId: 'extension.chat' };
+		window.parts = { ...window.parts, auxiliaryBar };
+		await service.createLayout('Review');
+		window.parts = { ...window.parts, auxiliaryBar: { ...auxiliaryBar, size: 400 } };
+
+		removeViewContainer('extension.chat', ViewContainerLocation.AuxiliaryBar);
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ hidden: !window.parts.auxiliaryBar.visible, stored: storedLayouts()[0].auxiliaryBar }, { hidden: true, stored: { ...auxiliaryBar, size: 400 } });
+	});
+
+	test('the pinned view containers of a named layout are the window\'s own while it is active, so that pinning one changes only the layout, and the default layout shares those of the profile, also as other windows change them', async () => {
+		const { service, window, storedLayouts, getPinned, setPinned } = createWindow();
+		const debug = (await service.createLayout('Debug'))!;
+		const unpinnedSearch = [explorer, { ...search, pinned: false }];
+		setPinned(ViewContainerLocation.Sidebar, unpinnedSearch);
+		const onDebug = { shown: getPinned(ViewContainerLocation.Sidebar), profile: window.profilePinned.get(ViewContainerLocation.Sidebar) };
+
+		await service.switchLayout(service.layouts[0]);
+		const onDefault = { ownPinned: window.windowPinned.size, stored: storedLayouts()[0].sideBarPinnedViewContainers };
+
+		// Another window of the profile pins a view container
+		setPinned(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
+		const sharedOnDefault = getPinned(ViewContainerLocation.Sidebar);
+		await service.switchLayout(debug);
+		const backOnDebug = getPinned(ViewContainerLocation.Sidebar);
+
+		// Switching between named layouts gives the window the pinned view containers of the other one, which is not a change of either
+		await service.createLayout('Review');
+		setPinned(ViewContainerLocation.Sidebar, [{ ...search, pinned: false }, explorer]);
+		await service.switchLayout(debug);
+		const stored = Object.fromEntries(storedLayouts().map(layout => [layout.name, layout.sideBarPinnedViewContainers]));
+
+		assert.deepStrictEqual({ onDebug, onDefault, sharedOnDefault, backOnDebug, stored }, {
+			onDebug: { shown: unpinnedSearch, profile: [explorer, search] },
+			onDefault: { ownPinned: 0, stored: unpinnedSearch },
+			sharedOnDefault: [explorer, search, gitlens],
+			backOnDebug: unpinnedSearch,
+			stored: { Debug: unpinnedSearch, Review: [{ ...search, pinned: false }, explorer] },
+		});
+	});
+
+	test('a layout keeps the pinned view containers that the window does not have in their place, while the window saves other changes of their bar, and the bar adding a view container that is registered is not a change of the layout', async () => {
+		const { service, window, storedLayouts, setPinned, removeViewContainer, addViewContainer } = createWindow();
+		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, gitlens, search]);
+		await service.createLayout('Review');
+		const unpinnedSearch = { ...search, pinned: false };
+
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
+		setPinned(ViewContainerLocation.Sidebar, [explorer, unpinnedSearch]);
+		await service.saveLayout();
+		const unpinned = storedLayouts()[0].sideBarPinnedViewContainers;
+
+		addViewContainer('gitlens', ViewContainerLocation.Sidebar);
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ unpinned, readded: storedLayouts()[0].sideBarPinnedViewContainers }, {
+			unpinned: [explorer, gitlens, unpinnedSearch],
+			readded: [explorer, gitlens, unpinnedSearch],
+		});
+	});
+
+	test('pinning, unpinning or moving a view container saves it into the active layout right away, so that it stays when the view container goes away before the layout is saved, and a bar adding a view container as it is registered does not change the layout, nor does a bar that dropped one overwrite what another window saves', async () => {
+		const { service, window, storageService, storedLayouts, setPinned, removeViewContainer, addViewContainer, storeFromOtherWindow } = createWindow();
+		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
+		const review = (await service.createLayout('Review'))!;
+		const movedUnpinned = [{ ...gitlens, pinned: false }, explorer, search];
+		setPinned(ViewContainerLocation.Sidebar, movedUnpinned);
+		const rightAway = storedLayouts()[0].sideBarPinnedViewContainers;
+
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
+		addViewContainer('extension.panel', ViewContainerLocation.Panel);
+		await service.saveLayout();
+		const { sideBarPinnedViewContainers, panelPinnedViewContainers } = storedLayouts()[0];
+
+		const otherWindow = [{ ...gitlens, pinned: false }, explorer, { ...search, pinned: false }];
+		storeFromOtherWindow(review.id, 'sideBarPinnedViewContainers', otherWindow);
+		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+
+		assert.deepStrictEqual({ rightAway, sideBarPinnedViewContainers, panelPinnedViewContainers, afterClose: storedLayouts()[0].sideBarPinnedViewContainers }, {
+			rightAway: movedUnpinned,
+			sideBarPinnedViewContainers: movedUnpinned,
+			panelPinnedViewContainers: profilePinned.panelPinnedViewContainers,
+			afterClose: otherWindow,
+		});
+	});
+
+	test('a bar unpinning a view container as it drops it, as the view container is deregistered or moves to another part, does not change the layout', async () => {
+		const { service, window, storedLayouts, setPinned, removeViewContainer, dropFromBar } = createWindow();
+		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
+		await service.createLayout('Review');
+
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
+		// The user moves Search to the panel
+		window.viewContainerLocations.set(search.id, ViewContainerLocation.Panel);
+		dropFromBar(search.id, ViewContainerLocation.Sidebar);
+		setPinned(ViewContainerLocation.Panel, [...profilePinned.panelPinnedViewContainers, search]);
+		await service.saveLayout();
+
+		const { sideBarPinnedViewContainers, panelPinnedViewContainers } = storedLayouts()[0];
+		assert.deepStrictEqual({ sideBarPinnedViewContainers, panelPinnedViewContainers }, {
+			sideBarPinnedViewContainers: [explorer, search, gitlens],
+			panelPinnedViewContainers: profilePinned.panelPinnedViewContainers,
+		});
+	});
+
+	test('moving a registered view container that the layout does not have, or one that the bar kept while it was not registered, changes the layout the first time', async () => {
+		const extensionView = { id: 'extension.view', pinned: true };
+		const kept = { id: 'extension.kept', pinned: true };
+		const { service, window, storedLayouts, setPinned } = createWindow({ layout: { name: 'Review', sideBarPinnedViewContainers: [explorer, search, gitlens, kept] }, missingViewContainers: [gitlens.id, kept.id], otherViewContainers: [extensionView.id] });
+		await service.saveLayout();
+
+		// GitLens is installed: the bar shows it, as it kept it, without storing anything, and the user moves it to the top
+		window.missingViewContainers.delete(gitlens.id);
+		setPinned(ViewContainerLocation.Sidebar, [gitlens, explorer, search, kept, extensionView]);
+		const gitlensMoved = storedLayouts()[0].sideBarPinnedViewContainers;
+
+		// The bar added the registered view container that the layout does not have as the layout applied, which the user moves to the top
+		setPinned(ViewContainerLocation.Sidebar, [extensionView, gitlens, explorer, search, kept]);
+		const extensionViewMoved = storedLayouts()[0].sideBarPinnedViewContainers;
+
+		// The other view container that the bar kept, also while the layout was saved, is installed, and the user moves it to the top
+		window.missingViewContainers.delete(kept.id);
+		setPinned(ViewContainerLocation.Sidebar, [kept, extensionView, gitlens, explorer, search]);
+
+		assert.deepStrictEqual({ gitlensMoved, extensionViewMoved, keptMoved: storedLayouts()[0].sideBarPinnedViewContainers }, {
+			gitlensMoved: [gitlens, kept, explorer, search, extensionView],
+			extensionViewMoved: [extensionView, gitlens, kept, explorer, search],
+			keptMoved: [kept, extensionView, gitlens, explorer, search],
+		});
+	});
+
+	test('a view container that goes away does not save the pinned view containers of its bar over those that another window saved into the layout', async () => {
+		const { service, window, storageService, storedLayouts, storeFromOtherWindow, removeViewContainer } = createWindow();
+		const extensionPanel = { id: 'extension.panel', pinned: true };
+		window.viewContainerLocations.set(extensionPanel.id, ViewContainerLocation.Panel);
+		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
+		window.profilePinned.set(ViewContainerLocation.Panel, [...profilePinned.panelPinnedViewContainers, extensionPanel]);
+		// A registered view container that the profile does not have, which the bar adds as the window gets its own pinned view containers
+		window.otherViewContainers.add('extension.view');
+		const review = (await service.createLayout('Review'))!;
+
+		// Another window with the layout active unpins Search and the terminal
+		const sideBarOtherWindow = [explorer, { ...search, pinned: false }, gitlens];
+		const panelOtherWindow = [{ id: 'terminal', pinned: false }, extensionPanel];
+		storeFromOtherWindow(review.id, 'sideBarPinnedViewContainers', sideBarOtherWindow);
+		storeFromOtherWindow(review.id, 'panelPinnedViewContainers', panelOtherWindow);
+
+		// GitLens is uninstalled, and the bar drops it. The extension's view container in the panel goes away too, which the bar of the
+		// hidden panel drops without storing, as it is not rendered
+		removeViewContainer(gitlens.id, ViewContainerLocation.Sidebar);
+		window.missingViewContainers.add(extensionPanel.id);
+		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+
+		const { sideBarPinnedViewContainers, panelPinnedViewContainers } = storedLayouts()[0];
+		assert.deepStrictEqual({ sideBarPinnedViewContainers, panelPinnedViewContainers }, { sideBarPinnedViewContainers: sideBarOtherWindow, panelPinnedViewContainers: panelOtherWindow });
+	});
+
+	test('pinning or moving a view container keeps what another window changed of the other view containers of the bar', async () => {
+		const { service, window, storedLayouts, storeFromOtherWindow, setPinned } = createWindow();
+		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
+		const review = (await service.createLayout('Review'))!;
+
+		// Another window with the layout active moves GitLens to the top and unpins Search
+		storeFromOtherWindow(review.id, 'sideBarPinnedViewContainers', [gitlens, explorer, { ...search, pinned: false }]);
+
+		// This window unpins the Explorer, then moves Search to the top
+		setPinned(ViewContainerLocation.Sidebar, [{ ...explorer, pinned: false }, search, gitlens]);
+		const unpinned = storedLayouts()[0].sideBarPinnedViewContainers;
+		setPinned(ViewContainerLocation.Sidebar, [search, { ...explorer, pinned: false }, gitlens]);
+
+		assert.deepStrictEqual({ unpinned, moved: storedLayouts()[0].sideBarPinnedViewContainers }, {
+			unpinned: [gitlens, { ...explorer, pinned: false }, { ...search, pinned: false }],
+			moved: [{ ...search, pinned: false }, { ...explorer, pinned: false }, gitlens],
+		});
+	});
+
+	test('a window that starts without a named layout active, as named layouts are disabled or the active one was deleted, gives up its own pinned view containers before the bars read them', () => {
+		const givesUpOwnPinnedViewContainers = (enabled: boolean, activeLayoutId: string | undefined, storedLayoutId: string | undefined) => {
+			const storageService = store.add(new TestStorageService());
+			if (activeLayoutId) {
+				storageService.store('workbench.namedLayouts.activeLayout', activeLayoutId, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			}
+			if (storedLayoutId) {
+				storageService.store(`${LAYOUT_STORAGE_KEY_PREFIX}${storedLayoutId}.name`, 'Review', StorageScope.APPLICATION, StorageTarget.MACHINE);
+			}
+			const givenUp: ViewContainerLocation[] = [];
+			shareProfilePinnedViewContainersUnlessNamedLayoutActive(storageService, new TestConfigurationService({ [NAMED_LAYOUTS_ENABLED_SETTING]: enabled }), upcastPartial<IPaneCompositePartService>({
+				setWindowPinnedViewContainers: (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[] | undefined) => {
+					if (!pinned) {
+						givenUp.push(location);
+					}
+				},
+			}));
+			return givenUp.sort();
+		};
+		const all = [ViewContainerLocation.Sidebar, ViewContainerLocation.Panel, ViewContainerLocation.AuxiliaryBar].sort();
+
+		assert.deepStrictEqual({
+			disabled: givesUpOwnPinnedViewContainers(false, 'review', 'review'),
+			defaultLayout: givesUpOwnPinnedViewContainers(true, undefined, 'review'),
+			deletedLayout: givesUpOwnPinnedViewContainers(true, 'review', 'other'),
+			namedLayout: givesUpOwnPinnedViewContainers(true, 'review', 'review'),
+		}, { disabled: all, defaultLayout: all, deletedLayout: all, namedLayout: [] });
+	});
+
+	test('while named layouts are disabled, the window shares the pinned view containers of the profile, also when it starts with a named layout active, and pinning does not change the layout, until they are enabled again', async () => {
+		const unpinnedSearch = { ...search, pinned: false };
+		const { service, window, storedLayouts, getPinned, setPinned, setEnabled } = createWindow({ layout: { name: 'Debug', sideBarPinnedViewContainers: [explorer] }, disabled: true, sideBarWindowPinned: [explorer] });
+		await service.saveLayout();
+		const ownAtStart = [...window.windowPinned.keys()];
+		setPinned(ViewContainerLocation.Sidebar, [explorer, unpinnedSearch]);
+		const whileDisabled = { profile: window.profilePinned.get(ViewContainerLocation.Sidebar), stored: storedLayouts()[0].sideBarPinnedViewContainers };
+
+		await setEnabled(true);
+		const whenEnabled = { own: [...window.windowPinned.keys()], shown: getPinned(ViewContainerLocation.Sidebar) };
+		setPinned(ViewContainerLocation.Sidebar, [unpinnedSearch, explorer]);
+		const savedWhenEnabled = storedLayouts()[0].sideBarPinnedViewContainers;
+
+		await setEnabled(false);
+
+		assert.deepStrictEqual({ ownAtStart, whileDisabled, whenEnabled, savedWhenEnabled, ownWhenDisabled: [...window.windowPinned.keys()], profile: window.profilePinned.get(ViewContainerLocation.Sidebar) }, {
+			ownAtStart: [],
+			whileDisabled: { profile: [explorer, unpinnedSearch], stored: [explorer] },
+			whenEnabled: { own: [ViewContainerLocation.Sidebar, ViewContainerLocation.Panel, ViewContainerLocation.AuxiliaryBar], shown: [explorer] },
+			savedWhenEnabled: [unpinnedSearch, explorer],
+			ownWhenDisabled: [],
+			profile: [explorer, unpinnedSearch],
+		});
+	});
+
+	test('a bar that stores a registered view container only after the window learned of it, as a bar created again does, does not change the layout either', async () => {
+		const { service, window, storedLayouts, removeViewContainer, addViewContainer } = createWindow();
+		const unpinnedGitlens = { ...gitlens, pinned: false };
+		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, unpinnedGitlens]);
+		await service.createLayout('Review');
+
+		// The bar pins the view container again, as it is new to the bar
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
+		addViewContainer('gitlens', ViewContainerLocation.Sidebar, true);
+		await service.saveLayout();
+
+		assert.deepStrictEqual(storedLayouts()[0].sideBarPinnedViewContainers, [explorer, search, unpinnedGitlens]);
+	});
+
+	test('the window saves the active layout as it closes, but not while named layouts are disabled, and not the parts that Zen mode hides', async () => {
+		const { service, window, configurationService, storageService, toggleZenMode, storedLayouts } = createWindow();
+		await service.createLayout('Debug');
+		window.parts = partsState(false, Position.LEFT);
+		const storedParts = () => {
+			const { sideBar, panel, auxiliaryBar } = storedLayouts()[0];
+			return { sideBar, panel, auxiliaryBar };
+		};
+
+		await configurationService.setUserConfiguration(NAMED_LAYOUTS_ENABLED_SETTING, false);
+		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+		const disabled = storedParts();
+
+		await configurationService.setUserConfiguration(NAMED_LAYOUTS_ENABLED_SETTING, true);
+		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
+		const notClosing = storedParts();
+
+		toggleZenMode();
+		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+		const closingInZenMode = storedParts();
+
+		toggleZenMode();
+		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+		const closing = storedParts();
+
+		assert.deepStrictEqual({ disabled, notClosing, closingInZenMode, closing }, {
+			disabled: partsState(true, Position.BOTTOM),
+			notClosing: partsState(true, Position.BOTTOM),
+			closingInZenMode: partsState(true, Position.BOTTOM),
+			closing: partsState(false, Position.LEFT),
+		});
+	});
+
+	test('Zen mode ends before the window switches, so that the layout that was active saves its parts as they show outside of Zen mode', async () => {
+		const { service, window, toggleZenMode, storedLayouts } = createWindow();
+		const debug = (await service.createLayout('Debug'))!;
+		window.parts = partsState(false, Position.RIGHT);
+
+		toggleZenMode();
+		await service.switchLayout(service.layouts[0]);
+		await service.switchLayout(debug);
+
+		assert.deepStrictEqual({ zenMode: window.zenMode, parts: window.parts, stored: storedLayouts()[0] }, {
+			zenMode: false,
+			parts: partsState(false, Position.RIGHT),
+			stored: { name: 'Debug', ...partsState(false, Position.RIGHT), editorGroups: singleGroup, ...profilePinned },
+		});
+	});
+
+	test('a switch applies the parts even when an editor refuses to move into fewer editor groups, and keeps the stored editor groups of the layout', async () => {
+		const { service, window, storedLayouts } = createWindow();
+		const debug = (await service.createLayout('Debug'))!;
+		await service.switchLayout(service.layouts[0]);
+
+		window.editorGroups = twoGroups;
+		window.parts = partsState(false, Position.RIGHT);
+		window.editorMoveVetoed = true;
+		const switched = await service.switchLayout(debug);
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ switched, active: service.activeLayout.name, parts: window.parts, editorGroups: window.editorGroups, stored: storedLayouts() }, {
+			switched: true,
+			active: 'Debug',
+			parts: partsState(true, Position.BOTTOM),
+			editorGroups: twoGroups,
+			stored: [{ name: 'Debug', ...partsState(true, Position.BOTTOM), editorGroups: singleGroup, ...profilePinned }],
+		});
+	});
+
+	test('the default layout keeps editor groups that do not apply, as an editor refuses to move, while its editor groups do not change, also as the window closes, and applies them when it next becomes active', async () => {
+		const { service, window, storageService } = createWindow();
+		const debug = (await service.createLayout('Debug'))!;
+		window.editorGroups = twoGroups;
+		window.editorMoveVetoed = true;
+		await service.switchLayout(service.layouts[0]);
+		const onDefault = window.editorGroups;
+
+		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+		await service.switchLayout(debug);
+		const stored = defaultLayoutState(storageService)?.editorGroups;
+
+		window.editorMoveVetoed = false;
+		await service.switchLayout(service.layouts[0]);
+
+		assert.deepStrictEqual({ onDefault, stored, editorGroups: window.editorGroups }, { onDefault: twoGroups, stored: singleGroup, editorGroups: singleGroup });
+	});
+
+	test('the default layout drops editor groups that did not apply once its editor groups change', async () => {
+		const { service, window, storageService } = createWindow();
+		const debug = (await service.createLayout('Debug'))!;
+		window.editorGroups = twoGroups;
+		window.editorMoveVetoed = true;
+		await service.switchLayout(service.layouts[0]);
+		window.editorGroups = threeGroups;
+		await service.switchLayout(debug);
+
+		assert.deepStrictEqual(defaultLayoutState(storageService)?.editorGroups, threeGroups);
+	});
+
+	test('deleting the active layout keeps the editor groups of the default layout that do not apply, until the window closes after its editor groups changed', async () => {
+		const { service, window, storageService } = createWindow();
+		const debug = (await service.createLayout('Debug'))!;
+		window.editorGroups = twoGroups;
+		window.editorMoveVetoed = true;
+		await service.deleteLayout(debug);
+		const kept = defaultLayoutState(storageService);
+
+		window.editorGroups = threeGroups;
+		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+
+		assert.deepStrictEqual({ kept, afterClose: defaultLayoutState(storageService) }, { kept: { editorGroups: singleGroup }, afterClose: null });
+	});
+
+	test('a window that starts with a named layout active applies what differs from it as it is stored, as part sizes are stored per profile and other windows can change the layout, but not editor groups that only differ by rounding', async () => {
+		const restoredParts = partsState(false, Position.RIGHT, 'workbench.view.debug');
+		const restoredEditorGroups = { orientation: GroupOrientation.HORIZONTAL, groups: [{ size: 0.5 }, { size: 0.5 }] };
+		const { service, window } = createWindow({
+			layout: { name: 'Debug', ...restoredParts, editorGroups: { orientation: GroupOrientation.HORIZONTAL, groups: [{ size: 0.503 }, { size: 0.497 }] } },
+			editorGroups: restoredEditorGroups,
+		});
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ active: service.activeLayout.name, parts: window.parts, editorGroups: window.editorGroups, editorGroupsApplied: window.editorGroupsApplied }, {
+			active: 'Debug',
+			parts: restoredParts,
+			editorGroups: restoredEditorGroups,
+			editorGroupsApplied: 0,
+		});
+	});
+
+	test('a window that starts with a named layout active applies it only once its editors restored, as editors still open into the editor groups that applying it can merge', async () => {
+		const whenRestored = new DeferredPromise<void>();
+		const restoredParts = partsState(false, Position.RIGHT, 'workbench.view.debug');
+		const { service, window } = createWindow({ layout: { name: 'Debug', ...restoredParts, editorGroups: singleGroup }, editorGroups: twoGroups, whenRestored: whenRestored.p });
+		await timeout(0);
+		const beforeRestored = { parts: window.parts, editorGroups: window.editorGroups };
+
+		whenRestored.complete();
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ beforeRestored, parts: window.parts, editorGroups: window.editorGroups }, {
+			beforeRestored: { parts: partsState(true, Position.BOTTOM), editorGroups: twoGroups },
+			parts: restoredParts,
+			editorGroups: singleGroup,
+		});
+	});
+
+	test('a window that starts with a named layout active applies its editor groups before it compares the parts, as applying editor groups can restore a maximized part', async () => {
+		const maximizedPanel = { ...partsState(true, Position.BOTTOM), panel: { ...partsState(true, Position.BOTTOM).panel, maximized: true } };
+		const { service, window } = createWindow({ layout: { name: 'Debug', ...maximizedPanel, editorGroups: twoGroups }, parts: maximizedPanel });
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ parts: window.parts, editorGroups: window.editorGroups }, { parts: maximizedPanel, editorGroups: twoGroups });
+	});
+
+	test('a window that starts in Zen mode applies the parts of its active layout when Zen mode ends, so that it saves only the parts that change after that', async () => {
+		const restoredParts = partsState(false, Position.RIGHT, 'workbench.view.debug');
+		const { service, window, toggleZenMode, storedLayouts, storeFromOtherWindow } = createWindow({ layout: { name: 'Debug', ...restoredParts, editorGroups: singleGroup }, zenMode: true });
+		await service.saveLayout();
+		const inZenMode = window.parts;
+
+		const otherPanel = partsState(true, Position.LEFT).panel;
+		storeFromOtherWindow('restored', 'panel', otherPanel);
+		toggleZenMode();
+		const afterZenMode = window.parts;
+
+		const laterPanel = partsState(true, Position.TOP).panel;
+		storeFromOtherWindow('restored', 'panel', laterPanel);
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ inZenMode, afterZenMode, stored: storedLayouts() }, {
+			inZenMode: { ...partsState(false, Position.BOTTOM), panel: { ...partsState(true, Position.BOTTOM).panel, visible: false } },
+			afterZenMode: { ...restoredParts, panel: otherPanel },
+			stored: [{ name: 'Debug', ...restoredParts, panel: laterPanel, editorGroups: singleGroup }],
+		});
+	});
+
+	test('while an editor group is maximized, the window does not save the editor groups, whose sizes the maximized group distorts, and restores the group before it creates a layout', async () => {
+		const { service, window, storageService, toggleMaximizeGroup, storedLayouts } = createWindow();
+		window.editorGroups = twoGroups;
+		await service.createLayout('Debug');
+		toggleMaximizeGroup();
+		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+		await service.createLayout('Other');
+
+		const editorGroups = Object.fromEntries(storedLayouts().map(layout => [layout.name, layout.editorGroups]));
+		assert.deepStrictEqual({ editorGroups, groupMaximized: window.groupMaximized }, { editorGroups: { Debug: twoGroups, Other: twoGroups }, groupMaximized: false });
+	});
+
+	test('a window that starts with a maximized editor group keeps its editor groups, and once the group is restored, saves them only when they change', async () => {
+		const { service, window, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow } = createWindow({ layout: { name: 'Debug', editorGroups: threeGroups }, editorGroups: twoGroups, groupMaximized: true });
+		await service.saveLayout();
+		const editorGroupsApplied = window.editorGroupsApplied;
+
+		toggleMaximizeGroup();
+		storeFromOtherWindow('restored', 'editorGroups', singleGroup);
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ editorGroupsApplied, stored: storedLayouts() }, { editorGroupsApplied: 0, stored: [{ name: 'Debug', editorGroups: singleGroup }] });
+	});
+
+	test('while named layouts are disabled, the window does not create, save, switch, rename or delete layouts, also when a command runs that the setting hides', async () => {
+		const { service, window, configurationService, storedLayouts } = createWindow();
+		const debug = (await service.createLayout('Debug'))!;
+		window.parts = partsState(false, Position.LEFT);
+
+		await configurationService.setUserConfiguration(NAMED_LAYOUTS_ENABLED_SETTING, false);
+		const results = {
+			created: await service.createLayout('Other'),
+			saved: await service.saveLayout(),
+			switched: await service.switchLayout(service.layouts[0]),
+			renamed: await service.renameLayout(debug, 'Renamed'),
+			deleted: await service.deleteLayout(debug),
+		};
+
+		assert.deepStrictEqual({ results, active: service.activeLayout.name, parts: window.parts, stored: storedLayouts() }, {
+			results: { created: undefined, saved: false, switched: false, renamed: false, deleted: false },
+			active: 'Debug',
+			parts: partsState(false, Position.LEFT),
+			stored: [{ name: 'Debug', ...partsState(true, Position.BOTTOM), editorGroups: singleGroup, ...profilePinned }],
+		});
+	});
+
+	test('a deletion that waits for the window to restore does not delete the layout when named layouts are disabled meanwhile', async () => {
+		const whenRestored = new DeferredPromise<void>();
+		const { service, configurationService, storedLayouts } = createWindow({ layout: { name: 'Debug', ...partsState(false, Position.RIGHT) }, whenRestored: whenRestored.p });
+
+		const deleted = service.deleteLayout(service.activeLayout);
+		await timeout(0);
+		await configurationService.setUserConfiguration(NAMED_LAYOUTS_ENABLED_SETTING, false);
+		whenRestored.complete();
+
+		assert.deepStrictEqual({ deleted: await deleted, stored: storedLayouts() }, {
+			deleted: false,
+			stored: [{ name: 'Debug', ...partsState(false, Position.RIGHT) }],
+		});
+	});
+
+	test('deleting the active layout applies the default layout without saving the deleted one, and a layout that another window deletes leaves this window with its arrangement as its default layout', async () => {
+		const { service, window, removeFromOtherWindow, storageService, storedLayouts } = createWindow();
+		const scratch = (await service.createLayout('Scratch'))!;
+		window.parts = partsState(false, Position.RIGHT);
+		await service.deleteLayout(scratch);
+		const deleted = { active: service.activeLayout.name, layouts: service.layouts.map(layout => layout.name), parts: window.parts, stored: storedLayouts() };
+
+		const debug = (await service.createLayout('Debug'))!;
+		window.parts = partsState(false, Position.LEFT);
+		const activeLayouts: string[] = [];
+		store.add(service.onDidChangeActiveLayout(layout => activeLayouts.push(layout.name)));
+		removeFromOtherWindow(debug.id);
+		const deletedElsewhere = {
+			active: service.activeLayout.name,
+			layouts: service.layouts.map(layout => layout.name),
+			parts: window.parts,
+			activeLayouts,
+			defaultLayout: storageService.get('workbench.namedLayouts.defaultLayout', StorageScope.WORKSPACE),
+			switched: await service.switchLayout(debug),
+			renamed: await service.renameLayout(debug, 'Renamed'),
+			stored: storedLayouts(),
+		};
+
+		assert.deepStrictEqual({ deleted, deletedElsewhere }, {
+			deleted: { active: 'Default', layouts: ['Default'], parts: partsState(true, Position.BOTTOM), stored: [] },
+			deletedElsewhere: { active: 'Default', layouts: ['Default'], parts: partsState(false, Position.LEFT), activeLayouts: ['Default'], defaultLayout: undefined, switched: false, renamed: false, stored: [] },
+		});
+	});
+
+	test('lists the default layout first and the others by name, also those that another window creates, and ignores what is stored that is not valid', async () => {
+		const { service, window, storeFromOtherWindow } = createWindow();
+		const zeta = (await service.createLayout('Zeta'))!;
+		const renamed = await service.renameLayout(zeta, 'Beta');
+
+		const otherPanel = partsState(true, Position.RIGHT).panel;
+		storeFromOtherWindow('alpha', 'name', 'Alpha');
+		storeFromOtherWindow('alpha', 'sideBar', { visible: true, size: -300 });
+		storeFromOtherWindow('alpha', 'panel', otherPanel);
+		storeFromOtherWindow('alpha', 'editorGroups', { orientation: GroupOrientation.HORIZONTAL, groups: [{ groups: [{ groups: [{}, {}] }] }] });
+		storeFromOtherWindow('gamma', 'name', 'Gamma');
+		storeFromOtherWindow('gamma', 'editorGroups', '{"orientation":0,"groups":[{"size":1e999},{"size":1}]}');
+		storeFromOtherWindow('orphan', 'sideBar', partsState(false, Position.BOTTOM).sideBar);
+		storeFromOtherWindow('blank', 'name', '  ');
+		storeFromOtherWindow('default', 'name', 'Other Default');
+		const layouts = service.layouts.map(layout => layout.name);
+		await service.switchLayout(service.layouts[1]);
+		await service.switchLayout(service.layouts[3]);
+
+		assert.deepStrictEqual({ renamed, layouts, parts: window.parts, editorGroups: window.editorGroups }, {
+			renamed: true,
+			layouts: ['Default', 'Alpha', 'Beta', 'Gamma'],
+			parts: { ...partsState(true, Position.BOTTOM), panel: otherPanel },
+			editorGroups: singleGroup,
+		});
+	});
+});

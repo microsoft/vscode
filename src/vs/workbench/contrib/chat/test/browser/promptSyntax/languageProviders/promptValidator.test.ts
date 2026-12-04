@@ -1534,6 +1534,18 @@ suite('PromptValidator', () => {
 			assert.deepStrictEqual(markers, [], 'VS Code target should validate normally');
 		});
 
+		test('vscode target agent accepts wildcard tools', async () => {
+			const content = [
+				'---',
+				'description: "VS Code agent"',
+				'target: vscode',
+				`tools: ['*']`,
+				'---',
+				'Body',
+			].join('\n');
+			assert.deepStrictEqual(await validate(content, PromptsType.agent), []);
+		});
+
 		test('vscode target agent marks unknown tools as unnecessary hints', async () => {
 			const content = [
 				'---',
@@ -1818,6 +1830,17 @@ suite('PromptValidator', () => {
 			assert.deepStrictEqual(markers.map(m => m.message), [], `No warnings about agents attribute when agent tool is in header`);
 		});
 
+		test('wildcard tools include agent tool when agents are specified', async () => {
+			const content = [
+				'---',
+				'description: "Test"',
+				`agents: ['agent', 'Plan']`,
+				`tools: ['*']`,
+				'---',
+			].join('\n');
+			assert.deepStrictEqual(await validate(content, PromptsType.agent), []);
+		});
+
 		test('agents attribute with non-empty value requires agent tool 4', async () => {
 			const content = [
 				'---',
@@ -1828,6 +1851,22 @@ suite('PromptValidator', () => {
 			].join('\n');
 			const markers = await validate(content, PromptsType.agent);
 			assert.deepStrictEqual(markers.map(m => m.message), [`When 'agents' and 'tools' are specified, the 'agent' tool must be included in the 'tools' attribute.`]);
+		});
+
+		test('agents attribute accepts the runSubagent tool by its full name', async () => {
+			const toolService = instaService.get(ILanguageModelToolsService);
+			const runSubagentTool = { id: 'runSubagent', toolReferenceName: 'runSubagent', displayName: 'Run Subagent', canBeReferencedInPrompt: true, modelDescription: 'Runs a subagent', source: ToolDataSource.Internal, inputSchema: {} } satisfies IToolData;
+			disposables.add(toolService.registerToolData(runSubagentTool));
+			disposables.add(toolService.agentToolSet.addTool(runSubagentTool));
+			const content = [
+				'---',
+				'description: "Test"',
+				`agents: ['agent', 'Plan']`,
+				`tools: ['agent/runSubagent', 'shell']`,
+				'---',
+			].join('\n');
+			const markers = await validate(content, PromptsType.agent);
+			assert.deepStrictEqual(markers.map(m => m.message), []);
 		});
 
 		test('agents attribute with empty array does not require agent tool', async () => {

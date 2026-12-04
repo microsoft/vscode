@@ -43,8 +43,6 @@ const NAME_PROPERTY = 'name';
 const ICON_PROPERTY = 'icon';
 const COLOR_PROPERTY = 'color';
 const FOLDERS_PROPERTY = 'folders';
-const REMOTE_AUTHORITY_PROPERTY = 'remoteAuthority';
-const SHOWN_PROPERTIES = new Set([NAME_PROPERTY, ICON_PROPERTY, COLOR_PROPERTY, FOLDERS_PROPERTY, REMOTE_AUTHORITY_PROPERTY]);
 
 const formattingOptions: FormattingOptions = { insertSpaces: false, tabSize: 4, eol: '\n' };
 
@@ -135,16 +133,6 @@ export class SessionWorkspaceFile {
 	hasAmbiguousFolderPaths(content: string, uri: URI): boolean {
 		const { folders, remotePaths } = this._readWorkspaceFile(content, uri, undefined);
 		return uri.scheme === Schemas.file && !remotePaths && folders.some(folder => hasKey(folder, { path: true }));
-	}
-
-	/** Whether the file has properties the Agents window does not show, such as settings, launch configurations or tasks. Throws for an invalid workspace file. */
-	hasOtherProperties(content: string, uri: URI): boolean {
-		return Object.keys(this._readWorkspaceFile(content, uri, undefined).stored).some(key => !SHOWN_PROPERTIES.has(key));
-	}
-
-	/** Whether the file gives `folder` a custom name, which `${workspaceFolder:name}` variables can refer to. Throws for an invalid workspace file. */
-	hasFolderName(content: string, uri: URI, folder: URI): boolean {
-		return toWorkspaceFolders(this._readWorkspaceFile(content, uri, undefined).folders, uri, this.extUri).some(candidate => !!candidate.raw?.name && this.extUri.isEqual(candidate.uri, folder));
 	}
 
 	private _readWorkspaceFile(content: string, uri: URI, remoteAuthorityOverride: string | undefined): IParsedWorkspaceFile {

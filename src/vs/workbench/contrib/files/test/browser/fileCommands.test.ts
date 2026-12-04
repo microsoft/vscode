@@ -17,7 +17,6 @@ import { REVEAL_IN_EXPLORER_COMMAND_ID } from '../../browser/fileConstants.js';
 import { IExplorerService } from '../../browser/files.js';
 import { ExplorerView } from '../../browser/views/explorerView.js';
 import { SESSIONS_FILES_VIEW_ID, VIEW_ID } from '../../common/files.js';
-import '../../browser/fileCommands.js';
 
 suite('Reveal in Explorer command', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

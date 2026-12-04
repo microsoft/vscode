@@ -12,7 +12,7 @@ import type { IAgentModelInfo } from '../../common/agent.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
 import { parseModelRouter } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
-import type { IModelRouterFile } from '../../node/copilot/copilotModelRouterCatalog.js';
+import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
 import { CheckModelRouterToolName, createCopilotModelRouterTools, type IModelRouterToolHost } from '../../node/copilot/copilotModelRouterTools.js';
 
 const models: IAgentModelInfo[] = [

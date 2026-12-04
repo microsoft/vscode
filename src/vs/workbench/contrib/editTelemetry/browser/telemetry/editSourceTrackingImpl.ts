@@ -14,6 +14,7 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
 import { TextModelEditSource } from '../../../../../editor/common/textModelEditSource.js';
 import { IUserAttentionService } from '../../../../services/userAttention/common/userAttentionService.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
+import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { AnnotatedDocument, IAnnotatedDocuments } from '../helpers/annotatedDocuments.js';
 import { CreateSuggestionIdForChatOrInlineChatCaller, EditTelemetryReportEditArcForChatOrInlineChatSender, EditTelemetryReportInlineEditArcSender } from './arcTelemetrySender.js';
@@ -23,6 +24,7 @@ import { sumByCategory } from '../helpers/utils.js';
 import { IScmRepoAdapter, ScmAdapter } from './scmAdapter.js';
 import { IRandomService } from '../randomService.js';
 import { AgentHostEditAttributionDeferredError, AgentHostEditAttributionUnknownOutcomeError, IAgentHostEditMarkerService, IPreparedAgentHostEditAttributionFlush } from './agentHostEditMarkerService.js';
+import { IAiEditTelemetryService, IDocumentAuthorship } from './aiEditTelemetry/aiEditTelemetryService.js';
 
 const FOCUS_CORRELATION_DRAIN_TIMEOUT = 1_000;
 
@@ -50,6 +52,26 @@ export function getEditTelemetryCategory(source: EditSource): EditTelemetryCateg
 	return 'unknown';
 }
 
+/**
+ * Who wrote the retained characters. AI covers every AI edit source in VS Code
+ * plus the Agent Host count, which is reconciled separately.
+ */
+function getDocumentAuthorship(ranges: readonly TrackedEdit[], agentModifiedCount: number): IDocumentAuthorship {
+	let user = 0;
+	let ai = agentModifiedCount;
+	let external = 0;
+	for (const { source, range } of ranges) {
+		if (source.category === 'user') {
+			user += range.length;
+		} else if (source.category === 'ai') {
+			ai += range.length;
+		} else if (source.category === 'external') {
+			external += range.length;
+		}
+	}
+	return { user, ai, external };
+}
+
 export class EditSourceTrackingImpl extends Disposable {
 	public readonly docsState;
 	private readonly _states;
@@ -59,6 +81,7 @@ export class EditSourceTrackingImpl extends Disposable {
 		private readonly _annotatedDocuments: IAnnotatedDocuments,
 		private readonly _agentHostEditMarkerService: IAgentHostEditMarkerService | undefined,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
+		@ILifecycleService lifecycleService: ILifecycleService,
 	) {
 		super();
 
@@ -69,6 +92,14 @@ export class EditSourceTrackingImpl extends Disposable {
 		this.docsState = this._states.map((entries) => new Map(entries));
 
 		this.docsState.recomputeInitiallyAndOnChange(this._store);
+
+		// Long-term windows of open documents close only after shutdown, too late
+		// for their authorship to be kept, so report it when shutdown starts.
+		this._register(lifecycleService.onWillShutdown(() => {
+			for (const [, info] of this._states.get()) {
+				info.reportAuthorshipBeforeShutdown();
+			}
+		}));
 	}
 }
 
@@ -78,6 +109,7 @@ class TrackedDocumentInfo extends Disposable {
 	public readonly windowedFocusTracker: IObservable<DocumentEditSourceTracker<undefined> | undefined>;
 
 	private readonly _repo: IObservable<IScmRepoAdapter | undefined>;
+	private _authorshipReportedBeforeShutdown = false;
 
 	constructor(
 		private readonly _doc: AnnotatedDocument,
@@ -90,6 +122,7 @@ class TrackedDocumentInfo extends Disposable {
 		@IUserAttentionService private readonly _userAttentionService: IUserAttentionService,
 		@ITextFileService private readonly _textFileService: ITextFileService,
 		@ILogService private readonly _logService: ILogService,
+		@IAiEditTelemetryService private readonly _aiEditTelemetryService: IAiEditTelemetryService,
 	) {
 		super();
 
@@ -204,6 +237,20 @@ class TrackedDocumentInfo extends Disposable {
 			return t;
 		}).recomputeInitiallyAndOnChange(this._store);
 
+	}
+
+	/**
+	 * Reports who wrote the characters the open long-term window retained so far.
+	 * Agent Host edits that are not reconciled yet are left out. The window's own
+	 * report then skips authorship.
+	 */
+	reportAuthorshipBeforeShutdown(): void {
+		const tracker = this.longtermTracker.get();
+		if (!tracker || this._authorshipReportedBeforeShutdown) {
+			return;
+		}
+		this._authorshipReportedBeforeShutdown = true;
+		this._aiEditTelemetryService.reportDocumentAuthorship(getDocumentAuthorship(tracker.getTrackedRanges(), 0));
 	}
 
 	private _sendTelemetryAndLog(mode: EditTelemetryMode, trigger: EditTelemetryTrigger, tracker: DocumentEditSourceTracker, focusTime: number, actualTime: number): void {
@@ -336,6 +383,10 @@ class TrackedDocumentInfo extends Disposable {
 			});
 		}
 
+
+		if (mode === 'longterm' && !this._authorshipReportedBeforeShutdown) {
+			this._aiEditTelemetryService.reportDocumentAuthorship(getDocumentAuthorship(ranges, agentModifiedCount));
+		}
 
 		const isTrackedByGit = await data.isTrackedByGit;
 		sendEditSourcesStatsTelemetry(this._telemetryService, {

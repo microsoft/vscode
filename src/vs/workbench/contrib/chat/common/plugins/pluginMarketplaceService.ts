@@ -399,6 +399,11 @@ const trustedMarketplacesMemento = observableMemento<readonly string[]>({
 	},
 });
 
+function getMarketplaceTrustId(ref: IMarketplaceReference): string {
+	// Legacy Git IDs lost path case and cannot safely identify the repository the user trusted.
+	return ref.kind === MarketplaceReferenceKind.GitUri && !ref.githubRepo ? `case-sensitive:${ref.canonicalId}` : ref.canonicalId;
+}
+
 interface IStoredLastFetchedPlugins {
 	readonly plugins: readonly IMarketplacePlugin[];
 	readonly fetchedAt: number;
@@ -940,7 +945,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		if (allowlist !== undefined) {
 			return isMarketplaceReferenceAllowed(allowlist, ref);
 		}
-		return this._trustedMarketplacesStore.get().includes(ref.canonicalId);
+		return this._trustedMarketplacesStore.get().includes(getMarketplaceTrustId(ref));
 	}
 
 	isStrictMarketplacePolicyActive(): boolean {
@@ -1080,8 +1085,9 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 
 	trustMarketplace(ref: IMarketplaceReference): void {
 		const current = this._trustedMarketplacesStore.get();
-		if (!current.includes(ref.canonicalId)) {
-			this._trustedMarketplacesStore.set([...current, ref.canonicalId], undefined);
+		const trustId = getMarketplaceTrustId(ref);
+		if (!current.includes(trustId)) {
+			this._trustedMarketplacesStore.set([...current, trustId], undefined);
 		}
 	}
 

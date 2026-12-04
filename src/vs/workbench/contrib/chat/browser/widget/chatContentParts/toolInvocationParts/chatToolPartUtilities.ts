@@ -103,7 +103,9 @@ export function isActiveBackgroundTerminalToolInvocation(toolInvocation: IChatTo
 }
 
 export function isMcpToolInvocation(toolInvocation: Pick<IChatToolInvocation | IChatToolInvocationSerialized, 'toolId' | 'source'>): boolean {
-	return toolInvocation.source?.type === 'mcp' || toolInvocation.toolId.toLowerCase().includes('mcp');
+	return toolInvocation.source?.type === 'mcp'
+		|| toolInvocation.source?.type === 'agent-host-mcp'
+		|| toolInvocation.toolId.toLowerCase().includes('mcp');
 }
 
 interface IToolInvocationIconData {

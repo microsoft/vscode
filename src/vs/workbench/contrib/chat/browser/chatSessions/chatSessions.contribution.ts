@@ -60,6 +60,7 @@ import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../platform/agentHos
 import { isRemoteAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { AgentHostCodexAgentEnabledSettingId, CodexPreferAgentHostEditorSettingId } from '../../../../../platform/agentHost/common/agentService.js';
 import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
+import { LegacyCopilotSandboxMigration } from './legacyCopilotSandboxMigration.js';
 
 const extensionPoint = ExtensionsRegistry.registerExtensionPoint<IChatSessionsExtensionPoint[]>({
 	extensionPoint: 'chatSessions',
@@ -1080,6 +1081,17 @@ export class ChatSessionsService extends Disposable implements IChatSessionsServ
 		return this._contentProviders.has(sessionType);
 	}
 
+	private legacySandboxMigration?: LegacyCopilotSandboxMigration;
+
+	confirmLegacySandboxMigration(sessionResource: URI): Promise<boolean> | undefined {
+		const type = getChatSessionType(sessionResource);
+		if ((this._resolveToPrimaryType(type) || type) !== SessionType.AgentHostCopilot) {
+			return undefined;
+		}
+		this.legacySandboxMigration ??= this._instantiationService.createInstance(LegacyCopilotSandboxMigration);
+		return this.legacySandboxMigration.checkBeforeSend();
+	}
+
 	async provideChatInputCompletions(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined> {
 		const sessionType = getChatSessionType(sessionResource);
 		const resolvedType = this._resolveToPrimaryType(sessionType) || sessionType;
@@ -1761,6 +1773,12 @@ export class ChatSessionsService extends Disposable implements IChatSessionsServ
 		if (!session?.session.forkSession) {
 			throw new Error(`Session ${sessionResource.toString()} does not support forking`);
 		}
+		if (options?.initialMessage) {
+			const decision = this.confirmLegacySandboxMigration(sessionResource);
+			if (decision && !await raceCancellation(decision, token)) {
+				throw new CancellationError();
+			}
+		}
 		return session.session.forkSession(request, token, options);
 	}
 
@@ -1929,8 +1947,9 @@ export async function openChatSessionAndSend(accessor: ServicesAccessor, openOpt
 	const chatViewHostService = accessor.get(IChatViewHostService);
 	const notificationService = accessor.get(INotificationService);
 
-	// Determine resource to open
-	const sessionResource = openOptions.sessionResource ?? getResourceForNewChatSession(openOptions);
+	const position = openOptions.position === ChatSessionPosition.Sidebar && chatViewHostService.newChatsOpenInEditor.get()
+		? ChatSessionPosition.Editor : openOptions.position;
+	const sessionResource = openOptions.sessionResource ?? getResourceForNewChatSession({ ...openOptions, position });
 	let openedSessionResource = sessionResource;
 	let sendOutcome: NewChatSessionSendOutcome = 'none';
 	if (activeClientService && chatSendOptions?.sessionToolIds?.length) {
@@ -1950,7 +1969,7 @@ export async function openChatSessionAndSend(accessor: ServicesAccessor, openOpt
 	let hostSessionStart: IChatViewHostSessionStart | undefined;
 	try {
 		openOptions.beforeOpen?.();
-		switch (openOptions.position) {
+		switch (position) {
 			case ChatSessionPosition.Sidebar: {
 				hostSessionStart = await chatViewHostService.startSession(sessionResource, {
 					local: openOptions.type === AgentSessionProviders.Local,
@@ -1996,7 +2015,7 @@ export async function openChatSessionAndSend(accessor: ServicesAccessor, openOpt
 				}
 				break;
 			}
-			default: assertNever(openOptions.position, `Unknown chat session position: ${openOptions.position}`);
+			default: assertNever(position, `Unknown chat session position: ${position}`);
 		}
 	} catch (e) {
 		activeClientService?.clearSessionTools(sessionResource);
@@ -2028,7 +2047,7 @@ export async function openChatSessionAndSend(accessor: ServicesAccessor, openOpt
 			if (newSessionResource && !resources.isEqual(newSessionResource, sessionResource)) {
 				activeClientService?.moveSessionTools(sessionResource, newSessionResource);
 				openedSessionResource = newSessionResource;
-				switch (openOptions.position) {
+				switch (position) {
 					case ChatSessionPosition.Sidebar: {
 						await hostSessionStart?.moved(newSessionResource);
 						break;
@@ -2043,7 +2062,7 @@ export async function openChatSessionAndSend(accessor: ServicesAccessor, openOpt
 						}
 						break;
 					}
-					default: assertNever(openOptions.position, `Unknown chat session position: ${openOptions.position}`);
+					default: assertNever(position, `Unknown chat session position: ${position}`);
 				}
 			}
 			if (result.kind === 'rejected') {

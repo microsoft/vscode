@@ -294,9 +294,8 @@ function resolveEntraIdentity(request: Extract<EntraTokenProviderArgs, { kind: '
 	if (request.reason === 'forceInteractive') {
 		return undefined;
 	}
-	// TODO: Replace the return below with this one once the SDK includes github/copilot-agent-runtime#34048, which requires the tenant; the runtime before it rejects the field.
-	// return authority.tenantId ? { kind: 'identity', accountId: authority.accountId, tenantId: authority.tenantId } : undefined;
-	return { kind: 'identity', accountId: authority.accountId };
+	// The runtime routes by tenant, so an account whose tenant is not yet known waits for a credential that carries it.
+	return authority.tenantId ? { kind: 'identity', accountId: authority.accountId, tenantId: authority.tenantId } : undefined;
 }
 
 /** The host's Microsoft account after a discovery credential is accepted: the first account is kept, and its tenant is learned once. */

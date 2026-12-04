@@ -93,6 +93,33 @@ suite('strictKnownMarketplaces', () => {
 		assert.strictEqual(isMarketplaceReferenceAllowed(allowlist, ref('https://example.com/team/other.git')), false);
 	});
 
+	for (const source of ['git', 'url'] as const) {
+		for (const prefix of ['http://example.com/', 'https://example.com/', 'ssh://git@example.com/', 'git@example.com:']) {
+			test(`${source} allowlist preserves repository path case for ${prefix}`, () => {
+				const url = `${prefix}Team/Catalog.git`;
+				const allowlist: IStrictMarketplaceSource[] = [{ source, url, ref: 'Main' }];
+				assert.deepStrictEqual([
+					`${url}#Main`,
+					`${url.replace('example.com', 'EXAMPLE.COM')}#Main`,
+					`${prefix}team/Catalog.git#Main`,
+					`${prefix}Team/catalog.git#Main`,
+					`${prefix}Team/Catalog.GIT#Main`,
+					`${url}#main`,
+					url,
+				].map(value => isMarketplaceReferenceAllowed(allowlist, ref(value))), [true, true, false, false, false, false, false]);
+			});
+		}
+	}
+
+	test('GitHub repository case variants still match the approved marketplace', () => {
+		const allowlist: IStrictMarketplaceSource[] = [{ source: 'github', repo: 'Microsoft/VSCode' }];
+		assert.deepStrictEqual([
+			'microsoft/vscode',
+			'https://GITHUB.COM/MICROSOFT/vscode.git',
+			'git@github.com:microsoft/VSCODE.git',
+		].map(value => isMarketplaceReferenceAllowed(allowlist, ref(value))), [true, true, true]);
+	});
+
 	test('url entry honors a pinned ref', () => {
 		const pinned: IStrictMarketplaceSource[] = [{ source: 'url', url: 'https://example.com/team/kit.git', ref: 'main' }];
 		assert.strictEqual(isMarketplaceReferenceAllowed(pinned, ref('https://example.com/team/kit.git#main')), true);

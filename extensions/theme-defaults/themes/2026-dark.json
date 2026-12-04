@@ -380,12 +380,9 @@
 			}
 		},
 		{
-			"scope": [
-				"keyword",
-				"keyword.control"
-			],
+			"scope": "keyword",
 			"settings": {
-				"foreground": "#569cd6"
+				"foreground": "#ff7b72"
 			}
 		},
 		{
@@ -394,7 +391,7 @@
 				"storage.type"
 			],
 			"settings": {
-				"foreground": "#569cd6"
+				"foreground": "#ff7b72"
 			}
 		},
 		{

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IConfigurationService, isConfigured } from '../../configuration/common/configuration.js';
 import { Extensions, getConfigurationExperimentName, getConfigurationKeyExperimentName, IConfigurationRegistry } from '../../configuration/common/configurationRegistry.js';
 import { Registry } from '../../registry/common/platform.js';
 import { ITelemetryService } from './telemetry.js';
@@ -53,6 +54,17 @@ export function logExperimentTrigger(telemetryService: ITelemetryService, treatm
 export function logSettingExperimentTrigger(telemetryService: ITelemetryService, settingId: string): void {
 	const schema = Registry.as<IConfigurationRegistry>(Extensions.Configuration).getConfigurationProperties()[settingId];
 	logExperimentTrigger(telemetryService, getConfigurationExperimentName(settingId, schema?.experiment));
+}
+
+/**
+ * Logs the {@link logSettingExperimentTrigger experiment trigger} of an experiment-controlled setting, unless the user
+ * configured the setting. Their value then overrides the one the experiment assigns, so the experiment doesn't change
+ * what they see.
+ */
+export function logUnconfiguredSettingExperimentTrigger(telemetryService: ITelemetryService, configurationService: IConfigurationService, settingId: string): void {
+	if (!isConfigured(configurationService.inspect(settingId))) {
+		logSettingExperimentTrigger(telemetryService, settingId);
+	}
 }
 
 /**

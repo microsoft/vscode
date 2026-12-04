@@ -16,6 +16,9 @@ import { IEditorGroupsService } from '../../../../services/editor/common/editorG
 import { IFocusedSessionHostService, ISessionChatSource, ISessionHost, ISessionHostService, SessionHost, SessionHostKind } from '../../../../services/sessions/browser/sessionHost.js';
 import { SessionHostService } from '../../browser/sessionHostService.js';
 import { SessionsServiceNavigationService } from '../../browser/sessionsServiceNavigationService.js';
+import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { INewSessionComposerService } from '../../browser/newSessionComposerService.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ISessionsService } from '../../browser/sessionsService.js';
 import { ISessionsNavigationService } from '../../browser/sessionsNavigationService.js';
 import { ISessionsPartService, ISessionView } from '../../../../services/sessions/browser/sessionsPartService.js';
@@ -405,7 +408,7 @@ export function testPaneContentOf(session: LegacyFakePaneState, close: () => voi
 
 /** The navigation of the Agents window over `sessionsService`, with a grid that shows no session view. */
 export function navigationServiceOf(sessionsService: ISessionsService): SessionsServiceNavigationService {
-	return new SessionsServiceNavigationService(sessionsService, upcastPartial<ISessionsPartService>({ getActiveSessionView: () => undefined }));
+	return new SessionsServiceNavigationService(sessionsService, upcastPartial<ISessionsPartService>({ getActiveSessionView: () => undefined }), upcastPartial<ISessionsManagementService>({}), upcastPartial<INewSessionComposerService>({}), upcastPartial<ICommandService>({}));
 }
 
 /** Stubs `service` as the window's {@link ISessionsService} and its navigation, as the Agents window registers both. */

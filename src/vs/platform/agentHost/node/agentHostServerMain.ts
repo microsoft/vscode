@@ -51,6 +51,7 @@ import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { AgentHostCodexEnabledConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
 import { AgentModelRefreshScheduler, MODEL_REFRESH_INTERVAL_MS } from './agentModelRefreshScheduler.js';
 import { AgentHostClaudeAgentEnabledEnvVar, AgentHostClaudeSdkRootEnvVar, AgentHostCodexAgentCodexHomeEnvVar, AgentHostCodexAgentEnabledEnvVar, AgentHostCodexAgentSdkRootEnvVar, isAgentEnabled } from '../common/agentService.js';
+import { AgentHostRestartRequestedExitCode } from '../common/agentHostProcessExit.js';
 import { WebSocketProtocolServer } from './webSocketTransport.js';
 import { ProtocolServerHandler } from './protocolServerHandler.js';
 import { AgentHostClientFileSystemProvider } from '../common/agentHostClientFileSystemProvider.js';
@@ -346,6 +347,7 @@ async function main(): Promise<void> {
 			completionTriggerCharacters: completions.triggerCharacters,
 			terminalCommandPrefix: BANG_COMMAND_PREFIX,
 			otlpLogEmitter,
+			requestRestart: () => { void shutdown(AgentHostRestartRequestedExitCode); },
 		},
 		clientFileSystemProvider,
 	));
@@ -392,7 +394,7 @@ async function main(): Promise<void> {
 	process.on('SIGINT', () => { void shutdown(); });
 
 	let shuttingDown = false;
-	async function shutdown(): Promise<void> {
+	async function shutdown(exitCode = 0): Promise<void> {
 		if (shuttingDown) {
 			return;
 		}
@@ -414,7 +416,7 @@ async function main(): Promise<void> {
 		);
 		disposables.dispose();
 		loggerService?.dispose();
-		process.exit(0);
+		process.exit(exitCode);
 	}
 }
 

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { constObservable, IObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -81,6 +82,10 @@ export class MobileNullAgentHostTerminalService extends Disposable implements IA
 	}
 
 	markCommandPending(_instance: ITerminalInstance): void { }
+
+	onDidFinishCommand(_instance: ITerminalInstance): Event<number | undefined> | undefined {
+		return undefined;
+	}
 
 	getCwd(_instance: ITerminalInstance): { readonly initial: string; readonly current: string } | undefined {
 		return undefined;

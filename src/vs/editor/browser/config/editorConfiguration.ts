@@ -18,7 +18,7 @@ import { EditorZoom } from '../../common/config/editorZoom.js';
 import { BareFontInfo, FontInfo, IValidatedEditorOptions } from '../../common/config/fontInfo.js';
 import { createBareFontInfoFromValidatedSettings } from '../../common/config/fontInfoFromSettings.js';
 import { IDimension } from '../../common/core/2d/dimension.js';
-import { IEditorConfiguration } from '../../common/config/editorConfiguration.js';
+import { IEditorConfiguration, IEditorViewBackgrounds } from '../../common/config/editorConfiguration.js';
 import { AccessibilitySupport, IAccessibilityService } from '../../../platform/accessibility/common/accessibility.js';
 import { getWindow, getWindowById } from '../../../base/browser/dom.js';
 import { PixelRatio } from '../../../base/browser/pixelRatio.js';
@@ -47,6 +47,7 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 
 	public readonly isSimpleWidget: boolean;
 	public readonly contextMenuId: MenuId;
+	public readonly editorViewBackgrounds: IEditorViewBackgrounds | undefined;
 	private readonly _containerObserver: ElementSizeObserver;
 
 	private _isDominatedByLongLines: boolean = false;
@@ -75,11 +76,13 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 		contextMenuId: MenuId,
 		options: Readonly<IEditorConstructionOptions>,
 		container: HTMLElement | null,
+		editorViewBackgrounds: IEditorViewBackgrounds | undefined,
 		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService
 	) {
 		super();
 		this.isSimpleWidget = isSimpleWidget;
 		this.contextMenuId = contextMenuId;
+		this.editorViewBackgrounds = editorViewBackgrounds;
 		this._containerObserver = this._register(new ElementSizeObserver(container, options.dimension));
 		this._targetWindowId = getWindow(container).vscodeWindowId;
 

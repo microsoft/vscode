@@ -9,7 +9,7 @@ import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { equalSets } from '../../../../base/common/collections.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, IObservable, IReader, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../base/common/observable.js';
+import { autorun, IObservable, IReader, observableFromEvent, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../base/common/observable.js';
 import { ThemeIcon, themeColorFromId } from '../../../../base/common/themables.js';
 import { isStringArray } from '../../../../base/common/types.js';
 import { localize } from '../../../../nls.js';
@@ -90,8 +90,15 @@ export interface ISessionsListModelService {
 	readonly pinnedSectionIds: IObservable<readonly string[]>;
 	pinSection(sectionId: string): void;
 	unpinSection(sectionId: string): void;
+	/**
+	 * Pins `sectionId` in the place of `formerSectionId` among the pinned headers, when that is pinned and `sectionId` is not,
+	 * such as a section whose id changed. `formerSectionId` stays pinned.
+	 */
+	adoptSectionPin(formerSectionId: string, sectionId: string): void;
 
 	getInboxState(session: ISession, reader?: IReader): SessionInboxState | undefined;
+	readonly highPrioritySessionIds: IObservable<ReadonlySet<string>>;
+	setHighPriority(sessions: readonly ISession[], highPriority: boolean): void;
 	/**
 	 * Changes local triage state, returning an undo that does not overwrite subsequent decisions. Undoing changes latest
 	 * first undoes each of them, also where they changed the same sessions.
@@ -234,6 +241,7 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 	declare readonly _serviceBrand: undefined;
 
 	private static readonly INBOX_STATE_KEY = 'sessionsListControl.inboxState';
+	private static readonly HIGH_PRIORITY_KEY = 'sessionsListControl.highPrioritySessions';
 	private static readonly SHOWN_AUTOMATION_SESSIONS_KEY = 'sessionsListControl.shownAutomationSessions';
 	private static readonly HIDDEN_AUTOMATION_SESSIONS_KEY = 'sessionsListControl.hiddenAutomationSessions';
 	private static readonly HIDDEN_CANVAS_SESSIONS_KEY = 'sessionsListControl.hiddenCanvasSessions';
@@ -252,6 +260,7 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 	private readonly _pinnedSectionIds = observableValue<readonly string[]>(this, []);
 	readonly pinnedSectionIds: IObservable<readonly string[]> = this._pinnedSectionIds;
 	private readonly _inboxState = observableValue<ReadonlyMap<string, StoredSessionInboxState>>(this, new Map());
+	readonly highPrioritySessionIds: IObservable<ReadonlySet<string>>;
 	private readonly _inboxUndoTokens = new Map<string, ISessionInboxUndoToken>();
 	private readonly _snoozeTimer = this._register(new RunOnceScheduler(() => this.expireSnoozes(), 0));
 	private readonly _shownAutomationSessionIds = observableValue<ReadonlySet<string>>(this, new Set());
@@ -286,6 +295,7 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 				this._pinnedSectionIds.set([...this.loadSet(PINNED_SECTIONS_KEY)], undefined);
 			}
 		}));
+		this.highPrioritySessionIds = observableFromEvent(this, this.storageService.onDidChangeValue(StorageScope.PROFILE, SessionsListModelService.HIGH_PRIORITY_KEY, this._store), () => this.loadSet(SessionsListModelService.HIGH_PRIORITY_KEY));
 		this.loadInboxState();
 		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, SessionsListModelService.INBOX_STATE_KEY, this._store)(e => {
 			if (e.external) {
@@ -394,13 +404,17 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 	 * An Inbox entry that records no triage, such as automatic admission before the replacement, counts as none.
 	 */
 	private migrateIdentities(identities: readonly (readonly [from: string, to: string])[]): void {
+		if (!identities.length) {
+			return;
+		}
 		let changed = false;
 		let inboxChanged = false;
 		const inbox = new Map(this._inboxState.get());
 		const shown = new Set(this._shownAutomationSessionIds.get());
 		const hidden = new Set(this._hiddenAutomationSessionIds.get());
 		const hiddenCanvas = new Map(this._hiddenCanvasSessions.get());
-		const sets = [this._pinnedSessionIds, this._migratedReadSessionIds, shown, hidden, ...(this._legacyReadSessionIds ? [this._legacyReadSessionIds] : [])];
+		const highPriority = new Set(this.highPrioritySessionIds.get());
+		const sets = [this._pinnedSessionIds, highPriority, this._migratedReadSessionIds, shown, hidden, ...(this._legacyReadSessionIds ? [this._legacyReadSessionIds] : [])];
 		const move = <T>(map: Map<string, T>, from: string, to: string) => {
 			if (map.has(from)) {
 				if (!map.has(to)) {
@@ -453,6 +467,7 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 				this._hiddenCanvasSessions.set(hiddenCanvas, tx);
 			});
 			this.saveSet(PINNED_SESSIONS_KEY, this._pinnedSessionIds);
+			this.saveSet(SessionsListModelService.HIGH_PRIORITY_KEY, highPriority);
 			this.saveSet(SessionsListModelService.READ_MIGRATION_DONE_KEY, this._migratedReadSessionIds);
 			this.saveSet(SessionsListModelService.SHOWN_AUTOMATION_SESSIONS_KEY, shown);
 			this.saveSet(SessionsListModelService.HIDDEN_AUTOMATION_SESSIONS_KEY, hidden);
@@ -534,9 +549,32 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 		}
 	}
 
+	adoptSectionPin(formerSectionId: string, sectionId: string): void {
+		const pinned = this._pinnedSectionIds.get();
+		const index = pinned.indexOf(formerSectionId);
+		if (index !== -1 && !pinned.includes(sectionId)) {
+			this.setPinnedSectionIds([...pinned.slice(0, index + 1), sectionId, ...pinned.slice(index + 1)]);
+		}
+	}
+
 	private setPinnedSectionIds(ids: readonly string[]): void {
 		this.saveSet(PINNED_SECTIONS_KEY, new Set(ids));
 		this._pinnedSectionIds.set(ids, undefined);
+	}
+
+	setHighPriority(sessions: readonly ISession[], highPriority: boolean): void {
+		const current = this.highPrioritySessionIds.get();
+		if (sessions.some(session => current.has(session.sessionId) !== highPriority)) {
+			const ids = new Set(current);
+			for (const { sessionId } of sessions) {
+				if (highPriority) {
+					ids.add(sessionId);
+				} else {
+					ids.delete(sessionId);
+				}
+			}
+			this.saveSet(SessionsListModelService.HIGH_PRIORITY_KEY, ids);
+		}
 	}
 
 	getInboxState(session: ISession, reader?: IReader): SessionInboxState | undefined {
@@ -1007,6 +1045,7 @@ export class SessionsListModelService extends Disposable implements ISessionsLis
 	// -- Cleanup --
 
 	private deleteSession(session: ISession): void {
+		this.setHighPriority([session], false);
 		this._inboxUndoTokens.delete(session.sessionId);
 		if (this._inboxState.get().has(session.sessionId)) {
 			const state = new Map(this._inboxState.get());

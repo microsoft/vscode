@@ -13,12 +13,26 @@ import { SINGLE_WINDOW_PARTS } from '../../layout/browser/layoutService.js';
 
 export const IPaneCompositePartService = createDecorator<IPaneCompositePartService>('paneCompositePartService');
 
+/**
+ * A view container of the bar of a part, in the order of the bar, and whether it is pinned to the bar.
+ */
+export interface IPinnedViewContainerState {
+	readonly id: string;
+	readonly pinned: boolean;
+	readonly order?: number;
+}
+
 export interface IPaneCompositePartService {
 
 	readonly _serviceBrand: undefined;
 
 	readonly onDidPaneCompositeOpen: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
 	readonly onDidPaneCompositeClose: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
+
+	/**
+	 * Fires when the pinned view containers of the bar of a part change (see {@link getPinnedViewContainers}), in this or in another window.
+	 */
+	readonly onDidChangePinnedViewContainers: Event<ViewContainerLocation>;
 
 	getRegistryId(viewContainerLocation: ViewContainerLocation): string;
 
@@ -58,6 +72,20 @@ export interface IPaneCompositePartService {
 	 * Returns id of all view containers following visual order.
 	 */
 	getPaneCompositeIds(viewContainerLocation: ViewContainerLocation): string[];
+
+	/**
+	 * Returns the view containers of the bar of a part in their order, with whether they are pinned, also those that are not
+	 * registered in this window, such as those of extensions that are not installed.
+	 */
+	getPinnedViewContainers(viewContainerLocation: ViewContainerLocation): IPinnedViewContainerState[];
+
+	/**
+	 * Gives this window its own pinned view containers for the bar of a part, which it keeps for its workspace: the bar then neither
+	 * follows nor changes the pinned view containers of the profile, which the windows of the profile share. The bar adds the view
+	 * containers registered in the part that they do not have, and stores them, so that they are stored as the bar shows them.
+	 * With `undefined`, the bar shares those of the profile again.
+	 */
+	setWindowPinnedViewContainers(viewContainerLocation: ViewContainerLocation, pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void;
 
 	/**
 	 * Returns the progress indicator for the side bar.

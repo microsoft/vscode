@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { asShownAccount } from '../../../../base/common/defaultAccount.js';
 import { getActiveElement, isHTMLElement } from '../../../../base/browser/dom.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
 import { IWorkbenchLayoutService } from '../../../../workbench/services/layout/browser/layoutService.js';
@@ -90,7 +91,7 @@ export class SessionsPolicyBlockedContribution extends Disposable implements IWo
 					? { reason: SessionsBlockedReason.ManagedSettingsRefresh, freshness, supportUrl }
 					: { reason: SessionsBlockedReason.Loading });
 			} else {
-				const accountName = this.defaultAccountService.currentDefaultAccount?.accountName;
+				const accountName = asShownAccount(this.defaultAccountService.currentDefaultAccount)?.accountName;
 				this.showOverlay({
 					reason: SessionsBlockedReason.AccountPolicyGate,
 					approvedOrganizations: gateInfo.approvedOrganizations,

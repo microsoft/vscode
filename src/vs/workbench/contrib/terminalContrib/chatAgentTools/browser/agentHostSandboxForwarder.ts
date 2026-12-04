@@ -8,21 +8,27 @@ import { equals } from '../../../../../base/common/objects.js';
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostSandboxConfigKey } from '../../../../../platform/agentHost/common/sandboxConfigSchema.js';
+import { assignHostSandboxProfile, readHostSandboxProfile, shouldPushSandboxProfileToHost } from '../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { ActionType } from '../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { ROOT_STATE_URI } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
+import { readSandboxProfiles } from '../../../../../platform/sandbox/common/sandboxProfiles.js';
+import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { readAgentHostSandboxValues, SANDBOX_SETTING_KEYS } from '../common/sandboxSettingsReader.js';
 
 /**
  * Forwards the workbench user's applicable sandbox setting values into every
- * connected agent host (local + remote) via `RootConfigChanged` actions.
+ * connected agent host (local + remote) via `RootConfigChanged` actions, and
+ * syncs a host's assigned sandbox profile when this machine's copy is newer.
  *
  * The forwarder is deliberately one-directional: it pushes only when
  *  - a connection comes online (initial push, deferred until the host
- *    advertises the sandbox schema), or
- *  - a sandbox-related workbench setting changes.
+ *    advertises the sandbox schema),
+ *  - a sandbox-related workbench setting changes, or
+ *  - sandbox profiles are turned on (profile sync only).
  *
  * It does NOT react to agent-host root-state changes after the initial
  * push, so concurrent edits coming from the host (or from another client
@@ -47,6 +53,7 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ILogService private readonly _logService: ILogService,
+		@IStorageService private readonly _storageService: IStorageService,
 	) {
 		super();
 
@@ -54,6 +61,12 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 			if (SANDBOX_SETTING_KEYS.some(key => e.affectsConfiguration(key))) {
 				this._desired = undefined;
 				this._pushToAllConnections();
+			} else if (e.affectsConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled)) {
+				for (const info of this._connectionsService.connections) {
+					if (info.connection) {
+						this._trySyncAssignedProfile(info.connection);
+					}
+				}
 			}
 		}));
 
@@ -132,7 +145,24 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 				config: { [AgentHostSandboxConfigKey.Sandbox]: desired },
 			});
 		}
+		this._trySyncAssignedProfile(connection);
 		return true;
+	}
+
+	private _trySyncAssignedProfile(connection: IAgentConnection): void {
+		// While sandbox profiles are off, hosts keep applying their assigned profile but don't receive this machine's edits.
+		if (this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxProfilesEnabled) !== true) {
+			return;
+		}
+		const hostProfile = readHostSandboxProfile(connection);
+		if (!hostProfile) {
+			return;
+		}
+		const localProfile = readSandboxProfiles(this._storageService).find(profile => profile.id === hostProfile.id);
+		if (localProfile && shouldPushSandboxProfileToHost(hostProfile, localProfile)) {
+			this._logService.info(`[AgentHostSandboxForwarder] Syncing updated sandbox profile '${localProfile.name}' (${localProfile.id}) to host`);
+			assignHostSandboxProfile(connection, localProfile);
+		}
 	}
 
 	private _getDesired(): Record<string, unknown> {

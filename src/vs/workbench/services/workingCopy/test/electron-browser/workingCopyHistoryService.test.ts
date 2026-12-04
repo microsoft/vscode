@@ -646,6 +646,26 @@ suite('WorkingCopyHistoryService', () => {
 		assert.strictEqual(entries.length, 3);
 	});
 
+	test('renaming a file extension preserves readable revisions after restart', async () => {
+		const token = CancellationToken.None;
+		const original = await addEntry({ resource: testFile1Path, source: 'original' }, token);
+		await fileService.writeFile(testFile1Path, VSBuffer.fromString('updated'));
+		const renamed = joinPath(workHome, 'foo.md');
+		await fileService.move(testFile1Path, renamed);
+		await service.moveEntries(testFile1Path, renamed);
+
+		service.dispose();
+		service = disposables.add(new TestWorkingCopyHistoryService(disposables, fileService));
+		const entries = await service.getEntries(renamed, token);
+		assert.deepStrictEqual(await Promise.all(entries.map(async entry => ({
+			source: entry.source,
+			content: (await fileService.readFile(entry.location)).value.toString()
+		}))), [
+			{ source: original.source, content: testFile1PathContents },
+			{ source: 'renamed.source', content: 'updated' }
+		]);
+	});
+
 	test('move entries (file rename)', async () => {
 		const workingCopy = disposables.add(new TestWorkingCopy(testFile1Path));
 

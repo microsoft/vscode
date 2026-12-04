@@ -15,7 +15,7 @@ import { collectTerminalResults, getTaskDefinition, getTaskForTool, resolveDepen
 import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
-import { toolResultDetailsFromResponse, toolResultMessageFromResponse } from './taskHelpers.js';
+import { taskInvocationUnavailable, toolResultDetailsFromResponse, toolResultMessageFromResponse } from './taskHelpers.js';
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { DisposableStore } from '../../../../../../../base/common/lifecycle.js';
 import { TaskToolClassification, TaskToolEvent } from './taskToolsTelemetry.js';
@@ -38,9 +38,10 @@ export class RunTaskTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		const args = invocation.parameters as IRunTaskToolInput;
+		const context = invocation.context;
 
-		if (!invocation.context) {
-			return { content: [{ kind: 'text', value: `No invocation context` }], toolResultMessage: `No invocation context` };
+		if (!context) {
+			return taskInvocationUnavailable();
 		}
 
 		const taskDefinition = getTaskDefinition(args.id);
@@ -84,7 +85,7 @@ export class RunTaskTool implements IToolImpl {
 					terminals,
 					task,
 					this._instantiationService,
-					invocation.context!,
+					context,
 					_progress,
 					token,
 					store,
@@ -173,6 +174,7 @@ export const RunTaskToolData: IToolData = {
 	userDescription: localize('runInTerminalTool.userDescription', 'Run tasks in the workspace'),
 	icon: Codicon.tools,
 	source: ToolDataSource.Internal,
+	requiresChatContext: true,
 	inputSchema: {
 		'type': 'object',
 		'properties': {

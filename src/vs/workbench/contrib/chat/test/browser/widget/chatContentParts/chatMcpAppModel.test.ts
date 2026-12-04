@@ -270,8 +270,9 @@ suite('ChatMcpAppModel', () => {
 					jsonrpc: '2.0', id: 'initialize', method: 'ui/initialize',
 					params: { appInfo: { name: 'test', version: '1' }, appCapabilities: { ...(tools ? { tools: { listChanged: true } } : {}), availableDisplayModes }, protocolVersion: McpApps.LATEST_PROTOCOL_VERSION },
 				});
-				await response;
+				const reply = await response;
 				send({ method: 'ui/notifications/initialized' });
+				return reply;
 			},
 			async respondTools(tools: readonly MCP.Tool[]) {
 				const previous = model.tools.get();
@@ -285,6 +286,14 @@ suite('ChatMcpAppModel', () => {
 			},
 		};
 	}
+
+	test('advertises supported ui/message content in the initialization response', async () => {
+		const fixture = createFixture(McpServerStatus.Ready, async () => resource);
+		const response = await fixture.initialize(false);
+		assert.ok(hasKey(response, { result: true }));
+		const result = response.result as MCP.Result & McpApps.McpUiInitializeResult;
+		assert.deepStrictEqual(result.hostCapabilities.message, { text: {}, image: {}, resourceLink: {} });
+	});
 
 	test('loads on first attach even when the matched server is not Ready', async () => {
 		const read = new DeferredPromise<IMcpAppResourceContent>();

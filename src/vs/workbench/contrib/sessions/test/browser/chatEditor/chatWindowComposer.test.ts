@@ -18,7 +18,8 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { INotification, INotificationHandle, INotificationService, NotificationMessage } from '../../../../../../platform/notification/common/notification.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
-import { IAction } from '../../../../../../base/common/actions.js';
+import { IAction, toAction } from '../../../../../../base/common/actions.js';
+import { createErrorWithActions } from '../../../../../../base/common/errorMessage.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../../../platform/storage/common/storage.js';
@@ -888,5 +889,40 @@ suite('Chat window composer', () => {
 			sentInBackground: undefined,
 			declined: 'sent',
 		});
+	});
+
+	test('a foreground send that the composer\'s slot lets go of while it is prepared, such as as the composer closes, is followed as a background send: one that fails offers its prompt, along with the failure\'s own actions, one that starts offers nothing; a background send is followed once', async () => {
+		const store = disposables.add(new DisposableStore());
+		const { events, actions, onDidAccept, onDidEnd, slots, createComposer } = createServices(store);
+		const send = (name: string, background: boolean) => {
+			const composer = createComposer();
+			const { slot } = slots[slots.length - 1];
+			composer.input.beginSendAttempt({ inputText: `${name} prompt`, attachments: [] });
+			composer.input.set({ inputText: '', attachments: [] });
+			const session = createSession(name, { folder: '/repo' });
+			if (background) {
+				composer.trackBackgroundSend({ session, query: `${name} prompt`, attachedContext: undefined, requestedInBackground: true, isLatest: () => true });
+			}
+			onDidAccept.fire({ session, owner: slot, background: true });
+			composer.dispose();
+			return { session, slot };
+		};
+		const released = send('released', false);
+		const started = send('started', false);
+		const background = send('background', true);
+		events.length = 0;
+
+		onDidEnd.fire({ session: released.session, owner: released.slot, started: false, readopted: false, error: createErrorWithActions('container failed', [toAction({ id: 'details', label: 'Show Details', run: () => { events.push('details'); } })]) });
+		await actions[0].run();
+		await actions[1].run();
+		onDidEnd.fire({ session: started.session, owner: started.slot, started: true, readopted: false });
+		onDidEnd.fire({ session: background.session, owner: background.slot, started: false, readopted: false, error: new Error('no agent') });
+
+		assert.deepStrictEqual(events, [
+			'notify: Couldn\'t start the session in repo with type: container failed [Show Details, Copy Prompt]',
+			'details',
+			'copied: released prompt',
+			'notify: Couldn\'t start the session in repo with type: no agent [Copy Prompt]',
+		]);
 	});
 });

@@ -148,13 +148,6 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 	}
 
 	private async doSetFolderLocation(location: URI, reason?: FolderLocationChangeReason, folder?: URI, force?: boolean): Promise<void> {
-		// In Agents mode the workspace moves its mounted folders itself and remembers where each was mounted
-		const mountedFolder = folder ?? this.contextService.getWorkspace().folders.at(0)?.uri;
-		const mountedPrimary = mountedFolder && this.contextService.getFolderPrimaryLocation?.(mountedFolder);
-		if (mountedFolder && mountedPrimary) {
-			return this.doSetMountedFolderLocation(location, mountedFolder, mountedPrimary);
-		}
-
 		const currentFolder = this.contextService.getWorkspace().folders[0];
 		if (!currentFolder || !this.workspaceFolderLocationService.canSetLocation(currentFolder)) {
 			throw new Error(localize('folderLocationLocalSingleFolderOnly', "Folder locations are only supported in local single-folder workspaces."));
@@ -263,50 +256,6 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 				}
 			}
 		});
-	}
-
-	/**
-	 * Moves a folder that Agents mode mounted to `location`, which must be its primary location or one of its alternates.
-	 * In a trusted window the move is refused unless the destination is trusted, so declining the trust prompt never
-	 * restricts the window. A window that is already restricted moves the folder without asking, as it stays restricted.
-	 */
-	private async doSetMountedFolderLocation(location: URI, folder: URI, primary: URI): Promise<void> {
-		// Only the most recent invocation takes effect, regardless of the order in which resolutions complete
-		const request = ++this.folderLocationRequest;
-		const isFresh = () => request === this.folderLocationRequest && this.uriIdentityService.extUri.isEqual(this.contextService.getFolderPrimaryLocation?.(folder), primary);
-
-		let resolved: IResolvedFolderLocation | undefined;
-		if (!this.uriIdentityService.extUri.isEqual(location, primary)) {
-			if (primary.scheme !== Schemas.file || location.scheme !== Schemas.file) {
-				throw new Error(localize('folderLocationLocalOnly', "Folder locations are only supported for local folders."));
-			}
-			resolved = await this.workspaceFolderLocationService.resolveLocation(primary, location, CancellationToken.None);
-			if (!resolved) {
-				throw new Error(localize('folderLocationUnknown', "'{0}' is not an alternate location of '{1}'.", location.toString(), primary.toString()));
-			}
-			if (!isFresh()) {
-				return;
-			}
-		}
-
-		if (!this.uriIdentityService.extUri.isEqual(location, folder)) {
-			const wasTrusted = this.workspaceTrustManagementService.isWorkspaceTrusted();
-			const trust = await this.settleFolderLocationTrust(location, primary, resolved, isFresh,
-				localize('trustMountedFolderLocationDetail', "You are moving a trusted folder to a location whose files are not currently trusted. If you do not trust them, the folder is not moved."));
-			if (!trust) {
-				return;
-			}
-			if (trust.trusted === false && wasTrusted) {
-				throw new Error(localize('folderLocationNotTrusted', "The folder was not moved to '{0}' because its files are not trusted.", location.toString()));
-			}
-		}
-
-		if (!isFresh()) {
-			return;
-		}
-		if (!await this.contextService.setFolderLocation(location, { folder })) {
-			throw new Error(localize('folderLocationNotMoved', "The folder could not be moved to '{0}'.", location.toString()));
-		}
 	}
 
 	/**

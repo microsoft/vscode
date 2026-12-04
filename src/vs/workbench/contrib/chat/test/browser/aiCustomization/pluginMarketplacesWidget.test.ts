@@ -31,6 +31,7 @@ import { ChatConfiguration } from '../../../common/constants.js';
 import { ICustomizationHarnessService, ICustomizationMarketplaceInfo, ICustomizationMarketplaceManagementProvider, IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
 import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPluginRepositoryService.js';
 import { IPluginMarketplaceService, parseMarketplaceReference } from '../../../common/plugins/pluginMarketplaceService.js';
+import '../../../browser/aiCustomization/media/aiCustomizationManagement.css';
 
 suite('PluginMarketplacesWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -136,6 +137,56 @@ suite('PluginMarketplacesWidget', () => {
 		};
 		return { widget, commands, errors, confirmations, state, menu, search, configuration, harness, fetches };
 	}
+
+	test('aligns marketplace status messages with the search field at wide and narrow widths', async () => {
+		let fail = false;
+		const fixture = await createFixture({
+			provider: {
+				list: async () => {
+					if (fail) {
+						throw new Error('Offline');
+					}
+					return [];
+				},
+			},
+		});
+		const container = DOM.append(fixture.widget.element.parentElement!, DOM.$('.plugin-content-container'));
+		container.style.setProperty('--vscode-spacing-size400', '20px');
+		container.style.setProperty('--vscode-spacing-size120', '12px');
+		container.style.setProperty('--vscode-spacing-sizeNone', '0px');
+		container.style.border = '0';
+		container.appendChild(fixture.widget.element);
+		const search = fixture.widget.element.querySelector<HTMLElement>('.list-search-and-button-container')!;
+		const message = fixture.widget.element.querySelector<HTMLElement>('.marketplaces-message')!;
+		const measure = () => {
+			const searchBounds = search.getBoundingClientRect();
+			const messageBounds = message.getBoundingClientRect();
+			return {
+				text: message.textContent,
+				aligned: messageBounds.left + parseFloat(DOM.getWindow(message).getComputedStyle(message).paddingLeft) === searchBounds.left,
+				width: messageBounds.width,
+				searchWidth: searchBounds.width,
+			};
+		};
+		const results = [];
+		for (const width of [1200, 400]) {
+			container.style.width = `${width}px`;
+			fixture.search('');
+			results.push(measure());
+			fixture.search('missing');
+			results.push(measure());
+			fail = true;
+			await fixture.widget.refresh();
+			results.push(measure());
+			fail = false;
+			await fixture.widget.refresh();
+		}
+		assert.deepStrictEqual(results, [840, 360].flatMap(width => [
+			{ text: 'No plugin marketplaces configured.', aligned: true, width, searchWidth: width },
+			{ text: 'No matching marketplaces.', aligned: true, width, searchWidth: width },
+			{ text: 'Failed to load marketplaces: Offline', aligned: true, width, searchWidth: width },
+		]));
+	});
 
 	test('searches provider inventory using shared separator matching and keeps managed actions read-only', async () => {
 		const fixture = await createFixture({

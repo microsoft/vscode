@@ -3,6 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+.chat-html-preview,
+.chat-html-preview-frame {
+	border-radius: var(--vscode-cornerRadius-medium);
+}
+
 .chat-html-preview:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: -1px;
@@ -12,6 +17,27 @@
 	padding-bottom: var(--vscode-spacing-size80);
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-body2);
+}
+
+/* The workbench draws this boundary outside the webview, so the content inside cannot remove or restyle it. */
+.chat-html-preview-frame {
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+}
+
+.chat-html-preview-label,
+.chat-html-preview-cut-off {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+}
+
+.chat-html-preview-label {
+	padding-bottom: var(--vscode-spacing-size80);
+	user-select: none;
+}
+
+.chat-html-preview-cut-off {
+	padding-top: var(--vscode-spacing-size80);
 }
 
 .chat-html-preview-content {

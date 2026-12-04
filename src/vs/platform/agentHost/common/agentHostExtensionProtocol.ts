@@ -8,7 +8,7 @@ import { LoadClientCertificatesExtensionMethod, loadClientCertificatesResultVali
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, lookupClientProxyBasicAuthorizationParamsValidator, lookupClientProxyBasicAuthorizationResultValidator, LookupClientProxyKerberosAuthorizationExtensionMethod, lookupClientProxyKerberosAuthorizationParamsValidator, lookupClientProxyKerberosAuthorizationResultValidator, ResolveClientProxyExtensionMethod, resolveClientProxyParamsValidator, resolveClientProxyResultValidator } from './clientProxyProtocol.js';
 import type { IJSONSchema } from '../../../base/common/jsonSchema.js';
 import type { IDevContainerAgentHostConnectResult, IDevContainerHostFolderContainer } from './devContainerAgentHost.js';
-import type { AgentExtensionMode, AgentExtensionSource, AgentExtensionStatus } from './agent.js';
+import type { AgentExtensionMode, AgentExtensionSource, AgentExtensionStatus, IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from './agent.js';
 import type { AgentHostDebugLogsArtifactKind, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult } from './agentService.js';
 import type { McpServerAuthenticateTarget } from './state/sessionProtocol.js';
 import type { InitializeResult } from './state/protocol/common/commands.js';
@@ -35,10 +35,14 @@ import { AgentHostCreateChatWorkspaceCapabilityMetaKey, chatWorkspaceValueValida
 import { AgentHostSideChatWithoutContextMetaKey } from './meta/agentHostSideChatMeta.js';
 import { AgentHostCreateSessionImportCapabilityMetaKey, StageCreateSessionImportChunkExtensionMethod, stageCreateSessionImportChunkParamsValidator, supportsAgentHostCreateSessionImport } from './meta/agentHostCreateSessionImportMeta.js';
 import { InstallSandboxCertificateExtensionMethod, RefreshSandboxCertificateExtensionMethod, RemoveSandboxCertificateExtensionMethod, RotateSandboxCertificateExtensionMethod, sandboxCertificateParamsValidator } from './sandboxCertificateProtocol.js';
+import { CheckSandboxRequirementsExtensionMethod, RestartAgentHostExtensionMethod, sandboxRequirementsParamsValidator, VerifySandboxRequirementsExtensionMethod } from './sandboxRequirementsProtocol.js';
 import { AgentHostArtifactIntegrationsCapabilityMetaKey, AgentHostArtifactNoticesCapabilityMetaKey } from './meta/agentHostArtifactIntegrationMeta.js';
 import type { ArtifactIntegrationRequest, ArtifactIntegrationResponse, ArtifactIntegrationUpdate } from '../../artifactIntegrations/common/artifactIntegrationProtocol.js';
 import type { ArtifactIntegrationDescriptor } from '../../artifactIntegrations/common/artifactIntegration.js';
 import { AgentHostCopilotExtensionsCapabilityMetaKey } from './meta/agentHostCopilotExtensionsMeta.js';
+import type { IAgentHostCustomizationManagementCommandMap } from './agentHostCustomizationManagement.js';
+import type { IAgentHostCatalogManagementCommandMap } from './agentHostCatalogManagement.js';
+import { AgentHostPluginManagementCapability } from './meta/agentHostCustomizationManagementMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
 
@@ -112,7 +116,11 @@ export const devContainerUserStateValidator = vObj({
 });
 export const devContainerConnectFailureValidator = vObj({
 	connectionId: vString(),
-	stage: vEnum('readConfig', 'prepare', 'mount', 'up', 'link', 'userCommands', 'agentHostStart', 'connect', 'timeout'),
+	stage: vEnum('readConfig', 'prepare', 'mount', 'up', 'link', 'userCommands', 'agentHostStart', 'connect', 'timeout', 'host'),
+	// Unknown causes from newer hosts are reported as `other` rather than dropping the stage.
+	cause: vOptionalProp(vString()),
+	configCause: vOptionalProp(vString()),
+	engineErrorCode: vOptionalProp(vString()),
 });
 export const devContainerConnectResultValidator = vObj({
 	connectionId: vString(),
@@ -134,6 +142,12 @@ export const ReadAgentHostDebugLogsChunkExtensionMethod = 'vscode/readAgentHostD
 export const SetAgentHostDetachedWorktreeArchivedExtensionMethod = 'vscode/setAgentHostDetachedWorktreeArchived';
 export const RequestAgentHostWorkspaceTrustExtensionMethod = 'vscode/requestWorkspaceTrust';
 export const RequestAgentHostMcpAuthenticationExtensionMethod = 'vscode/requestMcpAuthentication';
+/**
+ * Host → client: the folders on this host the client recently used, most recent first, as absolute `file:` URIs in
+ * host space. Sent only to clients advertising `vscode.recentFolders`.
+ */
+export const ListClientRecentFoldersExtensionMethod = 'vscode/listRecentFolders';
+export const listClientRecentFoldersResultValidator = vObj({ folders: vArray(vString()) });
 export const RemoveSessionArtifactExtensionMethod = 'vscode/removeSessionArtifact';
 export const StopBackgroundWorkExtensionMethod = 'vscode/stopBackgroundWork';
 export const DetachSessionsFromWorkspaceExtensionMethod = 'vscode/detachSessionsFromWorkspace';
@@ -226,6 +240,7 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	/** Present when the host forwards the client's agents and Git credentials to the processes it runs. */
 	readonly [AgentHostClientForwardingCapabilityMetaKey]?: true;
 	readonly [AgentHostCopilotExtensionsCapabilityMetaKey]?: true;
+	readonly [AgentHostPluginManagementCapability]?: true;
 	/** Present when this direct client may register the host as a GitHub environment; the host's current status. */
 	readonly [AgentHostGitHubEnvironmentCapabilityMetaKey]?: IAgentHostGitHubEnvironmentStatus;
 	/** Present when a managing VS Code CLI can update this server; the method to request it. */
@@ -394,7 +409,7 @@ export interface IAgentHostGitHubEnvironmentRegistration {
 	readonly name: string;
 }
 
-export interface IAgentHostExtensionCommandMap {
+export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationManagementCommandMap, IAgentHostCatalogManagementCommandMap {
 	[ListManagedWorktreesExtensionMethod]: {
 		params: ValidatorType<typeof listManagedWorktreesParamsValidator>;
 		result: IAgentHostManagedWorktree[];
@@ -432,6 +447,9 @@ export interface IAgentHostExtensionCommandMap {
 	[RotateSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RemoveSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RefreshSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
+	[CheckSandboxRequirementsExtensionMethod]: { params: ValidatorType<typeof sandboxRequirementsParamsValidator>; result: IAgentSandboxRequirementsReport };
+	[VerifySandboxRequirementsExtensionMethod]: { params: ValidatorType<typeof sandboxRequirementsParamsValidator>; result: IAgentSandboxRequirementsVerification };
+	[RestartAgentHostExtensionMethod]: { params: undefined; result: void };
 	[ReadSavedChatExtensionMethod]: { params: ValidatorType<typeof readSavedChatParamsValidator>; result: IAgentHostSavedChatDto };
 	[CompleteSavedChatContinuationExtensionMethod]: { params: ValidatorType<typeof completeSavedChatContinuationParamsValidator>; result: IAgentHostSavedChatContinuationResult };
 	[DeleteAutomationExtensionMethod]: { params: ValidatorType<typeof deleteAutomationParamsValidator>; result: readonly string[] };
@@ -579,6 +597,7 @@ export interface IAgentHostExtensionServerCommandMap {
 		params: IAgentHostMcpAuthenticationRequest;
 		result: { authenticated: boolean };
 	};
+	[ListClientRecentFoldersExtensionMethod]: { params: Record<string, never>; result: ValidatorType<typeof listClientRecentFoldersResultValidator> };
 	[DescribeClientForwardingExtensionMethod]: { params: Record<string, never>; result: ValidatorType<typeof describeClientForwardingResultValidator> };
 	[OpenClientForwardingExtensionMethod]: { params: ValidatorType<typeof openClientForwardingParamsValidator>; result: Record<string, never> };
 	[ClientGitCredentialExtensionMethod]: { params: ValidatorType<typeof clientGitCredentialParamsValidator>; result: ValidatorType<typeof clientGitCredentialResultValidator> };

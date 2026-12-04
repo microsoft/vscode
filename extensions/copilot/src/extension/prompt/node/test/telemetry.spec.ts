@@ -11,7 +11,31 @@ import { gunzipSync, gzipSync } from 'zlib';
 import { ChatLocation } from '../../../../platform/chat/common/commonTypes';
 import * as telemetry from '../../../../platform/telemetry/common/telemetry';
 import { SpyingTelemetryService } from '../../../../platform/telemetry/node/spyingTelemetryService';
-import { createTelemetryWithId, formatModelMessageTextForTelemetry, getModeNameForTelemetry, sendConversationalMessageTelemetry } from '../telemetry';
+import { createTelemetryWithId, formatModelMessageTextForTelemetry, getModeNameForTelemetry, getStandardTelemetryToolName, getStandardToolCounts, sendConversationalMessageTelemetry } from '../telemetry';
+
+test('standard tool telemetry preserves built-in names and hashes custom names', () => {
+	const privateTool = 'mcp_private_lookup';
+	const hashed = `sha256:${createHash('sha256').update(privateTool).digest('hex')}`;
+	expect(getStandardTelemetryToolName('read_file')).toBe('read_file');
+	expect(getStandardTelemetryToolName(privateTool)).toBe(hashed);
+
+	const counts = new Map([
+		['read_file', 1],
+		['copilot_readFile', 3],
+		['task_complete', 1],
+		['vscode_renameSymbol', 1],
+		['vscode_listCodeUsages', 1],
+		[privateTool, 2],
+	]);
+	expect(getStandardToolCounts(counts)).toEqual({
+		read_file: 1,
+		copilot_readFile: 3,
+		task_complete: 1,
+		vscode_renameSymbol: 1,
+		vscode_listCodeUsages: 1,
+		[hashed]: 2,
+	});
+});
 
 suite('getModeNameForTelemetry', () => {
 	function modeInstructions(props: Partial<ChatRequestModeInstructions>): ChatRequestModeInstructions {

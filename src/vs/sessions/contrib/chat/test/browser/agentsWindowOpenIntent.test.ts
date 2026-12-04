@@ -132,6 +132,8 @@ suite('Agents Window open intent', () => {
 			uncShareOtherServer: selection(reopened('\\\\server\\share\\project', '/share/project/.devcontainer/devcontainer.json', 'vscode-fileHost', 'other')),
 			sshHost: selection(reopened('/home/me/project', '/home/me/project/.devcontainer/devcontainer.json'), 'ssh-remote+host'),
 			otherFolder: selection(reopened('/home/me/project', '/home/me/other/.devcontainer/devcontainer.json', 'file')),
+			// Unless configured otherwise, Dev Containers names the Docker CLI's active context when it isn't `default`.
+			activeDockerContext: selection({ ...reopened('/Users/me/project', '/Users/me/project/.devcontainer/devcontainer.json', 'file'), settings: { context: 'desktop-linux' } }),
 			dockerHost: selection({ hostPath: '/home/me/project', settings: { host: 'tcp://docker.example:2375' } }),
 			dockerOverSsh: selection({ ...reopened('/home/me/project', '/home/me/project/.devcontainer/devcontainer.json', 'file'), localDocker: true, settings: { host: 'ssh://host' } }),
 			volume: selection({ volumeName: 'volume', folder: 'project' }),
@@ -146,6 +148,7 @@ suite('Agents Window open intent', () => {
 			uncShareOtherServer: undefined,
 			sshHost: { configFile: '.devcontainer/devcontainer.json' },
 			otherFolder: undefined,
+			activeDockerContext: { configFile: '.devcontainer/devcontainer.json' },
 			dockerHost: undefined,
 			dockerOverSsh: undefined,
 			volume: undefined,

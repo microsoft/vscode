@@ -35,8 +35,8 @@ suite('Common Editor Config', () => {
 			values: option.schema?.enum,
 			changes
 		}, {
-			before: ['off', 'on', 'editorView', 'off'],
-			after: ['off', 'on', 'off', 'off'],
+			before: ['off', 'editorView', 'editorView', 'off'],
+			after: ['off', 'off', 'off', 'off'],
 			values: ['off', 'on', 'editorView'],
 			changes: 1
 		});

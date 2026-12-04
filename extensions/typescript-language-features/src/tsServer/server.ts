@@ -30,6 +30,8 @@ export enum ExecutionTarget {
 export interface TypeScriptServerExitEvent {
 	readonly code: number | null;
 	readonly signal: string | null;
+	/** The end of the server's stderr without native stack frames, which explains fatal errors such as running out of memory. */
+	readonly stderr?: string;
 }
 
 export type TsServerLog =
@@ -81,7 +83,7 @@ export interface TsServerProcess {
 	write(serverRequest: Proto.Request): void;
 
 	onData(handler: (data: Proto.Response) => void): void;
-	onExit(handler: (code: number | null, signal: string | null) => void): void;
+	onExit(handler: (code: number | null, signal: string | null, stderr?: string) => void): void;
 	onError(handler: (error: Error) => void): void;
 
 	kill(): void;
@@ -108,8 +110,8 @@ export class SingleTsServer extends Disposable implements ITypeScriptServer {
 			this.dispatchMessage(msg);
 		});
 
-		this._process.onExit((code, signal) => {
-			this._onExit.fire({ code, signal });
+		this._process.onExit((code, signal, stderr) => {
+			this._onExit.fire({ code, signal, stderr });
 			this._callbacks.destroy('server exited');
 		});
 

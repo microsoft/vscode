@@ -34,7 +34,7 @@ import { IQuickInputService } from '../../../quickinput/common/quickInput.js';
 import { addSSHRemoteAgentHostEntry, getEntryAddress, IRemoteAgentHostService, readSSHRemoteAgentHostEntries, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, removeSSHRemoteAgentHostEntry, type IRawRemoteAgentHostEntry, type IRemoteAgentHostConnectionFactory, type IRemoteAgentHostConnectionInfo, type IRemoteAgentHostEntry } from '../../common/remoteAgentHostService.js';
 import type { IAgentConnection } from '../../common/agentService.js';
 import { AHP_UNSUPPORTED_PROTOCOL_VERSION, JsonRpcErrorCodes, ProtocolError, ReconnectResultType, isJsonRpcRequest, type JsonRpcRequest, type ProtocolMessage } from '../../common/state/sessionProtocol.js';
-import { IRemoteAgentHostLocationPreferenceService, type RemoteAgentHostLocationPreference } from '../../common/remoteAgentHostLocationPreference.js';
+import { IRemoteAgentHostLocationPreferenceChange, IRemoteAgentHostLocationPreferenceService, type RemoteAgentHostLocationPreference } from '../../common/remoteAgentHostLocationPreference.js';
 import { ISSHHostKeyTrustService } from '../../common/sshHostKeyTrust.js';
 import { SSHHostKeyTrustService } from '../../browser/sshHostKeyTrustService.js';
 import { InMemoryStorageService, IStorageService } from '../../../storage/common/storage.js';
@@ -667,7 +667,7 @@ class TestRemoteAgentHostLocationPreferenceService implements IRemoteAgentHostLo
 
 	private readonly _preferences = new Map<string, RemoteAgentHostLocationPreference>();
 
-	private readonly _onDidChangePreference = new Emitter<string>();
+	private readonly _onDidChangePreference = new Emitter<IRemoteAgentHostLocationPreferenceChange>();
 	readonly onDidChangePreference = this._onDidChangePreference.event;
 
 	getPreference(hostKey: string): RemoteAgentHostLocationPreference | undefined {
@@ -675,9 +675,14 @@ class TestRemoteAgentHostLocationPreferenceService implements IRemoteAgentHostLo
 	}
 
 	setPreference(hostKey: string, preference: RemoteAgentHostLocationPreference): void {
+		const previous = this._preferences.get(hostKey);
 		this._preferences.set(hostKey, preference);
-		this._onDidChangePreference.fire(hostKey);
+		this._onDidChangePreference.fire({ hostKey, previous });
 	}
+
+	readonly onDidChangeEditorBound = Event.None;
+	isEditorBound(): boolean { return false; }
+	setEditorBound(): void { }
 
 	dispose(): void {
 		this._onDidChangePreference.dispose();

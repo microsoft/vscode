@@ -17,7 +17,7 @@ import { AutomationCatalogueState, AutomationMutationGuard, AutomationUnavailabl
 import { IAgentHostSessionsProvider } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsProvider, ISessionsProviderAutomations } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
-import { ProviderAutomationService } from '../../browser/providerAutomationService.js';
+import { ProviderAutomationService } from '../../../../../workbench/contrib/sessions/browser/automations/providerAutomationService.js';
 
 function automation(providerId: string): IAutomationDescriptor {
 	return {

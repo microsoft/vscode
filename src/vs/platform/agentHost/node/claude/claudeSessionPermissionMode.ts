@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { URI } from '../../../../base/common/uri.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { type ClaudePermissionMode, ClaudeSessionConfigKey, narrowClaudePermissionMode } from '../../common/claudeSessionConfigKeys.js';
 import type { IAgentChatConfigurationTarget, IAgentConfigurationService } from '../agentConfigurationService.js';
 
@@ -33,4 +34,24 @@ export function readClaudePermissionMode(
 /** The chat whose config a Claude runtime reads, with the session that owns its configuration. */
 export function claudeConfigTarget(ownerSession: URI, chat: URI): IAgentChatConfigurationTarget {
 	return { session: ownerSession.toString(), chat: chat.toString() };
+}
+
+/**
+ * Apply the managed auto-approval restriction to a permission mode before it
+ * reaches the SDK. Saved modes are preferences, not grants: while the
+ * restriction is in effect, modes that approve tools without asking run as
+ * `default`.
+ */
+export function restrictClaudePermissionMode<T extends string>(configurationService: IAgentConfigurationService, mode: T): T | 'default' {
+	if (configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) !== true) {
+		return mode;
+	}
+	switch (mode) {
+		case 'acceptEdits':
+		case 'auto':
+		case 'bypassPermissions':
+			return 'default';
+		default:
+			return mode;
+	}
 }

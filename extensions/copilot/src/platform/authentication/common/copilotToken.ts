@@ -170,6 +170,10 @@ export class CopilotToken {
 		return this._info.token_based_billing === true;
 	}
 
+	get restrictedTelemetryEnabled(): boolean {
+		return this._info.restricted_telemetry === true;
+	}
+
 	get isChatQuotaExceeded(): boolean {
 		return this.isFreeUser && (this._info.limited_user_quotas?.chat ?? 1) <= 0;
 	}
@@ -546,6 +550,7 @@ export interface CopilotUserInfo extends CopilotUserQuotaInfo {
 	}>;
 	codex_agent_enabled?: boolean;
 	token_based_billing?: boolean;
+	restricted_telemetry?: boolean;
 	/** Who pays for the user's Copilot (enterprise, organization or the user), when the server sends it. */
 	billable_owner?: { universal_key: string; account_type: string } | null;
 }
@@ -558,7 +563,7 @@ export type ExtendedTokenInfo = TokenEnvelope & {
 	// Extended fields added by client
 	username: string;
 	isVscodeTeamMember: boolean;
-} & Pick<CopilotUserInfo, 'copilot_plan' | 'quota_snapshots' | 'quota_reset_date' | 'codex_agent_enabled' | 'organization_login_list' | 'token_based_billing' | 'billable_owner'>;
+} & Pick<CopilotUserInfo, 'copilot_plan' | 'quota_snapshots' | 'quota_reset_date' | 'codex_agent_enabled' | 'organization_login_list' | 'token_based_billing' | 'restricted_telemetry' | 'billable_owner'>;
 
 /**
  * Creates a minimal ExtendedTokenInfo for testing purposes.

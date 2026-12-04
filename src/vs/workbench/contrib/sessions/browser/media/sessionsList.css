@@ -26,7 +26,7 @@
 
 	&.visible {
 		display: flex;
-		/* Last on the title row, so the row's actions appear to its left and it never moves. */
+		/* Keep the clock after the row's actions, even when they appear on hover. */
 		order: 1;
 		margin-left: auto;
 
@@ -747,6 +747,12 @@
 	.session-title-row {
 		line-height: 17px;
 		padding-bottom: 4px;
+	}
+
+	.session-high-priority {
+		order: 2;
+		flex-shrink: 0;
+		height: var(--vscode-spacing-size160);
 	}
 
 	.session-comparison-attempt-status {
@@ -1873,6 +1879,21 @@
 
 .sessions-list-control.indent-items .monaco-list-row > .monaco-tl-row > .monaco-tl-indent {
 	width: calc(var(--session-indent-guides-indented, 0) * var(--session-group-indent, 0px));
+}
+
+/*
+ * A custom group with a color draws its guide in that color, like its header's
+ * icon (see `SessionsListIndentGuides`). The inactive guide is as translucent
+ * as `tree.inactiveIndentGuidesStroke` is by default.
+ */
+.sessions-list-control .monaco-list-row > .monaco-tl-row > .monaco-tl-indent > .indent-guide.session-indent-guide-colored {
+	&:not(.active) {
+		border-color: color-mix(in srgb, var(--session-indent-guide-color) 40%, transparent);
+	}
+
+	&.active {
+		border-color: var(--session-indent-guide-color);
+	}
 }
 
 /*

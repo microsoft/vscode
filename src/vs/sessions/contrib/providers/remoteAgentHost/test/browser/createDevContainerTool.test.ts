@@ -20,7 +20,7 @@ import { ISessionsProvidersService } from '../../../../../../workbench/contrib/s
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvider } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ISessionsManagementService } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostService, IDevContainerEngineOptions, IDevContainerEnvironment, LocalDevContainerEnvironmentHost } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerWslcEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostService, IDevContainerEngineOptions, IDevContainerEnvironment, LocalDevContainerEnvironmentHost } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { IChat, ISession } from '../../../../../../workbench/services/sessions/common/session.js';
 import { IRemoteSessionService } from '../../../../remoteSessions/common/remoteSessions.js';
 import { CreateDevContainerTool, ShowDevContainerEnvironmentLogCommandId } from '../../browser/createDevContainerTool.js';
@@ -38,12 +38,13 @@ suite('CreateDevContainerTool', () => {
 	});
 	const asLink = (message: unknown) => message instanceof MarkdownString ? { value: message.value, isTrusted: message.isTrusted } : message;
 
-	function setup(options: { readonly hosts?: readonly string[]; readonly handoff?: boolean } = {}) {
+	function setup(options: { readonly hosts?: readonly string[]; readonly handoff?: boolean; readonly wslc?: boolean } = {}) {
 		const configuration = new TestConfigurationService({
 			[RemoteAgentHostsEnabledSettingId]: true,
 			[DevContainerAgentHostEnabledSettingId]: true,
 			[DevContainerEnvironmentsEnabledSettingId]: true,
 			[DevContainerHandoffEnabledSettingId]: options.handoff ?? true,
+			[DevContainerWslcEnabledSettingId]: options.wslc ?? true,
 		});
 		const container = upcastPartial<IAgentHostSessionsProvider>({
 			id: 'agenthost-container',
@@ -100,7 +101,7 @@ suite('CreateDevContainerTool', () => {
 		);
 		const becomeReady = () => { rejections = []; };
 		const disconnect = (address: string) => environmentHosts.set(new Set([...environmentHosts.get()].filter(host => host !== address)), undefined);
-		return { tool, created, createdEngines, trusted, readinessChecks, becomeReady, disconnect };
+		return { tool, configuration, created, createdEngines, trusted, readinessChecks, becomeReady, disconnect };
 	}
 
 	async function prepare(tool: CreateDevContainerTool, parameters: unknown, originatingChatResource?: URI) {
@@ -269,6 +270,32 @@ suite('CreateDevContainerTool', () => {
 		await confirmAndInvoke(tool, { engine: 'wslc' }, undefined);
 		// The pick of `ask` could interrupt the user while the agent's chat runs in the background.
 		assert.deepStrictEqual(createdEngines, [{ engine: undefined, promptForEngine: false }, { engine: 'wslc', promptForEngine: false }]);
+	});
+
+	test('creates nothing with WSL containers while new Dev Containers cannot use them, also once confirmed, and suggests only Docker for missing hosts', async () => {
+		const { tool, configuration, created, becomeReady } = setup();
+		becomeReady();
+		const parameters = { engine: 'wslc' };
+		await tool.prepareToolInvocation({ toolCallId: 'call', parameters, chatSessionResource: undefined, originatingChatResource: undefined }, CancellationToken.None);
+		await configuration.setUserConfiguration(DevContainerWslcEnabledSettingId, false);
+		const confirmed = await tool.invoke({ callId: 'call', toolId: tool.getToolData().id, parameters, originatingChatResource: undefined, context: undefined }, async () => 0, { report: () => { } }, CancellationToken.None)
+			.then(() => 'created', error => ({ error: (error as Error).message }));
+		const disabled = { error: 'New Dev Containers cannot use WSL containers (wslc) while chat.agentHost.devContainer.wslc.enabled is disabled.' };
+		assert.deepStrictEqual({
+			confirmed,
+			requested: await prepare(tool, { engine: 'wslc' }),
+			docker: await prepare(tool, { engine: 'docker' }),
+			onlyRemote: await prepare(setup({ hosts: ['ssh:build'], wslc: false }).tool, {}),
+			noHosts: await prepare(setup({ hosts: [], wslc: false }).tool, {}),
+			created,
+		}, {
+			confirmed: disabled,
+			requested: disabled,
+			docker: 'Creating Dev Container on This Computer',
+			onlyRemote: { error: 'Docker is not available on this computer. Choose a host: [{"id":"agenthost-build","label":"Build"}]' },
+			noHosts: { error: 'No host can run Dev Containers. Start Docker on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker.' },
+			created: [],
+		});
 	});
 
 	test('guides the agent to continue with create_remote_session and not to retry blindly', () => {

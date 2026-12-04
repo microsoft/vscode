@@ -32,11 +32,13 @@ import { IChatToolRiskAssessmentService, IToolRiskAssessment, ToolRiskLevel, Too
 import { ChatModel, IChatModel } from '../../../common/model/chatModel.js';
 import { IChatService, IChatProgress, IChatInfoMessage, IChatToolInputInvocationData, IChatToolInvocation, ToolConfirmKind } from '../../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatPermissionLevel } from '../../../common/constants.js';
-import { SpecedToolAliases, isToolResultInputOutputDetails, isToolSet, IToolData, IToolImpl, IToolInvocation, ToolDataSource, IToolResultTextPart, ToolAndToolSetEnablementMap } from '../../../common/tools/languageModelToolsService.js';
+import { SpecedToolAliases, isToolResultInputOutputDetails, isToolSet, IToolData, IToolImpl, IToolInvocation, ToolDataSource, IToolResult, IToolResultTextPart, ToolAndToolSetEnablementMap } from '../../../common/tools/languageModelToolsService.js';
 import { MockChatService } from '../../common/chatService/mockChatService.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { LocalChatSessionUri } from '../../../common/model/chatUri.js';
 import { CopilotChatSettingId, CopilotToolId } from '../../../common/tools/copilotToolIds.js';
+import { CopilotConnectorToolId } from '../../../common/tools/copilotConnectorToolIds.js';
+import { CopilotConnectorToolName } from '../../../../../../platform/agentHost/common/copilotConnectorToolNames.js';
 import { ILanguageModelToolsConfirmationService } from '../../../common/tools/languageModelToolsConfirmationService.js';
 import { MockLanguageModelToolsConfirmationService } from '../../common/tools/mockLanguageModelToolsConfirmationService.js';
 import { IToolResultCompressor } from '../../../common/tools/toolResultCompressor.js';
@@ -216,6 +218,7 @@ interface TestToolsServiceSetup {
 }
 
 interface TestToolsServiceOptions {
+	serviceCtor?: typeof LanguageModelToolsService;
 	accessibilityService?: IAccessibilityService;
 	accessibilitySignalService?: Partial<IAccessibilitySignalService>;
 	telemetryService?: Partial<ITelemetryService>;
@@ -270,7 +273,7 @@ function createTestToolsService(store: ReturnType<typeof ensureNoDisposablesAreL
 		instaService.stub(IDialogService, options.dialogService);
 	}
 
-	const service = store.add(instaService.createInstance(LanguageModelToolsService));
+	const service = store.add(instaService.createInstance(options?.serviceCtor ?? LanguageModelToolsService));
 	return { configurationService, chatService, service, contextKeyService, riskAssessmentService };
 }
 
@@ -1191,6 +1194,16 @@ suite('LanguageModelToolsService', () => {
 			assert.deepStrictEqual(fullReferenceNames1.sort(), fullReferenceNames.sort(), 'toFullReferenceNames should return the original enabled names');
 
 		}
+	});
+
+	test('toToolAndToolSetEnablementMap with wildcard', () => {
+		setupToolsForTest(service, store);
+
+		const allNames = [...service.getFullReferenceNames()];
+		assert.deepStrictEqual(
+			[...service.toToolAndToolSetEnablementMap(['*'], undefined)],
+			[...service.toToolAndToolSetEnablementMap(allNames, undefined)],
+		);
 	});
 
 	test('toToolAndToolSetEnablementMap with extension tool', () => {
@@ -2741,10 +2754,10 @@ suite('LanguageModelToolsService', () => {
 		testTelemetryService.reset();
 
 		// Test error telemetry
-		const errorTool = registerToolForTest(testService, store, 'errorTool', {
+		const errorTool = registerToolForTest(testService, store, 'mcp_private_errorTool', {
 			prepareToolInvocation: async () => ({}),
 			invoke: async () => { throw new Error('Tool error'); }
-		});
+		}, { source: { type: 'mcp', collectionId: 'collection', definitionId: 'server', label: 'Private', serverLabel: undefined, instructions: undefined } });
 
 		stubGetSession(testChatService, sessionId + '2', { requestId: 'req2' });
 
@@ -2763,7 +2776,41 @@ suite('LanguageModelToolsService', () => {
 		const errorEvents = testTelemetryService.events.filter(e => e.eventName === 'languageModelToolInvoked');
 		assert.strictEqual(errorEvents.length, 1, 'should have error telemetry event');
 		assert.strictEqual(errorEvents[0].data.result, 'error');
-		assert.strictEqual(errorEvents[0].data.toolId, 'errorTool');
+		const hashedId = 'sha256:9daf7b7816df8fa2044126a522867d8ba2dcad5ca41894dde4022449977ee0de';
+		assert.deepStrictEqual(testTelemetryService.events
+			.filter(e => e.eventName === 'chat.toolApproval' || e.eventName === 'languageModelToolInvoked')
+			.map(e => [e.eventName, e.data.toolId]), [
+			['chat.toolApproval', hashedId],
+			['languageModelToolInvoked', hashedId],
+		]);
+	});
+
+	test('a telemetry digest failure preserves the tool result and the original tool error', async () => {
+		const telemetryService = new TestTelemetryService();
+		const { service, chatService } = createTestToolsService(store, {
+			telemetryService,
+			serviceCtor: class extends LanguageModelToolsService {
+				protected override async hashToolId(): Promise<string> {
+					throw new Error('Digest unavailable');
+				}
+			},
+		});
+		const source: ToolDataSource = { type: 'extension', label: 'Fixture', extensionId: new ExtensionIdentifier('test.fixture') };
+		const result: IToolResult = { content: [{ kind: 'text', value: 'ok' }] };
+		const error = new Error('Tool failed');
+		const success = registerToolForTest(service, store, 'private_success', { invoke: async () => result }, { source });
+		const failure = registerToolForTest(service, store, 'private_failure', { invoke: async () => { throw error; } }, { source });
+		const sessionId = 'digest-failure';
+		stubGetSession(chatService, sessionId);
+
+		assert.strictEqual(await service.invokeTool(success.makeDto({}, { sessionId }), async () => 0, CancellationToken.None), result);
+		await assert.rejects(service.invokeTool(failure.makeDto({}, { sessionId }), async () => 0, CancellationToken.None), err => err === error);
+		assert.deepStrictEqual(telemetryService.events.map(e => [e.eventName, e.data.toolId, e.data.result]), [
+			['chat.toolApproval', 'redacted', undefined],
+			['languageModelToolInvoked', 'redacted', 'success'],
+			['chat.toolApproval', 'redacted', undefined],
+			['languageModelToolInvoked', 'redacted', 'error'],
+		]);
 	});
 
 	test('call tracking and cleanup', async () => {
@@ -3669,6 +3716,28 @@ suite('LanguageModelToolsService', () => {
 			CancellationToken.None
 		);
 		assert.strictEqual(result3.content[0].value, 'unchanged executed');
+	});
+
+	test('a connector suggestion that shows no card runs without a prompt, even when not eligible for auto-approval', async () => {
+		const { service: testService, chatService: testChatService } = createTestToolsService(store, {
+			configureServices: config => {
+				config.setUserConfiguration(ChatConfiguration.EligibleForAutoApproval, { [CopilotConnectorToolName.Suggest]: false });
+			}
+		});
+		const tool = registerToolForTest(testService, store, CopilotConnectorToolId.Suggest, {
+			prepareToolInvocation: async () => ({ invocationMessage: 'Checking the Slack connector' }),
+			invoke: async () => ({ content: [{ kind: 'text', value: 'not shown' }] })
+		}, {
+			toolReferenceName: CopilotConnectorToolName.Suggest
+		});
+		const sessionId = 'test-suggest-connector';
+		const capture: { invocation?: any } = {};
+		stubGetSession(testChatService, sessionId, { requestId: 'req1', capture });
+
+		const promise = testService.invokeTool(tool.makeDto({ connector: 'Slack' }, { sessionId }), async () => 0, CancellationToken.None);
+		const published = await waitForPublishedInvocation(capture);
+		assert.strictEqual(published?.confirmationMessages, undefined);
+		assert.strictEqual((await promise).content[0].value, 'not shown');
 	});
 
 	test('eligibleForAutoApproval with namespaced legacy names - full tool name eligible', async () => {

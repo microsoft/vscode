@@ -29,6 +29,8 @@ export interface IChatViewSessionsListControl extends IDisposable {
 	getFocus(): IAgentSession[];
 	/** Opens the list's find, as Find of the Chat view's sessions toolbar does, which a list without a header of its own keeps. */
 	openFind(): void;
+	/** The actions of the list's empty space, which the Chat view shows first in its context menu while the list shows. */
+	getEmptySpaceContextMenuActions?(): IAction[];
 	/**
 	 * The widget of an action that the list contributes to the Chat view's title, where the list needs one of its own.
 	 * `titleFitsWidths` tells whether the title fits its actions to its width by the widths they need, moving one that does

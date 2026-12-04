@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { $, append, clearNode, addDisposableListener, EventType } from '../../../../base/browser/dom.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { ExtensionIdentifier, IExtensionManifest } from '../../../../platform/extensions/common/extensions.js';
@@ -320,14 +321,18 @@ const runtimeStatusFeature = {
 };
 
 const featuresListSize = 200;
-const featureViewMinimumSize = 500;
+const featureViewPreferredSize = 500;
+// Narrow enough that the feature view, rather than the list of features, makes room in narrow editors, as tables fit
+// to the width of the feature view.
+const featureViewMinimumSize = 200;
 
 export class ExtensionFeaturesTab extends Themable {
 
 	/**
-	 * The width that the tab needs to show the list of features, at its default width, next to the feature that it shows.
+	 * The width that the tab needs to show the list of features, at its default width, next to the feature that it shows,
+	 * at its preferred width.
 	 */
-	static readonly PREFERRED_WIDTH = featuresListSize + featureViewMinimumSize;
+	static readonly PREFERRED_WIDTH = featuresListSize + featureViewPreferredSize;
 
 	readonly domNode: HTMLElement;
 
@@ -336,12 +341,14 @@ export class ExtensionFeaturesTab extends Themable {
 
 	private readonly layoutParticipants: ILayoutParticipant[] = [];
 	private readonly extensionId: ExtensionIdentifier;
+	private dimension: { readonly height: number; readonly width: number } | undefined;
 
 	constructor(
 		private readonly manifest: IExtensionManifest,
 		private readonly feature: string | undefined,
 		@IThemeService themeService: IThemeService,
-		@IInstantiationService private readonly instantiationService: IInstantiationService
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IExtensionFeaturesManagementService private readonly extensionFeaturesManagementService: IExtensionFeaturesManagementService,
 	) {
 		super(themeService);
 
@@ -351,6 +358,9 @@ export class ExtensionFeaturesTab extends Themable {
 	}
 
 	layout(height?: number, width?: number): void {
+		if (height !== undefined && width !== undefined) {
+			this.dimension = { height, width };
+		}
 		this.layoutParticipants.forEach(participant => participant.layout(height, width));
 	}
 
@@ -365,16 +375,35 @@ export class ExtensionFeaturesTab extends Themable {
 			orientation: Orientation.HORIZONTAL,
 			proportionalLayout: true
 		}));
+
+		const featuresListContainer = $('.features-list-container');
+		const list = this._register(this.createFeaturesList(featuresListContainer));
+		list.splice(0, list.length, features);
+		const featuresListMeasure = this.createFeaturesListMeasure(featuresListContainer, features);
+		// How wide the list needs to be to show its rows without cutting them off.
+		let featuresListContentWidth = 0;
+
 		this.layoutParticipants.push({
 			layout: (height: number, width: number) => {
+				featuresListContentWidth = Math.ceil(featuresListMeasure.getBoundingClientRect().width);
 				splitView.el.style.height = `${height - 14}px`;
 				splitView.layout(width);
 			}
 		});
 
-		const featuresListContainer = $('.features-list-container');
-		const list = this._register(this.createFeaturesList(featuresListContainer));
-		list.splice(0, list.length, features);
+		// Rows grow when they show that the extension can't access a feature, or the status of its access.
+		const relayoutScheduler = this._register(new RunOnceScheduler(() => {
+			if (this.dimension) {
+				this.layout(this.dimension.height, this.dimension.width);
+			}
+		}, 0));
+		const onDidChangeAccess = (e: { readonly extension: ExtensionIdentifier }) => {
+			if (ExtensionIdentifier.equals(e.extension, this.extensionId)) {
+				relayoutScheduler.schedule();
+			}
+		};
+		this._register(this.extensionFeaturesManagementService.onDidChangeEnablement(onDidChangeAccess));
+		this._register(this.extensionFeaturesManagementService.onDidChangeAccessData(onDidChangeAccess));
 
 		const featureViewContainer = $('.feature-view-container');
 		this._register(list.onDidChangeSelection(e => {
@@ -390,7 +419,7 @@ export class ExtensionFeaturesTab extends Themable {
 		splitView.addView({
 			onDidChange: Event.None,
 			element: featuresListContainer,
-			minimumSize: 100,
+			get minimumSize() { return Math.max(100, featuresListContentWidth); },
 			maximumSize: Number.POSITIVE_INFINITY,
 			layout: (width, _, height) => {
 				featuresListContainer.style.width = `${width}px`;
@@ -415,6 +444,21 @@ export class ExtensionFeaturesTab extends Themable {
 		});
 	}
 
+	/**
+	 * Renders all rows of the list where they're hidden, as the list only renders the rows that it shows, to measure how
+	 * wide the list needs to be to show them without cutting them off.
+	 */
+	private createFeaturesListMeasure(container: HTMLElement, features: readonly IExtensionFeatureDescriptor[]): HTMLElement {
+		const measure = append(container, $('.features-list-measure', { 'aria-hidden': 'true' }));
+		const renderer = this.instantiationService.createInstance(ExtensionFeatureItemRenderer, this.extensionId);
+		features.forEach((feature, index) => {
+			const templateData = renderer.renderTemplate(append(measure, $('')));
+			renderer.renderElement(feature, index, templateData);
+			this._register(toDisposable(() => renderer.disposeTemplate(templateData)));
+		});
+		return measure;
+	}
+
 	private createFeaturesList(container: HTMLElement): WorkbenchList<IExtensionFeatureDescriptor> {
 		const renderer = this.instantiationService.createInstance(ExtensionFeatureItemRenderer, this.extensionId);
 		const delegate = new ExtensionFeatureItemDelegate();
@@ -422,6 +466,8 @@ export class ExtensionFeaturesTab extends Themable {
 			multipleSelectionSupport: false,
 			setRowLineHeight: false,
 			horizontalScrolling: false,
+			// Lets the extension editor's page scroll once the list can't, see `ExtensionEditor.layoutPage`.
+			alwaysConsumeMouseWheel: false,
 			accessibilityProvider: {
 				getAriaLabel(extensionFeature: IExtensionFeatureDescriptor | null): string {
 					return extensionFeature?.label ?? '';
@@ -541,10 +587,73 @@ class ExtensionFeatureItemRenderer implements IListRenderer<IExtensionFeatureDes
 
 }
 
+/**
+ * Fits the table to the width of its container, and returns how narrow its columns can be if it knows that.
+ *
+ * Tables lay out their columns at least as wide as their longest words, such as identifiers, URLs and globs, so they can
+ * be wider than their container, which hides what doesn't fit. Such tables get fixed column widths instead, which
+ * narrow their widest columns until the table fits and wrap the words that are longer than their columns. As laying out
+ * large tables is expensive, this only lays out the table naturally to check whether it fits when it knows that it
+ * might.
+ *
+ * @param minimumColumnWidths How narrow the columns of the table can be, if known.
+ */
+function fitTableToWidth(table: HTMLTableElement, minimumColumnWidths: readonly number[] | undefined): readonly number[] | undefined {
+	const cells = table.rows.length ? [...table.rows[0].cells] : [];
+	const width = table.parentElement?.clientWidth ?? 0;
+	// Such as while the feature is hidden, when the table can't be measured.
+	if (!cells.length || width <= 0) {
+		return minimumColumnWidths;
+	}
+	if (!minimumColumnWidths || minimumColumnWidths.reduce((total, columnWidth) => total + columnWidth, 0) <= width) {
+		setColumnWidths(table, cells, undefined);
+		if (table.offsetWidth <= width) {
+			return minimumColumnWidths;
+		}
+		// As the table doesn't fit, its columns are as narrow as they can be.
+		minimumColumnWidths = cells.map(cell => cell.offsetWidth);
+	}
+
+	// Narrow only the widest columns: columns that need no more than an equal share of the width keep what they need,
+	// and the others share what remains equally.
+	const ascendingColumnWidths = [...minimumColumnWidths].sort((a, b) => a - b);
+	let remainingWidth = width;
+	let maximumColumnWidth = 0;
+	for (let i = 0; i < ascendingColumnWidths.length; i++) {
+		maximumColumnWidth = Math.floor(remainingWidth / (ascendingColumnWidths.length - i));
+		if (ascendingColumnWidths[i] > maximumColumnWidth) {
+			break;
+		}
+		remainingWidth -= ascendingColumnWidths[i];
+	}
+	setColumnWidths(table, cells, minimumColumnWidths.map(columnWidth => Math.min(columnWidth, maximumColumnWidth)));
+	return minimumColumnWidths;
+}
+
+/**
+ * Gives the table the column widths, or lays out its columns naturally without them.
+ */
+function setColumnWidths(table: HTMLTableElement, cells: readonly HTMLTableCellElement[], columnWidths: readonly number[] | undefined): void {
+	table.classList.toggle('fit-to-width', !!columnWidths);
+	cells.forEach((cell, index) => cell.style.width = columnWidths ? `${columnWidths[index]}px` : '');
+}
+
 class ExtensionFeatureView extends Disposable {
 
 	readonly domNode: HTMLElement;
 	private readonly layoutParticipants: ILayoutParticipant[] = [];
+	/**
+	 * The tables that the feature shows, with how narrow their columns can be if known.
+	 */
+	private readonly tables = new Map<HTMLTableElement, readonly number[] | undefined>();
+	// Code blocks of markdown render later, such as one for each setting in the Settings table, which changes the size of
+	// the content and how narrow the columns of tables can be.
+	private readonly layoutAfterRenderingScheduler = this._register(new RunOnceScheduler(() => {
+		for (const table of this.tables.keys()) {
+			this.tables.set(table, undefined);
+		}
+		this.layout();
+	}, 0));
 
 	constructor(
 		private readonly extensionId: ExtensionIdentifier,
@@ -597,7 +706,15 @@ class ExtensionFeatureView extends Disposable {
 		const bodyContent = $('.feature-body-content');
 		const scrollableContent = this._register(new DomScrollableElement(bodyContent, {}));
 		append(body, scrollableContent.getDomNode());
-		this.layoutParticipants.push({ layout: () => scrollableContent.scanDomNode() });
+		this.layoutParticipants.push({
+			layout: () => {
+				// Fitting the tables changes their heights.
+				for (const [table, minimumColumnWidths] of this.tables) {
+					this.tables.set(table, fitTableToWidth(table, minimumColumnWidths));
+				}
+				scrollableContent.scanDomNode();
+			}
+		});
 		scrollableContent.scanDomNode();
 
 		if (this.feature.description) {
@@ -638,6 +755,7 @@ class ExtensionFeatureView extends Disposable {
 			this._register(tableData.onDidChange(data => {
 				clearNode(container);
 				tableDisposable.value = this.renderTable(data, container);
+				this.layout();
 			}));
 		}
 		tableDisposable.value = this.renderTable(tableData.data, container);
@@ -645,8 +763,8 @@ class ExtensionFeatureView extends Disposable {
 
 	private renderTable(tableData: ITableData, container: HTMLElement): IDisposable {
 		const disposables = new DisposableStore();
-		append(container,
-			$('table', undefined,
+		const table = append(container,
+			$<HTMLTableElement>('table', undefined,
 				$('tr', undefined,
 					...tableData.headers.map(header => $('th', undefined, header))
 				),
@@ -678,18 +796,22 @@ class ExtensionFeatureView extends Disposable {
 							})
 						);
 					})));
+		this.tables.set(table, undefined);
+		disposables.add(toDisposable(() => this.tables.delete(table)));
 		return disposables;
 	}
 
 	private renderMarkdownAndTableData(container: HTMLElement, renderer: IExtensionFeatureMarkdownAndTableRenderer): void {
 		const markdownAndTableData = this._register(renderer.render(this.manifest));
+		const rendered = this._register(new MutableDisposable());
 		if (markdownAndTableData.onDidChange) {
 			this._register(markdownAndTableData.onDidChange(data => {
 				clearNode(container);
-				this.renderMarkdownAndTable(data, container);
+				rendered.value = this.renderMarkdownAndTable(data, container);
+				this.layout();
 			}));
 		}
-		this.renderMarkdownAndTable(markdownAndTableData.data, container);
+		rendered.value = this.renderMarkdownAndTable(markdownAndTableData.data, container);
 	}
 
 	private renderMarkdownData(container: HTMLElement, renderer: IExtensionFeatureMarkdownRenderer): void {
@@ -709,21 +831,25 @@ class ExtensionFeatureView extends Disposable {
 			value: markdown.value,
 			isTrusted: markdown.isTrusted,
 			supportThemeIcons: true
+		}, {
+			asyncRenderCallback: () => this.layoutAfterRenderingScheduler.schedule()
 		}));
 		append(container, element);
 	}
 
-	private renderMarkdownAndTable(data: Array<IMarkdownString | ITableData>, container: HTMLElement): void {
+	private renderMarkdownAndTable(data: Array<IMarkdownString | ITableData>, container: HTMLElement): IDisposable {
+		const disposables = new DisposableStore();
 		for (const markdownOrTable of data) {
 			if (isMarkdownString(markdownOrTable)) {
 				const element = $('', undefined);
 				this.renderMarkdown(markdownOrTable, element);
 				append(container, element);
 			} else {
-				const tableElement = append(container, $('table'));
-				this.renderTable(markdownOrTable, tableElement);
+				// In the container, which the table fits to the width of.
+				disposables.add(this.renderTable(markdownOrTable, container));
 			}
 		}
+		return disposables;
 	}
 
 	private renderElementData(container: HTMLElement, renderer: IExtensionFeatureElementRenderer): void {

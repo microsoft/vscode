@@ -40,7 +40,7 @@ function getNudgeDescription(id: PlanNudgeId): string {
 		case PlanNudgeId.AgentUsageLimit: return localize('planAwareness.nudge.agentUsageLimit', "The card when another AI agent reaches its usage limit in the terminal.");
 		case PlanNudgeId.ReviewChanges: return localize('planAwareness.nudge.reviewChanges', "The suggestion to review changes with Copilot, above the commit message in the Source Control view.");
 		case PlanNudgeId.SearchFallback: return localize('planAwareness.nudge.searchFallback', "Asking Copilot when a search or Quick Open finds nothing.");
-		case PlanNudgeId.ChatWelcome: return localize('planAwareness.nudge.chatWelcome', "What your plan includes, in the center of the empty Chat view. Developer mode still hides it once you sent two requests in the window.");
+		case PlanNudgeId.ChatWelcome: return localize('planAwareness.nudge.chatWelcome', "What your plan includes, in the center of the empty Chat view. Developer mode still hides it once you sent three requests in the window.");
 	}
 }
 

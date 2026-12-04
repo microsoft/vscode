@@ -9,6 +9,11 @@ import * as vscode from 'vscode';
 
 suite('Markdown editor pull diagnostics', () => {
 	test('validates and clears diagnostics with only a custom-editor tab open', async function () {
+		// The Markdown editor requires EditContext, which Firefox and WebKit do not support.
+		if (process.env.VSCODE_BROWSER === 'firefox' || process.env.VSCODE_BROWSER === 'webkit') {
+			this.skip();
+		}
+
 		this.timeout(30000);
 		const folder = vscode.workspace.workspaceFolders?.[0];
 		assert.ok(folder, 'The integration test requires a workspace folder');

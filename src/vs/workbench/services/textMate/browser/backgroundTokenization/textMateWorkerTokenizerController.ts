@@ -49,6 +49,7 @@ export class TextMateWorkerTokenizerController extends Disposable {
 		private readonly _backgroundTokenizationStore: IBackgroundTokenizationStore,
 		private readonly _configurationService: IConfigurationService,
 		private readonly _maxTokenizationLineLength: IObservable<number>,
+		private readonly _getTextMateLib?: () => Promise<typeof import('vscode-textmate')>,
 	) {
 		super();
 		this.controllerId = TextMateWorkerTokenizerController._id++;
@@ -190,7 +191,7 @@ export class TextMateWorkerTokenizerController extends Disposable {
 		);
 
 		if (!this._applyStateStackDiffFn || !this._initialState) {
-			const { applyStateStackDiff, INITIAL } = await importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js');
+			const { applyStateStackDiff, INITIAL } = await (this._getTextMateLib ? this._getTextMateLib() : importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js'));
 			this._applyStateStackDiffFn = applyStateStackDiff;
 			this._initialState = INITIAL;
 		}

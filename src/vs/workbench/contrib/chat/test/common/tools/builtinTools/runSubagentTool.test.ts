@@ -35,7 +35,7 @@ class EnablementMapToolsService extends MockLanguageModelToolsService {
 	}
 
 	override toToolAndToolSetEnablementMap(toolOrToolSetNames: readonly string[]): ToolAndToolSetEnablementMap {
-		return ToolAndToolSetEnablementMap.fromEntries(this.knownToolIds.map(id => [{ id } as IToolData, toolOrToolSetNames.includes(id)]));
+		return ToolAndToolSetEnablementMap.fromEntries(this.knownToolIds.map(id => [{ id } as IToolData, toolOrToolSetNames.includes('*') || toolOrToolSetNames.includes(id)]));
 	}
 }
 
@@ -99,8 +99,9 @@ suite('RunSubagentTool', () => {
 		customAgents?: ICustomAgent[];
 		models?: Map<string, ILanguageModelChatMetadata>;
 		qualifiedNameMap?: Map<string, ILanguageModelChatMetadataAndIdentifier>;
+		toolsService?: MockLanguageModelToolsService;
 	}) {
-		const mockToolsService = testDisposables.add(new MockLanguageModelToolsService());
+		const mockToolsService = opts.toolsService ?? testDisposables.add(new MockLanguageModelToolsService());
 		const configService = new TestConfigurationService({
 			[ChatConfiguration.SubagentsAllowInvocationsFromSubagents]: opts.allowInvocationsFromSubagents,
 		});
@@ -170,6 +171,28 @@ suite('RunSubagentTool', () => {
 
 	const countTokens = async () => 0;
 	const noProgress: ToolProgress = { report() { } };
+
+	for (const tools of [undefined, ['*'], [], ['tool1']]) {
+		test(`Named subagent tool selection: ${JSON.stringify(tools) ?? 'omitted'}`, async () => {
+			const capturedRequests: IChatAgentRequest[] = [];
+			const { tool } = createInvokableTool({
+				allowInvocationsFromSubagents: false,
+				capturedRequests,
+				customAgents: [{ ...createAgent('Custom'), tools }],
+				toolsService: testDisposables.add(new EnablementMapToolsService(['tool1', 'tool2'])),
+			});
+			const invocation = createInvocation(URI.parse('test://session'), { tool1: false, tool2: false });
+			invocation.parameters = { prompt: 'do something', description: 'test', agentName: 'Custom' };
+			await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+			assert.deepStrictEqual(capturedRequests.map(request => request.userSelectedTools), [{
+				tool1: tools?.length !== 0,
+				tool2: tools === undefined || tools.includes('*'),
+				runSubagent: false,
+				manage_todo_list: false,
+				copilot_askQuestions: false,
+			}]);
+		});
+	}
 
 	test('forwards each edit as standalone structured metadata without synthetic fences', async () => {
 		const capturedProgress: IChatProgress[] = [];

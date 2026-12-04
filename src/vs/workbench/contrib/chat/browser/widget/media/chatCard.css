@@ -60,6 +60,7 @@
 }
 
 .chat-card-title {
+	align-self: center;
 	flex: 1;
 	min-width: 0;
 	margin: 0;

@@ -24,6 +24,11 @@ parameters:
   - name: VSCODE_PACKAGE_UNSIGNED
     type: boolean
     default: false
+  # Whether to add a job that checks the deb and rpm package dependencies
+  # without packaging. Needs a LinuxCLI job for the same architecture.
+  - name: VSCODE_CHECK_PACKAGE_DEPENDENCIES
+    type: boolean
+    default: false
 
 # The product is built by Compile and Package jobs in addition to the parallel
 # CLI job. With the privileged connections, the package job signs the deb and
@@ -114,6 +119,42 @@ jobs:
         condition: succeededOrFailed()
         continueOnError: true
         displayName: Check for artifacts published by an earlier attempt
+
+  # Runs the deb and rpm package dependency checks (see build/linux/dependencies-generator.ts)
+  # without building, signing or publishing packages. The package job below runs these checks
+  # when it prepares the packages.
+  - ${{ if eq(parameters.VSCODE_CHECK_PACKAGE_DEPENDENCIES, true) }}:
+    - job: Linux_${{ parameters.VSCODE_ARCH }}_PackageDependencies
+      displayName: Linux (${{ upper(parameters.VSCODE_ARCH) }}) - Package Dependencies
+      dependsOn:
+        - Linux_${{ parameters.VSCODE_ARCH }}_Compile
+        - LinuxCLI_${{ parameters.VSCODE_ARCH }}
+      timeoutInMinutes: 30
+      cancelTimeoutInMinutes: 10
+      variables:
+        NPM_ARCH: ${{ parameters.NPM_ARCH }}
+        VSCODE_ARCH: ${{ parameters.VSCODE_ARCH }}
+      steps:
+        - template: ./steps/product-build-linux-setup.yml@self
+          parameters:
+            VSCODE_CIBUILD: false
+
+        - template: ./steps/product-build-linux-download-compilation.yml@self
+
+        # The dependency checks include the CLI, so it must be in the build like in the packages
+        - template: ./steps/product-build-linux-mixin-cli.yml@self
+
+        - script: |
+            set -e
+            pnpm run gulp "vscode-linux-$(VSCODE_ARCH)-prepare-deb"
+          env:
+            GITHUB_TOKEN: "$(github-token-code-oss)"
+          displayName: Check deb package dependencies
+
+        - script: |
+            set -e
+            pnpm run gulp "vscode-linux-$(VSCODE_ARCH)-prepare-rpm"
+          displayName: Check rpm package dependencies
 
   # Signing needs the ESRP connection, which only builds with the privileged
   # connections may reference. The others package the product unsigned.

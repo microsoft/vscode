@@ -39,7 +39,6 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { ChatCustomizationsLocation } from '../../../../../workbench/contrib/chat/common/customizationsLocation.js';
 import '../../../../../workbench/contrib/sessions/browser/media/sessionsViewPane.css';
 
 const CHAT_GROUPINGS = { offered: [...EDITOR_WINDOW_SESSIONS_GROUPINGS.offered, SessionsGrouping.Inbox], default: SessionsGrouping.Date };
@@ -113,9 +112,8 @@ suite('Sessions - SessionsViewPane', () => {
 		});
 	});
 
-	test('layout refresh keeps the chosen placement independent of navigation and phone transitions', () => {
+	test('layout refresh places Customizations in the navigation only when separate navigation keeps it at the top', () => {
 		const container = mainWindow.document.createElement('div');
-		const location = observableValue<ChatCustomizationsLocation>(disposables, 'chatInput');
 		const navigation = observableValue(disposables, true);
 		const customizationsAtBottom = observableValue(disposables, false);
 		const calls: Array<[string, boolean]> = [];
@@ -125,7 +123,6 @@ suite('Sessions - SessionsViewPane', () => {
 			chatEntitlementService: { sentimentObs: constObservable({ hidden: false }) },
 			separateNavigation: navigation,
 			customizationsAtBottom,
-			customizationsLocation: location,
 			updateCustomizationsPresentation: (presentation: string, shortcuts: boolean) => calls.push([presentation, shortcuts]),
 		};
 		const refresh = Reflect.get(SessionsView.prototype, 'refreshCustomizationsPresentation') as (this: typeof host) => void;
@@ -134,19 +131,17 @@ suite('Sessions - SessionsViewPane', () => {
 		refresh.call(host);
 		container.classList.remove('phone-layout');
 		refresh.call(host);
-		location.set('sessionsHeader', undefined);
 		navigation.set(false, undefined);
 		refresh.call(host);
-		location.set('sidebar', undefined);
 		navigation.set(true, undefined);
-		refresh.call(host);
-		location.set('auto', undefined);
 		refresh.call(host);
 		customizationsAtBottom.set(true, undefined);
 		refresh.call(host);
 		navigation.set(false, undefined);
 		refresh.call(host);
-		assert.deepStrictEqual(calls, [['hidden', true], ['hidden', false], ['hidden', true], ['treatment', false], ['control', true], ['treatment', true], ['control', true], ['control', false]]);
+		customizationsAtBottom.set(false, undefined);
+		refresh.call(host);
+		assert.deepStrictEqual(calls, [['treatment', true], ['hidden', false], ['treatment', true], ['control', false], ['treatment', true], ['control', true], ['control', false], ['control', false]]);
 	});
 
 	test('floating toolbar view items follow their own draft rather than the focused session', () => {
@@ -969,6 +964,26 @@ suite('Sessions - SessionsViewPane', () => {
 		});
 	});
 
+	test('a regular editor list keeps Time as its default and restores its chosen Workspace grouping after its scope narrows and widens', () => {
+		const configurationService = new TestConfigurationService({ [SESSIONS_LIST_INBOX_ENABLED_SETTING]: true });
+		disposables.add(configurationService.onDidChangeConfigurationEmitter);
+		const storageService = disposables.add(new InMemoryStorageService());
+		const allSessions = { ...CHAT_GROUPINGS, offered: [...CHAT_GROUPINGS.offered, SessionsGrouping.Workspace] };
+		const host = createGroupingHost(configurationService, storageService, allSessions, false, true, true);
+		const state = () => ({ shown: host.grouping, saved: storageService.get(CHAT_KEYS.grouping, StorageScope.PROFILE) });
+		const opened = state();
+		host.setGrouping(SessionsGrouping.Workspace);
+		host.setGroupings(CHAT_GROUPINGS);
+		const narrowed = state();
+		host.setGroupings(allSessions);
+
+		assert.deepStrictEqual({ opened, narrowed, widened: state() }, {
+			opened: { shown: SessionsGrouping.Date, saved: undefined },
+			narrowed: { shown: SessionsGrouping.Date, saved: SessionsGrouping.Workspace },
+			widened: { shown: SessionsGrouping.Workspace, saved: SessionsGrouping.Workspace },
+		});
+	});
+
 	test('the Chat view, in Inbox after leaving Agents mode from Workspace, leaves Inbox for a grouping it offers, by the toggle or as Inbox turns off', async () => {
 		const configurationService = new TestConfigurationService({ [SESSIONS_LIST_INBOX_ENABLED_SETTING]: true });
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
@@ -1062,19 +1077,6 @@ suite('Sessions - SessionsViewPane', () => {
 			aiDisabled: 'hidden',
 			aiHidden: 'hidden',
 		});
-	});
-
-	test('explicit customization locations override either sidebar arrangement', () => {
-		assert.deepStrictEqual([false, true].map(navigation => ({
-			sidebar: getCustomizationsPresentation(false, true, false, navigation, 'sidebar'),
-			header: getCustomizationsPresentation(false, true, false, navigation, 'sessionsHeader'),
-			toolbar: getCustomizationsPresentation(false, true, false, navigation, 'chatToolbar'),
-			input: getCustomizationsPresentation(false, true, false, navigation, 'chatInput'),
-			hidden: getCustomizationsPresentation(false, true, true, navigation, 'sidebar'),
-		})), [
-			{ sidebar: 'control', header: 'treatment', toolbar: 'hidden', input: 'hidden', hidden: 'hidden' },
-			{ sidebar: 'control', header: 'treatment', toolbar: 'hidden', input: 'hidden', hidden: 'hidden' },
-		]);
 	});
 
 	test('preserves Customizations and Automations focus while switching presentations', () => {

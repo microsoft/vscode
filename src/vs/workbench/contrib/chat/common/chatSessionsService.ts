@@ -417,6 +417,8 @@ export function isTerminalCommandPrompt(text: string, prefix: string | undefined
 export namespace SessionType {
 	export const CopilotCLI = 'copilotcli';
 	export const CopilotCloud = 'copilot-cloud-agent';
+	/** Core-owned conversations for existing GitHub automation tasks opened from History. */
+	export const CloudAutomationRun = 'cloud-automation-run';
 	/** Cloud sessions created in a new sandbox; replaces {@link CopilotCloud} in the picker while registered. */
 	export const CloudSandbox = 'cloud-sandbox';
 	export const Local = 'local';
@@ -1116,6 +1118,8 @@ export interface IChatSessionsService {
 
 	registerChatSessionContentProvider(scheme: string, provider: IChatSessionContentProvider): IDisposable;
 	canResolveChatSession(sessionType: string): Promise<boolean>;
+	/** Returns a pending sandbox migration decision only for affected Copilot submissions. */
+	confirmLegacySandboxMigration(sessionResource: URI): Promise<boolean> | undefined;
 	getOrCreateChatSession(sessionResource: URI, token: CancellationToken): Promise<IChatSession>;
 	updateChatSessionMetadata(sessionResource: URI, metadata: Record<string, unknown>): boolean;
 	/** Resolves a parsed response Markdown URI through its session content provider. */

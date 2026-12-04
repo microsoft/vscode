@@ -364,7 +364,9 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 		return new Promise<URI[] | URI | undefined>((resolve) => {
 			this.filePickBox = this._register(this.quickInputService.createQuickPick<FileQuickPickItem>());
 			this.busy = true;
-			this.filePickBox.canSelectMany = !isSave && !!this.options.canSelectMany;
+			// In a multi-select quick pick, clicking a selectable folder toggles it instead of navigating into it,
+			// so folder pickers stay single-select until there is a mouse-friendly way to do both.
+			this.filePickBox.canSelectMany = !isSave && !!this.options.canSelectMany && !this.allowFolderSelection;
 			this.filePickBox.matchOnLabel = false;
 			this.filePickBox.sortByLabel = false;
 			this.filePickBox.ignoreFocusOut = true;

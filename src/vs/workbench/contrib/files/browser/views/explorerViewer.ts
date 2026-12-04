@@ -9,7 +9,7 @@ import * as glob from '../../../../../base/common/glob.js';
 import { IListVirtualDelegate, ListDragOverEffectPosition, ListDragOverEffectType } from '../../../../../base/browser/ui/list/list.js';
 import { IProgressService, ProgressLocation, } from '../../../../../platform/progress/common/progress.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { IFileService, FileKind, FileOperationError, FileOperationResult, FileChangeType, FileSystemProviderCapabilities } from '../../../../../platform/files/common/files.js';
+import { IFileService, FileKind, FileOperationError, FileOperationResult, FileChangesEvent, FileChangeType, FileSystemProviderCapabilities } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { isTemporaryWorkspace, IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { IDisposable, Disposable, dispose, toDisposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -56,7 +56,7 @@ import { BrowserFileUpload, canMergeFolders, confirmMergeOrReplace, ExternalFile
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { WebFileSystemAccess } from '../../../../../platform/files/browser/webFileSystemAccess.js';
 import { IgnoreFile } from '../../../../services/search/common/ignoreFile.js';
-import { ResourceSet } from '../../../../../base/common/map.js';
+import { ResourceMap, ResourceSet } from '../../../../../base/common/map.js';
 import { TernarySearchTree } from '../../../../../base/common/ternarySearchTree.js';
 import { defaultCountBadgeStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IFilesConfigurationService } from '../../../../services/filesConfiguration/common/filesConfigurationService.js';
@@ -66,7 +66,7 @@ import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list
 import { ISearchService, QueryType, getExcludes, ISearchConfiguration, ISearchComplete, IFileQuery } from '../../../../services/search/common/search.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { TreeFindMatchType, TreeFindMode } from '../../../../../base/browser/ui/tree/abstractTree.js';
-import { isCancellationError } from '../../../../../base/common/errors.js';
+import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { CountBadge } from '../../../../../base/browser/ui/countBadge/countBadge.js';
 import { listFilterMatchHighlight, listFilterMatchHighlightBorder } from '../../../../../platform/theme/common/colorRegistry.js';
@@ -1050,8 +1050,8 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 
 		label.setFile(joinPath(parent, value || ' '), labelOptions); // Use icon for ' ' if name is empty.
 
-		// hack: hide label
-		(label.element.firstElementChild as HTMLElement).style.display = 'none';
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
+		label.element.querySelector<HTMLElement>('.monaco-icon-label-container')!.style.display = 'none';
 
 		// Input field for name
 		const lastDot = value.lastIndexOf('.');
@@ -1186,8 +1186,8 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 	private editorsAffectingFilter = new Set<EditorInput>();
 	private _onDidChange = new Emitter<void>();
 	private toDispose: IDisposable[] = [];
-	// List of ignoreFile resources. Used to detect changes to the ignoreFiles.
-	private ignoreFileResourcesPerRoot = new Map<string, ResourceSet>();
+	// Track discovered files and identify their latest read, including while discovery is still in flight.
+	private readonly ignoreFileReadsPerRoot = new Map<string, ResourceMap<symbol>>();
 	// Ignore tree per root. Similar to `hiddenExpressionPerRoot`
 	// Note: URI in the ternary search tree is the URI of the folder containing the ignore file
 	// It is not the ignore file itself. This is because of the way the IgnoreFile works and nested paths
@@ -1208,21 +1208,7 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 				this.updateConfiguration();
 			}
 		}));
-		this.toDispose.push(this.fileService.onDidFilesChange(e => {
-			// Check to see if the update contains any of the ignoreFileResources
-			for (const [root, ignoreFileResourceSet] of this.ignoreFileResourcesPerRoot.entries()) {
-				ignoreFileResourceSet.forEach(async ignoreResource => {
-					if (e.contains(ignoreResource, FileChangeType.UPDATED)) {
-						await this.processIgnoreFile(root, ignoreResource, true);
-					}
-					if (e.contains(ignoreResource, FileChangeType.DELETED)) {
-						this.ignoreTreesPerRoot.get(root)?.delete(dirname(ignoreResource));
-						ignoreFileResourceSet.delete(ignoreResource);
-						this._onDidChange.fire();
-					}
-				});
-			}
-		}));
+		this.toDispose.push(this.fileService.onDidFilesChange(e => this.onDidFilesChange(e)));
 		this.toDispose.push(this.editorService.onDidVisibleEditorsChange(() => {
 			const editors = this.editorService.visibleEditors;
 			let shouldFire = false;
@@ -1260,6 +1246,43 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 		return this._onDidChange.event;
 	}
 
+	private onDidFilesChange(e: FileChangesEvent): void {
+		let didRemove = false;
+		for (const [root, reads] of this.ignoreFileReadsPerRoot) {
+			const tree = this.ignoreTreesPerRoot.get(root)!;
+			let removedParents: Set<IgnoreFile> | undefined;
+			for (const ignoreResource of reads.keys()) {
+				if (e.contains(ignoreResource, FileChangeType.DELETED)) {
+					reads.delete(ignoreResource);
+					const dir = dirname(ignoreResource);
+					// When the directory itself is deleted, none of its nested matchers survive.
+					if (!e.contains(dir, FileChangeType.DELETED)) {
+						const file = tree.get(dir);
+						if (file) {
+							(removedParents ??= new Set()).add(file);
+						}
+					}
+					tree.delete(dir);
+					didRemove = true;
+				} else if (e.contains(ignoreResource, FileChangeType.ADDED, FileChangeType.UPDATED)) {
+					this.processIgnoreFile(root, ignoreResource, true).catch(onUnexpectedError);
+				}
+			}
+
+			if (removedParents) {
+				for (const [dir, file] of tree) {
+					if (file.parent && removedParents.has(file.parent)) {
+						file.parent = tree.findSubstr(dirname(dir));
+					}
+				}
+			}
+		}
+
+		if (didRemove) {
+			this._onDidChange.fire();
+		}
+	}
+
 	private updateConfiguration(): void {
 		let shouldFire = false;
 		let updatedGitIgnoreSetting = false;
@@ -1271,14 +1294,14 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 			// If we should be parsing ignoreFiles for this workspace and don't have an ignore tree initialize one
 			if (parseIgnoreFile && !this.ignoreTreesPerRoot.has(folder.uri.toString())) {
 				updatedGitIgnoreSetting = true;
-				this.ignoreFileResourcesPerRoot.set(folder.uri.toString(), new ResourceSet());
+				this.ignoreFileReadsPerRoot.set(folder.uri.toString(), new ResourceMap(uri => this.uriIdentityService.extUri.getComparisonKey(uri)));
 				this.ignoreTreesPerRoot.set(folder.uri.toString(), TernarySearchTree.forUris((uri) => this.uriIdentityService.extUri.ignorePathCasing(uri)));
 			}
 
 			// If we shouldn't be parsing ignore files but have an ignore tree, clear the ignore tree
 			if (!parseIgnoreFile && this.ignoreTreesPerRoot.has(folder.uri.toString())) {
 				updatedGitIgnoreSetting = true;
-				this.ignoreFileResourcesPerRoot.delete(folder.uri.toString());
+				this.ignoreFileReadsPerRoot.delete(folder.uri.toString());
 				this.ignoreTreesPerRoot.delete(folder.uri.toString());
 			}
 
@@ -1298,51 +1321,50 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 		}
 	}
 
-	/**
-	 * Given a .gitignore file resource, processes the resource and adds it to the ignore tree which hides explorer items
-	 * @param root The root folder of the workspace as a string. Used for lookup key for ignore tree and resource list
-	 * @param ignoreFileResource The resource of the .gitignore file
-	 * @param update Whether or not we're updating an existing ignore file. If true it deletes the old entry
-	 */
-	private async processIgnoreFile(root: string, ignoreFileResource: URI, update?: boolean) {
-		// Get the name of the directory which the ignore file is in
-		const dirUri = dirname(ignoreFileResource);
+	private async processIgnoreFile(root: string, ignoreFileResource: URI, update = false): Promise<void> {
 		const ignoreTree = this.ignoreTreesPerRoot.get(root);
-		if (!ignoreTree) {
+		const reads = this.ignoreFileReadsPerRoot.get(root);
+		if (!ignoreTree || !reads || (!update && reads.has(ignoreFileResource))) {
 			return;
 		}
 
-		// Don't process a directory if we already have it in the tree
-		if (!update && ignoreTree.has(dirUri)) {
-			return;
-		}
-		// Maybe we need a cancellation token here in case it's super long?
-		const content = await this.fileService.readFile(ignoreFileResource);
-
-		// If it's just an update we update the contents keeping all references the same
-		if (update) {
-			const ignoreFile = ignoreTree.get(dirUri);
-			ignoreFile?.updateContents(content.value.toString());
-		} else {
-			// Otherwise we create a new ignore file and add it to the tree
-			const ignoreParent = ignoreTree.findSubstr(dirUri);
-			const ignoreCase = !this.fileService.hasCapability(ignoreFileResource, FileSystemProviderCapabilities.PathCaseSensitive);
-			const ignoreFile = new IgnoreFile(content.value.toString(), dirUri.path, ignoreParent, ignoreCase);
-			ignoreTree.set(dirUri, ignoreFile);
-			// If we haven't seen this resource before then we need to add it to the list of resources we're tracking
-			if (!this.ignoreFileResourcesPerRoot.get(root)?.has(ignoreFileResource)) {
-				this.ignoreFileResourcesPerRoot.get(root)?.add(ignoreFileResource);
+		const read = Symbol();
+		reads.set(ignoreFileResource, read);
+		const dirUri = dirname(ignoreFileResource);
+		let contents: string;
+		try {
+			contents = (await this.fileService.readFile(ignoreFileResource)).value.toString();
+		} catch (error) {
+			if (reads.get(ignoreFileResource) === read && !ignoreTree.get(dirUri)) {
+				reads.delete(ignoreFileResource);
 			}
+			throw error;
+		}
+		if (reads !== this.ignoreFileReadsPerRoot.get(root) || reads.get(ignoreFileResource) !== read) {
+			return;
 		}
 
-		// Notify the explorer of the change so we may ignore these files
+		const existing = ignoreTree.get(dirUri);
+		if (existing) {
+			existing.updateContents(contents);
+		} else {
+			const ignoreCase = !this.fileService.hasCapability(ignoreFileResource, FileSystemProviderCapabilities.PathCaseSensitive);
+			ignoreTree.set(dirUri, new IgnoreFile(contents, dirUri.path, ignoreTree.findSubstr(dirUri), ignoreCase));
+			this.updateNestedIgnoreParents(ignoreTree, dirUri);
+		}
 		this._onDidChange.fire();
+	}
+
+	private updateNestedIgnoreParents(tree: TernarySearchTree<URI, IgnoreFile>, dir: URI): void {
+		for (const [nestedDir, file] of tree.findSuperstr(dir) ?? []) {
+			file.parent = tree.findSubstr(dirname(nestedDir));
+		}
 	}
 
 	filter(stat: ExplorerItem, parentVisibility: TreeVisibility): boolean {
 		// Add newly visited .gitignore files to the ignore tree
 		if (stat.name === '.gitignore' && this.ignoreTreesPerRoot.has(stat.root.resource.toString())) {
-			this.processIgnoreFile(stat.root.resource.toString(), stat.resource, false);
+			this.processIgnoreFile(stat.root.resource.toString(), stat.resource).catch(onUnexpectedError);
 			return true;
 		}
 

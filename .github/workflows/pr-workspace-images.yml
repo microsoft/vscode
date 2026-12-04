@@ -4,8 +4,9 @@ name: Code OSS (workspace images)
 # pr-linux-test.yml and pr-win32-test.yml, and jobs of pr.yml and component-fixtures.yml): a disk image
 # of a workspace of main, with its dependencies, Electron and the Playwright browsers installed, at the
 # path of the workspaces of the jobs, and with a .git that their checkouts reuse. A job that mounts an
-# image installs only what changed since. The macOS job is commented out with the macOS test jobs of
-# pr.yml, which never adopted the images. See .github/workflows/workspace_image/README.md.
+# image installs only what changed since. pr-workspace-images-release.yml calls it to build the images
+# of release branches. The macOS job is commented out with the macOS test jobs of pr.yml, which never
+# adopted the images. See .github/workflows/workspace_image/README.md.
 # The daily and manual runs also prepare the WSL distribution of the Windows smoke tests (the
 # wsl-distro job), and cache the apt packages of the Linux test jobs (the linux-packages job).
 on:
@@ -40,8 +41,9 @@ on:
       - .github/workflows/pr-workspace-images.yml
       - .github/workflows/workspace_image/**
   workflow_dispatch:
-  # Lets a temporary workflow on a branch build the images of the branch, to test the steps of a job
-  # that uses them (image.ts restore --branch)
+  # Lets pr-workspace-images-release.yml build the images of release branches, and a temporary workflow
+  # on a branch build the images of the branch, to test the steps of a job that uses them
+  # (image.ts restore --branch)
   workflow_call:
 
 permissions:

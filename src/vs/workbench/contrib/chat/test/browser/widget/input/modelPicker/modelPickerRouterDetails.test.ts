@@ -25,7 +25,7 @@ suite('ModelRouterDetails', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const file = URI.file('/routers/daily.model-router.yaml');
 
-	function render(routes: readonly IAgentModelRouterRoute[], switching?: ModelRouterSwitching) {
+	function render(routes: readonly IAgentModelRouterRoute[], switching?: ModelRouterSwitching, canEditRouter = false) {
 		const events: (string | IResourceEditorInput)[] = [];
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.set(IHoverService, NullHoverService);
@@ -37,7 +37,7 @@ suite('ModelRouterDetails', () => {
 		});
 		const card = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		disposables.add(toDisposable(() => card.remove()));
-		disposables.add(instantiationService.createInstance(ModelRouterDetails, card, { routes, switching, definitionFile: file, onWillOpenDefinitionFile: () => events.push('close picker') }));
+		disposables.add(instantiationService.createInstance(ModelRouterDetails, card, { routes, switching, definitionFile: file, editRouter: canEditRouter ? () => events.push('edit router') : undefined, onWillOpenDefinitionFile: () => events.push('close picker') }));
 		return { card, events };
 	}
 
@@ -65,13 +65,13 @@ suite('ModelRouterDetails', () => {
 		const keepsItsRoute = snapshot(render(routes, 'first-turn'));
 		assert.deepStrictEqual({ routed: snapshot(routed), link: link?.textContent, keepsItsRoute: { sections: keepsItsRoute.sections, explanation: keepsItsRoute.explanations.at(-1) }, single: snapshot(single), invalid: snapshot(render([])) }, {
 			routed: {
-				sections: ['Routes', 'Route switching: Automatic'],
+				sections: ['Routes', 'Route switching: On'],
 				routes: [
 					{ name: 'build (default)', model: 'Claude Opus 5.5', settings: 'High \u00b7 1M' },
 					{ name: 'quick', model: 'Claude Haiku 5.5', settings: undefined },
 					{ name: undefined, model: 'GPT-6.1 Sol', settings: 'Auto' },
 				],
-				explanations: ['Used when no route clearly fits.', 'A chat moves to another route when the work clearly changes.'],
+				explanations: ['Used when no route clearly fits.', 'A chat moves to another route when a message starts other work, which resets the prompt cache when the model changes.'],
 				events: ['close picker', { resource: file }],
 			},
 			link: 'daily.model-router.yaml',
@@ -79,5 +79,12 @@ suite('ModelRouterDetails', () => {
 			single: { sections: ['Routes'], routes: [{ name: undefined, model: 'Claude Opus 5.5', settings: 'High' }], explanations: [], events: [] },
 			invalid: { sections: [], routes: [], explanations: [], events: [] },
 		});
+	});
+
+	test('links to where the router is changed rather than to its file, when the picker can open it there', () => {
+		const { card, events } = render([{ model: 'Claude Opus 5.5' }], undefined, true);
+		const link = card.querySelector<HTMLElement>('.chat-model-card-definition-file a');
+		link?.click();
+		assert.deepStrictEqual({ link: link?.textContent, events }, { link: 'Edit Router', events: ['close picker', 'edit router'] });
 	});
 });

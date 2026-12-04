@@ -948,14 +948,28 @@
 	display: none;
 }
 
-.remotes-widget .remotes-sandboxProfile-column.remotes-cell-action-hidden .remotes-sandbox-profile-picker {
+.remotes-widget .remotes-sandboxProfile-column {
+	gap: var(--vscode-spacing-size40);
+}
+
+.remotes-widget .remotes-sandboxProfile-column.remotes-cell-action-hidden .remotes-sandbox-profile-picker,
+.remotes-widget .remotes-sandboxProfile-column.remotes-cell-action-hidden .remotes-sandbox-profile-sync,
+.remotes-widget .remotes-sandbox-profile-sync[hidden] {
 	display: none;
 }
 
 .remotes-widget .remotes-sandbox-profile-picker {
-	width: 100%;
+	flex: 1 1 auto;
 	max-width: 220px;
 	min-width: 0;
+}
+
+.remotes-widget .remotes-sandbox-profile-sync {
+	flex-shrink: 0;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border-radius: var(--vscode-cornerRadius-small);
 }
 
 .remotes-widget .remotes-sandbox-profile-picker.disabled {

@@ -551,6 +551,10 @@ export class ChatGroupView extends Disposable implements ISerializableView {
 		return this._currentView.value?.selectWorkspace(folderUri, options) ?? 'notReady';
 	}
 
+	getWorkspaceSelectionId(): number | undefined {
+		return this._currentView.value?.getWorkspaceSelectionId();
+	}
+
 	selectNoWorkspace(options?: ISelectNoWorkspaceOptions): WorkspaceSelectionResult {
 		return this._currentView.value?.selectNoWorkspace(options) ?? 'notReady';
 	}

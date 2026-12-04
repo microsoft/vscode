@@ -150,6 +150,14 @@ suite('Agent Feedback Workbench Comments', () => {
 		const prReviewState = observableValue<IPRReviewState>('prReviewState', { kind: PRReviewStateKind.None });
 		let pullRequests = initialPullRequests;
 		let isNextTargetsRequestCancelled = false;
+		let knownDiffLine: number | undefined;
+		const prefetches: string[] = [];
+		// Only the second line is part of the pull request's diff.
+		const getTargets = (range: IRange, pullRequest?: Pick<IGitHubPullRequestRef, 'owner' | 'repo' | 'number'>, diffLine = 2): readonly IPRReviewCommentTarget[] => range.startLineNumber === diffLine
+			? pullRequests
+				.filter(candidate => !pullRequest || candidate.number === pullRequest.number)
+				.map(target => ({ pullRequest: target, commitId: 'commit', path: 'file.ts', startLine: undefined, line: diffLine }))
+			: [];
 		const codeReviewService = new class extends mock<ICodeReviewService>() {
 			override getPRReviewState() {
 				return prReviewState;
@@ -163,12 +171,13 @@ suite('Agent Feedback Workbench Comments', () => {
 					isNextTargetsRequestCancelled = false;
 					throw new CancellationError();
 				}
-				// Only the second line is part of the pull request's diff.
-				return range.startLineNumber === 2
-					? pullRequests
-						.filter(candidate => !pullRequest || candidate.number === pullRequest.number)
-						.map(target => ({ pullRequest: target, commitId: 'commit', path: 'file.ts', startLine: undefined, line: 2, pendingReview: undefined }))
-					: [];
+				return getTargets(range, pullRequest);
+			}
+			override peekPRReviewCommentTargets(_sessionResource: URI, _resource: URI, range: IRange): readonly IPRReviewCommentTarget[] | undefined {
+				return knownDiffLine === undefined ? undefined : getTargets(range, undefined, knownDiffLine);
+			}
+			override prefetchPRReviewCommentTargets(_sessionResource: URI, resource: URI): void {
+				prefetches.push(resource.toString());
 			}
 			override async createPRReviewComment(target: IPRReviewCommentTarget, body: string): Promise<void> {
 				calls.push(`createPRReviewComment:#${target.pullRequest.number}:${target.line}:${body}`);
@@ -186,7 +195,11 @@ suite('Agent Feedback Workbench Comments', () => {
 		const setPullRequests = (value: readonly IGitHubPullRequestRef[]) => {
 			pullRequests = value;
 		};
-		return { codeReviewService, prReviewState, cancelNextTargetsRequest, setPullRequests };
+		/** The line of the diff that what is known of GitHub's answer includes, or `undefined` when nothing is known. */
+		const setKnownDiffLine = (value: number | undefined) => {
+			knownDiffLine = value;
+		};
+		return { codeReviewService, prReviewState, cancelNextTargetsRequest, setPullRequests, setKnownDiffLine, prefetches };
 	}
 
 	const codeEditorService = new class extends mock<ICodeEditorService>() {
@@ -674,6 +687,77 @@ suite('Agent Feedback Workbench Comments', () => {
 				'getPRReviewCommentTargets:[1,1 -> 1,17]:#any',
 				'getPRReviewCommentTargets:[2,1 -> 2,18]:#1',
 				'createPRReviewComment:#1:2:Use a constant',
+			],
+		});
+	});
+
+	test('opens a new comment with the pull requests that are known to take it, and asks GitHub when none are', async () => {
+		const calls: string[] = [];
+		const { commentService, commentChanges } = createCommentService();
+		const { feedbackService } = createFeedbackService();
+		const pullRequest: IGitHubPullRequestRef = { owner: 'owner', repo: 'repo', number: 1, uri: URI.parse('https://github.com/owner/repo/pull/1') };
+		const { codeReviewService, prReviewState, setPullRequests, setKnownDiffLine, prefetches } = createCodeReviewService(calls, [pullRequest]);
+		const model = store.add(createTextModel('const first = 1;\nconst second = 2;\n', null, undefined, resource));
+		const textModelService = new class extends mock<IModelService>() {
+			override getModel(): ITextModel {
+				return model;
+			}
+		}();
+		const editor = new class extends mock<ICodeEditor>() {
+			override getId(): string {
+				return 'editor';
+			}
+			override getModel(): ITextModel {
+				return model;
+			}
+			override getContribution<T extends IEditorContribution>(): T | null {
+				return null;
+			}
+		}();
+		const editorService = new class extends mock<ICodeEditorService>() {
+			override getFocusedCodeEditor(): ICodeEditor | null {
+				return null;
+			}
+			override listCodeEditors(): readonly ICodeEditor[] {
+				return [editor];
+			}
+		}();
+		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true, [AGENTS_WINDOW_PR_COMMENTS_SETTING]: true });
+		const contribution = store.add(new AgentFeedbackWorkbenchCommentsContribution(commentService, feedbackService, codeReviewService, textModelService, editorService, configurationService));
+		const open = (line: number) => {
+			void contribution.createCommentThreadTemplate(resource, new Range(line, 1, line, 1));
+			const thread = commentChanges[commentChanges.length - 1].added[0];
+			return { thread, openedAs: thread.label };
+		};
+
+		// The editor asks for the comments of the file when it opens, which can be before the session's pull requests are known.
+		setPullRequests([]);
+		await contribution.getDocumentComments(resource);
+		const prefetchesBeforePullRequestsAreKnown = [...prefetches];
+		setPullRequests([pullRequest]);
+		prReviewState.set({ kind: PRReviewStateKind.Loading }, undefined);
+		setKnownDiffLine(2);
+		const inDiff = open(2);
+		const outsideDiff = open(1);
+		// What is known can be from before a push that added the line to the diff.
+		setKnownDiffLine(3);
+		const pushed = open(2);
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			prefetchesBeforePullRequestsAreKnown,
+			prefetches,
+			openedAs: [inDiff, outsideDiff, pushed].map(({ openedAs }) => openedAs),
+			onceGitHubAnswers: [inDiff, outsideDiff, pushed].map(({ thread }) => thread.label),
+			calls,
+		}, {
+			prefetchesBeforePullRequestsAreKnown: [],
+			prefetches: [resource.toString()],
+			openedAs: ['New Comment', 'Agent Feedback', 'Agent Feedback'],
+			onceGitHubAnswers: ['New Comment', 'Agent Feedback', 'New Comment'],
+			calls: [
+				'getPRReviewCommentTargets:[1,1 -> 1,17]:#any',
+				'getPRReviewCommentTargets:[2,1 -> 2,18]:#any',
 			],
 		});
 	});

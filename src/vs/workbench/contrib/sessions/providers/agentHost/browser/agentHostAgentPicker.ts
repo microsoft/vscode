@@ -7,8 +7,12 @@ import { BaseActionViewItem, IActionViewItemOptions } from '../../../../../../ba
 import * as dom from '../../../../../../base/browser/dom.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
+import { disposableTimeout } from '../../../../../../base/common/async.js';
 import { autorun, derived, IObservable, IReader, observableFromEvent, observableSignalFromEvent } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
+import { parseCopilotAgentSlashCommand } from '../../../../../../platform/agentHost/common/copilotAgentSlashCommand.js';
+import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
+import { toAgentHostChatHarness } from '../../../../../../platform/agentHost/common/agentHostChatProviders.js';
 import * as nls from '../../../../../../nls.js';
 import { IActionViewItemService } from '../../../../../../platform/actions/browser/actionViewItemService.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
@@ -26,7 +30,7 @@ import { ChatContextKeyExprs, ChatContextKeys } from '../../../../chat/common/ac
 import { ChatMode, IChatMode } from '../../../../chat/common/chatModes.js';
 import { IChatService } from '../../../../chat/common/chatService/chatService.js';
 import { logChangesToStateModel } from '../../../../chat/common/model/chatModel.js';
-import { ChatModeKind } from '../../../../chat/common/constants.js';
+import { ChatConfiguration, ChatModeKind } from '../../../../chat/common/constants.js';
 import { Menus } from '../../../browser/menus.js';
 import { INewSessionComposerService } from '../../../browser/newSessionComposerService.js';
 import { IAgentHostSessionsProvider, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID, REMOTE_AGENT_HOST_PROVIDER_RE } from '../../../common/agentHostSessionsProvider.js';
@@ -65,7 +69,9 @@ const AGENT_HOST_AGENT_PICKER_ACTION_ID = 'sessions.agentHost.agentPicker';
 interface IAgentPickerActionContext {
 	readonly anchor?: HTMLElement;
 }
-let openActiveAgentPicker: ((anchor?: HTMLElement) => void) | undefined;
+let openActiveAgentPicker: ((anchor?: HTMLElement) => boolean) | undefined;
+/** Whether {@link openActiveAgentPicker} would find a rendered picker for the active session. */
+let hasActiveAgentPicker: (() => boolean) | undefined;
 
 export const OPEN_AGENT_HOST_AGENT_PICKER_COMMAND_ID = 'sessions.agentHost.openAgentPicker';
 
@@ -237,10 +243,35 @@ export class AgentHostAgentPickerContribution extends Disposable implements IWor
 		super();
 		this._register(submitHandlers.register({
 			id: AgentHostAgentPickerContribution.ID,
-			tryHandle: async ({ sessionResource }) => {
-				const target = sessionsManagement.getSessionForChatResource(sessionResource);
+			tryHandle: async ({ sessionResource, input: query, sessionId }) => {
+				// `/agent <name>` is a host command; only a bare `/agent` opens this picker.
+				const opensPicker = parseCopilotAgentSlashCommand(query)?.trim() === '';
+				const focused = opensPicker ? focusedSessionHostService.focusedHost.get() : undefined;
+				const focusedSession = focused?.session.get();
+				const focusedChat = focused?.chat.get();
+				const ownsFocusedChat = isEqual(focusedChat?.resource ?? focusedSession?.resource, sessionResource);
+				const target = sessionsManagement.getSessionForChatResource(sessionResource) ?? (
+					focusedSession?.sessionId === sessionId && focusedSession && ownsFocusedChat
+						? { session: focusedSession, chat: focusedChat ?? focusedSession.mainChat.get() } : undefined
+				);
 				const session = target?.session;
 				const provider = this._getProvider(session, sessionsProvidersService);
+				if (opensPicker && session && provider?.id === LOCAL_AGENT_HOST_PROVIDER_ID
+					&& (target.chat.harness ?? session.harness) === toAgentHostChatHarness(COPILOT_CLI_AGENT_PROVIDER_ID)
+					&& contextKeyService.getContextKeyValue<boolean>(ChatContextKeys.enabled.key) !== false) {
+					if (configurationService.getValue<boolean>(ChatConfiguration.AgentEnabled) === false) {
+						notifications.warn(nls.localize('agentHostAgentPicker.disabled', "Agent mode is disabled."));
+						return { outcome: ChatSubmitRequestOutcome.Cancelled };
+					}
+					if (!ownsFocusedChat || !hasActiveAgentPicker?.()) {
+						notifications.warn(nls.localize('agentHostAgentPicker.unavailable', "The agent picker isn't available in this chat."));
+						return { outcome: ChatSubmitRequestOutcome.Cancelled };
+					}
+					// Opened once the composer has cleared the handled command: clearing it would close the picker.
+					disposableTimeout(() => openActiveAgentPicker?.(configurationService.getValue<boolean>(AGENTS_PICKER_IN_ATTACH_CONTEXT_MENU_SETTING)
+						? this.chatWidgetService.getWidgetBySessionResource(sessionResource)?.inputPart.attachContextButtonElement : undefined), 0, this._store);
+					return true;
+				}
 				if (!session || !provider || session.status.get() === SessionStatus.Untitled) {
 					return false;
 				}
@@ -295,14 +326,20 @@ export class AgentHostAgentPickerContribution extends Disposable implements IWor
 		}
 
 		const renderedPickers = new Set<{ readonly session: IObservable<ISession | undefined>; readonly item: AgentHostModePickerActionViewItem }>();
-		openActiveAgentPicker = anchor => {
+		const findActivePicker = () => {
 			const activeSession = focusedSessionHostService.focusedHost.get().session.get();
-			const rendered = [...renderedPickers].find(candidate => candidate.session.get()?.resource.toString() === activeSession?.resource.toString());
-			rendered?.item.showPicker(anchor);
+			return [...renderedPickers].find(candidate => candidate.session.get()?.resource.toString() === activeSession?.resource.toString());
 		};
+		openActiveAgentPicker = anchor => {
+			const rendered = findActivePicker();
+			rendered?.item.showPicker(anchor);
+			return rendered !== undefined;
+		};
+		hasActiveAgentPicker = () => findActivePicker() !== undefined;
 		this._register({
 			dispose: () => {
 				openActiveAgentPicker = undefined;
+				hasActiveAgentPicker = undefined;
 			}
 		});
 

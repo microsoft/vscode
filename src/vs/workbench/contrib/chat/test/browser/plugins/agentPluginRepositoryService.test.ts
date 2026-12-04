@@ -8,6 +8,7 @@ import { DeferredPromise, timeout } from '../../../../../../base/common/async.js
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { isWindows } from '../../../../../../base/common/platform.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
@@ -22,6 +23,8 @@ import { IUserDataProfileService } from '../../../../../services/userDataProfile
 import { AgentPluginRepositoryService } from '../../../browser/agentPluginRepositoryService.js';
 import { IMarketplacePlugin, IPluginSourceDescriptor, MarketplaceType, parseMarketplaceReference, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
 import { IPluginGitService } from '../../../common/plugins/pluginGitService.js';
+import { ChatConfiguration } from '../../../common/constants.js';
+import { parseMarketplaceReferences, readConfiguredMarketplaces } from '../../../common/plugins/marketplaceReference.js';
 
 suite('AgentPluginRepositoryService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -277,12 +280,82 @@ suite('AgentPluginRepositoryService', () => {
 		assert.strictEqual(uri.path, '/cache/agentPlugins/.marketplace-repositories/github.com/microsoft/vscode/ref_marketplace');
 	});
 
-	test('uses marketplaces cache path for direct git URI plugin references', () => {
+	test('uses the same isolated Git cache for equivalent URL forms', () => {
 		const service = createService();
 		const plugin = createPlugin('https://example.com/org/repo.git', 'plugins/myPlugin');
 		const uri = service.getRepositoryUri(plugin.marketplaceReference, plugin.marketplaceType);
 
-		assert.strictEqual(uri.path, '/cache/agentPlugins/example.com/org/repo');
+		assert.deepStrictEqual({
+			isolated: /^\/cache\/agentPlugins\/\.marketplace-repositories\/git\/[0-9a-f]{40}$/.test(uri.path),
+			equivalent: service.getRepositoryUri(createPlugin('https://EXAMPLE.COM/org/repo', '').marketplaceReference).path,
+		}, { isolated: true, equivalent: uri.path });
+	});
+
+	for (const prefix of ['https://example.com/', 'ssh://git@example.com/', 'git@example.com:']) {
+		for (const ref of ['', '#Main']) {
+			test(`keeps configured Git case variants isolated on a case-insensitive filesystem: ${prefix}${ref}`, async () => {
+				const urls = [`${prefix}team/catalog.git${ref}`, `${prefix}Team/Catalog.git${ref}`, `${prefix}Team/Catalog.GIT${ref}`];
+				const config = new TestConfigurationService({
+					[ChatConfiguration.PluginMarketplaces]: [urls[0], urls[2]],
+					[ChatConfiguration.ExtraMarketplaces]: { managed: urls[1] },
+				});
+				const references = parseMarketplaceReferences(readConfiguredMarketplaces(config).effectiveValues);
+				const storage = store.add(new InMemoryStorageService());
+				const repositories = new Map<string, string>();
+				const clones: string[] = [];
+				const service = createService(async resource => repositories.has(resource.path.replace(/\/\.git$/, '').toLowerCase()), undefined, {
+					cloneRepository: async (url, directory) => {
+						clones.push(url);
+						repositories.set(directory.path.toLowerCase(), url);
+					},
+				}, undefined, storage);
+				const directories = [];
+				for (const reference of references) {
+					directories.push(await service.ensureRepository(reference));
+				}
+				const restarted = createService(async resource => repositories.has(resource.path.replace(/\/\.git$/, '').toLowerCase()), undefined, {
+					cloneRepository: async () => { throw new Error('Unexpected reclone'); },
+				}, undefined, storage);
+				const restored = [];
+				for (const reference of references) {
+					restored.push((await restarted.ensureRepository(reference)).path);
+				}
+				assert.deepStrictEqual({
+					clones,
+					contents: directories.map(directory => repositories.get(directory.path.toLowerCase())),
+					restored,
+				}, {
+					clones: references.map(reference => reference.cloneUrl),
+					contents: references.map(reference => reference.cloneUrl),
+					restored: directories.map(directory => directory.path),
+				});
+			});
+		}
+	}
+
+	test('does not reuse or delete ambiguous legacy Git caches or index entries', async () => {
+		const reference = createPlugin('https://example.com/team/catalog.git', '').marketplaceReference;
+		const legacyPath = '/cache/agentPlugins/example.com/Team/Catalog';
+		const fallbackPath = '/cache/agentPlugins/.marketplace-repositories/example.com/team/catalog/default';
+		const storage = store.add(new InMemoryStorageService());
+		storage.store('chat.plugins.marketplaces.index.v1', JSON.stringify({
+			[reference.canonicalId]: { repositoryUri: URI.file(legacyPath) },
+		}), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const accesses: string[] = [];
+		const clones: string[] = [];
+		const service = createService(async resource => {
+			accesses.push(resource.path);
+			return [legacyPath, fallbackPath].some(path => path.toLowerCase() === resource.path.toLowerCase());
+		}, undefined, {
+			cloneRepository: async url => { clones.push(url); },
+		}, {
+			del: async () => { throw new Error('Must preserve legacy caches'); },
+		}, storage);
+		const directory = await service.ensureRepository(reference);
+		assert.deepStrictEqual({ accesses, clones }, {
+			accesses: [directory.path],
+			clones: [reference.cloneUrl],
+		});
 	});
 
 	test('uses same cache path for equivalent GitHub shorthand and URI references', () => {

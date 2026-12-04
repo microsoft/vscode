@@ -5,13 +5,21 @@
 
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
-import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
+import { IEditorOptions, IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.js';
-import { EditorInputCapabilities, IUntypedEditorInput } from '../../../../common/editor.js';
+import { IEditorPaneRegistry } from '../../../../browser/editor.js';
+import { EditorExtensions, EditorInputCapabilities, IUntypedEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 
 const modelRoutersEditorIcon = registerIcon('model-routers-editor-label-icon', Codicon.typeHierarchySub, localize('modelRoutersEditorLabelIcon', 'Icon of the Model Routers editor label.'));
+
+export interface IModelRoutersEditorOptions extends IEditorOptions {
+	/** The file of a router to open to be changed, rather than listing the routers. */
+	readonly modelRouterFile?: URI;
+}
 
 /**
  * The editor that lists model routers. It opens beside the Language Models editor, and only a window
@@ -50,5 +58,15 @@ export class ModelRoutersEditorInput extends EditorInput implements IModalEditor
 
 	override async resolve(): Promise<null> {
 		return null;
+	}
+}
+
+/** Whether this window has an editor for model routers, which only a window that has routers registers. */
+export function hasModelRoutersEditor(): boolean {
+	const input = new ModelRoutersEditorInput();
+	try {
+		return !!Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).getEditorPane(input);
+	} finally {
+		input.dispose();
 	}
 }

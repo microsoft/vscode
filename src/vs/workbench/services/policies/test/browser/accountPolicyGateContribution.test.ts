@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
+import { IDefaultAccount } from '../../../../../base/common/defaultAccount.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -52,7 +53,7 @@ class TestAccountPolicyGateService extends mock<IAccountPolicyGateService>() {
 }
 
 class TestDefaultAccountService extends mock<IDefaultAccountService>() {
-	override readonly currentDefaultAccount = null;
+	override currentDefaultAccount: IDefaultAccount | null = null;
 	readonly refreshOptions: (IDefaultAccountRefreshOptions | undefined)[] = [];
 
 	private _managedSettingsCompatibilityError: IManagedSettingsCompatibilityError | null = null;
@@ -386,6 +387,47 @@ suite('AccountPolicyGateContribution', () => {
 			invalidUrl: { labels: ['Sign In', 'Learn More'], opened: [] },
 			withUrl: { labels: ['Sign In', 'Contact Admin', 'Learn More'], opened: [{ target: 'https://example.com/copilot-help', openExternal: true }] },
 		});
+	});
+
+	test('names the linked GitHub account in the approved-account notification and keeps its dismissal for the Microsoft account', () => {
+		const restricted: IAccountPolicyGateInfo = { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved, approvedOrganizations: ['example-org'] };
+		const microsoftAccount: IDefaultAccount = { authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false }, accountName: 'alex@contoso.com', sessionId: 'microsoft-session', enterprise: false };
+		const gateService = disposables.add(new TestAccountPolicyGateService());
+		const defaultAccountService = disposables.add(new TestDefaultAccountService());
+		defaultAccountService.currentDefaultAccount = { ...microsoftAccount, linkedGitHubAccount: { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, accountName: 'alex_contoso', sessionId: 'github-session', enterprise: false } };
+		const notificationService = new TestNotificationService();
+		const dismissals: (() => void)[] = [];
+		const prompt = sinon.stub(notificationService, 'prompt').callsFake(() => {
+			const onDidClose = disposables.add(new Emitter<void>());
+			dismissals.push(() => onDidClose.fire());
+			return new class extends NoOpNotification {
+				override readonly onDidClose = onDidClose.event;
+			}();
+		});
+		disposables.add(new AccountPolicyGateContribution(
+			gateService,
+			new MockContextKeyService(),
+			new TestChatEntitlementService(),
+			defaultAccountService,
+			new NullLogService(),
+			notificationService,
+			new TestDialogService(),
+			new class extends mock<ICommandService>() { }(),
+			new class extends mock<IOpenerService>() { }(),
+			new class extends mock<IProductService>() { override readonly nameShort = 'Code'; }(),
+			disposables.add(new InMemoryStorageService()),
+			NullTelemetryService,
+			new NullManagedSettingsService(),
+		));
+		gateService.setGateInfo(restricted);
+		dismissals[0]();
+		// The link goes while the Microsoft account stays: a dismissal keyed by the Microsoft account shows nothing again.
+		defaultAccountService.currentDefaultAccount = microsoftAccount;
+		gateService.setGateInfo(restricted);
+
+		assert.deepStrictEqual(prompt.getCalls().map(call => call.args[1]), [
+			'Your administrator restricts AI features to GitHub accounts in the following organizations: example-org. The account "alex_contoso" is not a member of any of these.',
+		]);
 	});
 
 	test('refreshes the open notification when the support URL changes, without undoing a dismissal', async () => {

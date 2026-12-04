@@ -145,10 +145,6 @@ class FakeCopilotApiService implements ICopilotApiService {
 	async responses(): Promise<Response> {
 		throw new Error('responses not used by Claude proxy tests');
 	}
-
-	async utilityChatCompletion(): Promise<never> {
-		throw new Error('utilityChatCompletion not used by Claude proxy tests');
-	}
 }
 
 // #endregion
@@ -1142,7 +1138,6 @@ suite('ClaudeProxyService', () => {
 				countTokens: () => Promise.reject(new Error('not used')),
 				models: () => Promise.resolve([]),
 				responses: () => Promise.reject(new Error('not used')),
-				utilityChatCompletion: () => Promise.reject(new Error('not used')),
 				resolveRestrictedTelemetryContext: () => Promise.resolve({ restrictedTelemetryEnabled: false, trackingId: undefined, telemetryEndpoint: undefined }),
 				resolveApiEndpoint: () => Promise.resolve(undefined),
 			};
@@ -1210,7 +1205,6 @@ suite('ClaudeProxyService', () => {
 				countTokens: fake.countTokens.bind(fake),
 				models: fake.models.bind(fake),
 				responses: fake.responses.bind(fake),
-				utilityChatCompletion: fake.utilityChatCompletion.bind(fake),
 				resolveRestrictedTelemetryContext: fake.resolveRestrictedTelemetryContext.bind(fake),
 				resolveApiEndpoint: fake.resolveApiEndpoint.bind(fake),
 			};

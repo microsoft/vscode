@@ -4124,7 +4124,7 @@ suite('Sessions - Chat View', () => {
 		});
 	});
 
-	test('keeps selected chat rows transparent in dark themes', () => {
+	test('keeps the list background behind transparent selected chat rows in dark themes', () => {
 		const workbench = dom.$('.monaco-workbench.vs-dark.agent-sessions-workbench');
 		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
 		const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
@@ -4132,6 +4132,8 @@ suite('Sessions - Chat View', () => {
 		const list = dom.append(interactiveList, dom.$('.monaco-list'));
 		const scrollable = dom.append(list, dom.$('.monaco-scrollable-element'));
 		const rows = dom.append(scrollable, dom.$('.monaco-list-rows'));
+		// The list styles its composited rows layer with its opaque background, which subpixel antialiased text needs.
+		rows.style.backgroundColor = 'rgb(25, 26, 27)';
 		const focusedRequest = dom.append(rows, dom.$('.monaco-list-row.request.focused'));
 		const selectedResponse = dom.append(rows, dom.$('.monaco-list-row.response.selected'));
 		const selectedPendingDivider = dom.append(rows, dom.$('.monaco-list-row.pending-divider.selected'));
@@ -4158,7 +4160,7 @@ suite('Sessions - Chat View', () => {
 			selectedPendingDivider: dom.getWindow(selectedPendingDivider).getComputedStyle(selectedPendingDivider).backgroundColor,
 			highContrastSelectedResponse: dom.getWindow(highContrastSelectedResponse).getComputedStyle(highContrastSelectedResponse).backgroundColor,
 		}, {
-			rows: 'rgba(0, 0, 0, 0)',
+			rows: 'rgb(25, 26, 27)',
 			focusedRequest: 'rgba(0, 0, 0, 0)',
 			selectedResponse: 'rgba(0, 0, 0, 0)',
 			selectedPendingDivider: 'rgb(255, 0, 0)',

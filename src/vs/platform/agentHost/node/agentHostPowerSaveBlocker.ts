@@ -131,7 +131,7 @@ export function startNativePowerSaveBlocker(allowOnBattery: boolean): ChildProce
 	throw new Error('Idle sleep inhibition is not supported on this platform');
 }
 
-async function isOnBatteryPower(): Promise<boolean> {
+export async function isOnBatteryPower(): Promise<boolean> {
 	if (isMacintosh) {
 		const { stdout } = await execFileAsync('/usr/bin/pmset', ['-g', 'batt'], { timeout: 5000 });
 		if (stdout.includes('\'Battery Power\'')) {

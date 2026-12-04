@@ -23,6 +23,8 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 
 	private readonly _context: ViewContext;
 	private readonly _shouldRenderDecoration: (decoration: ViewModelDecoration) => boolean;
+	/** Whether {@link _shouldRenderDecoration} can change with focus, as the editorView renderer's does. */
+	private readonly _filtersByFocus: boolean;
 	private _typicalHalfwidthCharacterWidth: number;
 	private _renderResult: string[] | null;
 
@@ -33,6 +35,7 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 		super();
 		this._context = context;
 		this._shouldRenderDecoration = shouldRenderDecoration ?? (() => true);
+		this._filtersByFocus = shouldRenderDecoration !== undefined;
 		const options = this._context.configuration.options;
 		this._typicalHalfwidthCharacterWidth = options.get(EditorOption.fontInfo).typicalHalfwidthCharacterWidth;
 		this._renderResult = null;
@@ -58,6 +61,9 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 	}
 	public override onFlushed(e: viewEvents.ViewFlushedEvent): boolean {
 		return true;
+	}
+	public override onFocusChanged(e: viewEvents.ViewFocusChangedEvent): boolean {
+		return this._filtersByFocus;
 	}
 	public override onLinesChanged(e: viewEvents.ViewLinesChangedEvent): boolean {
 		return true;
