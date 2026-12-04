@@ -8052,6 +8052,77 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	test('publishes Policy Helper metadata for distinct default-chat URIs and syncs after late registration or meta restore', async () => {
+		const ownerUri = URI.parse('ahp-session:/policy-helper-owner');
+		const chatUri = URI.parse('ahp-chat:/policy-helper-default');
+		let isDefault = false;
+		const ownerChange = disposables.add(new Emitter<{ readonly previous: URI; readonly current: URI }>());
+		const { session, runtime, stateManager } = await createAgentSession(disposables, {
+			sessionUri: ownerUri,
+			chatChannelUri: chatUri,
+			resource: chatUri,
+			owner: {
+				get: () => ownerUri,
+				getSubagentChatUriFormat: () => 'shaped',
+				isDefaultChat: () => isDefault,
+				onDidChange: ownerChange.event,
+			},
+		});
+		// Simulate pre-restore state where the session summary does not exist yet.
+		stateManager.removeSession(ownerUri.toString());
+		runtime.onSessionEvent?.({
+			type: 'session.managed_settings_resolved', id: 'policy-early', timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
+			data: {
+				source: 'policyHelper', serverManaged: false, deviceManaged: true, managedKeys: [], bypassPermissionsDisabled: false, failClosed: false,
+				policyHelperCapabilities: { structuredFailure: true, recheck: true, diagnostics: true },
+				policyHelperFailure: {
+					category: 'helper',
+					failureMode: 'ignore',
+					severity: 'warning',
+					reason: 'timeout',
+					message: 'Helper timed out',
+					previousPolicyRetained: false,
+				},
+				policyHelperDiagnostics: [{ code: 'proxy', severity: 'info', message: 'Proxy enabled' }],
+			} as unknown as SessionEventPayload<'session.managed_settings_resolved'>['data'],
+		});
+
+		// Peer chat (isDefault = false) does not publish when the session is created.
+		const now = new Date().toISOString();
+		stateManager.createSession({
+			resource: ownerUri.toString(),
+			provider: 'copilot',
+			title: 'Restored',
+			status: SessionStatus.Idle,
+			createdAt: now,
+			modifiedAt: now,
+			defaultChat: chatUri.toString(),
+		}, { emitNotification: false });
+		const asPeer = {
+			failure: stateManager.getSessionSummary(ownerUri.toString())?._meta?.['vscode.policyHelperFailure'],
+			diagnostics: stateManager.getSessionSummary(ownerUri.toString())?._meta?.['vscode.policyHelperDiagnostics'],
+		};
+
+		// Once recognized as the session's default chat, observed metadata syncs and survives persisted _meta restoration.
+		isDefault = true;
+		ownerChange.fire({ previous: ownerUri, current: ownerUri });
+		stateManager.setSessionMeta(ownerUri.toString(), { 'vscode.other': true });
+		const afterRestoreMeta = stateManager.getSessionSummary(ownerUri.toString())?._meta;
+		assert.deepStrictEqual({
+			asPeer,
+			hasOther: afterRestoreMeta?.['vscode.other'],
+			failure: afterRestoreMeta?.['vscode.policyHelperFailure'],
+			hasDiagnosticsRevision: typeof (afterRestoreMeta?.['vscode.policyHelperDiagnostics'] as { revision?: unknown } | undefined)?.revision === 'string',
+			diagnosticsCount: session.policyHelperDiagnostics.length,
+		}, {
+			asPeer: { failure: undefined, diagnostics: undefined },
+			hasOther: true,
+			failure: { level: 'warning', failureMode: 'ignore', previousPolicyRetained: false },
+			hasDiagnosticsRevision: true,
+			diagnosticsCount: 1,
+		});
+	});
+
 	test('maps internal attachment URIs to Copilot SDK path fields', async () => {
 		const fileUri = URI.file('/workspace/file.ts');
 		const selectionUri = URI.file('/workspace/selection.ts');

@@ -3378,7 +3378,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	async getPolicyHelperDiagnostics(session: URI): Promise<readonly IPolicyHelperDiagnostic[]> {
-		return this._findSessionChat(session)?.policyHelperDiagnostics ?? [];
+		return this._findLiveOrPendingSessionChat(session)?.policyHelperDiagnostics ?? [];
 	}
 
 	async refreshConnectorSessions(forceConnectorName?: string): Promise<void> {
@@ -7122,6 +7122,20 @@ export class CopilotAgent extends Disposable implements IAgent {
 			const chat = entry.chatSession;
 			if (isEqual(chat.ownerSessionUri, session) && isAgentChatDefaultChat({ resource: chat.resourceUri, owner: chat.ownerRef })) {
 				return chat;
+			}
+		}
+		return undefined;
+	}
+
+	/** Includes sessions still initializing, which may publish diagnostics revisions before registration completes. */
+	private _findLiveOrPendingSessionChat(session: URI): CopilotAgentSession | undefined {
+		const live = this._findSessionChat(session);
+		if (live) {
+			return live;
+		}
+		for (const pending of this._sessionsPendingRegistration) {
+			if (!pending.isDisposed && isEqual(pending.ownerSessionUri, session) && isAgentChatDefaultChat({ resource: pending.resourceUri, owner: pending.ownerRef })) {
+				return pending;
 			}
 		}
 		return undefined;

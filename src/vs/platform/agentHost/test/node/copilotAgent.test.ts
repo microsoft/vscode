@@ -93,6 +93,7 @@ import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri
 import { buildDefaultChatUri, buildChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputResponseKind, buildSubagentChatUri, buildSubagentSessionUri, CustomizationLoadStatus, MessageKind, readSessionEhcliAdoptable, readSessionWorkspaceless, ResponsePartKind, ToolCallCancellationReason, ToolCallStatus, ToolResultContentType, TurnState, customizationId, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_EHCLI_LAST_TURN_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, type ClientPluginCustomization, type Customization, type PluginCustomization, type ToolCallResult, type Turn, RuleCustomization } from '../../common/state/sessionState.js';
 import { ChatInteractivity, ChatOriginKind, CustomizationEnablementKind, CustomizationType, McpServerStatus, SessionStatus, ToolCallContributorKind, type AgentSelection, type McpServerCustomization, type ModelSelection, type ProtectedResourceMetadata, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { readChatInputState } from '../../common/meta/agentHostChatInputState.js';
+import type { IPolicyHelperDiagnostic } from '../../common/meta/agentPolicyHelperDiagnosticsMeta.js';
 import { ActionType, AuthRequiredReason, type ChatAction, type SessionAction } from '../../common/state/sessionActions.js';
 
 import { AgentConfigurationService, IAgentConfigurationService } from '../../node/agentConfigurationService.js';
@@ -6220,6 +6221,65 @@ suite('CopilotAgent', () => {
 					whileInitializing: { outcome: unconfirmed, registered: false, destroyed: 1 },
 					whileRegistering: { outcome: unconfirmed, registered: true, destroyed: 1 },
 				});
+			} finally {
+				await disposeAgent(agent);
+			}
+		});
+
+		test('returns policy helper diagnostics for a default chat while it is still initializing before registration', async () => {
+			const { agent } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]) });
+			const internals = agent as unknown as {
+				_initializeAndRegisterSession(session: CopilotAgentSession, register: () => void): Promise<void>;
+			};
+			const sessionUri = AgentSession.uri('copilotcli', 'pending-policy-helper-diag');
+			const defaultChat = defaultChatUri(sessionUri);
+			const sideChatUri = URI.parse(buildChatUri(sessionUri, 'side-chat'));
+			const expectedDiagnostics: readonly IPolicyHelperDiagnostic[] = [{
+				code: 'POLICY_WARN',
+				severity: 'warning',
+				message: 'Disk encryption required.',
+			}];
+
+			let duringDefaultInit: readonly IPolicyHelperDiagnostic[] | undefined;
+			let duringSideInit: readonly IPolicyHelperDiagnostic[] | undefined;
+			let afterDisposedPending: readonly IPolicyHelperDiagnostic[] | undefined;
+
+			const makePendingSession = (chatUri: URI, isDefaultChat: boolean, isDisposed: () => boolean, onInitialize: () => Promise<void>) => ({
+				sessionId: 'pending-policy-helper-diag',
+				resourceUri: chatUri,
+				ownerSessionUri: sessionUri,
+				ownerRef: { ...fixedChatOwnerRef(sessionUri), isDefaultChat: () => isDefaultChat },
+				get isDisposed() { return isDisposed(); },
+				policyHelperDiagnostics: expectedDiagnostics,
+				canvasRuntimeEnabled: false,
+				onDidChangeRuntimePlugins: Event.None,
+				onDidReloadRuntimeContributions: Event.None,
+				workspacelessFolder: undefined,
+				createdWorktree: undefined,
+				extensionLaunchDirectories: [],
+				setExtensionLaunchAdmission: (value: ICopilotProjectExtensionLaunchAdmission) => { disposables.add(value); },
+				initializeSession: onInitialize,
+				dispose: () => { },
+			} as unknown as CopilotAgentSession);
+
+			try {
+				let disposed = false;
+				const defaultPending = makePendingSession(defaultChat, true, () => disposed, async () => {
+					duringDefaultInit = await agent.getPolicyHelperDiagnostics(sessionUri);
+					disposed = true;
+					afterDisposedPending = await agent.getPolicyHelperDiagnostics(sessionUri);
+				});
+				await internals._initializeAndRegisterSession(defaultPending, () => { });
+
+				const sidePending = makePendingSession(sideChatUri, false, () => false, async () => {
+					duringSideInit = await agent.getPolicyHelperDiagnostics(sessionUri);
+				});
+				await internals._initializeAndRegisterSession(sidePending, () => { });
+
+				assert.deepStrictEqual(
+					{ duringDefaultInit, afterDisposedPending, duringSideInit },
+					{ duringDefaultInit: expectedDiagnostics, afterDisposedPending: [], duringSideInit: [] },
+				);
 			} finally {
 				await disposeAgent(agent);
 			}
