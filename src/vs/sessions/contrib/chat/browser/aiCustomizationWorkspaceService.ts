@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { derived, IObservable, observableSignalFromEvent, observableValue, ISettableObservable } from '../../../../base/common/observable.js';
-import { relativePath, basename } from '../../../../base/common/resources.js';
+import { relativePath, basename, isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IAICustomizationWorkspaceService, AICustomizationManagementSection, IAICustomizationTargetLabels } from '../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
@@ -149,6 +149,22 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 
 	getActiveProjectRoot(): URI | undefined {
 		return this.activeProjectRoot.get();
+	}
+
+	ensureCustomizationTarget(resource?: URI): boolean {
+		const host = this._focusedSessionHostService.focusedHost.get();
+		const focusedSession = host.session.get();
+		// Bound drafts are not in the session/chat index yet.
+		const isFocusedResource = focusedSession && resource && (isEqual(resource, focusedSession.resource)
+			|| isEqual(resource, host.chat.get()?.resource) || isEqual(resource, focusedSession.mainChat.get()?.resource));
+		const session = !resource || isFocusedResource
+			? focusedSession
+			: this.sessionsManagementService.getSession(resource) ?? this.sessionsManagementService.getSessionForChatResource(resource)?.session;
+		if (!session) {
+			this.notificationService.info(localize('customizationsTargetRequired', "Choose a workspace or a chat before managing customizations."));
+			return false;
+		}
+		return true;
 	}
 
 	setActiveSessionResource(resource: URI | undefined): void {

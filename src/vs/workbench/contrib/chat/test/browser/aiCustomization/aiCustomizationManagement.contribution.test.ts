@@ -108,6 +108,35 @@ suite('AI customization management contribution', () => {
 		assert.strictEqual(opened, 0);
 	});
 
+	test('Open Customizations rejects an unavailable target before changing the harness or opening the editor', async () => {
+		const instantiationService = workbenchInstantiationService({}, store);
+		const rejectedTargets: (URI | undefined)[] = [];
+		const effects: string[] = [];
+		const stale = URI.parse('vscode-chat-session://local/stale');
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+			lastFocusedWidget: upcastPartial<IChatWidget>({
+				input: upcastPartial<IChatWidget['input']>({}),
+				viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: stale }),
+			}),
+		}));
+		instantiationService.stub(ICustomizationHarnessService, {
+			setActiveSession: () => effects.push('harness'),
+		});
+		instantiationService.stub(IEditorService, { openEditor: async () => { effects.push('editor'); return undefined; } });
+		instantiationService.stub(IAICustomizationWorkspaceService, {
+			ensureCustomizationTarget: resource => {
+				rejectedTargets.push(resource);
+				return false;
+			},
+		});
+		const command = CommandsRegistry.getCommand(AICustomizationManagementCommands.OpenEditor)!;
+		const explicit = URI.parse('remote-host-copilotcli:/stale');
+		for (const target of [undefined, { sessionResource: explicit }]) {
+			await instantiationService.invokeFunction(accessor => command.handler(accessor, target));
+		}
+		assert.deepStrictEqual({ effects, rejectedTargets }, { effects: [], rejectedTargets: [stale, explicit] });
+	});
+
 	test('restoring customizations skips the unsupported phone presentation but retains desktop restoration', () => {
 		const instantiationService = workbenchInstantiationService({}, store);
 		const container = mainWindow.document.createElement('div');

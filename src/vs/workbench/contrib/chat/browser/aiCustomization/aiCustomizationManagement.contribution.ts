@@ -821,6 +821,10 @@ registerAction2(class extends Action2 {
 			widget?.viewModel?.sessionResource,
 			sessionType => harnessService.getSessionResourceForHarness(sessionType),
 		);
+		const workspaceService = accessor.get(IAICustomizationWorkspaceService);
+		if (workspaceService.ensureCustomizationTarget?.(sessionResource) === false) {
+			return;
+		}
 		if (migrationHint) {
 			accessor.get(ICustomizationMigrationTelemetryService).hintClicked(migrationHint, 'review');
 		}
@@ -829,7 +833,6 @@ registerAction2(class extends Action2 {
 		}
 
 		const input = AICustomizationManagementEditorInput.getOrCreate();
-		const workspaceService = accessor.get(IAICustomizationWorkspaceService);
 		workspaceService.setActiveSessionResource?.(hasExplicitSessionResource ? sessionResource : undefined);
 		const targetLabels = workspaceService.activeTargetLabels?.get();
 		input.setTargetLabels(

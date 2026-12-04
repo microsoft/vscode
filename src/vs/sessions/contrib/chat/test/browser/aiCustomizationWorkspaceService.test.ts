@@ -7,6 +7,7 @@ import assert from 'assert';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { autorun, constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -130,6 +131,50 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 			harness: 'Copilot',
 			workspace: 'vscode',
 			environment: 'Cloud',
+		});
+	});
+
+	test('requires a bound target even when the composer already names a remote environment', () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const messages: Parameters<INotificationService['info']>[0][] = [];
+		const service = createService({
+			activeSession,
+			notificationService: { info: message => { messages.push(message); } },
+			composer: upcastPartial<INewSessionComposer>({
+				targetLabels: constObservable({ harness: 'Copilot', environment: 'Remote Host' }),
+			}),
+		});
+		const before = service.ensureCustomizationTarget();
+		const draft = createActiveSession(undefined, { resource: URI.parse('remote-host-copilotcli:/workspaceless-chat') });
+		activeSession.set(draft, undefined);
+		const workspaceless = service.ensureCustomizationTarget();
+		const explicitDraft = service.ensureCustomizationTarget(draft.resource);
+		activeSession.set(undefined, undefined);
+		const cleared = service.ensureCustomizationTarget();
+		assert.deepStrictEqual({ before, workspaceless, explicitDraft, cleared, messages }, {
+			before: false, workspaceless: true, explicitDraft: true, cleared: false,
+			messages: Array(2).fill('Choose a workspace or a chat before managing customizations.'),
+		});
+	});
+
+	test('accepts explicit existing sessions and chats without falling back from an invalid explicit target', () => {
+		const session = createActiveSession(undefined, { resource: URI.parse('remote-host-copilotcli:/existing') });
+		const chat = upcastPartial<IChat>({ resource: URI.parse('other-chat://host/opaque') });
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const messages: Parameters<INotificationService['info']>[0][] = [];
+		const service = createService({
+			activeSession,
+			notificationService: { info: message => { messages.push(message); } },
+			getSession: resource => isEqual(resource, session.resource) ? session : undefined,
+			getSessionForChatResource: resource => isEqual(resource, chat.resource) ? { session, chat } : undefined,
+		});
+		const explicitSession = service.ensureCustomizationTarget(session.resource);
+		const explicitChat = service.ensureCustomizationTarget(chat.resource);
+		activeSession.set(session, undefined);
+		const invalid = service.ensureCustomizationTarget(URI.parse('unknown:/stale'));
+		assert.deepStrictEqual({ explicitSession, explicitChat, invalid, messages }, {
+			explicitSession: true, explicitChat: true, invalid: false,
+			messages: ['Choose a workspace or a chat before managing customizations.'],
 		});
 	});
 

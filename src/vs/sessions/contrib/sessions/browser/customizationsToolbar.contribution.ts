@@ -18,7 +18,7 @@ import { AICustomizationManagementEditor } from '../../../../workbench/contrib/c
 import { AICustomizationManagementEditorInput } from '../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
 import { assertAICustomizationManagementSupported } from '../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagement.js';
 import { IWorkbenchLayoutService } from '../../../../workbench/services/layout/browser/layoutService.js';
-import { IsPhoneLayoutContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { IsPhoneLayoutContext, SessionIdContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { IAICustomizationItemsModel } from '../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationItemsModel.js';
 import { ILanguageModelToolsService } from '../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import { IAgentHostToolSetEnablementService, isCopilotCliSessionType } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
@@ -81,6 +81,8 @@ const CUSTOMIZATION_OVERVIEW_ITEM: ICustomizationItemConfig = {
 };
 
 const CUSTOMIZATIONS_REDUCED = ContextKeyExpr.equals(`config.${SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING}`, SessionsSidebarCustomizationsCategories.Reduced);
+const CUSTOMIZATION_TARGET_AVAILABLE = ContextKeyExpr.has(SessionIdContext.key);
+const CUSTOMIZATION_TARGET_REQUIRED = localize('customizationsTargetRequired', "Choose a workspace or a chat before managing customizations.");
 
 /** Whether the reduced Customizations section shows the categories that it hides by default. */
 const CUSTOMIZATIONS_SHOW_MORE_STORAGE_KEY = 'agentSessions.customizationsShortcuts.showMore';
@@ -98,6 +100,9 @@ const SHOW_MORE_OR_LESS_ORDER = 2 * MORE_CUSTOMIZATIONS_ORDER;
 async function openCustomizationOverviewPage(editorService: IEditorService, harnessService: ICustomizationHarnessService, focusedSessionHostService: IFocusedSessionHostService, workspaceService: IAICustomizationWorkspaceService, options?: IOpenAICustomizationsCommandOptions, targetSession?: ISession, targetResource?: URI): Promise<void> {
 	const session = targetSession ?? (targetResource ? undefined : focusedSessionHostService.focusedHost.get().session.get());
 	const resource = targetResource ?? session?.resource;
+	if (workspaceService.ensureCustomizationTarget?.(targetResource ?? targetSession?.resource) === false) {
+		return;
+	}
 	if (resource) {
 		harnessService.setActiveSession(resource);
 	}
@@ -121,6 +126,9 @@ async function openCustomizationOverviewPage(editorService: IEditorService, harn
 }
 
 async function openCustomizationSectionPage(editorService: IEditorService, harnessService: ICustomizationHarnessService, focusedSessionHostService: IFocusedSessionHostService, workspaceService: IAICustomizationWorkspaceService, section: typeof AICustomizationManagementSection[keyof typeof AICustomizationManagementSection]): Promise<void> {
+	if (workspaceService.ensureCustomizationTarget?.() === false) {
+		return;
+	}
 	const session = focusedSessionHostService.focusedHost.get().session.get();
 	if (session) {
 		harnessService.setActiveSession(session.resource);
@@ -204,6 +212,7 @@ export class CustomizationLinkViewItem extends BaseActionViewItem {
 			...defaultButtonStyles,
 			secondary: true,
 			title: false,
+			hoverDelegate: this.options.hoverDelegate,
 			supportIcons: true,
 			buttonSecondaryBackground: 'transparent',
 			buttonSecondaryHoverBackground: undefined,
@@ -276,6 +285,10 @@ export class CustomizationLinkViewItem extends BaseActionViewItem {
 	protected override updateEnabled(): void {
 		if (this._button) {
 			this._button.enabled = this._action.enabled;
+			this._button.setTitle(this._action.enabled ? '' : CUSTOMIZATION_TARGET_REQUIRED);
+			this._button.element.setAttribute('aria-label', this._action.enabled
+				? this._config.label
+				: localize('customizationUnavailableLabel', "{0}. {1}", this._config.label, CUSTOMIZATION_TARGET_REQUIRED));
 		}
 	}
 
@@ -337,7 +350,7 @@ class SessionsCustomizationsActionViewItemFactory {
 
 	create(action: MenuItemAction, options: IActionViewItemOptions, location: 'sidebar' | 'chatToolbar' | 'chatInput'): ChatCustomizationsActionViewItem {
 		return this.instantiationService.createInstance(
-			ChatCustomizationsActionViewItem, action, options,
+			ChatCustomizationsActionViewItem, action, { ...options, disabledReason: CUSTOMIZATION_TARGET_REQUIRED },
 			this.instantiationService.createInstance(ChatCustomizationsHover),
 			location, undefined, location === 'sidebar', this.instantiationService.invokeFunction(observeVisibleSectionsBadge),
 		);
@@ -365,7 +378,7 @@ export class CustomizationsToolbarContribution extends Disposable implements IWo
 				super({
 					id: openCustomizations,
 					title: localize('customizationsEntryPoint', "Customizations"),
-					precondition: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate()),
+					precondition: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), CUSTOMIZATION_TARGET_AVAILABLE),
 				});
 			}
 			async run(accessor: ServicesAccessor, context?: unknown): Promise<void> {
@@ -378,6 +391,9 @@ export class CustomizationsToolbarContribution extends Disposable implements IWo
 				const sessionsService = accessor.get(ISessionsManagementService);
 				const hover = accessor.get(IInstantiationService).createInstance(ChatCustomizationsHover);
 				const explicitResource = hover.getExplicitSessionResource(context);
+				if (workspaceService.ensureCustomizationTarget?.(explicitResource) === false) {
+					return;
+				}
 				const resource = explicitResource ?? hover.getSessionResource();
 				const target = sessionsService.getSession(resource) ?? sessionsService.getSessionForChatResource(resource)?.session;
 				const ignored = getIgnoredCustomizationMigrationGroups(accessor.get(IStorageService), getChatSessionType(resource), hover.getProjectRoot(resource));
@@ -395,6 +411,7 @@ export class CustomizationsToolbarContribution extends Disposable implements IWo
 					id: openCustomizations,
 					title: localize('customizationsEntryPoint', "Customizations"),
 					icon: sidebar ? undefined : Codicon.extensions,
+					precondition: CUSTOMIZATION_TARGET_AVAILABLE,
 				},
 				group: 'navigation',
 				order: input ? -12 : 6,
@@ -443,7 +460,7 @@ export class CustomizationsToolbarContribution extends Disposable implements IWo
 			if (!config.section || !enablementContextKey) {
 				continue;
 			}
-			const when = customizationItemWhen(config, config.section);
+			const when = ContextKeyExpr.and(customizationItemWhen(config, config.section), CUSTOMIZATION_TARGET_AVAILABLE);
 			const whenKeys = new Set(when?.keys());
 			const enabled = new RawContextKey<boolean>(enablementContextKey, false).bindTo(contextKeyService);
 			const update = () => enabled.set(!when || contextKeyService.contextMatchesRules(when));
@@ -506,7 +523,7 @@ export class CustomizationsToolbarContribution extends Disposable implements IWo
 				super({
 					id: CUSTOMIZATION_OVERVIEW_ITEM.id,
 					title: CUSTOMIZATION_OVERVIEW_ITEM.label,
-					precondition: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate()),
+					precondition: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), CUSTOMIZATION_TARGET_AVAILABLE),
 					menu: {
 						id: Menus.SidebarCustomizations,
 						group: 'navigation',
@@ -555,12 +572,12 @@ export class CustomizationsToolbarContribution extends Disposable implements IWo
 						category: config.command.category,
 						f1: true,
 						// Offers the command where the sidebar offers the item. Its keybinding is registered on load, below.
-						precondition: combinedWhen,
+						precondition: ContextKeyExpr.and(combinedWhen, CUSTOMIZATION_TARGET_AVAILABLE),
 						menu,
 					} : {
 						id: config.id,
 						title: config.label,
-						precondition: combinedWhen,
+						precondition: ContextKeyExpr.and(combinedWhen, CUSTOMIZATION_TARGET_AVAILABLE),
 						menu,
 					});
 				}
@@ -587,7 +604,7 @@ for (const config of CUSTOMIZATION_ITEMS) {
 			primary: config.command.keybinding,
 			weight: KeybindingWeight.WorkbenchContrib,
 			// Where the sidebar offers the item, like the command's precondition.
-			when: enablementContextKey ? ContextKeyExpr.has(enablementContextKey) : customizationItemWhen(config, config.section),
+			when: enablementContextKey ? ContextKeyExpr.has(enablementContextKey) : ContextKeyExpr.and(customizationItemWhen(config, config.section), CUSTOMIZATION_TARGET_AVAILABLE),
 		});
 	}
 }
