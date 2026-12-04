@@ -850,14 +850,13 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		],
 		groups: [
 			{ id: 'release', name: 'Release work', sessions: ['build'], icon: 'rocket', color: 'terminal.ansiBrightGreen' },
-			{ id: 'triage', name: 'Triage', sessions: ['test'], color: '#aa4582' },
+			{ id: 'triage', name: 'Triage', sessions: ['test'], icon: '❤', color: '#aa4582' },
 		],
 		view: { collapsed: 'all', grouping: SessionsGrouping.Workspace, width: 220, height: 116 },
 	}, {
 		labels: { kind: 'screenshot' },
-		themes: ['light'],
-		additionalThemes: ['darkModern', 'darkHighContrast'],
-		expectedVisualDescriptions: ['Release work shows a rocket in bright ANSI green. Triage uses a custom rose tint with a readable label. In high contrast both labels use the theme foreground. The docs-site emoji and the samples fallback folder both leave their names untinted.'],
+		additionalThemes: ['darkModern', 'light2026', 'darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['Release work shows a bright-green codicon and a readable green label. Triage has an untinted text-presentation heart and a rose label. The docs-site books emoji keeps its own colors while its label uses red. In high contrast all labels use the theme foreground. The samples fallback folder and label remain untinted.'],
 		afterRender: ({ instantiationService }) => {
 			const groups = instantiationService.get(ISessionGroupsService);
 			groups.setSectionAppearance('workspace:docs-site', { icon: '📚', color: 'terminal.ansiRed' });

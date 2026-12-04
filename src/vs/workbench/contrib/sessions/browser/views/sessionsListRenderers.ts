@@ -2403,7 +2403,7 @@ function renderSessionHeaderIcon(template: ISessionHeaderTemplate, sessions: rea
 		DOM.clearNode(template.icon);
 		template.icon.className = 'session-section-icon';
 		const iconColor = headerColor?.iconColor.read(reader) ?? (renderedIcon?.color ? asCssVariable(renderedIcon.color.id) : undefined);
-		const tint = status === undefined && (renderedIcon || emoji) ? iconColor : undefined;
+		const tint = status === undefined && renderedIcon ? iconColor : undefined;
 		// A tinted icon matches its label wherever the label is tinted; elsewhere, such as in high contrast, it keeps its own color.
 		template.icon.style.color = tint && headerColor ? `var(--session-group-label-foreground, ${tint})` : tint ?? '';
 		template.icon.style.display = status !== undefined || renderedIcon || emoji ? '' : 'none';

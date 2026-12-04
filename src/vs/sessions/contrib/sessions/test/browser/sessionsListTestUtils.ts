@@ -520,11 +520,14 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		}
 		override getGroups() { return [...groups]; }
 		override setGroupColor(groupId: string, color: string | undefined): void {
+			this.setGroupAppearance(groupId, { color });
+		}
+		override setGroupAppearance(groupId: string, patch: ISessionGroupAppearance): void {
 			const index = groups.findIndex(group => group.id === groupId);
 			if (index < 0) {
 				throw new Error(`Unknown test group: ${groupId}`);
 			}
-			groups[index] = { ...groups[index], color };
+			groups[index] = { ...groups[index], ...patch };
 			appearanceChanges.fire({ groupsChanged: true, membershipChanged: new Set() });
 		}
 		override getTree() { return new SessionGroupTree(groups); }
