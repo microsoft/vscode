@@ -236,6 +236,7 @@
 
 .monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping .tabs-container > .tab.sizing-fit.last-in-row:not(:last-child) {
 	flex-grow: 1; /* grow the last tab in a row for a more homogeneous look except for last row (#113801) */
+	max-width: 100%;
 }
 
 .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-shrink {

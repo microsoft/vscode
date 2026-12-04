@@ -1621,6 +1621,68 @@ suite('MultiEditorTabsControl', () => {
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, wrapped: true, contained: true, trimmed: true, ellipsis: 'ellipsis' })));
 	});
 
+	test('wrapped Legacy fit tabs grow to fill their row beyond the unwrapped cap', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		root.classList.remove('modern-ui-tabs', 'modern-ui-connected-editor-tabs');
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', tabActionReserveSpace: false, wrapTabs: true, editorActionsLocation: 'hidden' };
+		control.updateOptions(oldOptions, partOptions);
+		const mediumName = 'a-somewhat-longer-medium-length-filename.ts';
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		const results = [];
+		for (const names of [[mediumName, longName], [longName, mediumName]]) {
+			openNamedEditors(['short.ts', ...names]);
+			for (let pass = 0; pass < 2; pass++) {
+				await layoutConnectedGroup(group, 700);
+				const row = container.querySelector<HTMLElement>('.tabs-container')!.getBoundingClientRect();
+				const [first, rowEnd, last] = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab')).map(tab => ({ lastInRow: tab.classList.contains('last-in-row'), bounds: tab.getBoundingClientRect() }));
+				results.push({
+					rowEndIsLastInRow: rowEnd.lastInRow,
+					rowEndGrewPastCap: rowEnd.bounds.width > 400,
+					rowEndFillsRow: Math.abs(rowEnd.bounds.right - row.right) <= 1,
+					sharesFirstRow: rowEnd.bounds.top === first.bounds.top,
+					lastWrapped: last.bounds.top >= rowEnd.bounds.bottom - 1,
+					lastContained: last.bounds.right <= row.right + 1 / 64,
+				});
+			}
+		}
+		assert.deepStrictEqual(results, results.map(() => ({
+			rowEndIsLastInRow: true, rowEndGrewPastCap: true, rowEndFillsRow: true,
+			sharesFirstRow: true, lastWrapped: true, lastContained: true,
+		})));
+	});
+
+	test('wrapped Legacy fit rows reflow on resize and release row-end bases when sizing changes', async () => {
+		const group = connectedGroup();
+		group.closest<HTMLElement>('.monaco-workbench')!.classList.remove('modern-ui-tabs', 'modern-ui-connected-editor-tabs');
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		openNamedEditors(['short.ts', 'a-somewhat-longer-medium-length-filename.ts', longName, `second-${longName}`]);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: true, editorActionsLocation: 'hidden' };
+		control.updateOptions(oldOptions, partOptions);
+		const tabs = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+		const rows = [];
+		for (const width of [700, 1000, 700]) {
+			await layoutConnectedGroup(group, width);
+			const tops = tabs.map(tab => tab.offsetTop);
+			const rowTops = [...new Set(tops)];
+			rows.push(tops.map(top => rowTops.indexOf(top)));
+		}
+		const clearedBases = [];
+		for (const tabSizing of ['shrink', 'fixed'] as const) {
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing };
+			control.updateOptions(oldOptions, partOptions);
+			await layoutConnectedGroup(group, 700);
+			clearedBases.push(tabs.every(tab => !tab.style.flexBasis));
+		}
+		assert.deepStrictEqual({ rows, clearedBases }, {
+			rows: [[0, 0, 1, 2], [0, 0, 0, 1], [0, 0, 1, 2]],
+			clearedBases: [true, true],
+		});
+	});
+
 	test('modern tab labels preserve icons and ellipsis with transient actions across sizing modes', async () => {
 		const group = connectedGroup();
 		const root = group.closest<HTMLElement>('.monaco-workbench')!;

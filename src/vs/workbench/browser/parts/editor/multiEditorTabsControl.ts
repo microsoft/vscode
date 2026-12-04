@@ -2311,6 +2311,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 			// Remove old css classes that are not needed anymore
 			for (const tab of tabsContainer.children) {
 				tab.classList.remove('last-in-row');
+				if (isHTMLElement(tab)) {
+					tab.style.removeProperty('flex-basis');
+				}
 			}
 		}
 
@@ -2403,6 +2406,8 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 			// crucial for performance because changing the class on a
 			// tab can result in layouts of the rendering engine.
 			const tabs = new Map<HTMLElement, boolean /* last in row */>();
+			const legacyFitWidths = new Map<HTMLElement, string>();
+			const legacyFit = this.groupsView.partOptions.tabSizing === 'fit' && !this.parent.closest('.modern-ui-tabs');
 
 			let currentTabsPosY: number | undefined = undefined;
 			let lastTab: HTMLElement | undefined = undefined;
@@ -2412,6 +2417,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 				}
 				const tab = child as HTMLElement;
 				const tabPosY = tab.offsetTop;
+				if (legacyFit && !tab.classList.contains('sticky-compact') && !tab.classList.contains('sticky-shrink')) {
+					legacyFitWidths.set(tab, getWindow(tab).getComputedStyle(tab).width);
+				}
 
 				// Marks a new or the first row of tabs
 				if (tabPosY !== currentTabsPosY) {
@@ -2434,6 +2442,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 			}
 
 			for (const [tab, lastInRow] of tabs) {
+				const width = legacyFitWidths.get(tab);
+				if (lastInRow && width) {
+					// Keep the capped base size when row-end growth lifts the maximum width.
+					tab.style.flexBasis = width;
+				}
 				tab.classList.toggle('last-in-row', lastInRow);
 			}
 		}
