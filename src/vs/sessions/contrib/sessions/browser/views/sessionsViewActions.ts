@@ -4,14 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
-import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
-import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { IStorageService } from '../../../../../platform/storage/common/storage.js';
-import { ILogService } from '../../../../../platform/log/common/log.js';
-import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
-import { markAllAutomationRunsRead } from '../../../automations/browser/automationRunHistory.js';
 import { KeyChord, KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { isMobile, isWeb } from '../../../../../base/common/platform.js';
 import { localize, localize2 } from '../../../../../nls.js';
@@ -346,27 +338,6 @@ registerAction2(class OpenSessionToTheSideAction extends Action2 {
 });
 
 registerWorkbenchContribution2(SessionsArchiveActionsContribution.ID, SessionsArchiveActionsContribution, WorkbenchPhase.BlockStartup);
-
-registerAction2(class MarkAllRunsReadAction extends Action2 {
-	constructor() {
-		super({
-			id: 'sessions.automations.markAllRead',
-			title: localize2('markAllAutomationRunsRead', "Mark All as Read"),
-			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ChatAutomationsEnabledContext),
-			menu: {
-				id: Menus.AutomationsContext,
-				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChatAutomationsEnabledContext),
-			},
-		});
-	}
-	override async run(accessor: ServicesAccessor): Promise<void> {
-		await markAllAutomationRunsRead(
-			accessor.get(IAutomationService), accessor.get(ISessionsManagementService), accessor.get(IUriIdentityService),
-			accessor.get(IChatService).chatModels.get(), accessor.get(ILogService), accessor.get(IDialogService),
-			accessor.get(IConfigurationService), accessor.get(IStorageService),
-		);
-	}
-});
 
 const MARK_ALL_AUTOMATION_RUNS_READ_COMMAND_ID = 'sessionsView.markAllAutomationRunsRead';
 
