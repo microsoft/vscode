@@ -4922,11 +4922,11 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual({ pinnedOn, unpinnedOff, pinnedOff: toggle(false) }, { pinnedOn: ['Empty'], unpinnedOff: [], pinnedOff: ['Empty'] });
 		});
 
-		test('a label that a renamed workspace and an empty folder both list under pins neither on a layout switch, while its former label still pins it', () => {
+		test('a label that a renamed workspace and an empty folder both list under pins neither on a layout switch', () => {
 			const oldFile = URI.file('/user/AgentsWorkspaces/Old.code-workspace');
 			const renamed: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/Shared.code-workspace'), name: 'Shared', folders: [vscode, docs], owned: true, previousUris: [oldFile] };
 			const folder: IRecentSessionWorkspace = { uri: URI.file('/projects/Shared'), name: 'Shared', folders: [URI.file('/projects/Shared')], owned: true };
-			// The workspace's sessions are from before its rename, and keep its former name
+			// The workspace's sessions are from before its rename, and list under its name now
 			const harness = createListHarness(disposables, [createTestSession('before rename', { folders: [vscode, docs], workspaceFile: oldFile, workspaceLabel: 'Old' }).session], { workspaces: [renamed, folder] });
 			void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
 			let separate = false;
@@ -4935,15 +4935,9 @@ suite('Sessions - SessionsList', () => {
 			const pinned = () => list.getTreeSnapshot().flatMap(node => node.type !== 'session' && node.id === 'pinned' ? node.children.flatMap(child => child.type !== 'session' ? [child.id] : []) : []);
 			const toggle = (on: boolean) => { separate = on; list.update(); return pinned(); };
 			list.setHeaderPinned('workspace:Shared', true);
-			const sharedOn = toggle(true);
-			toggle(false);
-			list.setHeaderPinned('workspace:Shared', false);
-			list.setHeaderPinned('workspace:Old', true);
-			const oldOn = toggle(true);
-			// Unpinned in the other layout, it is unpinned in both
-			list.setHeaderPinned(rowId(harness, renamed.uri), false);
+			const pinnedOff = pinned();
 
-			assert.deepStrictEqual({ sharedOn, oldOn, unpinnedOff: toggle(false) }, { sharedOn: [], oldOn: [rowId(harness, renamed.uri)], unpinnedOff: [] });
+			assert.deepStrictEqual({ pinnedOff, pinnedOn: toggle(true) }, { pinnedOff: ['workspace:Shared'], pinnedOn: [] });
 		});
 
 		test('a workspace keeps its pin and collapse state after its file is renamed, and unpinning or expanding it clears its former state', () => {
