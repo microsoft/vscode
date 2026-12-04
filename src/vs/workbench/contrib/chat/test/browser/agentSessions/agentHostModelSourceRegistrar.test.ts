@@ -885,6 +885,24 @@ suite('AgentHostModelRouterRegistrar', () => {
 		]);
 	}));
 
+	test('a router that both folders have keeps the first folder\'s last good version while that file has errors', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const { write, start, requests } = await createRouterRegistrar();
+		await write('daily.model-router.yaml', routerText('Plan in the other folder.'), joinPath(home, '.copilot', 'model-routers'));
+		await start();
+		// The errors also give the first file's router another name, so the folders list the second file as `daily`.
+		await write('daily.model-router.yaml', 'name: nightly\nversion: 2\n');
+		await settle();
+		const whileInvalid = requests().length;
+		// Without errors, the first file is `nightly`, and `daily` is the second file's.
+		await write('daily.model-router.yaml', routerText('Plan first.', 'nightly'));
+		await settle();
+
+		assert.deepStrictEqual({ whileInvalid, requests: requests() }, {
+			whileInvalid: 1,
+			requests: [`register ${DAILY_ID}: Plan first.`, 'register vscode.model-router/copilotcli/nightly: Plan first.', `register ${DAILY_ID}: Plan in the other folder.`],
+		});
+	}));
+
 	test('a host that was reconnecting gets the routers the user changed and removed meanwhile', () => runWithFakedTimers({ startTime: 0 }, async () => {
 		// A host that is reconnecting has no connection, or keeps one that is not available.
 		const results = [];

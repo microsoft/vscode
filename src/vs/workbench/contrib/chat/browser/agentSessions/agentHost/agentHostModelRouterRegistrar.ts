@@ -10,7 +10,7 @@ import { Event } from '../../../../../../base/common/event.js';
 import { StringSHA1 } from '../../../../../../base/common/hash.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../base/common/observable.js';
-import { basename, joinPath } from '../../../../../../base/common/resources.js';
+import { basename, isEqual, joinPath } from '../../../../../../base/common/resources.js';
 import type { URI } from '../../../../../../base/common/uri.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -264,20 +264,27 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 				const fileName = basename(file.uri);
 				const source: IModelRouterModelSource = { name: file.name, displayName: modelRouterLabel(file.router), definition: { fileName, content: file.content }, definitionKey: getModelRouterDefinitionKey(fileName, file.content) };
 				read.set(file.name, { source, uri: file.uri });
-				sources.set(file.name, source);
 			}
 		}
-		// A router that is no longer read as it was keeps its last version, unless its file is gone.
+		// A router that is no longer read from its file keeps its last version, unless that file is gone.
+		// Another file of the same name, which the folders list once the first no longer has the name, does not replace it.
 		const gone: string[] = [];
 		for (const [name, last] of this._lastRead) {
-			if (sources.has(name)) {
+			const now = read.get(name);
+			if (now && isEqual(now.uri, last.uri)) {
 				continue;
 			}
 			if (await this._isGone(name, last.uri)) {
-				gone.push(name);
+				if (!now) {
+					gone.push(name);
+				}
 			} else {
+				read.delete(name);
 				sources.set(name, last.source);
 			}
+		}
+		for (const [name, { source }] of read) {
+			sources.set(name, source);
 		}
 		// A newer read, or routers being turned off, replaces this one.
 		if (generation !== this._scanGeneration || this._store.isDisposed) {
@@ -294,8 +301,8 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 	}
 
 	/**
-	 * Whether the router `name`, which was read from `uri` and is no longer read as it was, is gone: its file
-	 * was removed, or now holds a router of another name. A file that cannot be read, or that has errors, says
+	 * Whether the router `name`, which was read from `uri` and is no longer read from there, is gone from that
+	 * file: the file was removed, or now holds a router of another name. A file that cannot be read, or that has errors, says
 	 * nothing of its router: an edit with errors can change the name too.
 	 */
 	private async _isGone(name: string, uri: URI): Promise<boolean> {
