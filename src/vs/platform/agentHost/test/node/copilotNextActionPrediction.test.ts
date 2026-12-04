@@ -146,6 +146,28 @@ suite('CopilotNextActionPrediction', () => {
 		assert.ok(resent.version > dropped.version);
 	});
 
+	test('the composer\'s draft is the chat\'s: a window that typed before holds what another window typed since', () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		store.add(hub.register(bridge));
+		const away = { ...sharingPresence, clientFocused: false, inputFocused: false };
+		hub.updatePresence('b', [sharingPresence]);
+		hub.updateInput(CHAT, 'b', { kind: 'composer', text: 'Thanks. Next, please' });
+		hub.updatePresence('b', [away]);
+		hub.updatePresence('a', [sharingPresence]);
+		hub.updateInput(CHAT, 'a', { kind: 'composer', text: 'Please now create' });
+		hub.updatePresence('a', [away]);
+		const count = session.inputs.length;
+		// Window b takes focus without typing: its composer shows the draft window a typed.
+		hub.updatePresence('b', [sharingPresence]);
+		assert.deepStrictEqual(session.inputs.slice(count).map(i => [i.inputId, i.focused, i.text]), [['ahp-draft:b', true, 'Please now create']]);
+		// Cleared in one window, it is cleared in both.
+		hub.updateInput(CHAT, 'b', { kind: 'composer', text: '' });
+		assert.deepStrictEqual(session.inputs.slice(-2).map(i => [i.inputId, i.length]), [['ahp-draft:a', 0], ['ahp-draft:b', 0]]);
+	});
+
 	test('rollout offers can be shown and reported without sharing other sessions', async () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());

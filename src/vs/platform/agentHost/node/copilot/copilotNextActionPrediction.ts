@@ -714,17 +714,25 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		if (!(bridge?.served ?? this._released.has(chat)) || !this._canShareClientData(chat, clientId)) {
 			return;
 		}
+		// The composer's draft is the chat's, which every client showing the chat shows: a client that typed into it before
+		// now holds this text too, not what it last typed itself.
+		const others = input.kind === 'composer' ? [...this._inputs.get(chat)?.keys() ?? []].filter(other => other !== clientId && this._canShareClientData(chat, other)) : [];
 		if (input.kind === 'composer') {
 			let inputs = this._inputs.get(chat);
-			if (input.text) {
-				if (!inputs) {
-					inputs = new Map();
-					this._inputs.set(chat, inputs);
+			for (const id of [clientId, ...others]) {
+				if (input.text) {
+					if (!inputs) {
+						inputs = new Map();
+						this._inputs.set(chat, inputs);
+					}
+					inputs.set(id, input);
+				} else if (inputs?.delete(id) && !inputs.size) {
+					this._inputs.delete(chat);
 				}
-				inputs.set(clientId, input);
-			} else if (inputs?.delete(clientId) && !inputs.size) {
-				this._inputs.delete(chat);
 			}
+		}
+		for (const other of others) {
+			bridge?.updateInput(other, input);
 		}
 		bridge?.updateInput(clientId, input);
 	}
