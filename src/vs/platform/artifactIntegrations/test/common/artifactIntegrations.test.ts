@@ -306,6 +306,24 @@ suite('Artifact Integrations', () => {
 		});
 	}));
 
+	test('artifacts of a session share one acquisition of it, which loads once and is released with the last of them', () => run(async store => {
+		const f = fixture(store);
+		const second: ArtifactRecord = { ...artifact, id: 'second', resource: 'https://example.test/second' };
+		f.session.set({ availability: { kind: 'loading' }, archived: false, artifacts: [] }, undefined);
+		const acquisitions = Promise.all([f.service.acquireArtifact('session', artifact.id), f.service.acquireArtifact('session', second.id)]);
+		await timeout(0);
+		const loading = f.sessionLeases();
+		f.session.set({ availability: { kind: 'available' }, archived: false, artifacts: [artifact, second] }, undefined);
+		const [first, other] = await acquisitions;
+		const loaded = f.sessionLeases();
+		first.dispose();
+		await timeout(0);
+		const one = f.sessionLeases();
+		other.dispose();
+		await timeout(0);
+		assert.deepStrictEqual({ loading, loaded, one, none: f.sessionLeases() }, { loading: ['session'], loaded: ['session'], one: ['session'], none: [] });
+	}));
+
 	for (const busy of [false, true]) {
 		test(`disabling integrations stops ${busy ? 'queued' : 'submitted'} automation without cancelling manual work or revoking consent`, () => run(async store => {
 			const action: ArtifactAction = { id: 'act', label: 'Act', iconId: 'play', kind: 'prompt', prepare: async () => ({ kind: 'ready', value: { text: 'Act' } }) };

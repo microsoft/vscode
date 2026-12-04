@@ -136,7 +136,7 @@ suite('ModelEvaluationTools', () => {
 		return rendered.element;
 	}
 
-	test('publishes every evaluator tool only after opt-in and while both feature gates are enabled', async () => {
+	test('publishes every evaluator tool only while both feature gates are enabled', async () => {
 		const fixture = setup();
 		await fixture.configuration.setUserConfiguration(COMPARE_AGENTS_TOOLS_ENABLED_SETTING, undefined);
 		const registered = new Set<string>();

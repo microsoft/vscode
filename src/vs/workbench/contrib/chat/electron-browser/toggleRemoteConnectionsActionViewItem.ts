@@ -13,22 +13,24 @@ import { Action, IAction, IActionRunner, toAction } from '../../../../base/commo
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
+import { autorun } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
 import { ActionWidgetDropdownActionViewItem } from '../../../../platform/actions/browser/actionWidgetDropdownActionViewItem.js';
 import { IActionListOptions } from '../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetDropdownAction } from '../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
+import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
 import { GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IRemoteTunnelService } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { RemoteTunnelCommandIds } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
-import { getDevTunnelsDetail, getGitHubEnvironmentsDetail, getOffDetail, IRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsState, TUNNEL_ACCESS_DOCS_URL } from './remoteConnectionsSharing.js';
+import { getDevTunnelsDetail, getGitHubEnvironmentsDetail, getOffDetail, IRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsShowConnectedDevicesSettingId, RemoteConnectionsState, TUNNEL_ACCESS_DOCS_URL } from './remoteConnectionsSharing.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { getManagedSupportUrl, IManagedSettingsService } from '../../../../platform/policy/common/copilotManagedSettings.js';
-import { logSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
+import { logSettingExperimentTrigger, logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { getOrganizationSupportActionLabel, getOrganizationSupportActionTooltip, openOrganizationSupport } from '../../../services/policies/common/organizationSupport.js';
 
@@ -37,12 +39,37 @@ export interface IRemoteConnectionsActionViewItemOptions {
 	readonly getManagementAction?: () => IAction | undefined;
 }
 
+function getConnectedDevicesLabel(count: number): string {
+	return count === 1
+		? localize('remoteConnections.oneDeviceConnected', "1 device connected")
+		: localize('remoteConnections.devicesConnected', "{0} devices connected", count);
+}
+
 class RemoteConnectionsDropdownActionViewItem extends ActionWidgetDropdownActionViewItem {
+	private _badge: HTMLElement | undefined;
+	private _badgeCount = 0;
+
 	protected override renderLabel(element: HTMLElement) {
 		element.classList.add('tunnel-host-toggle');
 		const icon = dom.append(element, dom.$('span.tunnel-host-icon', { 'aria-hidden': 'true' }));
 		icon.append(...renderLabelWithIcons(`$(${Codicon.radioTower.id})`));
+		// The accessible name carries the count, see `RemoteConnectionsActionViewItem._updateDropdownState`.
+		this._badge = dom.append(element, dom.$('span.tunnel-host-badge', { 'aria-hidden': 'true' }));
+		this._renderBadge();
 		return super.renderLabel(element);
+	}
+
+	/** Shows the number of connected devices on the icon; `0` hides it. */
+	setBadgeCount(count: number): void {
+		this._badgeCount = count;
+		this._renderBadge();
+	}
+
+	private _renderBadge(): void {
+		if (this._badge) {
+			this._badge.textContent = this._badgeCount > 0 ? String(this._badgeCount) : '';
+			this._badge.classList.toggle('hidden', this._badgeCount === 0);
+		}
 	}
 
 	protected override setAriaLabelAttributes(element: HTMLElement): void {
@@ -54,7 +81,7 @@ class RemoteConnectionsDropdownActionViewItem extends ActionWidgetDropdownAction
 export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 
 	private readonly _primaryAction: ToggleRemoteConnectionsActionViewItem;
-	private readonly _dropdown: ActionWidgetDropdownActionViewItem;
+	private readonly _dropdown: RemoteConnectionsDropdownActionViewItem;
 	private readonly _sharing: RemoteConnectionsSharing;
 	/** The support URL behind the policy footer of the last opened menu, if it showed that footer. */
 	private _policyFooterSupportUrl: { readonly url: string | undefined } | undefined;
@@ -69,6 +96,7 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 		@IOpenerService private readonly _openerService: IOpenerService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+		@IAgentHostService private readonly _agentHostService: IAgentHostService,
 	) {
 		super(undefined, action);
 
@@ -83,6 +111,18 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 			},
 		));
 		this._register(this._primaryAction.onDidChangeState(() => this._updateDropdownState()));
+		const remoteDeviceCount = this._agentHostService.remoteDeviceCount;
+		if (remoteDeviceCount) {
+			this._register(autorun(reader => {
+				remoteDeviceCount.read(reader);
+				this._updateDropdownState();
+			}));
+		}
+		this._register(this._configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(RemoteConnectionsShowConnectedDevicesSettingId)) {
+				this._updateDropdownState();
+			}
+		}));
 		// The policy footer's link is resolved when the menu opens, so it closes rather than going stale.
 		this._register(this._managedSettingsService.onDidChangeManagedSettings(() => {
 			if (this._policyFooterSupportUrl && getManagedSupportUrl(this._managedSettingsService) !== this._policyFooterSupportUrl.url) {
@@ -147,11 +187,27 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 		const dropdown = this._dropdown;
 		const state = this._primaryAction.getState();
 		dropdown.action.enabled = this.isEnabled();
-		dropdown.action.tooltip = state.isSharing || state.isConnecting
+		const label = state.isSharing || state.isConnecting
 			? this._primaryAction.getAriaLabel()
 			: localize('remoteConnections.offLabel', "Remote Connections: Off");
+		const devices = this._getConnectedDeviceCount();
+		dropdown.action.tooltip = devices > 0
+			? localize('remoteConnections.labelWithDevices', "{0} ({1})", label, getConnectedDevicesLabel(devices))
+			: label;
+		dropdown.setBadgeCount(devices);
 		dropdown.element?.classList.toggle('sharing', state.isSharing);
 		dropdown.element?.classList.toggle('connecting', state.isConnecting);
+	}
+
+	/** Other devices connected while this computer is shared, `0` when not shared. */
+	private _getConnectedDeviceCount(): number {
+		// Read in every experiment arm, so that the trigger below is too.
+		const count = this._agentHostService.remoteDeviceCount?.get() ?? 0;
+		if (!this._primaryAction.getState().isSharing || count === 0) {
+			return 0;
+		}
+		logUnconfiguredSettingExperimentTrigger(this._telemetryService, this._configurationService, RemoteConnectionsShowConnectedDevicesSettingId);
+		return this._configurationService.getValue<boolean>(RemoteConnectionsShowConnectedDevicesSettingId) === true ? count : 0;
 	}
 
 	private _getListOptions(): IActionListOptions {
