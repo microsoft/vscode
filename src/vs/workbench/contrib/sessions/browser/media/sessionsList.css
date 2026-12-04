@@ -827,6 +827,20 @@
 			}
 		}
 
+		.session-pull-requests {
+			display: flex;
+			align-items: center;
+			gap: 2px;
+			min-width: 0;
+			font-variant-numeric: tabular-nums;
+
+			.session-pull-requests-label {
+				overflow: hidden;
+				white-space: nowrap;
+				text-overflow: ellipsis;
+			}
+		}
+
 		.session-badge {
 			overflow: hidden;
 			white-space: nowrap;

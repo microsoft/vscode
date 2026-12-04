@@ -108,7 +108,7 @@ import { SessionsList, SessionsListSnapshotNode } from '../../../../../workbench
 import { SessionsFlatList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFlatList.js';
 import { SessionSectionRenderer } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
 import { computeReorderSortChanges, groupByDate, groupByEnvironment, groupByRepository, groupByWorkspace, groupSessionsForList, limitSessionsForList, QUICK_CHATS_SECTION_ID, sortSessions, groupByWorkspaces, getSessionGroupingSectionId } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
-import { ISessionChatItem, ISessionSection, NEW_CANVAS_SESSION_COMMAND_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemIsArchivedContext, SessionChatItemIsUntitledContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionSectionHasGitHubRepositoryContext, SessionSectionToolbarMenuId, SessionSectionTypeContext, SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsListFocusedChatItemContext, SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { ISessionChatItem, ISessionSection, NEW_CANVAS_SESSION_COMMAND_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemIsArchivedContext, SessionChatItemIsUntitledContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionSectionHasGitHubRepositoryContext, SessionSectionToolbarMenuId, SessionSectionTypeContext, SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_PULL_REQUESTS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsListFocusedChatItemContext, SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISideChatPlacementService } from '../../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
 import { AgentSessionApprovalKind, AgentSessionApprovalModel, IAgentSessionApprovalInfo } from '../../../../../workbench/contrib/chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { ChatCopyKind, IChatRequestAcceptedEvent, IChatService, IChatToolInvocation, IChatUserActionEvent, ToolConfirmKind } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
@@ -4005,6 +4005,38 @@ suite('Sessions - SessionsList', () => {
 		}
 	});
 
+	suite('pull request labels', () => {
+		for (const showPullRequests of [false, true]) {
+			test(`${showPullRequests ? 'names' : 'leaves out'} the session's recorded pull requests in its row when the setting is ${showPullRequests ? 'on' : 'off'}`, () => {
+				const testSession = createTestSession('Session');
+				const session: ISession = {
+					...testSession.session,
+					artifacts: constObservable<readonly ISessionArtifact[]>([
+						{ id: 'ado', kind: SessionArtifactKind.PullRequest, label: 'Fix the reconciler', isArtifact: true, isGitHub: false, link: URI.parse('https://dev.azure.com/org/project/_git/repo/pullrequest/12345') },
+					]),
+				};
+				const harness = createListHarness(disposables, [session], instantiationService => {
+					(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_SHOW_PULL_REQUESTS_SETTING, showPullRequests);
+				});
+				const container = harness.createContainer();
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+					grouping: () => SessionsGrouping.Workspace,
+					sorting: () => SessionsSorting.Created,
+					onSessionOpen: () => { },
+				}));
+				list.layout(300, 400);
+
+				assert.deepStrictEqual({
+					label: container.querySelector('.session-pull-requests')?.textContent,
+					ariaIncludesPullRequest: container.querySelector('.monaco-list-row[role="treeitem"][aria-level="2"]')?.getAttribute('aria-label')?.includes('pull request !12345') ?? false,
+				}, {
+					label: showPullRequests ? '!12345' : undefined,
+					ariaIncludesPullRequest: showPullRequests,
+				});
+			});
+		}
+	});
+
 	suite('experiment triggers', () => {
 		function renderList(sessions: ISession[], configure: (instantiationService: TestInstantiationService) => void = () => { }) {
 			const telemetryService = new TestExperimentTriggerTelemetryService();
@@ -7053,6 +7085,7 @@ suite('Sessions - SessionsList', () => {
 
 	test('session hover links each pull request and opens it through contributed external openers', () => {
 		const pullRequestUri = URI.parse('https://github.com/microsoft/vscode/pull/241533');
+		const azureDevOpsPullRequestUri = URI.parse('https://dev.azure.com/org/project/_git/repo/pullrequest/12345');
 		const root = URI.file('/home/user/projects/vscode');
 		const session = upcastPartial<ISession>({
 			providerId: 'test',
@@ -7060,6 +7093,11 @@ suite('Sessions - SessionsList', () => {
 			title: constObservable('Fix the redirect loop'),
 			isQuickChat: constObservable(false),
 			worktreePending: constObservable(false),
+			// A pull request recorded outside GitHub is listed after the GitHub ones; a mere reference is not.
+			artifacts: constObservable([
+				{ id: 'ado', kind: SessionArtifactKind.PullRequest, label: 'Fix the reconciler', isArtifact: true, isGitHub: false, link: azureDevOpsPullRequestUri },
+				{ id: 'ado-reference', kind: SessionArtifactKind.PullRequest, label: 'Related work', isArtifact: false, isGitHub: false, link: URI.parse('https://dev.azure.com/org/project/_git/repo/pullrequest/1') },
+			]),
 			mainChat: constObservable(upcastPartial<IChat>({ updatedAt: constObservable(new Date()), isRead: constObservable(true), changes: constObservable([]), changesets: constObservable([]) })),
 			workspace: constObservable({
 				uri: root,
@@ -7111,8 +7149,8 @@ suite('Sessions - SessionsList', () => {
 			pullRequests: hover.pullRequests?.map(pullRequest => ({ title: pullRequest.title, uri: pullRequest.uri?.toString() })),
 			opened,
 		}, {
-			pullRequests: [{ title: 'Fix the redirect loop', uri: pullRequestUri.toString() }],
-			opened: [{ resource: pullRequestUri, options: { openExternal: true, allowContributedOpeners: true, fromUserGesture: true } }],
+			pullRequests: [{ title: 'Fix the redirect loop', uri: pullRequestUri.toString() }, { title: 'Fix the reconciler', uri: azureDevOpsPullRequestUri.toString() }],
+			opened: [pullRequestUri, azureDevOpsPullRequestUri].map(resource => ({ resource, options: { openExternal: true, allowContributedOpeners: true, fromUserGesture: true } })),
 		});
 	});
 
