@@ -412,7 +412,7 @@ suite('Copilot PermissionPicker', () => {
 						disabled,
 						title: managed
 							? disabled ? 'Sandboxing is required by your organization' : 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.'
-							: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
+							: 'Run this session\'s commands and tools inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
 						writes: disabled ? [] : (initiallyChecked ? [false, true] : [true]).map(enabled => ({ session: 'test-session', enabled })),
 					});
 				}
@@ -455,7 +455,7 @@ suite('Copilot PermissionPicker', () => {
 		assert.deepStrictEqual(visibleStates, [
 			{ disabled: true, rowDisabled: true, title: 'Sandboxing is required by your organization', hasHover: true },
 			{ disabled: false, rowDisabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.', hasHover: false },
-			{ disabled: false, rowDisabled: false, title: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.', hasHover: false },
+			{ disabled: false, rowDisabled: false, title: 'Run this session\'s commands and tools inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.', hasHover: false },
 			{ disabled: false, rowDisabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.', hasHover: false },
 			{ disabled: true, rowDisabled: true, title: 'Sandboxing is required by your organization', hasHover: true },
 		]);
@@ -600,7 +600,7 @@ suite('Copilot PermissionPicker', () => {
 				label: row().querySelector('.title')?.firstChild?.textContent,
 				info: !!row().querySelector('.codicon-info'),
 				checked: row().querySelector('.monaco-switch')?.classList.contains('checked'),
-			}, { label: 'Sandboxing in Dev Container', info: true, checked: requestedOn || managed });
+			}, { label: 'Sandbox in Dev Container', info: true, checked: requestedOn || managed });
 			sandboxDevContainer.set(false, undefined);
 			const item = visibleItems.find(item => item.standaloneToggle)!;
 			assert.deepStrictEqual({
@@ -613,7 +613,7 @@ suite('Copilot PermissionPicker', () => {
 				permissionHover: visibleItems[0].hover,
 				hides, writes,
 			}, {
-				label: 'Sandboxing for terminal', itemLabel: 'Sandboxing for terminal', toggleLabel: 'Sandboxing for terminal',
+				label: 'Sandbox', itemLabel: 'Sandbox', toggleLabel: 'Sandbox',
 				info: false, checked: requestedOn || managed, disabled: managed, permissionHover: undefined, hides: 0, writes: [],
 			});
 			if (managed) {
@@ -765,7 +765,7 @@ suite('Copilot PermissionPicker', () => {
 		}, {
 			labels: ['Manual permissions'],
 			presentation: { label: 'Manual permissions', level: ChatPermissionLevel.Default, sandboxed: true },
-			toggleLabel: 'Sandboxing in Dev Container',
+			toggleLabel: 'Sandbox in Dev Container',
 		});
 		sandboxDevContainerSupported.set(false, undefined);
 		assert.deepStrictEqual({
