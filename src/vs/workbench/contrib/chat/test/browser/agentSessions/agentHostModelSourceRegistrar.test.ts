@@ -681,7 +681,8 @@ suite('ConnectionModelSourceRegistrar', () => {
 		registrar.update({ sources: [{ name: 'a', text: 'two' }], removeAll: false, isRemoved: id => id === 'notes/copilotcli/b' });
 		await timeout(0);
 		const changed = (root.value.modelSources ?? []).map(modelSource => [modelSource.id, modelSource.registration?.definition]);
-		registrar.update({ sources: [], removeAll: true });
+		// No window may register the format any longer. The sources this window still has are not registered again.
+		registrar.update({ sources: [{ name: 'a', text: 'two' }], removeAll: true });
 		await timeout(0);
 
 		assert.deepStrictEqual({ registered, changed, remaining: ids(), retentions: connection.retentions, actions: connection.actions.map(action => [action.type, action.modelSourceId]) }, {

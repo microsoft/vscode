@@ -49,7 +49,7 @@ export interface IDesiredModelSource<TSource> {
 export interface IConnectionModelSourceUpdate<TSource> {
 	/** The sources to register, or `undefined` until the user decides whether this host may have them. */
 	readonly sources: readonly TSource[] | undefined;
-	/** Whether to remove every source of the format, because no window of the user may register any. */
+	/** Whether to remove every source of the format, because no window of the user may register any. None is registered meanwhile. */
 	readonly removeAll: boolean;
 	/** Tells, by registration ID, the sources the user just removed from this window's configuration. */
 	readonly isRemoved?: (id: string) => boolean;
@@ -218,7 +218,8 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 			this._onDidSync(new Map(), current);
 			return;
 		}
-		const desired = this._desiredModelSources(root, this._sources);
+		// Registering a source that is being removed for every client would have the two undo each other indefinitely.
+		const desired = this._removeAll ? new Map<string, IDesiredModelSource<TSource>>() : this._desiredModelSources(root, this._sources);
 		for (const id of [...this._known.keys()]) {
 			if (!desired.has(id)) {
 				this._forget(id);
