@@ -11,6 +11,7 @@ import { createDecorator } from '../../../../../../platform/instantiation/common
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IUserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfile.js';
 import { AGENT_HOST_TOOL_SET_ENABLEMENT_STORAGE_KEY, migrateCustomizationEnablementToApplicationStorage } from '../../../common/customizationEnablementStorage.js';
+import { isClientToolForSessionType } from './agentHostToolUtils.js';
 
 export const IAgentHostToolSetEnablementService = createDecorator<IAgentHostToolSetEnablementService>('agentHostToolSetEnablementService');
 
@@ -63,18 +64,18 @@ export function getToolSetTriState(state: IToolEnablementState, toolSetId: strin
 export interface ICountableToolSet {
 	readonly id: string;
 	readonly deprecated?: boolean;
-	getTools(reader?: IReader): Iterable<{ readonly id: string }>;
+	getTools(reader?: IReader): Iterable<{ readonly id: string; readonly tags?: readonly string[] }>;
 }
 
-/** Counts the enabled tools across the non-deprecated tool sets surfaced in Chat Customizations → Tools. */
-export function countEnabledCustomizationTools(toolSets: Iterable<ICountableToolSet>, state: IToolEnablementState, reader?: IReader): number {
+/** Counts the enabled tools that sessions of `sessionType` can receive across the non-deprecated tool sets surfaced in Chat Customizations → Tools. */
+export function countEnabledCustomizationTools(toolSets: Iterable<ICountableToolSet>, state: IToolEnablementState, sessionType: string, reader?: IReader): number {
 	const enabled = new Set<string>();
 	for (const ts of toolSets) {
 		if (ts.deprecated) {
 			continue;
 		}
 		for (const tool of ts.getTools(reader)) {
-			if (isToolEnabledInSet(state, ts.id, tool.id)) {
+			if (isClientToolForSessionType(tool, sessionType) && isToolEnabledInSet(state, ts.id, tool.id)) {
 				enabled.add(tool.id);
 			}
 		}

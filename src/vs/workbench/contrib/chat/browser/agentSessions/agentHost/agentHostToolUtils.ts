@@ -8,6 +8,7 @@ import { browserChatToolReferenceNames } from '../../../../../../platform/browse
 import type { ILanguageModelToolsService, IToolData } from '../../../common/tools/languageModelToolsService.js';
 import { withAgentToolPreferences } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { withAgentToolFullReferenceName } from '../../../../../../platform/agentHost/common/meta/agentToolDefinitionMeta.js';
+import { isCopilotAgentHostSessionType } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 
 const notebookToolReferenceNames = new Set([
 	'createJupyterNotebook',
@@ -23,6 +24,11 @@ const browserToolReferenceNames = new Set<string>(browserChatToolReferenceNames)
  * harnesses do not have, such as Copilot connectors.
  */
 export const COPILOT_AGENT_HOST_ONLY_TOOL_TAG = 'agentHost.copilotOnly';
+
+/** Whether sessions of `sessionType` can receive `tool` as a client tool. */
+export function isClientToolForSessionType(tool: { readonly tags?: readonly string[] }, sessionType: string): boolean {
+	return !tool.tags?.includes(COPILOT_AGENT_HOST_ONLY_TOOL_TAG) || isCopilotAgentHostSessionType(sessionType);
+}
 
 /**
  * Converts an internal {@link IToolData} to a protocol {@link ToolDefinition}.
