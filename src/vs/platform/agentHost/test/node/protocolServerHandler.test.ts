@@ -36,6 +36,7 @@ import { readAgentHostBuild, readAgentHostUpgradeMethod } from '../../common/met
 import { readChatInputState, withChatInputState } from '../../common/meta/agentHostChatInputState.js';
 import { readAgentSandboxCertificate, withAgentSandboxCertificate, type IAgentSandboxCertificateStatus } from '../../common/meta/agentSandboxCertificate.js';
 import { readSessionInitiator, withSessionInitiator } from '../../common/meta/agentSessionInitiatorMeta.js';
+import { withMessageHiddenFromTranscript } from '../../common/meta/agentMessageMeta.js';
 import { readCodexSessionModel, withCodexSessionModel } from '../../common/meta/codexSessionModel.js';
 import { type IAgentHostFirstResponseDiagnostic } from '../../common/otel/agentHostTiming.js';
 import { DeferredPromise, raceCancellationError, raceTimeout, timeout } from '../../../../base/common/async.js';
@@ -67,6 +68,7 @@ import { ChatSourceKind, CompletionsParams, CompletionsResult, ContentEncoding, 
 import type { IArtifactIntegrationAccess } from '../../../artifactIntegrations/common/artifactIntegration.js';
 import type { IClientArtifactIntegrationRegistry, IClientArtifactIntegrations } from '../../common/clientArtifactIntegrations.js';
 import { PathStyle, type AutomationCapabilities, type Implementation } from '../../common/state/protocol/common/commands.js';
+import { SearchCompletionReason, SearchLifecycleStatus, SearchResultKind, SearchTargetKind, type SearchQuery, type SearchState } from '../../common/state/protocol/channels-search/state.js';
 import type { InvokeChangesetOperationParams } from '../../common/state/protocol/channels-changeset/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../../common/state/protocol/channels-automation/commands.js';
 import { ActionType, type ActionEnvelope, type ChatAction, type ClientAnnotationsAction, type ClientAutomationAction, type ClientAutomationRunAction, type ClientChangesetAction, type IRootConfigChangedAction, type ProgressParams, type SessionAction, type TerminalAction } from '../../common/state/sessionActions.js';
@@ -78,7 +80,7 @@ import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.j
 import { isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, AhpErrorCodes, AHP_UNSUPPORTED_PROTOCOL_VERSION, AHP_SESSION_NOT_FOUND, AHP_AUTH_REQUIRED, type AhpNotification, type InitializeResult, type ProtocolMessage, type JsonRpcResponse, type ReconnectResult, type ResourceListResult, type ResourceWriteParams, type ResourceWriteResult, type IStateSnapshot, type SubscribeResult } from '../../common/state/sessionProtocol.js';
 import { supportsAgentHostManagedWorktrees, supportsForceWorktreeCleanup } from '../../common/meta/agentHostWorktreeCleanupMeta.js';
 import { ROOT_STATE_URI, AUTOMATION_CATALOG_URI, ChatInteractivity, ChatOriginKind, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ChangesetStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, readSessionExternal, readSessionWorkspaceless, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChangesetState, type ChatState, type Message, type RootState, type SessionState, type SessionSummary, type Turn } from '../../common/state/sessionState.js';
-import { ChatInputResponseKind, ModelSourceStatus, SessionInputRequestKind, TerminalClaimKind, type AutomationEntry, type JsonPrimitive, type MaterializedTurn } from '../../common/state/protocol/state.js';
+import { ChatInputResponseKind, ModelSourceStatus, SessionInputRequestKind, TerminalClaimKind, type AutomationEntry, type ErrorInfo, type JsonPrimitive, type MaterializedTurn } from '../../common/state/protocol/state.js';
 import type { ChatInputRequestWithPlanReview } from '../../common/agentHostPlanReview.js';
 import type { SessionAddedParams, SessionSummaryChangedParams } from '../../common/state/protocol/notifications.js';
 import { parseProtocolMessage, type IProtocolServer, type IProtocolTransport } from '../../common/state/sessionTransport.js';
@@ -4533,20 +4535,299 @@ suite('ProtocolServerHandler', () => {
 		assert.strictEqual(result.snapshot.resource.toString(), sessionUri.toString());
 	});
 
+	let nextRequestId = 100;
+	async function call(transport: MockProtocolTransport, method: string, params: object): Promise<JsonRpcResponse> {
+		const id = ++nextRequestId;
+		const response = waitForResponse(transport, id);
+		transport.simulateMessage(request(id, method, params));
+		return await response as JsonRpcResponse;
+	}
+
+	suite('chat message search', () => {
+		const channel = 'ahp-search:/find';
+		const query: SearchQuery = { text: 'Needle', targets: [{ kind: SearchTargetKind.ChatMessages, chats: [defaultChatUri] }], matchCase: true, wholeWord: true };
+
+		function turn(id: string, prompt: string, markdown: string): MaterializedTurn {
+			return { id, message: { text: prompt, origin: { kind: MessageKind.User } }, responseParts: [{ kind: ResponsePartKind.Markdown, id: 'm', content: markdown }], state: TurnState.Complete, usage: undefined };
+		}
+
+		function actions(client: MockProtocolTransport) {
+			return findNotifications(client.sent, 'action').map(message => message.params as ActionEnvelope).filter(e => e.channel === channel);
+		}
+
+		function settled(client: MockProtocolTransport) {
+			return Event.toPromise(Event.filter(client.onDidSend, message => isJsonRpcNotification(message) && message.method === 'action'
+				&& message.params.channel === channel && message.params.action.type === ActionType.SearchLifecycleChanged));
+		}
+
+		async function snapshot(client: MockProtocolTransport) {
+			const response = await call(client, 'subscribe', { channel });
+			assert.ok(hasKey(response, { result: true }));
+			return (response.result as SubscribeResult).snapshot!;
+		}
+
+		test('streams only visible occurrences, including an unloaded reply, and never replays them to another client', async () => {
+			const older = turn('old', 'earlier question', '😀 [**Needle**](https://private/Needle) and Needle, not needle or Needles.');
+			older.responseParts.push({ kind: ResponsePartKind.Reasoning, id: 'private', content: 'Needle' });
+			const hidden = turn('hidden', 'Needle', 'Needle');
+			hidden.message = withMessageHiddenFromTranscript(hidden.message, true);
+			const filtered = turn('filtered', '', 'Needle');
+			filtered.state = TurnState.Error;
+			filtered.responseParts.push({ kind: ResponsePartKind.Error, error: { errorType: 'error', message: '', _meta: { chatError: { fetchError: { type: 'filtered' } } } } });
+			stateManager.createSession(makeSessionSummary());
+			stateManager.seedDefaultChatTurns(sessionUri, [older, hidden, filtered, turn('tail', 'tail', '')]);
+			const client = connectClient('finder');
+			const peer = connectClient('other', [ROOT_STATE_URI, channel]);
+			const opening = await call(client, 'subscribe', { channel: defaultChatUri, view: { turns: 1 } });
+			assert.ok(hasKey(opening, { result: true }) && !JSON.stringify(opening.result).includes('earlier question'));
+			assert.deepStrictEqual((findResponse(client.sent, 1) as { result: InitializeResult }).result.search, { targets: ['chatMessages'] });
+			assert.ok(hasKey(await call(client, 'createSearch', { channel, query }), { result: true }));
+			const collision = await call(peer, 'createSearch', { channel, query });
+			const refused = await call(peer, 'subscribe', { channel });
+			const revision = await call(peer, 'dispatchAction', { channel, clientSeq: 11, action: { type: ActionType.SearchQueryChanged, query: { ...query, text: 'peer' } } });
+			peer.simulateMessage(notification('unsubscribe', { channel }));
+			assert.deepStrictEqual([collision, refused, revision].map(response => hasKey(response, { error: true }) && response.error.code), [AhpErrorCodes.AlreadyExists, AhpErrorCodes.NotFound, AhpErrorCodes.NotFound]);
+
+			const done = settled(client);
+			const baseline = await snapshot(client);
+			await done;
+			const snippet = '😀 Needle and Needle, not needle or Needles.';
+			const state = (await snapshot(client)).state as SearchState;
+			assert.deepStrictEqual([baseline.state, state.lifecycle, state.results.map(hit => [hit.kind, hit.resource, hit.kind === SearchResultKind.ChatMessage && hit.turnId, hit.match]),
+			actions(client).every(e => e.serverSeq > baseline.fromSeq), actions(peer), agentService.unsubscribeCalls.some(call => call.clientId === 'finder')], [
+				{ query, results: [], lifecycle: { status: SearchLifecycleStatus.Running } }, { status: SearchLifecycleStatus.Completed, reason: SearchCompletionReason.Exhausted },
+				[3, 14].map(start => ['chatMessage', defaultChatUri, 'old', { text: snippet, highlights: [{ rangeStart: start, rangeEnd: start + 6 }] }]), true, [], false,
+			]);
+			const other = new MockProtocolTransport();
+			server.simulateConnection(other);
+			const replay = await call(other, 'reconnect', { clientId: 'other', subscriptions: [ROOT_STATE_URI, channel], lastSeenServerSeq: baseline.fromSeq });
+			assert.ok(hasKey(replay, { result: true }) && !JSON.stringify(replay.result).includes('Needle'));
+		});
+
+		test('replaces before appending, honors regex and limits, and clears results before failing an invalid replacement', async () => {
+			stateManager.createSession(makeSessionSummary());
+			stateManager.seedDefaultChatTurns(sessionUri, [turn('old', 'x'.repeat(50), '')]);
+			stateManager.dispatchServerAction(defaultChatUri, chatTurnStarted('active', 'red red red', '2026-01-01T00:00:00Z'));
+			const client = connectClient('replacement');
+			await call(client, 'createSearch', { channel, query: { ...query, text: '' } });
+			const first = settled(client);
+			await snapshot(client);
+			await first;
+			async function change(q: SearchQuery, seq: number) {
+				client.sent.length = 0;
+				const done = settled(client);
+				client.simulateMessage(notification('dispatchAction', { channel, clientSeq: seq, action: { type: ActionType.SearchQueryChanged, query: q } }));
+				await done;
+				return actions(client);
+			}
+			const replacement = await change({ ...query, text: 'r.d', isRegex: true, maxResults: 2 }, 9);
+			const invalid = await change({ ...query, text: '[', isRegex: true }, 10);
+			const result = replacement[2].action;
+			const failed = invalid.at(-1)?.action;
+			assert.deepStrictEqual([
+				replacement.map(e => e.action.type), replacement[0].origin, replacement[1].action,
+				result.type === ActionType.SearchResultsChanged && result.results.map(hit => hit.kind === SearchResultKind.ChatMessage && hit.turnId),
+				replacement.at(-1)?.action, invalid[1].action, failed?.type === ActionType.SearchLifecycleChanged && failed.lifecycle.status,
+			], [
+				[ActionType.SearchQueryChanged, ActionType.SearchResultsChanged, ActionType.SearchResultsChanged, ActionType.SearchLifecycleChanged],
+				{ clientId: 'replacement', clientSeq: 9 }, { type: ActionType.SearchResultsChanged, replace: true, results: [] }, ['active', 'active'],
+				{ type: ActionType.SearchLifecycleChanged, lifecycle: { status: 'completed', reason: 'limitReached' } },
+				{ type: ActionType.SearchResultsChanged, replace: true, results: [] }, 'failed',
+			]);
+		});
+
+		test('indexes visible failed-turn text, not replaced messages, hidden responses, diagnostic fields or link targets', async () => {
+			const failed = (id: string, error: ErrorInfo, body = ''): MaterializedTurn => ({
+				...turn(id, '', body), state: TurnState.Error,
+				responseParts: [...(body ? [{ kind: ResponsePartKind.Markdown as const, id: 'm', content: body }] : []), { kind: ResponsePartKind.Error, error }],
+			});
+			const forwarded = (type: string): ErrorInfo => ({
+				errorType: 'forwarded', message: 'Hidden raw Needle',
+				_meta: { chatError: { fetchError: { type, reason: '[Needle](https://hidden/Needle)', reasonDetail: 'Hidden Needle' } } },
+			});
+			stateManager.createSession(makeSessionSummary());
+			stateManager.seedDefaultChatTurns(sessionUri, [
+				failed('plain', { errorType: 'failure', message: '**Needle**', _meta: { private: 'Needle' } }),
+				failed('diagnostic', { errorType: 'failure', message: 'Needle', _meta: { 'copilot.errorDetail': { url: 'https://hidden/Needle' } } }),
+				failed('forwarded', forwarded('failed')), failed('interrupted', { errorType: 'executionInterrupted', message: '**Needle**' }),
+				failed('client notice', { errorType: 'CodexThreadInUse', message: 'Needle' }),
+				failed('quota diagnostic', { errorType: 'quota', message: 'Needle', _meta: { 'copilot.errorDetail': { errorCode: 'quota' } } }),
+				failed('rate diagnostic', { errorType: 'http', message: 'Needle', _meta: { 'copilot.errorDetail': { statusCode: 429 } } }),
+				...['quotaExceeded', 'rateLimited', 'unknown', 'canceled'].map(type => failed(type, forwarded(type))),
+				...['filtered', 'promptFiltered', 'filteredRetry'].map(type => failed(type, forwarded(type), 'Needle')),
+			]);
+			const client = connectClient('error-search');
+			await call(client, 'createSearch', { channel, query });
+			const done = settled(client);
+			await snapshot(client);
+			await done;
+			const state = (await snapshot(client)).state as SearchState;
+			assert.deepStrictEqual(state.results.map(hit => [hit.kind === SearchResultKind.ChatMessage && hit.turnId, hit.match.text]), [
+				['plain', 'Error: (failure) Needle'], ['diagnostic', 'Needle'], ['forwarded', 'Needle'], ['interrupted', 'Needle'],
+			]);
+		});
+
+		test('uses the same whole-word regex boundaries as local Find for patterns starting or ending in punctuation', async () => {
+			stateManager.createSession(makeSessionSummary());
+			stateManager.seedDefaultChatTurns(sessionUri, [turn('version', '', 'v2 and 34')]);
+			const client = connectClient('whole-word');
+			await call(client, 'createSearch', { channel, query: { ...query, text: '[0-9]+', isRegex: true } });
+			const done = settled(client);
+			await snapshot(client);
+			await done;
+			const state = (await snapshot(client)).state as SearchState;
+			assert.deepStrictEqual(state.results.map(hit => hit.match.highlights), [[{ rangeStart: 1, rangeEnd: 2 }], [{ rangeStart: 7, rangeEnd: 9 }]]);
+		});
+
+		test('keeps an in-flight search private to its live transport when another connects with the same client ID', async () => {
+			stateManager.createSession(makeSessionSummary());
+			stateManager.seedDefaultChatTurns(sessionUri, [turn('private', '', 'Needle')]);
+			const client = connectClient('shared-id');
+			const started = new DeferredPromise<void>();
+			const resume = new DeferredPromise<void>();
+			sinon.stub(agentService, 'subscribe').callsFake(async resource => {
+				await started.complete();
+				await resume.p;
+				return agentService.getSnapshot(resource.toString())!;
+			});
+			await call(client, 'createSearch', { channel, query });
+			const done = settled(client);
+			await snapshot(client);
+			await started.p;
+			const other = connectClient('shared-id');
+			const refused = await call(other, 'subscribe', { channel });
+			await resume.complete();
+			await done;
+			const state = (await snapshot(client)).state as SearchState;
+			assert.deepStrictEqual([hasKey(refused, { error: true }) && refused.error.code, actions(other), state.lifecycle, state.results.map(hit => hit.match.text)], [
+				AhpErrorCodes.NotFound, [], { status: SearchLifecycleStatus.Completed, reason: SearchCompletionReason.Exhausted }, ['Needle'],
+			]);
+		});
+
+		test('opens a listed but nonresident chat without sending its transcript or taking a client subscription', async () => {
+			stateManager.prepareSessionSummariesForListing([makeSessionSummary()]);
+			assert.strictEqual(stateManager.getChatState(defaultChatUri), undefined);
+			const subscribe = agentService.subscribe.bind(agentService);
+			sinon.stub(agentService, 'subscribe').callsFake(async (...args) => {
+				stateManager.createSession(makeSessionSummary());
+				stateManager.seedDefaultChatTurns(sessionUri, [turn('cold', 'never download my full prompt', 'Needle')]);
+				return subscribe(...args);
+			});
+			const client = connectClient('cold-chat');
+			assert.ok(hasKey(await call(client, 'createSearch', { channel, query }), { result: true }));
+			const done = settled(client);
+			await snapshot(client);
+			await done;
+			const state = (await snapshot(client)).state as SearchState;
+			assert.deepStrictEqual([state.results.map(hit => hit.kind === SearchResultKind.ChatMessage && hit.turnId), JSON.stringify(client.sent).includes('never download'),
+			agentService.subscribeCalls.map(call => [call.resource, call.clientId === 'cold-chat']), agentService.unsubscribeCalls], [
+				['cold'], false, [[defaultChatUri, false]], agentService.subscribeCalls,
+			]);
+		});
+
+		test('does not send cached results after their source chat is deleted', async () => {
+			stateManager.createSession(makeSessionSummary());
+			stateManager.seedDefaultChatTurns(sessionUri, [turn('private', '', 'Needle')]);
+			const client = connectClient('deleted-chat');
+			await call(client, 'createSearch', { channel, query });
+			const done = settled(client);
+			await snapshot(client);
+			await done;
+			stateManager.deleteSession(sessionUri);
+			const response = await call(client, 'subscribe', { channel });
+			assert.ok(hasKey(response, { error: true }) && response.error.code === AhpErrorCodes.PermissionDenied);
+		});
+
+		test('refuses other targets, unknown and hidden chats, and invalid initial patterns', async () => {
+			stateManager.createSession(makeSessionSummary());
+			const hidden = 'ahp-chat:/internal';
+			stateManager.addChat(sessionUri, hidden, hidden, { interactivity: ChatInteractivity.Hidden });
+			const client = connectClient('refused');
+			const errors = [];
+			for (const q of [{ ...query, targets: [{ kind: 'fileText', roots: ['file:///'] }] }, { ...query, targets: [] },
+			{ ...query, isRegex: true, text: '[' }, ...['file:///other', 'ahp-chat:/missing', hidden].map(chat => ({ ...query, targets: [{ kind: 'chatMessages', chats: [chat] }] }))]) {
+				const result = await call(client, 'createSearch', { channel, query: q });
+				errors.push(hasKey(result, { error: true }) && result.error.code);
+			}
+			assert.deepStrictEqual([errors, agentService.subscribeCalls], [[JsonRpcErrorCodes.InvalidParams, JsonRpcErrorCodes.InvalidParams, JsonRpcErrorCodes.InvalidParams, JsonRpcErrorCodes.InvalidParams, AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied], []]);
+		});
+
+		for (const interrupt of ['replace', 'unsubscribe', 'disconnect', 'revoke'] as const) {
+			test(`drops an in-flight chat read on ${interrupt}`, async () => {
+				stateManager.createSession(makeSessionSummary());
+				stateManager.seedDefaultChatTurns(sessionUri, [turn('old', 'secret old query', 'new')]);
+				const client = new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'interrupted', true);
+				client.relayAuthenticated = true;
+				server.simulateConnection(client);
+				await call(client, 'initialize', { clientId: 'interrupted', protocolVersions: ['1.0.0'] });
+				const started = new DeferredPromise<void>();
+				const resume = new DeferredPromise<void>();
+				const released = new DeferredPromise<void>();
+				const read = sinon.stub(agentService, 'subscribe').callsFake(async resource => {
+					await started.complete();
+					await resume.p;
+					return agentService.getSnapshot(resource.toString())!;
+				});
+				sinon.stub(agentService, 'unsubscribe').callsFake(() => { void released.complete(); });
+				const peer = connectClient('reader');
+				const created = await call(client, 'createSearch', { channel, query: { ...query, text: 'secret' } });
+				assert.ok(hasKey(created, { result: true }));
+				await snapshot(client);
+				await started.p;
+				let done: Promise<ProtocolMessage> | undefined;
+				if (interrupt === 'replace') {
+					done = settled(client);
+					client.simulateMessage(notification('dispatchAction', { channel, clientSeq: 7, action: { type: ActionType.SearchQueryChanged, query: { ...query, text: 'new' } } }));
+				} else if (interrupt === 'unsubscribe') {
+					client.simulateMessage(notification('unsubscribe', { channel }));
+				} else if (interrupt === 'disconnect') {
+					client.simulateClose();
+				} else {
+					// Revocation while a provider read is already running, even before a transport cleanup event arrives.
+					client.relayAuthenticated = false;
+				}
+				await resume.complete();
+				await released.p;
+				await done;
+				if (interrupt === 'replace') {
+					const hits = actions(client).flatMap(e => e.action.type === ActionType.SearchResultsChanged ? e.action.results : []);
+					assert.deepStrictEqual([read.callCount, hits.map(hit => hit.match.text)], [2, ['new']]);
+				} else {
+					assert.deepStrictEqual(actions(client), []);
+				}
+				if (interrupt === 'disconnect') {
+					const reconnect = new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'interrupted', true);
+					reconnect.relayAuthenticated = true;
+					server.simulateConnection(reconnect);
+					const reply = await call(reconnect, 'reconnect', { clientId: 'interrupted', subscriptions: [channel], lastSeenServerSeq: stateManager.serverSeq });
+					assert.ok(hasKey(reply, { result: true }));
+					assert.deepStrictEqual(reply.result, { type: 'replay', actions: [], missing: [channel] });
+					assert.ok(hasKey(await call(peer, 'createSearch', { channel, query }), { result: true }));
+				}
+			});
+		}
+
+		test('releases pending search channels after the subscribe deadline and enforces a per-client limit', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			stateManager.createSession(makeSessionSummary());
+			const client = connectClient('expiry');
+			for (let i = 0; i < 4; i++) {
+				assert.ok(hasKey(await call(client, 'createSearch', { channel: `${channel}${i}`, query }), { result: true }));
+			}
+			const busy = await call(client, 'createSearch', { channel, query });
+			await timeout(31_000);
+			const expired = await call(client, 'subscribe', { channel: `${channel}0` });
+			const fresh = await call(client, 'createSearch', { channel: `${channel}0`, query });
+			assert.deepStrictEqual([hasKey(busy, { error: true }), hasKey(expired, { error: true }) && expired.error.code, hasKey(fresh, { result: true })], [true, AhpErrorCodes.NotFound, true]);
+		}));
+	});
+
 	suite('paged chat history', () => {
 		const channel = defaultChatUri;
-		let id = 100;
 		function seed(texts: string[], provider = 'copilot'): MaterializedTurn[] {
 			const turns = texts.map((text, i): MaterializedTurn => ({ id: `turn-${i}`, message: { text, origin: { kind: MessageKind.User } }, responseParts: [], state: TurnState.Complete, usage: undefined }));
 			stateManager.createSession({ ...makeSessionSummary(), provider });
 			stateManager.seedDefaultChatTurns(sessionUri, turns);
 			return turns;
-		}
-
-		async function call(transport: MockProtocolTransport, method: string, params: object): Promise<JsonRpcResponse> {
-			const response = waitForResponse(transport, ++id);
-			transport.simulateMessage(request(id, method, params));
-			return await response as JsonRpcResponse;
 		}
 
 		async function subscribe(transport: MockProtocolTransport, count?: number): Promise<ChatState> {
@@ -6196,6 +6477,26 @@ suite('ProtocolServerHandler', () => {
 			};
 			return { authentication, provider, providerTokens, handledTokens, changedTokens, authentications, scopedHandler, connect, authenticate };
 		}
+
+		test('chat message search restores with the requesting lane’s credentials and returns only a generic failure on refusal', async () => {
+			const f = await fixture();
+			const client = f.connect('scoped-search', true);
+			const scoped = await f.authenticate(client, 'search-token');
+			await f.authenticate(f.connect('another-lane'), 'other-token');
+			stateManager.prepareSessionSummariesForListing([makeSessionSummary()]);
+			const read = sinon.stub(agentService, 'subscribe').rejects(new Error('private provider details'));
+			const channel = 'ahp-search:/scoped';
+			const query = { text: 'find', targets: [{ kind: SearchTargetKind.ChatMessages, chats: [defaultChatUri] }] };
+			assert.ok(hasKey(await call(client, 'createSearch', { channel, query }), { result: true }));
+			const settled = Event.toPromise(Event.filter(client.onDidSend, message => isJsonRpcNotification(message) && message.method === 'action'
+				&& message.params.channel === channel && message.params.action.type === ActionType.SearchLifecycleChanged));
+			await call(client, 'subscribe', { channel });
+			await settled;
+			const response = await call(client, 'subscribe', { channel });
+			assert.ok(hasKey(response, { result: true }));
+			const state = (response.result as SubscribeResult).snapshot!.state as SearchState;
+			assert.deepStrictEqual([read.firstCall.args[3] === scoped, state.results, state.lifecycle.status, JSON.stringify(client.sent).includes('private provider details')], [true, [], SearchLifecycleStatus.Failed, false]);
+		});
 
 		test('same-owner lanes retain separate client credentials without changing desktop providers, storage or replay', async () => {
 			const f = await fixture();

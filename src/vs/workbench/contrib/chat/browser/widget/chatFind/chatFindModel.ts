@@ -24,7 +24,16 @@ export interface IChatFindOptions {
 
 export type ChatFindItemKind = 'request' | 'response';
 
-export interface IChatFindMatch {
+export type IChatFindMatch = IRenderedChatFindMatch | {
+	readonly itemKind: 'turn';
+	readonly itemId: string;
+	readonly turnId: string;
+	readonly occurrenceIndex: number;
+	readonly partIndex?: undefined;
+	readonly scopeStartPartIndex?: undefined;
+};
+
+interface IRenderedChatFindMatch {
 	readonly itemId: string;
 	readonly itemKind: ChatFindItemKind;
 	/** Index into the row's rendered parts, or `-1` for row-level text. */
@@ -50,14 +59,7 @@ interface IChatFindSegment {
 	readonly text: string;
 }
 
-/** Stable identity of a match, used to keep the "active" match anchored across recomputes (e.g. while streaming). */
-interface IChatFindAnchor {
-	readonly itemId: string;
-	readonly partIndex: number;
-	readonly occurrenceIndex: number;
-}
-
-function isSameOccurrence(match: IChatFindMatch, anchor: IChatFindAnchor): boolean {
+function isSameOccurrence(match: IChatFindMatch, anchor: IChatFindMatch): boolean {
 	return match.itemId === anchor.itemId && match.partIndex === anchor.partIndex && match.occurrenceIndex === anchor.occurrenceIndex;
 }
 
@@ -168,9 +170,11 @@ export class ChatFindModel extends Disposable {
 	private _query = '';
 	private _options: IChatFindOptions = { isRegex: false, matchCase: false, wholeWord: false };
 	private _matches: IChatFindMatch[] = [];
+	private _historyCounts: ReadonlyMap<string, number> | undefined;
 	private _completedRows = new WeakMap<ChatTreeItem, { dataId: string; limit: number; matches: IChatFindMatch[] }>();
 	private _activeIndex = -1;
-	private _activeAnchor: IChatFindAnchor | undefined;
+	private _activeAnchor: IChatFindMatch | undefined;
+	private _hasUnlocatedHistoryMatches = false;
 	private _invalidRegex = false;
 
 	constructor(
@@ -201,6 +205,10 @@ export class ChatFindModel extends Disposable {
 		return this._activeIndex;
 	}
 
+	get hasUnlocatedHistoryMatches(): boolean {
+		return this._hasUnlocatedHistoryMatches;
+	}
+
 	get activeMatch(): IChatFindMatch | undefined {
 		return this._activeIndex >= 0 ? this._matches[this._activeIndex] : undefined;
 	}
@@ -212,6 +220,7 @@ export class ChatFindModel extends Disposable {
 			|| options.wholeWord !== this._options.wholeWord;
 		this._query = query;
 		this._options = options;
+		this._historyCounts = undefined;
 		if (changed) {
 			this._completedRows = new WeakMap();
 			this._activeAnchor = undefined;
@@ -220,9 +229,15 @@ export class ChatFindModel extends Disposable {
 		this.recompute();
 	}
 
+	setHistoryMatches(counts: ReadonlyMap<string, number>): void {
+		this._historyCounts = counts;
+		this.recompute();
+	}
+
 	/** Rebuilds matches from the current transcript, preserving the active match's anchor when it still exists. */
 	recompute(): void {
 		const previousAnchor = this._activeAnchor;
+		this._hasUnlocatedHistoryMatches = false;
 
 		if (!this._query) {
 			this._matches = [];
@@ -252,14 +267,41 @@ export class ChatFindModel extends Disposable {
 
 		const items = this.getItems();
 		const matches: IChatFindMatch[] = [];
+		const requests = this._historyCounts?.size ? new Map(items.filter(isRequestVM).map(request => [request.id, request])) : undefined;
 		for (let index = items.length - 1; index >= 0 && matches.length < MAX_FIND_MATCHES; index--) {
-			matches.push(...this._matchesInRow(items[index], regex, MAX_FIND_MATCHES - matches.length));
+			const item = items[index];
+			const row = this._matchesInRow(item, regex, MAX_FIND_MATCHES - matches.length);
+			matches.push(...row);
+			if (!requests || !isResponseVM(item)) {
+				continue;
+			}
+			const count = this._historyCounts?.get(item.requestId);
+			if (!count) {
+				continue;
+			}
+			const request = requests.get(item.requestId);
+			const promptCount = request ? this._matchesInRow(request, regex, count).length : 0;
+			const missing = count - promptCount - row.length;
+			if (!item.model.isDeferred) {
+				this._hasUnlocatedHistoryMatches ||= missing > 0;
+				continue;
+			}
+			for (let i = 0; i < missing && matches.length < MAX_FIND_MATCHES; i++) {
+				matches.push({ itemKind: 'turn', itemId: item.id, turnId: item.requestId, occurrenceIndex: i });
+			}
 		}
 
 		this._matches = matches;
 
 		if (previousAnchor) {
 			this._activeIndex = matches.findIndex(m => isSameOccurrence(m, previousAnchor));
+			if (this._activeIndex < 0 && previousAnchor.itemKind === 'turn') {
+				const response = items.find(item => isResponseVM(item) && item.requestId === previousAnchor.turnId);
+				const replyMatches = matches.filter(m => m.itemKind === 'response' && m.itemId === response?.id);
+				if (replyMatches.length) {
+					this._activeIndex = matches.indexOf(replyMatches[Math.min(previousAnchor.occurrenceIndex, replyMatches.length - 1)]);
+				}
+			}
 		}
 		if (this._activeIndex < 0) {
 			this._activeIndex = this._seedActiveIndex(matches, items);
@@ -333,6 +375,7 @@ export class ChatFindModel extends Disposable {
 	}
 
 	clear(): void {
+		this._historyCounts = undefined;
 		this._completedRows = new WeakMap();
 		this._query = '';
 		this._matches = [];
@@ -342,8 +385,7 @@ export class ChatFindModel extends Disposable {
 	}
 
 	private _updateAnchor(): void {
-		const active = this.activeMatch;
-		this._activeAnchor = active ? { itemId: active.itemId, partIndex: active.partIndex, occurrenceIndex: active.occurrenceIndex } : undefined;
+		this._activeAnchor = this.activeMatch;
 	}
 
 	/**

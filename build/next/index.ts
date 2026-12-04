@@ -110,6 +110,7 @@ const desktopEntryPoints = [
 	'vs/platform/localTranscription/node/localTranscriptionMain',
 	'vs/platform/terminal/node/ptyHostMain',
 	'vs/platform/agentHost/node/agentHostMain',
+	'vs/platform/agentHost/node/chatMessageSearchWorker',
 	'vs/platform/agentHost/node/diffWorkerMain',
 	'vs/platform/agentHost/node/copilot/extensionHost/agentHostExtensionBootstrap',
 	'vs/platform/agentHost/node/copilot/extensionHost/agentHostExtensionApi',
@@ -141,6 +142,7 @@ const serverEntryPoints = [
 	'vs/platform/files/node/watcher/watcherMain',
 	'vs/platform/terminal/node/ptyHostMain',
 	'vs/platform/agentHost/node/agentHostMain',
+	'vs/platform/agentHost/node/chatMessageSearchWorker',
 	'vs/platform/agentHost/node/diffWorkerMain',
 ];
 

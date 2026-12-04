@@ -18,17 +18,18 @@ function fakeRequest(id: string, messageText: string): ChatTreeItem {
 }
 
 /** Builds a minimal fake response item satisfying `isResponseVM` (`typeof item.setVote !== 'undefined'`). */
-function fakeResponse(id: string, value: unknown[], errorDetails?: { message: string; responseIsFiltered?: boolean }, codeCitations?: unknown[]): ChatTreeItem {
+function fakeResponse(id: string, value: unknown[], errorDetails?: { message: string; responseIsFiltered?: boolean }, codeCitations?: unknown[], turn?: { id: string; deferred?: boolean }): ChatTreeItem {
 	const response = { value };
 	return {
 		id,
+		requestId: turn?.id,
 		setVote: () => { },
 		response,
 		errorDetails,
 		codeCitations,
 		isCanceled: false,
 		// Error details only render for a final, uncanceled response; see `isErrorDetailsRendered`.
-		model: { response, entireResponse: response },
+		model: { response, entireResponse: response, isDeferred: turn?.deferred },
 	} as unknown as ChatTreeItem;
 }
 
@@ -50,6 +51,31 @@ function toolInvocation(invocationMessage: string, pastTenseMessage?: string, is
 
 suite('ChatFindModel', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a turn-level result keeps its place when the matching reply becomes available', () => {
+		const items = [fakeRequest('45', 'map in prompt'), fakeResponse('placeholder', [], undefined, undefined, { id: '45', deferred: true }), fakeRequest('99', 'new prompt')];
+		const model = store.add(new ChatFindModel(() => items));
+		model.setQuery('map', { matchCase: false, wholeWord: false, isRegex: false });
+		model.setHistoryMatches(new Map([['45', 3]]));
+		const before = model.matches.map(m => [m.itemId, m.itemKind]);
+		model.next();
+		items.splice(1, 1, fakeResponse('answer', [markdown('map map')], undefined, undefined, { id: '45' }));
+		model.recompute();
+		assert.deepStrictEqual({ before, after: model.matches.map(m => [m.itemId, m.itemKind]), selected: model.activeMatch?.itemId }, {
+			before: [['placeholder', 'turn'], ['placeholder', 'turn'], ['45', 'request']], after: [['answer', 'response'], ['answer', 'response'], ['45', 'request']], selected: 'answer',
+		});
+	});
+
+	test('a result absent from a materialized reply no longer navigates to a placeholder', () => {
+		const items = [fakeResponse('answer', [], undefined, undefined, { id: '45', deferred: true })];
+		const model = store.add(new ChatFindModel(() => items));
+		model.setQuery('map', { matchCase: false, wholeWord: false, isRegex: false });
+		model.setHistoryMatches(new Map([['45', 1]]));
+		assert.strictEqual(model.activeMatch?.itemId, 'answer');
+		items[0] = fakeResponse('answer', [markdown('changed')], undefined, undefined, { id: '45' });
+		model.recompute();
+		assert.deepStrictEqual([model.matches, model.hasUnlocatedHistoryMatches], [[], true]);
+	});
 
 	test('a strict prepend reads each completed row only once for the same query and options', () => {
 		const reads: string[] = [];

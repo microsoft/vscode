@@ -126,6 +126,10 @@ An accepted subscription receives its snapshot as a `channel/snapshot` data mess
 
 Every delivery failure that closes a connection or resets a TCP channel is logged as an `[AgentHostChannels]` warning and reported as `agentHost.channelFailure` telemetry, with the detecting side, a coarse channel kind, and a bounded reason code. Deliberate closes are not reported.
 
+### Chat search
+
+When `initialize.search.targets` includes `chatMessages`, a client can `createSearch` for explicit chat URIs and subscribe to its `ahp-search:` channel. The Node host sends bounded batches of matching snippets from visible prompts and replies, including deferred replies. It does not subscribe the client to a chat or materialize replies in the client's browsing window. Clients can replace the query with `search/queryChanged`; `unsubscribe` cancels it. Searches use ordinary delivery, are private to the creating connection, and are released on disconnect rather than replayed. The host also releases searches left unsubscribed for 30 seconds. Listeners that restrict subscriptions to the root do not advertise search.
+
 ## Endpoint paths
 
 On Windows, the editor's `endpoint.path` is a named pipe:

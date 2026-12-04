@@ -86,6 +86,9 @@ export interface IAgentHostChatOwnershipService {
 	/** The owner of a chat of a session that is no longer resident, from retained summaries. */
 	findRetainedChatOwner(chat: ProtocolURI): ProtocolURI | undefined;
 
+	/** Looks up only the requested chats in retained summaries and the indexed catalog, without scanning other sessions. */
+	findCataloguedChatOwners(chats: readonly ProtocolURI[]): Promise<ReadonlyMap<ProtocolURI, ProtocolURI>>;
+
 	/**
 	 * Resolves the owner of a chat that may not be registered: the live
 	 * registry, retained summaries, the central catalogs, the registered
@@ -155,6 +158,27 @@ export class AgentHostChatOwnershipService implements IAgentHostChatOwnershipSer
 
 	findRetainedChatOwner(chat: ProtocolURI): ProtocolURI | undefined {
 		return this._stateManager.findRetainedChatOwner(chat);
+	}
+
+	async findCataloguedChatOwners(chats: readonly ProtocolURI[]): Promise<ReadonlyMap<ProtocolURI, ProtocolURI>> {
+		const owners = new Map<ProtocolURI, ProtocolURI>();
+		const missing: ProtocolURI[] = [];
+		for (const chat of chats) {
+			const owner = this.getChatOwner(chat) ?? this.findRetainedChatOwner(chat);
+			if (owner !== undefined) {
+				owners.set(chat, owner);
+			} else {
+				missing.push(chat);
+			}
+		}
+		if (missing.length) {
+			for (const [chat, row] of await this._database.findCentralChatOwners(missing)) {
+				if (!row.deleted) {
+					owners.set(chat, row.ownerSession);
+				}
+			}
+		}
+		return owners;
 	}
 
 	getDefaultChat(session: ProtocolURI): ProtocolURI | undefined {

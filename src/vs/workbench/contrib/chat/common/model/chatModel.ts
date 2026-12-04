@@ -6,6 +6,7 @@
 import { asArray, equals as arraysEqual } from '../../../../../base/common/arrays.js';
 import { softAssertNever } from '../../../../../base/common/assert.js';
 import { VSBuffer, decodeHex, encodeHex } from '../../../../../base/common/buffer.js';
+import type { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { IStringDictionary } from '../../../../../base/common/collections.js';
 import { BugIndicatingError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -2128,6 +2129,14 @@ export interface IChatSessionCost {
 	readonly status?: IChatUsage['sessionCopilotCreditsStatus'];
 }
 
+export interface IChatHistorySearchResult {
+	readonly turnIds: readonly string[];
+	readonly status: 'complete' | 'limited' | 'failed';
+}
+
+/** Returns undefined if the current provider cannot search its history. */
+export type ChatHistorySearch = (query: { text: string; isRegex: boolean; matchCase: boolean; wholeWord: boolean; maxResults: number }, token: CancellationToken) => Promise<IChatHistorySearchResult> | undefined;
+
 export interface IChatModel extends IDisposable {
 	readonly onDidDispose: Event<void>;
 	readonly onDidChange: Event<IChatChangeEvent>;
@@ -2156,6 +2165,7 @@ export interface IChatModel extends IDisposable {
 	readonly historyStatus?: IObservable<IChatSessionHistoryStatus | undefined>;
 	readonly loadOlderHistory?: () => Promise<void>;
 	readonly loadDeferredResponse?: (requestId: string) => Promise<void>;
+	readonly searchHistory?: ChatHistorySearch;
 	readonly deferredResponseIds?: IObservable<ReadonlySet<string>>;
 	readonly olderHistoryCursor?: IObservable<string | undefined>;
 	readonly olderHistoryUnavailable?: IObservable<boolean>;
@@ -3061,6 +3071,7 @@ export class ChatModel extends Disposable implements IChatModel {
 	readonly historyStatus: IObservable<IChatSessionHistoryStatus | undefined>;
 	loadOlderHistory?: () => Promise<void>;
 	loadDeferredResponse?: (requestId: string) => Promise<void>;
+	searchHistory?: ChatHistorySearch;
 	readonly deferredResponseIds = observableValue<ReadonlySet<string>>(this, new Set());
 	readonly olderHistoryCursor = observableValue<string | undefined>(this, undefined);
 	readonly olderHistoryUnavailable = observableValue(this, false);

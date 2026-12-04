@@ -207,6 +207,8 @@ export class RemoteChatSessionRestorer extends Disposable {
 			};
 			this._register(toDisposable(() => this._model.loadDeferredResponse = undefined));
 		}
+		this._model.searchHistory = (query, token) => this._session.searchHistory?.(query, token);
+		this._register(toDisposable(() => this._model.searchHistory = undefined));
 		this._hasProgressStreaming = !!(this._session.progressObs && this._session.interruptActiveResponseCallback);
 
 		if (this._session.onDidChangeHistory) {

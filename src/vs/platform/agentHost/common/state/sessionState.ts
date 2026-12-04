@@ -62,6 +62,7 @@ import {
 	type SessionState,
 	type SessionChatSummary,
 	type SessionSummary,
+	type SearchState,
 	type TextRange,
 	type ToolCallCancelledState,
 	type ToolCallCompletedState,
@@ -882,6 +883,7 @@ export const enum StateComponents {
 	AutomationCatalog,
 	AutomationRun,
 	Canvas,
+	Search,
 }
 
 export type ComponentToState = {
@@ -894,6 +896,7 @@ export type ComponentToState = {
 	[StateComponents.AutomationCatalog]: AutomationState;
 	[StateComponents.AutomationRun]: AutomationRunState;
 	[StateComponents.Canvas]: CanvasState;
+	[StateComponents.Search]: SearchState;
 };
 
 // ---- Default chat URI helpers ----------------------------------------------

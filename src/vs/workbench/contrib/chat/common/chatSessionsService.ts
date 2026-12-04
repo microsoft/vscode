@@ -21,7 +21,7 @@ import { IChatAgentAttachmentCapabilities, IChatAgentRequest } from './participa
 import { IChatRequestVariableEntry } from './attachments/chatVariableEntries.js';
 import { IChatSideChatOrigin, IChatSideChatSelection } from './chatSideChatService.js';
 import { IChatEditingSession } from './editing/chatEditingService.js';
-import { ChatRequestSource, IChatRequestModeInstructions, IChatRequestModel, IChatRequestVariableData, ISerializableChatModelInputState } from './model/chatModel.js';
+import { type ChatHistorySearch, ChatRequestSource, IChatRequestModeInstructions, IChatRequestModel, IChatRequestVariableData, ISerializableChatModelInputState } from './model/chatModel.js';
 import { IChatRequestOrigin } from './chatRequestOrigin.js';
 import { IChatProgress, IChatResponseErrorDetails, IChatSendRequestOptions, IChatSessionTiming } from './chatService/chatService.js';
 import { ChatAgentLocation } from './constants.js';
@@ -604,6 +604,7 @@ export interface IChatSession extends IDisposable {
 	readonly loadOlderHistory?: () => Promise<void>;
 	/** Loads the reply to a known request, publishing it through onDidChangeHistory. */
 	readonly loadDeferredResponse?: (requestId: string) => Promise<void>;
+	readonly searchHistory?: ChatHistorySearch;
 	/** The opaque cursor for the next older page, or undefined when no page is available. */
 	readonly olderHistoryCursor?: IObservable<string | undefined>;
 	/** The displayed history is known to be incomplete but the missing messages cannot currently be read. */
