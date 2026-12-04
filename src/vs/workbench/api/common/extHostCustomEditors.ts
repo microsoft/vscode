@@ -5,7 +5,7 @@
 
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
-import { isCancellationError, onUnexpectedError } from '../../../base/common/errors.js';
+import { CancellationError, isCancellationError, onUnexpectedError } from '../../../base/common/errors.js';
 import { hash } from '../../../base/common/hash.js';
 import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { IRange } from '../../../editor/common/core/range.js';
@@ -37,7 +37,11 @@ interface CustomTextEditorNavigationEntry {
 
 class CustomDocumentStoreEntry {
 
-	private _backupCounter = 1;
+	/**
+	 * Shared by all entries so that a reopened document never reuses the backup destination
+	 * of a cancelled backup that its previous entry may still delete once it finishes.
+	 */
+	private static _backupCounter = 1;
 
 	constructor(
 		public readonly document: vscode.CustomDocument,
@@ -76,7 +80,7 @@ class CustomDocumentStoreEntry {
 		if (!this._storagePath) {
 			throw new Error('Backup requires a valid storage path');
 		}
-		const fileName = hashPath(this.document.uri) + (this._backupCounter++);
+		const fileName = hashPath(this.document.uri) + (CustomDocumentStoreEntry._backupCounter++);
 		return joinPath(this._storagePath, fileName);
 	}
 
@@ -547,6 +551,14 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		const backup = await provider.backupCustomDocument(entry.document, {
 			destination: entry.getNewBackupUri(),
 		}, cancellation);
+
+		// Providers may finish a backup after it was cancelled, by which time a newer backup may
+		// already be the current one. Discard the result instead of letting it replace that backup.
+		if (cancellation.isCancellationRequested) {
+			backup.delete();
+			throw new CancellationError();
+		}
+
 		entry.updateBackup(backup);
 		return backup.id;
 	}
