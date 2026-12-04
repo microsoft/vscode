@@ -27,7 +27,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IRemoteTunnelService } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { RemoteTunnelCommandIds } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
-import { getDevTunnelsDetail, getGitHubEnvironmentsDetail, getOffDetail, IRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsShowConnectedDevicesSettingId, RemoteConnectionsState, TUNNEL_ACCESS_DOCS_URL } from './remoteConnectionsSharing.js';
+import { getDevTunnelsDetail, getGitHubEnvironmentsDetail, getOffDetail, getSharingEnabledLabel, IRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsShowConnectedDevicesSettingId, RemoteConnectionsState, TUNNEL_ACCESS_DOCS_URL } from './remoteConnectionsSharing.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { getManagedSupportUrl, IManagedSettingsService } from '../../../../platform/policy/common/copilotManagedSettings.js';
 import { logSettingExperimentTrigger, logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
@@ -321,9 +321,7 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 			methods.push({
 				...toAction({
 					id: 'remoteConnections.githubEnvironment',
-					label: compact
-						? localize('remoteConnections.githubEnvironmentMethod', "GitHub Environment")
-						: localize('remoteConnections.githubEnvironment', "GitHub Environments"),
+					label: localize('remoteConnections.githubEnvironmentMethod', "GitHub Environment"),
 					enabled: environments === 'enabled',
 					checked: active === 'githubEnvironment',
 					run: () => this._selectConnectionMethod('githubEnvironment'),
@@ -331,18 +329,18 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 				labelIcon: environments === 'policyDisabled' ? Codicon.briefcase : compact ? undefined : Codicon.github,
 				...explain(getGitHubEnvironmentsDetail(environments)),
 				badge: localize('remoteConnections.preview', "Preview"),
+				className: 'remote-connections-preview',
 			});
 		}
 		methods.push({
 			...toAction({
 				id: 'remoteConnections.devTunnel',
-				label: compact
-					? localize('remoteConnections.devTunnelMethod', "Dev Tunnel")
-					: localize('remoteConnections.devTunnel', "Dev Tunnels"),
+				label: localize('remoteConnections.devTunnelMethod', "Dev Tunnel"),
 				checked: active === 'devTunnel',
 				run: () => this._selectConnectionMethod('devTunnel'),
 			}),
-			labelIcon: compact ? undefined : Codicon.radioTower,
+			// Same icon as the Dev Tunnel type in Remote Environments; the antenna is reserved for active sharing.
+			labelIcon: compact ? undefined : Codicon.globe,
 			...explain(getDevTunnelsDetail()),
 		});
 		const management = this._options.getManagementAction?.();
@@ -458,9 +456,7 @@ export class ToggleRemoteConnectionsActionViewItem extends BaseActionViewItem {
 		if (state.isConnecting) {
 			lines.push(localize('tunnelHost.hover.connecting', "Establishing tunnel connection..."));
 		} else if (state.isSharing) {
-			lines.push(state.tunnelName
-				? localize('tunnelHost.hover.sharing', "Remote Tunnel Access is enabled via tunnel '{0}'", state.tunnelName)
-				: localize('tunnelHost.hover.enabled', "Remote Tunnel Access is enabled"));
+			lines.push(getSharingEnabledLabel(false, state.tunnelName));
 		} else {
 			const agentsUrl = this._productService.webUrl ? `${this._productService.webUrl.replace(/\/$/, '')}/agents` : undefined;
 			lines.push(agentsUrl
@@ -481,16 +477,14 @@ export class ToggleRemoteConnectionsActionViewItem extends BaseActionViewItem {
 			return state.isConnecting
 				? localize('missionControlSharing.connecting', "Registering GitHub environment...")
 				: state.isSharing
-					? localize('missionControlSharing.enabled', "Remote Connections via GitHub environment are enabled")
+					? getSharingEnabledLabel(true, undefined)
 					: localize('missionControlSharing.disabled', "Allow Remote Connections via GitHub environment");
 		}
 		if (state.isConnecting) {
 			return localize('tunnelHost.hover.connecting', "Establishing tunnel connection...");
 		}
 		if (state.isSharing) {
-			return state.tunnelName
-				? localize('tunnelHost.ariaLabel.remoteTunnelAccess', "Remote Tunnel Access is enabled via tunnel '{0}'", state.tunnelName)
-				: localize('tunnelHost.hover.enabled', "Remote Tunnel Access is enabled");
+			return getSharingEnabledLabel(false, state.tunnelName);
 		}
 		const agentsUrl = this._productService.webUrl ? `${this._productService.webUrl.replace(/\/$/, '')}/agents` : undefined;
 		return agentsUrl

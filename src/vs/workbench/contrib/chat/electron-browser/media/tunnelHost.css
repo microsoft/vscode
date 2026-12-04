@@ -73,6 +73,21 @@
 	padding-left: var(--vscode-spacing-size400);
 }
 
+/* Preview is a neutral tag, the same recipe as the Customizations editor's inline badge, not an accent pill. */
+.remote-connections-picker .monaco-list-row.action.remote-connections-preview .action-item-badge {
+	padding: 0 var(--vscode-spacing-size40);
+	border-radius: var(--vscode-cornerRadius-xSmall);
+	background-color: var(--vscode-toolbar-hoverBackground);
+	/* The small text on the tag's fill needs the full foreground to reach 4.5:1. */
+	color: var(--vscode-foreground);
+	font-size: var(--vscode-fontSize-label3);
+	line-height: 16px;
+}
+
+.remote-connections-picker .monaco-list-row.action.remote-connections-preview.focused .action-item-badge {
+	color: inherit;
+}
+
 @keyframes tunnel-host-pulse {
 	0%, 100% {
 		opacity: 1;

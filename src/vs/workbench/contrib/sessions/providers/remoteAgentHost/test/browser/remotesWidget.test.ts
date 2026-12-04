@@ -1770,11 +1770,11 @@ suite('RemotesWidget', () => {
 		});
 	});
 
-	test('zebra rows use the table palette without painting over selected rows or group headings', () => {
+	test('rows use the default table stripe without painting group headings', () => {
 		const { parent, widget, model } = createWidget(OperatingSystem.Windows, 'default');
 		const remotes = model.remotes.get();
 		model.remotes.set([...remotes, { ...remotes[0], id: 'ssh:second' }], undefined);
-		parent.style.setProperty('--vscode-keybindingTable-rowsBackground', 'rgb(40, 50, 60)');
+		parent.style.setProperty('--vscode-tree-tableOddRowsBackground', 'rgb(40, 50, 60)');
 		const row = parent.querySelector<HTMLElement>('.monaco-list-row[data-parity="odd"]')!;
 		const content = row.querySelector<HTMLElement>('.monaco-table-tr')!;
 		const background = () => dom.getWindow(content).getComputedStyle(content).backgroundColor;
