@@ -56,6 +56,7 @@ import { SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContex
 import { SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionGroup, ISessionGroupsService, SessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { AppearanceCustomization, IAppearanceMenuOptions } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomization.js';
+import { AppearanceCustomizationSettings } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
@@ -144,6 +145,9 @@ suite('Sessions list context menus', () => {
 			comparisons,
 			pinnedSessionIds,
 		});
+		// The list reads the setting when it opens a menu, so tests can switch it before opening one
+		const configurationService = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+		const setAppearanceEnabled = (enabled: boolean) => configurationService.setUserConfiguration(AppearanceCustomizationSettings.ENABLED, enabled);
 		const commandService = harness.instantiationService.get(ICommandService);
 		if (grouping === SessionsGrouping.Inbox) {
 			harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
@@ -203,7 +207,7 @@ suite('Sessions list context menus', () => {
 			focusNewSessionInput: () => newSessionFocusCount++,
 		}));
 		list.layout(300, 400);
-		return { container, contextMenuService, contextKeyService, list, managementService: harness.managementService, commandService: harness.commandService, deletedGroupIds: harness.deletedGroupIds, menuDisposed: () => menuDisposed, menuContextKeyService: () => menuContextKeyService, newSessionFocusCount: () => newSessionFocusCount };
+		return { container, contextMenuService, contextKeyService, list, managementService: harness.managementService, commandService: harness.commandService, deletedGroupIds: harness.deletedGroupIds, menuDisposed: () => menuDisposed, menuContextKeyService: () => menuContextKeyService, newSessionFocusCount: () => newSessionFocusCount, setAppearanceEnabled };
 	}
 
 	test('empty area actions are transient non-disposable values', () => {
@@ -834,6 +838,34 @@ suite('Sessions list context menus', () => {
 		});
 	});
 
+	test('without the appearance setting, group and section headers keep their separate icon and color items', () => {
+		const snapshot = (grouped: boolean, label: string) => {
+			const { container, contextMenuService, setAppearanceEnabled } = createList(grouped, false, SessionsGrouping.Workspace, [createTestSession('Session', { workspaceLabel: 'Workspace' }).session]);
+			setAppearanceEnabled(false);
+			const header = [...container.querySelectorAll<HTMLElement>('.session-section')]
+				.find(element => element.querySelector('.session-section-label')?.textContent === label);
+			assert.ok(header, label);
+			dispatchContextMenu(header);
+			const result = snapshotActions(contextMenuService.delegate!.getActions());
+			contextMenuService.delegate!.onHide?.(false);
+			return result;
+		};
+
+		assert.deepStrictEqual({
+			group: snapshot(true, group.name),
+			section: snapshot(false, 'Workspace'),
+		}, {
+			group: {
+				ids: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'sessions.changeGroupIcon', 'sessions.changeGroupColor', 'sessions.renameGroupAction', 'sessions.deleteGroupAction'],
+				disposableIds: [],
+			},
+			section: {
+				ids: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.moveSectionToGroup', 'sessions.moveSectionToGroup.target', 'sessions.moveSectionToGroup.group', 'sessions.createGroup', 'vs.actions.separator', 'sessions.changeGroupIcon', 'sessions.changeGroupColor'],
+				disposableIds: [],
+			},
+		});
+	});
+
 	for (const isSessionsWindow of [true, false]) {
 		for (const grouped of [true, false]) {
 			test(`the Appearance row for a ${grouped ? 'group' : 'section'} in the ${isSessionsWindow ? 'Agents' : 'editor'} window applies patches and resets one property at a time`, async () => {
@@ -976,9 +1008,10 @@ suite('Sessions list context menus', () => {
 			: []);
 	}
 
-	function createGroupShortcutsList() {
+	function createGroupShortcutsList(appearanceEnabled = true) {
 		const harness = createListHarness(disposables, [createTestSession('Session', { workspaceLabel: 'Workspace' }).session], { groups: [group, targetGroup] });
 		const { instantiationService, store } = harness;
+		(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, appearanceEnabled);
 		const rootContext = store.add(new ContextKeyService(instantiationService.get(IConfigurationService)));
 		IsSessionsWindowContext.bindTo(rootContext).set(true);
 		ChatContextKeys.enabled.bindTo(rootContext).set(true);
@@ -1017,31 +1050,41 @@ suite('Sessions list context menus', () => {
 	for (const os of [OperatingSystem.Windows, OperatingSystem.Macintosh, OperatingSystem.Linux]) {
 		test(`group shortcuts preserve other scopes and the window New Session command (${os})`, () => {
 			disposables.add(registerAction2(NewChatInSessionsWindowAction));
-			const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
 			const resolver = new KeybindingResolver(groupShortcutDefaults(os), [], () => { });
-			const resolve = (key: number) => {
-				const binding = USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(key, os)!, os)[0];
-				const result = resolver.resolve(context.getContext(mainWindow.document.documentElement), [], binding.getDispatchChords()[0]!);
-				return result.kind === ResultKind.KbFound ? result.commandId : undefined;
+			const resolveAll = (appearanceEnabled: boolean) => {
+				const context = disposables.add(new ContextKeyService(new TestConfigurationService({ [AppearanceCustomizationSettings.ENABLED]: appearanceEnabled })));
+				const resolve = (key: number) => {
+					const binding = USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(key, os)!, os)[0];
+					const result = resolver.resolve(context.getContext(mainWindow.document.documentElement), [], binding.getDispatchChords()[0]!);
+					return result.kind === ResultKind.KbFound ? result.commandId : undefined;
+				};
+				return [
+					{},
+					{ 'sessionsList.focusedGroup': false },
+					{ inputFocus: true },
+					{ listFocus: false },
+					{ inSessionsView: false },
+					{ isSessionsWindow: false },
+					{ 'chatIsEnabled': false },
+				].map(overrides => {
+					for (const [key, value] of Object.entries({ isSessionsWindow: true, chatIsEnabled: true, inSessionsView: true, listFocus: true, inputFocus: false, 'sessionsList.focusedGroup': true, ...overrides })) {
+						context.createKey(key, value).set(value);
+					}
+					return [resolve(KeyMod.CtrlCmd | KeyCode.KeyN), resolve(KeyCode.F2)];
+				});
 			};
-			const results = [
-				{},
-				{ 'sessionsList.focusedGroup': false },
-				{ inputFocus: true },
-				{ listFocus: false },
-				{ inSessionsView: false },
-				{ isSessionsWindow: false },
-				{ 'chatIsEnabled': false },
-			].map(overrides => {
-				for (const [key, value] of Object.entries({ isSessionsWindow: true, chatIsEnabled: true, inSessionsView: true, listFocus: true, inputFocus: false, 'sessionsList.focusedGroup': true, ...overrides })) {
-					context.createKey(key, value).set(value);
-				}
-				return [resolve(KeyMod.CtrlCmd | KeyCode.KeyN), resolve(KeyCode.F2)];
+			const enabled = resolveAll(true);
+			// Without the appearance setting, a focused group keeps the window's New Session and the session Rename
+			const disabled = resolveAll(false);
+			assert.deepStrictEqual({
+				enabled: enabled.map(([create, rename]) => [create === NEW_SESSION_IN_GROUP_ACTION_ID, rename === RENAME_SESSION_GROUP_ACTION_ID]),
+				enabledFallback: enabled[1][0],
+				disabled: disabled[0],
+			}, {
+				enabled: [[true, true], [false, false], [false, false], [false, false], [false, false], [false, true], [false, true]],
+				enabledFallback: NEW_SESSION_ACTION_ID,
+				disabled: [NEW_SESSION_ACTION_ID, RENAME_SESSION_COMMAND_ID],
 			});
-			assert.deepStrictEqual(results.map(([create, rename]) => [create === NEW_SESSION_IN_GROUP_ACTION_ID, rename === RENAME_SESSION_GROUP_ACTION_ID]), [
-				[true, true], [false, false], [false, false], [false, false], [false, false], [false, true], [false, true],
-			]);
-			assert.strictEqual(results[1][0], NEW_SESSION_ACTION_ID);
 		});
 	}
 
@@ -1105,6 +1148,27 @@ suite('Sessions list context menus', () => {
 			});
 		});
 	}
+
+	test('without the appearance setting, finishing a group rename does not focus the group row', () => {
+		const { instantiationService, list, container } = createGroupShortcutsList(false);
+		const renames: string[] = [];
+		instantiationService.stub(ISessionGroupsService, 'renameGroup', (_id: string, name: string) => renames.push(name));
+		const results = (['Enter', 'Escape'] as const).map(finish => {
+			list.beginRenameGroup(group.id);
+			const input = container.querySelector<HTMLInputElement>('.session-group-editing input')!;
+			input.focus();
+			input.value = 'Renamed';
+			input.dispatchEvent(new KeyboardEvent('keydown', { key: finish, keyCode: finish === 'Enter' ? 13 : 27, bubbles: true, cancelable: true }));
+			return { finish, focusedGroup: list.getFocusedGroup()?.group.id };
+		});
+		assert.deepStrictEqual({ renames, results }, {
+			renames: ['Renamed'],
+			results: [
+				{ finish: 'Enter', focusedGroup: undefined },
+				{ finish: 'Escape', focusedGroup: undefined },
+			],
+		});
+	});
 
 	test('group menu trailing labels follow resolved remaps, unbindings and context without changing action text', () => {
 		const { container, contextMenuService, header, setBindings, resolve, tree, list, rootContext } = createGroupShortcutsList();

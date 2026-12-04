@@ -61,7 +61,8 @@ import { AccessibilityCommandId } from '../../../accessibility/common/accessibil
 import { SessionWorkspaceEditorColorsVisibleContext, SessionWorkspaceEditorFocusedContext, SessionWorkspaceEditorIsGroupContext } from '../../common/contextkeys.js';
 import { ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
-import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor, SESSION_WORKSPACE_COLORS } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
+import { getSessionWorkspaceColors, getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor, ISessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
+import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { ISessionWorkspaceDraft, SessionWorkspaceDraftModel } from './sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from './sessionWorkspaceEditorInput.js';
 import { REMOVE_SESSION_WORKSPACE_COMMAND_ID } from './sessionWorkspaceEditorCommands.js';
@@ -807,6 +808,11 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		return this.previewColor ?? this.model.color;
 	}
 
+	/** The colors that the color swatches offer, besides the default and a custom color. */
+	private get colorChoices(): readonly ISessionWorkspaceColor[] {
+		return getSessionWorkspaceColors(this.configurationService.getValue(AppearanceCustomizationSettings.ENABLED) === true);
+	}
+
 	private renderIconButton(): void {
 		// A group without an icon of its own shows the sessions list's group icon
 		const icon = this.isGroup && !this.model.icon ? Codicon.folderLibrary : getSessionWorkspaceIcon(this.model.icon);
@@ -829,7 +835,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		}
 		const colorName = !color
 			? localize('workspaceEditor.defaultColor', "Default")
-			: SESSION_WORKSPACE_COLORS.find(choice => choice.id === color)?.label ?? localize('workspaceEditor.customColorSet', "Custom Color, {0}", color);
+			: this.colorChoices.find(choice => choice.id === color)?.label ?? localize('workspaceEditor.customColorSet', "Custom Color, {0}", color);
 		this.colorButton.setAttribute('aria-label', this.isGroup ? localize('workspaceEditor.groupColorAria', "Group Color: {0}", colorName) : localize('workspaceEditor.colorAria', "Workspace Color: {0}", colorName));
 	}
 
@@ -903,9 +909,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			this._register(this.hoverService.setupDelayedHover(element, () => ({ content: element.getAttribute('aria-label') ?? label })));
 			return element;
 		};
+		const colors = this.colorChoices;
 		const fixed = [
 			{ id: undefined, label: localize('workspaceEditor.defaultColor', "Default") },
-			...SESSION_WORKSPACE_COLORS,
+			...colors,
 		].map(choice => {
 			const element = renderSwatch(choice.label);
 			const swatch = DOM.append(element, renderIcon(choice.id ? Codicon.circleFilled : Codicon.circleSlash));
@@ -917,7 +924,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		});
 
 		// The custom color: the workspace's, unless a swatch offers it, else the last one the user picked
-		const ownColor = this.model.color && !SESSION_WORKSPACE_COLORS.some(color => color.id === this.model.color) ? this.model.color : undefined;
+		const ownColor = this.model.color && !colors.some(color => color.id === this.model.color) ? this.model.color : undefined;
 		// A theme color shows and opens in the color panel as its hex in the current theme
 		const toHex = (color: string) => {
 			if (isCustomSessionWorkspaceColor(color)) {
@@ -945,7 +952,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 
 		const update = () => {
 			// A custom color the workspace has, also one set elsewhere, is the custom swatch's
-			if (this.model.color && !SESSION_WORKSPACE_COLORS.some(color => color.id === this.model.color)) {
+			if (this.model.color && !colors.some(color => color.id === this.model.color)) {
 				customColor = this.model.color;
 			}
 			const choices = radios();

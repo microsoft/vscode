@@ -33,7 +33,6 @@ import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../platf
 import { IConfigurationResolverService } from '../../../../services/configurationResolver/common/configurationResolver.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { ITerminalServicesCollection, WorkspaceFolderCwdPair, createNewTerminal, shrinkWorkspaceFolderCwdPairs, getTerminalAppearanceOptions, ITerminalAppearanceCustomization, registerTerminalAppearanceActions, TerminalAppearanceCustomization, TerminalAppearanceMenuModality } from '../../browser/terminalActions.js';
-import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -41,16 +40,10 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
 import { NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { AppearanceCustomization, mixedAppearanceValue } from '../../../../browser/appearanceCustomization/appearanceCustomization.js';
 import { getEditorTabContextMenuAdapter } from '../../../../browser/parts/editor/editorTabContextMenu.js';
-import { ResourceContextKey } from '../../../../common/contextkeys.js';
 import { ITerminalConfigurationService, ITerminalEditingService, ITerminalEditorService, ITerminalGroupService, ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
 import { InstanceContext, withTerminalAppearanceActions } from '../../browser/terminalContextMenu.js';
 import { TerminalEditorInput } from '../../browser/terminalEditorInput.js';
-import { setupTerminalMenus, TerminalContextMenuGroup } from '../../browser/terminalMenus.js';
 import { ITerminalProfileResolverService, ITerminalProfileService, TerminalCommandId } from '../../common/terminal.js';
-
-if (!MenuRegistry.getMenuItems(MenuId.TerminalTabContext).some(item => isIMenuItem(item) && item.command.id === TerminalCommandId.ChangeColorActiveTab)) {
-	setupTerminalMenus();
-}
 
 function makeFakeFolder(name: string, uri: URI): IWorkspaceFolder {
 	return {
@@ -94,20 +87,6 @@ suite('terminalActions', () => {
 			return getTerminalAppearanceOptions(instances, $('div'), 'terminal', 'command', error => { throw error; }, () => { });
 		}
 
-		test('menus place the appearance items before Rename... and explicitly order editing actions', () => {
-			const tabItems = MenuRegistry.getMenuItems(MenuId.TerminalTabContext).filter(isIMenuItem).filter(item => item.group === TerminalContextMenuGroup.Edit);
-			const editorItems = MenuRegistry.getMenuItems(MenuId.EditorTitleContext).filter(isIMenuItem).filter(item => item.command.id.startsWith('workbench.action.terminal.') && item.group === '2_files');
-			deepStrictEqual({
-				tabs: tabItems.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(item => [item.command.id, item.order]),
-				editor: editorItems.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(item => [item.command.id, item.order]),
-				editorScheme: editorItems.every(item => item.when?.serialize().includes(ResourceContextKey.Scheme.isEqualTo(Schemas.vscodeTerminal).serialize())),
-			}, {
-				tabs: [[TerminalCommandId.ChangeColorActiveTab, 1], [TerminalCommandId.ChangeIconActiveTab, 2], [TerminalCommandId.RenameActiveTab, 3], [TerminalCommandId.SizeToContentWidth, 4]],
-				editor: [[TerminalCommandId.ChangeColor, 1], [TerminalCommandId.ChangeIcon, 2], [TerminalCommandId.Rename, 3], [TerminalCommandId.MoveToTerminalPanel, 4], [TerminalCommandId.SizeToContentWidth, 5]],
-				editorScheme: true,
-			});
-		});
-
 		test('the appearance items replace the Change Color... and Change Icon... items in place', () => {
 			const item = (id: string) => store.add(new Action(id));
 			const [color, icon, appearance] = [item('color'), item('icon'), item('appearance')];
@@ -130,7 +109,8 @@ suite('terminalActions', () => {
 		test('an editor tab context menu shows the rows for its clicked terminal and keeps the commands without one', () => {
 			const instantiationService = store.add(new TestInstantiationService());
 			const calls: string[] = [];
-			instantiationService.stub(ITerminalAppearanceCustomization, {
+			const customization: { enabled: boolean; createMenuActions: ITerminalAppearanceCustomization['createMenuActions'] } = {
+				enabled: true,
 				createMenuActions: (instances, focusTarget, entryPoint, anchor) => {
 					calls.push(`${instances.map(instance => instance.instanceId).join()} ${entryPoint} ${focusTarget.className} ${JSON.stringify(anchor)}`);
 					return [store.add(new Action('color')), store.add(new Action('icon'))].map(action => {
@@ -138,7 +118,8 @@ suite('terminalActions', () => {
 						return Object.assign(action, { dispose: () => { calls.push(`dispose ${action.id}`); dispose(); } }) as unknown as MenuContentAction;
 					});
 				}
-			});
+			};
+			instantiationService.stub(ITerminalAppearanceCustomization, customization);
 			store.add(registerTerminalAppearanceActions());
 			const adapter = instantiationService.createInstance(getEditorTabContextMenuAdapter(TerminalEditorInput.ID)!);
 			const editorFor = (instance: ITerminalInstance | undefined) => Object.defineProperty(Object.create(TerminalEditorInput.prototype), 'terminalInstance', { value: instance }) as TerminalEditorInput;
@@ -151,10 +132,13 @@ suite('terminalActions', () => {
 			const keyboard = adapter.adapt({ editor: editorFor(createTerminal(Codicon.tools, undefined, 3)), actions, tab: $('div.tab'), anchor: new StandardMouseEvent(mainWindow, new MouseEvent('contextmenu', { clientX: 10, clientY: 20 })), fromKeyboard: true });
 			keyboard?.dispose();
 			const withoutInstance = adapter.adapt({ editor: editorFor(undefined), actions, tab: $('div.tab'), anchor: $('div.anchor'), fromKeyboard: false });
-			deepStrictEqual({ pointerIds, calls, withoutInstance }, {
+			customization.enabled = false;
+			const withoutAppearanceItems = adapter.adapt({ editor: editorFor(createTerminal(Codicon.tools, undefined, 4)), actions, tab: $('div.tab'), anchor: $('div.anchor'), fromKeyboard: false });
+			deepStrictEqual({ pointerIds, calls, withoutInstance, withoutAppearanceItems }, {
 				pointerIds: ['contributed', '---', 'color', 'icon', TerminalCommandId.Rename],
 				calls: ['2 pointerContext tab undefined', 'dispose color', 'dispose icon', '3 keyboardContext tab {"x":10,"y":20}', 'dispose color', 'dispose icon'],
 				withoutInstance: undefined,
+				withoutAppearanceItems: undefined,
 			});
 		});
 
@@ -176,6 +160,7 @@ suite('terminalActions', () => {
 			instantiationService.stub(ITerminalProfileService, {});
 			instantiationService.stub(ITerminalProfileResolverService, {});
 			instantiationService.stub(ITerminalAppearanceCustomization, {
+				enabled: true,
 				show: (instances, control) => { calls.push({ instances, control }); }
 			});
 			store.add(registerTerminalAppearanceActions());
@@ -191,6 +176,41 @@ suite('terminalActions', () => {
 				{ instances: [clicked], control: 'icon' }, { instances: [clicked], control: 'color' },
 				{ instances: [active, clicked], control: 'icon' }, { instances: [active, clicked], control: 'color' },
 			]);
+		});
+
+		test('without the appearance items, the commands open the Change Icon... and Change Color... quick picks', async () => {
+			const instantiationService = store.add(new TestInstantiationService());
+			const calls: string[] = [];
+			const record = (instance: ITerminalInstance) => Object.assign(instance, {
+				changeIcon: async () => { calls.push(`${instance.instanceId} icon`); return undefined; },
+				changeColor: async () => { calls.push(`${instance.instanceId} color`); return undefined; },
+			});
+			const active = record(createTerminal(Codicon.terminal));
+			const clicked = record(createTerminal(Codicon.tools, undefined, 2));
+			instantiationService.stub(ITerminalService, {
+				activeInstance: active,
+				getInstanceFromResource: resource => resource ? clicked : undefined,
+			});
+			instantiationService.stub(ITerminalConfigurationService, {});
+			// The inline tab's menu acts on the active terminal
+			instantiationService.stub(ITerminalGroupService, { lastAccessedMenu: 'inline-tab' });
+			instantiationService.stub(ITerminalInstanceService, {});
+			instantiationService.stub(ITerminalEditorService, {});
+			instantiationService.stub(ITerminalEditingService, {});
+			instantiationService.stub(ITerminalProfileService, {});
+			instantiationService.stub(ITerminalProfileResolverService, {});
+			instantiationService.stub(ITerminalAppearanceCustomization, {
+				enabled: false,
+				show: () => { calls.push('appearance'); }
+			});
+			store.add(registerTerminalAppearanceActions());
+			for (const id of [TerminalCommandId.ChangeIcon, TerminalCommandId.ChangeColor]) {
+				await instantiationService.invokeFunction(CommandsRegistry.getCommand(id)!.handler, clicked.resource);
+			}
+			for (const id of [TerminalCommandId.ChangeIconActiveTab, TerminalCommandId.ChangeColorActiveTab]) {
+				await instantiationService.invokeFunction(CommandsRegistry.getCommand(id)!.handler);
+			}
+			deepStrictEqual(calls, ['2 icon', '2 color', '1 icon', '1 color']);
 		});
 
 		test('multi-selection exposes mixed values and no name field', () => {

@@ -4,6 +4,18 @@
 
 **[#350096](https://github.com/microsoft/vscode/issues/350096): change an item's color and icon without opening its context menu twice.**
 
+## Availability
+
+Everything below applies only while `workbench.appearanceCustomization.enabled` is `true`. The setting is tagged `experimental`, defaults to `false` and is experiment-controlled (`experiment: { mode: 'auto' }`, which also adds the `onExP` tag), so an experiment treatment `config.workbench.appearanceCustomization.enabled` can turn it on for a targeted audience; a value the user sets wins. It is read each time a menu, panel or keyboard shortcut is evaluated, so a change applies to the next one.
+
+While it is `false`, every entry point keeps its previous behavior:
+
+- Session group and section menus show the separate **Change Icon...** and **Change Color...** quick picks of [sessionGroupAppearancePicker.ts](../../contrib/sessions/browser/views/sessionGroupAppearancePicker.ts), double-click opens the existing group editor, and group rows have no F2 rename or Ctrl+N (Cmd+N on macOS) new-session keybinding. Finishing a group rename does not move focus to the group row.
+- Terminal tab and terminal editor tab menus, the terminal Change Color... and Change Icon... commands, and terminal accessibility help keep the quick picks and their previous wording.
+- The Workspace and Group editors offer the original six colors.
+
+The setting does not change stored values, and rendering does not depend on it: session groups and sections render any stored codicon, emoji, ANSI or hex value, and terminals render the bright ANSI colors, so items customized while it was `true` keep their appearance. A color the eight swatches offer but the original six do not, such as `terminal.ansiBrightRed`, shows as a custom color in the Workspace and Group editors while the setting is `false`.
+
 ## What opens
 
 Right-click the item, or use its keyboard context gesture. By default its existing menu shows one standard submenu item, **Appearance**, in place of the separate Change Color... and Change Icon... commands. With the hidden setting `workbench.appearanceCustomization.layout` set to `separate`, it shows two items instead: **Change Color** and **Change Icon**, in that order. They are ordinary menu rows, with the same height, hover, focus ring and trailing submenu chevron as any other submenu item.
@@ -13,7 +25,7 @@ Right-click the item, or use its keyboard context gesture. By default its existi
 | Combined (default) | `combined` | **Appearance** |
 | Separate | `separate` | **Change Color**, **Change Icon** |
 
-The setting is tagged `experimental` and `advanced`, so the Settings editor shows it only for `@tag:advanced` or a search for its ID. It is read each time a menu or panel opens; a change applies to the next menu.
+The layout setting is tagged `experimental` and `advanced`, so the Settings editor shows it only for `@tag:advanced` or a search for its ID. It is read each time a menu or panel opens; a change applies to the next menu.
 
 Hovering, clicking or pressing Right Arrow or Enter on an item opens its flyout beside the menu:
 
@@ -139,7 +151,7 @@ Localize whole strings with placeholders (`{0}`); never concatenate fragments. U
 | Mixed values | **The selected items use different colors.** / **icons.** | Exposed as flyout descriptions, not hue alone or a hover. |
 | Reset | **Reset to Default** in each flyout | Clears only that property; disabled at its default. Never changes the name or the other property. |
 
-An inset border marks the stored color or icon. Moving the pointer or keyboard focus does not change it. In high contrast, hover uses a dashed outline and keyboard focus a solid outline outside the selection border. The **Reset to Default** rows paint focus like other menu rows: the menu hover fill, plus the menu selection border only where the theme defines one, as in high contrast. Announce mixed states once, not on every movement. Anchor and restore focus in the invoking window, including auxiliary windows. Terminal accessibility help describes the menu items, flyouts, per-property reset and Rename....
+The rounded marker at the target's bottom edge (see [Keyboard](#keyboard)) marks the stored color or icon. Moving the pointer or keyboard focus does not change it. In high contrast, hover uses a dashed outline and keyboard focus a solid outline immediately outside the target. The **Reset to Default** rows paint focus like other menu rows: the menu hover fill, plus the menu selection border only where the theme defines one, as in high contrast. Announce mixed states once, not on every movement. Anchor and restore focus in the invoking window, including auxiliary windows. Terminal accessibility help describes the menu items, flyouts, per-property reset and Rename....
 
 ### Command ID alias map
 
@@ -147,11 +159,11 @@ The terminal prefix below is `workbench.action.terminal.`. Terminal palette entr
 
 | ID(s) | Behavior |
 |---|---|
-| `changeColor`, `changeIcon` | Open the Appearance panel on its own (with `separate`, the Color or Icon panel) for the specified resource or active terminal. Used by the palette and automation; in the terminal editor tab menu their positions are replaced by the appearance items. |
-| `changeColorActiveTab`, `changeIconActiveTab` | `f1: false`. In tab menus their positions are replaced by the appearance items; invoked directly, they open the panel on its own for the selected tabs. |
+| `changeColor`, `changeIcon` | While the setting is `false`, open the previous quick picks. Otherwise open the Appearance panel on its own (with `separate`, the Color or Icon panel) for the specified resource or active terminal. Used by the palette and automation; in the terminal editor tab menu their positions are replaced by the appearance items. |
+| `changeColorActiveTab`, `changeIconActiveTab` | `f1: false`. While the setting is `false`, unchanged. Otherwise, in tab menus their positions are replaced by the appearance items; invoked directly, they open the panel on its own for the selected tabs. |
 | `rename`, `renameActiveTab`, `renameWithArg` | Unchanged: quick-input rename, inline tab rename (F2, or Enter on macOS) and the argument-taking command. |
-| `sessions.renameGroupAction` | Group header **Rename...**; F2 in either Sessions view when a custom group is focused. |
-| `sessionsView.newSessionInGroup` | Group header **New Session**; Ctrl+N (Cmd+N on macOS) in the Agents window when Chat is enabled and a custom group is focused. |
+| `sessions.renameGroupAction` | Group header **Rename...**; while the setting is `true`, also F2 in either Sessions view when a custom group is focused. |
+| `sessionsView.newSessionInGroup` | Group header **New Session**; while the setting is `true`, also Ctrl+N (Cmd+N on macOS) in the Agents window when Chat is enabled and a custom group is focused. |
 
 No Customize command or Customize-specific keybinding is added. The items are list-built actions with IDs `appearanceCustomization.appearance`, `appearanceCustomization.color` and `appearanceCustomization.icon`, not registered commands.
 

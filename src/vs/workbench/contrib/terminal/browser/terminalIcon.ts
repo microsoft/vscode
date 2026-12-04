@@ -38,8 +38,12 @@ export function getColorClass(terminalOrColorKey: ITerminalInstance | IExtension
 	return undefined;
 }
 
-export function getStandardColors(colorTheme: IColorTheme): string[] {
-	return Object.keys(ansiColorMap).filter(colorKey => colorTheme.getColor(colorKey));
+/**
+ * @param includeBright Whether to include the bright ANSI colors, which the appearance items offer but the
+ * Change Color... quick pick doesn't.
+ */
+export function getStandardColors(colorTheme: IColorTheme, includeBright = true): string[] {
+	return Object.keys(ansiColorMap).filter(colorKey => colorTheme.getColor(colorKey) && (includeBright || !colorKey.toLowerCase().includes('bright')));
 }
 
 export function createColorStyleElement(colorTheme: IColorTheme): IDisposable {

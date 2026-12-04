@@ -42,6 +42,7 @@ import { IsPhoneLayoutContext, SessionSupportsDeleteContext, SessionSupportsRena
 import { canStartNewSessionLike, getNewSessionSources, getSessionListChats, getSessionSectionType, GROUPS_SECTION_ID, isAutomationSession, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
 import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext, RENAME_SESSION_GROUP_ACTION_ID, SessionsListFocusedGroupContext } from './sessionsListCommon.js';
 import { getChatCapabilities, IChat, ISession, ISessionWorkspaceConfig, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { AppearanceCustomizationEnabledContext } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
 import { ISessionsListUndoService } from '../sessionsListUndoService.js';
@@ -2095,7 +2096,7 @@ function createSessionsListActions(): DisposableStore {
 				keybinding: {
 					primary: KeyCode.F2,
 					weight: KeybindingWeight.SessionsContrib,
-					when: ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedGroupContext),
+					when: ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedGroupContext, AppearanceCustomizationEnabledContext),
 				},
 			});
 		}
@@ -2120,7 +2121,7 @@ function createSessionsListActions(): DisposableStore {
 					weight: KeybindingWeight.SessionsContrib,
 					// In the sessions list of either window; in a chat's input only in the Agents window
 					when: ContextKeyExpr.or(
-						ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedGroupContext.negate()),
+						ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey, ContextKeyExpr.or(SessionsListFocusedGroupContext.negate(), AppearanceCustomizationEnabledContext.negate())),
 						ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.inChatSession, SessionSupportsRenameContext),
 					),
 				},

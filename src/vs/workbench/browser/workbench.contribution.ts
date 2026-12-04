@@ -852,6 +852,13 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'description': localize('tips.enabled', "When enabled, will show the watermark tips when no editor is open."),
 				agentsWindow: { default: false },
 			},
+			[AppearanceCustomizationSettings.ENABLED]: {
+				type: 'boolean',
+				default: false,
+				tags: ['experimental'],
+				experiment: { mode: 'auto' },
+				description: localize('appearanceCustomization.enabled', "Controls whether context menus of session groups and terminals offer an Appearance item that changes the color and the icon together, in place of their separate color and icon pickers."),
+			},
 			[AppearanceCustomizationSettings.LAYOUT]: {
 				type: 'string',
 				enum: ['combined', 'separate'],

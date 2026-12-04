@@ -41,6 +41,7 @@ import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/ses
 import { INewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { AICustomizationManagementCommands } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { WorkbenchListFocusContextKey } from '../../../../../platform/list/browser/listService.js';
+import { AppearanceCustomizationEnabledContext } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 
 import { SessionsArchiveActionsContribution, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 
@@ -263,7 +264,7 @@ registerAction2(class NewSessionInGroupAction extends Action2 {
 			keybinding: {
 				primary: KeyMod.CtrlCmd | KeyCode.KeyN,
 				weight: KeybindingWeight.SessionsContrib + 1,
-				when: ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled, SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedGroupContext),
+				when: ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled, SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedGroupContext, AppearanceCustomizationEnabledContext),
 			},
 			menu: [SessionGroupToolbarMenuId, Menus.SessionGroupContext].map(id => ({
 				id,

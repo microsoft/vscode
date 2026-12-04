@@ -141,7 +141,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 	EditGroup: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
-		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'rocket', color: 'terminal.ansiBrightMagenta' } }),
+		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'rocket', color: 'terminal.ansiMagenta' } }),
 	}),
 	// Remove Workspace... on a workspace file the user made: deleting it says that it is theirs, and where it is
 	RemoveUsersFile: defineComponentFixture({

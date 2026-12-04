@@ -6,6 +6,7 @@
 import { getPendingSessionActions, IPendingSessionItem, IPendingSessionSection, isPendingSessionItem, matchesPendingSession, PendingSessionRenderer } from './pendingSessions.js';
 import '../media/sessionsList.css';
 import '../media/disclosure.css';
+import { SessionGroupAppearancePicker } from './sessionGroupAppearancePicker.js';
 import { AppearanceCustomization, IAppearanceCustomizationSummary, IAppearanceMenuOptions } from '../../../../browser/appearanceCustomization/appearanceCustomization.js';
 import { findSearchWords, getSessionSearchHint, ISessionSearchDocument, ISessionSearchField, ISessionSearchHint, ISessionSearchMatch, ISessionsListSearchResults, matchSessionSearch, SessionsListFindController, SessionsListSearchQuery, SessionsListSearchTelemetry, SessionSearchFieldKind, toSearchFilterData } from './sessionsListSearch.js';
 import { ISessionRowIndent, SessionRowIndent, SessionsListIndentGuides } from './sessionsListIndentGuides.js';
@@ -81,7 +82,7 @@ import { getMainWindowHost, ISessionHostService, shownChatOf } from '../../../..
 import { getSessionComparisonChat, ISessionComparisonService, SessionComparisonParticipantRole } from '../../common/sessionComparison.js';
 import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { ISessionListModelChangeEvent, ISessionsListModelService, SessionListModelChangeKind, SessionSortEntry } from '../sessionsListModelService.js';
-import { getSessionGroupIdOfSection, getSessionGroupSectionId, ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
+import { getSessionGroupIdOfSection, getSessionGroupSectionId, ISessionGroup, ISessionGroupAppearance, ISessionGroupsService } from '../sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionWorkspaceCssColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { WORKSPACE_SUFFIX } from '../../../../../platform/workspace/common/workspace.js';
@@ -692,6 +693,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	/** The group whose header is currently showing its inline name editor. */
 	private _editingGroupId: string | undefined;
 	private _groupRenderer!: SessionGroupRenderer;
+	private readonly groupAppearancePicker: SessionGroupAppearancePicker;
 	private readonly appearanceCustomization: AppearanceCustomization;
 	private _sectionRenderer!: SessionSectionRenderer;
 	private _dropTargetHeader: ISessionDropTargetHeader | undefined;
@@ -788,6 +790,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this._hideSideChats = sideChatPlacementService.inSidePane;
 		const mainWindowHost = getMainWindowHost(sessionHostService);
 		this._mainWindowShown = derived(this, reader => shownChatOf(mainWindowHost, reader));
+		this.groupAppearancePicker = this._register(instantiationService.createInstance(SessionGroupAppearancePicker));
 		this.appearanceCustomization = this._register(instantiationService.createInstance(AppearanceCustomization));
 		this.filters = this._register(instantiationService.createInstance(SessionsListFilters));
 		// A list that keeps replies and approvals in the current chat does not watch for them
@@ -3673,7 +3676,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this._sessionGroupsService.renameGroup(group.id, trimmed);
 		}
 		this.update();
-		if (restoreListFocus) {
+		if (restoreListFocus && this.appearanceCustomization.enabled) {
 			this.focusGroupRow(group);
 		}
 	}
@@ -3681,7 +3684,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private cancelGroupEdit(group: ISessionGroup): void {
 		this._editingGroupId = undefined;
 		this.update();
-		this.focusGroupRow(group);
+		if (this.appearanceCustomization.enabled) {
+			this.focusGroupRow(group);
+		}
 	}
 
 	private focusGroupRow(group: ISessionGroup): void {
@@ -4837,7 +4842,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 			// A workspace row shows the icon and color of its workspace file, which Edit Workspace changes
 			if (!section.workspace) {
-				groups.push(['4_manage', this.getAppearanceActions(() => {
+				groups.push(['4_manage', this.appearanceCustomization.enabled ? this.getAppearanceActions(() => {
 					const appearance = this._sessionGroupsService.getSectionAppearance(section.id);
 					return {
 						targetLabel: section.label,
@@ -4846,7 +4851,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 						reset: () => this._sessionGroupsService.setSectionAppearance(section.id, { icon: undefined, color: undefined }),
 						resetProperty: property => this._sessionGroupsService.setSectionAppearance(section.id, { [property]: undefined }),
 					};
-				}, anchor, this.environmentService.isSessionsWindow ? 'agentsSection' : 'editorSection', entryPoint)]);
+				}, anchor, this.environmentService.isSessionsWindow ? 'agentsSection' : 'editorSection', entryPoint) : this.getGroupAppearanceActions(
+					this._sessionGroupsService.getSectionAppearance(section.id),
+					icon => this._sessionGroupsService.setSectionIcon(section.id, icon),
+					color => this._sessionGroupsService.setSectionColor(section.id, color),
+				)]);
 			}
 		}
 		// The separate Groups and Workspaces headers offer creating in their toolbars, not their context menus, and Chats holds no groups
@@ -4922,14 +4931,32 @@ export class SessionsList extends Disposable implements ISessionsList {
 		}
 	}
 
+	/** The Change Icon and Change Color quick picks of a header context menu, without the appearance items. */
+	private getGroupAppearanceActions(appearance: ISessionGroupAppearance | undefined, setIcon: (icon: string | undefined) => void, setColor: (color: string | undefined) => void): IAction[] {
+		return [
+			toAction({
+				id: 'sessions.changeGroupIcon',
+				label: localize('changeGroupIcon', "Change Icon..."),
+				run: () => this.groupAppearancePicker.changeIcon(setIcon),
+			}),
+			toAction({
+				id: 'sessions.changeGroupColor',
+				label: localize('changeGroupColor', "Change Color..."),
+				run: () => this.groupAppearancePicker.changeColor(appearance?.color, setColor),
+			}),
+		];
+	}
+
 	private showGroupContextMenu(groupItem: ISessionGroupItem, anchor: ITreeContextMenuEvent<SessionListItem>['anchor'], entryPoint: 'pointerContext' | 'keyboardContext'): void {
 		const comparison = groupItem.comparison;
-		const contextKeyService = this.tree.contextKeyService.createOverlay([
+		const appearanceEnabled = this.appearanceCustomization.enabled;
+		// With the appearance items, the menu shows the keybindings of the focused group, such as Rename's F2
+		const focusedGroupKeys: [string, boolean][] = appearanceEnabled ? [[SessionsListFocusedGroupContext.key, !comparison], [InputFocusedContextKey, false]] : [];
+		const contextKeyService = (appearanceEnabled ? this.tree.contextKeyService : this.contextKeyService).createOverlay([
 			[SessionGroupHasVisibleSessionsContext.key, groupItem.subtreeSessions.length > 0 && comparison?.launching !== true],
 			[SessionGroupIsEmptyContext.key, groupItem.isEmpty],
 			[SessionGroupIsComparisonContext.key, !!comparison],
-			[SessionsListFocusedGroupContext.key, !comparison],
-			[InputFocusedContextKey, false],
+			...focusedGroupKeys,
 		]);
 		const groups: [string, readonly IAction[]][] = [];
 		if (!groupItem.isEmpty) {
@@ -4988,7 +5015,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 			groups.push(['2_organize', organize]);
 		}
-		if (!comparison) {
+		if (!comparison && appearanceEnabled) {
 			const appearanceActions = this.getAppearanceActions(() => {
 				const group = this._sessionGroupsService.getGroup(groupItem.group.id) ?? groupItem.group;
 				return {
@@ -5012,6 +5039,30 @@ export class SessionsList extends Disposable implements ISessionsList {
 					run: () => this.beginRenameGroup(groupItem.group.id),
 				});
 			groups.push(['4_manage', [...appearanceActions, new Separator(), editAction, this.getDeleteGroupAction(groupItem)]]);
+		} else if (!comparison && this.canOpenWorkspaceEditor()) {
+			// The Workspace editor edits a group's name, icon and color together
+			groups.push(['4_manage', [
+				toAction({
+					id: 'sessions.editGroupAction',
+					label: localize('editGroupAction', "Edit Group..."),
+					run: () => this.commandService.executeCommand(EDIT_SESSION_GROUP_COMMAND_ID, groupItem.group.id),
+				}),
+				this.getDeleteGroupAction(groupItem),
+			]]);
+		} else if (!comparison) {
+			groups.push(['4_manage', [
+				...this.getGroupAppearanceActions(
+					groupItem.group,
+					icon => this._sessionGroupsService.setGroupIcon(groupItem.group.id, icon),
+					color => this._sessionGroupsService.setGroupColor(groupItem.group.id, color),
+				),
+				toAction({
+					id: RENAME_SESSION_GROUP_ACTION_ID,
+					label: localize('renameGroupAction', "Rename..."),
+					run: () => this.beginRenameGroup(groupItem.group.id),
+				}),
+				this.getDeleteGroupAction(groupItem),
+			]]);
 		} else {
 			if (this.sessionComparisonService.canRetryJudge(comparison.id)) {
 				groups.push(['navigation', [toAction({
@@ -5027,11 +5078,14 @@ export class SessionsList extends Disposable implements ISessionsList {
 				groups.push(['4_manage', [this.getDeleteGroupAction(groupItem)]]);
 			}
 		}
-		this.showHeaderContextMenu(Menus.SessionGroupContext, contextKeyService, groupItem, groups, anchor);
+		this.showHeaderContextMenu(Menus.SessionGroupContext, contextKeyService, groupItem, groups, anchor, appearanceEnabled);
 	}
 
-	/** Shows a header's contributed context menu with the list's own header actions merged into its groups. */
-	private showHeaderContextMenu(menuId: MenuId, contextKeyService: IContextKeyService, arg: ISessionSection | ISessionGroupItem, groups: readonly (readonly [string, readonly IAction[]])[], anchor: ITreeContextMenuEvent<SessionListItem>['anchor']): void {
+	/**
+	 * Shows a header's contributed context menu with the list's own header actions merged into its groups.
+	 * @param keybindingsInContext Whether to show only keybindings that apply in the menu's context.
+	 */
+	private showHeaderContextMenu(menuId: MenuId, contextKeyService: IContextKeyService, arg: ISessionSection | ISessionGroupItem, groups: readonly (readonly [string, readonly IAction[]])[], anchor: ITreeContextMenuEvent<SessionListItem>['anchor'], keybindingsInContext = false): void {
 		const disposables = new DisposableStore();
 		this._sessionContextMenuDisposables.value = disposables;
 		const menu = disposables.add(this.menuService.createMenu(menuId, contextKeyService));
@@ -5048,7 +5102,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.contextMenuService.showContextMenu({
 			getActions: () => actions,
 			getAnchor: () => anchor,
-			getKeyBinding: action => this.keybindingService.lookupKeybinding(action.id, contextKeyService, menuId === Menus.SessionGroupContext),
+			getKeyBinding: action => keybindingsInContext ? this.keybindingService.lookupKeybinding(action.id, contextKeyService, true) : this.keybindingService.lookupKeybinding(action.id) ?? undefined,
 			onHide: () => {
 				if (this._sessionContextMenuDisposables.value === disposables) {
 					this._sessionContextMenuDisposables.clear();

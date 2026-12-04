@@ -76,9 +76,10 @@ suite('TerminalTabbedView', () => {
 		const styled = (css: string) => ids.filter(id => css.includes(`.${getColorClass(id)}`));
 		assert.deepStrictEqual({
 			palette: getStandardColors(theme),
+			quickPickPalette: getStandardColors(theme, false),
 			tabStyles: styled(getColorStyleContent(theme)),
 			editorStyles: styled(getColorStyleContent(theme, true)),
-		}, { palette: expected, tabStyles: expected, editorStyles: expected });
+		}, { palette: expected, quickPickPalette: expected.filter(id => !id.includes('Bright')), tabStyles: expected, editorStyles: expected });
 	});
 
 	function createTab(instanceId: number): ITerminalInstance {
@@ -228,6 +229,13 @@ suite('TerminalTabbedView', () => {
 	test('Shift+F10 and the ContextMenu key open the context menu of the focused tab once, like a right click', () => {
 		const events: string[] = [];
 		const describeAnchor = (anchor: HTMLElement | StandardMouseEvent | IAnchor | undefined) => isHTMLElement(anchor) ? `row ${anchor.dataset.index}` : anchor instanceof StandardMouseEvent ? 'pointer' : JSON.stringify(anchor);
+		const customization = new class extends mock<ITerminalAppearanceCustomization>() {
+			override enabled = true;
+			override createMenuActions(instances: readonly ITerminalInstance[], _focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): MenuContentAction[] {
+				events.push(`${entryPoint} rows at ${describeAnchor(anchor)} for ${instances.map(instance => instance.instanceId).join()}`);
+				return [];
+			}
+		};
 		const { groupService, list } = createTabbedView(instantiationService => {
 			instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
 				override showContextMenu(delegate: IContextMenuDelegate | IContextMenuMenuDelegate): void {
@@ -235,12 +243,7 @@ suite('TerminalTabbedView', () => {
 					delegate.onHide?.(false);
 				}
 			});
-			instantiationService.stub(ITerminalAppearanceCustomization, new class extends mock<ITerminalAppearanceCustomization>() {
-				override createMenuActions(instances: readonly ITerminalInstance[], _focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): MenuContentAction[] {
-					events.push(`${entryPoint} rows at ${describeAnchor(anchor)} for ${instances.map(instance => instance.instanceId).join()}`);
-					return [];
-				}
-			});
+			instantiationService.stub(ITerminalAppearanceCustomization, customization);
 		});
 		groupService.instances = [1, 2, 3].map(createTab);
 		list.refresh();
@@ -251,18 +254,25 @@ suite('TerminalTabbedView', () => {
 				list.getHTMLElement().dispatchEvent(new KeyboardEvent(type, { key, keyCode, shiftKey, bubbles: true, cancelable: true }));
 			}
 		};
+		const rightClick = () => list.getHTMLElement().querySelector('.monaco-list-row[data-index="1"]')?.dispatchEvent(new MouseEvent('contextmenu', { button: 2, detail: 1, clientX: 10, clientY: 20, bubbles: true, cancelable: true }));
 
 		press('F10', 121, true);
 		press('ContextMenu', 93, false);
-		list.getHTMLElement().querySelector('.monaco-list-row[data-index="1"]')?.dispatchEvent(new MouseEvent('contextmenu', { button: 2, detail: 1, clientX: 10, clientY: 20, bubbles: true, cancelable: true }));
+		rightClick();
 		// Without a focused tab, the keyboard keeps opening no menu
 		list.setFocus([]);
 		press('F10', 121, true);
+		// Without the appearance items, the menu has no rows and the keyboard opens no menu
+		customization.enabled = false;
+		list.setFocus([1]);
+		press('F10', 121, true);
+		rightClick();
 
 		assert.deepStrictEqual(events, [
 			'keyboardContext rows at row 1 for 2,1', 'menu at row 1',
 			'keyboardContext rows at row 1 for 2,1', 'menu at row 1',
 			'pointerContext rows at {"x":10,"y":20} for 2,1', 'menu at pointer',
+			'menu at pointer',
 		]);
 	});
 });

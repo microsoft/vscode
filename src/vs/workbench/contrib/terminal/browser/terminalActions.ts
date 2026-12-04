@@ -39,7 +39,7 @@ import { INotificationService, Severity } from '../../../../platform/notificatio
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IPickOptions, IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { TerminalCapability } from '../../../../platform/terminal/common/capabilities/capabilities.js';
-import { ITerminalProfile, TerminalExitReason, TerminalLocation, TerminalSettingId } from '../../../../platform/terminal/common/terminal.js';
+import { ITerminalProfile, TerminalExitReason, TerminalIcon, TerminalLocation, TerminalSettingId } from '../../../../platform/terminal/common/terminal.js';
 import { createProfileSchemaEnums } from '../../../../platform/terminal/common/terminalProfiles.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
@@ -69,6 +69,7 @@ import { TerminalTabList } from './terminalTabsList.js';
 import { LayoutModeContext, ResourceContextKey } from '../../../common/contextkeys.js';
 import { SeparatorSelectOption } from '../../../../base/browser/ui/selectBox/selectBox.js';
 import { AppearanceCustomization, AppearanceCustomizationControl, AppearanceCustomizationProperty, IAppearanceCustomizationSummary, IAppearanceMenuOptions, mixedAppearanceValue } from '../../../browser/appearanceCustomization/appearanceCustomization.js';
+import { AppearanceCustomizationEnabledContext } from '../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { MenuContentAction } from '../../../../base/browser/ui/menu/menu.js';
 import { APPEARANCE_OTHER_COLORS, APPEARANCE_PRESET_COLORS } from '../../../common/appearanceCustomization/appearanceValue.js';
 import { isEditorCommandsContext } from '../../../common/editor.js';
@@ -109,6 +110,8 @@ export const ITerminalAppearanceCustomization = createDecorator<ITerminalAppeara
 
 export interface ITerminalAppearanceCustomization {
 	readonly _serviceBrand: undefined;
+	/** Whether terminal tabs offer the appearance items; otherwise they keep the Change Color... and Change Icon... quick picks. */
+	readonly enabled: boolean;
 	/** The appearance items (one Appearance item, or Change Color and Change Icon) replacing the Change Color... and Change Icon... items of a terminal tab context menu. The caller disposes them when the menu hides. */
 	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): MenuContentAction[];
 	show(instances: readonly ITerminalInstance[], initialControl?: AppearanceCustomizationControl, fromMenu?: boolean): void;
@@ -126,6 +129,10 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 	) {
 		super();
 		this._customization = this._register(instantiationService.createInstance(AppearanceCustomization));
+	}
+
+	get enabled(): boolean {
+		return this._customization.enabled;
 	}
 
 	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): MenuContentAction[] {
@@ -454,20 +461,29 @@ export function registerTerminalAppearanceActions(): IDisposable {
 		store.add(registerTerminalAction({
 			id, title,
 			precondition: sharedWhenClause.terminalAvailable,
-			run: (c, accessor, args, args2) => {
+			run: async (c, accessor, args, args2) => {
 				const instance = getResourceOrActiveInstance(c, args);
-				if (instance) {
+				const appearanceCustomization = accessor.get(ITerminalAppearanceCustomization);
+				if (!appearanceCustomization.enabled) {
+					await (initialControl === 'icon' ? instance?.changeIcon() : instance?.changeColor());
+				} else if (instance) {
 					// The editor tab context menu passes the clicked tab, which may be inactive
-					accessor.get(ITerminalAppearanceCustomization).show([instance], initialControl, isEditorCommandsContext(args2));
+					appearanceCustomization.show([instance], initialControl, isEditorCommandsContext(args2));
 				}
 			}
 		}));
 		store.add(registerTerminalAction({
 			id: activeTabId, title, f1: false,
-			precondition: sharedWhenClause.terminalAvailable,
-			run: (c, accessor, args, args2) => {
+			// Without the appearance items, the quick picks apply to a single selection
+			precondition: ContextKeyExpr.or(ContextKeyExpr.and(sharedWhenClause.terminalAvailable, AppearanceCustomizationEnabledContext), sharedWhenClause.terminalAvailable_and_singularSelection),
+			run: async (c, accessor, args, args2) => {
+				const appearanceCustomization = accessor.get(ITerminalAppearanceCustomization);
+				if (!appearanceCustomization.enabled) {
+					await (initialControl === 'icon' ? changeSelectedTerminalsIcon(c, accessor, args) : changeSelectedTerminalsColor(c, accessor, args));
+					return;
+				}
 				const instances = getSelectedViewInstances2(accessor, args2 ?? args) ?? getSelectedViewInstances(accessor) ?? (c.groupService.activeInstance ? [c.groupService.activeInstance] : []);
-				accessor.get(ITerminalAppearanceCustomization).show(instances, initialControl);
+				appearanceCustomization.show(instances, initialControl);
 			}
 		}));
 	}
@@ -476,9 +492,40 @@ export function registerTerminalAppearanceActions(): IDisposable {
 	return store;
 }
 
+/** Changes the icon of the selected terminals with the Change Icon... quick pick, without the appearance items. */
+async function changeSelectedTerminalsIcon(c: ITerminalServicesCollection, accessor: ServicesAccessor, args: unknown): Promise<void> {
+	let icon: TerminalIcon | null | undefined;
+	if (c.groupService.lastAccessedMenu === 'inline-tab') {
+		getResourceOrActiveInstance(c, args)?.changeIcon();
+		return;
+	}
+	for (const terminal of getSelectedViewInstances(accessor) ?? []) {
+		icon = await terminal.changeIcon(icon);
+		if (icon === undefined) {
+			break;
+		}
+	}
+}
+
+/** Changes the color of the selected terminals with the Change Color... quick pick, without the appearance items. */
+async function changeSelectedTerminalsColor(c: ITerminalServicesCollection, accessor: ServicesAccessor, args: unknown): Promise<void> {
+	let color: string | undefined;
+	let i = 0;
+	if (c.groupService.lastAccessedMenu === 'inline-tab') {
+		getResourceOrActiveInstance(c, args)?.changeColor();
+		return;
+	}
+	for (const terminal of getSelectedViewInstances(accessor) ?? []) {
+		const skipQuickPick = i !== 0;
+		// Always show the quickpick on the first iteration
+		color = await terminal.changeColor(color, skipQuickPick);
+		i++;
+	}
+}
+
 /**
- * Substitutes the Change Color and Change Icon items for the clicked terminal editor tab. Without an instance the
- * menu keeps the Change Color... and Change Icon... commands.
+ * Substitutes the Change Color and Change Icon items for the clicked terminal editor tab. Without an instance, or
+ * without the appearance items, the menu keeps the Change Color... and Change Icon... commands.
  */
 class TerminalEditorTabContextMenuAdapter implements IEditorTabContextMenuAdapter {
 	constructor(
@@ -487,7 +534,7 @@ class TerminalEditorTabContextMenuAdapter implements IEditorTabContextMenuAdapte
 
 	adapt({ editor, actions, tab, anchor, fromKeyboard }: IEditorTabContextMenuContext): IEditorTabContextMenuActions | undefined {
 		const instance = editor instanceof TerminalEditorInput ? editor.terminalInstance : undefined;
-		if (!instance) {
+		if (!instance || !this._appearanceCustomization.enabled) {
 			return undefined;
 		}
 		const items = this._appearanceCustomization.createMenuActions([instance], tab, fromKeyboard ? 'keyboardContext' : 'pointerContext', isHTMLElement(anchor) ? undefined : { x: anchor.posx, y: anchor.posy });
@@ -1500,7 +1547,7 @@ export function registerTerminalActions() {
 		run: (activeInstance) => activeInstance.setFixedDimensions()
 	});
 
-	registerTerminalAction({
+	registerContextualInstanceAction({
 		id: TerminalCommandId.SizeToContentWidth,
 		title: terminalStrings.toggleSizeToContentWidth,
 		precondition: sharedWhenClause.terminalAvailable_and_opened,
@@ -1509,12 +1556,7 @@ export function registerTerminalActions() {
 			weight: KeybindingWeight.WorkbenchContrib,
 			when: TerminalContextKeys.focus
 		},
-		run: (c, accessor, args, args2) => {
-			const instances = getSelectedViewInstances2(accessor, args2 ?? args) ?? [getResourceOrActiveInstance(c, args)];
-			for (const instance of instances) {
-				instance?.toggleSizeToContentWidth();
-			}
-		}
+		run: (instance) => instance.toggleSizeToContentWidth()
 	});
 
 	registerTerminalAction({

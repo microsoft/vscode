@@ -17,6 +17,7 @@ import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessio
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { createSessionArchiveTour } from '../../../../../workbench/contrib/sessions/browser/tours/sessionArchiveTour.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { AppearanceCustomizationSettings } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsGrouping } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { defineSessionsListFixture, ISessionsListFixture, ISessionsListFixtureGroup, ISessionsListFixtureSession, ISessionsListFixtureState } from './sessionsListFixtureUtils.js';
 import { InboxNotificationPriority, InboxTab } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
@@ -384,7 +385,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
 		interaction: { contextMenu: { workspace: new ExtUri(() => true).getComparisonKey(getTestWorkspaceFile('Agents')) } },
 	}),
-	// A custom group's context menu: Change Color, Change Icon, Edit Group... in place of Rename, and Delete Group
+	// A custom group's context menu: Edit Group... in place of Rename, Change Icon and Change Color
 	SessionsList_SeparateGroupsAndWorkspaces_GroupContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
@@ -995,6 +996,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		view: { height: 520 },
 		frame: { ...CONTEXT_MENU_FRAME, height: 560 },
 		interaction: { contextMenu: { group: 'hotfixes' } },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: true },
 	}, {
 		labels: { kind: 'screenshot' },
 		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then an Appearance item that opens the color and icon flyout, then Rename... and Delete Group.'],

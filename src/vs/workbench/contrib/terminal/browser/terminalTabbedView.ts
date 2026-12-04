@@ -457,7 +457,7 @@ export class TerminalTabbedView extends Disposable {
 		}));
 		// The list consumes Shift+F10 and the ContextMenu key, so no contextmenu event reaches the tab container
 		this._register(this._tabList.onContextMenu(e => {
-			if (dom.isKeyboardEvent(e.browserEvent) && e.element && dom.isHTMLElement(e.anchor)) {
+			if (this._appearanceCustomization.enabled && dom.isKeyboardEvent(e.browserEvent) && e.element && dom.isHTMLElement(e.anchor)) {
 				this._openTabContextMenu(e.anchor, 'keyboardContext');
 			}
 		}));
@@ -495,7 +495,7 @@ export class TerminalTabbedView extends Disposable {
 			selectedInstances.unshift(focusedInstance);
 		}
 
-		const appearanceActions = emptyList ? undefined : this._appearanceCustomization.createMenuActions(selectedInstances, this._tabListDomElement, entryPoint, dom.isHTMLElement(anchor) ? anchor : { x: anchor.clientX, y: anchor.clientY });
+		const appearanceActions = emptyList || !this._appearanceCustomization.enabled ? undefined : this._appearanceCustomization.createMenuActions(selectedInstances, this._tabListDomElement, entryPoint, dom.isHTMLElement(anchor) ? anchor : { x: anchor.clientX, y: anchor.clientY });
 		openContextMenu(dom.getWindow(this._tabContainer), anchor, selectedInstances, emptyList ? this._tabsListEmptyMenu : this._tabsListMenu, this._contextMenuService, emptyList ? this._getTabActions() : undefined, appearanceActions);
 	}
 

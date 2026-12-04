@@ -44,6 +44,14 @@ export class AppearanceCustomization extends Disposable {
 		super();
 	}
 
+	/**
+	 * Whether session groups, sections and terminals offer the appearance items; read when a menu opens. Without it, they
+	 * keep their own Change Icon and Change Color pickers.
+	 */
+	get enabled(): boolean {
+		return this.configurationService.getValue(AppearanceCustomizationSettings.ENABLED) === true;
+	}
+
 	/** Whether menus offer one Appearance item; read when a menu or panel opens. */
 	private get layout(): AppearanceCustomizationLayout {
 		return this.configurationService.getValue(AppearanceCustomizationSettings.LAYOUT) === 'separate' ? 'separate' : 'combined';

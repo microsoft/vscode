@@ -6,6 +6,7 @@
 import { IAnchor } from '../../../base/browser/ui/contextview/contextview.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
+import { ContextKeyExpr } from '../../../platform/contextkey/common/contextkey.js';
 import { AppearanceColorKind, AppearanceIconKind, getAppearanceColorKind, getAppearanceIconKind, IAppearanceColor } from '../../common/appearanceCustomization/appearanceValue.js';
 
 export const mixedAppearanceValue = Symbol('mixedAppearanceValue');
@@ -13,8 +14,12 @@ export type AppearanceCustomizationValue = string | undefined | typeof mixedAppe
 export type AppearanceCustomizationControl = 'name' | 'color' | 'icon';
 
 export const enum AppearanceCustomizationSettings {
+	ENABLED = 'workbench.appearanceCustomization.enabled',
 	LAYOUT = 'workbench.appearanceCustomization.layout',
 }
+
+/** Whether session groups, sections and terminals offer the appearance items, see {@link AppearanceCustomizationSettings.ENABLED}. */
+export const AppearanceCustomizationEnabledContext = ContextKeyExpr.equals(`config.${AppearanceCustomizationSettings.ENABLED}`, true);
 
 /** Whether context menus offer one combined Appearance item or separate Change Color and Change Icon items. */
 export type AppearanceCustomizationLayout = 'combined' | 'separate';

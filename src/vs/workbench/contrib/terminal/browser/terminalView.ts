@@ -35,6 +35,7 @@ import { getColorForSeverity } from './terminalStatusList.js';
 import { getFlatContextMenuActions, MenuEntryActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { DropdownWithPrimaryActionViewItem } from '../../../../platform/actions/browser/dropdownWithPrimaryActionViewItem.js';
 import { DisposableMap, DisposableStore, dispose, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { MenuContentAction } from '../../../../base/browser/ui/menu/menu.js';
 import { URI } from '../../../../base/common/uri.js';
 import { isDark } from '../../../../platform/theme/common/theme.js';
 import { getColorClass, getUriClasses } from './terminalIcon.js';
@@ -551,9 +552,13 @@ class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 	}
 
 	private _openContextMenu(entryPoint: 'pointerContext' | 'keyboardContext' = 'keyboardContext') {
-		this._terminalGroupService.lastAccessedMenu = 'inline-tab';
 		const instance = this._terminalGroupService.activeInstance;
-		const appearanceActions = instance && this.element ? this._appearanceCustomization.createMenuActions([instance], this.element, entryPoint) : undefined;
+		let appearanceActions: MenuContentAction[] | undefined;
+		if (this._appearanceCustomization.enabled) {
+			// The appearance items act on the menu's terminal even when the menu opened by right-click
+			this._terminalGroupService.lastAccessedMenu = 'inline-tab';
+			appearanceActions = instance && this.element ? this._appearanceCustomization.createMenuActions([instance], this.element, entryPoint) : undefined;
+		}
 		const actionRunner = new TerminalContextActionRunner();
 		this._contextMenuService.showContextMenu({
 			actionRunner,
