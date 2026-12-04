@@ -15,6 +15,8 @@ import { SessionType } from '../../common/chatSessionsService.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IActiveChatSessionService } from '../../common/activeChatSessionService.js';
 import '../activeChatSessionService.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { LocalCustomizationHarness } from './localCustomizationHarness.js';
 
 /**
  * Core implementation of the customization harness service.
@@ -23,16 +25,27 @@ import '../activeChatSessionService.js';
  * (e.g. Copilot CLI) are contributed by extensions via the provider API.
  */
 export class CustomizationHarnessService extends CustomizationHarnessServiceBase {
+
+	private readonly _localHarness: LocalCustomizationHarness;
+
 	constructor(
 		@IPromptsService promptsService: IPromptsService,
 		@IActiveChatSessionService activeChatSessionService: IActiveChatSessionService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
+		const localHarness = instantiationService.createInstance(LocalCustomizationHarness);
 		super(
-			[createVSCodeHarnessDescriptor()],
+			[{ ...createVSCodeHarnessDescriptor(), operations: localHarness }],
 			SessionType.Local,
 			promptsService,
 			activeChatSessionService.activeContext,
 		);
+		this._localHarness = localHarness;
+	}
+
+	override dispose(): void {
+		this._localHarness.dispose();
+		super.dispose();
 	}
 
 	override getSessionResourceForHarness(harnessId: string): URI {

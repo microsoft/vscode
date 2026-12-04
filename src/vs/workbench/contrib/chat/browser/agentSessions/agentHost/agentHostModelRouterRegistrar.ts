@@ -27,7 +27,7 @@ import { IUriIdentityService } from '../../../../../../platform/uriIdentity/comm
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
-import { ConnectionModelSourceRegistrar, type IConnectionModelSourceUpdate, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
+import { acceptsModelSourceFormat, ConnectionModelSourceRegistrar, type IConnectionModelSourceUpdate, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
 
 /** Starts the registration ID of a model router that a window registers with agent hosts. */
 const MODEL_ROUTER_MODEL_SOURCE_ID_PREFIX = 'vscode.model-router/';
@@ -113,8 +113,7 @@ function registersModelRouters(kind: AgentHostClientConnectionKind | undefined):
 
 /** Whether an agent of the host takes model routers now: a host whose routers are turned off takes none. */
 function takesModelRouters(connection: IAgentConnection): boolean {
-	const root = connection.rootState.value;
-	return !!root && !(root instanceof Error) && root.agents.some(agent => agent.capabilities?.modelSourceRegistration?.formats.some(info => info.format === MODEL_ROUTER_MODEL_SOURCE_FORMAT));
+	return acceptsModelSourceFormat(connection, MODEL_ROUTER_MODEL_SOURCE_FORMAT);
 }
 
 /** The model routers of this window on one agent host connection. */

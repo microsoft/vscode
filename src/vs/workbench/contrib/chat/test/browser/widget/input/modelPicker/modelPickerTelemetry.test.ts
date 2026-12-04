@@ -33,7 +33,9 @@ import { IUpdateService, StateType } from '../../../../../../../../platform/upda
 import { IUriIdentityService } from '../../../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../../../platform/workspace/common/workspaceTrust.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../../../services/chat/common/chatEntitlementService.js';
+import { IWorkbenchEnvironmentService } from '../../../../../../../services/environment/common/environmentService.js';
 import { TestChatEntitlementService, TestWorkspaceTrustManagementService } from '../../../../../../../test/common/workbenchTestServices.js';
+import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService } from '../../../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { IModelConfigurationAccess, withoutFusionEffortLevel } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
 import { ModelPickerTelemetrySession } from '../../../../../browser/widget/input/modelPicker/modelPickerTelemetry.js';
 import { ModelPickerWidget } from '../../../../../browser/widget/input/modelPicker/modelPickerWidget.js';
@@ -86,7 +88,7 @@ suite('ModelPickerTelemetry', () => {
 		},
 	});
 
-	function createPicker(selectedModel = model, beforeSave?: (id: string) => Promise<void>, models = [autoModel, model, fastModel, otherModel, thirdPartyModel], entitlement = ChatEntitlement.Pro, supportsProgrammaticSelection = true, showAutoModel = true, controlManifest: IModelsControlManifest = { free: {}, paid: {} }, presentsConfiguration = true, presentConfiguration = (access: IModelConfigurationAccess) => access) {
+	function createPicker(selectedModel = model, beforeSave?: (id: string) => Promise<void>, models = [autoModel, model, fastModel, otherModel, thirdPartyModel], entitlement = ChatEntitlement.Pro, supportsProgrammaticSelection = true, showAutoModel = true, controlManifest: IModelsControlManifest = { free: {}, paid: {} }, presentsConfiguration = true, presentConfiguration = (access: IModelConfigurationAccess) => access, addModelsSessionType?: string) {
 		const instantiationService = store.add(new TestInstantiationService());
 		const events: { name: string; data: unknown }[] = [];
 		const pickerEvents: { name: string; data: unknown }[] = [];
@@ -104,6 +106,7 @@ suite('ModelPickerTelemetry', () => {
 		let trustRequests = 0;
 		let renderWelcome: () => HTMLElement | undefined = () => assert.fail('Tabbed picker has not opened');
 		let tabBarActionIds: string[] = [];
+		let addModelsDisabledReason: string | undefined;
 		let listLabels: (string | undefined)[] = [];
 		const configurationAccess: IModelConfigurationAccess = {
 			getModelConfiguration: id => configurations.get(id),
@@ -196,6 +199,7 @@ suite('ModelPickerTelemetry', () => {
 				contextViewLayer = options.contextViewLayer;
 				let activeTab = options.initialTab;
 				tabBarActionIds = options.tabBarActions?.map(action => action.id) ?? [];
+				addModelsDisabledReason = options.tabBarActions?.find(action => action.id === 'addProvider')?.disabledReason;
 				renderWelcome = () => {
 					const body = dom.$('div');
 					const rendered = options.renderEmpty?.(body, activeTab);
@@ -317,6 +321,9 @@ suite('ModelPickerTelemetry', () => {
 		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
 		const configurationService = new TestConfigurationService();
 		instantiationService.stub(IConfigurationService, configurationService);
+		const modelSourceStatus = store.add(new AgentHostModelSourceStatusService());
+		instantiationService.stub(IAgentHostModelSourceStatusService, modelSourceStatus);
+		instantiationService.stub(IWorkbenchEnvironmentService, {});
 
 		const picker = store.add(instantiationService.createInstance(ModelPickerWidget, {
 			currentModel: constObservable(selectedModel),
@@ -326,8 +333,9 @@ suite('ModelPickerTelemetry', () => {
 			getChatSessionId: () => 'session-1',
 			getAgentSessionId: () => 'owner-1',
 			getProvider: () => 'copilotcli',
+			getSessionType: addModelsSessionType ? () => addModelsSessionType : undefined,
 			getPresentationOptions: () => ({
-				showManageModelsAction: false, showUnavailableFeatured: true,
+				showManageModelsAction: !!addModelsSessionType, showUnavailableFeatured: true,
 				showAutoModel, showModelIcon: false,
 			}),
 			modelConfiguration: presentConfiguration(configurationAccess),
@@ -342,6 +350,10 @@ suite('ModelPickerTelemetry', () => {
 			get tabbedShows() { return tabbedShows; },
 			get trustRequests() { return trustRequests; },
 			get tabBarActionIds() { return tabBarActionIds; },
+			get addModelsDisabledReason() { return addModelsDisabledReason; },
+			/** The agent hosts, by connection authority, that would call BYOK models directly. */
+			setServable: (...authorities: string[]) => modelSourceStatus.setServedModels(new Set(), new Set(), new Set(authorities)),
+			reopen: () => picker.show(container),
 			get listLabels() { return listLabels; },
 			setTrusted: (trusted: boolean) => workspaceTrustManagementService.setWorkspaceTrust(trusted),
 			/** The welcome shown in place of the active tab's list, as its title, message, and action. */
@@ -868,6 +880,24 @@ suite('ModelPickerTelemetry', () => {
 			managedSupportUrl = 'https://example.com/other-help';
 			result.fireManagedSettingsChange();
 			assert.deepStrictEqual({ afterUnrelatedChange, afterUrlChange: result.visible }, { afterUnrelatedChange: true, afterUrlChange: false });
+		});
+
+		test('closes when models can now be added, so reopening enables Add Models', () => {
+			const result = createPicker(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'remote-host-copilotcli');
+			const whenOpened = { visible: result.visible, disabledReason: result.addModelsDisabledReason };
+			// Another host starting to call BYOK models directly changes nothing for this session.
+			result.setServable('other-host');
+			const afterOtherHost = result.visible;
+			// The session's host advertises its agents after the picker opened.
+			result.setServable('host');
+			const afterHost = result.visible;
+			result.reopen();
+			assert.deepStrictEqual({ whenOpened, afterOtherHost, afterHost, reopened: { visible: result.visible, disabledReason: result.addModelsDisabledReason } }, {
+				whenOpened: { visible: true, disabledReason: 'BYOK models aren\'t supported in remote Copilot sessions' },
+				afterOtherHost: true,
+				afterHost: false,
+				reopened: { visible: true, disabledReason: undefined },
+			});
 		});
 
 		test('reports the open, the change, and the close of one picker session', () => {
