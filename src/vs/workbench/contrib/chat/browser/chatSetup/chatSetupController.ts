@@ -33,8 +33,8 @@ import { IExtensionsWorkbenchService } from '../../../extensions/common/extensio
 import { ChatEntitlement, ChatEntitlementContext, ChatEntitlementRequests, isProUser } from '../../../../services/chat/common/chatEntitlementService.js';
 import { CHAT_OPEN_ACTION_ID } from '../actions/chatActions.js';
 import { ChatViewContainerId, ChatViewId } from '../chat.js';
-import { ChatSetupAnonymous, ChatSetupError, ChatSetupStep, ChatSetupResultValue, InstallChatEvent, InstallChatClassification, refreshTokens, maybeEnableAuthExtension } from './chatSetup.js';
-import { IDefaultAccount, MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID } from '../../../../../base/common/defaultAccount.js';
+import { ChatSetupAnonymous, ChatSetupError, ChatSetupStep, ChatSetupResultValue, IChatSetupCopilotService, IChatSetupRunOptions, InstallChatEvent, InstallChatClassification, refreshTokens, maybeEnableAuthExtension } from './chatSetup.js';
+import { CopilotServiceKind, IDefaultAccount, MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID } from '../../../../../base/common/defaultAccount.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { addGitHubEnterpriseUri, getConfiguredGitHubEnterpriseUris, GheParseResultKind, gitHubEnterpriseUrisSetting, isValidGitHubEnterpriseUri, parseGheInstanceInput } from '../../../../services/accounts/common/githubEnterprise.js';
@@ -62,13 +62,27 @@ class MicrosoftSetupError extends Error {
 	}
 }
 
-export interface IChatSetupControllerOptions {
+/** How a setup ended: its {@link ChatSetupResultValue}, or the Copilot services to choose from for a caller that asks itself. */
+export type ChatSetupControllerResult = ChatSetupResultValue | readonly IChatSetupCopilotService[];
+
+export interface IChatSetupControllerOptions extends Pick<IChatSetupRunOptions, 'returnCopilotServices' | 'copilotService'> {
 	readonly forceSignIn?: boolean;
 	readonly useSocialProvider?: string;
 	readonly useEnterpriseProvider?: boolean;
 	readonly additionalScopes?: readonly string[];
 	readonly forceAnonymous?: ChatSetupAnonymous;
 	readonly cancellationToken?: CancellationToken;
+}
+
+/** GitHub Copilot, the default service, comes first: in the dialog and for a caller that asks itself. */
+const gitHubCopilotFirst = reverseOrder(compareBy((resource: ProtectedResourceMetadata) => copilotServiceForResource(resource.resource) === 'github', booleanComparator));
+
+/** The offered services for a caller that asks itself, when there is more than one and it named none. */
+function copilotServicesToReturn(offered: readonly ProtectedResourceMetadata[], options: IChatSetupControllerOptions): readonly IChatSetupCopilotService[] | undefined {
+	if (!options.returnCopilotServices || options.copilotService || offered.length < 2) {
+		return undefined;
+	}
+	return offered.map(resource => ({ service: copilotServiceForResource(resource.resource)!, label: resource.resource_name ?? resource.resource }));
 }
 
 export class ChatSetupController extends Disposable {
@@ -116,7 +130,7 @@ export class ChatSetupController extends Disposable {
 		this._onDidChange.fire();
 	}
 
-	async setup(options: IChatSetupControllerOptions = {}): Promise<ChatSetupResultValue> {
+	async setup(options: IChatSetupControllerOptions = {}): Promise<ChatSetupControllerResult> {
 		const watch = new StopWatch(false);
 		const title = localize('setupChatProgress', "Getting chat ready...");
 		const store = new DisposableStore();
@@ -138,7 +152,7 @@ export class ChatSetupController extends Disposable {
 		}
 	}
 
-	private async doSetup(options: IChatSetupControllerOptions, watch: StopWatch): Promise<ChatSetupResultValue> {
+	private async doSetup(options: IChatSetupControllerOptions, watch: StopWatch): Promise<ChatSetupControllerResult> {
 		if (options.cancellationToken?.isCancellationRequested) {
 			return undefined;
 		}
@@ -201,12 +215,12 @@ export class ChatSetupController extends Disposable {
 		return success;
 	}
 
-	private async setupMicrosoftAccount(options: IChatSetupControllerOptions): Promise<ChatSetupResultValue> {
+	private async setupMicrosoftAccount(options: IChatSetupControllerOptions): Promise<ChatSetupControllerResult> {
 		const token = options.cancellationToken ?? CancellationToken.None;
 		try {
 			while (!token.isCancellationRequested) {
 				try {
-					return await this.doMicrosoftAccountSetup(token);
+					return await this.doMicrosoftAccountSetup(token, options);
 				} catch (error) {
 					if (isCancellationError(error) || token.isCancellationRequested) {
 						await this.clearMicrosoftSetup(error);
@@ -272,7 +286,7 @@ export class ChatSetupController extends Disposable {
 		return confirmed;
 	}
 
-	private async doMicrosoftAccountSetup(token: CancellationToken): Promise<ChatSetupResultValue> {
+	private async doMicrosoftAccountSetup(token: CancellationToken, options: IChatSetupControllerOptions): Promise<ChatSetupControllerResult> {
 		this.setStep(ChatSetupStep.SigningIn);
 		const store = new DisposableStore();
 		const cancellation = store.add(new CancellationTokenSource(token));
@@ -366,8 +380,12 @@ export class ChatSetupController extends Disposable {
 				if (!updated) {
 					throw new Error(localize('copilotDiscoveryIncomplete', "Copilot service availability could not be confirmed. Your Microsoft sign-in has been retained."));
 				}
-				const offered = offeredServices(currentResources());
-				const choice = offered.length === 1 ? offered[0] : await this.chooseCopilotService(offered, cancellation.token);
+				const offered = offeredServices(currentResources()).sort(gitHubCopilotFirst);
+				const returned = copilotServicesToReturn(offered, options);
+				if (returned) {
+					return returned;
+				}
+				const choice = await this.chooseCopilotService(offered, options.copilotService, cancellation.token);
 				if (!choice) {
 					return undefined;
 				}
@@ -483,14 +501,24 @@ export class ChatSetupController extends Disposable {
 		return credential;
 	}
 
-	private async chooseCopilotService(resources: readonly ProtectedResourceMetadata[], token: CancellationToken): Promise<ProtectedResourceMetadata | undefined> {
-		// Stacked, the buttons keep this order on every platform, the two services together; the first is the default one.
-		const gitHubFirst = [...resources].sort(reverseOrder(compareBy(resource => copilotServiceForResource(resource.resource) === 'github', booleanComparator)));
+	/** The Copilot service to set up: the named one, the only one offered, or the answer to a dialog. */
+	private async chooseCopilotService(resources: readonly ProtectedResourceMetadata[], named: CopilotServiceKind | undefined, token: CancellationToken): Promise<ProtectedResourceMetadata | undefined> {
+		if (named) {
+			const resource = resources.find(resource => copilotServiceForResource(resource.resource) === named);
+			if (!resource) {
+				throw new Error(localize('copilotResourceNotOffered', "The selected Copilot service is no longer offered by the agent host."));
+			}
+			return resource;
+		}
+		if (resources.length === 1) {
+			return resources[0];
+		}
+		// Stacked, the buttons keep the order given on every platform, the two services together; the first is the default one.
 		const { result } = await this.dialogService.prompt<ProtectedResourceMetadata>({
 			type: 'none',
 			message: localize('chooseCopilotService', "Choose a Copilot Service"),
 			detail: localize('chooseCopilotServiceDetail', "Your Microsoft account can use more than one Copilot service."),
-			buttons: gitHubFirst.map(resource => ({ label: resource.resource_name ?? resource.resource, run: () => resource })),
+			buttons: resources.map(resource => ({ label: resource.resource_name ?? resource.resource, run: () => resource })),
 			cancelButton: true,
 			// The layout of the sign-in dialog shown just before: an icon on top and stacked buttons.
 			custom: { icon: Codicon.copilotLarge, alignment: 'vertical' },
@@ -635,7 +663,7 @@ export class ChatSetupController extends Disposable {
 		}, ChatViewId);
 	}
 
-	async setupWithProvider(options: IChatSetupControllerOptions): Promise<ChatSetupResultValue> {
+	async setupWithProvider(options: IChatSetupControllerOptions): Promise<ChatSetupControllerResult> {
 		if (options.cancellationToken?.isCancellationRequested) {
 			return undefined;
 		}
