@@ -9,6 +9,7 @@ import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, derived, IObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { isWindows } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -579,6 +580,35 @@ suite('ManagePluginMarketplacesAction', () => {
 			notifications: [[Severity.Info, 'Plugin marketplaces aren\'t available for this session\'s agent.']],
 			inputs: [],
 			commands: [],
+		});
+	});
+
+	test('issue #347836: passes the path of a local marketplace to the harness as a file URI', async () => {
+		const operations = new TestMarketplaceOperations();
+		const fixture = createFixture(operations);
+		const folder = URI.file(isWindows ? 'C:\\work\\my-marketplace' : '/work/my-marketplace');
+		fixture.quickInputService.inputValue = ` ${folder.fsPath} `;
+
+		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
+
+		assert.deepStrictEqual(operations.adds, [folder.toString()]);
+	});
+
+	test('issue #347836: reports the path of a configured local marketplace as already configured', async () => {
+		const folder = URI.file(isWindows ? 'C:\\work\\my-marketplace' : '/work/my-marketplace');
+		const operations = new TestMarketplaceOperations([folder.toString()]);
+		const fixture = createFixture(operations);
+		fixture.quickInputService.inputChangeValues.push(folder.fsPath);
+		fixture.quickInputService.inputValue = 'github/awesome-copilot#marketplace';
+
+		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
+
+		assert.deepStrictEqual({
+			firstValidation: fixture.quickInputService.inputValidationSnapshots[0],
+			adds: operations.adds,
+		}, {
+			firstValidation: { phase: 'change', value: folder.fsPath, message: 'This marketplace is already configured.', severity: Severity.Error },
+			adds: ['github/awesome-copilot#marketplace'],
 		});
 	});
 
