@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
-import { Event } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
@@ -73,6 +73,7 @@ interface IReportedSessionItem {
 export class AgentHostSessionListController extends Disposable implements IChatSessionItemController {
 
 	readonly onDidChangeChatSessionItems: Event<IChatSessionItemsDelta>;
+	private readonly _onDidChangeIcon = this._register(new Emitter<IChatSessionItemsDelta>());
 
 	private readonly _chatMoves = this._register(new AgentHostChatMoveTracker<{ readonly resource: URI }>());
 	/** Fires when a chat of this provider's sessions moved to another of them; resources are chat session resources. */
@@ -92,7 +93,7 @@ export class AgentHostSessionListController extends Disposable implements IChatS
 		private readonly _connectionAuthority: string,
 		private readonly _useSessionTitleForDefaultChat: boolean,
 		/** Icon of the sessions. Defaults to their session type's. */
-		private readonly _icon: ThemeIcon | undefined,
+		private _icon: ThemeIcon | undefined,
 		@IAgentHostUntitledProvisionalSessionService private readonly _provisional: IAgentHostUntitledProvisionalSessionService,
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IAgentHostNewSessionFolderService private readonly _newSessionFolderService: IAgentHostNewSessionFolderService,
@@ -130,11 +131,25 @@ export class AgentHostSessionListController extends Disposable implements IChatS
 			}
 		}));
 
-		this.onDidChangeChatSessionItems = Event.filter(
-			Event.map(this._sessionListStore.onDidChangeSessions, delta => this._projectDelta(delta), this._store),
-			(delta: IChatSessionItemsDelta | undefined): delta is IChatSessionItemsDelta => delta !== undefined,
-			this._store,
+		this.onDidChangeChatSessionItems = Event.any(
+			Event.filter(
+				Event.map(this._sessionListStore.onDidChangeSessions, delta => this._projectDelta(delta), this._store),
+				(delta: IChatSessionItemsDelta | undefined): delta is IChatSessionItemsDelta => delta !== undefined,
+				this._store,
+			),
+			this._onDidChangeIcon.event,
 		);
+	}
+
+	setIcon(icon: ThemeIcon | undefined): void {
+		if (this._icon?.id === icon?.id) {
+			return;
+		}
+		this._icon = icon;
+		const delta = this._projectDelta({ addedOrUpdated: this._sessionListStore.getSessions(this._provider) });
+		if (delta) {
+			this._onDidChangeIcon.fire(delta);
+		}
 	}
 
 	get items(): readonly IChatSessionItem[] {

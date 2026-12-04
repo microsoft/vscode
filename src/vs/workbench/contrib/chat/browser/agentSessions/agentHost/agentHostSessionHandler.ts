@@ -1511,6 +1511,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private readonly _lifetime = new CancellationTokenSource();
 	private readonly _turnStopWatches = new Map<string, StopWatch>();
 	private readonly _config: IAgentHostSessionHandlerConfig;
+	private _iconOverride: ThemeIcon | undefined;
 	private readonly _canvases: { readonly provider: AgentHostCanvasCollection; readonly available: IObservable<boolean> } | undefined;
 
 	/** Active session subscriptions, keyed by backend session URI string. */
@@ -1628,6 +1629,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	) {
 		super();
 		this._config = config;
+		this._iconOverride = config.icon;
 		const workingSetEnabled = observableConfigValue(ChatConfiguration.EditorWorkingSetEnabled, false, this._configurationService);
 		const reviewEnabled = derived(reader => workingSetEnabled.read(reader) && reviewPreferences.keepUndoEnabled.read(reader));
 		this._register(autorun(reader => {
@@ -2276,7 +2278,15 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	// ---- Agent registration -------------------------------------------------
 
 	private get _icon(): ThemeIcon {
-		return this._config.icon ?? getAgentSessionProviderIcon(this._config.sessionType);
+		return this._iconOverride ?? getAgentSessionProviderIcon(this._config.sessionType);
+	}
+
+	updatePresentation(icon: ThemeIcon | undefined, hideResponseIdentity: boolean): void {
+		this._iconOverride = icon;
+		this._chatAgentService.updateAgent(this._config.agentId, {
+			themeIcon: this._icon,
+			hideResponseIdentity: hideResponseIdentity || undefined,
+		});
 	}
 
 	private _registerAgent(): void {
