@@ -32,9 +32,12 @@ export function stepMarkdownEditorZoomDelta(configured: number, currentDelta: nu
 	return next === current ? currentDelta : next - configured;
 }
 
-const editorConfiguration = z.object({
+export const markdownMathMacros = z.record(z.string(), z.string());
+export const editorConfiguration = z.object({
 	highlightActiveBlock: z.boolean(),
 	renderWhitespace: z.boolean(),
+	mathEnabled: z.boolean(),
+	mathMacros: markdownMathMacros,
 	/** The line break the document uses, which the editor should insert. */
 	lineBreak: z.enum(['\n', '\r\n']),
 	zoomPercent: z.number(),
