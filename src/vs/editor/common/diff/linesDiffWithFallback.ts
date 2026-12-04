@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { onUnexpectedError } from '../../../base/common/errors.js';
+import { StopWatch } from '../../../base/common/stopwatch.js';
 import type { DiffAlgorithmName } from '../services/editorWorker.js';
 import { DiffBackend, DiffFallbackReason } from './documentDiffProvider.js';
 import { ILinesDiffComputer, ILinesDiffComputerOptions, LinesDiff } from './linesDiffComputer.js';
@@ -63,13 +64,22 @@ export async function resolveLinesDiffComputerWithFallback(
 			return { result, validity: verifyDiff(result), fallback: 'load', backend: 'builtin' };
 		}
 
+		const stopWatch = StopWatch.create();
 		let fallback: DiffFallbackReason | undefined = loaded[0].backend === requested[0] ? undefined : 'load';
 		for (let i = 0; ; i++) {
 			const { backend, computer } = loaded[i];
 			const isLast = i === loaded.length - 1;
+			// A fallback only gets the time that the previous backends left (0 means no limit).
+			const remainingMs = options.maxComputationTimeMs - stopWatch.elapsed();
+			const outOfTime = i > 0 && options.maxComputationTimeMs !== 0 && remainingMs <= 0;
+			const backendOptions = i === 0 || options.maxComputationTimeMs === 0 ? options : { ...options, maxComputationTimeMs: Math.max(1, remainingMs) };
 			let result: LinesDiff;
 			try {
-				result = computer.computeDiff(originalLines, modifiedLines, options);
+				result = computer.computeDiff(originalLines, modifiedLines, backendOptions);
+				if (outOfTime && !result.hitTimeout) {
+					// The previous backends used up the time, even if this one finished immediately.
+					result = new LinesDiff(result.changes, result.moves, true);
+				}
 			} catch (e) {
 				if (isLast) {
 					throw e;

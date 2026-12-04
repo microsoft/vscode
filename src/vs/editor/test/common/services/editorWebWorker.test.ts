@@ -146,6 +146,30 @@ suite('EditorWebWorker', () => {
 			await assert.rejects(run('advanced', { wasm: 'throws', ts: 'throws' }, false), /ts failed/);
 		});
 
+		test('the fallback only gets the time that the previous backend left', async () => {
+			const budgets: number[] = [];
+			const computeDiff = await resolveLinesDiffComputerWithFallback('advanced', backend => ({
+				computeDiff: (_original, _modified, backendOptions) => {
+					if (backend === 'wasm') {
+						const start = Date.now();
+						while (Date.now() - start < 50) { }
+						return invalidDiff;
+					}
+					budgets.push(backendOptions.maxComputationTimeMs);
+					return validDiff;
+				}
+			}));
+			const hitTimeout = [1000, 0, 10].map(maxComputationTimeMs => computeDiff(original, modified, { ...options, maxComputationTimeMs }, true).result.hitTimeout);
+			assert.deepStrictEqual({
+				budgets: budgets.map(b => b === 0 ? 'no limit' : 0 < b && b < 1000 ? 'remaining time' : b),
+				hitTimeout,
+			}, {
+				budgets: ['remaining time', 'no limit', 'remaining time'],
+				// wasm used up the 10 ms already.
+				hitTimeout: [false, false, true],
+			});
+		});
+
 		test('diffs the model state after the backend has loaded', async () => {
 			let finishLoading!: () => void;
 			const loaded = new Promise<void>(resolve => finishLoading = resolve);
