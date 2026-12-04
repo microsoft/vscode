@@ -411,14 +411,17 @@ function groupKey(vendor: string, group: string): string {
  * source only when the user removes it from the configuration.
  *
  * A remote agent host is used only after the user allows it, and only with
- * endpoints it can reach the same way this machine does. Relayed connections are
- * never used, since a relay could read the keys.
+ * endpoints it can reach the same way this machine does. A relayed connection
+ * is used only when it seals each key to the host's own key, verified apart
+ * from the relay, so that the relay never reads the keys.
  */
 export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.agentHostModelSourceRegistrar';
 
 	private readonly _connections = this._register(new DisposableMap<IAgentConnection, ByokConnectionModelSourceRegistrar>());
+	/** For each relayed connection, a listener that updates it when it can or can no longer seal model source keys. */
+	private readonly _relayCapabilities = this._register(new DisposableMap<IAgentConnection>());
 	private readonly _prompted = new Set<string>();
 	private _sources: readonly IByokModelSource[] = [];
 	private _configurationReady = false;
@@ -553,11 +556,21 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 				this._connections.deleteAndDispose(connection);
 			}
 		}
+		for (const connection of [...this._relayCapabilities.keys()]) {
+			if (!live.has(connection)) {
+				this._relayCapabilities.deleteAndDispose(connection);
+			}
+		}
 		const allowed = areByokModelSourcesAllowed(this._configurationService, this._chatEntitlementService);
 		for (const [connection, info] of live) {
 			const kind = connection.clientConnectionKind;
-			// A relay sees what passes through it, and an unknown connection may be one.
-			if (kind === AgentHostClientConnectionKind.WebPubSub || kind === AgentHostClientConnectionKind.MissionControl || kind === AgentHostClientConnectionKind.Unknown) {
+			const relayed = kind === AgentHostClientConnectionKind.WebPubSub || kind === AgentHostClientConnectionKind.MissionControl;
+			if (relayed) {
+				this._watchRelayCapability(connection);
+			}
+			// A relay sees what passes through it unless the key is sealed, and an unknown connection may be one.
+			if (kind === AgentHostClientConnectionKind.Unknown || (relayed && connection.canAuthenticateModelSources?.() !== true)) {
+				this._connections.deleteAndDispose(connection);
 				continue;
 			}
 			let registrar = this._connections.get(connection);
@@ -584,6 +597,20 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			});
 		}
 		this._publishServedModels();
+	}
+
+	/** Updates the registrations when the connection's host advertises, or stops advertising, a model source key this window can seal to. */
+	private _watchRelayCapability(connection: IAgentConnection): void {
+		if (this._relayCapabilities.has(connection)) {
+			return;
+		}
+		let capable = connection.canAuthenticateModelSources?.() === true;
+		this._relayCapabilities.set(connection, connection.rootState.onDidChange(() => {
+			if ((connection.canAuthenticateModelSources?.() === true) !== capable) {
+				capable = !capable;
+				this._updateConnections();
+			}
+		}));
 	}
 
 	/**
