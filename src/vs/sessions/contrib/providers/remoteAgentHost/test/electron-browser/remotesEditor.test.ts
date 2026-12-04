@@ -304,14 +304,15 @@ suite('RemotesEditor', () => {
 				commands: commands.length,
 			};
 			const heights = [section.offsetHeight];
+			const alerts = recordAlerts();
 			option(container, 'devTunnel').click();
 			await timeout(0);
-			const starting = read(container);
+			const starting = { ...read(container), alerts: alerts() };
 			heights.push(section.offsetHeight);
 			await release.complete();
 			await timeout(0);
 			heights.push(section.offsetHeight);
-			assert.deepStrictEqual({ before, starting, after: read(container), steadyHeight: heights.every(height => height === heights[0]), commands, accessible: editor.getAccessibilityContent().split('\n\n')[0] }, {
+			assert.deepStrictEqual({ before, starting, after: { ...read(container), alerts: alerts() }, steadyHeight: heights.every(height => height === heights[0]), commands, accessible: editor.getAccessibilityContent().split('\n\n')[0] }, {
 				before: {
 					selected: 'off',
 					states: ['', '', ''],
@@ -332,12 +333,14 @@ suite('RemotesEditor', () => {
 					states: ['', '', 'Starting...'],
 					status: '',
 					actions: undefined,
+					alerts: ['Starting sharing via Dev Tunnel...'],
 				},
 				after: {
 					selected: 'devTunnel',
 					states: ['', '', 'Sharing'],
 					status: 'Remote Tunnel Access is enabled via tunnel \'my-workstation\'. To connect, sign in with the same account on another device and choose this computer.',
 					actions: undefined,
+					alerts: ['Remote Tunnel Access is enabled via tunnel \'my-workstation\'. To connect, sign in with the same account on another device and choose this computer.'],
 				},
 				steadyHeight: true,
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
@@ -384,7 +387,7 @@ suite('RemotesEditor', () => {
 				...read(container),
 				sameHeight: status.getBoundingClientRect().height === statusHeight,
 				describesOptions: container.querySelector('.remotes-this-computer-options')?.getAttribute('aria-describedby')?.split(' ').includes(status.id),
-				// The notification reports the failure.
+				// The notification reports the failure, so the start remains the latest announcement.
 				alerts: alerts(),
 			};
 			statusLink(container, 0).click();
@@ -402,7 +405,7 @@ suite('RemotesEditor', () => {
 				actions: ['Show Output'],
 			};
 			assert.deepStrictEqual({ failed, retried, recovered: read(container), commands, errors: errors.length }, {
-				failed: { ...failedState, sameHeight: true, describesOptions: true, alerts: [] },
+				failed: { ...failedState, sameHeight: true, describesOptions: true, alerts: ['Starting sharing via Dev Tunnel...'] },
 				retried: failedState,
 				recovered: {
 					selected: 'devTunnel',

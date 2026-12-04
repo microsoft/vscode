@@ -168,7 +168,7 @@ export class ThisComputerSection extends Disposable {
 		this.status = dom.append(this.domNode, dom.$('p.remotes-this-computer-status', { id: generateUuid() }));
 		this.statusIcon = dom.append(this.status, dom.$('span.remotes-this-computer-status-icon', { 'aria-hidden': 'true' }));
 		this.statusText = dom.append(this.status, dom.$('span.remotes-this-computer-status-text'));
-		this._register(hoverService.setupDelayedHover(this.statusText, () => ({ content: this.statusHover })));
+		this._register(hoverService.setupDelayedHover(this.statusText, () => ({ content: this.statusHover, style: HoverStyle.Pointer })));
 		// Choosing the failed option again retries it, so the line only links to the Dev Tunnel output, the one log dedicated to sharing.
 		this.failureActions = dom.append(this.status, dom.$('span.remotes-this-computer-status-actions'));
 		this._register(instantiationService.createInstance(Link, this.failureActions, {
@@ -311,17 +311,30 @@ export class ThisComputerSection extends Disposable {
 		}
 		this.statusIcon.hidden = !icon;
 		this.statusText.textContent = text;
+		// Focusable while it has text, so keyboard users can reach the full explanation with Show Hover.
+		if (text) {
+			this.statusText.tabIndex = 0;
+		} else {
+			this.statusText.removeAttribute('tabindex');
+		}
 		this.statusHover = hover ?? text;
 		this.status.classList.toggle('error', !!failure);
 		this.failureActions.hidden = failure?.backend !== 'devTunnel';
+		// Progress and stopping only show in the chosen option, which isn't announced when it changes without focus, so they are announced too.
+		const progressMethod = changing ? pending : starting ? active : undefined;
+		const announcement = text || (progressMethod === 'off'
+			? localize('thisComputer.stopping', "Stopping sharing...")
+			: progressMethod
+				? localize('thisComputer.starting', "Starting sharing via {0}...", methodLabels[progressMethod])
+				: active === 'off' ? localize('thisComputer.sharingOff', "Remote Connections: Off") : '');
 		// Not a live region: the sharing service reports most failures in a notification, so only the others are announced here.
 		if (failure && failure !== this.seenFailure && !failure.notified) {
 			alert(this.statusHover);
-		} else if (!failure && text && this.announcedStatus !== undefined && text !== this.announcedStatus) {
-			alert(text);
+		} else if (!failure && announcement && this.announcedStatus !== undefined && announcement !== this.announcedStatus) {
+			alert(announcement);
 		}
 		this.seenFailure = failure;
-		this.announcedStatus = failure ? '' : text;
+		this.announcedStatus = failure ? '' : announcement;
 
 		this.policy.hidden = availability !== 'policyDisabled';
 		this.history.hidden = !methods.includes('githubEnvironment') || availability === 'policyDisabled' && shown !== 'githubEnvironment';
