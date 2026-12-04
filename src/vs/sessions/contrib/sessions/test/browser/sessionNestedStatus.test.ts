@@ -37,7 +37,7 @@ import { ISessionAgentMergeConfiguration, ISessionAgentMergeService } from '../.
 import { IsPhoneLayoutContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { GitHubCIOverallStatus, GitHubPullRequestState, IGitHubPullRequest } from '../../../../../workbench/contrib/sessions/common/github/types.js';
 import { ISessionGroup } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
-import { isSessionChatItem, SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { isSessionChatItem, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionsListItemReference } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
 import { couldShowSessionHeaderStatus, getChatStatusCategory, getEligibleNestedChats, getNestedStatusSummary, getSessionOwnStatusCategory, getSessionsAggregateStatus, NestedStatusCategory, SessionsListNestedStatusEnabledContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
 import { getSessionListItemId } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListModel.js';
@@ -92,6 +92,7 @@ suite('Nested session status', () => {
 		readonly onChatOpen?: (session: ISession, chat: IChat) => void;
 		readonly height?: number;
 		readonly enableDrag?: boolean;
+		readonly showHeaderStatus?: boolean;
 		readonly enableKeyboardCommands?: boolean;
 		readonly gitHubService?: IGitHubService;
 		readonly agentMergeService?: ISessionAgentMergeService;
@@ -106,10 +107,15 @@ suite('Nested session status', () => {
 		if (options.hoverService) {
 			harness.instantiationService.stub(IHoverService, options.hoverService);
 		}
-		if (options.enableDrag) {
-			const configuration = new TestConfigurationService({ [ChatMoveSettingId.Enabled]: true });
+		if (options.enableDrag || options.showHeaderStatus) {
+			const configuration = new TestConfigurationService({
+				[ChatMoveSettingId.Enabled]: !!options.enableDrag,
+				[SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING]: !!options.showHeaderStatus,
+			});
 			harness.store.add(configuration.onDidChangeConfigurationEmitter);
 			harness.instantiationService.stub(IConfigurationService, configuration);
+		}
+		if (options.enableDrag) {
 			ChatContextKeys.enabled.bindTo(context).set(true);
 		}
 		if (options.gitHubService) {
@@ -318,7 +324,11 @@ suite('Nested session status', () => {
 			getStateObservable: () => constObservable(undefined),
 			getConfigurationObservable: () => merge,
 		});
-		const { list, harness } = createList([session], { enabled: true, gitHubService, agentMergeService });
+		const group: ISessionGroup = { id: 'group', name: 'Group', createdAt: 1 };
+		const { list, harness } = createList([session], {
+			enabled: true, gitHubService, agentMergeService, showHeaderStatus: true,
+			groups: [group], memberships: new Map([[session.sessionId, group.id]]),
+		});
 		const blocked = harness.store.add(new BlockedSessions(harness.managementService, gitHubService, new NullLogService(), agentMergeService));
 		const failingCI = list.statusConfig!.failingCI;
 		harness.store.add(autorun(reader => {
@@ -347,18 +357,32 @@ suite('Nested session status', () => {
 		const completed = snapshot();
 		const attention = () => ({
 			parent: list.getItemRow({ session: session.resource })?.getAttribute('aria-label')?.includes('PR needs attention'),
-			header: getSessionsAggregateStatus([session], undefined, failingCI.get(), false) === NestedStatusCategory.PullRequestAttention,
+			header: list.getItemRow({ group: group.id })?.getAttribute('aria-label')?.includes('PR needs attention'),
 		});
 		const primary = attention();
 		const pr: ISessionArtifact = { id: 'pr', label: 'PR', kind: SessionArtifactKind.PullRequest, link: URI.parse('https://github.com/owner/repo/pull/7'), isGitHub: true, isArtifact: true };
-		const nested = { ...pr, chat: fixture.chats.get('peer')!.chat.resource };
+		const peer = fixture.chats.get('peer')!;
+		const nested = { ...pr, chat: peer.chat.resource };
 		artifacts.set([nested], undefined);
 		const peerOnly = attention();
+		peer.isArchived.set(true, undefined);
+		const excludedPeer = { ...attention(), blocked: blocked.failingCISessions.get().includes(session) };
+		list.setItemCollapsed({ group: group.id }, true);
+		const hasWarningIcon = () => !!list.getItemRow({ group: group.id })?.querySelector('.session-section-icon .codicon-circle-filled');
+		const excludedIcon = hasWarningIcon();
+		peer.isArchived.set(false, undefined);
+		const restoredIcon = hasWarningIcon();
+		list.setItemCollapsed({ group: group.id }, false);
+		const restoredPeer = attention();
 		artifacts.set([nested, { ...pr, id: 'main-pr' }], undefined);
+		peer.isArchived.set(true, undefined);
 		const shared = attention();
 		harness.store.dispose();
-		assert.deepStrictEqual({ primary, peerOnly, shared }, {
-			primary: { parent: true, header: true }, peerOnly: { parent: false, header: true }, shared: { parent: true, header: true },
+		assert.deepStrictEqual({ primary, peerOnly, excludedPeer, excludedIcon, restoredIcon, restoredPeer, shared }, {
+			primary: { parent: true, header: true }, peerOnly: { parent: false, header: true },
+			excludedPeer: { parent: false, header: false, blocked: true }, excludedIcon: false, restoredIcon: true,
+			restoredPeer: { parent: false, header: true },
+			shared: { parent: true, header: true },
 		});
 		assert.deepStrictEqual({ failure, success, agentMerge, archived, completed, references }, {
 			failure: { nestedCI: ['working-ci'], blockedCI: [], blocked: [], aggregate: NestedStatusCategory.PullRequestAttention },

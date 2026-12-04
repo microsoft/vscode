@@ -28,7 +28,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { constObservable, IObservable, IReader, ITransaction, autorun, derived, observableFromEvent, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, IReader, ITransaction, autorun, derived, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../../base/common/observable.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { distinct } from '../../../../../base/common/arrays.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
@@ -593,6 +593,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly pendingMoveReveal = this._register(new MutableDisposable<DisposableStore>());
 	/** Sessions shown as chats of the sessions they move under while their provider moves them, by session ID; see {@link showPendingSessionMove}. */
 	private readonly pendingSessionMoves = this._register(new DisposableMap<string, IPendingSessionMove>());
+	private readonly pendingSessionMovesChanged = observableSignal(this);
 	/** Where the new sessions of moves that ended go, kept until their providers can no longer report them; see {@link runMove}. */
 	private readonly pendingNewSessionPlacements = this._register(new DisposableStore());
 	private tryPendingMoveReveal: (() => void) | undefined;
@@ -1102,10 +1103,28 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const blockedSessions = derived(this, reader => showUnreadInCollapsedSections.read(reader) || nestedStatusEnabled.read(reader)
 			? reader.store.add(instantiationService.createInstance(BlockedSessions))
 			: undefined);
+		const eligibleChats = (session: ISession, reader: IReader | undefined) => {
+			this.pendingSessionMovesChanged.read(reader);
+			return getEligibleNestedChats(session, reader, this._hideSideChats.read(reader), chat =>
+				[...this.pendingSessionMoves.values()].some(move => isEqual(move.chat.resource, chat.resource)));
+		};
+		const nestedCI = derived(this, reader => {
+			const sessionIds = new Set<string>();
+			const mainChatSessionIds = new Set<string>();
+			for (const [session, owners] of blockedSessions.read(reader)?.failingCIIncludingWorking.read(reader) ?? []) {
+				if (owners.has(session.mainChat.read(reader).resource)) {
+					mainChatSessionIds.add(session.sessionId);
+					sessionIds.add(session.sessionId);
+				} else if (eligibleChats(session, reader).some(chat => owners.has(chat.resource))) {
+					sessionIds.add(session.sessionId);
+				}
+			}
+			return { sessionIds, mainChatSessionIds };
+		});
 		const sessionsWithFailingCI = derived(this, reader => {
 			const blocked = blockedSessions.read(reader);
 			if (blocked && nestedStatusEnabled.read(reader)) {
-				return blocked.failingCIIncludingWorking.read(reader).sessionIds;
+				return new Set([...blocked.failingCIIncludingWorking.read(reader).keys()].map(session => session.sessionId));
 			}
 			return new Set(blocked?.blockedSessionsWithReasons.read(reader)
 				.filter(item => item.reason === BlockedSessionReason.FailingCI)
@@ -1113,8 +1132,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		});
 		this.nestedStatus = options.enableNestedStatus ? {
 			enabled: nestedStatusEnabled,
-			eligibleChats: (session, reader) => getEligibleNestedChats(session, reader, this._hideSideChats.read(reader), chat =>
-				[...this.pendingSessionMoves.values()].some(move => isEqual(move.chat.resource, chat.resource))),
+			eligibleChats,
 			isAcknowledged: (chat, category) => this._ackedNestedCategory.get(chat.resource.toString()) === category,
 			ackVersion: this._nestedAckVersion,
 			isCollapsed: (session, reader) => this._realCollapsedSessionIds.read(reader).has(session.sessionId),
@@ -1123,8 +1141,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			openSession: session => this.openNestedStatusSession(session),
 			revealNested: (session, chatResource) => this.revealNestedStatusChat(session, chatResource),
 			revealGroupMember: (groupId, sessionResource) => this.revealNestedStatusGroupMember(groupId, sessionResource),
-			failingCI: sessionsWithFailingCI,
-			mainChatFailingCI: derived(this, reader => blockedSessions.read(reader)?.failingCIIncludingWorking.read(reader).mainChatSessionIds),
+			failingCI: nestedCI.map(ci => ci.sessionIds),
+			mainChatFailingCI: nestedCI.map(ci => ci.mainChatSessionIds),
 			registerRowHover: (element, row, factory) => this.registerNestedStatusRowHover(element, row, factory),
 		} : undefined;
 		const rowConfig: ISessionRowConfig = {
@@ -3439,10 +3457,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const end = () => {
 			if (this.pendingSessionMoves.get(session.sessionId) === move) {
 				this.pendingSessionMoves.deleteAndDispose(session.sessionId);
+				this.pendingSessionMovesChanged.trigger(undefined);
 				this.scheduleListUpdate();
 			}
 		};
 		this.pendingSessionMoves.set(session.sessionId, move);
+		this.pendingSessionMovesChanged.trigger(undefined);
 		const extUri = this.uriIdentityService.extUri;
 		// The provider can report the move before the move ends; its own row then replaces this one.
 		store.add(this._sessionsManagementService.onDidMoveChat(({ from }) => {

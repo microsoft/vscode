@@ -6,13 +6,14 @@
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { derived, derivedOpts, IObservable, IReaderWithStore, observableFromEvent } from '../../../../base/common/observable.js';
 import { equals } from '../../../../base/common/arrays.js';
+import { URI } from '../../../../base/common/uri.js';
 import { ILogService, LogLevel } from '../../../../platform/log/common/log.js';
 import { ISessionAgentMergeService, isPullRequestCIFixedByAgentMerge } from './sessionAgentMerge.js';
 import { ISession, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { IGitHubService } from './github/githubService.js';
 import { GitHubCIOverallStatus, GitHubPullRequestState } from '../common/github/types.js';
-import { getSessionPullRequests, getSessionRecordedPullRequests } from '../common/github/sessionGitHubReferences.js';
+import { getSessionPullRequestChatOwners, getSessionPullRequests } from '../common/github/sessionGitHubReferences.js';
 import { linkKey } from '../common/sessionLinks.js';
 
 const LOG_PREFIX = '[BlockedSessions]';
@@ -58,8 +59,8 @@ export class BlockedSessions extends Disposable {
 	/** Sessions with eligible CI failures, including sessions that also need input. */
 	readonly failingCISessions: IObservable<readonly ISession[]>;
 
-	/** Eligible failures, including working sessions, attributed separately to session headers and main chats. */
-	readonly failingCIIncludingWorking: IObservable<{ readonly sessionIds: ReadonlySet<string>; readonly mainChatSessionIds: ReadonlySet<string> }>;
+	/** Chats owning a failed PR in each session, including working sessions, independent of list visibility. */
+	readonly failingCIIncludingWorking: IObservable<ReadonlyMap<ISession, ReadonlySet<URI>>>;
 
 	constructor(
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
@@ -111,25 +112,14 @@ export class BlockedSessions extends Disposable {
 		this.failingCISessions = derived(this, reader => this._allSessions.read(reader)
 			.filter(session => this._getFailingCISession(reader, session) !== undefined));
 		this.failingCIIncludingWorking = derived(this, reader => {
-			const sessionIds = new Set<string>();
-			const mainChatSessionIds = new Set<string>();
+			const owners = new Map<ISession, ReadonlySet<URI>>();
 			for (const session of this._allSessions.read(reader)) {
 				const failures = this._getFailingPullRequests(reader, session, true);
-				if (!failures.length) {
-					continue;
-				}
-				sessionIds.add(session.sessionId);
-				// An unrecorded folder PR belongs to the main chat. A recorded PR can belong to
-				// more than one chat, even when the provider also echoes it as the folder PR.
-				const nestedOnly = new Set(getSessionRecordedPullRequests(session, reader).map(pr => linkKey(pr.uri.toString())));
-				for (const pr of getSessionRecordedPullRequests(session, reader, session.mainChat.read(reader))) {
-					nestedOnly.delete(linkKey(pr.uri.toString()));
-				}
-				if (failures.some(pr => !nestedOnly.has(pr.key))) {
-					mainChatSessionIds.add(session.sessionId);
+				if (failures.length) {
+					owners.set(session, getSessionPullRequestChatOwners(session, new Set(failures.map(pr => pr.key)), reader));
 				}
 			}
-			return { sessionIds, mainChatSessionIds };
+			return owners;
 		});
 	}
 
