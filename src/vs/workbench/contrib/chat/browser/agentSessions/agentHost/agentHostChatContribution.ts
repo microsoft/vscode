@@ -45,6 +45,8 @@ import { agentHostProviderHasBuiltInGitHubMcpServer, COPILOT_CHAT_GITHUB_MCP_COL
 import { createCustomizationMcpServerCompatibilityScope } from './agentHostMcpServerSupportScope.js';
 import { AgentHostMcpServerMigrationProvider } from './agentHostMcpServerMigrationProvider.js';
 import { AgentHostCustomizationMarketplaceInstallProvider } from './agentHostCustomizationMarketplaceInstallProvider.js';
+import { AgentHostCustomizationHarness } from './agentHostCustomizationHarness.js';
+import { getDiscoveredCopilotCliPlugins, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
 import { isComputerUseSetupPlatform } from './computerUseSetup.js';
 import { AgentHostDownloadProgress } from './agentHostDownloadProgress.js';
 import { autoAuthenticateMcpServer, authenticateAgentProtectedResourcesWithToken, authenticateProtectedResources, authenticateProtectedResourcesWithToken, AgentHostAuthenticationRecovery, AgentHostAuthTokenCache, resolveAuthenticationInteractively, revokeAuthenticationForRemovedSessions } from './agentHostAuth.js';
@@ -193,6 +195,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IChatViewSessionsListService chatViewSessionsListService: IChatViewSessionsListService,
 		@IContextKeyService contextKeyService: IContextKeyService,
+		@IAgentPluginService private readonly _agentPluginService: IAgentPluginService,
 	) {
 		super();
 		this._authRecovery = this._instantiationService.createInstance(AgentHostAuthenticationRecovery);
@@ -428,6 +431,8 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 				agent.provider,
 				() => this._resolveMarketplaceAuthenticationInteractively(this._protectedResourcesService.getProtectedResources(agent.provider) ?? []),
 				undefined,
+				// This host's runtime plugins are also discovered by the client, which reads their installed content.
+				getDiscoveredCopilotCliPlugins(this._agentPluginService),
 			))
 			: undefined;
 		const marketplaceManagementProvider = marketplaceInstallProvider
@@ -438,6 +443,13 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			&& this._agentHostService.refreshPluginMarketplaces
 			? marketplaceInstallProvider
 			: undefined;
+		const operations = store.add(this._instantiationService.createInstance(AgentHostCustomizationHarness, sessionType, {
+			management: marketplaceInstallProvider,
+			plugins: !!(this._agentHostService.listPluginInstallations && this._agentHostService.installPlugin && this._agentHostService.uninstallPlugin && this._agentHostService.setPluginEnabled),
+			marketplaces: !!marketplaceManagementProvider,
+			catalogSearch: true,
+			mcpConfigurationLabel: this._agentHostService.addMcpServerConfiguration ? agent.displayName : undefined,
+		}));
 		store.add(this._customizationHarnessService.registerExternalHarness({
 			id: sessionType,
 			label: agent.displayName,
@@ -470,6 +482,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			marketplaceInstallProvider,
 			marketplaceSearchProvider: marketplaceInstallProvider,
 			marketplaceManagementProvider,
+			operations,
 		}));
 
 		// Session handler

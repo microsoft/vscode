@@ -51,6 +51,10 @@ export class AgentPluginEnablementService extends EnablementModel implements IAg
 		super.setDefaultEnabled(this._getIdentity(key), enabled, tx);
 	}
 
+	override clearWorkspaceEnabled(key: string, tx?: ITransaction): void {
+		super.clearWorkspaceEnabled(this._getIdentity(key), tx);
+	}
+
 	override remove(key: string): void {
 		super.remove(this._getIdentity(key));
 	}
@@ -129,6 +133,12 @@ class AgentPluginPolicyEnablementModel implements IEnablementModel {
 
 	setDefaultEnabled(key: string, enabled: boolean, tx?: ITransaction): void {
 		this.base.setDefaultEnabled?.(key, enabled, tx);
+	}
+
+	clearWorkspaceEnabled(key: string, tx?: ITransaction): void {
+		if (!this.policyEnablement?.get().has(key)) {
+			this.base.clearWorkspaceEnabled?.(key, tx);
+		}
 	}
 
 	remove(key: string): void {

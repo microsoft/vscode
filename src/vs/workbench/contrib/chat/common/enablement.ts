@@ -34,6 +34,8 @@ export interface IEnablementModel {
 	canSetEnabled?(key: string, state: ContributionEnablementState): boolean;
 	setEnabled(key: string, state: ContributionEnablementState, tx?: ITransaction): void;
 	setDefaultEnabled?(key: string, enabled: boolean, tx?: ITransaction): void;
+	/** Removes only the workspace decision for `key`, so it follows the global decision again. */
+	clearWorkspaceEnabled?(key: string, tx?: ITransaction): void;
 	remove(key: string): void;
 }
 
@@ -161,6 +163,10 @@ export class EnablementModel extends Disposable implements IEnablementModel {
 		this._setOrDeleteFromMap(this._defaultState, key, enabled, true, tx);
 	}
 
+	clearWorkspaceEnabled(key: string, tx?: ITransaction): void {
+		this._deleteFromMap(this._workspaceState, key, tx);
+	}
+
 	remove(key: string): void {
 		this._deleteFromMap(this._globalState, key);
 		this._deleteFromMap(this._workspaceState, key);
@@ -261,6 +267,11 @@ export class CollisionEnablementModel implements IEnablementModel {
 
 	setDefaultEnabled(key: string, enabled: boolean, tx?: ITransaction): void {
 		this._base.setDefaultEnabled?.(key, enabled, tx);
+	}
+
+	clearWorkspaceEnabled(key: string, tx?: ITransaction): void {
+		// Unlike enabling, this changes no decision of the other members of a collision group.
+		this._base.clearWorkspaceEnabled?.(key, tx);
 	}
 
 	remove(key: string): void {
