@@ -965,6 +965,35 @@ suite('AgentHostModelRouterRegistrar', () => {
 		});
 	}));
 
+	test('a router kept from two files of a window\'s folders is the one of the file they list first, and is gone with that file', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const invalid = 'version: 2\n';
+		const file = joinPath(folder, 'daily.model-router.yaml');
+		const copilotFolder = joinPath(home, '.copilot', 'model-routers');
+		// A window reads the router from its Copilot home, and one of another Copilot home reads it from the folder both share.
+		const fromCopilotHome = await createRouterRegistrar({ storage });
+		await fromCopilotHome.fileService.del(file);
+		await fromCopilotHome.write('daily.model-router.yaml', routerText('From the Copilot home.'), copilotFolder);
+		await fromCopilotHome.start();
+		const fromSharedFolder = await createRouterRegistrar({ storage, copilotHome: joinPath(home, '.other') });
+		await fromSharedFolder.start();
+		// The shared file is removed and the other one has errors, while no window is open.
+		const onceGone = await createRouterRegistrar({ storage });
+		await onceGone.fileService.del(file);
+		await onceGone.write('daily.model-router.yaml', invalid, copilotFolder);
+		onceGone.root.apply({ type: ActionType.RootModelSourceSet, modelSource: fromSharedFolder.root.value.modelSources![0] });
+		await onceGone.start();
+		const afterwards = await createRouterRegistrar({ storage });
+		await afterwards.fileService.del(file);
+		await afterwards.write('daily.model-router.yaml', invalid, copilotFolder);
+		await afterwards.start();
+
+		assert.deepStrictEqual({ onceGone: onceGone.requests(), afterwards: afterwards.requests() }, {
+			onceGone: [`remove ${DAILY_ID}`],
+			afterwards: [],
+		});
+	}));
+
 	test('a router whose file gives it another name is removed under the old name and registered under the new one', () => runWithFakedTimers({ startTime: 0 }, async () => {
 		const { write, start, requests } = await createRouterRegistrar();
 		await write('review.model-router.yaml', routerText('Review first.'));

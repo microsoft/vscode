@@ -399,10 +399,20 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 			// Read again: a version that this build does not read as that router is not registered.
 			const fileName = basename(uri);
 			const { router } = parseModelRouter(stored.content, fileName);
-			const earlier = this._lastRead.get(stored.name);
-			if (router?.name === stored.name && (!earlier || this._comesBefore(uri, earlier.uri))) {
-				this._lastRead.set(stored.name, { source: toModelRouterModelSource(router, fileName, stored.content), uri });
+			if (router?.name !== stored.name) {
+				continue;
 			}
+			// One file holds a router for these folders: the one they list first. A later file's version is forgotten, as
+			// a window that read both would have, so that it is not registered once the first file is gone.
+			const other = this._lastRead.get(stored.name);
+			if (other && !this._comesBefore(uri, other.uri)) {
+				this._storageService.remove(key, StorageScope.APPLICATION);
+				continue;
+			}
+			if (other) {
+				this._storageService.remove(LAST_READ_STORAGE_KEY_PREFIX + other.uri.toString(), StorageScope.APPLICATION);
+			}
+			this._lastRead.set(stored.name, { source: toModelRouterModelSource(router, fileName, stored.content), uri });
 		}
 	}
 
