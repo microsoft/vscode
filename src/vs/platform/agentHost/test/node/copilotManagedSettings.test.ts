@@ -61,7 +61,7 @@ suite('Copilot managed settings resolution', () => {
 		const rpc = createUnmanagedCopilotSettings();
 		const error = new Error('Request managedSettings.resolve failed with message: network fetch failed: invalid proxy TLS configuration: native certificate parsing unavailable: native OpenSSL certificate parsing unavailable: no supported OS OpenSSL runtime');
 		rpc.resolve = async () => { throw error; };
-		await assert.rejects(resolveCopilotManagedSettings(rpc, undefined, 1000), candidate => candidate instanceof AgentPolicyError && candidate.cause === error && candidate.message === getCopilotRuntimeOpenSslErrorMessage());
+		await assert.rejects(resolveCopilotManagedSettings(rpc, undefined, 1000), candidate => candidate instanceof AgentPolicyError && candidate.cause === error && candidate.message === getCopilotRuntimeOpenSslErrorMessage(error));
 	});
 
 	for (const message of ['Client not connected', 'Connection is closed.', 'Connection is disposed.', 'The in-process runtime connection is closed.']) {

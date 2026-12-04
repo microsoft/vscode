@@ -15,23 +15,43 @@ import type { ErrorInfo } from '../../common/state/sessionState.js';
  */
 const COPILOT_RUNTIME_OPENSSL_UNAVAILABLE = /native OpenSSL certificate parsing unavailable|no supported OS OpenSSL runtime|unsupported OS OpenSSL version/i;
 
+/** OpenSSL 3 is installed, but the runtime couldn't load it, so installing it again doesn't help. */
+const COPILOT_RUNTIME_OPENSSL_LOAD_FAILURE = /(?<detail>cannot load lib(?:ssl|crypto)\.so[^;"]*)/i;
+
+/** How deep to follow an error's `cause` chain, which could be cyclic. */
+const MAX_CAUSE_DEPTH = 5;
+
 /**
- * Whether the Copilot runtime failed because it couldn't use the OS OpenSSL.
- * Every Copilot request fails the same way until a supported OpenSSL is
- * installed.
+ * What to show when the Copilot runtime failed because it couldn't use the OS
+ * OpenSSL: what Copilot needs and how to fix it. `undefined` for any other
+ * error. Every Copilot request fails the same way until this is fixed. Follows
+ * the error's `cause` chain, so wrapped runtime errors are found too.
  */
-export function isCopilotRuntimeOpenSslError(error: unknown): boolean {
-	return COPILOT_RUNTIME_OPENSSL_UNAVAILABLE.test(typeof error === 'string' ? error : getErrorMessage(error));
+export function getCopilotRuntimeOpenSslErrorMessage(error: unknown): string | undefined {
+	const runtimeMessage = findCopilotRuntimeOpenSslMessage(error);
+	if (runtimeMessage === undefined) {
+		return undefined;
+	}
+	const loadFailure = COPILOT_RUNTIME_OPENSSL_LOAD_FAILURE.exec(runtimeMessage)?.groups?.detail.trim();
+	return loadFailure
+		? localize('copilot.openSslLoadFailed', "Copilot couldn't load OpenSSL 3 on this Linux machine: {0}. If you use the VS Code snap, update VS Code, then restart the agent host.", loadFailure)
+		: localize('copilot.openSslUnavailable', "Copilot needs OpenSSL 3 on this Linux machine. Install it, for example with the libssl3t64 or libssl3 package on Debian and Ubuntu, or openssl3-libs on Fedora, then restart the agent host.");
 }
 
-/** What to show for an {@link isCopilotRuntimeOpenSslError} failure: what Copilot needs and how to install it. */
-export function getCopilotRuntimeOpenSslErrorMessage(): string {
-	return localize('copilot.openSslUnavailable', "Copilot needs OpenSSL 3 on this Linux machine. Install it, for example with the libssl3t64 or libssl3 package on Debian and Ubuntu, or openssl3-libs on Fedora, then restart the agent host.");
-}
-
-/** The error to report for an {@link isCopilotRuntimeOpenSslError} failure, or `undefined` for any other error. */
+/** The error to report for a {@link getCopilotRuntimeOpenSslErrorMessage} failure, or `undefined` for any other error. */
 export function toCopilotRuntimeOpenSslErrorInfo(error: unknown): ErrorInfo | undefined {
-	return isCopilotRuntimeOpenSslError(error)
-		? { errorType: 'openSslUnavailable', message: getCopilotRuntimeOpenSslErrorMessage() }
-		: undefined;
+	const message = getCopilotRuntimeOpenSslErrorMessage(error);
+	return message ? { errorType: 'openSslUnavailable', message } : undefined;
+}
+
+function findCopilotRuntimeOpenSslMessage(error: unknown): string | undefined {
+	let current = error;
+	for (let depth = 0; current && depth < MAX_CAUSE_DEPTH; depth++) {
+		const message = typeof current === 'string' ? current : getErrorMessage(current);
+		if (COPILOT_RUNTIME_OPENSSL_UNAVAILABLE.test(message)) {
+			return message;
+		}
+		current = current instanceof Error ? current.cause : undefined;
+	}
+	return undefined;
 }

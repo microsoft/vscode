@@ -16,6 +16,7 @@ suite('AgentHostModelCatalogErrorNotification', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('shows the host error in the agent\'s sessions until it clears', () => {
+		const sessionType = 'remote-aG9zdC5leGFtcGxlOjgwODA-copilotcli';
 		const calls: (Pick<IChatInputNotification, 'id' | 'message' | 'description' | 'sessionTypes'> | string)[] = [];
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IChatInputNotificationService, {
@@ -23,7 +24,7 @@ suite('AgentHostModelCatalogErrorNotification', () => {
 			deleteNotification: (id: string) => calls.push(`delete ${id}`),
 		});
 		const error = observableValue<ErrorInfo | undefined>('error', undefined);
-		const notification = instantiationService.createInstance(AgentHostModelCatalogErrorNotification, 'agent-host-copilotcli', error);
+		const notification = instantiationService.createInstance(AgentHostModelCatalogErrorNotification, sessionType, error);
 
 		error.set({ errorType: 'openSslUnavailable', message: 'Install OpenSSL 3.' }, undefined);
 		// The same message again leaves a dismissed notification dismissed.
@@ -32,12 +33,12 @@ suite('AgentHostModelCatalogErrorNotification', () => {
 		error.set({ errorType: 'openSslUnavailable', message: 'Install OpenSSL 3.' }, undefined);
 		notification.dispose();
 
-		const shown = { id: 'agentHost.modelCatalogError.agent-host-copilotcli', message: 'Models couldn\'t be loaded', description: 'Install OpenSSL 3.', sessionTypes: ['agent-host-copilotcli'] };
-		assert.deepStrictEqual(calls, [
-			shown,
-			'delete agentHost.modelCatalogError.agent-host-copilotcli',
-			shown,
-			'delete agentHost.modelCatalogError.agent-host-copilotcli',
-		]);
+		// The id is sent with notification telemetry, so it must not contain the remote host's address.
+		const id = typeof calls[0] === 'object' ? calls[0].id : '';
+		const shown = { id, message: 'Models couldn\'t be loaded', description: 'Install OpenSSL 3.', sessionTypes: [sessionType] };
+		assert.deepStrictEqual({ idHasSessionType: id.includes(sessionType), calls }, {
+			idHasSessionType: false,
+			calls: [shown, `delete ${id}`, shown, `delete ${id}`],
+		});
 	});
 });

@@ -59,13 +59,10 @@ suite('copilotSdkChatError', () => {
 	});
 
 	test('replaces an OS OpenSSL failure with what Copilot needs', () => {
-		assert.deepStrictEqual(buildChatErrorInfoFromCopilotSdkFields({
+		const message = 'Execution failed: invalid proxy TLS configuration: native certificate parsing unavailable: native OpenSSL certificate parsing unavailable: no supported OS OpenSSL runtime';
+		assert.deepStrictEqual(buildChatErrorInfoFromCopilotSdkFields({ errorType: 'query', message, stack: 'stack' }), {
 			errorType: 'query',
-			message: 'Execution failed: invalid proxy TLS configuration: native certificate parsing unavailable: native OpenSSL certificate parsing unavailable: no supported OS OpenSSL runtime',
-			stack: 'stack',
-		}), {
-			errorType: 'query',
-			message: getCopilotRuntimeOpenSslErrorMessage(),
+			message: getCopilotRuntimeOpenSslErrorMessage(message),
 			stack: 'stack',
 		});
 	});

@@ -16,7 +16,10 @@ import { ChatInputNotificationSeverity, IChatInputNotificationService } from '..
  */
 export class AgentHostModelCatalogErrorNotification extends Disposable {
 
-	private readonly _id: string;
+	private static _instanceCount = 0;
+
+	/** Not derived from the session type: the id is sent with notification telemetry, and remote session types contain the host's address. */
+	private readonly _id = `agentHost.modelCatalogError.${++AgentHostModelCatalogErrorNotification._instanceCount}`;
 	private _shownMessage: string | undefined;
 
 	constructor(
@@ -25,7 +28,6 @@ export class AgentHostModelCatalogErrorNotification extends Disposable {
 		@IChatInputNotificationService private readonly _chatInputNotificationService: IChatInputNotificationService,
 	) {
 		super();
-		this._id = `agentHost.modelCatalogError.${_sessionType}`;
 		this._register(autorun(reader => this._update(catalogError.read(reader))));
 		this._register(toDisposable(() => this._update(undefined)));
 	}
