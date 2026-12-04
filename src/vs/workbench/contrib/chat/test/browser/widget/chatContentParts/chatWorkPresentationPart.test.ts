@@ -63,15 +63,15 @@ suite('Work presentation renderer', () => {
 		}, {
 			none: undefined,
 			onlyNotification: undefined,
-			actionAfterNotification: { kind: 'action', label: 'Create PR' },
+			actionAfterNotification: { kind: 'action', actionIndex: 0, label: 'Create PR' },
 			reply: { kind: 'reply', text: 'Make it blue.' },
 		});
 	});
 
-	test('keeps the actions available after the user decided, with a check mark on the chosen one', () => {
-		const source = JSON.stringify({ title: 'T', solution: 'S', actions: [{ label: 'Create PR', prompt: 'Create a pull request.' }, { label: 'Create Draft PR', prompt: 'Create a draft pull request.' }] });
+	test('keeps the actions available after the user decided, and marks only the chosen one when labels repeat', () => {
+		const source = JSON.stringify({ title: 'T', solution: 'S', actions: [{ label: 'Create PR', prompt: 'Create a pull request in vscode.' }, { label: 'Create PR', prompt: 'Create a pull request in vscode-docs.' }] });
 		const request = (id: string, text: string) => upcastPartial<IChatRequestModel>({ id, message: { text, parts: [] } });
-		const requests = [request('presented', 'Fix it'), request('next', 'Create a draft pull request.')];
+		const requests = [request('presented', 'Fix it'), request('next', 'Create a pull request in vscode-docs.')];
 		const sent: (string | undefined)[] = [];
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IChatService, { getSession: () => upcastPartial<IChatModel>({ getRequests: () => requests, onDidChange: Event.None }) });
@@ -94,13 +94,16 @@ suite('Work presentation renderer', () => {
 		const buttons = [...part.element.querySelectorAll<HTMLElement>('.chat-wp-actions .monaco-button')];
 		buttons.at(0)?.click();
 		assert.deepStrictEqual({
-			buttons: buttons.map(button => ({ label: button.textContent, enabled: !button.classList.contains('disabled'), chosen: !!button.querySelector('.codicon-check') })),
+			buttons: buttons.map(button => ({ label: button.textContent, enabled: !button.classList.contains('disabled'), checkMark: !!button.querySelector('.codicon-check'), description: button.getAttribute('aria-description') })),
 			decision: part.element.querySelector('.chat-wp-decision')?.textContent,
 			sent,
 		}, {
-			buttons: [{ label: 'Create PR', enabled: true, chosen: false }, { label: 'Create Draft PR', enabled: true, chosen: true }],
-			decision: 'You chose "Create Draft PR"',
-			sent: ['Create a pull request.'],
+			buttons: [
+				{ label: 'Create PR', enabled: true, checkMark: false, description: null },
+				{ label: 'Create PR', enabled: true, checkMark: true, description: 'You chose this action' },
+			],
+			decision: 'You chose "Create PR"',
+			sent: ['Create a pull request in vscode.'],
 		});
 	});
 });

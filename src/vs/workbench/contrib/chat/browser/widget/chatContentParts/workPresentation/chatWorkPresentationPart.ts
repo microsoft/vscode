@@ -153,16 +153,17 @@ function icon(parent: HTMLElement, themeIcon: ThemeIcon, className?: string): HT
 
 /**
  * How the user continued after the presentation: by choosing one of its actions, by sending their choices on
- * its open items, or by replying in chat.
+ * its open items, or by replying in chat. A chosen action is identified by its position in {@link getActions},
+ * as several actions can have the same label.
  */
 export type WorkPresentationDecision =
-	| { readonly kind: 'action'; readonly label: string }
+	| { readonly kind: 'action'; readonly actionIndex: number; readonly label: string }
 	| { readonly kind: 'openItems'; readonly choices: readonly (number | undefined)[] }
 	| { readonly kind: 'reply'; readonly text: string };
 
 function isSameDecision(a: WorkPresentationDecision | undefined, b: WorkPresentationDecision | undefined): boolean {
 	switch (a?.kind) {
-		case 'action': return b?.kind === 'action' && a.label === b.label;
+		case 'action': return b?.kind === 'action' && a.actionIndex === b.actionIndex && a.label === b.label;
 		case 'openItems': return b?.kind === 'openItems' && equals(a.choices, b.choices);
 		case 'reply': return b?.kind === 'reply' && a.text === b.text;
 		default: return !b;
@@ -179,9 +180,10 @@ export function getWorkPresentationDecision(model: Pick<IChatModel, 'getRequests
 		return undefined;
 	}
 	const text = next.message.text.trim();
-	const action = getActions(presentation).find(action => action.prompt.trim() === text);
-	if (action) {
-		return { kind: 'action', label: action.label };
+	const actions = getActions(presentation);
+	const actionIndex = actions.findIndex(action => action.prompt.trim() === text);
+	if (actionIndex >= 0) {
+		return { kind: 'action', actionIndex, label: actions[actionIndex].label };
 	}
 	const choices = parseWorkPresentationDecisionsMessage(presentation, text);
 	return choices ? { kind: 'openItems', choices } : { kind: 'reply', text };
@@ -506,7 +508,7 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 		}));
 	}
 
-	private renderVariantColumn(parent: HTMLElement, variant: IWorkPresentationVariant, store: DisposableStore, options: { readonly withAction: boolean }): WorkPresentationMediaView[] {
+	private renderVariantColumn(parent: HTMLElement, variant: IWorkPresentationVariant, variantIndex: number, store: DisposableStore, options: { readonly withAction: boolean }): WorkPresentationMediaView[] {
 		const column = dom.append(parent, dom.$('.chat-wp-variant'));
 		column.setAttribute('role', 'group');
 		column.setAttribute('aria-label', localize('chat.workPresentation.variantLabel', "Option {0}: {1}", variant.id, variant.title));
@@ -522,7 +524,8 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 		}
 		if (options.withAction) {
 			const actions = dom.append(column, dom.$('.chat-wp-variant-actions'));
-			this.renderActionButton(actions, getVariantAction(variant), true, store);
+			// The variants' actions come first in getActions.
+			this.renderActionButton(actions, getVariantAction(variant), variantIndex, true, store);
 		}
 		return views;
 	}
@@ -532,7 +535,7 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 			return;
 		}
 		const grid = dom.append(parent, dom.$('.chat-wp-columns'));
-		const views = presentation.variants.flatMap(variant => this.renderVariantColumn(grid, variant, store, { withAction: withActions }));
+		const views = presentation.variants.flatMap((variant, index) => this.renderVariantColumn(grid, variant, index, store, { withAction: withActions }));
 		this.renderPlayTogether(parent, views, store);
 	}
 
@@ -678,13 +681,22 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 		}));
 	}
 
-	/** Renders an action, which stays available after the user decided. The action they chose shows a check mark. */
-	private renderActionButton(parent: HTMLElement, action: IWorkPresentationAction, primary: boolean, store: DisposableStore): Button {
+	/**
+	 * Renders the action at {@link actionIndex} in {@link getActions}, which stays available after the user decided.
+	 * The action they chose shows a check mark, and screen readers describe it as chosen.
+	 */
+	private renderActionButton(parent: HTMLElement, action: IWorkPresentationAction, actionIndex: number, primary: boolean, store: DisposableStore): Button {
 		const button = store.add(new Button(parent, { ...defaultButtonStyles, secondary: !primary, title: action.prompt, supportIcons: true }));
 		store.add(autorun(reader => {
 			const decision = this.decision.read(reader);
+			const chosen = decision?.kind === 'action' && decision.actionIndex === actionIndex;
 			const label = escapeIcons(action.label);
-			button.label = decision?.kind === 'action' && decision.label === action.label ? `$(${Codicon.check.id}) ${label}` : label;
+			button.label = chosen ? `$(${Codicon.check.id}) ${label}` : label;
+			if (chosen) {
+				button.element.setAttribute('aria-description', localize('chat.workPresentation.chosenDescription', "You chose this action"));
+			} else {
+				button.element.removeAttribute('aria-description');
+			}
 		}));
 		store.add(button.onDidClick(() => this.runAction(action)));
 		return button;
@@ -692,11 +704,13 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 
 	private renderFooter(parent: HTMLElement, presentation: IWorkPresentation, store: DisposableStore, options: { readonly includeVariantActions: boolean }): void {
 		const footer = dom.append(parent, dom.$('.chat-wp-footer'));
-		const actions = options.includeVariantActions ? getActions(presentation) : presentation.actions;
+		// The compare layout shows the variants' actions in their columns instead.
+		const firstIndex = options.includeVariantActions ? 0 : presentation.variants.length;
+		const actions = getActions(presentation).slice(firstIndex);
 		if (actions.length) {
 			const buttons = dom.append(footer, dom.$('.chat-wp-actions'));
 			const primaryIndex = Math.max(0, actions.findIndex(action => action.primary));
-			actions.forEach((action, index) => this.renderActionButton(buttons, action, index === primaryIndex, store));
+			actions.forEach((action, index) => this.renderActionButton(buttons, action, firstIndex + index, index === primaryIndex, store));
 		}
 		let line: HTMLElement | undefined;
 		store.add(autorun(reader => {
