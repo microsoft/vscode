@@ -98,6 +98,28 @@ Local Copilot plugin discovery uses the runtime inventory for installation ident
 
 When a new descriptor field is added, update every descriptor factory and both workbench registrations.
 
+### Harness operations
+
+`ICustomizationHarness` (under `vs/workbench/contrib/chat/common/customizationHarness/`) groups the operations a harness owns: marketplaces, plugins, MCP servers, and catalog installations. A descriptor exposes it through `operations`. `acquire(sessionResource)` returns the operation groups bound to one chat session, shared until the last reference is released. Each group is an observable whose value is `undefined` while the harness does not support it; a group can appear later, for example when an Agent Host advertises a capability after connecting. Inventories are observables. Enablement uses `global`, `workspace`, and `session` levels; `null` removes an override so the level inherits.
+
+The Local harness implements the operations with VS Code's own plugin, marketplace, and MCP services; catalog installation remains in `ICustomizationMarketplaceInstallService`. Agent Host harnesses implement them the same way for local and remote hosts, forwarding to the owning connection and offering only the groups the host advertises. These contracts will replace the descriptor's operation providers; the management UI does not consume them yet.
+
+### Service ownership
+
+Customization services fall into three categories. A service belongs to the harness whose customizations it reads or changes, not to the UI that presents them.
+
+| Category | Used by | Services |
+|---|---|---|
+| Shared | Management UI and every harness | `ICustomizationHarnessService`, `IAICustomizationWorkspaceService`, `IAICustomizationItemsModel`, `ICustomizationMarketplaceService`, `ICustomizationMarketplaceInstallService`, `ICustomizationMigrationService`, `ICustomizationInstallationConfigurationService`, `ICustomizationsTelemetryService`, the contracts in `common/customizationHarness/`, and harness-neutral helpers and types in `vs/workbench/contrib/chat/common/` |
+| Local harness only | `LocalCustomizationHarness` | `IPromptsService`, `IChatExtensionCustomizationsService`, `IAgenticSkillsService`, `IAgentPluginService`, `IAgentPluginEnablementService`, `IPluginMarketplaceService`, `IPluginInstallService`, `IAgentPluginRepositoryService`, `IWorkspacePluginSettingsService`, `IPluginGitService`, `IMcpService`, `IMcpRegistry`, `IMcpWorkbenchService`, `IWorkbenchMcpManagementService`, `IMcpWorkspaceInstallTargetService` |
+| Agent Host harnesses | `AgentHostCustomizationHarness`, for local and remote hosts | The owning connection's AHP management requests (`IAgentHostService`, `IAgentConnection`), `IAgentHostCustomizationService`, `IAgentHostActiveClientService`, `IAgentHostClientCustomizationsService`, `IAgentHostToolSetEnablementService`, `IAgentHostMcpAppToolsService` |
+
+Copilot features that are not VS Code's own customizations, such as connectors, agent extensions, and the Copilot global MCP configuration, belong to the Copilot Agent Host harness.
+
+Shared code and Agent Host harness code do not use Local-only services. When an Agent Host component needs data the client discovers itself, for example because the local host shares the client's file system, the code that registers the harness passes it in through a harness-neutral type in `vs/workbench/contrib/chat/common/`, such as `ICopilotCliPluginContent`. The shared harness contracts depend on neither Local nor Agent Host modules.
+
+`local/code-no-restricted-path-imports` in `eslint.config.js` enforces these rules for `agentSessions/agentHost/`, `remoteAgentHost/`, and `common/customizationHarness/`. Its `ignores` list the files that still violate them; remove an entry when its file is fixed.
+
 ### Customization sources
 
 `IMcpWorkspaceInstallTargetService` supplies supported workspace MCP install destinations to both the shared pickers and installation validation. The editor implementation offers project folders and the workspace configuration when present; the Sessions implementation offers only project folders, excluding its synthetic window-settings workspace. Configuration-format feature gates remain separate from destination eligibility.
