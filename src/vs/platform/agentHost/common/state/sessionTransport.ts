@@ -57,9 +57,9 @@ export interface ITransportCloseDetails {
 	readonly wasClean?: boolean;
 }
 
-/** `authenticate` parameters a relay opened, with what the sealed credential was bound to beyond them. */
+/** `authenticate` parameters a relay opened. */
 export interface IRelayAuthenticatedParams extends AuthenticateParams {
-	/** For a model source credential: the digest of the registration its sender meant it for, to check against the host's. */
+	/** For a model source credential: the sealed registration digest, to check against the host's. */
 	readonly modelSourceRegistration?: string;
 }
 

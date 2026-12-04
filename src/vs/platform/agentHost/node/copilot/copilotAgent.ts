@@ -5456,10 +5456,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return source ? { ...model, id: source.id } : model;
 	}
 
-	/**
-	 * The published models of the registered model sources and routers, which serve every connection of the host's
-	 * owner, including Mission Control connections with their own credentials.
-	 */
+	/** Model source models serve every connection of the host's owner, including Mission Control ones. */
 	private _getPublishedModelSourceModels(): readonly IAgentModelInfo[] {
 		return this._models.get().filter(model => model.modelSourceId !== undefined);
 	}

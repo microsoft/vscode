@@ -52,9 +52,8 @@ export interface IConnectionModelSourceUpdate<TSource> {
 	/** The sources to register, or `undefined` to leave the host's registrations as they are for now. */
 	readonly sources: readonly TSource[] | undefined;
 	/**
-	 * Whether no window of the user may register any source of the format. When it turns on while this window is
-	 * connected, this window removes every source of the format the host has then, once: the ones the user's windows
-	 * left on a host they share. Sources other clients register afterwards, such as over Mission Control, stay.
+	 * Whether no window of the user may register any source of the format. When it turns on, this window removes the
+	 * host's sources of the format once; sources other clients register afterwards, such as over Mission Control, stay.
 	 */
 	readonly removeAll: boolean;
 	/** Tells, by registration ID, the sources the user just removed from this window's configuration. */
@@ -107,9 +106,9 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 	/** Root state replaces a source's objects when it changes, so a host definition's key is computed once. */
 	private readonly _hostDefinitionKeys = new WeakMap<object, string | undefined>();
 	private _sources: readonly TSource[] | undefined;
-	/** The latest `removeAll`, or `undefined` before the first update, which removes nothing. */
+	/** The latest `removeAll`, or `undefined` before the first update. */
 	private _removeAll: boolean | undefined;
-	/** `removeAll` turned on and the host's sources of the format haven't been removed yet, as when its state hasn't arrived. */
+	/** `removeAll` turned on and the host's sources haven't been removed yet. */
 	private _removeAllPending = false;
 
 	constructor(

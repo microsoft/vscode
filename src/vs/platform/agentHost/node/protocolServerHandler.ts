@@ -703,11 +703,7 @@ export interface IProtocolServerConfig {
 	readonly ahpLogDirectory?: URI;
 	/** When set, only these providers' model lists are advertised on this server's ingress. */
 	readonly advertisedModelProviders?: readonly string[];
-	/**
-	 * Every relay client of this listener is the host's registered owner and seals model source credentials to the host,
-	 * so an authenticated, non-passive one may register model sources like a direct client, and every relay client is
-	 * offered the host's model source models.
-	 */
+	/** Relay clients are the host's owner and seal model source keys to it, so authenticated, non-passive ones may register model sources. */
 	readonly relayModelSources?: boolean;
 	readonly sessionConfigAdapter?: ISessionConfigAdapter;
 	/** Filters session summaries in discovery responses and catalogue notifications for this listener. */
@@ -2919,7 +2915,6 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		},
 		authenticate: async (_client, params) => {
 			if (isModelSourceAuthenticateTarget(params.target) && (_client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials)) {
-				// Model sources are shared across the host, so only the owner's relay clients may deliver their keys, and only sealed.
 				if (!this._acceptsRelayModelSources(_client) || !_client.transport.relayAuthenticate) {
 					throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Model source credentials are not accepted from relay clients');
 				}
@@ -3802,7 +3797,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 		return agents.map(agent => {
 			const models = client.scopedModels?.get(agent.provider);
-			// The host's model sources serve all of the owner's connections, so their models join the client's own account's.
+			// Model sources serve all of the owner's connections.
 			const sourced = models && this._config.relayModelSources
 				? agent.models.filter(model => model.modelSourceId !== undefined && !models.some(candidate => candidate.id === model.id))
 				: [];
@@ -3810,10 +3805,6 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		});
 	}
 
-	/**
-	 * Whether a relay client may register model sources and deliver their credentials: an authenticated, non-passive
-	 * client of a listener whose relay clients are all the host's owner and seal their credentials to the host.
-	 */
 	private _acceptsRelayModelSources(client: IConnectedClient): boolean {
 		return this._config.relayModelSources === true && client.transport.relayPassive !== true
 			&& client.transport.relayAuthentication?.authenticated === true;
