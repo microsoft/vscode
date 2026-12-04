@@ -128,7 +128,7 @@ export class WindowsWebSsoProvider extends Disposable implements IPlatformWebSso
 		const message = value as WindowsWebSsoResponse;
 		switch (message.type) {
 			case 'ready':
-				this.logService.info(`[BrowserWebSso] Windows web account API ready (CoInitializeEx ${formatHResult(message.coInitializeResult)}).`);
+				this.logService.info('[BrowserWebSso] Windows web account API ready.');
 				void ready.complete();
 				return;
 			case 'result': {

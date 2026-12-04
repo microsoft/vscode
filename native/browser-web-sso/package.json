@@ -1,0 +1,16 @@
+{
+  "name": "@vscode/browser-web-sso",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Operating system web sign-in APIs for the VS Code integrated browser",
+  "license": "MIT",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "gypfile": true,
+  "scripts": {
+    "install": "node-gyp rebuild"
+  },
+  "dependencies": {
+    "node-addon-api": "^8.2.0"
+  }
+}

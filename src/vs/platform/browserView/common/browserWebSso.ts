@@ -273,8 +273,8 @@ export interface IWindowsWebSsoRequest {
 
 /** A message from the Windows web SSO utility process. */
 export type WindowsWebSsoResponse =
-	| { readonly type: 'ready'; readonly coInitializeResult: number }
-	| { readonly type: 'result'; readonly id: number; readonly stage: 'CoCreateInstance' | 'GetCookieInfoForUri'; readonly hresult: number; readonly cookies: readonly IProofOfPossessionCookie[]; readonly durationMs: number }
+	| { readonly type: 'ready' }
+	| { readonly type: 'result'; readonly id: number; readonly stage: 'CoInitializeEx' | 'CoCreateInstance' | 'GetCookieInfoForUri'; readonly hresult: number; readonly cookies: readonly IProofOfPossessionCookie[]; readonly durationMs: number }
 	| { readonly type: 'error'; readonly id?: number; readonly message: string };
 
 export function isWindowsWebSsoRequest(value: unknown): value is IWindowsWebSsoRequest {

@@ -155,6 +155,13 @@ vsda/**
 !vsda/rust/web/**
 !vsda/rust/bundler/**
 
+@vscode/browser-web-sso/build/**
+@vscode/browser-web-sso/src/**
+@vscode/browser-web-sso/binding.gyp
+@vscode/browser-web-sso/README.md
+@vscode/browser-web-sso/index.d.ts
+!@vscode/browser-web-sso/build/Release/vscode-browser-web-sso.node
+
 @vscode/policy-watcher/build/**
 @vscode/policy-watcher/.husky/**
 @vscode/policy-watcher/src/**
@@ -267,16 +274,10 @@ zone.js/dist/**
 @microsoft/copilot-sdk/node_modules/@github/copilot-win32-arm64/**
 @microsoft/copilot-sdk/node_modules/@github/copilot-win32-x64/**
 
-# Koffi calls the operating system web sign-in APIs for the integrated browser
-# (src/vs/platform/browserView). Ship only its runtime files and native module.
-koffi/doc/**
-koffi/lib/**
-koffi/vendor/**
-koffi/src/koffi/CMakeLists.txt
-koffi/src/koffi/src/**
-!koffi/src/koffi/src/static.js
-!koffi/src/koffi/src/static.cjs
-@koromix/koffi-*/**/*.lib
+# @microsoft/copilot-sdk uses Koffi only for its in-process FFI transport.
+# VS Code uses RuntimeConnection.forSpawnedStdio.
+koffi/**
+@koromix/koffi-*/**
 
 # es5-ext is quarantined protestware (sonatype-2022-2248). It is only consumed
 # in websocket's browser.js inside a try/catch with a globalThis fallback,

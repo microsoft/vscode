@@ -7,7 +7,6 @@ import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { Event } from '../../../base/common/event.js';
 import { isUtilityProcess, MessageEvent } from '../../../base/parts/sandbox/node/electronTypes.js';
 import { isWindowsWebSsoRequest, WindowsWebSsoResponse } from '../common/browserWebSso.js';
-import { WindowsProofOfPossessionCookieReader } from './windowsProofOfPossessionCookies.js';
 
 if (!isUtilityProcess(process)) {
 	throw new Error('browserWebSsoWindowsMain must run in a utility process');
@@ -19,7 +18,7 @@ function respond(message: WindowsWebSsoResponse): void {
 	parentPort.postMessage(message);
 }
 
-const reader = WindowsProofOfPossessionCookieReader.create();
+const native = import('@vscode/browser-web-sso');
 
 Event.fromNodeEventEmitter<MessageEvent>(parentPort, 'message')(async event => {
 	const request = event.data;
@@ -29,14 +28,14 @@ Event.fromNodeEventEmitter<MessageEvent>(parentPort, 'message')(async event => {
 	}
 	try {
 		const started = performance.now();
-		const result = (await reader).getCookieInfoForUri(request.url);
+		const result = await (await native).getProofOfPossessionCookies(request.url);
 		respond({ type: 'result', id: request.id, ...result, durationMs: Math.round(performance.now() - started) });
 	} catch (error) {
 		respond({ type: 'error', id: request.id, message: toErrorMessage(error) });
 	}
 });
 
-reader.then(
-	value => respond({ type: 'ready', coInitializeResult: value.coInitializeResult }),
+native.then(
+	() => respond({ type: 'ready' }),
 	error => respond({ type: 'error', message: `Unable to load the Windows web account API: ${toErrorMessage(error)}` }),
 );

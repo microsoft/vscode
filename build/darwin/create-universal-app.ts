@@ -41,8 +41,6 @@ export const singleArchFiles = `{${[
 	'**/@vscode/ripgrep-universal/bin/darwin-*/**',
 	'**/@vscode/os-proxy-resolver-darwin-*',
 	'**/@vscode/os-proxy-resolver-darwin-*/**',
-	'**/@koromix/koffi-darwin-*',
-	'**/@koromix/koffi-darwin-*/**',
 	'**/foundry-local-sdk/prebuilds',
 	'**/foundry-local-sdk/prebuilds/darwin-arm64',
 	'**/foundry-local-sdk/prebuilds/darwin-arm64/**',
@@ -66,8 +64,6 @@ const x64ArchFiles = `{${[
 	'**/node_modules.asar.unpacked/@vscode/ripgrep-universal/bin/darwin-*/*',
 	'**/node_modules/@vscode/os-proxy-resolver-darwin-*/**',
 	'**/node_modules.asar.unpacked/@vscode/os-proxy-resolver-darwin-*/**',
-	'**/node_modules/@koromix/koffi-darwin-*/**',
-	'**/node_modules.asar.unpacked/@koromix/koffi-darwin-*/**',
 ].join(',')}}`;
 
 /**
@@ -119,8 +115,6 @@ async function main(buildDir?: string) {
 			crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(base, '@microsoft', `copilot-sdk-${plat}`));
 			// @vscode/os-proxy-resolver-{platform} packages
 			crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(base, '@vscode', `os-proxy-resolver-${plat}`));
-			// @koromix/koffi-{platform} packages (koffi.node, for the integrated browser's web sign-in)
-			crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(base, '@koromix', `koffi-${plat}`));
 			// @github/copilot/prebuilds/{platform} (pty.node, spawn-helper)
 			crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(base, '@github', 'copilot', 'prebuilds', plat));
 			// @github/copilot/tgrep/bin/{platform} (tgrep binary)
@@ -148,10 +142,6 @@ async function main(buildDir?: string) {
 		'**/node_modules/@vscode/os-proxy-resolver-darwin-arm64/**',
 		'**/node_modules.asar.unpacked/@vscode/os-proxy-resolver-darwin-x64/**',
 		'**/node_modules.asar.unpacked/@vscode/os-proxy-resolver-darwin-arm64/**',
-		'**/node_modules/@koromix/koffi-darwin-x64/**',
-		'**/node_modules/@koromix/koffi-darwin-arm64/**',
-		'**/node_modules.asar.unpacked/@koromix/koffi-darwin-x64/**',
-		'**/node_modules.asar.unpacked/@koromix/koffi-darwin-arm64/**',
 		'**/node_modules/@github/copilot/prebuilds/darwin-x64/**',
 		'**/node_modules/@github/copilot/prebuilds/darwin-arm64/**',
 		'**/node_modules.asar.unpacked/@github/copilot/prebuilds/darwin-x64/**',
