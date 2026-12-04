@@ -55,18 +55,15 @@ run_parallel_suite() { # <name> <title> <function> <state folder>
 	fi
 }
 
-# Runs the groups of the queue one after another, until the queue is empty.
+# Runs each group, longest first, that no other lane claimed before it. Claiming a group creates a folder
+# that stays until the run ends, so the lanes share no lock or counter that they would have to update.
 run_lane() { # <state folder> <groups, longest first...>
 	local state=$1
 	shift
 	local groups=("$@") index entry group name estimate title fn
-	while true; do
-		until mkdir "$state/queue-lock" 2>/dev/null; do sleep 0.1; done
-		index=$(cat "$state/next")
-		echo $((index + 1)) > "$state/next"
-		rmdir "$state/queue-lock"
-		if (( index >= ${#groups[@]} )); then
-			return 0
+	for ((index = 0; index < ${#groups[@]}; index++)); do
+		if ! mkdir "$state/claimed-$index" 2>/dev/null; then
+			continue
 		fi
 		for entry in "${INTEGRATION_SUITES[@]}"; do
 			IFS='|' read -r group name estimate title fn <<< "$entry"
@@ -121,7 +118,6 @@ run_suites() {
 	# A short folder: macOS limits the IPC socket path inside each user data folder to 103 characters,
 	# which the default macOS $TMPDIR already uses most of.
 	state=$(mktemp -d /tmp/vscode-it.XXXXXX)
-	echo 0 > "$state/next"
 	echo
 	echo "Running ${#solo[@]} suites alone, then $((${#INTEGRATION_SUITES[@]} - ${#solo[@]})) suites in $lanes parallel lanes; each suite's output follows when it finishes."
 	for entry in "${solo[@]}"; do

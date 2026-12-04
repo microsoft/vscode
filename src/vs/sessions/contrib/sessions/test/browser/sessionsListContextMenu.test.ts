@@ -622,7 +622,7 @@ suite('Sessions list context menus', () => {
 			navigation: ['Open in', 'Continue on', 'Open Customizations'],
 			openOn: isWeb ? ['Mobile'] : ['Web', 'Mobile'],
 			multiSelection: [...isWeb ? [] : [{ label: 'Web', enabled: false }], { label: 'Mobile', enabled: false }],
-			opened: ['https://vscode.dev/agents?session=cloud-sandbox-task%3A%2Ftask-1'],
+			opened: ['https://vscode.dev/agents/cloud/task-1'],
 		});
 	});
 
