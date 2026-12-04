@@ -1951,6 +1951,9 @@ export class ElementChatAttachmentWidget extends AbstractChatAttachmentWidget {
 	}
 
 	private formatAncestorTag(ancestor: { tagName: string; id?: string; classNames?: string[] }): string {
+		if (ancestor.tagName.startsWith('#')) {
+			return ancestor.tagName;
+		}
 		const parts = [`<${ancestor.tagName}`];
 		if (ancestor.classNames?.length) {
 			parts.push(` class="${ancestor.classNames.join(' ')}"`);

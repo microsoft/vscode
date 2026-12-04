@@ -1290,7 +1290,7 @@ export class ChatListWidget extends Disposable {
 			`_${consecutiveRequestIds.has(element.id) ? 'consecutive' : ''}` +
 			// Re-render the old and new tail rows when the list grows or shrinks.
 			`_${isLastItem ? 'last' : ''}` +
-			// Re-render the old and new last complete responses, whose toolbars stay visible.
+			// Re-render the old and new last complete responses, whose persistent actions keep their toolbars visible.
 			`_${element.id === this._lastCompleteResponseId ? 'lastComplete' : ''}` +
 			// Re-render all if invoked by setting change
 			`_setting${this._settingChangeCounter}` +
