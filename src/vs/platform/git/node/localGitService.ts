@@ -9,9 +9,8 @@ import { CancellationError } from '../../../base/common/errors.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
+import { isGitObjectId } from '../common/gitObjectId.js';
 import { IGitNetworkOptions, IGitPullOptions, ILocalGitService } from '../common/localGitService.js';
-
-const FULL_COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 
 export class LocalGitService implements ILocalGitService {
 	declare readonly _serviceBrand: undefined;
@@ -127,7 +126,7 @@ export class LocalGitService implements ILocalGitService {
 	async clone(operationId: string, cloneUrl: string, targetPath: string, ref?: string, options?: IGitNetworkOptions): Promise<void> {
 		const args = ['clone', '--depth', '1'];
 		const normalizedRef = ref?.trim().toLowerCase();
-		const pinnedCommit = normalizedRef && FULL_COMMIT_SHA_PATTERN.test(normalizedRef) ? normalizedRef : undefined;
+		const pinnedCommit = normalizedRef && isGitObjectId(normalizedRef) ? normalizedRef : undefined;
 		if (pinnedCommit) {
 			args.push('--no-checkout');
 		} else if (ref) {
@@ -244,8 +243,8 @@ export class LocalGitService implements ILocalGitService {
 
 	async checkoutCommit(operationId: string, repoPath: string, commit: string): Promise<void> {
 		const expectedCommit = commit.trim().toLowerCase();
-		if (!FULL_COMMIT_SHA_PATTERN.test(expectedCommit)) {
-			throw new Error(localize('pluginsInvalidPinnedCommit', "Pinned plugin commit '{0}' is not a full SHA-1 hash.", commit));
+		if (!isGitObjectId(expectedCommit)) {
+			throw new Error(localize('pluginsInvalidPinnedCommit', "Pinned plugin commit '{0}' is not a full commit hash.", commit));
 		}
 
 		const resolvedCommit = (await this._exec(operationId, ['rev-parse', `${expectedCommit}^{commit}`], repoPath)).trim().toLowerCase();

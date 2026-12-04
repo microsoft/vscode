@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { IOtlpLogRecord, OtlpLogLevelName } from './otlp/otlpLogEmitter.js';
 import { Event } from '../../../base/common/event.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
@@ -83,12 +84,18 @@ export function toFatalAgentHostStartError(error: Error): AgentHostStartError {
 	return startError;
 }
 
+/** How the Agent Host process is being shut down. */
+export interface IAgentHostShutdownOptions {
+	/** Whether the process starts again right away, e.g. because VS Code restarts to install an update or relaunches. */
+	readonly restart?: boolean;
+}
+
 export interface IAgentHostConnection {
 	readonly client: IChannelClient;
 	readonly store: DisposableStore;
 	readonly onDidProcessExit: Event<IAgentHostProcessExitEvent>;
 	/** Gracefully shuts down Agent Host providers before the process is disposed. */
-	shutdown(): Promise<void>;
+	shutdown(options?: IAgentHostShutdownOptions): Promise<void>;
 }
 
 /** Allows a connection request to join the shared process startup. */
@@ -98,6 +105,8 @@ export interface IAgentHostStartRequest {
 
 /** Allows the Agent Host process to join application shutdown. */
 export interface IAgentHostShutdownRequest {
+	/** Whether the application starts again right after this shutdown, e.g. to install an update. */
+	readonly restart: boolean;
 	join(promise: Promise<void>): void;
 }
 
@@ -232,6 +241,12 @@ export interface IAgentImportedChat {
 export interface IAgentChatHistoryChange {
 	readonly chat: URI;
 	readonly turns: readonly Turn[];
+	/**
+	 * The provider reloaded the chat from storage, so {@link turns} replace the host's turns instead of being merged
+	 * with them: turns that ran live have host-generated ids, while reloaded turns take the provider's. The turn running
+	 * when the change arrives, and any later turn, is kept after them.
+	 */
+	readonly replace?: boolean;
 }
 
 /** Returns the candidate session URI keys already present in the host registry. */
@@ -331,6 +346,54 @@ export interface IAgentMaterializeChatEvent {
 export type AgentProvider = string;
 export type AgentSandboxCertificateOperation = 'install' | 'rotate' | 'remove';
 
+/** One host dependency of the command sandbox, as the runtime's `sandbox.checkRequirements` reports it. */
+export interface IAgentSandboxRequirement {
+	/** Stable identifier, such as `bubblewrap`, `slirp4netns` or `namespaces`. Later runtimes can add identifiers. */
+	readonly id: string;
+	readonly label: string;
+	readonly kind: string;
+	/** `ok`, `missing`, `outdated`, `blocked` or `unknown`. */
+	readonly status: string;
+	/** `install` when the report's install command fixes it, `manual` when the user must change the host, otherwise `none`. */
+	readonly fix: string;
+	readonly expected?: string;
+	readonly actual?: string;
+	readonly package?: string;
+	/** What is wrong and, for a manual fix, what to change. */
+	readonly detail?: string;
+	/** Command that makes the manual change `detail` describes, when the runtime knows one and this user can become root on the kernel it changes. */
+	readonly fixCommand?: IAgentSandboxFixCommand;
+}
+
+/** A host change, such as loading a kernel module or setting a sysctl, that fixes a manual sandbox requirement. */
+export interface IAgentSandboxFixCommand {
+	/** Program and arguments, built by the runtime from its own table. Starts with `sudo` unless the runtime runs as root. */
+	readonly argv: readonly string[];
+	/** The change weakens a security setting for every program on the machine, so it needs consent of its own. */
+	readonly lowersSecurity: boolean;
+}
+
+/** Every host dependency of the command sandbox and the fixed command that installs the missing ones. */
+export interface IAgentSandboxRequirementsReport {
+	readonly requirements: readonly IAgentSandboxRequirement[];
+	readonly install?: {
+		readonly packageManager: string;
+		readonly packages: readonly string[];
+		/** Program and arguments, built by the runtime from its own package table. Starts with `sudo` unless the runtime runs as root. */
+		readonly argv: readonly string[];
+	};
+	/** Why the sandbox cannot run on this host whatever is installed. */
+	readonly blockedReason?: string;
+}
+
+/** Result of running the sandbox for real to check that its host dependencies work. */
+export interface IAgentSandboxRequirementsVerification {
+	readonly passed: boolean;
+	/** Every check passed, but the runtime probed the host before the fix and must restart to use the sandbox. */
+	readonly restartRequired: boolean;
+	readonly checks: readonly { readonly id: string; readonly passed: boolean; readonly detail?: string }[];
+}
+
 export interface IAgentPluginUninstallRequest {
 	readonly name: string;
 	readonly marketplace: string;
@@ -346,6 +409,8 @@ export interface IAgentPluginInstallation extends IAgentPluginUninstallRequest {
 	/** Explicit repository override; null inherits global state, absent means unavailable. */
 	readonly repositoryEnabled?: boolean | null;
 	readonly managedDesiredEnabled?: boolean;
+	/** Set when the signed-in account's GitHub Team assigns this plugin. Provenance only: the user's own enablement choices still apply. Absent when the runtime doesn't report it. */
+	readonly team?: boolean;
 	/** Installed content, including disabled plugins. Never forward this as an additional plugin. */
 	readonly resource?: URI;
 	/** Host-owned installed-content revision; activation-only changes preserve it. */
@@ -396,6 +461,8 @@ export interface IAgentCanvasInfo {
 	readonly extensionName?: string;
 	readonly displayName: string;
 	readonly description: string;
+	/** The canvas's icon as a PNG data URI, which the host read from its extension; absent when it has none it can show. */
+	readonly icon?: string;
 	readonly requiresInput: boolean;
 	readonly actionCount: number;
 }
@@ -420,18 +487,19 @@ export const enum AgentExtensionConsentOption {
 }
 
 /**
- * A Copilot extension that waits for the user's consent before it loads: to read sensitive
- * environment variables, or to load with privileged capabilities. Carries names only, never values.
+ * A Copilot extension that waits for the user's consent before it loads: to start, or to read sensitive
+ * environment variables. Carries names only, never values.
  */
 export interface IAgentExtensionConsentRequest {
 	/** Identifies this request until it is answered. */
 	readonly id: string;
-	readonly kind: 'environment' | 'capabilities';
+	/** What is asked. `capabilities` comes only from hosts that ask about privileged capabilities instead of the start itself. */
+	readonly kind: 'environment' | 'launch' | 'capabilities';
 	/** Source-qualified extension identifier, such as `user:my-canvas`. */
 	readonly extensionName: string;
 	/** Short extension name for display. */
 	readonly displayName: string;
-	/** The requested environment variable names, or the requested capabilities. */
+	/** The requested environment variable names or capabilities; empty for `launch`. */
 	readonly items: readonly string[];
 	/** Whether the decision can be remembered for all sessions ({@link AgentExtensionConsentOption.AlwaysAllow} and {@link AgentExtensionConsentOption.Never}). */
 	readonly persistable: boolean;
@@ -443,13 +511,26 @@ export type AgentCanvasOpenAnswer =
 	| { readonly kind: 'retry' };
 
 /**
+ * Why a canvas did not open, when the runtime said why:
+ * - `dismissed`: the canvas was closed while it opened or was restored, which needs no notice;
+ * - `reloaded`: its extensions were reloaded or reconfigured while its extension started, so opening it again can succeed;
+ * - `mismatchedDeclaration`: its extension registered the canvas differently from the declaration it started from, so the runtime withdrew the canvas;
+ * - `startFailed`: its extension did not start;
+ * - `unavailable`: the canvas or its extension is no longer available, for example because the extension was disabled or failed earlier.
+ */
+export type AgentCanvasOpenFailure = 'dismissed' | 'reloaded' | 'mismatchedDeclaration' | 'startFailed' | 'unavailable';
+
+/**
  * The outcome of opening a canvas. `consentRequired` leaves the open pending until it is answered;
  * `consentDenied` means the extension was not allowed to load, and `retryable` whether asking again can help.
+ * `keptForSession` means the runtime keeps the decline for the rest of the session, so only a new session asks again.
+ * `failed` is an open the runtime declined for a known {@link AgentCanvasOpenFailure reason}; other failures throw.
  */
 export type AgentCanvasOpenResult =
 	| { readonly kind: 'opened' }
 	| { readonly kind: 'consentRequired'; readonly consent: IAgentExtensionConsentRequest }
-	| { readonly kind: 'consentDenied'; readonly consent: IAgentExtensionConsentRequest; readonly retryable: boolean };
+	| { readonly kind: 'consentDenied'; readonly consent: IAgentExtensionConsentRequest; readonly retryable: boolean; readonly keptForSession?: boolean }
+	| { readonly kind: 'failed'; readonly failure: AgentCanvasOpenFailure };
 
 /** Closes one canvas that a live provider chat presents, notifying its canvas provider. */
 export interface IAgentCanvasCloseRequest {
@@ -691,6 +772,8 @@ export interface IAgentPluginMarketplace {
 	readonly isDefault: boolean;
 	readonly managed: boolean;
 	readonly available: boolean;
+	/** Set when the signed-in account's GitHub Team provides this marketplace. Absent when the runtime doesn't report it. */
+	readonly team?: boolean;
 }
 
 export interface IAgentPluginMarketplaceItem {
@@ -724,6 +807,16 @@ export interface IAgentTokenUsageSummary {
 	readonly knownInputTokens?: number;
 	readonly knownOutputTokens?: number;
 	readonly knownCacheReadTokens?: number;
+}
+
+/** Observed provider interactions and steering lineage. */
+export interface IAgentTurnInteraction {
+	readonly sdkSessionId: string;
+	readonly originalTurnId?: string;
+	readonly steeredFromTurn?: string;
+	readonly interactionIds: readonly string[];
+	readonly interactionIdsTruncated: boolean;
+	readonly steeringDelivery?: 'steering' | 'idle' | 'queued' | 'unknown';
 }
 
 /** A point-in-time snapshot; missing counters and missing snapshots remain unknown. */
@@ -803,6 +896,10 @@ export interface AuthenticateParams {
 	readonly expiresIn?: number;
 	/** The single consumer this token is for; when absent, tokens match by resource and scopes. */
 	readonly target?: AuthenticateTarget;
+	/** Unverified client-local account selection, stable across token renewals. */
+	readonly accountId?: string;
+	/** The OpenID Connect ID Token issued with `token`. Its claims are unverified, and it is never a bearer credential. */
+	readonly idToken?: string;
 	/** Optional client metadata. Hosts must remain usable when it is absent. */
 	readonly _meta?: Record<string, unknown>;
 }
@@ -1044,7 +1141,7 @@ export interface IAgentChatContext {
 	 * reason when the send used it, or with the bounded reason it was discarded
 	 * and the send launched one instead.
 	 */
-	readonly reportPrewarmedSession?: (discardReason?: string) => void;
+	readonly reportPrewarmedSession?: (discardReason?: string, claim?: IAgentPrewarmClaim) => void;
 	/**
 	 * Records, before progress can complete the addressed turn, that its send
 	 * materialized a deferred provider session without a pre-warmed one to
@@ -1081,6 +1178,12 @@ export interface IAgentChatContext {
 	readonly originalMessageText?: string;
 	/** Records provider timing for the current send or resumed execution. */
 	readonly sendStageRecorder?: IAgentProviderSendStageRecorder;
+	/**
+	 * The still-pending turn-start checkpoint capture, supplied only for the send of a
+	 * provider that sets {@link IAgentChats.awaitsTurnStartCheckpoint}. The provider
+	 * must await it before any tool of the turn runs and must not run tools if it rejects.
+	 */
+	readonly turnStartCheckpoint?: Promise<void>;
 	/** Whether the current turn is an automated Agent Merge repair turn. */
 	readonly agentMergeTurn?: boolean;
 	/**
@@ -1443,6 +1546,24 @@ export interface IAgentChatReleaseOptions {
 	readonly canContinue?: () => boolean;
 }
 
+/** What a deferred chat's composer would send with, used to shape its warm runtime ({@link IAgentChats.warmChat}). */
+export interface IAgentWarmChatSelection {
+	/** The model to warm with; `undefined` keeps the chat's current model. */
+	readonly model: ModelSelection | undefined;
+	/** The custom agent to warm with; `undefined` is the default agent. */
+	readonly agent: AgentSelection | undefined;
+}
+
+/** How a send found the pre-warmed provider session it used, for turn telemetry ({@link IAgentChatContext.reportPrewarmedSession}). */
+export interface IAgentPrewarmClaim {
+	/** When the used launch became ready, as `Date.now()` in the reporting process. */
+	readonly readyAt: number;
+	/** The draft's warm launches so far, including the used one; more than one means it was warmed again. */
+	readonly launchCount: number;
+	/** Whether the launch's background warm-up, such as MCP startup and tool initialization, had finished. */
+	readonly warmUpComplete: boolean;
+}
+
 /**
  * The chat-addressed operation surface an agent exposes for the chats
  * within a session.
@@ -1454,10 +1575,18 @@ export interface IAgentChatReleaseOptions {
  */
 export interface IAgentChats {
 	/**
+	 * Whether the provider awaits the turn-start checkpoint itself, before the
+	 * turn's first tool runs, via {@link IAgentChatContext.turnStartCheckpoint}.
+	 * The host then sends without waiting for the capture; otherwise it awaits
+	 * the capture before {@link sendMessage}.
+	 */
+	readonly awaitsTurnStartCheckpoint?: boolean;
+
+	/**
 	 * Optional pre-send preparation, such as materializing a deferred provider
 	 * session, after the turn's model/agent selection and working directories
 	 * are resolved. The host may run it concurrently with the turn-start
-	 * checkpoint capture and awaits both before {@link sendMessage} for the same
+	 * checkpoint capture and awaits it before {@link sendMessage} for the same
 	 * `turnId`, so implementations must not send a prompt or modify the working
 	 * tree. Preparation that is not needed must resolve without doing work.
 	 */
@@ -1481,8 +1610,15 @@ export interface IAgentChats {
 	 * disposing the chat discards it. Resolves `true` when a warm runtime is
 	 * live afterwards; a chat that cannot be warmed resolves `false` without
 	 * doing work.
+	 *
+	 * The host calls it again while the user composes. A warm runtime that
+	 * still matches `selection` is kept and its unclaimed lifetime extended;
+	 * one launched with another model or agent is replaced; and a chat whose
+	 * warm runtime expired or was torn down is warmed again. `selection` only
+	 * shapes the warm launch: the first send still selects its own model and
+	 * agent and replaces a launch that does not match them.
 	 */
-	warmChat?(chat: URI, context: IAgentChatContext): Promise<boolean>;
+	warmChat?(chat: URI, context: IAgentChatContext, selection?: IAgentWarmChatSelection): Promise<boolean>;
 
 	/**
 	 * Records why the host is not (yet) warming a deferred chat
@@ -1569,6 +1705,15 @@ export class AgentPolicyError extends Error {
 	readonly code = 'policyResolutionFailed';
 }
 
+/**
+ * The turn's model comes from a registered model source that can't serve it, for example because its credential is
+ * missing or rejected, or the source was removed. The turn fails with a resumable `modelSourceUnavailable` error
+ * instead of running on another model.
+ */
+export class AgentModelSourceUnavailableError extends Error {
+	readonly code = 'modelSourceUnavailable';
+}
+
 export interface IAgentChatConfigCompletionsParams extends IAgentResolveChatConfigParams {
 	readonly property: string;
 	readonly query?: string;
@@ -1588,7 +1733,96 @@ export interface IAgentModelInfo {
 	readonly supportsVision: boolean;
 	readonly configSchema?: ConfigSchema;
 	readonly policyState?: PolicyState;
+	/** The registered model source this model comes from, as its `ModelSource.id`. */
+	readonly modelSourceId?: string;
 	readonly _meta?: Record<string, unknown>;
+}
+
+/**
+ * A model source registered on the host that an agent serves models from. Its
+ * definition is in one of the formats the agent's `modelSourceRegistration`
+ * capability lists.
+ */
+export interface IAgentModelSource {
+	/** The source's `id`, and the `modelSourceId` of the models the agent publishes for it. */
+	readonly id: string;
+	readonly format: string;
+	readonly definition: Record<string, unknown>;
+	/**
+	 * The source's credential, when it takes one and a client delivered it.
+	 * Held in memory only. Without it, the source's models stay listed, and
+	 * requests to them fail.
+	 */
+	readonly credential?: string;
+	/**
+	 * The source's last contributing client left. The agent no longer lists its
+	 * models and fails new work on them, but turns already running on them
+	 * finish with the credential. The host removes the source once
+	 * {@link IAgent.whenModelSourceIdle} settles.
+	 */
+	readonly draining?: boolean;
+}
+
+/** A tool-free completion outside any chat. */
+export interface IAgentCompletionRequest {
+	/** Replaces the agent's system prompt. */
+	readonly system: string;
+	/** The user message the completion answers. */
+	readonly prompt: string;
+	readonly maxOutputTokens?: number;
+}
+
+export interface IAgentCompletionResult {
+	readonly text: string;
+	readonly usage?: {
+		readonly inputTokens?: number;
+		readonly outputTokens?: number;
+		readonly reasoningTokens?: number;
+		readonly cacheReadTokens?: number;
+	};
+}
+
+/** A completion on a Copilot utility model, with what the Copilot API reported about it. */
+export interface IAgentUtilityModelCompletionResult extends IAgentCompletionResult {
+	/** The utility model the completion ran on. */
+	readonly model: string;
+	/** The model the Copilot API reported serving. */
+	readonly modelInvoked?: string;
+	readonly finishReason?: string;
+	/** The `x-copilot-service-request-id` of the model request. */
+	readonly serviceRequestId?: string;
+	/** The `x-github-request-id` of the model request. */
+	readonly gitHubRequestId?: string;
+}
+
+/** The account lists no Copilot utility model an agent can run a completion on. */
+export class AgentUtilityModelUnavailableError extends Error {
+	readonly code = 'utilityModelUnavailable';
+}
+
+/** A completion's model request failed, with what the Copilot API reported about it. */
+export class AgentCompletionRequestError extends Error {
+	constructor(
+		message: string,
+		/** The utility model the completion ran on. */
+		readonly model: string,
+		/** The HTTP status of the failed model request, when it got a response. */
+		readonly statusCode: number | undefined,
+		readonly serviceRequestId: string | undefined,
+		readonly gitHubRequestId: string | undefined,
+	) {
+		super(message);
+		this.name = 'AgentCompletionRequestError';
+	}
+}
+
+/** What an agent read from a model source's definition. */
+export interface IAgentModelSourceDescription {
+	/**
+	 * RFC 9728 metadata for the endpoint a credential is for, when the source
+	 * takes one. A client passes `resource.resource` back to `authenticate`.
+	 */
+	readonly credentialResource?: ProtectedResourceMetadata;
 }
 
 // ---- Agent signals (sent via IAgent.onDidChatProgress) ----------------------
@@ -1694,7 +1928,7 @@ export const enum AgentPermissionKind {
 	Memory = 'memory',
 	Workflow = 'workflow',
 	ExtensionManagement = 'extension-management',
-	ExtensionPermissionAccess = 'extension-permission-access',
+	ExtensionLaunch = 'extension-launch',
 	ExtensionEnvAccess = 'extension-env-access',
 }
 
@@ -1736,12 +1970,14 @@ export interface IAgentToolPendingConfirmationSignal {
 	readonly mcpToolName?: string;
 	/** Host-only command for shell approval when the displayed tool input contains structured arguments. */
 	readonly shellCommand?: string;
+	/** Host-only runtime classification that the outstanding shell work is read-only. */
+	readonly shellReadOnly?: true;
 	/**
 	 * Host-only flag requiring the client to show a confirmation instead of applying host auto-approval.
 	 * The runtime currently sets it for managed Shell, Read, Edit, and Domain selector asks.
 	 */
 	readonly managedApprovalRequired?: boolean;
-	/** Host-only requirement for an explicit user decision instead of host auto-approval. */
+	/** Host-only requirement for an explicit user decision instead of host auto-approval; only an allow rule the user saved may stand in for it. */
 	readonly requiresUserConfirmation?: true;
 	/**
 	 * Host-only flag indicating that the runtime requested sandbox escalation.
@@ -2057,6 +2293,29 @@ export interface IAgentTurnModelResolution {
 	readonly routed?: IModelRoutedInfo;
 	/** Short notices shown in the turn. */
 	readonly notices: readonly string[];
+	/** The decisions asked of a model to resolve this turn, which the host shows so a pick can be checked. */
+	readonly decisions?: readonly IAgentTurnModelDecision[];
+}
+
+/** A decision an agent asked a model for to resolve a turn's model, as a chat shows it. */
+export interface IAgentTurnModelDecision {
+	/** Who decided, by an id that stays the same across turns, such as a model router's name. A chat's decisions by one decider are shown together. */
+	readonly decider: string;
+	/** The decider's display name. */
+	readonly label: string;
+	/** What was done with the answer, such as "Picked quick". */
+	readonly outcome: string;
+	/** A finished turn: its message is what was sent, and its response is what came back. */
+	readonly turn: Turn;
+	/** The model did not answer. */
+	readonly failed?: boolean;
+}
+
+/** How {@link IAgent.setChatWorkingDirectory} changes a chat's folders. */
+export interface IAgentChatWorkingDirectoryOptions {
+	readonly replaceSessionWorkspace?: boolean;
+	/** The chat's other folders, which it keeps after its new working directory. */
+	readonly additionalDirectories?: readonly URI[];
 }
 
 export interface IAgent {
@@ -2084,9 +2343,63 @@ export interface IAgent {
 	getModelsForCredentials?(credentials: IAgentHostCredentialSource, token?: CancellationToken): Promise<readonly IAgentModelInfo[]>;
 
 	/**
+	 * Fires with a registered model source's `id` when its endpoint rejected the
+	 * credential of a turn that started at `turnStartedAt` (`Date.now()` time), so
+	 * the host drops that credential and asks for another one.
+	 */
+	readonly onDidRejectModelSourceCredential?: Event<{ readonly id: string; readonly turnStartedAt: number }>;
+
+	/**
+	 * Reads a registered model source's definition. Throws, with a message for
+	 * the user, when the agent cannot serve it. Required when the agent
+	 * advertises the `modelSourceRegistration` capability.
+	 */
+	describeModelSource?(source: Pick<IAgentModelSource, 'id' | 'format' | 'definition'>): IAgentModelSourceDescription;
+
+	/**
+	 * Replaces the registered model sources the agent serves models from. Their
+	 * models join {@link models} with `modelSourceId` set, and live sessions can
+	 * select them. Models of a source that is no longer passed are withdrawn,
+	 * and its credential is no longer used.
+	 */
+	setModelSources?(sources: readonly IAgentModelSource[]): void;
+
+	/**
+	 * Settles once no running turn uses a model of the model source `id`, so the
+	 * host can remove a {@link IAgentModelSource.draining draining} source
+	 * without ending those turns. A source that is a model router settles at
+	 * once: a turn it routed runs on one of the agent's own models. Required
+	 * with {@link setModelSources}.
+	 */
+	whenModelSourceIdle?(id: string, token: CancellationToken): Promise<void>;
+
+	/**
+	 * Runs one tool-free completion on `model`, a model of a registered model
+	 * source, outside any chat, with the source's endpoint and credential. Used for
+	 * the host's utility requests on the user's own models.
+	 *
+	 * @throws {@link AgentModelSourceUnavailableError} when the source can't serve
+	 * the model now, for example because it has no credential or is draining.
+	 */
+	completeWithModelSource?(model: string, request: IAgentCompletionRequest, token: CancellationToken): Promise<IAgentCompletionResult>;
+
+	/**
+	 * Runs one tool-free completion outside any chat on the first utility model
+	 * the Copilot account of `githubToken` lists, as background work. Used for
+	 * the host's utility requests on Copilot.
+	 *
+	 * @throws {@link AgentUtilityModelUnavailableError} when the account lists no utility model.
+	 * @throws {@link AgentCompletionRequestError} when the utility model's request fails.
+	 */
+	completeWithUtilityModel?(request: IAgentCompletionRequest, githubToken: string, token: CancellationToken): Promise<IAgentUtilityModelCompletionResult>;
+
+	/**
 	 * Chooses the model for a main-agent turn that selected a model router
-	 * (`model-router:<name>`). The host never passes a router id to `changeModel`, and removes
-	 * it from turns of agents without this method.
+	 * (`model-router:<key>`). The host never passes a router id to `changeModel`, and removes
+	 * it from turns of agents without this method. Throws an
+	 * {@link AgentModelSourceUnavailableError} when the router is one a client registered as a
+	 * model source and it can't route the turn: the turn then fails instead of running on the
+	 * chat's current model.
 	 */
 	resolveTurnModel?(chat: URI, request: IAgentTurnModelRequest, context: IAgentChatContext, token: CancellationToken): Promise<IAgentTurnModelResolution>;
 
@@ -2190,9 +2503,6 @@ export interface IAgent {
 	/** Streamed progress for an exact chat. */
 	readonly onDidChatProgress: Event<AgentSignal>;
 
-	/** Native snapshots can arrive after host cancellation or steering has already ended a turn. */
-	readonly onDidStoreTurnEdits?: Event<{ readonly chat: URI; readonly turnIds: readonly string[] }>;
-
 	/** Host-wide progress for provider setup, including work without a chat yet. */
 	readonly onDidReportProgress?: Event<Omit<ProgressParams, 'channel'>>;
 
@@ -2256,6 +2566,10 @@ export interface IAgent {
 	answerShellAuthentication?(chat: URI, requestId: string, answer: string | undefined): Promise<boolean>;
 	/** Manages the host's sandbox CA from saved runtime settings without creating a chat. */
 	manageHostSandboxCertificate?(operation: AgentSandboxCertificateOperation): Promise<void>;
+	/** Lists the host dependencies the command sandbox needs. `network` adds those of a policy that reaches the network. Changes nothing. */
+	checkSandboxRequirements?(): Promise<IAgentSandboxRequirementsReport>;
+	/** Runs the sandbox for real to check its dependencies, and reports whether the runtime must restart to use it. */
+	verifySandboxRequirements?(): Promise<IAgentSandboxRequirementsVerification>;
 	/** Installs the live chat runtime's sandbox certificate after explicit client consent, preserving the advertised chat string. */
 	installSandboxCertificate?(chat: string, scopeId: string): Promise<void>;
 	/** Replaces the live runtime's sandbox CA after explicit client consent. */
@@ -2273,8 +2587,12 @@ export interface IAgent {
 	 */
 	setWorkingDirectory(chat: URI, context: URI | IAgentChatContext, workingDirectory: URI): Promise<void>;
 
-	/** Changes the addressed chat's backing. Shared roots may change only under the host's single-chat catalog lock. */
-	setChatWorkingDirectory?(chat: URI, context: IAgentChatContext, workingDirectory: URI, options?: { readonly replaceSessionWorkspace: boolean }): Promise<void>;
+	/**
+	 * Changes the addressed chat's backing. Shared roots may change only under the host's single-chat catalog lock.
+	 * With `additionalDirectories`, the chat keeps those other folders, after `workingDirectory`; otherwise it works
+	 * in `workingDirectory` only. Never with `replaceSessionWorkspace`.
+	 */
+	setChatWorkingDirectory?(chat: URI, context: IAgentChatContext, workingDirectory: URI, options?: IAgentChatWorkingDirectoryOptions): Promise<void>;
 
 	/** Return bounded diagnostics for an in-flight turn when supported. */
 	getTurnDiagnosticSnapshot?(chat: URI, turnId: string): IAgentTurnDiagnosticSnapshot | undefined;
@@ -2284,6 +2602,9 @@ export interface IAgent {
 
 	/** Read observed usage at terminal dispatch for this exact owning turn, excluding descendants and later delivery. */
 	getTurnTokenUsage?(chat: URI, turnId: string, parentToolCallId?: string): IAgentTurnTokenUsage | undefined;
+
+	/** Capture bounded provider interaction and steering lineage from cached state. */
+	getTurnInteraction?(chat: URI, turnId: string): IAgentTurnInteraction | undefined;
 
 	/** Record the host-remapped turn for a completed provider model call. */
 	recordModelCallTurnCorrelation?(chat: URI, modelCallId: string, turnId: string): void;
@@ -2491,6 +2812,9 @@ export interface IAgent {
 
 	/** Optional `mcp://` router for providers that advertise chat-scoped MCP side-channel resources. */
 	handleMcpRequest?(chat: URI, serverName: string, method: string, params: Record<string, unknown> | undefined): Promise<unknown>;
+
+	/** Streams per-server diagnostics without exporting them through host logging or telemetry. */
+	subscribeMcpServerLogs?(session: URI, serverName: string, level: OtlpLogLevelName, onRecords: (records: readonly IOtlpLogRecord[]) => void): IDisposable;
 
 	/** Optional notification stream paired with {@link handleMcpRequest}. */
 	readonly onMcpNotification?: Event<IMcpNotification>;

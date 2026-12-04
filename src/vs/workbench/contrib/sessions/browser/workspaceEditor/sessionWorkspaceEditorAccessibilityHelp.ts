@@ -1,0 +1,76 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { getActiveElement, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { localize } from '../../../../../nls.js';
+import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
+import { IAccessibleViewImplementation } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
+import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
+import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
+import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { SessionWorkspaceEditorFocusedContext, SessionWorkspaceEditorIsGroupContext } from '../../common/contextkeys.js';
+
+/**
+ * Accessibility help for the Workspace editor, while it has focus: what its fields do and how the keyboard reaches the
+ * actions of a folder in the Folders table.
+ */
+export class SessionWorkspaceEditorAccessibilityHelp implements IAccessibleViewImplementation {
+	readonly priority = 130;
+	readonly name = 'sessionWorkspaceEditor';
+	readonly type = AccessibleViewType.Help;
+	readonly when = ContextKeyExpr.and(SessionWorkspaceEditorFocusedContext, SessionWorkspaceEditorIsGroupContext.negate());
+
+	getProvider(_accessor: ServicesAccessor) {
+		const previouslyFocused = getActiveElement();
+		const content = [
+			localize('workspaceEditorHelp.overview', "You are in the Workspace editor. A workspace is a named set of folders that sessions work in, starting in its default folder. Use Tab and Shift+Tab to move between its fields: Icon, Color, Name, Folders and Add Folder."),
+			localize('workspaceEditorHelp.apply', "Nothing is saved until you activate Save, after the fields, for an existing workspace, or Create for a new one. Cancel, or closing the editor, discards your changes."),
+			localize('workspaceEditorHelp.icon', "The Icon and Color buttons are at the start of the Name field, before the name: use Shift+Tab from Name to reach them, then Enter or Space to open the icon picker or the colors. The icon picker's Reset button restores the default icon."),
+			localize('workspaceEditorHelp.color', "The colors are a group of options. Use the arrow keys, Home and End to choose a color, then Enter or Escape to close them. After the colors, Choose Custom Color opens the system color picker; Left Arrow moves back to the colors."),
+			localize('workspaceEditorHelp.folders', "The Folders table lists each folder's name and path; the default folder is announced as such. Use {0} and {1} to move between folders, then Tab to reach the focused folder's actions: Set as Default, which makes the folder the default, and Remove Folder. Use Left and Right Arrow to move between the actions and Enter or Space to run one.", '<keybinding:list.focusUp>', '<keybinding:list.focusDown>'),
+			localize('workspaceEditorHelp.close', "Use {0} to close the editor. Focus returns to where it was.", '<keybinding:workbench.action.closeModalEditor>'),
+		];
+		return new AccessibleContentProvider(
+			AccessibleViewProviderId.SessionWorkspaceEditor,
+			{ type: AccessibleViewType.Help },
+			() => content.join('\n'),
+			() => {
+				if (isHTMLElement(previouslyFocused) && previouslyFocused.isConnected) {
+					previouslyFocused.focus();
+				}
+			},
+			AccessibilityVerbositySettingId.SessionWorkspaceEditor,
+		);
+	}
+}
+
+/** Accessibility help for the Workspace editor while it edits a custom group of sessions: its name, icon and color. */
+export class SessionGroupEditorAccessibilityHelp implements IAccessibleViewImplementation {
+	readonly priority = 130;
+	readonly name = 'sessionGroupEditor';
+	readonly type = AccessibleViewType.Help;
+	readonly when = ContextKeyExpr.and(SessionWorkspaceEditorFocusedContext, SessionWorkspaceEditorIsGroupContext);
+
+	getProvider(_accessor: ServicesAccessor) {
+		const previouslyFocused = getActiveElement();
+		const content = [
+			localize('groupEditorHelp.overview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between its fields: Icon, Color and Name. Nothing is saved until you activate Save, after the fields, for an existing group, or Create for a new one. Cancel, or closing the editor, discards your changes."),
+			localize('groupEditorHelp.icon', "The Icon and Color buttons are at the start of the Name field, before the name: use Shift+Tab from Name to reach them, then Enter or Space to open the icon picker or the colors. The icon picker's Reset button restores the default icon."),
+			localize('groupEditorHelp.color', "The colors are a group of options. Use the arrow keys, Home and End to choose a color, then Enter or Escape to close them. After the colors, Choose Custom Color opens the system color picker; Left Arrow moves back to the colors."),
+			localize('groupEditorHelp.close', "Use {0} to close the editor. Focus returns to where it was.", '<keybinding:workbench.action.closeModalEditor>'),
+		];
+		return new AccessibleContentProvider(
+			AccessibleViewProviderId.SessionWorkspaceEditor,
+			{ type: AccessibleViewType.Help },
+			() => content.join('\n'),
+			() => {
+				if (isHTMLElement(previouslyFocused) && previouslyFocused.isConnected) {
+					previouslyFocused.focus();
+				}
+			},
+			AccessibilityVerbositySettingId.SessionWorkspaceEditor,
+		);
+	}
+}

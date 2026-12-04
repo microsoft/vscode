@@ -37,10 +37,20 @@ compressed-size limits. The build examines transitive bundle inputs, not only
 the entry's direct imports. An unknown contribution or unpackaged dependency
 fails the build independently of the size checks.
 
+Native screenshot capture and image editing are excluded from the package.
+The selecting entry supplies these capabilities rather than requiring an
+unsupported mobile service. Browser screenshot capture, ordinary image
+attachments, and image previews remain shared.
+
 The ordinary entry's repository, list, Configure Session and edit presentation
 implementations and clipboard registration are also rejected. The mobile entry
 selects its own implementations; their shared contracts and behavior remain
 available.
+
+Worktree-suggestion presentation, service, and styles are rejected too. Shared
+inputs and configuration pickers accept this capability from the selecting
+entry rather than requiring an unsupported mobile service. Provider
+configuration writes remain shared.
 
 Mobile does not include chat-background controls, settings, rendering, tinting
 or built-in background-generation tools. Its resource list is
@@ -98,6 +108,28 @@ dependency boundaries, package contents, extension resources and output safety.
 Producing a package is not evidence of live authentication or real-device
 behavior; those require separate end-to-end validation.
 
+## Release smoke test
+
+`pnpm run smoketest-mobile` loads the built `out-mobile/` package in headless
+Chromium with a phone viewport. It serves the package from a minimal local host
+page, connects it to a scripted mock Agent Host, creates a session with the
+scripted `hello` prompt, and waits for the reply. Then it reloads the page and
+reopens that session from the sessions list. It fails on uncaught page errors
+and on dependency injection errors such as `UNKNOWN service`. It never signs in
+and blocks requests that leave the machine.
+
+```sh
+BUILD_SOURCEVERSION="$(git rev-parse HEAD)" pnpm run bundle-mobile
+pnpm run transpile-client # the mock Agent Host runs from out/
+pnpm exec playwright install chromium
+pnpm run smoketest-mobile # add --headed to watch, --verbose for all console output
+```
+
+On failure, it prints the errors, the Agent Host output and an accessibility
+snapshot, and writes a screenshot to `.build/mobile-smoke/failure.png`. The
+Mobile job runs it before creating the archive, so a failing smoke test
+publishes no mobile archive.
+
 ## Standard publication
 
 The existing product pipeline selects this target by default with the
@@ -116,7 +148,7 @@ Mobile runs in its own optional job, with a separate timeout and workspace,
 so its work cannot consume the ordinary Web job's time or prevent its archive
 from being published. Mobile is best-effort: build, validation, CDN upload, archive/SBOM publication,
 and artifact download/registration failures are reported without blocking the
-ordinary release. Failed mobile build or CDN upload steps stop that job before
+ordinary release. Failed mobile build, smoke test or CDN upload steps stop that job before
 archive publication, so failed uploads cannot register a build with missing CDN assets.
 Only a fully validated and archived package can be published;
 failed registry operations are not recorded as successfully processed and can

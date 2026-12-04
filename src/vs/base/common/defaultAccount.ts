@@ -46,6 +46,11 @@ export interface IEntitlementsData extends ILegacyQuotaSnapshotData {
 	readonly can_upgrade_plan?: boolean;
 	readonly cloud_sessions_enabled?: boolean;
 	readonly cloud_session_storage_enabled?: boolean;
+	/** Who pays for the user's Copilot (enterprise, organization or the user), when the server sends it. */
+	readonly billable_owner?: {
+		readonly universal_key: string;
+		readonly account_type: string;
+	} | null;
 	readonly quota_snapshots?: {
 		chat?: IQuotaSnapshotData;
 		completions?: IQuotaSnapshotData;
@@ -95,10 +100,49 @@ export interface IDefaultAccountAuthenticationProvider {
 	readonly enterprise: boolean;
 }
 
+/** A Copilot service that a Microsoft sign-in can use. */
+export type CopilotServiceKind = 'github' | 'm365';
+
 export interface IDefaultAccount {
 	readonly authenticationProvider: IDefaultAccountAuthenticationProvider;
 	readonly accountName: string;
 	readonly sessionId: string;
 	readonly enterprise: boolean;
 	readonly entitlementsData?: IEntitlementsData | null;
+
+	/** The Copilot service chosen for a remembered Microsoft account. */
+	readonly copilotService?: CopilotServiceKind;
+
+	/**
+	 * The GitHub account linked to a Microsoft account on GitHub Copilot, when it has one.
+	 * Read it through {@link asGitHubAccount}.
+	 */
+	readonly linkedGitHubAccount?: IGitHubDefaultAccount;
+}
+
+/** The fields of a default account that identify its GitHub account and the authentication session to use for it. */
+export type IGitHubDefaultAccount = Pick<IDefaultAccount, 'authenticationProvider' | 'accountName' | 'sessionId' | 'enterprise'>;
+
+/** The id of the Microsoft authentication provider, whose account can be the default account when the user chose it. */
+export const MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID = 'microsoft';
+
+/**
+ * Returns the default account as a GitHub account: a GitHub account itself, a Microsoft account's linked GitHub
+ * account, or `undefined` when there is no default account or a Microsoft account has no link. Code that makes
+ * GitHub requests for the default account reads it through here.
+ * Callers that handle a missing default account differently from a Microsoft one must check the account itself.
+ */
+export function asGitHubAccount(account: IDefaultAccount | null | undefined): IGitHubDefaultAccount | undefined {
+	if (!account) {
+		return undefined;
+	}
+	return account.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID ? account.linkedGitHubAccount : account;
+}
+
+/**
+ * Returns the account to show to a person for the default account: its GitHub account when it has one (see {@link asGitHubAccount}), otherwise the account itself.
+ * For display only: code that compares, looks up or stores an account reads the default account's own fields.
+ */
+export function asShownAccount(account: IDefaultAccount | null | undefined): Pick<IDefaultAccount, 'authenticationProvider' | 'accountName' | 'sessionId'> | undefined {
+	return asGitHubAccount(account) ?? account ?? undefined;
 }

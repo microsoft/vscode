@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { CopilotClient, CopilotSession, EntraTokenProvider } from '@github/copilot-sdk';
+import type { CopilotClient, CopilotSession, EntraTokenProvider } from '@microsoft/copilot-sdk';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
@@ -17,7 +17,6 @@ import { ServiceCollection } from '../../../instantiation/common/serviceCollecti
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import type { AuthenticateParams, IAgent } from '../../common/agent.js';
 import { copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources } from '../../common/copilotEntraAuthentication.js';
-import { authenticationAccountMeta } from '../../common/meta/agentAuthenticationAccount.js';
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { CopilotAccountService } from '../../node/copilot/copilotAccountService.js';
@@ -30,8 +29,8 @@ suite('Copilot account resource authentication', () => {
 	teardown(async () => { await Promise.all(contexts.splice(0).map(context => context.reset())); });
 
 	const choices = [
-		{ kind: 'loki' as const, host: 'https://m365.example', login: 'Microsoft name', selectionId: 'opaque-m365' },
-		{ kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', selectionId: 'opaque-emu' },
+		{ kind: 'microsoft365Copilot' as const, host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365' },
+		{ kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' },
 	];
 	const both: LoginStep = { kind: 'completed', result: { status: 'needs-account-selection', accounts: choices } };
 
@@ -45,7 +44,7 @@ suite('Copilot account resource authentication', () => {
 		const context = store.add(instantiation.createInstance(CopilotAccountService));
 		contexts.push(context);
 		const state = {
-			step: both as LoginStep, selected: '', created: 0, disconnected: 0, deleted: 0,
+			step: both as LoginStep, accounts: choices, selected: '', created: 0, disconnected: 0, deleted: 0,
 			discovery: undefined as DeferredPromise<LoginStep> | undefined,
 			starting: undefined as DeferredPromise<CopilotSession> | undefined,
 			started: new DeferredPromise<void>(),
@@ -55,7 +54,7 @@ suite('Copilot account resource authentication', () => {
 			override get sessionId() { return 'setup-session'; }
 			override get rpc() {
 				return upcastPartial<CopilotSession['rpc']>({
-					accounts: {
+					accounts: upcastPartial<CopilotSession['rpc']['accounts']>({
 						login: {
 							begin: async () => ({ flowId: 'opaque-flow', step: { kind: 'awaiting' } }),
 							advance: async request => {
@@ -68,13 +67,12 @@ suite('Copilot account resource authentication', () => {
 							},
 							cancel: async () => { },
 						},
-						get: async () => ({
-							kind: 'activeAccount',
-							account: { ...choices.find(choice => choice.selectionId === state.selected)!, active: true, derivedFrom: 'runtime-base' },
+						getActive: async () => ({
+							account: { ...state.accounts.find(choice => choice.accountId === state.selected)!, active: true, supportsInference: true, derivedFrom: 'runtime-base' },
 						}),
-						enumerate: async () => ({ kind: 'accounts', items: [] }),
-						set: async () => { throw new Error('Verification must not change the active account'); },
-					},
+						list: async () => [],
+						switchActive: async () => { throw new Error('Verification must not change the active account'); },
+					}),
 				});
 			}
 			override async disconnect() { state.disconnected++; }
@@ -108,7 +106,7 @@ suite('Copilot account resource authentication', () => {
 			return {
 				resource: service ? copilotEntraResources.get(audience)! : copilotEntraDiscoveryResource,
 				scopes: service ? [`${audience}/${service === 'github' ? 'user_impersonation' : '.default'}`] : ['User.Read'],
-				token: 'synthetic-only', _meta: authenticationAccountMeta({ providerId: 'microsoft', accountId }),
+				token: 'synthetic-only', accountId,
 			};
 		};
 		const authenticate = (params = credential()) => authentication.authenticate(params, [provider]);
@@ -117,9 +115,9 @@ suite('Copilot account resource authentication', () => {
 
 	function conversationSession(scenario: 'normal' | 'automatic' | 'duplicate' | 'wrong-host' | 'declined' | 'missing-active' | 'wrong-active-service' | 'wrong-active-handle' | 'wrong-active-login' = 'normal') {
 		const calls: string[] = [];
-		const offered = choices.map(choice => ({ ...choice, selectionId: `conversation-${choice.selectionId}`, login: `conversation-${choice.login}` }));
+		const offered = choices.map(choice => ({ ...choice, accountId: `conversation-${choice.accountId}`, login: `conversation-${choice.login}` }));
 		if (scenario === 'duplicate') {
-			offered.push({ ...offered[0], selectionId: 'duplicate' });
+			offered.push({ ...offered[0], accountId: 'duplicate' });
 		}
 		if (scenario === 'wrong-host') {
 			offered[0] = { ...offered[0], host: 'https://other.example' };
@@ -129,7 +127,7 @@ suite('Copilot account resource authentication', () => {
 			override get sessionId() { return 'conversation'; }
 			override get rpc() {
 				return upcastPartial<CopilotSession['rpc']>({
-					accounts: {
+					accounts: upcastPartial<CopilotSession['rpc']['accounts']>({
 						login: {
 							begin: async request => {
 								calls.push(`begin:${request.kind}`);
@@ -147,22 +145,22 @@ suite('Copilot account resource authentication', () => {
 									return { kind: 'completed', result: { status: 'needs-account-selection', accounts: offered } };
 								}
 								calls.push(`select:${request.input}`);
-								selected = offered.find(choice => choice.selectionId === request.input)!;
+								selected = offered.find(choice => choice.accountId === request.input)!;
 								return { kind: 'completed', result: { status: 'completed', host: selected.host, login: selected.login } };
 							},
 							cancel: async () => { calls.push('cancel'); },
 						},
-						get: async () => ({
-							kind: 'activeAccount', account: scenario === 'missing-active' ? undefined : {
+						getActive: async () => ({
+							account: scenario === 'missing-active' ? null : {
 								...(scenario === 'wrong-active-service' ? offered[1] : selected),
-								...(scenario === 'wrong-active-handle' ? { selectionId: 'other-flow-selection' } : {}),
+								...(scenario === 'wrong-active-handle' ? { accountId: 'other-flow-selection' } : {}),
 								...(scenario === 'wrong-active-login' ? { login: 'other-flow-login' } : {}),
-								active: true, derivedFrom: 'conversation-specific-lineage',
+								active: true, supportsInference: true, derivedFrom: 'conversation-specific-lineage',
 							},
 						}),
-						enumerate: async () => ({ kind: 'accounts', items: [] }),
-						set: async () => { assert.fail('Restoration must never switch account'); },
-					},
+						list: async () => [],
+						switchActive: async () => { assert.fail('Restoration must never switch account'); },
+					}),
 				});
 			}
 			override async disconnect() { calls.push('disconnect'); }
@@ -180,11 +178,47 @@ suite('Copilot account resource authentication', () => {
 			const current = f.context.requireReady();
 			assert.deepStrictEqual({ discovery, beforeChoice, offered, selection, service: current.choice.service, selected: f.state.selected }, {
 				discovery: { authenticated: true }, beforeChoice: 'choiceRequired',
-				offered: [copilotEntraDiscoveryResource, ...choices.map(choice => copilotEntraResources.get(choice.kind === 'loki' ? copilotEntraM365Audience : copilotEntraEmuAudience))],
+				offered: [copilotEntraDiscoveryResource, ...choices.map(choice => copilotEntraResources.get(choice.kind === 'microsoft365Copilot' ? copilotEntraM365Audience : copilotEntraEmuAudience))],
 				selection: { authenticated: true }, service, selected: service === 'github' ? 'opaque-emu' : 'opaque-m365',
 			});
 		});
 	}
+
+	test('the published resources name each offered service and leave a credential request unnamed', async () => {
+		const published = (f: ReturnType<typeof fixture>) => f.context.getProtectedResources().map(resource => ({ resource: resource.resource, name: resource.resource_name }));
+		const requestToken = (f: ReturnType<typeof fixture>, service: 'github' | 'm365', cancellation = CancellationToken.None) => f.context.authenticationOptions!.tokenProvider!({
+			kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
+			audience: service === 'github' ? copilotEntraEmuAudience : copilotEntraM365Audience, scopes: [...f.credential(service).scopes!], skipCachedAccessToken: false,
+		}, cancellation as Parameters<EntraTokenProvider>[1]);
+
+		const both = fixture();
+		await both.authenticate();
+		const offeredBoth = published(both);
+		await requestToken(both, 'github');
+		const offeredBothOneRequested = published(both);
+
+		// Discovery asks for the Microsoft 365 credential, gives up on it, and completes with GitHub Copilot alone.
+		const one = fixture();
+		one.state.selected = 'opaque-emu';
+		one.state.discovery = new DeferredPromise<LoginStep>();
+		const discovering = one.authenticate();
+		await one.state.started.p;
+		const cancellation = store.add(new CancellationTokenSource());
+		const requested = requestToken(one, 'm365', cancellation.token);
+		cancellation.cancel();
+		await requested;
+		one.state.discovery.complete({ kind: 'completed', result: { status: 'completed', host: choices[1].host, login: choices[1].login } });
+		await discovering;
+
+		const discovery = { resource: copilotEntraDiscoveryResource, name: undefined };
+		const github = { resource: both.credential('github').resource, name: 'GitHub Copilot' };
+		const m365 = { resource: both.credential('m365').resource, name: 'Microsoft 365 Copilot' };
+		assert.deepStrictEqual({ offeredBoth, offeredBothOneRequested, offeredOneOtherNotGiven: published(one) }, {
+			offeredBoth: [discovery, m365, github],
+			offeredBothOneRequested: [discovery, m365, github],
+			offeredOneOtherNotGiven: [discovery, github, { resource: m365.resource, name: undefined }],
+		});
+	});
 
 	test('a target is not accepted before discovery or for a different Microsoft identity', async () => {
 		const f = fixture();
@@ -284,6 +318,23 @@ suite('Copilot account resource authentication', () => {
 			contextUnchanged: true, created: 2, released: 1,
 		});
 	});
+
+	for (const service of ['m365', 'github'] as const) {
+		test(`a restoring sign-in that names the ${service} account differently ${service === 'm365' ? 'restores it and signs in a new conversation' : 'is refused'}`, async () => {
+			const f = fixture();
+			await f.authenticate();
+			await f.authenticate(f.credential(service));
+			const selected = f.context.requireReady();
+			await f.context.releaseSession();
+			f.state.accounts = choices.map(choice => ({ ...choice, accountId: `restored-${choice.accountId}`, login: `restored-${choice.login}` }));
+			f.state.step = { kind: 'completed', result: { status: 'needs-account-selection', accounts: f.state.accounts } };
+			const conversation = conversationSession();
+			const restored = await f.context.authenticateSession(conversation.session, f.client, selected, CancellationToken.None).then(() => true, error => error.message);
+			assert.deepStrictEqual({ restored, activated: f.state.selected, contextUnchanged: f.context.state.get() === selected, calls: conversation.calls }, service === 'm365'
+				? { restored: true, activated: 'restored-opaque-m365', contextUnchanged: true, calls: ['begin:entra', 'select:conversation-opaque-m365', 'cancel'] }
+				: { restored: 'The selected Copilot service is no longer available.', activated: 'opaque-emu', contextUnchanged: false, calls: [] });
+		});
+	}
 
 	test('a failed runtime restoration can be retried unless the runtime disowns the selected service', async () => {
 		const f = fixture();

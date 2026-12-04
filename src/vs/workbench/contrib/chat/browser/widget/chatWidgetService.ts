@@ -5,6 +5,7 @@
 
 import * as dom from '../../../../../base/browser/dom.js';
 import { timeout } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { combinedDisposable, Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../../base/common/resources.js';
@@ -16,7 +17,7 @@ import { IEditorGroup, IEditorGroupsService, isEditorGroup } from '../../../../s
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { IChatService } from '../../common/chatService/chatService.js';
 import { ChatAgentLocation } from '../../common/constants.js';
-import { ChatViewId, ChatViewPaneTarget, IChatWidget, IChatWidgetService, IQuickChatService, isIChatResourceViewContext, isIChatViewViewContext } from '../chat.js';
+import { ChatViewId, ChatViewPaneTarget, IChatWidget, IChatWidgetRevealer, IChatWidgetService, IQuickChatService, isIChatResourceViewContext, isIChatViewViewContext } from '../chat.js';
 import { IChatViewHostService } from '../chatViewHost.js';
 import { ChatEditor, IChatEditorOptions } from '../widgetHosts/editor/chatEditor.js';
 import { ChatEditorInput } from '../widgetHosts/editor/chatEditorInput.js';
@@ -27,6 +28,7 @@ export class ChatWidgetService extends Disposable implements IChatWidgetService 
 
 	private _widgets: IChatWidget[] = [];
 	private _lastFocusedWidget: IChatWidget | undefined = undefined;
+	private readonly _revealers = new Set<IChatWidgetRevealer>();
 
 	private readonly _onDidAddWidget = this._register(new Emitter<IChatWidget>());
 	readonly onDidAddWidget = this._onDidAddWidget.event;
@@ -87,6 +89,13 @@ export class ChatWidgetService extends Disposable implements IChatWidgetService 
 	}
 
 	async revealWidget(preserveFocus?: boolean): Promise<IChatWidget | undefined> {
+		for (const revealer of this._revealers) {
+			const widget = await revealer.revealWidget(preserveFocus);
+			if (widget) {
+				return widget;
+			}
+		}
+
 		const last = this.lastFocusedWidget;
 		// The Chat view's widgets are shown by the host of its chats, which may have replaced the Chat view: what it shows is the result
 		if (last && !(isIChatViewViewContext(last.viewContext) && last.viewContext.viewId === ChatViewId) && await this.reveal(last, preserveFocus)) {
@@ -98,6 +107,11 @@ export class ChatWidgetService extends Disposable implements IChatWidgetService 
 
 	revealChatView(preserveFocus?: boolean): Promise<IChatWidget | undefined> {
 		return this.chatViewHostService.reveal(preserveFocus);
+	}
+
+	registerWidgetRevealer(revealer: IChatWidgetRevealer): IDisposable {
+		this._revealers.add(revealer);
+		return toDisposable(() => this._revealers.delete(revealer));
 	}
 
 	async reveal(widget: IChatWidget, preserveFocus?: boolean): Promise<boolean> {
@@ -135,9 +149,12 @@ export class ChatWidgetService extends Disposable implements IChatWidgetService 
 	/**
 	 * Reveal the session if already open, otherwise open it.
 	 */
-	openSession(sessionResource: URI, target?: typeof ChatViewPaneTarget, options?: IChatEditorOptions): Promise<IChatWidget | undefined>;
-	openSession(sessionResource: URI, target?: PreferredGroup, options?: IChatEditorOptions): Promise<IChatWidget | undefined>;
-	async openSession(sessionResource: URI, target?: typeof ChatViewPaneTarget | PreferredGroup, options?: IChatEditorOptions): Promise<IChatWidget | undefined> {
+	openSession(sessionResource: URI, target?: typeof ChatViewPaneTarget, options?: IChatEditorOptions, token?: CancellationToken): Promise<IChatWidget | undefined>;
+	openSession(sessionResource: URI, target?: PreferredGroup, options?: IChatEditorOptions, token?: CancellationToken): Promise<IChatWidget | undefined>;
+	async openSession(sessionResource: URI, target?: typeof ChatViewPaneTarget | PreferredGroup, options?: IChatEditorOptions, token = CancellationToken.None): Promise<IChatWidget | undefined> {
+		if (token.isCancellationRequested) {
+			return undefined;
+		}
 		const t0 = Date.now();
 		const targetKind = target === ChatViewPaneTarget ? 'view' : (typeof target === 'undefined' ? 'undefined' : 'editor');
 		this.logService.trace(`[ChatWidgetService] openSession start uri=${sessionResource.toString()} target=${targetKind}`);
@@ -147,7 +164,7 @@ export class ChatWidgetService extends Disposable implements IChatWidgetService 
 		try {
 			// Reveal if already open unless instructed otherwise
 			if (typeof target === 'undefined' || options?.revealIfOpened) {
-				const alreadyOpenWidget = await this.revealSessionIfAlreadyOpen(sessionResource, options);
+				const alreadyOpenWidget = await this.revealSessionIfAlreadyOpen(sessionResource, options, token);
 				if (alreadyOpenWidget) {
 					this.logService.trace(`[ChatWidgetService] openSession done total=${Date.now() - t0}ms uri=${sessionResource.toString()} path=reveal`);
 					return alreadyOpenWidget;
@@ -156,10 +173,13 @@ export class ChatWidgetService extends Disposable implements IChatWidgetService 
 				this.logService.trace(`[ChatWidgetService] openSession done total=${Date.now() - t0}ms uri=${sessionResource.toString()} path=move cancelled=true`);
 				return undefined;
 			}
+			if (token.isCancellationRequested) {
+				return undefined;
+			}
 
 			// Load this session in the host of the Chat view's chats (preferred)
 			if (target === ChatViewPaneTarget || typeof target === 'undefined') {
-				const widget = await this.chatViewHostService.openSession(sessionResource, { preserveFocus: options?.preserveFocus, sessionTypeSelectionReason: options?.sessionTypeSelectionReason });
+				const widget = await this.chatViewHostService.openSession(sessionResource, { preserveFocus: options?.preserveFocus, sessionTypeSelectionReason: options?.sessionTypeSelectionReason, keepFolder: options?.keepFolder });
 				this.logService.trace(`[ChatWidgetService] openSession done total=${Date.now() - t0}ms uri=${sessionResource.toString()} path=view`);
 				return widget;
 			}
@@ -179,10 +199,10 @@ export class ChatWidgetService extends Disposable implements IChatWidgetService 
 		}
 	}
 
-	private async revealSessionIfAlreadyOpen(sessionResource: URI, options?: IChatEditorOptions): Promise<IChatWidget | undefined> {
+	private async revealSessionIfAlreadyOpen(sessionResource: URI, options?: IChatEditorOptions, token = CancellationToken.None): Promise<IChatWidget | undefined> {
 		// Already open in the host of the Chat view's chats?
 		const hostWidget = await this.chatViewHostService.revealIfShowing(sessionResource, options);
-		if (hostWidget) {
+		if (hostWidget || token.isCancellationRequested) {
 			return hostWidget;
 		}
 

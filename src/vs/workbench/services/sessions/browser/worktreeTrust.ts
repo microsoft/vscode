@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isWorktreeUnderRepository } from '../../../../platform/agentHost/common/worktreePaths.js';
-import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { localize } from '../../../../nls.js';
+import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { ISessionWorkspace } from '../common/session.js';
 
 /**
@@ -53,4 +54,37 @@ export async function ensureSessionWorktreesTrusted(
 			await workspaceTrustManagementService.setUrisTrust([folder.workingDirectory], true);
 		}
 	}));
+}
+
+/**
+ * Has the user trust every folder that a session of `workspace` works in before it opens, not just the primary one: the
+ * agent, and its tasks, terminals and other tooling, can run against any of the session's working directories. Worktrees
+ * that VS Code created off a trusted repository inherit its trust first (see {@link ensureSessionWorktreesTrusted}).
+ * Asks for all its untrusted folders in one workspace-trust dialog, which trusts all of them or none, and resolves to
+ * `false` when the user declines. A workspace that does not require trust, such as a virtual or cloud one, or that has
+ * not hydrated yet, needs none.
+ */
+export async function requestSessionWorkspaceTrust(
+	workspace: ISessionWorkspace | undefined,
+	remoteHostLabel: () => string | undefined,
+	workspaceTrustManagementService: IWorkspaceTrustManagementService,
+	workspaceTrustRequestService: IWorkspaceTrustRequestService,
+): Promise<boolean> {
+	if (!workspace?.requiresWorkspaceTrust) {
+		return true;
+	}
+	await ensureSessionWorktreesTrusted(workspace, workspaceTrustManagementService);
+	const folders = workspace.folders.map(folder => folder.workingDirectory);
+	const trustInfos = await Promise.all(folders.map(folder => workspaceTrustManagementService.getUriTrustInfo(folder)));
+	const untrustedFolders = folders.filter((_, index) => !trustInfos[index].trusted);
+	if (!untrustedFolders.length) {
+		return true;
+	}
+	return !!await workspaceTrustRequestService.requestResourcesTrust({
+		uri: untrustedFolders[0],
+		uris: untrustedFolders,
+		message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
+		pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),
+		remoteHostLabel: remoteHostLabel(),
+	});
 }

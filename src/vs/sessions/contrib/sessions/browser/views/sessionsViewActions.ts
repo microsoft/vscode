@@ -4,6 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
+import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
+import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
+import { AUTOMATIONS_MODAL_SETTING, AutomationsEditorInput } from '../../../automations/browser/automationsEditorInput.js';
 import { KeyChord, KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { isMobile, isWeb } from '../../../../../base/common/platform.js';
 import { localize, localize2 } from '../../../../../nls.js';
@@ -16,18 +21,17 @@ import { IViewsService } from '../../../../../workbench/services/views/common/vi
 import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID } from '../../../../browser/workbench.js';
 import { EditorsVisibleContext, EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { SessionsCategories } from '../../../../../workbench/contrib/sessions/common/categories.js';
-import { IsNewChatSessionContext, SessionItemIsMultiSelectionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { canStartNewSessionLike, getNewSessionSources, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionGroupIsComparisonContext, ISessionSection, ISessionGroupItem, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { IsNewChatSessionContext, IsPhoneLayoutContext, SessionItemIsMultiSelectionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SessionGroupToolbarMenuId, SessionGroupIsComparisonContext, ISessionGroupItem } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
-import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { SessionsViewId, SessionsView } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
-import { inheritableSessionTarget, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
-import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
+import { NEW_QUICK_CHAT_COMMAND_ID, QuickChatEnabledContext } from '../../../../../workbench/contrib/sessions/browser/chat/newQuickChatAction.js';
+import { NEW_SESSION_PICK_FOLDER_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/chat/newSessionFolderQuickPickAction.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../workbench/common/contributions.js';
@@ -35,12 +39,12 @@ import { ICustomViewService } from '../../../../../workbench/contrib/sessions/br
 import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
 import { INewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
-import { WorkspaceSelectionOrigin } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { AICustomizationManagementCommands } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 
-import { SessionsArchiveActionsContribution, registerSessionsListActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
+import { SessionsArchiveActionsContribution, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 
 registerSessionsListActions();
+registerSessionsListReadStateActions();
 
 const CLOSE_SESSION_COMMAND_ID = 'sessionsViewPane.closeSession';
 registerAction2(class CloseSessionAction extends Action2 {
@@ -234,142 +238,19 @@ registerAction2(class NavigateNextSessionAction extends Action2 {
 	}
 });
 
-const SessionGroupingSectionContext = ContextKeyExpr.or(
-	ContextKeyExpr.equals(SessionSectionTypeContext.key, 'workspace'),
-	ContextKeyExpr.equals(SessionSectionTypeContext.key, 'repository'),
-	ContextKeyExpr.equals(SessionSectionTypeContext.key, 'environment'),
-);
-
-/**
- * Opens a new session that starts in the workspace and environment of `session`, or in the
- * composer's own choice of workspace without one.
- */
-async function openNewSessionLike(accessor: ServicesAccessor, session: ISession | undefined): Promise<void> {
-	const sessionsService = accessor.get(ISessionsService);
-	const sessionsManagementService = accessor.get(ISessionsManagementService);
-	const sessionsPartService = accessor.get(ISessionsPartService);
-	const commandService = accessor.get(ICommandService);
-
-	const mainWindowHost = getMainWindowHost(accessor.get(ISessionHostService));
-
-	accessor.get(INewSessionComposerService).notifyUserWorkspaceSelection();
-	await sessionsService.openNewSession();
-
-	const folderUri = session?.workspace.get()?.folders[0]?.root;
-	if (session && folderUri) {
-		const target = inheritableSessionTarget(sessionsManagementService, session, folderUri);
-		sessionsPartService.getSessionView(mainWindowHost.session.get()?.sessionId)?.selectWorkspace(target.folderUri ?? folderUri, { providerId: target.providerId, selectionOrigin: WorkspaceSelectionOrigin.User });
-	}
-
-	// On mobile web, the sidebar drawer covers the viewport; close it so
-	// the new session view becomes visible after creation. Routes through
-	// the drawer-close command to keep the mobile nav/history stack in sync.
-	if (isWeb && isMobile) {
-		commandService.executeCommand(CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID);
-	}
-
-	sessionsService.focusActiveSession();
-}
-
-registerAction2(class NewSessionForWorkspaceAction extends Action2 {
-	constructor() {
-		super({
-			id: NEW_SESSION_FOR_WORKSPACE_ACTION_ID,
-			title: localize2('newSessionForWorkspace', "New Session"),
-			icon: Codicon.plus,
-			menu: [SessionSectionToolbarMenuId, Menus.SessionSectionContext].flatMap(id => [
-				{
-					id,
-					group: 'navigation',
-					order: 0,
-					when: ContextKeyExpr.and(
-						ChatContextKeys.enabled,
-						SessionSectionHasNonCloudRepositoryContext,
-						SessionGroupingSectionContext)
-				},
-				{
-					id,
-					group: 'navigation',
-					order: 0,
-					when: ContextKeyExpr.and(
-						SessionGroupingSectionContext,
-						ContextKeyExpr.or(
-							ChatContextKeys.enabled.negate(),
-							SessionSectionHasNonCloudRepositoryContext.negate()),
-					),
-				},
-			])
-		});
-	}
-	async run(accessor: ServicesAccessor, context?: ISessionSection): Promise<void> {
-		if (!context || !context.sessions || context.sessions.length === 0) {
-			return;
-		}
-		// Sections spanning workspaces start like their most recently created available session.
-		const source = context.repository || context.environment
-			? getNewSessionSources(context.sessions, accessor.get(ISessionsProvidersService), accessor.get(ISessionsManagementService))
-				.reduce<ISession | undefined>((latest, { session }) => !latest || session.createdAt.getTime() > latest.createdAt.getTime() ? session : latest, undefined)
-			: undefined;
-		return openNewSessionLike(accessor, source ?? context.sessions.find(session => canStartNewSessionLike(session, accessor.get(ISessionsManagementService))));
-	}
+// The keybindings of New Quick Chat and New Session in Folder..., which an editor window has none of: Cmd+O opens files there
+KeybindingsRegistry.registerKeybindingRule({
+	id: NEW_QUICK_CHAT_COMMAND_ID,
+	weight: KeybindingWeight.SessionsContrib,
+	primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.KeyN),
+	when: ContextKeyExpr.and(QuickChatEnabledContext, IsSessionsWindowContext, EditorAreaFocusContext.negate()),
 });
-
-CommandsRegistry.registerCommand(NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, (accessor, section: ISessionSection, environment: string) => {
-	const source = getNewSessionSources(section.sessions, accessor.get(ISessionsProvidersService), accessor.get(ISessionsManagementService)).find(source => source.environment.id === environment);
-	return source ? openNewSessionLike(accessor, source.session) : undefined;
-});
-
-const NEW_QUICK_CHAT_COMMAND_ID = 'sessionsView.newQuickChat';
-
-// Gate on AI features being enabled and the local agent host (which serves
-// quick chats) being available.
-const QuickChatEnabledContext = ContextKeyExpr.and(
-	ChatContextKeys.enabled,
-	AGENT_HOST_ENABLED_CONTEXT_KEY,
-);
-
-registerAction2(class NewQuickChatAction extends Action2 {
-	constructor() {
-		super({
-			id: NEW_QUICK_CHAT_COMMAND_ID,
-			title: localize2('newQuickChat', "New Quick Chat"),
-			icon: Codicon.add,
-			category: SessionsCategories.Sessions,
-			f1: true,
-			precondition: QuickChatEnabledContext,
-			keybinding: {
-				weight: KeybindingWeight.SessionsContrib,
-				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.KeyN),
-				when: ContextKeyExpr.and(QuickChatEnabledContext, IsSessionsWindowContext, EditorAreaFocusContext.negate()),
-			},
-			menu: [SessionSectionToolbarMenuId, Menus.SessionSectionContext].map(id => ({
-				// Sole create affordance for quick chats: the "+" on the
-				// always-visible in-list "Chats" section header. Opens the
-				// composer; the session type is chosen via its inline picker.
-				id,
-				group: 'navigation',
-				order: 0,
-				when: ContextKeyExpr.and(QuickChatEnabledContext, ContextKeyExpr.equals(SessionSectionTypeContext.key, 'quickchats')),
-			}))
-		});
-	}
-	override run(accessor: ServicesAccessor): void {
-		const sessionsService = accessor.get(ISessionsService);
-		const sessionsPartService = accessor.get(ISessionsPartService);
-		const composerService = accessor.get(INewSessionComposerService);
-		composerService.notifyUserNavigation();
-		if (accessor.get(ISessionsManagementService).isQuickChatTargetAvailable()) {
-			sessionsService.unsetNewSession();
-			sessionsPartService.getSessionView(undefined)?.selectNoWorkspace();
-		}
-		// On mobile web, the sidebar drawer covers the viewport; close it so the
-		// new session composer becomes visible after creation.
-		if (isWeb && isMobile) {
-			accessor.get(ICommandService).executeCommand(CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID);
-		}
-
-		sessionsService.focusActiveSession();
-	}
+KeybindingsRegistry.registerKeybindingRule({
+	id: NEW_SESSION_PICK_FOLDER_COMMAND_ID,
+	// Wins over the desktop Open File/Folder actions' Cmd+O when both match.
+	weight: KeybindingWeight.SessionsContrib,
+	when: IsSessionsWindowContext,
+	primary: KeyMod.CtrlCmd | KeyCode.KeyO,
 });
 
 registerAction2(class NewSessionInGroupAction extends Action2 {
@@ -416,12 +297,12 @@ registerAction2(class OpenSessionCustomizationsAction extends Action2 {
 			id: 'sessionsViewPane.openCustomizations',
 			title: localize2('openSessionCustomizations', "Open Customizations"),
 			icon: Codicon.extensions,
-			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, SessionItemIsMultiSelectionContext.negate()),
+			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), SessionItemIsMultiSelectionContext.negate()),
 			menu: {
 				id: Menus.SessionItemContextMenu,
 				group: 'navigation',
 				order: 6,
-				when: ChatContextKeys.enabled,
+				when: ContextKeyExpr.and(ChatContextKeys.enabled, IsPhoneLayoutContext.negate()),
 			},
 		});
 	}
@@ -473,7 +354,16 @@ registerAction2(class ManageAutomationsAction extends Action2 {
 			menu: []
 		});
 	}
-	override run(accessor: ServicesAccessor): void {
+	override async run(accessor: ServicesAccessor): Promise<void> {
+		const configurationService = accessor.get(IConfigurationService);
+		if (configurationService.getValue<boolean>(AUTOMATIONS_MODAL_SETTING) === true) {
+			if (configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) !== true || configurationService.getValue<boolean>(ChatAIDisabledSettingId)) {
+				return;
+			}
+			accessor.get(ICustomViewService).hideCustomView();
+			await accessor.get(IEditorService).openEditor(AutomationsEditorInput.getOrCreate(), { pinned: true });
+			return;
+		}
 		accessor.get(ICustomViewService).showCustomView(AUTOMATIONS_CUSTOM_VIEW_ID);
 	}
 });

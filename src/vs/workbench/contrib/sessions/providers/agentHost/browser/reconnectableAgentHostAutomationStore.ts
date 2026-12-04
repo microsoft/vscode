@@ -109,12 +109,12 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	}
 
 	/** Disposes client-side projections and observations without changing host definitions or runs. */
-	clearConnection(): void {
+	clearConnection(reason: 'disconnected' | 'incompatible' = 'disconnected'): void {
 		this.boundConnection = undefined;
 		this.connectionBinding.clear();
 		transaction(tx => {
 			this.currentStore.set(undefined, tx);
-			this.connectionState.set('disconnected', tx);
+			this.connectionState.set(reason, tx);
 		});
 	}
 
@@ -136,6 +136,10 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 
 	canDeleteAutomation(id: string): boolean {
 		return this.currentStore.get()?.canDeleteAutomation(id) === true;
+	}
+
+	supportsContinueSession(providerId: string): boolean {
+		return this.currentStore.get()?.supportsContinueSession(providerId) === true;
 	}
 
 	supportsDeleteHistoryChoice(id: string): boolean {

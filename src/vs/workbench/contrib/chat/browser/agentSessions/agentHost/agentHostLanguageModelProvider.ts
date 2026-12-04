@@ -17,13 +17,14 @@ import { CLOUD_SANDBOX_AGENT_PROVIDER } from '../../../../../../platform/agentHo
 import { LOCAL_MODEL_SENTINEL_PROVIDER_NAME } from '../../../../../../platform/agentHost/common/localModel.js';
 import { readLocalModelRowMeta } from '../../../../../../platform/agentHost/common/meta/localModelStatus.js';
 import { ConfigPropertySchema, ConfigSchema, SessionModelInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
-import { readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, isAgentModelFusion, readAgentModelFusionInlineChatTier, readAgentModelPricingMeta, type IAgentModelAutoTierPromotion, type IAgentModelAutoTiersMeta } from '../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
+import { readAgentModelRouterRoutesMeta, readAgentModelRouterSwitchingMeta, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, isAgentModelFusion, readAgentModelFusionInlineChatTier, readAgentModelPricingMeta, type IAgentModelAutoTierPromotion, type IAgentModelAutoTiersMeta } from '../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { readAgentManagedModelDefaults, readAgentModelConfigurationDefaults } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { readAgentModelByokIdentifier } from '../../../../../../platform/agentHost/common/agentModelByokMeta.js';
 import { readAgentModelGroupId, readAgentModelSourceId } from '../../../../../../platform/agentHost/common/agentModelSource.js';
+import { parseByokModelSourceId } from '../../../../../../platform/agentHost/common/byokModelSource.js';
 import { getReasoningEffortDescription, getReasoningEffortLabel } from '../../../../../../platform/agentHost/common/reasoningEffort.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { readModelRouterDescription, readModelRouterUri } from '../../../../../../platform/agentHost/common/modelRouter.js';
+import { isModelRouterRow, readModelRouterDescription, readModelRouterUri } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
 import { AUTO_RAW_MODEL_ID, COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelChatProvider, ILanguageModelConfigurationSchema, ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -180,7 +181,10 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 				// Fusion's discount comes only from the service's promotions, never from Auto's own billing discount.
 				const modelDiscount = hasDiscount && !fusion ? discountPercent : undefined;
 				const { detail, description } = this._routingPresentationFor(m, promotionDiscount ?? modelDiscount);
-				const tooltip = notices?.rowWarning ?? description;
+				// A model router keeps its description, and its warning is shown beside it as one.
+				const routerWarning = isModelRouterRow(m) ? notices?.rowWarning : undefined;
+				const tooltip = routerWarning ? description : notices?.rowWarning ?? description;
+				const warningText = routerWarning ? { modelRouter: routerWarning, ...notices?.warningText } : notices?.warningText;
 				const byokModelIdentifier = readAgentModelByokIdentifier(m);
 				// A host that derives its list from the Copilot SDK advertises no billing and no
 				// token counts, so fall back to the workbench's own catalogue entry for the same
@@ -202,7 +206,7 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 						family: m.id,
 						...(tooltip !== undefined && { tooltip }),
 						...(detail !== undefined && { detail }),
-						...this._detailsResourceFor(m),
+						...this._modelRouterDetailsFor(m),
 						...(isAuto && modelDiscount !== undefined && { autoModelDiscountPercent: modelDiscount }),
 						...(fusion && { autoModelFusion: true }),
 						...(fusionInlineChatTier !== undefined && { autoModelFusionInlineChatTier: fusionInlineChatTier }),
@@ -214,7 +218,7 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 						isDefaultForLocation: {},
 						isUserSelectable: true,
 						statusIcon: notices?.rowWarning ? Codicon.warning : undefined,
-						warningText: notices?.warningText,
+						warningText,
 						infoText: notices?.infoText,
 						pricing: isAuto ? undefined : multiplierNumeric !== undefined ? `${multiplierNumeric}x` : known?.pricing,
 						multiplierNumeric: isAuto ? undefined : multiplierNumeric ?? known?.multiplierNumeric,
@@ -250,18 +254,28 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 	}
 
 	/**
+	 * A model router's routes, whether it switches between them, and its file when it has one on the
+	 * agent host, which its details in the model picker show. Other models have none of these.
+	 */
+	private _modelRouterDetailsFor(model: SessionModelInfo): Pick<ILanguageModelChatMetadata, 'detailsResource' | 'modelRouterRoutes' | 'modelRouterSwitching'> {
+		if (!isModelRouterRow(model)) {
+			return {};
+		}
+		// A router a client registered with the host has no file there.
+		const routerUri = readModelRouterUri(model);
+		const modelRouterSwitching = readAgentModelRouterSwitchingMeta(model);
+		return {
+			...(routerUri ? { detailsResource: this._fromAgentHost(URI.parse(routerUri)) } : {}),
+			modelRouterRoutes: readAgentModelRouterRoutesMeta(model),
+			...(modelRouterSwitching ? { modelRouterSwitching } : {}),
+		};
+	}
+
+	/**
 	 * The picker detail and description of a model that routes across others: Auto advertises its
 	 * discount, HydraFusion that it is a research preview, and a model router its own description.
 	 * Other models have neither.
 	 */
-	private _detailsResourceFor(model: SessionModelInfo): { detailsResource?: URI } {
-		const routerUri = readModelRouterUri(model);
-		if (!routerUri) {
-			return {};
-		}
-		return { detailsResource: this._fromAgentHost(URI.parse(routerUri)) };
-	}
-
 	private _routingPresentationFor(model: SessionModelInfo, discountPercent: number | undefined): { detail?: string; description?: string } {
 		if (model.id === AUTO_RAW_MODEL_ID) {
 			const fusion = isAgentModelFusion(model);
@@ -478,7 +492,9 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 		// `vscode-on-device/` prefix names the sentinel provider that serves it,
 		// not a vendor the user added.
 		const isLocalModelRow = !!readLocalModelRowMeta(model) || model.id.startsWith(`${LOCAL_MODEL_SENTINEL_PROVIDER_NAME}/`);
-		const groupVendorId = explicitGroupId ?? (slash > 0 && !isLocalModelRow ? model.id.slice(0, slash) : model.provider);
+		// A VS Code BYOK provider group registered as a model source groups with its vendor, like the bridged copy of its models.
+		const byokSource = model.modelSourceId !== undefined ? parseByokModelSourceId(model.modelSourceId) : undefined;
+		const groupVendorId = explicitGroupId ?? byokSource?.vendor ?? (slash > 0 && !isLocalModelRow ? model.id.slice(0, slash) : model.provider);
 		if (!groupVendorId) {
 			return undefined;
 		}
