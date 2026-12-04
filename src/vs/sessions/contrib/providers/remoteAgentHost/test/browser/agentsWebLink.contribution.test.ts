@@ -104,9 +104,9 @@ suite('Agents web links', () => {
 
 	/**
 	 * Follows a link while discovery finds two tunnels and a GitHub environment, then their sessions are listed, and
-	 * returns what happens, in order.
+	 * returns what happens, in order. The user may pick another place first, or while the linked session is loading.
 	 */
-	async function follow(link: string, options: { readonly connected?: string; readonly navigatesFirst?: boolean; readonly picksPlaceFirst?: boolean } = {}): Promise<string[]> {
+	async function follow(link: string, options: { readonly connected?: string; readonly navigatesFirst?: boolean; readonly picksPlace?: 'first' | 'whileLoading'; readonly sameIdTwice?: boolean } = {}): Promise<string[]> {
 		const store = disposables.add(new DisposableStore());
 		const log: string[] = [];
 		const target = parseAgentsWebLink(link);
@@ -124,6 +124,10 @@ suite('Agents web links', () => {
 		const navigate = (to: string) => {
 			log.push(`open ${to}`);
 			navigationRequest.set({ token: CancellationToken.None }, undefined);
+		};
+		const pickAnotherPlace = () => {
+			log.push('pick another place');
+			hostSelected.fire('another place');
 		};
 
 		store.add(followAgentsWebLink(target, {
@@ -158,25 +162,33 @@ suite('Agents web links', () => {
 		if (options.navigatesFirst) {
 			navigate('another session');
 		}
-		if (options.picksPlaceFirst) {
-			log.push('pick another place');
-			hostSelected.fire('another place');
+		if (options.picksPlace === 'first') {
+			pickAnotherPlace();
 		}
 
 		// Discovery finds the places, which the sessions providers and the place picker then list.
 		tunnels = [{ tunnelId: 'tunnel-1', clusterId: 'cluster', name: 'My-Desktop' }, { tunnelId: 'tunnel-2', clusterId: 'cluster', name: 'laptop' }];
 		tunnelsChanged.fire();
+		const listed: ISession[] = [];
 		for (const [address, label] of [['tunnel:tunnel-1', 'My-Desktop'], ['tunnel:tunnel-2', 'laptop'], ['cloudsandbox:env-1', 'Workstation']]) {
 			const id = `agenthost-${address.replace(':', '__')}`;
 			providers.push(upcastPartial<IAgentHostSessionsProvider>({ id, label, remoteAddress: address, connect: async () => { log.push(`connect ${label}`); } }));
 			hosts.push(upcastPartial<IAgentHostFilterEntry>({ id, providerIds: [id] }));
 			// Each host has a session with the same ID.
-			sessions.push(upcastPartial<ISession>({ providerId: id, resource: URI.parse(`remote-${address.replace(':', '__')}-copilotcli:/session-1`) }));
+			listed.push(upcastPartial<ISession>({ providerId: id, resource: URI.parse(`remote-${address.replace(':', '__')}-copilotcli:/session-1`) }));
+		}
+		if (options.sameIdTwice) {
+			// Retained sessions of different agents on one host may share a raw ID.
+			listed.push(upcastPartial<ISession>({ providerId: 'agenthost-tunnel__tunnel-1', resource: URI.parse('remote-tunnel__tunnel-1-claude:/session-1') }));
 		}
 		hosts.push(upcastPartial<IAgentHostFilterEntry>({ id: CLOUD_SANDBOX_HOST_GROUP_ID, providerIds: [] }));
-		sessions.push(upcastPartial<ISession>({ providerId: 'agenthost-cloud-tasks', resource: cloudSandboxTaskResource('task-1') }));
+		listed.push(upcastPartial<ISession>({ providerId: 'agenthost-cloud-tasks', resource: cloudSandboxTaskResource('task-1') }));
 		providersChanged.fire({ added: providers, removed: [] });
 		hostsChanged.fire();
+		if (options.picksPlace === 'whileLoading') {
+			pickAnotherPlace();
+		}
+		sessions.push(...listed);
 		sessionsChanged.fire({ added: sessions, removed: [], changed: [] });
 		await timeout(0);
 		return log;
@@ -189,16 +201,22 @@ suite('Agents web links', () => {
 			connectedEnvironment: await follow('/agents/env/env-1/session-1', { connected: 'cloudsandbox:env-1' }),
 			cloudTask: await follow('/agents/cloud/task-1'),
 			unknownTunnel: await follow('/agents/tunnel/other/session-1'),
+			sameIdTwice: await follow('/agents/tunnel/my-desktop/session-1', { sameIdTwice: true }),
 			navigatesFirst: await follow('/agents/tunnel/my-desktop/session-1', { navigatesFirst: true }),
-			picksPlaceFirst: await follow('/agents/tunnel/my-desktop/session-1', { picksPlaceFirst: true }),
+			picksPlaceFirst: await follow('/agents/tunnel/my-desktop/session-1', { picksPlace: 'first' }),
+			picksPlaceWhileLoading: await follow('/agents/tunnel/my-desktop/session-1', { picksPlace: 'whileLoading' }),
+			picksPlaceWhileLoadingTask: await follow('/agents/cloud/task-1', { picksPlace: 'whileLoading' }),
 		}, {
 			tunnelByName: ['select agenthost-tunnel__tunnel-1', 'connect My-Desktop', 'open remote-tunnel__tunnel-1-copilotcli:/session-1'],
 			tunnelByIdAtRoot: ['select agenthost-tunnel__tunnel-2', 'connect laptop'],
 			connectedEnvironment: ['select agenthost-cloudsandbox__env-1', 'open remote-cloudsandbox__env-1-copilotcli:/session-1'],
 			cloudTask: ['select githubsandbox', 'open cloud-sandbox-task:/task-1'],
 			unknownTunnel: [],
+			sameIdTwice: ['select agenthost-tunnel__tunnel-1', 'connect My-Desktop'],
 			navigatesFirst: ['open another session'],
 			picksPlaceFirst: ['pick another place'],
+			picksPlaceWhileLoading: ['select agenthost-tunnel__tunnel-1', 'connect My-Desktop', 'pick another place'],
+			picksPlaceWhileLoadingTask: ['select githubsandbox', 'pick another place'],
 		});
 	});
 });

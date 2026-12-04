@@ -112,8 +112,8 @@ function getLinkedHostAddress(target: AgentsWebLinkTarget & { readonly kind: 'en
 
 /**
  * Follows an Agents web link: once the place it names is available, scopes the Agents web app to it, connects to its
- * agent host, and opens the session it names once that is listed, unless the user navigates first. Tunnels and
- * environments become available as they are discovered, and environments only while they are online.
+ * agent host, and opens the session it names once that is listed, unless the user navigates or picks another place
+ * first. Tunnels and environments become available as they are discovered, and environments only while they are online.
  */
 export function followAgentsWebLink(target: AgentsWebLinkTarget, services: IAgentsWebLinkServices): IDisposable {
 	const { sessionsManagementService, sessionsService, sessionsProvidersService, agentHostFilterService, agentHostConnectionsService, remoteAgentHostService, tunnelAgentHostService, logService } = services;
@@ -121,10 +121,16 @@ export function followAgentsWebLink(target: AgentsWebLinkTarget, services: IAgen
 		return Disposable.None;
 	}
 	const store = new DisposableStore();
+	// The user may pick another place than the link's, before or after the link selects its own.
+	let linkedHostId = target.kind === 'cloud' ? CLOUD_SANDBOX_HOST_GROUP_ID : undefined;
+	store.add(agentHostFilterService.onDidSelectHost(hostId => {
+		if (hostId !== linkedHostId) {
+			store.dispose();
+		}
+	}));
 	const waiting = store.add(new DisposableStore());
-	// The user may go elsewhere, or pick another place, before the linked place is available.
+	// The user may go elsewhere before the linked place is available.
 	waiting.add(runOnChange(sessionsService.navigationRequest, () => waiting.dispose()));
-	waiting.add(agentHostFilterService.onDidSelectHost(() => waiting.dispose()));
 
 	/** Runs `follow` once `find` returns the linked place, waiting while it is not available. */
 	const whenAvailable = <T>(find: () => T | undefined, follow: (found: T) => void) => {
@@ -157,6 +163,7 @@ export function followAgentsWebLink(target: AgentsWebLinkTarget, services: IAgen
 		const host = provider && agentHostFilterService.hosts.find(host => host.providerIds.includes(provider.id));
 		return address !== undefined && provider && host ? { address, provider, host } : undefined;
 	}, ({ address, provider, host }) => {
+		linkedHostId = host.id;
 		agentHostFilterService.setSelectedHostId(host.id);
 		const status = remoteAgentHostService.connections.find(connection => connection.address === address)?.status;
 		// Connecting again would tear down a connection that is being established.
@@ -166,13 +173,17 @@ export function followAgentsWebLink(target: AgentsWebLinkTarget, services: IAgen
 		}
 		const sessionId = target.sessionId;
 		if (sessionId !== undefined) {
-			store.add(openWhenListed(() => sessionsManagementService.getSessions({ includeHidden: true }).find(session => {
-				if (session.providerId !== provider.id) {
-					return false;
-				}
-				const identity = agentHostConnectionsService.resolveSessionResourceIdentity(session.resource);
-				return identity !== undefined && AgentSession.id(identity.backendSession) === sessionId;
-			})?.resource, undefined, sessionsManagementService, sessionsService));
+			store.add(openWhenListed(() => {
+				const matches = sessionsManagementService.getSessions({ includeHidden: true }).filter(session => {
+					if (session.providerId !== provider.id) {
+						return false;
+					}
+					const identity = agentHostConnectionsService.resolveSessionResourceIdentity(session.resource);
+					return identity !== undefined && AgentSession.id(identity.backendSession) === sessionId;
+				});
+				// Retained sessions of different agents may share a raw ID; open none rather than guess.
+				return matches.length === 1 ? matches[0].resource : undefined;
+			}, undefined, sessionsManagementService, sessionsService));
 		}
 	});
 	return store;
