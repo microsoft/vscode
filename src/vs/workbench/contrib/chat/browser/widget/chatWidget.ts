@@ -553,6 +553,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		} catch {
 			return;
 		}
+		// Builds without Next Action Prediction's session observer (mobile, component fixtures) have no draft service.
+		if (!drafts) {
+			return;
+		}
 		this.draftRequests = drafts;
 		viewModel.setDraftSource(drafts);
 		const host = this.draftHost;
