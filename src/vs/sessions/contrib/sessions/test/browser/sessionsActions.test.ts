@@ -1049,6 +1049,9 @@ suite('Sessions - Actions', () => {
 				}
 			});
 
+			// The Agents window's navigation, which the action starts the quick chat through
+			instantiationService.stub(ICommandService, upcastPartial<ICommandService>({}));
+			instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 			await handler(instantiationService);
 			return { unsetNewSessionCalls, openQuickChatCalls, selectNoWorkspaceCalls, focusedSessionId };
 		};

@@ -253,6 +253,8 @@ import './contrib/sessions/browser/agentsView/agentHostWorktreeChatResolver.cont
 import './contrib/chat/browser/contextContrib/chatContext.contribution.js';
 import './contrib/imageCarousel/browser/imageCarousel.contribution.js';
 import './contrib/sessions/browser/chatView/chatViewSessionsList.contribution.js';
+// Continue on > Web and Mobile for cloud and local sessions
+import './contrib/sessions/browser/openOn/sessionOpenOn.contribution.js';
 // Forwarded ports of the cloud sandbox a chat runs in
 import './contrib/sessions/browser/sessionPorts/editorWindowSessionPorts.contribution.js';
 import './contrib/sessions/providers/remoteAgentHost/browser/editorCloudSandboxPorts.contribution.js';
@@ -507,6 +509,9 @@ import './contrib/dropOrPasteInto/browser/dropOrPasteInto.contribution.js';
 
 // Edit Telemetry
 import './contrib/editTelemetry/browser/editTelemetry.contribution.js';
+
+// AI Tool Usage
+import './contrib/aiToolUsage/browser/aiToolUsage.contribution.js';
 
 // Opener
 import './contrib/opener/browser/opener.contribution.js';

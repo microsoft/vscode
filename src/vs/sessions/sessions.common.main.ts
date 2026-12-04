@@ -463,6 +463,9 @@ import '../workbench/contrib/dropOrPasteInto/browser/dropOrPasteInto.contributio
 // Edit Telemetry
 import '../workbench/contrib/editTelemetry/browser/editTelemetry.contribution.js';
 
+// AI Tool Usage
+import '../workbench/contrib/aiToolUsage/browser/aiToolUsage.contribution.js';
+
 // Opener
 import '../workbench/contrib/opener/browser/opener.contribution.js';
 
@@ -505,6 +508,7 @@ import './contrib/chat/browser/customizationsDebugLog.contribution.js';
 import './contrib/providers/copilotChatSessions/browser/copilotChatSessions.contribution.js';
 import './contrib/sessions/browser/sessions.contribution.js';
 import '../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
+import '../workbench/contrib/sessions/browser/openOn/sessionOpenOn.contribution.js';
 import './contrib/canvases/browser/pinnedCanvases.contribution.js';
 import './contrib/sessions/browser/customizationsToolbar.contribution.js';
 import './contrib/changes/browser/changes.contribution.js';

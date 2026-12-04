@@ -6,13 +6,14 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { isNumber } from '../../../../base/common/types.js';
 import { ApiPaginationOptions, ApiRequestOptions, ApiResponse } from '../client/request.js';
+import { nextPagePath } from '../client/pagination.js';
 import { pathSegment, withQuery } from '../client/routing.js';
 import { SchemaError, parse } from '../client/schema.js';
 import { PageOptions } from '../client/types.js';
 import { GitHubRequestError } from '../githubTypes.js';
 import { PaginatedResponse } from './missionControl.js';
 import { MissionControlClient, paginated, parseEnvironmentKind, parseUser } from './missionControlClient.js';
-import { AhpPayload, CreateTaskRequest, GetTaskResponse, ITasksClient, ListTaskEventsResponse, ListTasksOptions, ListTasksResponse, MAX_TASK_BATCH_SIZE, Repository, SessionFeedConnection, SteerTaskRequest, Task, TaskAHPEventsResponse, TaskArtifact, TaskClient, UpdateTaskRequest } from './tasks.js';
+import { AhpPayload, CreateTaskRequest, GetTaskResponse, ITasksClient, ListSessionsOptions, ListSessionsResponse, ListTaskEventsResponse, ListTasksOptions, ListTasksResponse, MAX_TASK_BATCH_SIZE, Repository, SessionFeedConnection, SessionSummary, SteerTaskRequest, Task, TaskAHPEventsResponse, TaskArtifact, TaskClient, UpdateTaskRequest } from './tasks.js';
 
 export class TasksClient implements ITasksClient {
 	constructor(private readonly _client: MissionControlClient) { }
@@ -191,6 +192,20 @@ export class TasksClient implements ITasksClient {
 			accept: 'application/vnd.github.ahp+json',
 			options,
 		}, cancellationToken, response => parseTaskAhpEventsResponse(response.data));
+	}
+
+	listSessions(cancellationToken: CancellationToken, options?: ListSessionsOptions): Promise<ListSessionsResponse> {
+		const { query, continuation, ...requestOptions } = options ?? {};
+		return this._client.request({
+			domain: 'tasks',
+			method: 'GET',
+			path: continuation ?? withQuery('/sessions', { ...query }),
+			expectedStatus: 200,
+			options: requestOptions,
+		}, cancellationToken, response => {
+			const nextPath = nextPagePath(response.metadata);
+			return { ...parseListSessionsResponse(response.data), ...(nextPath !== undefined ? { nextPath } : {}) };
+		});
 	}
 }
 
@@ -401,6 +416,15 @@ const parseTaskSessions = parse.object<Pick<GetTaskResponse, 'sessions' | 'claim
 		environment_id: parse.optional(parse.string),
 		ahp_resource_uri: parse.optional(parse.string),
 	}))),
+});
+
+const parseListSessionsResponse = parse.object<Omit<ListSessionsResponse, 'nextPath'>>({
+	sessions: parse.arrayOf(parse.copyObject<SessionSummary>({
+		id: parseIdentifier,
+		task_id: parse.optional(parse.string),
+		environment_id: parse.optional(parse.string),
+		ahp_resource_uri: parse.optional(parse.string),
+	})),
 });
 
 const parseTaskEventsResponse = parse.object<ListTaskEventsResponse>({

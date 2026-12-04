@@ -638,7 +638,11 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		this.save();
 	}
 
+	/** Picks `workspace`, unless the pick is {@link setInboxScopeFixed fixed}: nothing widens a window scoped to its own workspace. */
 	setInboxWorkspace(workspace: IInboxScope['workspace']): void {
+		if (this.inboxScopeFixed) {
+			return;
+		}
 		this._inboxScope = { ...this._inboxScope, workspace };
 		this.save();
 	}
@@ -659,6 +663,10 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	setInboxEnvironment(environment: IInboxScope['environment']): boolean {
 		const workspace = this._inboxScope.workspace;
 		const resetWorkspace = !!environment && !!workspace && workspace !== 'none' && workspace.environment !== environment.id;
+		// A fixed pick keeps its workspace: an environment that would reset it to All Workspaces is not picked
+		if (resetWorkspace && this.inboxScopeFixed) {
+			return false;
+		}
 		this._inboxScope = { environment, workspace: resetWorkspace ? undefined : workspace };
 		this.save();
 		return resetWorkspace;

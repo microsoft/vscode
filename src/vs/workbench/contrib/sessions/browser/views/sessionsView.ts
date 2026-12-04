@@ -11,7 +11,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { getOrSet } from '../../../../../base/common/map.js';
-import { autorun, derived, derivedOpts, IObservable, IReader, observableFromEvent, observableSignalFromEvent, observableValue, observableValueOpts, runOnChange } from '../../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, IObservable, IReader, observableFromEvent, observableSignalFromEvent, observableValue, runOnChange } from '../../../../../base/common/observable.js';
 import { structuralEquals } from '../../../../../base/common/equals.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { getComparisonKey } from '../../../../../base/common/resources.js';
@@ -49,7 +49,7 @@ import { SessionsInScope } from '../sessionScope.js';
 import { SessionsWindowScopeController } from './sessionsWindowScopeController.js';
 import { SessionsWindowChats } from './sessionsWindowChats.js';
 import { SessionsActivityBar } from './sessionsActivityBar.js';
-import { getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, NO_LABEL_FILTER_ID, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
+import { getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, NO_LABEL_FILTER_ID, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { ISessionLabelsService } from '../sessionLabelsService.js';
 import { ISessionsListView, ISessionsListViewState, isSameSessionsListViewState } from '../sessionsListViewsService.js';
 import { ISessionsListViewHost, SessionsListViewPickerActionViewItem, SWITCH_SESSIONS_LIST_VIEW_COMMAND_ID } from './sessionsListViewPicker.js';
@@ -96,8 +96,6 @@ import { ISessionsListUndoService } from '../sessionsListUndoService.js';
 import { SessionsInboxScope } from './sessionsInboxScope.js';
 import { readPaneSessions } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
-import { ChatCustomizationsLocation, resolveChatCustomizationsLocation } from '../../../chat/common/customizationsLocation.js';
-import { ChatConfiguration } from '../../../chat/common/constants.js';
 
 const $ = DOM.$;
 export const SessionsViewId = 'sessions.workbench.view.sessionsView';
@@ -250,12 +248,11 @@ const SESSIONS_SECTION_MIN_HEIGHT = 120;
 const SESSIONS_HEADER_ELLIPSIS_MIN_WIDTH = 8;
 export type CustomizationsPresentation = 'hidden' | 'control' | 'treatment';
 
-export function getCustomizationsPresentation(phoneLayout: boolean, aiEnabled: boolean, aiHidden: boolean, navigationIncludesCustomizations: boolean, location: ChatCustomizationsLocation = 'auto'): CustomizationsPresentation {
+export function getCustomizationsPresentation(phoneLayout: boolean, aiEnabled: boolean, aiHidden: boolean, navigationIncludesCustomizations: boolean): CustomizationsPresentation {
 	if (phoneLayout || !aiEnabled || aiHidden) {
 		return 'hidden';
 	}
-	const resolved = resolveChatCustomizationsLocation(location, true, navigationIncludesCustomizations);
-	return resolved === 'sidebar' ? 'control' : resolved === 'sessionsHeader' ? 'treatment' : 'hidden';
+	return navigationIncludesCustomizations ? 'treatment' : 'control';
 }
 
 /** The Toggle Inbox action, which the view's title shows. */
@@ -371,10 +368,8 @@ export const SessionsViewFocusedContext = ContextKeyExpr.or(FocusedViewContext.i
 
 export const SessionsViewGroupingContext = new RawContextKey<string>('sessionsViewPane.grouping', SessionsGrouping.Workspace);
 export const SessionsViewSortingContext = new RawContextKey<string>('sessionsViewPane.sorting', SessionsSorting.Created);
-/** Whether the Chat view shows the shared sessions list, whose actions contribute to the title of the Chat view. */
-export const ChatViewSessionsListContext = new RawContextKey<boolean>('chatViewSessionsList', false);
 /** The `when` of the actions of the shared sessions list in the title of the Chat view. */
-export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatViewSessionsListContext, ChatContextKeys.enabled, ChatContextKeys.agentSessionsViewerVisible)!;
+export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatContextKeys.chatViewSessionsListTitle)!;
 export const SessionsViewCompactContext = new RawContextKey<boolean>('sessionsViewPane.compact', false);
 /** The key of the Show Archived (Done) filter's checkmark, in the context of a Sessions view. */
 const SHOW_ARCHIVED_FILTER_CONTEXT_KEY = 'sessionsViewPane.filter.showArchived';
@@ -541,7 +536,6 @@ export class SessionsView extends ViewPane implements ISessionsListViewHost {
 	private readonly customizationsNavigationState: CustomizationsNavigationState;
 	private customizationsPresentation: CustomizationsPresentation = 'hidden';
 	private navigationShortcutsVisible = false;
-	private readonly customizationsLocation: IObservable<ChatCustomizationsLocation>;
 	private currentGrouping: SessionsGrouping | undefined;
 	private currentSorting: SessionsSorting = SessionsSorting.Created;
 	private currentInboxSorting: SessionsSorting = SessionsSorting.Updated;
@@ -634,7 +628,6 @@ export class SessionsView extends ViewPane implements ISessionsListViewHost {
 		this._mainWindowHost = getMainWindowHost(sessionHostService);
 		this.separateNavigation = observableConfigValue(SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING, false, configurationService);
 		this.customizationsAtBottom = observableConfigValue(SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, false, configurationService);
-		this.customizationsLocation = observableConfigValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation, 'auto', configurationService);
 		this.customizationsNavigationState = this._register(instantiationService.createInstance(CustomizationsNavigationState, this.customizationsNavigationVisible));
 		this.sessionsListRearrangeContext = SessionsListRearrangeContext.bindTo(this.scopedContextKeyService);
 		InSessionsViewContext.bindTo(this.scopedContextKeyService).set(true);
@@ -788,8 +781,6 @@ export class SessionsView extends ViewPane implements ISessionsListViewHost {
 		// In the view's context, so that its keys, such as `inSessionsView`, apply in the list, also where a host embeds the view
 		const listInstantiationService = this._register(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, this.scopedContextKeyService])));
 		const listsQuickChats = listsQuickChatsIn(this.workspaceContextService);
-		// Compared by value: the list's updates refresh the sessions it is computed from, so setting an equal new value would loop
-		const otherWorkspaces = observableValueOpts<{ readonly showingAll: boolean; readonly count: number; readonly label: string } | undefined>({ owner: this, equalsFn: structuralEquals }, undefined);
 		const sessionsControl = this.sessionsControl = this._register(listInstantiationService.createInstance(SessionsList, this.sessionsControlContainer, {
 			pendingSections: derived(this, reader => {
 				const claimedDraftIds = this.scheduledChatsService.claimedDraftIds.read(reader);
@@ -834,8 +825,6 @@ export class SessionsView extends ViewPane implements ISessionsListViewHost {
 			pendingSessionScope,
 			scopeBar: scopePickFixed,
 			scopePickFixed,
-			otherWorkspaces,
-			toggleOtherWorkspaces: () => this.toggleShowAllWorkspaces(),
 			windowChats: this.windowChats.state,
 			inboxScopeBar,
 			findWidgetContainer,
@@ -894,16 +883,6 @@ export class SessionsView extends ViewPane implements ISessionsListViewHost {
 			derived(reader => scopeEnvironments.read(reader).localEnvironmentIds),
 			inInbox, this.windowScope.windowWorkspaces, scopePickFixed));
 		this.windowScope.setScopeBarFilters(sessionsControl.filters);
-		this._register(autorun(reader => {
-			if (!this.windowScope.offersWorkspaceToggle.read(reader)) {
-				otherWorkspaces.set(undefined, undefined);
-				return;
-			}
-			const own = this.windowScope.windowWorkspaces.read(reader);
-			const count = getInboxWorkspaceOptions(scopeSessions.read(reader), this.uriIdentityService.extUri, undefined, reader)
-				.filter(workspace => !own.some(folder => sessionsControl.filters.isSameInboxWorkspace(folder, workspace))).length;
-			otherWorkspaces.set({ showingAll: this.windowScope.showAllWorkspaces.read(reader), count, label: own.at(0)?.label ?? '' }, undefined);
-		}));
 		const scopeVisible = derived(this, reader => {
 			const hidden = this.chatEntitlementService.sentimentObs.read(reader).hidden;
 			return inInbox.read(reader) && inboxScopeBar.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled);
@@ -1119,19 +1098,6 @@ export class SessionsView extends ViewPane implements ISessionsListViewHost {
 		return super.createActionViewItem(action, options);
 	}
 
-	/**
-	 * Switches the list, and the window's scope, between the sessions of the window's workspace and of all workspaces. Returns
-	 * whether it now shows all workspaces, or undefined when the view does not offer the switch.
-	 */
-	toggleShowAllWorkspaces(): boolean | undefined {
-		if (!this.windowScope.offersWorkspaceToggle.get()) {
-			return undefined;
-		}
-		const showAll = !this.windowScope.showAllWorkspaces.get();
-		this.windowScope.setShowAllWorkspaces(showAll, this._mainWindowHost.session.get());
-		return showAll;
-	}
-
 	/** Whether the focus is on Toggle Inbox in the host's title, which tells its checked state itself. */
 	isInboxToggleFocused(): boolean {
 		return Iterable.some(this.inboxToggles, item => item.hasFocus());
@@ -1262,14 +1228,13 @@ export class SessionsView extends ViewPane implements ISessionsListViewHost {
 		const navigation = this.separateNavigation.read(reader);
 		const navigationIncludesCustomizations = navigation && !this.customizationsAtBottom.read(reader);
 		this.updateCustomizationsPresentation(
-			this.hideCustomizations ? 'hidden' : getCustomizationsPresentation(phone, enabled, hidden, navigationIncludesCustomizations, this.customizationsLocation.read(reader)),
+			this.hideCustomizations ? 'hidden' : getCustomizationsPresentation(phone, enabled, hidden, navigationIncludesCustomizations),
 			navigation && !phone && enabled && !hidden,
 		);
 	}
 
 	private updateCustomizationsPresentation(presentation: CustomizationsPresentation, navigationShortcutsVisible = presentation === 'treatment'): void {
-		const compact = this.configurationService.getValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation) === 'sidebar';
-		if (this.customizationsPresentation === presentation && this.navigationShortcutsVisible === navigationShortcutsVisible && (presentation !== 'control' || this._customizationsWidget?.compact === compact)) {
+		if (this.customizationsPresentation === presentation && this.navigationShortcutsVisible === navigationShortcutsVisible) {
 			return;
 		}
 
@@ -1340,7 +1305,6 @@ export class SessionsView extends ViewPane implements ISessionsListViewHost {
 		store.add(toDisposable(() => customizationsSection.remove()));
 		const customizationsSizeChange = store.add(new Emitter<void>());
 		const customizationsWidget = this._customizationsWidget = store.add(this.instantiationService.createInstance(AICustomizationShortcutsWidget, customizationsSection, {
-			compact: this.configurationService.getValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation) === 'sidebar',
 			onDidChangeLayout: () => {
 				customizationsSizeChange.fire();
 				this.layoutSidebarSplitView();
