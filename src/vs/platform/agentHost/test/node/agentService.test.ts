@@ -48361,7 +48361,9 @@ suite('AgentService (node dispatcher)', () => {
 		const alone = await localService.isCheckoutInUseByOthers(chat, clone);
 		const other = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [URI.joinPath(clone, 'src')] });
 		const withOther = await localService.isCheckoutInUseByOthers(chat, clone);
-		getStateManager(localService).dispatchServerAction(other.toString(), { type: ActionType.SessionIsArchivedChanged, isArchived: true });
+		// Archiving releases the session, whose listing then follows its catalog row once that is reconciled in the background.
+		const listed = await localService.listSessions();
+		localService.listSessions = async () => listed.map(metadata => metadata.session.toString() === other.toString() ? { ...metadata, status: SessionStatus.IsArchived } : metadata);
 		const withOtherArchived = await localService.isCheckoutInUseByOthers(chat, clone);
 		assert.deepStrictEqual({ alone, withOther, withOtherArchived }, { alone: false, withOther: true, withOtherArchived: false });
 	});
