@@ -759,6 +759,7 @@ suite('AgentHostModelRouterRegistrar', () => {
 			activeSessions: 0,
 		}));
 		const connection = new FakeConnection(root, options.kind ?? AgentHostClientConnectionKind.SSH, options.publishAfterConfirming);
+		let currentConnection = connection;
 		const write = (name: string, text: string, inFolder = folder) => fileService.writeFile(joinPath(inFolder, name), VSBuffer.fromString(text));
 		await write('daily.model-router.yaml', routerText('Plan first.'));
 		const copilotHome: ICopilotHomeService = { _serviceBrand: undefined, home: joinPath(home, '.copilot'), source: 'userHome' };
@@ -769,7 +770,7 @@ suite('AgentHostModelRouterRegistrar', () => {
 				new class extends mock<IAgentHostConnectionsService>() {
 					override readonly onDidChangeConnections = onDidChangeConnections.event;
 					override get connections(): readonly IAgentHostConnectionInfo[] {
-						return [{ authority: 'host', address: 'devbox.example.test:8080', name: 'Dev Box', isAmbient: false, connection: connected ? connection : undefined }];
+						return [{ authority: 'host', address: 'devbox.example.test:8080', name: 'Dev Box', isAmbient: false, connection: connected ? currentConnection : undefined }];
 					}
 				},
 				new TestConfigurationService({ [ModelRouterEnabledSettingId]: options.enabled ?? true }),
@@ -797,6 +798,18 @@ suite('AgentHostModelRouterRegistrar', () => {
 				connected = value;
 				onDidChangeConnections.fire();
 			},
+			/** The host is back as another connection, as a client that could not resume its own connects anew. */
+			connectAnew: () => {
+				currentConnection = new FakeConnection(root, connection.clientConnectionKind);
+				connected = true;
+				onDidChangeConnections.fire();
+				return currentConnection;
+			},
+			/** The host's agent takes model routers, or takes none, as when its routers are turned on or off. */
+			setTakesRouters: (takes: boolean) => root.apply({
+				type: ActionType.RootAgentsChanged,
+				agents: root.value.agents.map(agent => ({ ...agent, capabilities: { modelSourceRegistration: { formats: (takes ? [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, MODEL_ROUTER_MODEL_SOURCE_FORMAT] : [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT]).map(format => ({ format })) } } })),
+			}),
 			/** What this window asked the host for: each registration with the guidance of its router, and each removal. */
 			requests: () => connection.actions.map(action => action.type === ActionType.RootModelSourceRegisterRequested
 				? `register ${action.modelSourceId}: ${/guidance: (?<guidance>.*)/.exec(String(action.registration.definition.content))?.groups?.guidance}`
@@ -950,6 +963,33 @@ suite('AgentHostModelRouterRegistrar', () => {
 			sources: [DAILY_ID],
 		};
 		assert.deepStrictEqual(results, [expected, expected]);
+	}));
+
+	test('a host that is back as another connection is told the routers the user removed meanwhile', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const { fileService, write, start, setConnected, connectAnew } = await createRouterRegistrar();
+		await write('review.model-router.yaml', routerText('Review first.'));
+		await start();
+		setConnected(false);
+		await fileService.del(joinPath(folder, 'review.model-router.yaml'));
+		await settle();
+		const anew = connectAnew();
+		await settle();
+
+		assert.deepStrictEqual(anew.actions.map(action => `${action.type === ActionType.RootModelSourceRemoved ? 'remove' : 'register'} ${action.modelSourceId}`), ['remove vscode.model-router/copilotcli/review', `register ${DAILY_ID}`]);
+	}));
+
+	test('a host that took no routers for a while gets the router the user changed meanwhile', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const { write, start, setTakesRouters, requests } = await createRouterRegistrar();
+		await start();
+		// As when routers are turned off on the host: it keeps the registration, and its agent takes no routers.
+		setTakesRouters(false);
+		await write('daily.model-router.yaml', routerText('Plan again.'));
+		await settle();
+		const meanwhile = requests().length;
+		setTakesRouters(true);
+		await settle();
+
+		assert.deepStrictEqual({ meanwhile, requests: requests() }, { meanwhile: 1, requests: [`register ${DAILY_ID}: Plan first.`, `register ${DAILY_ID}: Plan again.`] });
 	}));
 
 	test('registers its routers again after a reconnect in which the host replays that it removed them', () => runWithFakedTimers({ startTime: 0 }, async () => {

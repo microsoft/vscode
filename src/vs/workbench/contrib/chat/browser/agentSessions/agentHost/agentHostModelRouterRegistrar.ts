@@ -8,7 +8,7 @@ import { CancellationToken } from '../../../../../../base/common/cancellation.js
 import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { StringSHA1 } from '../../../../../../base/common/hash.js';
-import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, MutableDisposable, type IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { basename, isEqual, isEqualOrParent, joinPath } from '../../../../../../base/common/resources.js';
 import type { URI } from '../../../../../../base/common/uri.js';
@@ -110,6 +110,12 @@ function registersModelRouters(kind: AgentHostClientConnectionKind | undefined):
 	}
 }
 
+/** Whether an agent of the host takes model routers now: a host whose routers are turned off takes none. */
+function takesModelRouters(connection: IAgentConnection): boolean {
+	const root = connection.rootState.value;
+	return !!root && !(root instanceof Error) && root.agents.some(agent => agent.capabilities?.modelSourceRegistration?.formats.some(info => info.format === MODEL_ROUTER_MODEL_SOURCE_FORMAT));
+}
+
 /** The model routers of this window on one agent host connection. */
 class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IModelRouterModelSource> {
 
@@ -122,9 +128,16 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
 	private readonly _lateRemovals = new Map<string, number>();
 	/** Whether the routers to register are not known for now: nothing is registered or removed meanwhile. */
 	private _paused = true;
+	/** Whether the host took model routers when this registrar was last updated. */
+	takesRouters = false;
 
-	constructor(readonly connection: IAgentConnection, logService: ILogService) {
+	/**
+	 * @param rootStateListener A listener to the connection's root state that was added before this registrar adds
+	 * its own, so that a host that stops taking routers pauses the registrar before it compares.
+	 */
+	constructor(readonly connection: IAgentConnection, rootStateListener: IDisposable, logService: ILogService) {
 		super(connection, modelRouterModelSourceFormat, logService);
+		this._register(rootStateListener);
 		// A host that replays what a reconnecting client missed sends no snapshot, and may have stopped counting this window meanwhile.
 		const available = connection.connectionAvailable;
 		if (available) {
@@ -189,8 +202,9 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
  * A router whose file has errors keeps the last version this window could
  * register. A router is removed from the hosts only once its file is known
  * to be gone: a folder or a file that could not be read removes nothing.
- * A host that is reconnecting keeps what this window registered with it, and
- * gets the routers the user changed or removed meanwhile when it is back.
+ * A host that is reconnecting, or that takes no routers for now, keeps what
+ * this window registered with it, and gets the routers the user changed or
+ * removed meanwhile when it is back.
  *
  * Registered only in the desktop app, where the user's home is a folder of
  * this machine.
@@ -201,8 +215,8 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 
 	/** The registrar of each host, by the authority of its connection. */
 	private readonly _connections = this._register(new DisposableMap<string, ModelRouterConnectionRegistrar>());
-	/** The routers the user removed while a host was not connected, by that host's authority. */
-	private readonly _removedWhileDisconnected = new Map<string, Set<string>>();
+	/** The routers the user removed while a host could not be told, by that host's authority. */
+	private readonly _removedWhileAway = new Map<string, Set<string>>();
 	private readonly _reading = this._register(new MutableDisposable<DisposableStore>());
 	private _reader: UserModelRouterSource | undefined;
 	/** The folders the routers are read from, in the order in which a name found in one wins over a later one. */
@@ -343,49 +357,54 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		const infos = new Map(this._connectionsService.connections.map(info => [info.authority, info]));
 		for (const [authority, registrar] of [...this._connections]) {
 			const info = infos.get(authority);
-			// A host that is reconnecting has no connection for now, and comes back with the one it had.
-			if (!info || (info.connection && info.connection !== registrar.connection)) {
+			if (!info) {
 				this._connections.deleteAndDispose(authority);
-				this._removedWhileDisconnected.delete(authority);
+				this._removedWhileAway.delete(authority);
+			} else if (info.connection && info.connection !== registrar.connection) {
+				// The host is back as another connection, which is still told what the user removed meanwhile.
+				this._connections.deleteAndDispose(authority);
 			}
 		}
-		for (const [authority, info] of infos) {
+		for (const [authority, { connection }] of infos) {
+			if (connection && !registersModelRouters(connection.clientConnectionKind)) {
+				continue;
+			}
 			let registrar = this._connections.get(authority);
-			const connection = info.connection;
-			// A host that is reconnecting has no connection for now, or has one that is not available.
-			if (!connection || connection.connectionAvailable?.get() === false) {
-				if (registrar) {
-					// Nothing is registered until the host is back. It keeps what was registered, to tell what changed meanwhile.
-					registrar.update({ sources: undefined, removeAll: false });
-					if (removed.size) {
-						this._removedWhileDisconnected.set(authority, new Set([...this._removedWhileDisconnected.get(authority) ?? [], ...removed]));
-					}
-				}
-				continue;
-			}
-			if (!registersModelRouters(connection.clientConnectionKind)) {
-				continue;
-			}
-			if (!registrar) {
-				// A connection made while routers are off gets nothing, so it needs no registrar yet.
-				if (!this._reader) {
-					continue;
-				}
-				registrar = new ModelRouterConnectionRegistrar(connection, this._logService);
+			// A connection made while routers are off gets nothing, so it needs no registrar yet.
+			if (!registrar && connection && this._reader) {
+				registrar = new ModelRouterConnectionRegistrar(connection, connection.rootState.onDidChange(() => this._onDidChangeRootState(authority)), this._logService);
 				this._connections.set(authority, registrar);
 			}
-			let removedNames = removed;
-			if (this._sources) {
-				// A router the user added back meanwhile is not removed.
-				const current = new Set(this._sources.map(source => source.name));
-				removedNames = new Set([...this._removedWhileDisconnected.get(authority) ?? [], ...removed].filter(name => !current.has(name)));
-				this._removedWhileDisconnected.delete(authority);
+			if (!registrar) {
+				continue;
 			}
+			registrar.takesRouters = takesModelRouters(registrar.connection);
+			// A host that is reconnecting has no connection for now, or has one that is not available.
+			if (!this._sources || !connection || connection.connectionAvailable?.get() === false || !registrar.takesRouters) {
+				// Nothing is registered until the host can be told. It keeps what was registered, to tell what changed meanwhile.
+				registrar.update({ sources: undefined, removeAll: false });
+				if (removed.size) {
+					this._removedWhileAway.set(authority, new Set([...this._removedWhileAway.get(authority) ?? [], ...removed]));
+				}
+				continue;
+			}
+			// A router the user added back meanwhile is not removed.
+			const current = new Set(this._sources.map(source => source.name));
+			const removedNames = new Set([...this._removedWhileAway.get(authority) ?? [], ...removed].filter(name => !current.has(name)));
+			this._removedWhileAway.delete(authority);
 			registrar.update({
 				sources: this._sources,
 				removeAll: false,
 				...(removedNames.size ? { isRemoved: (id: string) => removedNames.has(getModelRouterName(id) ?? '') } : {}),
 			});
+		}
+	}
+
+	/** A host started or stopped taking model routers: its registrar is paused before it compares, or continued. */
+	private _onDidChangeRootState(authority: string): void {
+		const registrar = this._connections.get(authority);
+		if (registrar && registrar.takesRouters !== takesModelRouters(registrar.connection)) {
+			this._updateConnections();
 		}
 	}
 }
