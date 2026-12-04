@@ -243,6 +243,49 @@ suite('OnboardingVariationA', () => {
 		});
 	}
 
+	for (const [arriving, result] of [['Copilot services', twoCopilotServices], ['a setup without success', { success: undefined, dialogSkipped: false }]] as const) {
+		test(`${arriving} arriving after the sign-in step was left and shown again leave it as it is, also its GitHub Enterprise form`, async () => {
+			const pending = new DeferredPromise<IChatSetupResult>();
+			const f = createMicrosoftOnboarding(pending.p);
+			await f.click('Continue with Microsoft');
+			await f.click('Continue without Signing In');
+			await f.click('Back');
+			f.container.querySelector<HTMLElement>('[aria-label="Continue with Google"]')?.focus();
+			const shownAgain = f.signInStep().row;
+			await f.click('Continue with GitHub Enterprise');
+			const input = f.container.querySelector<HTMLInputElement>('.onboarding-a-signin-ghe-input input');
+			assert.ok(input);
+			input.value = 'octocat';
+			input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+			await pending.complete(result);
+			await timeout(0);
+			const form = f.container.querySelector<HTMLInputElement>('.onboarding-a-signin-ghe-input input');
+			assert.deepStrictEqual({ shownAgain, sameForm: form === input, typed: form?.value, focused: form === mainWindow.document.activeElement, subtitle: f.signInStep().subtitle, setupCalls: f.executeCommand.callCount }, {
+				shownAgain: ['Continue with GitHub, emphasized', 'Continue with Google, focused', 'Continue with Apple', 'Continue with Microsoft', 'Continue with GitHub Enterprise'],
+				sameForm: true, typed: 'octocat', focused: true, subtitle: 'Sign in to use GitHub Copilot.', setupCalls: 1,
+			});
+		});
+	}
+
+	for (const [ending, result, expected] of [
+		['the Copilot services', twoCopilotServices, { step: 'Step 1 of 2: Sign In', row: ['GitHub Copilot, emphasized, focused', 'Microsoft 365 Copilot'], logged: ['action signIn microsoft', 'action continueWithoutSignIn', 'action back', 'action signIn microsoft'] }],
+		['success', { success: true, dialogSkipped: false }, { step: 'Step 2 of 2: Make It Yours', row: [], logged: ['action signIn microsoft', 'action continueWithoutSignIn', 'action back', 'action signIn microsoft', 'install installed microsoft'] }],
+	] as const) {
+		test(`a setup started a second time while the first is still running is applied once when it ends with ${ending}`, async () => {
+			// Setup runs one at a time: a second start gets the result of the one that is running.
+			const pending = new DeferredPromise<IChatSetupResult>();
+			const f = createMicrosoftOnboarding(pending.p, pending.p);
+			await f.click('Continue with Microsoft');
+			await f.click('Continue without Signing In');
+			await f.click('Back');
+			await f.click('Continue with Microsoft');
+			await pending.complete(result);
+			await timeout(0);
+			const step = f.signInStep();
+			assert.deepStrictEqual({ step: step.step, row: step.row ?? [], logged: f.logged }, expected);
+		});
+	}
+
 	test('the waiting line of an enterprise sign-in takes the focus and is a status', async () => {
 		const pending = new DeferredPromise<boolean>();
 		const { container, executeCommand } = createOnboarding(new TestConfigurationService({ [gitHubEnterpriseUrisSetting]: ['https://a.ghe.com'] }));

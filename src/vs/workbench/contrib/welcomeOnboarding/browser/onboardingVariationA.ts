@@ -812,7 +812,8 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 	 * again with the chosen one.
 	 */
 	private async _runMicrosoftSetup(options: Pick<IChatSetupRunOptions, 'returnCopilotServices' | 'copilotService'>, watch: StopWatch): Promise<void> {
-		this._setSignInUiState({ kind: 'progress', providerName: 'Microsoft' });
+		const progress: SignInUiState = { kind: 'progress', providerName: 'Microsoft' };
+		this._setSignInUiState(progress);
 		let result: IChatSetupResult | undefined;
 		try {
 			result = await this.commandService.executeCommand<IChatSetupResult>('workbench.action.chat.triggerSetup', undefined, {
@@ -829,14 +830,18 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 			return;
 		}
 		if (result?.success) {
-			this._userSignedIn = true;
-			this.telemetryService.publicLog2<InstallChatEvent, InstallChatClassification>('commandCenter.chatInstall', { installResult: 'installed', installDuration: watch.elapsed(), signUpErrorCode: undefined, provider: 'microsoft' });
-			this._nextStep();
+			// A start made while another was running ends with the same result, which is applied once.
+			if (!this._userSignedIn) {
+				this._userSignedIn = true;
+				this.telemetryService.publicLog2<InstallChatEvent, InstallChatClassification>('commandCenter.chatInstall', { installResult: 'installed', installDuration: watch.elapsed(), signUpErrorCode: undefined, provider: 'microsoft' });
+				this._nextStep();
+			}
 			return;
 		}
-		// The question is asked on the sign-in step only: once that step is left, nothing more is asked.
-		const services = this.steps[this.currentStepIndex] === OnboardingStepId.SignIn ? result?.copilotServices : undefined;
-		this._setSignInUiState(services ? { kind: 'copilotService', services, watch } : { kind: 'options' });
+		// Only the waiting line this start put up is replaced: once the sign-in step was left, also when it is shown again, nothing more is asked.
+		if (this.signInUiState === progress) {
+			this._setSignInUiState(result?.copilotServices ? { kind: 'copilotService', services: result.copilotServices, watch } : { kind: 'options' });
+		}
 	}
 
 	private async _handleEnterpriseSignIn(): Promise<void> {
