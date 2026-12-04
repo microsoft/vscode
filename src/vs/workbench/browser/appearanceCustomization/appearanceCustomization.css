@@ -10,7 +10,7 @@
 	display: flex;
 	align-items: center;
 	gap: var(--vscode-spacing-size20, 2px);
-	min-width: 0;
+	min-width: max-content;
 }
 
 .appearance-choice {
@@ -74,7 +74,9 @@
 	flex-direction: column;
 	max-width: 100vw;
 	max-height: 100vh;
-	overflow: hidden;
+	overflow-x: auto;
+	overflow-y: hidden;
+	scroll-padding-inline: var(--vscode-spacing-size40, 4px);
 	padding: var(--vscode-spacing-size40) 0;
 	color: var(--vscode-menu-foreground);
 	background: var(--vscode-menu-background);
@@ -271,6 +273,11 @@
 	left: -1px;
 	width: calc(100% + 2px);
 	height: 3px;
+}
+
+/* IconSelectBox's outer gutters must not make the panel scroll sideways. */
+.appearance-panel .appearance-icon-search {
+	overflow-x: clip;
 }
 
 /* IconSelectBox insets its search and grid by 15px; pull it out so they align with the panel's other content */

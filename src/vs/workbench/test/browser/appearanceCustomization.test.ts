@@ -652,7 +652,7 @@ suite('AppearanceCustomization', () => {
 		});
 	});
 
-	test('only the icon grid scrolls while search and reset stay in place', () => {
+	test('only the icon grid scrolls vertically while search and reset stay in place', () => {
 		const { openMenu, query, panel } = setup();
 		const menu = openMenu();
 		menu.trigger(1);
@@ -664,7 +664,7 @@ suite('AppearanceCustomization', () => {
 		grid.dispatchEvent(new WheelEvent('wheel', { deltaY: 200, bubbles: true }));
 		const options = Array.from(grid.querySelectorAll<HTMLElement>('[role="option"]'));
 		const result = {
-			panelOverflow: dom.getWindow(element).getComputedStyle(element).overflow,
+			panelOverflow: dom.getWindow(element).getComputedStyle(element).overflowY,
 			panelScrolls: element.scrollHeight > element.clientHeight + 1,
 			gridScrolls: grid.scrollHeight > grid.clientHeight,
 			gridBounded: grid.clientHeight > 0 && grid.clientHeight <= 204,
@@ -1285,6 +1285,49 @@ suite('AppearanceCustomization', () => {
 				return color >= 0 ? `color ${color}` : icon >= 0 ? `icon ${icon}` : active === env.query('.appearance-hex-header') ? 'hex' : active === env.query('.icon-select-input-container input') ? 'search' : active?.className;
 			};
 			return { ...env, colorRow, iconRow, more, sections, focused };
+		}
+
+		for (const entry of ['flyout', 'standalone'] as const) {
+			test(`a narrow ${entry} keeps presets separate and reveals both ends with the keyboard`, () => {
+				const { controller, options, openMenu, panel, colorRow, iconRow } = combined();
+				const menu = entry === 'flyout' ? openMenu() : undefined;
+				if (menu) {
+					menu.trigger(0);
+				} else {
+					controller.show(options);
+				}
+				const element = panel()!;
+				const states = [348, 320, 260].map(width => {
+					element.style.maxWidth = `${width}px`;
+					element.scrollLeft = 0;
+					const rows = [colorRow(), iconRow()].map(cells => {
+						const bounds = cells.map(cell => cell.getBoundingClientRect());
+						const separate = bounds.every((rect, index) => index === 0 || rect.left >= bounds[index - 1].right);
+						const visible = (cell: HTMLElement) => {
+							const rect = cell.getBoundingClientRect();
+							const panelBounds = element.getBoundingClientRect();
+							return rect.left >= panelBounds.left && rect.right <= panelBounds.right;
+						};
+						cells[0].focus();
+						press(cells[0], 'End', 35);
+						const endVisible = visible(cells[cells.length - 1]);
+						element.scrollLeft = 0;
+						press(cells[cells.length - 1], 'End', 35);
+						const repeatedEndVisible = visible(cells[cells.length - 1]);
+						press(cells[cells.length - 1], 'Home', 36);
+						return { separate, endVisible, repeatedEndVisible, homeVisible: visible(cells[0]) };
+					});
+					return { width, scrolls: element.scrollWidth > element.clientWidth, rows };
+				});
+				menu?.dispose();
+				assert.deepStrictEqual(states, [348, 320, 260].map(width => ({
+					width, scrolls: width < 348,
+					rows: [
+						{ separate: true, endVisible: true, repeatedEndVisible: true, homeVisible: true },
+						{ separate: true, endVisible: true, repeatedEndVisible: true, homeVisible: true },
+					],
+				})));
+			});
 		}
 
 		test('the menu has one Appearance item, whose flyout offers a color row and an icon row that apply choices, stay open and report one close', () => {

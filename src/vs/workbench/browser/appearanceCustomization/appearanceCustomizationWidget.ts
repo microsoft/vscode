@@ -206,7 +206,10 @@ class AppearancePresetRow extends Disposable {
 			run(e);
 		}));
 		// The focused cell is the row's tab stop
-		this._register(dom.addDisposableListener(cell, dom.EventType.FOCUS, () => this.setTabStop(cell)));
+		this._register(dom.addDisposableListener(cell, dom.EventType.FOCUS, () => {
+			this.setTabStop(cell);
+			cell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+		}));
 		this.cells.push(cell);
 		return cell;
 	}
@@ -247,6 +250,8 @@ class AppearancePresetRow extends Disposable {
 		dom.EventHelper.stop(e, true);
 		this.setTabStop(this.cells[target]);
 		this.cells[target].focus();
+		// Focus can stay on the same cell after the user scrolls it out of view.
+		this.cells[target].scrollIntoView({ block: 'nearest', inline: 'nearest' });
 	}
 
 	setTabStop(cell: HTMLElement | undefined): void {

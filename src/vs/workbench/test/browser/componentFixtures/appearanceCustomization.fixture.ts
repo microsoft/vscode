@@ -194,6 +194,24 @@ export default defineThemedFixtureGroup({ path: 'appearanceCustomization/' }, {
 	// One Appearance item, whose flyout has a color row and an icon row, each with More below them
 	CombinedMenu: fixture('menu', 'combined'),
 	CombinedPanel: fixture('panel', 'combined'),
+	CombinedNarrowFocused: defineComponentFixture({
+		themes: ['dark'],
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: async ctx => {
+			await render(ctx, 'panel', 'combined');
+			const panel = ctx.container.querySelector<HTMLElement>('.appearance-panel')!;
+			panel.style.maxWidth = '260px';
+			const first = panel.querySelector<HTMLElement>('.appearance-swatches .appearance-choice')!;
+			const more = panel.querySelector<HTMLElement>('.appearance-swatches .appearance-more')!;
+			ctx.focus(first);
+			keyDown(first, 'End', 35);
+			await waitForFixtureCondition(() => {
+				const panelBounds = panel.getBoundingClientRect();
+				const bounds = more.getBoundingClientRect();
+				return more.matches(':focus-visible') && panel.scrollLeft > 0 && bounds.left >= panelBounds.left && bounds.right <= panelBounds.right;
+			}, 'The narrow Appearance panel did not reveal its focused More Colors button');
+		},
+	}),
 	CombinedSelectedAndFocused: fixture('panel', 'combined', 'selected'),
 	CombinedSelectedBesideFocus: fixture('panel', 'combined', 'other'),
 	CombinedMoreColors: fixture('color', 'combined'),
