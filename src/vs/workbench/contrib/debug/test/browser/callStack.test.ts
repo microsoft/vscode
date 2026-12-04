@@ -559,6 +559,35 @@ suite('Debug - CallStack', () => {
 		assert.strictEqual(stackDepth(getSessionContextOverlay(session)), true);
 	});
 
+	test('focuses a source-less frame when disassembly is available', () => {
+		const session = disposables.add(createTestSession(model));
+		session.raw = upcastPartial<RawDebugSession>(mockRawSession);
+		mockRawSession.capabilities.supportsDisassembleRequest = true;
+
+		const thread = new Thread(session, 'stopped thread', 1);
+		thread.stoppedDetails = { reason: 'pause' };
+		const address = new Source(undefined, session.getId(), mockUriIdentityService, new NullLogService());
+		const file = new Source({ path: '/workspace/main.c' }, session.getId(), mockUriIdentityService, new NullLogService());
+		const range = new Range(1, 1, 1, 1);
+		const addressFrame = new StackFrame(thread, 1, address, 'entry point', undefined, range, 0, false, '0x1000');
+		const sourceFrame = new StackFrame(thread, 2, file, 'main', undefined, range, 1, false);
+		const callStack = sinon.stub(thread, 'getCallStack').returns([addressFrame]);
+		const focusedFrame = () => getStackFrameThreadAndSessionToFocus(model, undefined, thread, session).stackFrame;
+
+		const withDisassembly = focusedFrame();
+		callStack.returns([addressFrame, sourceFrame]);
+		const withSource = focusedFrame();
+		callStack.returns([addressFrame]);
+		mockRawSession.capabilities.supportsDisassembleRequest = false;
+		const withoutDisassembly = focusedFrame();
+
+		assert.deepStrictEqual({ withDisassembly, withSource, withoutDisassembly }, {
+			withDisassembly: addressFrame,
+			withSource: sourceFrame,
+			withoutDisassembly: undefined,
+		});
+	});
+
 	test('focusStackFrameThreadAndSession', () => {
 		const threadId1 = 1;
 		const threadName1 = 'firstThread';

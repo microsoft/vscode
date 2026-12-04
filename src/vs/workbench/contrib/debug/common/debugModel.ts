@@ -638,7 +638,11 @@ export class Thread implements IThread {
 		const firstAvailableStackFrame = callStack.find(sf => !!(
 			((stopReason === 'instruction breakpoint' || (stopReason === 'step' && this.lastSteppingGranularity === 'instruction')) && sf.instructionPointerReference) ||
 			(sf.source && sf.source.available && (KEEP_SUBTLE_FRAME_AT_TOP_REASONS.includes(stopReason!) || !isFrameDeemphasized(sf)))));
-		return firstAvailableStackFrame;
+		// Keep a usable debug context when a stopped thread has disassembly but
+		// none of its loaded frames has source that can be selected.
+		return firstAvailableStackFrame ?? (this.session.capabilities.supportsDisassembleRequest
+			? callStack.find(frame => !!frame.instructionPointerReference)
+			: undefined);
 	}
 
 	get stateLabel(): string {
