@@ -4,25 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Codicon } from '../../../../../base/common/codicons.js';
-import { Event } from '../../../../../base/common/event.js';
-import { URI } from '../../../../../base/common/uri.js';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { upcastPartial } from '../../../../../base/test/common/mock.js';
-import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
-import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
-import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { IQuickInputService, IQuickPickSeparator } from '../../../../../platform/quickinput/common/quickInput.js';
-import { IChatWindow, IChatWindowService } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
-import { INewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
-import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
-import { ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
-import { ISessionsPartService, ISessionView } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
-import { WorkspaceSelectionOrigin } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
-import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { IRecentWorkspace, ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
-import { buildFolderQuickPickItems, IFolderQuickPickItem } from '../../browser/newSessionFolderQuickPickAction.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
+import { Event } from '../../../../../../base/common/event.js';
+import { URI } from '../../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
+import { IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILabelService } from '../../../../../../platform/label/common/label.js';
+import { IQuickInputService, IQuickPickSeparator } from '../../../../../../platform/quickinput/common/quickInput.js';
+import { IChatWindow, IChatWindowService } from '../../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
+import { ISessionWorkspace } from '../../../../../../workbench/services/sessions/common/session.js';
+import { registerAction2 } from '../../../../../../platform/actions/common/actions.js';
+import { ISessionsNavigationService } from '../../../browser/sessionsNavigationService.js';
+import { IRecentWorkspace, ISessionsRecentWorkspacesService } from '../../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
+import { buildFolderQuickPickItems, IFolderQuickPickItem, NEW_SESSION_PICK_FOLDER_COMMAND_ID, NewSessionPickFolderQuickPickAction } from '../../../browser/chat/newSessionFolderQuickPickAction.js';
 
 function isSeparator(item: IFolderQuickPickItem | IQuickPickSeparator): item is IQuickPickSeparator {
 	return (item as IQuickPickSeparator).type === 'separator';
@@ -55,8 +52,15 @@ suite('New Session Folder Quick Pick', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	setup(() => {
+		// Registered here unless another suite of the run has, as the sessions list's actions do
+		if (!CommandsRegistry.getCommand(NEW_SESSION_PICK_FOLDER_COMMAND_ID)) {
+			disposables.add(registerAction2(NewSessionPickFolderQuickPickAction));
+		}
+	});
+
 	for (const source of ['local', 'remote', 'browse']) {
-		test(`selects the folder through the main composer to reconcile its environment, or opens it in the invoking chat window (${source})`, async () => {
+		test(`starts the session in the folder where the window starts sessions, or opens it in the invoking chat window (${source})`, async () => {
 			const folderUri = source === 'remote' ? URI.parse('vscode-agent-host://remote/repo-a') : URI.file('/repo-a');
 			const providerId = source === 'remote' ? 'remote-provider' : 'local-provider';
 			const picked: IFolderQuickPickItem = {
@@ -69,30 +73,15 @@ suite('New Session Folder Quick Pick', () => {
 				instantiationService.stub(ISessionsRecentWorkspacesService, createRecentWorkspacesService([]));
 				instantiationService.stub(ILabelService, labelService);
 				instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({ showOpenDialog: async () => [folderUri] }));
-				instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
-					resolveWorkspace: () => ({ providerId, workspace: createResolvedRecent(folderUri, providerId).workspace }),
-				}));
 				instantiationService.stub(IQuickInputService, upcastPartial<IQuickInputService>({ pick: async () => picked as never }));
-				instantiationService.stub(INewSessionComposerService, upcastPartial<INewSessionComposerService>({ notifyUserWorkspaceSelection: () => calls.push('main composer workspace selection') }));
-				instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({
-					openNewSession: async options => {
-						calls.push({ openNewSession: options });
-						return { session: undefined, trustDeclined: false };
-					},
-				}));
-				instantiationService.stub(ISessionsPartService, upcastPartial<ISessionsPartService>({
-					getActiveSessionView: () => upcastPartial<ISessionView>({
-						selectWorkspace: (folderUri, options) => {
-							calls.push({ selectWorkspace: folderUri, options });
-							return 'applied';
-						},
-					}),
+				instantiationService.stub(ISessionsNavigationService, upcastPartial<ISessionsNavigationService>({
+					openNewSessionInFolder: async (folderUri, providerId) => { calls.push({ openNewSessionInFolder: folderUri, providerId }); },
 				}));
 				instantiationService.stub(IChatWindowService, upcastPartial<IChatWindowService>({
 					activeWindow,
 					openNewChat: async (window, options) => { calls.push({ chatWindow: window.windowId, options }); },
 				}));
-				await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand('workbench.action.sessions.newSession.pickFolderQuickPick')!.handler(accessor));
+				await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(NEW_SESSION_PICK_FOLDER_COMMAND_ID)!.handler(accessor));
 				return calls;
 			};
 
@@ -101,11 +90,7 @@ suite('New Session Folder Quick Pick', () => {
 				mainWindow: await run(undefined),
 			}, {
 				chatWindow: [{ chatWindow: 7, options: { folder: { uri: folderUri, ...(source === 'browse' ? {} : { providerId }) } } }],
-				mainWindow: [
-					'main composer workspace selection',
-					{ openNewSession: undefined },
-					{ selectWorkspace: folderUri, options: { providerId, selectionOrigin: WorkspaceSelectionOrigin.User } },
-				],
+				mainWindow: [{ openNewSessionInFolder: folderUri, providerId: source === 'browse' ? undefined : providerId }],
 			});
 		});
 	}

@@ -130,12 +130,12 @@ suite('EditorWebWorker', () => {
 				advancedExternal: await run('advanced-external', { ts: validDiff }, false),
 			}, {
 				wasm: { backend: 'wasm', fallback: undefined, validity: 'valid', valid: true, errors: [] },
-				wasmThrows: { backend: 'ts', fallback: 'error', validity: undefined, valid: true, errors: ['wasm failed'] },
+				wasmThrows: { backend: 'ts', fallback: 'compute', validity: undefined, valid: true, errors: ['wasm failed'] },
 				wasmInvalid: { backend: 'ts', fallback: 'invalid', validity: 'valid', valid: true, errors: [] },
 				wasmInvalidUnverified: { backend: 'wasm', fallback: undefined, validity: undefined, valid: false, errors: [] },
-				wasmFailsToLoad: { backend: 'ts', fallback: 'error', validity: undefined, valid: true, errors: ['wasm load failed'] },
-				packageFailsToLoad: { backend: 'builtin', fallback: 'error', validity: 'valid', valid: true, errors: ['wasm load failed', 'ts load failed'] },
-				advancedWasm: { backend: 'ts', fallback: 'error', validity: undefined, valid: true, errors: ['wasm failed'] },
+				wasmFailsToLoad: { backend: 'ts', fallback: 'load', validity: undefined, valid: true, errors: ['wasm load failed'] },
+				packageFailsToLoad: { backend: 'builtin', fallback: 'load', validity: 'valid', valid: true, errors: ['wasm load failed', 'ts load failed'] },
+				advancedWasm: { backend: 'ts', fallback: 'compute', validity: undefined, valid: true, errors: ['wasm failed'] },
 				advancedExternal: { backend: 'ts', fallback: undefined, validity: undefined, valid: true, errors: [] },
 			});
 		});

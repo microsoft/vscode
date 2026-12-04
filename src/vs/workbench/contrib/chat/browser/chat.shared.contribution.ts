@@ -79,6 +79,7 @@ import { ChatSideChatService, IChatSideChatService } from '../common/chatSideCha
 import { AgentsWindowGraphicVariant, AgentsWindowSectionStyle, BYOKUtilityModelDefault, ChatAIDisabledSettingId, ChatAgentLocation, ChatConfiguration, ChatClosedPromoNotification, ChatDefaultPermissionLevel, ChatNotificationMode, ChatPermissionLevel, WelcomePageCardSurface, WelcomeSignInStyle } from '../common/constants.js';
 import { agentsWindowHandoffConfigurationProperties } from './agentSessionsConfiguration.js';
 import { chatProgressConfigurationProperties, legacyChatThinkingConfigurationProperties } from './chatProgressConfiguration.js';
+import { chatCustomizationsConfigurationMigrations, chatCustomizationsConfigurationProperties } from './aiCustomization/chatCustomizations.contribution.js';
 import { customizationMarketplaceConfigurationProperties } from './aiCustomization/customizationMarketplaceConfiguration.js';
 import { CodeMapperService, ICodeMapperService } from '../common/editing/chatCodeMapperService.js';
 import { IChatEditingService } from '../common/editing/chatEditingService.js';
@@ -2486,12 +2487,16 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.WelcomePageSignInStyle]: {
 			type: 'string',
-			enum: [WelcomeSignInStyle.Button, WelcomeSignInStyle.CopilotCard, WelcomeSignInStyle.GitHubCard, WelcomeSignInStyle.CompactCard],
+			enum: [WelcomeSignInStyle.Button, WelcomeSignInStyle.CopilotCard, WelcomeSignInStyle.GitHubCard, WelcomeSignInStyle.CompactCard, WelcomeSignInStyle.ModelsCard, WelcomeSignInStyle.GitHubModelsCard, WelcomeSignInStyle.CopilotModelsCard, WelcomeSignInStyle.CompactModelsCard],
 			enumDescriptions: [
 				nls.localize('chat.welcomePage.signIn.style.button', "Show a sign-in button."),
 				nls.localize('chat.welcomePage.signIn.style.copilotCard', "Show a card that lists what GitHub Copilot does, with a sign-in button."),
 				nls.localize('chat.welcomePage.signIn.style.githubCard', "Show a card that lists what working with GitHub brings, such as pull requests, issues and GitHub Copilot, with a sign-in button."),
 				nls.localize('chat.welcomePage.signIn.style.compactCard', "Show a card that sums up what signing in brings in one sentence, with a sign-in button."),
+				nls.localize('chat.welcomePage.signIn.style.modelsCard', "Show a card that leads with the AI models that GitHub Copilot offers, then agents and GitHub, with a sign-in button."),
+				nls.localize('chat.welcomePage.signIn.style.githubModelsCard', "Show a card that lists what working with GitHub brings, including GitHub Copilot with the AI models it offers, with a sign-in button."),
+				nls.localize('chat.welcomePage.signIn.style.copilotModelsCard', "Show a card that lists what GitHub Copilot does, including the AI models it offers, with a sign-in button."),
+				nls.localize('chat.welcomePage.signIn.style.compactModelsCard', "Show a card that sums up what signing in brings in one sentence, including the AI models that GitHub Copilot offers, with a sign-in button."),
 			],
 			markdownDescription: nls.localize('chat.welcomePage.signIn.style', "Controls how the Welcome page asks you to sign in with GitHub when signed out. Applies only while {0} is enabled.", '`#chat.welcomePage.signIn.enabled#`'),
 			default: WelcomeSignInStyle.Button,
@@ -2543,6 +2548,14 @@ configurationRegistry.registerConfiguration({
 			type: 'boolean',
 			description: nls.localize('chat.titleBar.openInAgentsWindow.enabled', "Controls whether the Open in Agents Window button is shown in the title bar."),
 			default: true,
+		},
+		[ChatConfiguration.TitleBarOpenInAgentsWindowRevealCurrentSession]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			markdownDescription: nls.localize('chat.titleBar.openInAgentsWindow.revealCurrentSession', "Open the chat you are working on when using the Open in Agents Window button in the title bar, if the Agents Window can show it. When disabled, show the New Session view instead. Requires `#chat.titleBar.openInAgentsWindow.enabled#`."),
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 		},
 		...agentsWindowHandoffConfigurationProperties,
 		'chat.approvedAccountOrganizations': {
@@ -2661,22 +2674,7 @@ configurationRegistry.registerConfiguration({
 			default: false,
 			tags: ['experimental'],
 		},
-		[ChatConfiguration.ChatCustomizationsLocation]: {
-			type: 'string',
-			enum: ['auto', 'sidebar', 'sessionsHeader', 'chatToolbar', 'chatInput'],
-			enumDescriptions: [
-				nls.localize('chat.customizations.location.auto', "Use the default location for the window and sidebar layout."),
-				nls.localize('chat.customizations.location.sidebar', "Below the Sessions view in the Agents window. Uses the Chat toolbar in editor windows."),
-				nls.localize('chat.customizations.location.sessionsHeader', "At the top left of the Sessions view in the Agents window. Uses the Chat toolbar in editor windows."),
-				nls.localize('chat.customizations.location.chatToolbar', "In the Chat toolbar."),
-				nls.localize('chat.customizations.location.chatInput', "Inside the chat input, after the model pickers and before the voice controls."),
-			],
-			description: nls.localize('chat.customizations.location', "Controls where the Customizations button appears. Explicit choices override the default location."),
-			default: 'auto',
-			scope: ConfigurationScope.APPLICATION,
-			tags: ['experimental'],
-			experiment: { mode: 'startup' },
-		},
+		...chatCustomizationsConfigurationProperties,
 		[ChatConfiguration.ChatCustomizationsStructuredPreviewEnabled]: {
 			type: 'boolean',
 			tags: ['preview'],
@@ -2786,6 +2784,7 @@ function migrateAgentMergeMergePullRequest(value: unknown): unknown {
 
 Registry.as<IConfigurationMigrationRegistry>(Extensions.ConfigurationMigration).registerConfigurationMigrations([
 	...chatNetworkDomainConfigurationMigrations,
+	...chatCustomizationsConfigurationMigrations,
 	{
 		key: 'chat.agentSessions.defaultConfiguration',
 		migrateFn: (value, _accessor) => ([

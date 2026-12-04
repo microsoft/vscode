@@ -117,26 +117,18 @@ export class GitHubPRFetcher {
 			mapReviewComment(await client.reviews.replyToComment({ owner, repo }, prNumber, inReplyTo, body, cancellationToken, { caller: 'githubPRFetcher' })), token);
 	}
 
+	/**
+	 * Posts a single line comment that is published immediately, rather than being added to a pending review.
+	 */
 	postPullRequestReviewComment(
 		owner: string, repo: string, prNumber: number, body: string, commitId: string, path: string,
-		line: number, startLine: number | undefined, pendingReview?: Pick<IGitHubPullRequestReview, 'id' | 'nodeId'>,
-		token?: CancellationToken,
+		line: number, startLine: number | undefined, token?: CancellationToken,
 	): Promise<void> {
 		return this.client.withClient(async (client, cancellationToken) => {
-			if (pendingReview) {
-				await client.reviews.createThread({
-					pullRequestReviewId: pendingReview.nodeId, body, path, line, side: 'RIGHT',
-					...(startLine !== undefined ? { startLine, startSide: 'RIGHT' } : {}),
-				}, cancellationToken, { caller: 'githubPRFetcher' });
-			} else {
-				await client.reviews.create({ owner, repo }, prNumber, {
-					commit_id: commitId,
-					comments: [{
-						body, path, line, side: 'RIGHT',
-						...(startLine !== undefined ? { start_line: startLine, start_side: 'RIGHT' } : {}),
-					}],
-				}, cancellationToken, { caller: 'githubPRFetcher' });
-			}
+			await client.reviews.createComment({ owner, repo }, prNumber, {
+				body, commit_id: commitId, path, line, side: 'RIGHT',
+				...(startLine !== undefined ? { start_line: startLine, start_side: 'RIGHT' } : {}),
+			}, cancellationToken, { caller: 'githubPRFetcher' });
 		}, token);
 	}
 
@@ -248,7 +240,6 @@ function mapPullRequest(data: PullRequest): IGitHubPullRequest {
 function mapReview(data: Review): IGitHubPullRequestReview {
 	return {
 		id: data.id,
-		nodeId: data.node_id,
 		author: mapUser(data.user),
 		state: data.state,
 		submittedAt: data.submitted_at ?? undefined,

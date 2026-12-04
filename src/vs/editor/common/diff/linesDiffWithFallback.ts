@@ -60,10 +60,10 @@ export async function resolveLinesDiffComputerWithFallback(
 		if (loaded.length === 0) {
 			// TODO: remove the built-in algorithm once telemetry shows that `@vscode/diff` always loads.
 			const result = linesDiffComputers.getDefault().computeDiff(originalLines, modifiedLines, options);
-			return { result, validity: verifyDiff(result), fallback: 'error', backend: 'builtin' };
+			return { result, validity: verifyDiff(result), fallback: 'load', backend: 'builtin' };
 		}
 
-		let fallback: DiffFallbackReason | undefined = loaded[0].backend === requested[0] ? undefined : 'error';
+		let fallback: DiffFallbackReason | undefined = loaded[0].backend === requested[0] ? undefined : 'load';
 		for (let i = 0; ; i++) {
 			const { backend, computer } = loaded[i];
 			const isLast = i === loaded.length - 1;
@@ -75,7 +75,7 @@ export async function resolveLinesDiffComputerWithFallback(
 					throw e;
 				}
 				onUnexpectedError(e);
-				fallback = 'error';
+				fallback = 'compute';
 				continue;
 			}
 			const validity = verifyDiff(result);

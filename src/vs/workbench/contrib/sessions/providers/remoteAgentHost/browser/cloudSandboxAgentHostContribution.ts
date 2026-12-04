@@ -140,6 +140,7 @@ export class CloudSandboxAgentHostContribution extends CloudSandboxSessionContri
 					rename: (taskId, title) => this._renameTask(taskId, title),
 					archive: (taskId, archived) => this._archiveTask(taskId, archived),
 					delete: taskId => this._deleteTask(taskId),
+					discover: taskId => this._discoverTask(taskId),
 				});
 				store.add(this._sessionsProvidersService.registerSessionBackend(isWeb ? CLOUD_SANDBOX_CREATION_PROVIDER_ID : COPILOT_PROVIDER_ID, catalog));
 				this._registerTaskRouting(store);

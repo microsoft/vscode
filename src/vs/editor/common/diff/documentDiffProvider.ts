@@ -95,9 +95,9 @@ export interface IDocumentDiff {
 
 /**
  * Why the preferred backend of `@vscode/diff` was replaced by a fallback:
- * it failed to load or threw, or a sampled verification found its diff invalid.
+ * it failed to load, threw while computing, or a sampled verification found its diff invalid.
  */
-export type DiffFallbackReason = 'error' | 'invalid';
+export type DiffFallbackReason = 'load' | 'compute' | 'invalid';
 
 /**
  * `wasm` and `ts` are the backends of `@vscode/diff`.

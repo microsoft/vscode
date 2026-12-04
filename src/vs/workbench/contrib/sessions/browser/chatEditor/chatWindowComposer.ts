@@ -160,7 +160,8 @@ function isSameNewSessionTarget(a: INewSessionTarget, b: INewSessionTarget, extU
 	return (a.folderUri && b.folderUri ? extUri.isEqual(a.folderUri, b.folderUri) : a.folderUri === b.folderUri)
 		&& extUri.isEqual(a.workspaceConfig?.uri, b.workspaceConfig?.uri)
 		&& a.providerId === b.providerId && a.sessionTypeId === b.sessionTypeId && a.modelId === b.modelId && a.modeId === b.modeId
-		&& a.requireDevContainer === b.requireDevContainer && a.placement === b.placement && !!a.placementIsPreference === !!b.placementIsPreference;
+		&& a.requireDevContainer === b.requireDevContainer && a.placement === b.placement && !!a.placementIsPreference === !!b.placementIsPreference
+		&& !!a.noWorkspace === !!b.noWorkspace;
 }
 
 /** What a composer of a chat window starts with. */

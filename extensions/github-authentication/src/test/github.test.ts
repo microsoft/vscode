@@ -324,7 +324,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			token: 'gho_login_1',
 			authorizationServer,
 			expiresAfter: 7_200_000,
-			logins: [{ scopes: SCOPES, options: { microsoftAccount: undefined } }],
+			logins: [{ scopes: SCOPES, options: { microsoftAccount: undefined, keepMicrosoftAccount: false } }],
 			announced: [`added ${GITHUB_ACCOUNT_LABEL}`],
 		});
 	});
@@ -672,7 +672,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			logins: harness.logins,
 			announced: harness.announced
 		}, {
-			logins: [{ scopes: SCOPES, options: { microsoftAccount: MICROSOFT_ACCOUNT } }],
+			// The caller's own Microsoft account, unlike one reached through a GitHub account's link (the test below).
+			logins: [{ scopes: SCOPES, options: { microsoftAccount: MICROSOFT_ACCOUNT, keepMicrosoftAccount: true } }],
 			announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
 		});
 	});
@@ -686,7 +687,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			logins: harness.logins,
 			announced: harness.announced
 		}, {
-			logins: [{ scopes: SCOPES, options: { microsoftAccount: MICROSOFT_ACCOUNT } }],
+			logins: [{ scopes: SCOPES, options: { microsoftAccount: MICROSOFT_ACCOUNT, keepMicrosoftAccount: false } }],
 			announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
 		});
 	});
