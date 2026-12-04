@@ -49,7 +49,7 @@ import { type AutomationDialogCreateInitialValues, IAutomationDialogService } fr
 import { IAutomationRunner } from '../../../../../workbench/contrib/chat/common/automations/automationRunner.js';
 import { type AutomationCatalogueState, type IAutomationProviderDescriptor, IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { automationTriggerSummary, hasAutomationEventTrigger } from '../../../../../workbench/contrib/chat/common/automations/automationTriggers.js';
-import { observableShowSharedAutomationsByOthers, SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY } from '../../../../../workbench/contrib/chat/common/automations/automationViewState.js';
+import { getShowDisabledAutomations, observableShowSharedAutomationsByOthers, setShowDisabledAutomations } from '../../../../../workbench/contrib/chat/common/automations/automationViewState.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING, CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { IAgentPluginService } from '../../../../../workbench/contrib/chat/common/plugins/agentPluginService.js';
 import { markOnboardingTarget } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
@@ -383,7 +383,7 @@ class AutomationCardsSection extends Disposable {
 	) {
 		super();
 		// Storage restores the preference; delayed storage echoes must not overwrite live input.
-		this.showDisabled = observableValue(this, this.storageService.getBoolean(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, StorageScope.PROFILE, true));
+		this.showDisabled = observableValue(this, getShowDisabledAutomations(this.storageService));
 		const showDisabledContext = ShowDisabledAutomationsContext.bindTo(this.contextKeyService);
 		this._register(toDisposable(() => showDisabledContext.reset()));
 		this._register(autorun(reader => showDisabledContext.set(this.showDisabled.read(reader))));
@@ -536,7 +536,7 @@ class AutomationCardsSection extends Disposable {
 
 	private setShowDisabled(showDisabled: boolean): void {
 		this.showDisabled.set(showDisabled, undefined);
-		this.storageService.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, showDisabled, StorageScope.PROFILE, StorageTarget.MACHINE);
+		setShowDisabledAutomations(this.storageService, showDisabled);
 	}
 
 	render(automations: readonly IAutomationDescriptor[], catalogueState: AutomationCatalogueState, unavailableProviders: readonly IAutomationProviderDescriptor[], templates: readonly IAutomationTemplate[], showDisabled: boolean): void {

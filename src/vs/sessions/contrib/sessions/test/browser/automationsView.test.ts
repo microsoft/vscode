@@ -79,7 +79,7 @@ import { IHostService } from '../../../../../workbench/services/host/browser/hos
 import { AutomationsHasItemsContext, CustomViewAllowsPanelContext } from '../../../../common/agentsWindowContextKeys.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
 import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
-import { getShowSharedAutomationsByOthers, setShowSharedAutomationsByOthers, SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY } from '../../../../../workbench/contrib/chat/common/automations/automationViewState.js';
+import { getShowDisabledAutomations, getShowSharedAutomationsByOthers, setShowDisabledAutomations, setShowSharedAutomationsByOthers } from '../../../../../workbench/contrib/chat/common/automations/automationViewState.js';
 import { buildAutomationsAccessibleContent } from '../../browser/views/automationsAccessibility.js';
 import { automationRunWithLocalProgress } from '../../browser/views/automationRunProgress.js';
 import { AutomationHistoryActionsContribution } from '../../../automations/browser/automationRunHistory.js';
@@ -1129,7 +1129,7 @@ suite('AutomationsCardsWidget', () => {
 
 	function hiddenDisabledStorage(): InMemoryStorageService {
 		const storage = disposables.add(new InMemoryStorageService());
-		storage.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, false, StorageScope.PROFILE, StorageTarget.MACHINE);
+		setShowDisabledAutomations(storage, false);
 		return storage;
 	}
 
@@ -1176,13 +1176,13 @@ suite('AutomationsCardsWidget', () => {
 		const card = widget.element.querySelector<HTMLElement>('.automations-card-wrapper')!;
 		const state = () => ({ checked: disabledFilter().checked, display: card.style.display });
 		toggleDisabled();
-		storage.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, false, StorageScope.PROFILE, StorageTarget.MACHINE, true);
+		setShowDisabledAutomations(storage, false);
 		automationService.setCatalogueState('loading');
 		const afterStaleEcho = state();
 		toggleDisabled();
 		const afterNextClick = state();
 		toggleDisabled();
-		assert.deepStrictEqual({ afterStaleEcho, afterNextClick, afterFinalClick: state(), stored: storage.getBoolean(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, StorageScope.PROFILE) }, {
+		assert.deepStrictEqual({ afterStaleEcho, afterNextClick, afterFinalClick: state(), stored: getShowDisabledAutomations(storage) }, {
 			afterStaleEcho: { checked: true, display: '' },
 			afterNextClick: { checked: false, display: 'none' },
 			afterFinalClick: { checked: true, display: '' },
@@ -1298,7 +1298,7 @@ suite('AutomationsCardsWidget', () => {
 			dispatchKeydown(reveal, { key: 'Enter', keyCode: 13 });
 			const shown = {
 				checked: disabledFilter().checked,
-				stored: storage.getBoolean(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, StorageScope.PROFILE),
+				stored: getShowDisabledAutomations(storage),
 				cardVisible: widget.element.querySelector<HTMLElement>('.automations-card-wrapper')!.checkVisibility(),
 				focusedCard: document.activeElement === widget.element.querySelector('.automations-card-main'),
 				revealVisible: reveal.checkVisibility(),
@@ -1335,7 +1335,7 @@ suite('AutomationsCardsWidget', () => {
 		toggleDisabled();
 		assert.deepStrictEqual({
 			before, shown, hiddenAgain: state(), checked: disabledFilter().checked,
-			stored: storage.getBoolean(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, StorageScope.PROFILE),
+			stored: getShowDisabledAutomations(storage),
 			sharedEmptyStates: sections[1].querySelectorAll('.automations-ownership-empty').length,
 		}, {
 			before: [
@@ -1544,7 +1544,7 @@ suite('AutomationsCardsWidget', () => {
 		const first = setup('archive', NullHoverService, undefined, storage);
 		first.automationService.setAutomations([automation({ enabled: false })]);
 		first.toggleDisabled();
-		assert.strictEqual(storage.getBoolean(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, StorageScope.PROFILE), true);
+		assert.strictEqual(getShowDisabledAutomations(storage), true);
 		first.widget.dispose();
 		const { widget, automationService, disabledFilter, toggleDisabled } = setup('archive', NullHoverService, undefined, storage);
 		const state = () => ({
@@ -1566,7 +1566,7 @@ suite('AutomationsCardsWidget', () => {
 	for (const showDisabled of [false, true]) {
 		test(`disabled card transitions preserve visible focus (showDisabled=${showDisabled})`, () => {
 			const storage = disposables.add(new InMemoryStorageService());
-			storage.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, showDisabled, StorageScope.PROFILE, StorageTarget.MACHINE);
+			setShowDisabledAutomations(storage, showDisabled);
 			const { widget, automationService, toggleDisabled } = setup('archive', NullHoverService, undefined, storage);
 			automationService.setCatalogueState('ready');
 			automationService.setAutomations([automation()]);
@@ -2961,7 +2961,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('renders card metadata below the prompt and updates enabled and workspace states', async () => {
 		const storage = disposables.add(new InMemoryStorageService());
-		storage.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.MACHINE);
+		setShowDisabledAutomations(storage, true);
 		const { automationService, automationDialogService, widget } = setup('archive', NullHoverService, undefined, storage);
 		const prompt = 'Review the workspace and summarize changes. '.repeat(5);
 		const manual = { interval: 'manual', scheduleHour: 0, scheduleMinute: 0, scheduleDay: 0 } satisfies IAutomationSchedule;
@@ -3498,7 +3498,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('card metadata shows the end date without recreating the card', () => {
 		const storage = disposables.add(new InMemoryStorageService());
-		storage.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.MACHINE);
+		setShowDisabledAutomations(storage, true);
 		const { automationService, widget } = setup('archive', NullHoverService, undefined, storage);
 		const dateCondition = { kind: AutomationDisableConditionKind.AfterDate as const, date: '2099-01-01T15:00:00Z' };
 		const endDate = new Date(dateCondition.date);
@@ -3647,7 +3647,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('host disablement hides saved limits and re-enabling restores them without changing the definition', () => {
 		const storage = disposables.add(new InMemoryStorageService());
-		storage.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.MACHINE);
+		setShowDisabledAutomations(storage, true);
 		const { automationService, widget } = setup('archive', NullHoverService, undefined, storage);
 		const capped = automation({
 			disableConditions: [{ kind: AutomationDisableConditionKind.AfterDate as const, date: '2099-01-01T00:00:00Z' }],

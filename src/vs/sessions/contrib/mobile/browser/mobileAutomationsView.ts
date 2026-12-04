@@ -21,7 +21,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
-import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
@@ -29,7 +29,7 @@ import { IAutomationDescriptor } from '../../../../workbench/contrib/chat/common
 import { AutomationCatalogueState, IAutomationProviderDescriptor, IAutomationService } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, ChatAutomationsEnabledContext } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { hasAutomationEventTrigger } from '../../../../workbench/contrib/chat/common/automations/automationTriggers.js';
-import { observableShowSharedAutomationsByOthers, SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY } from '../../../../workbench/contrib/chat/common/automations/automationViewState.js';
+import { getShowDisabledAutomations, observableShowSharedAutomationsByOthers, setShowDisabledAutomations } from '../../../../workbench/contrib/chat/common/automations/automationViewState.js';
 import { IAgentPluginService } from '../../../../workbench/contrib/chat/common/plugins/agentPluginService.js';
 import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../workbench/contrib/sessions/browser/automationsConstants.js';
 import { AbstractCustomView, ICustomViewService } from '../../../../workbench/contrib/sessions/browser/customView.js';
@@ -89,7 +89,7 @@ export class MobileAutomationsView extends AbstractCustomView {
 		@IDialogService private readonly dialogs: IDialogService,
 	) {
 		super();
-		this.showDisabled = observableValue(this, storageService.getBoolean(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, StorageScope.PROFILE, true));
+		this.showDisabled = observableValue(this, getShowDisabledAutomations(storageService));
 	}
 
 	render(container: HTMLElement): void {
@@ -149,7 +149,7 @@ export class MobileAutomationsView extends AbstractCustomView {
 					label: show ? localize('showDisabled', "Show Disabled Automations") : localize('hideDisabled', "Hide Disabled Automations"),
 					run: () => {
 						this.showDisabled.set(show, undefined);
-						this.storageService.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, show, StorageScope.PROFILE, StorageTarget.MACHINE);
+						setShowDisabledAutomations(this.storageService, show);
 					},
 				});
 			}
