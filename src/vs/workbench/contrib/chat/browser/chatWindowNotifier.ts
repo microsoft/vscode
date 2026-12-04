@@ -129,7 +129,7 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		const widget = this._chatWidgetService.getWidgetBySessionResource(getChatNotificationResource(model));
 		const targetWindow = widget ? dom.getWindow(widget.domNode) : mainWindow;
 		await this._delayForBackgroundWindow(widget?.visible === true);
-		if (!this._chatService.getSession(sessionResource)?.requestNeedsInput.get()) {
+		if (!this._chatService.getSession(sessionResource)?.requestNeedsInput.get() || this._isAnsweredByAssistant(sessionResource)) {
 			return;
 		}
 
@@ -289,6 +289,12 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		return lastResponse.response.value.some(
 			part => part.kind === 'questionCarousel' && !part.isUsed
 		);
+	}
+
+	/** Whether the only input pending is questions the assistant answers itself, so the user isn't needed. */
+	private _isAnsweredByAssistant(sessionResource: URI): boolean {
+		const pending = this._chatService.getSession(sessionResource)?.lastRequest?.response?.response.value.filter(part => part.kind === 'questionCarousel' && !part.isUsed) ?? [];
+		return pending.length > 0 && pending.every(part => part.kind === 'questionCarousel' && part.assistantAnswers);
 	}
 
 	private _sanitizeOSToastText(text: string): string {

@@ -51,6 +51,22 @@ export function withNextActionSuggestion(meta: Readonly<Record<string, unknown>>
 }
 
 /**
+ * On a `ChatInputRequest`'s `_meta`: the Copilot runtime said it answers the question itself, in autopilot (CLIENTS.md
+ * 4.2). The question is shown so a user who is there may answer first, but it waits for no one: if it is still open at
+ * its deadline, the host answers it as autopilot does. So clients don't call the user to it.
+ */
+export const NextActionPredictionAutoAnswerMetaKey = 'copilot.autoAnswer';
+
+export function withNextActionPredictionAutoAnswer<T extends object>(request: T): T {
+	const meta = (request as { _meta?: Record<string, unknown> })._meta;
+	return { ...request, _meta: { ...meta, [NextActionPredictionAutoAnswerMetaKey]: true } };
+}
+
+export function isNextActionPredictionAutoAnswer(request: object | undefined): boolean {
+	return (request as { _meta?: Record<string, unknown> } | undefined)?._meta?.[NextActionPredictionAutoAnswerMetaKey] === true;
+}
+
+/**
  * On a `ChatInputRequest`'s `_meta`: the Copilot runtime answered the question in autopilot, as it said it would, so
  * clients label the answer as the assistant's, never as the user's own (CLIENTS.md 4.3). The host marks the request it
  * showed in place, so the mark changes who answered it, not the question.

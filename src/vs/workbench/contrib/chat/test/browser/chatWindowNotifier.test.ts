@@ -16,7 +16,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { FocusMode } from '../../../../../platform/native/common/native.js';
 import { IChatWidget, IChatWidgetService } from '../../browser/chat.js';
 import { ChatWindowNotifier } from '../../browser/chatWindowNotifier.js';
-import { IChatResponseErrorDetails, IChatService } from '../../common/chatService/chatService.js';
+import { IChatQuestionCarousel, IChatResponseErrorDetails, IChatService } from '../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatNotificationMode } from '../../common/constants.js';
 import { setChatNotificationResource } from '../../common/chatNotification.js';
 import { IChatModel, IChatPendingRequest, IChatRequestModel, IChatRequestNeedsInputInfo, IChatResponseModel, IResponse } from '../../common/model/chatModel.js';
@@ -61,7 +61,7 @@ class TestChatWidgetService extends mock<IChatWidgetService>() {
 	}
 }
 
-function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: { requestInProgress?: boolean; hasRequest?: boolean } = {}): {
+function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: { requestInProgress?: boolean; hasRequest?: boolean; parts?: IChatQuestionCarousel[] } = {}): {
 	model: IChatModel;
 	requestInProgress: ReturnType<typeof observableValue<boolean>>;
 	requestNeedsInput: ReturnType<typeof observableValue<IChatRequestNeedsInputInfo | undefined>>;
@@ -77,7 +77,7 @@ function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: {
 		override result: IChatAgentResult | undefined = undefined;
 		override completionTimestamp: number | undefined = undefined;
 		override readonly response = new class extends mock<IResponse>() {
-			override readonly value = [];
+			override readonly value = options.parts ?? [];
 		};
 	};
 	const lastRequest = options.hasRequest === false ? undefined : new class extends mock<IChatRequestModel>() {
@@ -239,6 +239,26 @@ suite('ChatWindowNotifier', () => {
 
 		assert.deepStrictEqual(host.toasts.map(toast => toast.dedupeKey), [
 			'chat-session:test:/needs-input:needsInput',
+		]);
+	});
+
+	test('does not call the user to questions the assistant answers itself', async () => {
+		const carousel = (assistantAnswers?: boolean): IChatQuestionCarousel => ({ kind: 'questionCarousel', questions: [], allowSkip: true, assistantAnswers });
+		const asked = createModel(store, 'asked', { parts: [carousel()] });
+		const answered = createModel(store, 'answered', { parts: [carousel(true)] });
+		const mixed = createModel(store, 'mixed', { parts: [carousel(true), carousel()] });
+		const hosts = [asked, answered, mixed].map(({ model, requestNeedsInput, requestInProgress }) => {
+			const host = createNotifier(model);
+			requestNeedsInput.set({ title: model.title }, undefined);
+			requestInProgress.set(false, undefined);
+			return host;
+		});
+		await flushNotifications();
+
+		assert.deepStrictEqual(hosts.map(host => host.toasts.map(toast => toast.dedupeKey)), [
+			['chat-session:test:/asked:needsInput'],
+			[],
+			['chat-session:test:/mixed:needsInput'],
 		]);
 	});
 });

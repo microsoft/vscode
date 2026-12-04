@@ -107,7 +107,7 @@ import { GENERATED_IMAGE_PRESENTATION_CONTEXT } from '../../node/copilot/copilot
 import { AhpErrorCodes, AuthenticateTargetKind } from '../../common/state/sessionProtocol.js';
 import { CopilotGitHubTelemetryForwarder } from '../../node/copilot/copilotGitHubTelemetryForwarder.js';
 import { CopilotNextActionPredictionHub } from '../../node/copilot/copilotNextActionPrediction.js';
-import { isAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { isAnsweredByNextActionPrediction, isNextActionPredictionAutoAnswer } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { ShellManager } from '../../node/copilot/copilotShellTools.js';
 import { buildMcpChannel } from '../../node/shared/mcpCustomizationController.js';
 import type { FileEditTracker } from '../../node/shared/fileEditTracker.js';
@@ -31573,7 +31573,7 @@ Use the attached image as context.
 			mockSession.fire('elicitation.requested', { requestId: 'rt-2', toolCallId: 'call-2', message: 'Pick one' });
 			await timeout(0);
 			const requests = getActions(signals).filter(a => a.type === ActionType.ChatInputRequested);
-			assert.strictEqual(requests.length, 2, 'both marked questions take the ask path');
+			assert.deepStrictEqual(requests.map(a => isNextActionPredictionAutoAnswer(a.request)), [true, true], 'both marked questions take the ask path, marked as the assistant\'s to answer');
 			assert.ok(!getActions(signals).some(a => a.type === ActionType.ChatInputCompleted), 'neither is auto-answered');
 
 			session.respondToUserInputRequest(getInputRequest(signals[0]).id, ChatInputResponseKind.Accept, { answer: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Selected, value: 'Blue' } } });

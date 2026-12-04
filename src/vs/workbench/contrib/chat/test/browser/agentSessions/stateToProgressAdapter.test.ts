@@ -23,7 +23,7 @@ import type { ChatInputRequestWithPlanReview } from '../../../../../../platform/
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { toAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { ChatInputRequestPurpose, withChatInputRequestPurpose } from '../../../../../../platform/agentHost/common/meta/agentChatInputRequestMeta.js';
-import { withAnsweredByNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { withAnsweredByNextActionPrediction, withNextActionPredictionAutoAnswer } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { toToolCallMeta } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { compactContextAttribution } from '../../../../../../platform/agentHost/common/meta/agentUsageMeta.js';
 import { buildOpenSessionLinkUri, parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkUri } from '../../../../../../platform/agentHost/common/openSessionLink.js';
@@ -3198,6 +3198,14 @@ suite('stateToProgressAdapter', () => {
 			}, 'local');
 
 			assert.strictEqual(carousel.answerPresentation, 'conversation');
+		});
+
+		test('marks a question the assistant answers itself as needing no one', () => {
+			const request = { id: 'input-1', message: 'Which color?' };
+			assert.deepStrictEqual([
+				createInputRequestCarousel(request, 'local').assistantAnswers,
+				createInputRequestCarousel(withNextActionPredictionAutoAnswer(request), 'local').assistantAnswers,
+			], [undefined, true]);
 		});
 
 		test('presents a structured ask_user batch as one carousel with stable question IDs and freeform choices', () => {

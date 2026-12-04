@@ -54,6 +54,8 @@ export class ChatQuestionCarouselData implements IChatQuestionCarousel {
 	public autoReply?: boolean;
 	/** True when Next Action Prediction answered the question for the user, in autopilot. */
 	public answeredByAssistant?: boolean;
+	/** True while Next Action Prediction, which said it answers the question in autopilot, may still answer it. Not persisted. */
+	public assistantAnswers?: boolean;
 
 	/**
 	 * Set to `true` only when a person settled the carousel through its own UI, whether by submitting or

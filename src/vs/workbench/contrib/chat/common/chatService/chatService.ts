@@ -586,6 +586,8 @@ export interface IChatQuestionCarousel {
 	autoReply?: boolean;
 	/** True when Next Action Prediction answered the question for the user, in autopilot: never shown as the user's answer. */
 	answeredByAssistant?: boolean;
+	/** True while Next Action Prediction, which said it answers the question in autopilot, may still answer it. Not persisted. */
+	assistantAnswers?: boolean;
 	/** Top-level message shown above the questions (e.g. from MCP elicitation message) */
 	message?: string | IMarkdownString;
 	/** Source attribution (e.g. MCP server) */

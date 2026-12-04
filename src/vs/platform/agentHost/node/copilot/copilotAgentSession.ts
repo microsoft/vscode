@@ -179,7 +179,7 @@ import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js'
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
 import { answeredByAssistantMessage, appliedSteerMessage, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
-import { readNextActionSuggestion, withAnsweredByNextActionPrediction, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { readNextActionSuggestion, withAnsweredByNextActionPrediction, withNextActionPredictionAutoAnswer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
 import { getCopilotSkillTelemetry } from './copilotSkillTelemetry.js';
@@ -11627,7 +11627,7 @@ export class CopilotAgentSession extends Disposable {
 
 			const pendingInput = this._pendingUserInputs.register(requestId, { questionId });
 			this._linkInputRequest(request.requestId, requestId, [questionId]);
-			const askRequest = withChatInputRequestPurpose(inputRequest, ChatInputRequestPurpose.AskUser);
+			const askRequest = withChatInputRequestPurpose(deadline !== undefined ? withNextActionPredictionAutoAnswer(inputRequest) : inputRequest, ChatInputRequestPurpose.AskUser);
 			if (deadline !== undefined && request.requestId) {
 				this._markInputRequest(request.requestId, { ahpId: requestId, questionIds: [questionId], request: askRequest }, deadline);
 			}
@@ -11732,7 +11732,7 @@ export class CopilotAgentSession extends Disposable {
 			const pendingElicitation = this._pendingElicitations.register(requestId, { schema });
 			const questionIds = questions?.map(question => question.id) ?? ['answer'];
 			this._linkInputRequest(context.requestId, requestId, questionIds);
-			const shownRequest = withChatInputRequestPurpose(inputRequest, isAskUser ? ChatInputRequestPurpose.AskUser : ChatInputRequestPurpose.Elicitation);
+			const shownRequest = withChatInputRequestPurpose(deadline !== undefined ? withNextActionPredictionAutoAnswer(inputRequest) : inputRequest, isAskUser ? ChatInputRequestPurpose.AskUser : ChatInputRequestPurpose.Elicitation);
 			if (deadline !== undefined && context.requestId) {
 				this._markInputRequest(context.requestId, { ahpId: requestId, questionIds, request: shownRequest }, deadline);
 			}
