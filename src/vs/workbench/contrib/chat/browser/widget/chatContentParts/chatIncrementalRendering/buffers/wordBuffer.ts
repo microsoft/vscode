@@ -60,6 +60,12 @@ export class WordBuffer implements IIncrementalRenderingBuffer {
 	/** Estimated word production rate (words/sec). */
 	private _rate: number = DEFAULT_RATE;
 
+	constructor(private _backslashDelimiters: boolean = false) { }
+
+	setBackslashDelimiters(enabled: boolean): void {
+		this._backslashDelimiters = enabled;
+	}
+
 	get needsNextFrame(): boolean {
 		return this._needsNextFrame;
 	}
@@ -104,7 +110,7 @@ export class WordBuffer implements IIncrementalRenderingBuffer {
 			}
 		}
 
-		const result = getNWords(this._fullMarkdown, this._revealedWordCount);
+		const result = getNWords(this._fullMarkdown, this._revealedWordCount, { backslashDelimiters: this._backslashDelimiters });
 
 		if (result.isFullString) {
 			this._needsNextFrame = false;

@@ -22,7 +22,8 @@ import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
 import { IChatSlashCommandService } from '../common/participants/chatSlashCommands.js';
 import { IChatService } from '../common/chatService/chatService.js';
 import { IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, isAgentHostTarget, SessionType } from '../common/chatSessionsService.js';
-import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel } from '../common/constants.js';
+import { ChatConfiguration, ChatAgentLocation, ChatModeKind, ChatPermissionLevel } from '../common/constants.js';
+import { escapeChatMarkdownLiteralText } from '../common/widget/chatMarkdownLiteral.js';
 import { getChatSessionType, isUntitledChatSession } from '../common/model/chatUri.js';
 import { ACTION_ID_NEW_CHAT } from './actions/chatActions.js';
 import { ChatSubmitAction, OpenModePickerAction, OpenModelPickerAction } from './actions/chatExecuteActions.js';
@@ -403,11 +404,11 @@ export class ChatSlashCommandsContribution extends Disposable {
 				.filter(a => !a.isDefault && !a.isCore)
 				.filter(a => a.locations.includes(ChatAgentLocation.Chat))
 				.map(async a => {
-					const description = a.description ? `- ${a.description}` : '';
+					const description = a.description ? `- ${escapeChatMarkdownLiteralText(a.description)}` : '';
 					const agentMarkdown = instantiationService.invokeFunction(accessor => agentToMarkdown(a, sessionResource, true, accessor));
 					const agentLine = `- ${agentMarkdown} ${description}`;
 					const commandText = a.slashCommands.map(c => {
-						const description = c.description ? `- ${c.description}` : '';
+						const description = c.description ? `- ${escapeChatMarkdownLiteralText(c.description)}` : '';
 						return `\t* ${agentSlashCommandToMarkdown(a, c, sessionResource)} ${description}`;
 					}).join('\n');
 

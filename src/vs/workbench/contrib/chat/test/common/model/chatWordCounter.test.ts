@@ -5,13 +5,13 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { getNWords, IWordCountResult } from '../../../common/model/chatWordCounter.js';
+import { getNWords, IWordCountOptions, IWordCountResult } from '../../../common/model/chatWordCounter.js';
 
 suite('ChatWordCounter', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	function doTest(str: string, nWords: number, resultStr: string) {
-		const result = getNWords(str, nWords);
+	function doTest(str: string, nWords: number, resultStr: string, options?: IWordCountOptions) {
+		const result = getNWords(str, nWords, options);
 		assert.strictEqual(result.value, resultStr);
 		assert.strictEqual(result.returnedWordCount, nWords);
 	}
@@ -104,12 +104,34 @@ suite('ChatWordCounter', () => {
 		});
 
 		test(`Inline math shouldn't be broken up`, () => {
-			const cases: [string, number, string][] = [
+			const defaultCases: [string, number, string][] = [
 				['a $x + y$ b', 3, 'a $x + y$ b'],
 				['a $\\frac{1}{2} + \\sqrt{x^2 + y^2}$ b', 3, 'a $\\frac{1}{2} + \\sqrt{x^2 + y^2}$ b'],
+				['See ($x + y$) next', 2, 'See ($x + y$)'],
+				// Default mode keeps backslash delimiters as normal prose words
+				['a \\(x + y\\) b', 2, 'a \\(x'],
+				['Retry \\(see details\\) end', 2, 'Retry \\(see'],
 			];
+			defaultCases.forEach(([str, nWords, result]) => doTest(str, nWords, result));
 
-			cases.forEach(([str, nWords, result]) => doTest(str, nWords, result));
+			const backslashCases: [string, number, string][] = [
+				['a \\(x + y\\) b', 3, 'a \\(x + y\\) b'],
+				['a \\(\\frac{1}{2} + \\sqrt{x^2 + y^2}\\) b', 3, 'a \\(\\frac{1}{2} + \\sqrt{x^2 + y^2}\\) b'],
+				['a \\[x + y\\] b', 3, 'a \\[x + y\\] b'],
+				['a \\(\\) and \\(x\\) b', 5, 'a \\(\\) and \\(x\\) b'],
+				['See (\\(x + y\\)) next', 2, 'See (\\(x + y\\))'],
+				['the \\(n\\)th term', 2, 'the \\(n\\)th'],
+				['a\n\\[\nx + y\n\\]\nb', 2, 'a\n\\[\nx + y\n\\]'],
+				['\\[\nx + y\n\\].\nb', 1, '\\[\nx + y\n\\].'],
+				['中文\\(x + y\\) Retry \\(see details\\) end', 5, '中文\\(x + y\\) Retry \\(see details\\)'],
+			];
+			backslashCases.forEach(([str, nWords, result]) => doTest(str, nWords, result, { backslashDelimiters: true }));
+
+			// Unfinished openers still allow deterministic word-by-word progress
+			const repeatedOpeners = '\\(a '.repeat(20_000);
+			doTest(repeatedOpeners, 1, '\\(a', { backslashDelimiters: true });
+			doTest(repeatedOpeners, 2, '\\(a \\(a', { backslashDelimiters: true });
+			doTest(repeatedOpeners, 5, '\\(a '.repeat(5).trimEnd(), { backslashDelimiters: true });
 		});
 	});
 });

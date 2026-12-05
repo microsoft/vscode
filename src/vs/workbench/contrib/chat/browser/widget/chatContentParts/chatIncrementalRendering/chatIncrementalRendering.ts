@@ -70,6 +70,7 @@ export class IncrementalDOMMorpher extends Disposable {
 
 	private _buffer: IIncrementalRenderingBuffer;
 	private _animation: IIncrementalRenderingAnimation;
+	private _backslashDelimiters = false;
 
 	constructor(
 		private readonly _domNode: HTMLElement,
@@ -97,7 +98,14 @@ export class IncrementalDOMMorpher extends Disposable {
 		const factory = Object.prototype.hasOwnProperty.call(BUFFER_MODES, raw)
 			? BUFFER_MODES[raw as BufferModeName]
 			: BUFFER_MODES.paragraph;
-		return factory(this._domNode);
+		return factory(this._domNode, { backslashDelimiters: this._backslashDelimiters });
+	}
+
+	setBackslashDelimiters(enabled: boolean): void {
+		this._backslashDelimiters = enabled;
+		if (this._buffer instanceof WordBuffer) {
+			this._buffer.setBackslashDelimiters(enabled);
+		}
 	}
 
 	private _createAnimation(): IIncrementalRenderingAnimation {
