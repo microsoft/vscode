@@ -9,13 +9,10 @@ import { InstantiationType, registerSingleton } from '../../../../../platform/in
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
-import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, NextActionPredictionEnabledSettingId, NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId, NextActionPredictionNotificationsSettingId, NextActionPredictionWorkIqSettingId } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatDraftRequestService, IChatSessionAttentionService, NextActionPredictionEnabledSettingId, NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId, NextActionPredictionNotificationsSettingId, NextActionPredictionWorkIqSettingId } from '../../common/sessionObserver/chatSessionObserver.js';
 import { ChatSessionAttentionService } from './chatSessionAttentionService.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
-import { ChatDraftRequestService } from './chatDraftRequestService.js';
-import { ChatInputSuggestionService } from './chatInputSuggestionService.js';
-import { ChatSessionObserverService } from './chatSessionObserverService.js';
 import '../agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../../../../platform/agentHost/common/agentHostSchema.js';
 
@@ -72,9 +69,6 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	},
 });
 
-registerSingleton(IChatSessionObserverService, ChatSessionObserverService, InstantiationType.Delayed);
-registerSingleton(IChatDraftRequestService, ChatDraftRequestService, InstantiationType.Delayed);
-registerSingleton(IChatInputSuggestionService, ChatInputSuggestionService, InstantiationType.Delayed);
 registerSingleton(IChatSessionAttentionService, ChatSessionAttentionService, InstantiationType.Delayed);
 
 /** Keeps each chat widget's `chatSessionHasDraftRequest` key current, for the draft keyboard actions. */
