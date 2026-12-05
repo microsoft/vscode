@@ -8,8 +8,8 @@ import { basename } from '../../../util/vs/base/common/path';
 import { platform } from '../../../util/vs/base/common/process';
 import { removeAnsiEscapeCodes } from '../../../util/vs/base/common/strings';
 
-const terminalBuffers: Map<Terminal, string[]> = new Map();
-const terminalCommands: Map<Terminal, TerminalExecutedCommand[]> = new Map();
+const terminalBuffers: WeakMap<Terminal, string[]> = new WeakMap();
+const terminalCommands: WeakMap<Terminal, TerminalExecutedCommand[]> = new WeakMap();
 
 export function getBufferForTerminal(terminal?: Terminal, maxChars: number = 16000): string {
 	if (!terminal) {
@@ -130,6 +130,7 @@ export function installTerminalBufferListeners(): Disposable[] {
 		}),
 		window.onDidCloseTerminal(e => {
 			terminalBuffers.delete(e);
+			terminalCommands.delete(e);
 		})
 	];
 }
