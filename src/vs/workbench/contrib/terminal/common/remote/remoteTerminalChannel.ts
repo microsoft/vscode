@@ -277,8 +277,8 @@ export class RemoteTerminalChannelClient implements IPtyHostController {
 		return this._channel.call(RemoteTerminalChannelRequest.GetEnvironment);
 	}
 
-	getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix'): Promise<string> {
-		return this._channel.call(RemoteTerminalChannelRequest.GetWslPath, [original, direction]);
+	getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix', distro?: string): Promise<string> {
+		return this._channel.call(RemoteTerminalChannelRequest.GetWslPath, [original, direction, distro]);
 	}
 
 	setTerminalLayoutInfo(layout?: ITerminalsLayoutInfoById): Promise<void> {

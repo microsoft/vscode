@@ -10,6 +10,7 @@ import { debounce, memoize } from '../../../../base/common/decorators.js';
 import { DynamicListEventMultiplexer, Emitter, Event, IDynamicListEventMultiplexer } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
+import { isAbsolute } from '../../../../base/common/path.js';
 import { isMacintosh, isWeb } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IKeyMods } from '../../../../platform/quickinput/common/quickInput.js';
@@ -1218,16 +1219,20 @@ export class TerminalService extends Disposable implements ITerminalService {
 	private async _splitTerminal(shellLaunchConfig: IShellLaunchConfig, location: TerminalLocation, parent: ITerminalInstance): Promise<ITerminalInstance> {
 		let instance;
 		// Use the URI from the base instance if it exists, this will correctly split local terminals
-		if (typeof shellLaunchConfig.cwd !== 'object' && typeof parent.shellLaunchConfig.cwd === 'object') {
-			let path = shellLaunchConfig.cwd || parent.shellLaunchConfig.cwd.path;
-			if (parent.shellLaunchConfig.cwd.authority && path && path[0] !== '/') {
-				path = '/' + path;
+		const parentCwd = parent.shellLaunchConfig.cwd;
+		const cwd = shellLaunchConfig.cwd;
+		if (typeof parentCwd === 'object' && typeof cwd !== 'object') {
+			if (!cwd) {
+				shellLaunchConfig.cwd = parentCwd;
+			} else if (parentCwd.scheme === Schemas.file && isAbsolute(cwd)) {
+				shellLaunchConfig.cwd = URI.file(cwd);
+			} else {
+				shellLaunchConfig.cwd = URI.from({
+					scheme: parentCwd.scheme,
+					authority: parentCwd.authority,
+					path: parentCwd.authority && !cwd.startsWith('/') ? '/' + cwd : cwd
+				});
 			}
-			shellLaunchConfig.cwd = URI.from({
-				scheme: parent.shellLaunchConfig.cwd.scheme,
-				authority: parent.shellLaunchConfig.cwd.authority,
-				path
-			});
 		}
 		if (location === TerminalLocation.Editor || parent.target === TerminalLocation.Editor) {
 			instance = await this._terminalEditorService.splitInstance(parent, shellLaunchConfig);
