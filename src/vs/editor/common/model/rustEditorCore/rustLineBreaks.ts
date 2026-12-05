@@ -8,6 +8,7 @@ import { FontInfo } from '../../config/fontInfo.js';
 import { ILineBreaksComputer, ILineBreaksComputerContext, ILineBreaksComputerFactory, ModelLineProjectionData } from '../../modelLineProjectionData.js';
 import { LineInjectedText } from '../../textModelEvents.js';
 import { RustLineBreaksRequest, RustMonospaceLineBreaks } from './rustEditorCoreTypes.js';
+import { RustTextBuffer } from './rustTextBuffer.js';
 
 /**
  * Soft wrapping of monospace text computed by the Rust editor core, a batch of lines per call.
@@ -26,13 +27,13 @@ export class RustMonospaceLineBreaksComputerFactory implements ILineBreaksComput
 			},
 			finalize: () => {
 				const injectedTexts: (LineInjectedText[] | null)[] = [];
-				const requests: RustLineBreaksRequest[] = [];
+				const requests: (Omit<RustLineBreaksRequest, 'lineText'> & { lineNumber: number })[] = [];
 				for (let i = 0; i < lineNumbers.length; i++) {
 					const injectedText = context.getLineInjectedText(lineNumbers[i]);
 					const previous = previousBreakingData[i];
 					injectedTexts.push(injectedText);
 					requests.push({
-						lineText: context.getLineContent(lineNumbers[i]),
+						lineNumber: lineNumbers[i],
 						injectedText: injectedText && injectedText.map(text => ({
 							column: text.column,
 							content: text.options.content,
@@ -43,7 +44,7 @@ export class RustMonospaceLineBreaksComputerFactory implements ILineBreaksComput
 						previous: previous && !previous.injectionOptions ? previous : null,
 					});
 				}
-				const results = this._lineBreaks.compute({
+				const options = {
 					typicalHalfwidthCharacterWidth: fontInfo.typicalHalfwidthCharacterWidth,
 					typicalFullwidthCharacterWidth: fontInfo.typicalFullwidthCharacterWidth,
 					fontSize: fontInfo.fontSize,
@@ -53,7 +54,11 @@ export class RustMonospaceLineBreaksComputerFactory implements ILineBreaksComput
 					wordBreak,
 					wrapOnEscapedLineFeeds,
 					useTwoCellFullwidthCharacters,
-				}, requests);
+				};
+				const textBuffer = context.getTextBuffer?.();
+				const results = textBuffer instanceof RustTextBuffer && this._lineBreaks.computeForBuffer
+					? this._lineBreaks.computeForBuffer(options, textBuffer.buffer, requests)
+					: this._lineBreaks.compute(options, requests.map(request => ({ ...request, lineText: context.getLineContent(request.lineNumber) })));
 				return results.map((result, i) => {
 					if (!result) {
 						return null;

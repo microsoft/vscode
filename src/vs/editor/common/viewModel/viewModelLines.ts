@@ -328,7 +328,8 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 			},
 			getLineInjectedText: (lineNumber: number): LineInjectedText[] => {
 				return this.model.getLineInjectedText(lineNumber, this._editorId);
-			}
+			},
+			getTextBuffer: () => this.model.getTextBuffer(),
 		};
 		return lineBreaksComputerFactory.createLineBreaksComputer(context, this.fontInfo, this.tabSize, this.wrappingColumn, this.wrappingIndent, this.wordBreak, this.wrapOnEscapedLineFeeds, this.useTwoCellFullwidthCharacters);
 	}

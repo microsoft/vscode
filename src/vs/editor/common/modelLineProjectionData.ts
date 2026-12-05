@@ -7,7 +7,7 @@ import { assertNever } from '../../base/common/assert.js';
 import { WrappingIndent } from './config/editorOptions.js';
 import { FontInfo } from './config/fontInfo.js';
 import { Position } from './core/position.js';
-import { InjectedTextCursorStops, InjectedTextOptions, PositionAffinity } from './model.js';
+import { InjectedTextCursorStops, InjectedTextOptions, ITextBuffer, PositionAffinity } from './model.js';
 import { LineInjectedText } from './textModelEvents.js';
 
 /**
@@ -331,6 +331,8 @@ export class OutputPosition {
 export interface ILineBreaksComputerContext {
 	getLineContent(lineNumber: number): string;
 	getLineInjectedText(lineNumber: number): LineInjectedText[] | null;
+	/** The buffer `getLineContent` reads, when the lines are a model's, so computers can read them in place. */
+	getTextBuffer?(): ITextBuffer;
 }
 
 export interface ILineBreaksComputerFactory {

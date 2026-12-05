@@ -87,6 +87,8 @@ export interface RustLineBreaksResult {
 
 export interface RustMonospaceLineBreaks {
 	compute(options: RustLineBreaksOptions, requests: readonly RustLineBreaksRequest[]): (RustLineBreaksResult | null)[];
+	/** Like `compute` for lines of `textBuffer`, read in place; absent in packages older than this method. */
+	computeForBuffer?(options: RustLineBreaksOptions, textBuffer: RustTextBuffer, requests: readonly (Omit<RustLineBreaksRequest, 'lineText'> & { readonly lineNumber: number })[]): (RustLineBreaksResult | null)[];
 	dispose(): void;
 }
 

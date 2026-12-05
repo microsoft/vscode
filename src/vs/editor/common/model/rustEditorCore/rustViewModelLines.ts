@@ -178,6 +178,7 @@ export class RustViewModelLines implements IViewModelLines {
 		const context: ILineBreaksComputerContext = _context ?? {
 			getLineContent: (lineNumber: number): string => this._model.getLineContent(lineNumber),
 			getLineInjectedText: (lineNumber: number): LineInjectedText[] => this._model.getLineInjectedText(lineNumber, this._editorId),
+			getTextBuffer: () => this._model.getTextBuffer(),
 		};
 		return lineBreaksComputerFactory.createLineBreaksComputer(context, this._fontInfo, this._tabSize, this._wrappingColumn, this._wrappingIndent, this._wordBreak, this._wrapOnEscapedLineFeeds, this._useTwoCellFullwidthCharacters);
 	}
