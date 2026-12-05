@@ -67,7 +67,7 @@ export interface IClientPlugin {
 	readonly plugin: IAgentPlugin;
 	/** The client's global decision for the plugin. */
 	readonly enabled: boolean;
-	/** `false` when the harness discovers the plugin natively and the client must not forward it. */
+	/** `false` for a plugin that the harness's runtime installed, which only provides agents for the picker. */
 	readonly forwarded: boolean;
 	/**
 	 * The plugin's agents that can be selected before the host reports the session's customizations: none when the
@@ -197,23 +197,24 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 	}
 
 	/**
-	 * Lists the installed plugins. Plugins that a harness owns are forwarded only to other harnesses; Copilot
-	 * discovers its own installations natively and uses its own enablement.
+	 * Lists the installed plugins to forward. Plugins that a harness's runtime installed belong to that runtime:
+	 * they are never forwarded, and only that harness, which discovers them natively, shows their agents early.
 	 */
 	private _collectPlugins(sessionType: string, syncProvider: ICustomizationSyncProvider): readonly IClientPlugin[] {
 		const nativeHarnessPlugins = isCopilotAgentHostProvider(parseAgentHostHarness(sessionType) ?? sessionType);
-		return this._agentPluginService.plugins.get().map(plugin => {
+		return this._agentPluginService.plugins.get().flatMap(plugin => {
 			const harnessOwned = plugin.discovery === 'harness';
-			return {
+			if (harnessOwned && !nativeHarnessPlugins) {
+				return [];
+			}
+			return [{
 				selectableAgents: isContributionEnabled(plugin.enablement.get())
 					? plugin.agents.get().filter(agent => !syncProvider.isDisabled(agent.uri))
 					: [],
 				plugin,
-				enabled: harnessOwned
-					? isContributionEnabled(plugin.enablement.get())
-					: this._agentPluginService.enablementModel.readProfileEnabled(plugin.uri.toString()),
-				forwarded: !(harnessOwned && nativeHarnessPlugins),
-			};
+				enabled: this._agentPluginService.enablementModel.readProfileEnabled(plugin.uri.toString()),
+				forwarded: !harnessOwned,
+			}];
 		});
 	}
 
