@@ -338,6 +338,7 @@ class LiveHost {
 		this.service = this.store.add(new AgentServiceNextActionPrediction(
 			upcastPartial<IAgentHostProviderService>({ getProviders: () => [this.agent], onDidRegisterProvider: Event.None, getProviderForChat: () => this.agent }),
 			upcastPartial<IAgentHostChatOwnershipService>({ getChatOwner: chat => this._owners.get(chat) }),
+			{ onDidChange: Event.None, list: async () => [], readTurns: async () => [] },
 		));
 		this.store.add(this.service.onDidChange(s => this.published.push(s)));
 		this.store.add(this.agent.nextActionPrediction.onDidChange(c => this.bridged.push(c)));
@@ -533,7 +534,7 @@ class LiveHost {
 		test('other sessions reach the runtime', async () => {
 			const since = host.agent.observer.calls.length;
 			host.service.updatePresence(WINDOW, [{ chat: a.chat.toString(), ...WINDOW_PRESENCE }]);
-			await host.service.reportSessions(a.chat, WINDOW, { sessions: [outside] });
+			host.agent.nextActionPrediction.reportSessions(async () => [outside]);
 
 			await until('the calls to settle', () => host.agent.observer.calls.slice(since).every(c => c.outcome), 30_000);
 			const calls = host.agent.observer.calls.slice(since).filter(c => c.sessionId === a.sdkSessionId);

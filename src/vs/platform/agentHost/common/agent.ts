@@ -24,7 +24,7 @@ import type { AgentPermissionDecisionSource } from './meta/agentPermissionRespon
 import type { IChatSurfaceMeta } from './meta/agentChatSurfaceMeta.js';
 import type { IAgentChatUsage } from './meta/agentUsageMeta.js';
 import type { INextActionSuggestionTake } from './meta/agentNextActionPredictionMeta.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { CanvasState } from './state/protocol/channels-canvas/state.js';
@@ -2337,7 +2337,7 @@ export interface IAgentNextActionPrediction {
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
 	/** A client's unsent text of one of a chat's input boxes. */
 	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
-	reportSessions(chat: URI, clientId: string, request: IAgentHostNextActionPredictionSessionsRequest): Promise<void>;
+	reportSessions(read: () => Promise<readonly IAgentHostNextActionReportedSession[]>): void;
 	/** Drops a disconnected client's presence and input. */
 	clientDisconnected(clientId: string): void;
 }

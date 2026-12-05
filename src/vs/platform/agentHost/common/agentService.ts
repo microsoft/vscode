@@ -35,7 +35,7 @@ import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.
 import type { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import type { IAgentHostGitHubEnvironmentRegistration, IAgentHostMcpAuthenticationRequest } from './agentHostExtensionProtocol.js';
 import type { IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from './agentHostSavedChat.js';
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
@@ -1093,7 +1093,6 @@ export interface IAgentServiceNextActionPrediction {
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
 	/** A client's unsent text in one of a chat's inputs, from its AHP actions. */
 	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
-	reportSessions(chat: URI, clientId: string, request: IAgentHostNextActionPredictionSessionsRequest): Promise<void>;
 	clientDisconnected(clientId: string): void;
 }
 
@@ -1105,7 +1104,6 @@ export interface IAgentConnectionNextActionPrediction {
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): Promise<void>;
 	/** Replaces where this window shows the chats the host serves. */
 	updatePresence(presence: readonly IAgentHostNextActionPredictionPresence[]): Promise<void>;
-	reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<void>;
 	/** Every chat the host serves that this client may see, with its snapshot: read on connect, not waited for. */
 	list(): Promise<readonly IAgentHostNextActionPredictionSnapshot[]>;
 }

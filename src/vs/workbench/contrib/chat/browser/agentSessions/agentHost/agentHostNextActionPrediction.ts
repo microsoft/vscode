@@ -13,7 +13,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { inspectValue } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { isNextActionInteractionReason, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { isNextActionInteractionReason, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
@@ -25,7 +25,7 @@ import type { ICodeEditor } from '../../../../../../editor/browser/editorBrowser
 import { ICodeEditorService } from '../../../../../../editor/browser/services/codeEditorService.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionEvent, type IChatSessionObservedInfo, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService } from '../../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { agentHostNextActionPredictionRegistry, nextActionChatKey, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
@@ -38,11 +38,6 @@ import { agentHostNextActionPredictionRegistry, nextActionChatKey, type AgentHos
 /** The owner of the runtime's suggestions and drafts in the nap-seams services. */
 export const NAP_OWNER = 'runtime.nextActionPrediction';
 
-/** The sessions the runtime doesn't run that `reportSessions` lists: those active this recently (CLIENTS.md 3.19). */
-const REPORTED_SESSIONS_MS = 7 * 86_400_000;
-/** A reported session's latest turns besides its first, as the runtime reads the sessions it runs itself. */
-const LATEST_TURNS = 3;
-const REPORT_SESSIONS_DEBOUNCE_MS = 2_000;
 const PRESENCE_DEBOUNCE_MS = 50;
 /** The steer this client last notified of, by chat session, kept across reloads and resumes so it never notifies of one twice. */
 const NOTIFIED_STEERS_KEY = 'chat.nextActionPrediction.notifiedSteers';
@@ -132,8 +127,6 @@ export function presenceFor(chat: string, active: IActiveChatSession | undefined
 	return { chat, clientFocused: active.windowFocused, sessionVisible: true, inputFocused: active.inputFocused };
 }
 
-// ---- sessions the runtime doesn't run (CLIENTS.md 3.19) --------------------------------------
-
 /**
  * A take of the reply: `acceptedChars` only when the user took part of it (a word-accept that leaves the rest), which the
  * runtime counts as a partial take; a take of the whole reply has none.
@@ -141,40 +134,6 @@ export function presenceFor(chat: string, active: IActiveChatSession | undefined
 function replyTake(entry: ChatEntry, id: string, acceptedChars: number | undefined): INextActionSuggestionTake {
 	const text = entry.suggestions.find(s => s.id === id)?.text;
 	return { id, ...(acceptedChars !== undefined && text !== undefined && acceptedChars < text.length ? { acceptedChars } : {}) };
-}
-
-/** Whether the runtime runs the session itself, so it never reads it from a client's list. */
-export function isRuntimeSession(info: Pick<IChatSessionObservedInfo, 'provider' | 'harness'>): boolean {
-	return info.provider === 'copilotCli' || (info.provider === 'agentHost' && info.harness === 'copilot');
-}
-
-/**
- * A session's turns as `reportSessions` takes them (CLIENTS.md 3.19): each message the user sent, with the agent's final
- * reply to it. The first and the latest ones, oldest first, as the runtime reads the sessions it runs itself.
- */
-export function turnsOf(events: readonly IChatSessionEvent[]): IAgentHostNextActionReportedTurn[] {
-	const turns: IAgentHostNextActionReportedTurn[] = [];
-	for (const e of events) {
-		if (e.kind === 'userMessage' && e.origin === 'user' && !e.hiddenFromTranscript) {
-			turns.push({ at: e.at, userMessage: e.text });
-		} else if (e.kind === 'agentText' && e.final && turns.length) {
-			turns[turns.length - 1].assistantResponse = e.text;
-		}
-	}
-	return turns.length > LATEST_TURNS + 1 ? [turns[0], ...turns.slice(-LATEST_TURNS)] : turns;
-}
-
-/** A session the runtime doesn't run, as `reportSessions` takes it. */
-export function toReportedSession(info: IChatSessionObservedInfo, events: readonly IChatSessionEvent[]): IAgentHostNextActionReportedSession {
-	const { owner, name, branch } = info.repository ?? {};
-	return {
-		id: info.resource.toString(),
-		title: info.title,
-		updatedAt: info.lastActivityAt,
-		...(owner && name ? { repository: `${owner}/${name}` } : {}),
-		...(branch ? { branch } : {}),
-		turns: turnsOf(events),
-	};
 }
 
 // ---- the feeder ---------------------------------------------------------------------------------
@@ -189,7 +148,6 @@ class ChatEntry {
 	served = false;
 	servedResource: URI | undefined;
 	resendDraft = true;
-	dataGeneration = 0;
 	notifier: string | undefined;
 	/** What the input-suggestion service holds of the reply, so a republish with new request ids sets it again. */
 	replyKey: string | undefined;
@@ -257,9 +215,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	/** Counts each connection's (re)connects: a read's reply from before the latest one is stale. */
 	private readonly _generations = new Map<IAgentConnection, number>();
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(), PRESENCE_DEBOUNCE_MS));
-	private readonly _sessionsScheduler = this._register(new RunOnceScheduler(() => this._reportSessionsForAll(), REPORT_SESSIONS_DEBOUNCE_MS));
-	/** Each reported session as last read, until it is active again: its transcript is read again only then. */
-	private readonly _reportedSessions = new Map<string, IAgentHostNextActionReportedSession>();
 
 	constructor(
 		@IChatInputSuggestionService private readonly _suggestions: IChatInputSuggestionService,
@@ -286,7 +241,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 					this._drafts.resolveDraft(draft.id, 'expired', { reason: 'withdrawn' });
 				}
 				entry.servedResource = undefined;
-				entry.dataGeneration++;
 				this._sendPresence();
 			}
 		}));
@@ -358,20 +312,15 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._register(this._codeEditors.onCodeEditorAdd(watchAnswerFocus));
 		this._register(this._codeEditors.onCodeEditorRemove(editor => answerFocus.deleteAndDispose(editor)));
 		this._register(this._hostService.onDidChangeFocus(() => this._presenceScheduler.schedule()));
-		this._register(this._observer.onDidChangeSessions(() => this._sessionsScheduler.schedule()));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
 			const aiChanged = e.affectsConfiguration(ChatAIDisabledSettingId);
 			if (aiChanged || e.affectsConfiguration(NextActionPredictionEnabledSettingId)) {
 				if (aiChanged && !this._aiFeaturesEnabled()) {
 					this._presenceScheduler.cancel();
-					this._sessionsScheduler.cancel();
-					this._reportedSessions.clear();
 					this._submissions.length = 0;
 					this._attention.clearOwner(NAP_OWNER);
 				}
-				let reportSessions = false;
 				for (const entry of this._entries.values()) {
-					entry.dataGeneration++;
 					const resource = this._resourceFor(entry);
 					this._updateServed(entry, resource);
 					if (aiChanged && resource) {
@@ -382,12 +331,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 							this._drafts.resolveDraft(editing.id, 'expired', { reason: 'withdrawn' });
 						}
 					}
-					reportSessions ||= this._canReportSessions(entry);
 				}
 				this._sendPresence();
-				if (reportSessions) {
-					this._sessionsScheduler.schedule();
-				}
 			}
 		}));
 	}
@@ -413,10 +358,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return this._configurationService.getValue<boolean>(ChatAIDisabledSettingId) !== true;
 	}
 
-	/**
-	 * Whether this window sends its own data for the chat (the other sessions it lists): while the session asks for Next
-	 * Action Prediction (CLIENTS.md 3.19).
-	 */
 	private _takesClientData(entry: ChatEntry): boolean {
 		return this._aiFeaturesEnabled() && this._supports(entry.connection) && entry.served && inspectValue<boolean>(this._configurationService, NextActionPredictionEnabledSettingId)?.[0] === true;
 	}
@@ -449,7 +390,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				if (entry.connection === connection) {
 					entry.seq = -1;
 					entry.served = false;
-					entry.dataGeneration++;
 					entry.resendDraft = true;
 					this._updateServed(entry, undefined);
 				}
@@ -576,19 +516,13 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return;
 		}
 		this._render(entry, resource);
-		const takesClientData = this._takesClientData(entry);
-		if (!takesClientData && tookClientData) {
-			entry.dataGeneration++;
+		if (!this._takesClientData(entry) && tookClientData) {
 			this._sendPresence();
 		} else {
 			this._presenceScheduler.schedule();
 		}
-		if (takesClientData && (!tookClientData || source === 'bind')) {
-			this._sessionsScheduler.schedule();
-		}
 	}
 
-	/** Whether this window speaks for the chat where several show it: it notifies and lists the other sessions (CLIENTS.md 3.17). */
 	private _speaksFor(entry: ChatEntry): boolean {
 		return !entry.notifier || entry.notifier === entry.connection.clientId;
 	}
@@ -820,74 +754,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private _draftOf(resource: URI): string | undefined {
 		const widget = this._widgets.getAllWidgets().find(w => w.viewModel && isEqual(w.viewModel.sessionResource, resource));
 		return widget?.inputEditor.getModel()?.getValue() || undefined;
-	}
-
-	// ---- other sessions (CLIENTS.md 3.19) ----
-
-	private async _reportSessionsForAll(): Promise<void> {
-		for (const entry of this._entries.values()) {
-			if (this._canReportSessions(entry)) {
-				try {
-					await this._reportSessions(entry);
-				} catch (error) {
-					this._logService.trace('[NAP] reportSessions failed', error);
-				}
-			}
-		}
-	}
-
-	private _canReportSessions(entry: ChatEntry): boolean {
-		return !this._store.isDisposed && this._entries.get(entry.key) === entry && this._takesClientData(entry) && !!agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat) && this._speaksFor(entry);
-	}
-
-	private async _reportSessions(entry: ChatEntry): Promise<void> {
-		this._sendPresence();
-		const generation = entry.dataGeneration;
-		const canReport = () => this._canReportSessions(entry) && generation === entry.dataGeneration;
-		if (!await this._lastPresence.get(entry.connection)?.sent || !canReport()) {
-			return;
-		}
-		const infos = (await this._observer.getSessions(Date.now() - REPORTED_SESSIONS_MS)).filter(i => !isRuntimeSession(i));
-		const sessions: IAgentHostNextActionReportedSession[] = [];
-		for (const info of infos) {
-			const session = await this._reportedSession(info, canReport);
-			if (!canReport()) {
-				return;
-			}
-			sessions.push(session);
-		}
-		for (const id of [...this._reportedSessions.keys()]) {
-			if (!sessions.some(s => s.id === id)) {
-				this._reportedSessions.delete(id);
-			}
-		}
-		await entry.connection.nextActionPrediction!.reportSessions(URI.parse(entry.chat), { sessions });
-	}
-
-	/** A session as `reportSessions` takes it, its transcript read again only when it was active since; without turns if unreadable. */
-	private async _reportedSession(info: IChatSessionObservedInfo, canReport: () => boolean): Promise<IAgentHostNextActionReportedSession> {
-		const id = info.resource.toString();
-		const known = this._reportedSessions.get(id);
-		if (known?.updatedAt === info.lastActivityAt) {
-			const current = { ...toReportedSession(info, []), turns: known.turns };
-			this._reportedSessions.set(id, current);
-			return current;
-		}
-		try {
-			const transcript = await this._observer.observe(info.resource);
-			try {
-				if (!canReport()) {
-					return toReportedSession(info, []);
-				}
-				const session = toReportedSession(info, transcript.events);
-				this._reportedSessions.set(id, session);
-				return session;
-			} finally {
-				transcript.dispose();
-			}
-		} catch {
-			return toReportedSession(info, []);
-		}
 	}
 
 	override dispose(): void {

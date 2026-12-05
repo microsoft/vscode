@@ -15,7 +15,7 @@ import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
 import type { ITextModel } from '../../../../../../../editor/common/model.js';
-import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
@@ -32,11 +32,11 @@ import { InMemoryStorageService, type IStorageService } from '../../../../../../
 import type { ICodeEditor } from '../../../../../../../editor/browser/editorBrowser.js';
 import type { ICodeEditorService } from '../../../../../../../editor/browser/services/codeEditorService.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
-import { AgentHostNextActionPredictionContribution, isRuntimeSession, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, toDraft, toInputSuggestion, toReportedSession, turnsOf } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+import { AgentHostNextActionPredictionContribution, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import type { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
-import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionNotificationResult, type IChatSessionEvent, type IChatSessionObservedInfo, type IChatSessionObserverService, type IChatSessionsObservedChangeEvent, type IChatSessionTranscript, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
+import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionNotificationResult, type IChatSessionObserverService, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
 // Registers the Next Action Prediction settings the agent host mirrors.
 import '../../../../browser/sessionObserver/sessionObserver.contribution.js';
 
@@ -147,41 +147,6 @@ suite('AgentHostNextActionPrediction', () => {
 		});
 	});
 
-	suite('sessions the runtime doesn\'t run', () => {
-		const info: IChatSessionObservedInfo = {
-			resource: URI.parse('vscode-chat-session://local/1'), provider: 'local', title: 'Local', status: 'waiting', createdAt: 1, lastActivityAt: 2,
-			readState: { isRead: true }, archived: false, workspace: { folder: URI.file('/repo') },
-			capabilities: { steering: true, queueing: true, inputSuggestions: true, questions: true, planReview: true },
-			fidelity: { reasoning: 'none', toolOutput: 'truncated', diffs: 'none', timestamps: 'perTurn', modelCalls: false, liveWithoutWidget: false, liveLatencyMs: 0 },
-		};
-
-		test('the runtime\'s own sessions are never sent', () => {
-			assert.strictEqual(isRuntimeSession({ provider: 'agentHost', harness: 'copilot' }), true);
-			assert.strictEqual(isRuntimeSession({ provider: 'copilotCli' }), true);
-			assert.strictEqual(isRuntimeSession({ provider: 'agentHost', harness: 'claude' }), false);
-			assert.strictEqual(isRuntimeSession({ provider: 'local' }), false);
-			assert.strictEqual(isRuntimeSession({ provider: 'cloud' }), false);
-		});
-
-		test('a session is its title, activity, repository and branch, and its first and latest turns with their final replies', () => {
-			let seq = 0;
-			const user = (text: string, extra: Partial<{ origin: 'user' | 'autopilot'; hiddenFromTranscript: boolean }> = {}) => ({ seq: ++seq, id: `u${seq}`, at: seq * 10, kind: 'userMessage', text, origin: 'user', attachments: [], ...extra }) as IChatSessionEvent;
-			const reply = (text: string, final = true) => ({ seq: ++seq, id: `a${seq}`, at: seq * 10, kind: 'agentText', text, final }) as IChatSessionEvent;
-			const events = [
-				user('first'), reply('working', false), reply('done first'),
-				user('second'), user('from autopilot', { origin: 'autopilot' }), user('hidden', { hiddenFromTranscript: true }),
-				user('third'), reply('done third'), user('fourth'), user('fifth'), reply('done fifth'),
-			];
-			assert.deepStrictEqual(turnsOf(events).map(t => [t.userMessage, t.assistantResponse]), [
-				['first', 'done first'], ['third', 'done third'], ['fourth', undefined], ['fifth', 'done fifth'],
-			]);
-			assert.deepStrictEqual(toReportedSession({ ...info, repository: { remoteUrl: 'https://github.com/o/r', owner: 'o', name: 'r', branch: 'main' } }, [user('only')]), {
-				id: 'vscode-chat-session://local/1', title: 'Local', updatedAt: 2, repository: 'o/r', branch: 'main', turns: [{ at: seq * 10, userMessage: 'only' }],
-			});
-			assert.deepStrictEqual(toReportedSession(info, []), { id: 'vscode-chat-session://local/1', title: 'Local', updatedAt: 2, turns: [] });
-		});
-	});
-
 	suite('the feeder', () => {
 		let resourceSeq = 0;
 
@@ -215,10 +180,6 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly notify?: IChatSessionNotificationResult;
 			readonly enabled?: boolean | 'unset';
 			readonly acknowledgePresence?: () => Promise<void>;
-			readonly getSessions?: IChatSessionObserverService['getSessions'];
-			readonly observe?: IChatSessionObserverService['observe'];
-			readonly onDidChangeSessions?: IChatSessionObserverService['onDidChangeSessions'];
-			readonly reportSessions?: (request: IAgentHostNextActionPredictionSessionsRequest) => Promise<void>;
 			/** The application storage, kept across a window's reloads. */
 			readonly storage?: IStorageService;
 			/** The chat session resource, as a reloaded window shows it again. */
@@ -228,8 +189,6 @@ suite('AgentHostNextActionPrediction', () => {
 		function createHost(store: DisposableStore, chat: string, options: ISetupOptions) {
 			const reports: IAgentHostNextActionPredictionReport[] = [];
 			const presence: (readonly IAgentHostNextActionPredictionPresence[])[] = [];
-			// What the window sent of its own data: the other sessions it lists.
-			const ownData = { sessions: 0 };
 			const changes = store.add(new Emitter<IAgentHostNextActionPredictionSnapshot>());
 			// What the host holds: the last snapshot it pushed, which a get or a list reads when it gets to it.
 			let last: IAgentHostNextActionPredictionSnapshot | undefined;
@@ -246,7 +205,6 @@ suite('AgentHostNextActionPrediction', () => {
 					list: async () => { await Promise.resolve(); return options.list ? options.list(chat) : last ? [last] : []; },
 					report: async (_chat, r) => { reports.push(r); },
 					updatePresence: async p => { presence.push(p); await options.acknowledgePresence?.(); },
-					reportSessions: async (_chat, params) => { ownData.sessions++; await options.reportSessions?.(params); },
 				},
 			});
 			let revision = 0;
@@ -255,7 +213,7 @@ suite('AgentHostNextActionPrediction', () => {
 				...(suggestionId ? { suggestionId } : {}),
 			});
 			const reinitialize = () => initializeResult.set(initialized(), undefined);
-			return { connection, reports, presence, ownData, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), reinitialize };
+			return { connection, reports, presence, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), reinitialize };
 		}
 
 		function setup(options: ISetupOptions = {}) {
@@ -286,9 +244,6 @@ suite('AgentHostNextActionPrediction', () => {
 			const observer = upcastPartial<IChatSessionObserverService>({
 				get activeSessions() { return activeSessions; },
 				onDidChangeActiveSessions: activeChanged.event,
-				onDidChangeSessions: options.onDidChangeSessions ?? Event.None,
-				getSessions: options.getSessions ?? (async () => []),
-				observe: options.observe,
 			});
 			const widgets: IChatWidget[] = [];
 			let focusedAnswer: URI | undefined;
@@ -576,7 +531,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual([registry.isServed(remoteCatalog, remote.connection), registry.isServed(local.resource, remote.connection)], [false, false]);
 		});
 
-		test('a served host only receives local drafts and transcripts after explicit opt-in, and loses its grant immediately on reset', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		test('a served host only receives local drafts after explicit opt-in, and loses its grant immediately on reset', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const host = setup({ enabled: 'unset' });
 			host.setComposer(host.resource, 'unsent');
 			host.push([suggestion('offered')]);
@@ -584,102 +539,19 @@ suite('AgentHostNextActionPrediction', () => {
 			const sharing = () => ({
 				served: agentHostNextActionPredictionRegistry.isServed(host.resource, host.connection),
 				presence: host.presence.at(-1)?.[0],
-				sessions: host.ownData.sessions,
 			});
 			const presence = presenceFor(host.chat, undefined, true);
-			assert.deepStrictEqual(sharing(), { served: false, presence, sessions: 0 });
+			assert.deepStrictEqual(sharing(), { served: false, presence });
 			assert.strictEqual(host.suggestions.getSuggestion(host.resource)?.text, 'text offered');
 
 			await host.setEnabled(true);
-			assert.deepStrictEqual(sharing(), { served: true, presence: { ...presence, shareClientData: true, draft: 'unsent' }, sessions: 0 });
+			assert.deepStrictEqual(sharing(), { served: true, presence: { ...presence, shareClientData: true, draft: 'unsent' } });
 			await timeout(3_000);
 			await host.setEnabled(undefined);
-			assert.deepStrictEqual(sharing(), { served: false, presence, sessions: 1 });
+			assert.deepStrictEqual(sharing(), { served: false, presence });
 			host.reinitialize();
 			await timeout(3_000);
-			assert.deepStrictEqual(sharing(), { served: false, presence, sessions: 1 });
-		}));
-
-		test('outside-session reporting waits for the grant and never sends an in-flight transcript after revocation', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const acknowledged = new DeferredPromise<void>();
-			const transcript = new DeferredPromise<IChatSessionTranscript>();
-			const info = upcastPartial<IChatSessionObservedInfo>({ resource: URI.parse('vscode-chat-session:/outside'), provider: 'local', lastActivityAt: 1 });
-			const calls: string[] = [];
-			const host = setup({
-				acknowledgePresence: () => acknowledged.p,
-				getSessions: async () => { calls.push('list'); return [info]; },
-				reportSessions: async () => { calls.push('send'); },
-				observe: async () => { calls.push('observe'); return transcript.p; },
-			});
-			host.push([]);
-			await timeout(3_000);
-			assert.strictEqual(calls.length, 0);
-			await acknowledged.complete();
-			await timeout(0);
-			await host.setEnabled(false);
-			await transcript.complete(upcastPartial<IChatSessionTranscript>({ get events() { calls.push('read'); return []; }, dispose: () => calls.push('release') }));
-			await timeout(0);
-			assert.deepStrictEqual(calls, ['list', 'observe', 'release']);
-		}));
-
-		test('reports the sessions active this week, each list replacing the last, and reads a session again only once it was active', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const info = (n: number, lastActivityAt: number) => upcastPartial<IChatSessionObservedInfo>({ resource: URI.parse(`vscode-chat-session:/s${n}`), provider: 'local', title: `S${n}`, lastActivityAt });
-			let infos = [info(1, 1), info(2, 1), upcastPartial<IChatSessionObservedInfo>({ resource: URI.parse('copilot-cli:/own'), provider: 'copilotCli' })];
-			const since: number[] = [];
-			const observed: string[] = [];
-			const sent: IAgentHostNextActionPredictionSessionsRequest[] = [];
-			const sessionsChanged = disposables.add(new Emitter<IChatSessionsObservedChangeEvent>());
-			const host = setup({
-				getSessions: async after => { since.push(Date.now() - (after ?? 0)); return infos; },
-				observe: async resource => {
-					observed.push(resource.toString());
-					return upcastPartial<IChatSessionTranscript>({ events: [{ seq: 1, id: 'u', at: 5, kind: 'userMessage', text: `asked ${resource.path}`, origin: 'user', attachments: [] }], dispose: () => { } });
-				},
-				reportSessions: async request => { sent.push(request); },
-				onDidChangeSessions: sessionsChanged.event,
-			});
-			host.push([]);
-			await timeout(3_000);
-			infos = [info(2, 9)];
-			sessionsChanged.fire({ added: [], removed: [], changed: [] });
-			await timeout(3_000);
-			assert.deepStrictEqual({
-				since: [...new Set(since)],
-				observed,
-				sent: sent.map(r => r.sessions.map(s => `${s.title}@${s.updatedAt}: ${s.turns.map(t => t.userMessage).join()}`)),
-			}, {
-				since: [7 * 86_400_000],
-				observed: ['vscode-chat-session:/s1', 'vscode-chat-session:/s2', 'vscode-chat-session:/s2'],
-				sent: [['S1@1: asked /s1', 'S2@1: asked /s2'], ['S2@9: asked /s2']],
-			});
-		}));
-
-		test('reports changed session metadata without rereading unchanged turns', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			let info = upcastPartial<IChatSessionObservedInfo>({
-				resource: URI.parse('vscode-chat-session:/metadata'), provider: 'local', title: 'Before', lastActivityAt: 1,
-				repository: { remoteUrl: 'https://github.com/o/r', owner: 'o', name: 'r', branch: 'old' },
-			});
-			const changed = disposables.add(new Emitter<IChatSessionsObservedChangeEvent>());
-			const sent: IAgentHostNextActionPredictionSessionsRequest[] = [];
-			let reads = 0;
-			const host = setup({
-				getSessions: async () => [info],
-				observe: async () => {
-					reads++;
-					return upcastPartial<IChatSessionTranscript>({ events: [{ seq: 1, id: 'u', at: 5, kind: 'userMessage', text: 'hello', origin: 'user', attachments: [] }], dispose: () => { } });
-				},
-				reportSessions: async request => { sent.push(request); },
-				onDidChangeSessions: changed.event,
-			});
-			host.push([]);
-			await timeout(3_000);
-			info = { ...info, title: 'After', repository: { remoteUrl: 'https://github.com/o/r', owner: 'o', name: 'r', branch: 'new' } };
-			changed.fire({ added: [], removed: [], changed: [info] });
-			await timeout(3_000);
-			assert.strictEqual(reads, 1);
-			assert.deepStrictEqual(sent.map(request => request.sessions.map(session => [session.title, session.branch, session.turns[0]?.userMessage])), [
-				[['Before', 'old', 'hello']], [['After', 'new', 'hello']],
-			]);
+			assert.deepStrictEqual(sharing(), { served: false, presence });
 		}));
 
 		test('a served session reads as served from its first snapshot, while nothing is on offer', () => {
@@ -762,16 +634,6 @@ suite('AgentHostNextActionPrediction', () => {
 			await timeout(0);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), false);
 		});
-
-		test('the window lists the other sessions while the chat asks for Next Action Prediction, and not while the user turned it off', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const { chat, ownData, pushSnapshot } = setup();
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 1, revision: 1, suggestions: [], seq: 1, served: false });
-			await timeout(3_000);
-			assert.strictEqual(ownData.sessions, 0);
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 1, revision: 1, suggestions: [], seq: 2, served: true });
-			await timeout(3_000);
-			assert.strictEqual(ownData.sessions, 1);
-		}));
 
 		test('what the runtime applied itself is never offered', () => {
 			const { suggestions, drafts, resource, connection, chat, pushSnapshot } = setup();

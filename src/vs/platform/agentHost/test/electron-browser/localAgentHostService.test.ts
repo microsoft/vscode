@@ -115,7 +115,7 @@ suite('LocalAgentHostServiceClient events', () => {
 			},
 			registerMcpAuthenticationHandler: () => Disposable.None,
 			registerRecentFoldersProvider: () => Disposable.None,
-			nextActionPrediction: { onDidChange: Event.None, get: async () => undefined, report: async () => { }, updatePresence: async () => { }, reportSessions: async () => { }, list: async () => [] },
+			nextActionPrediction: { onDidChange: Event.None, get: async () => undefined, report: async () => { }, updatePresence: async () => { }, list: async () => [] },
 			createChat: async (session: URI, chat: URI, options?: IAgentCreateChatRequestOptions) => {
 				createdChats.push({ session, chat, options });
 			},
@@ -660,7 +660,7 @@ suite('registerAgentHostClientChannels', () => {
 			},
 			registerMcpAuthenticationHandler: () => Disposable.None,
 			registerRecentFoldersProvider: () => Disposable.None,
-			nextActionPrediction: { onDidChange: Event.None, get: async () => undefined, report: async () => { }, updatePresence: async () => { }, reportSessions: async () => { }, list: async () => [] },
+			nextActionPrediction: { onDidChange: Event.None, get: async () => undefined, report: async () => { }, updatePresence: async () => { }, list: async () => [] },
 			initializeResult: constObservable(undefined),
 			rootState: {
 				value: undefined,

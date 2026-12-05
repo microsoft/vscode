@@ -6,7 +6,7 @@
 import type { NextActionPredictionChangedData, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '../../node/copilot/copilotNextActionPredictionContract.js';
 import assert from 'assert';
 import { useFakeTimers } from 'sinon';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { observableValue, type ISettableObservable } from '../../../../base/common/observable.js';
@@ -14,10 +14,10 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { NullLogService } from '../../../log/common/log.js';
-import type { IAgent, IAgentNextActionPredictionChange } from '../../common/agent.js';
-import type { IAgentHostNextActionPredictionSnapshot } from '../../common/agentHostNextActionPrediction.js';
+import type { IAgent, IAgentNextActionPrediction, IAgentNextActionPredictionChange, IAgentSessionMetadata } from '../../common/agent.js';
+import type { IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionReportedSession } from '../../common/agentHostNextActionPrediction.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { ChatInputAnswerState, ChatInputAnswerValueKind, MessageKind, PendingMessageKind } from '../../common/state/sessionState.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, MessageKind, PendingMessageKind, ResponsePartKind, TurnState, withSessionGitState, type Turn } from '../../common/state/sessionState.js';
 import { withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import type { IAgentHostChatContributionContext } from '../../common/agentHostChatContributionsService.js';
@@ -25,12 +25,13 @@ import { createUnknownAgentHostClientTelemetryContext } from '../../common/agent
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
-import { AgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
+import { AgentServiceNextActionPrediction, type IAgentServiceNextActionPredictionSessions } from '../../node/agentServiceNextActionPrediction.js';
 import { answerText, NextActionPredictionContribution } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
 import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, ATTRIBUTION_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const sharingPresence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
+const noSessions: IAgentServiceNextActionPredictionSessions = { onDidChange: Event.None, list: async () => [], readTurns: async () => [] };
 
 /** A contribution context whose mementos live in a map the test can count. */
 function createMementoContext(): { context: IAgentHostChatContributionContext; entries: Map<string, ISettableObservable<unknown>> } {
@@ -205,18 +206,22 @@ suite('CopilotNextActionPrediction', () => {
 		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestions: [suggestion('r')] });
 		assert.deepStrictEqual(published.at(-1)?.suggestions.map(s => s.id), ['r']);
 		bridge.report({ suggestionId: 'r', action: 'shown' });
-		hub.updatePresence('w', [sharingPresence]);
-		const listed = (title: string) => ({ sessions: [{ id: `vscode-chat-session://local/${title}`, title, updatedAt: 1, turns: [{ at: 1, userMessage: title }] }] });
-		await hub.reportSessions(CHAT, 'w', listed('before'));
+		let title = 'before';
+		const listed = (title: string) => [{ id: `claude:/${title}`, title, updatedAt: 1, turns: [{ at: 1, userMessage: title }] }];
+		hub.reportSessions(async () => listed(title));
+		await timeout(0);
+		title = 'allowed';
 		bridge.setShareClientData(true);
-		await hub.reportSessions(CHAT, 'other', listed('other window'));
-		await hub.reportSessions(CHAT, 'w', listed('allowed'));
+		await bridge.updateOptions({ enabled: true });
+		await timeout(0);
 		bridge.setShareClientData(false);
-		await hub.reportSessions(CHAT, 'w', listed('after'));
+		title = 'after';
+		hub.reportSessions(async () => listed(title));
+		await timeout(0);
 		bridge.setShareClientData(true);
 		bridge.setShareClientData(false);
 		// Revoking sharing has the runtime forget the sessions it was told of, once.
-		assert.deepStrictEqual({ reports: session.reports.length, sessions: session.sessions }, { reports: 1, sessions: [listed('allowed'), { sessions: [] }] });
+		assert.deepStrictEqual({ reports: session.reports.length, sessions: session.sessions }, { reports: 1, sessions: [{ sessions: listed('allowed') }, { sessions: [] }] });
 	});
 
 	test('revoking sharing clears existing text without waiting for the SDK option write to succeed', async () => {
@@ -360,7 +365,7 @@ suite('CopilotNextActionPrediction', () => {
 			override getChatOwner() { return undefined; }
 			override findRetainedChatOwner(chat: string) { return chat === CHAT.toString() ? 'ahp-session:/s1' : undefined; }
 		}();
-		const service = store.add(new AgentServiceNextActionPrediction(providers, ownership));
+		const service = store.add(new AgentServiceNextActionPrediction(providers, ownership, noSessions));
 		const { bridge } = createBridge(new FakeSession());
 		bridge.start();
 		hub.register(bridge).dispose();
@@ -370,6 +375,45 @@ suite('CopilotNextActionPrediction', () => {
 		store.add(service.onDidChange(c => published.push(c)));
 		hub.stopServingReleased();
 		assert.deepStrictEqual(published.map(c => ({ chat: c.chat, session: c.session, served: c.served })), [{ chat: CHAT.toString(), session: 'ahp-session:/s1', served: false }]);
+	});
+
+	test('the host reports its sessions the runtime doesn\'t run: active this week, the first and latest turns, read again once active', async () => {
+		const store = disposables.add(new DisposableStore());
+		let read: (() => Promise<readonly IAgentHostNextActionReportedSession[]>) | undefined;
+		const copilot = new class extends mock<IAgent>() {
+			override readonly nextActionPrediction = new class extends mock<IAgentNextActionPrediction>() {
+				override readonly onDidChange = Event.None;
+				override reportSessions(r: typeof read) { read = r; }
+			}();
+		}();
+		const claude = new class extends mock<IAgent>() { }();
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override readonly onDidRegisterProvider = Event.None;
+			override getProviders() { return [copilot, claude]; }
+			override getProviderForSession(session: URI | string) { return session.toString().startsWith('copilot:') ? copilot : claude; }
+		}();
+		const now = Date.now();
+		const session = (id: string, modifiedTime: number, _meta?: IAgentSessionMetadata['_meta']): IAgentSessionMetadata => ({ session: URI.parse(id), startTime: 0, modifiedTime, summary: id, _meta });
+		let sessions = [session('claude:/a', now, withSessionGitState(undefined, { branchName: 'main', githubOwner: 'o', githubRepo: 'r' })), session('claude:/old', now - 8 * 86_400_000), session('copilot:/own', now)];
+		const turn = (text: string, kind = MessageKind.User, reply?: string): Turn => ({
+			id: text, startedAt: new Date(5).toISOString(), message: { text, origin: { kind } }, usage: undefined, state: TurnState.Complete,
+			responseParts: reply ? [{ kind: ResponsePartKind.Markdown, id: 'm', content: reply }] : [],
+		});
+		const reads: string[] = [];
+		store.add(new AgentServiceNextActionPrediction(providers, new class extends mock<IAgentHostChatOwnershipService>() { }(), {
+			onDidChange: Event.None,
+			list: async () => sessions,
+			readTurns: async s => {
+				reads.push(s.toString());
+				return [turn('first', MessageKind.User, 'done first'), turn('second'), turn('continue', MessageKind.Automation, 'done second'), turn('third'), turn('fourth'), turn('fifth', MessageKind.User, 'done fifth')];
+			},
+		}));
+		const turns = [{ at: 5, userMessage: 'first', assistantResponse: 'done first' }, { at: 5, userMessage: 'third' }, { at: 5, userMessage: 'fourth' }, { at: 5, userMessage: 'fifth', assistantResponse: 'done fifth' }];
+		assert.deepStrictEqual(await read!(), [{ id: 'claude:/a', title: 'claude:/a', updatedAt: now, repository: 'o/r', branch: 'main', turns }]);
+		await read!();
+		sessions = [session('claude:/a', now + 1)];
+		assert.deepStrictEqual((await read!()).map(s => [s.updatedAt, s.turns.length]), [[now + 1, 4]]);
+		assert.deepStrictEqual(reads, ['claude:/a', 'claude:/a']);
 	});
 
 	test('the notifier falls back to the most recently focused window', async () => {

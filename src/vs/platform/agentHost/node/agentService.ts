@@ -1336,7 +1336,12 @@ export class AgentService extends Disposable implements IAgentService {
 		this._recentLocalSessionUpdateSnapshot = this._readRecentLocalSessionUpdates();
 		this._recentLocalSessionUpdates = this._recentLocalSessionUpdateSnapshot;
 		this.onMcpNotification = this._providerService.onMcpNotification;
-		this.nextActionPrediction = this._register(new AgentServiceNextActionPrediction(this._providerService, this._chatOwnership));
+		this.nextActionPrediction = this._register(new AgentServiceNextActionPrediction(this._providerService, this._chatOwnership, {
+			onDidChange: this._stateManager.onDidChangeSessionSummary,
+			list: () => this.listSessions(),
+			// Restores a session the host hasn't loaded: a provider reads only the chats it holds.
+			readTurns: session => this._resolveChatAttachmentTurns(session.toString()),
+		}));
 		this._gitHubEndpointService = collaborators.gitHubEndpointService;
 		this._gitStateService = collaborators.gitStateService;
 		this._agentMergeController = collaborators.agentMergeController;

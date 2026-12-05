@@ -15,7 +15,7 @@ import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } fro
 import { NextActionPredictionMessageSource, withNextActionPredictionSteer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { MessageKind, type Message } from '../../common/state/sessionState.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionEnabledDefault, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 
 // Next Action Prediction from the Copilot runtime (CLIENTS.md 6.4): the only place in the agent host that calls
 // `session.rpc.nextActionPrediction.*`. One bridge per SDK session keeps the session's snapshot, maps the runtime's
@@ -230,6 +230,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private _lastVersion = 0;
 	/** Whether the runtime holds other sessions from `reportSessions`, which it keeps until it gets a new list. */
 	private _reportedSessions = false;
+	private _readSessions: (() => Promise<readonly IAgentHostNextActionReportedSession[]>) | undefined;
+	private _sessionsRead = 0;
 
 	private readonly _onDidChange = this._register(new Emitter<IAgentNextActionPredictionChange>());
 	readonly onDidChange: Event<IAgentNextActionPredictionChange> = this._onDidChange.event;
@@ -310,6 +312,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			const { success } = await this._session.rpc.options.update({ execution: { nextActionPrediction } });
 			if (!success) {
 				this._logService.warn('[NAP] runtime did not apply options.update');
+			} else {
+				// Turning it on starts the runtime's prediction without the reported sessions.
+				void this._reportSessions();
 			}
 			return success;
 		} catch (error) {
@@ -599,10 +604,18 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	/** The user's sessions the runtime doesn't run, which it keeps in memory, replacing the last list (CLIENTS.md 3.19). */
-	async reportSessions(request: IAgentHostNextActionPredictionSessionsRequest): Promise<void> {
-		if (this.served) {
-			this._reportedSessions = request.sessions.length > 0;
-			await this._session.rpc.nextActionPrediction.reportSessions({ sessions: request.sessions });
+	reportSessions(read: () => Promise<readonly IAgentHostNextActionReportedSession[]>): void {
+		this._readSessions = read;
+		void this._reportSessions();
+	}
+
+	private async _reportSessions(): Promise<void> {
+		const read = ++this._sessionsRead;
+		const sessions = this.served ? await this._readSessions?.().catch(() => undefined) : undefined;
+		if (sessions && read === this._sessionsRead && this.served) {
+			this._reportedSessions = sessions.length > 0;
+			await this._session.rpc.nextActionPrediction.reportSessions({ sessions: [...sessions] })
+				.catch(error => this._logService.trace('[NAP] reportSessions dropped', error));
 		}
 	}
 
@@ -619,6 +632,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	/** A served chat whose SDK session was released: still served, nothing on offer, until it resumes. */
 	private readonly _released = new ResourceMap<IAgentNextActionPredictionChange>();
 	private readonly _inputs = new ResourceMap<Map<string, AgentHostNextActionPredictionInput>>();
+	private _readSessions: (() => Promise<readonly IAgentHostNextActionReportedSession[]>) | undefined;
 
 	private readonly _onDidChange = this._register(new Emitter<IAgentNextActionPredictionChange>());
 	readonly onDidChange = this._onDidChange.event;
@@ -627,6 +641,9 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		const chat = bridge.chat;
 		this._bridges.set(chat, bridge);
 		bridge.setFocusTimes(clientId => this._focusedAt.get(clientId));
+		if (this._readSessions) {
+			bridge.reportSessions(this._readSessions);
+		}
 		this._released.delete(chat);
 		if (!bridge.served) {
 			this._inputs.delete(chat);
@@ -749,9 +766,10 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		return this._presenceByClient.get(clientId)?.some(p => p.chat === chat.toString() && p.shareClientData === true) ?? false;
 	}
 
-	async reportSessions(chat: URI, clientId: string, request: IAgentHostNextActionPredictionSessionsRequest): Promise<void> {
-		if (this._canShareClientData(chat, clientId)) {
-			await this._bridges.get(chat)?.reportSessions(request);
+	reportSessions(read: () => Promise<readonly IAgentHostNextActionReportedSession[]>): void {
+		this._readSessions = read;
+		for (const bridge of this._bridges.values()) {
+			bridge.reportSessions(read);
 		}
 	}
 

@@ -100,38 +100,28 @@ export const agentHostNextActionPredictionPresenceValidator = vObj({
 export type IAgentHostNextActionPredictionPresence = ValidatorType<typeof agentHostNextActionPredictionPresenceValidator>;
 
 /** A turn of a session the runtime doesn't run: when the user sent it, what they sent, and the agent's final reply. */
-const reportedTurnValidator = vObj({
-	at: vNumber(),
-	userMessage: vString(),
-	assistantResponse: vOptionalProp(vString()),
-});
+export interface IAgentHostNextActionReportedTurn {
+	readonly at: number;
+	readonly userMessage: string;
+	assistantResponse?: string;
+}
 
 /** A session the runtime doesn't run, as `reportSessions` takes it: its first turn and its latest ones, oldest first. */
-const reportedSessionValidator = vObj({
-	id: vString(),
-	title: vString(),
-	updatedAt: vNumber(),
+export interface IAgentHostNextActionReportedSession {
+	readonly id: string;
+	readonly title: string;
+	readonly updatedAt: number;
 	/** As `owner/name`. */
-	repository: vOptionalProp(vString()),
-	branch: vOptionalProp(vString()),
-	turns: vArray(reportedTurnValidator),
-});
-
-export type IAgentHostNextActionReportedSession = ValidatorType<typeof reportedSessionValidator>;
-export type IAgentHostNextActionReportedTurn = ValidatorType<typeof reportedTurnValidator>;
+	readonly repository?: string;
+	readonly branch?: string;
+	readonly turns: IAgentHostNextActionReportedTurn[];
+}
 
 export const agentHostNextActionPredictionChatParamsValidator = vObj({ chat: vString() });
 export const agentHostNextActionPredictionReportParamsValidator = vObj({ chat: vString(), report: agentHostNextActionPredictionReportValidator });
 /** Every chat a window shows that the host serves, replacing what the window reported before. */
 export const agentHostNextActionPredictionPresenceParamsValidator = vObj({ presence: vArray(agentHostNextActionPredictionPresenceValidator) });
 export const agentHostNextActionPredictionListParamsValidator = vObj({});
-export const agentHostNextActionPredictionSessionsParamsValidator = vObj({
-	chat: vString(),
-	/** Every such session active in the last 7 days, replacing the last list. */
-	sessions: vArray(reportedSessionValidator),
-});
-
-export type IAgentHostNextActionPredictionSessionsRequest = Omit<ValidatorType<typeof agentHostNextActionPredictionSessionsParamsValidator>, 'chat'>;
 
 /** An input box's unsent text, as a window's AHP actions carry it to the host. */
 export type AgentHostNextActionPredictionInput =

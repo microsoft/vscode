@@ -46,7 +46,7 @@ import { AgentHostPluginManagementCapability } from './meta/agentHostCustomizati
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from './meta/agentNextActionPredictionMeta.js';
-import type { agentHostNextActionPredictionListParamsValidator, agentHostNextActionPredictionChatParamsValidator, agentHostNextActionPredictionPresenceParamsValidator, agentHostNextActionPredictionReportParamsValidator, agentHostNextActionPredictionSessionsParamsValidator, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
+import type { agentHostNextActionPredictionListParamsValidator, agentHostNextActionPredictionChatParamsValidator, agentHostNextActionPredictionPresenceParamsValidator, agentHostNextActionPredictionReportParamsValidator, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
@@ -192,8 +192,6 @@ export const NextActionPredictionGetExtensionMethod = 'vscode/nextActionPredicti
 export const NextActionPredictionReportExtensionMethod = 'vscode/nextActionPrediction/report';
 /** Where the client's window shows the chats the host serves; the host picks the window that notifies from it. */
 export const NextActionPredictionPresenceExtensionMethod = 'vscode/nextActionPrediction/presence';
-/** The sessions the client lists beside a chat that the runtime doesn't run, and their transcripts. */
-export const NextActionPredictionSessionsExtensionMethod = 'vscode/nextActionPrediction/sessions';
 /** Every chat the host serves that the client may see, with its snapshot: a window reads it on connect. */
 export const NextActionPredictionListExtensionMethod = 'vscode/nextActionPrediction/list';
 export const registerGitHubEnvironmentParamsValidator = vObj({ accountId: vString(), credential: vString(), name: vOptionalProp(vString()) });
@@ -531,7 +529,6 @@ export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationMa
 	[NextActionPredictionGetExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionChatParamsValidator>; result: IAgentHostNextActionPredictionSnapshot | null };
 	[NextActionPredictionReportExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionReportParamsValidator>; result: void };
 	[NextActionPredictionPresenceExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionPresenceParamsValidator>; result: void };
-	[NextActionPredictionSessionsExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionSessionsParamsValidator>; result: void };
 	[NextActionPredictionListExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionListParamsValidator>; result: { readonly snapshots: readonly IAgentHostNextActionPredictionSnapshot[] } };
 	[AnswerShellAuthenticationExtensionMethod]: {
 		params: ValidatorType<typeof answerShellAuthenticationParamsValidator>;

@@ -3,14 +3,41 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Emitter } from '../../../base/common/event.js';
+import { RunOnceScheduler } from '../../../base/common/async.js';
+import { Emitter, type Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
-import type { IAgent, IAgentNextActionPrediction } from '../common/agent.js';
-import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSnapshot } from '../common/agentHostNextActionPrediction.js';
+import type { IAgent, IAgentNextActionPrediction, IAgentSessionMetadata } from '../common/agent.js';
+import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionReportedSession, IAgentHostNextActionReportedTurn } from '../common/agentHostNextActionPrediction.js';
 import type { IAgentServiceNextActionPrediction } from '../common/agentService.js';
+import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../common/meta/agentMessageMeta.js';
+import { MessageKind, readSessionGitState, ResponsePartKind, type Turn } from '../common/state/sessionState.js';
 import type { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostProviderService } from './agentHostProviderService.js';
+
+const REPORTED_SESSIONS_MS = 7 * 86_400_000;
+const LATEST_TURNS = 3;
+const REPORT_SESSIONS_DEBOUNCE_MS = 2_000;
+
+export interface IAgentServiceNextActionPredictionSessions {
+	readonly onDidChange: Event<{ readonly session: string }>;
+	list(): Promise<readonly IAgentSessionMetadata[]>;
+	readTurns(session: URI): Promise<readonly Turn[]>;
+}
+
+export function reportedTurns(turns: readonly Turn[]): IAgentHostNextActionReportedTurn[] {
+	const result: IAgentHostNextActionReportedTurn[] = [];
+	for (const { message, responseParts, startedAt } of turns) {
+		if (message.origin?.kind === MessageKind.User && !isMessageHiddenFromTranscript(message) && !isMessageRequestHiddenFromTranscript(message)) {
+			result.push({ at: Date.parse(startedAt ?? '') || 0, userMessage: message.text });
+		}
+		const last = responseParts.findLast(p => p.kind === ResponsePartKind.Markdown || p.kind === ResponsePartKind.ToolCall || p.kind === ResponsePartKind.ContentRef || p.kind === ResponsePartKind.InputRequest);
+		if (last?.kind === ResponsePartKind.Markdown && last.content.trim() && result.length) {
+			result[result.length - 1].assistantResponse = last.content;
+		}
+	}
+	return result.length > LATEST_TURNS + 1 ? [result[0], ...result.slice(-LATEST_TURNS)] : result;
+}
 
 /**
  * Routes Next Action Prediction between the host's clients and its providers by chat, and adds each chat's owning
@@ -20,20 +47,63 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 	private readonly _onDidChange = this._register(new Emitter<IAgentHostNextActionPredictionSnapshot>());
 	readonly onDidChange = this._onDidChange.event;
 
+	private readonly _sessionsScheduler = this._register(new RunOnceScheduler(() => this._all.forEach(nap => nap.reportSessions(this._readSessions)), REPORT_SESSIONS_DEBOUNCE_MS));
+	private _turns = new Map<string, { readonly updatedAt: number; readonly turns: IAgentHostNextActionReportedTurn[] }>();
+
 	constructor(
 		private readonly _providerService: IAgentHostProviderService,
 		private readonly _chatOwnership: IAgentHostChatOwnershipService,
+		private readonly _sessions: IAgentServiceNextActionPredictionSessions,
 	) {
 		super();
 		for (const provider of this._providerService.getProviders()) {
 			this._listen(provider);
 		}
 		this._register(this._providerService.onDidRegisterProvider(provider => this._listen(provider)));
+		this._register(this._sessions.onDidChange(({ session }) => {
+			if (this._isReported(session)) {
+				this._sessionsScheduler.schedule();
+			}
+		}));
 	}
+
+	private _isReported(session: URI | string): boolean {
+		const provider = this._providerService.getProviderForSession(session);
+		return !!provider && !provider.nextActionPrediction;
+	}
+
+	private readonly _readSessions = async (): Promise<IAgentHostNextActionReportedSession[]> => {
+		const since = Date.now() - REPORTED_SESSIONS_MS;
+		const sessions: IAgentHostNextActionReportedSession[] = [];
+		const read = new Map<string, { readonly updatedAt: number; readonly turns: IAgentHostNextActionReportedTurn[] }>();
+		for (const s of await this._sessions.list()) {
+			if (s.modifiedTime < since || !this._isReported(s.session)) {
+				continue;
+			}
+			const id = s.session.toString();
+			const cached = this._turns.get(id);
+			const known = cached?.updatedAt === s.modifiedTime ? cached : await this._sessions.readTurns(s.session).then(turns => ({ updatedAt: s.modifiedTime, turns: reportedTurns(turns) }), () => undefined);
+			if (known) {
+				read.set(id, known);
+			}
+			const git = readSessionGitState(s._meta);
+			sessions.push({
+				id,
+				title: s.summary ?? '',
+				updatedAt: s.modifiedTime,
+				...(git?.githubOwner && git.githubRepo ? { repository: `${git.githubOwner}/${git.githubRepo}` } : {}),
+				...(git?.branchName ? { branch: git.branchName } : {}),
+				turns: known?.turns ?? [],
+			});
+		}
+		this._turns = read;
+		return sessions;
+	};
 
 	private _listen(provider: IAgent): void {
 		const nap = provider.nextActionPrediction;
 		if (nap) {
+			nap.reportSessions(this._readSessions);
 			this._register(nap.onDidChange(change => {
 				const session = this._ownerOf(change.chat);
 				if (session !== undefined) {
@@ -90,10 +160,6 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 
 	updateInput(chat: URI, clientId: string, input: Parameters<IAgentNextActionPrediction['updateInput']>[2]): void {
 		this._forChat(chat)?.nap.updateInput(chat, clientId, input);
-	}
-
-	async reportSessions(chat: URI, clientId: string, request: IAgentHostNextActionPredictionSessionsRequest): Promise<void> {
-		await this._forChat(chat)?.nap.reportSessions(chat, clientId, request);
 	}
 
 	clientDisconnected(clientId: string): void {
