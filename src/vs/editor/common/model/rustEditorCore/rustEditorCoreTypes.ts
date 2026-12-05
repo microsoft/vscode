@@ -13,13 +13,15 @@ export interface RustEditorCoreModule {
 }
 
 export interface RustEditorCore {
-	/** 1: text buffers, decorations trees, token stores and monospace line breaks. */
+	/** 1: text buffers, decorations trees, token stores, monospace line breaks and view model lines. */
 	readonly version: number;
 	createTextBufferBuilder(): RustTextBufferBuilder;
 	createDecorationsTrees(): RustDecorationsTrees;
 	createContiguousTokensStore(): RustContiguousTokensStore;
 	createSparseTokensStore(): RustSparseTokensStore;
 	createMonospaceLineBreaks(breakBeforeCharacters: string, breakAfterCharacters: string): RustMonospaceLineBreaks;
+	/** View model lines of a buffer, from the line breaks of all its lines; absent from builds without them. */
+	createViewModelLines?<T extends RustInjectedText>(textBuffer: RustTextBuffer, settings: RustViewLinesSettings, versionId: number, lineBreaks: readonly (RustViewLineBreaks<T> | null)[]): RustViewModelLines<T>;
 }
 
 /** A line's syntax tokens, VS Code's packed `[endOffset, metadata]` pairs; language ids are the codec's numeric ids. */
@@ -158,5 +160,101 @@ export interface RustDecorationsTrees {
 	collectNodesPostOrder(): Uint32Array;
 	acceptReplace(offset: number, length: number, textLength: number, forceMoveMarkers: boolean): void;
 	acceptEOLChange(nodes: Uint32Array, starts: Float64Array, ends: Float64Array, versionId: number): void;
+	dispose(): void;
+}
+
+export interface RustViewLinesSettings extends RustLineBreaksOptions {
+	readonly wrappingStrategy: 'simple' | 'advanced';
+}
+
+/** The fields of injected text options that projecting reads; results hand back the host's own objects. */
+export interface RustInjectedText {
+	readonly content: string;
+	readonly widthInEm?: number;
+	readonly cursorStops?: number | null;
+}
+
+/** A model line's line breaks, shaped like `ModelLineProjectionData`. */
+export interface RustViewLineBreaks<T extends RustInjectedText> {
+	readonly injectionOffsets: readonly number[] | null;
+	readonly injectionOptions: readonly T[] | null;
+	readonly breakOffsets: readonly number[];
+	readonly breakOffsetsVisibleColumn: readonly number[];
+	readonly wrappedTextIndentLength: number;
+}
+
+/** Inclusive 1-based view lines. */
+export interface RustViewLinesEvent {
+	readonly fromLineNumber: number;
+	readonly toLineNumber: number;
+}
+
+export interface RustViewLineData<T extends RustInjectedText> {
+	readonly content: string;
+	readonly continuesWithWrappedLine: boolean;
+	readonly minColumn: number;
+	readonly maxColumn: number;
+	readonly startVisibleColumn: number;
+	/** Packed `[endOffset, metadata]` pairs. */
+	readonly tokens: Uint32Array;
+	/** The injected texts on the line, to style if their options have an `inlineClassName`. */
+	readonly inlineDecorations: readonly { readonly viewLineNumber: number; readonly startColumn: number; readonly endColumn: number; readonly options: T; readonly isWidthOnly: boolean }[] | null;
+}
+
+/**
+ * `ViewModelLinesFromProjectedModel` over a Rust text buffer. Conversions publish their result in the
+ * `result` getters: a position's line and column, a range's start and end.
+ */
+export interface RustViewModelLines<T extends RustInjectedText> {
+	readonly resultLineNumber: number;
+	readonly resultColumn: number;
+	readonly resultEndLineNumber: number;
+	readonly resultEndColumn: number;
+	setTextBuffer(textBuffer: RustTextBuffer): void;
+	setTabSize(tabSize: number): boolean;
+	setWrappingSettings(settings: RustViewLinesSettings, equalFontInfo: boolean): 'unchanged' | 'changed' | 'onlyWrappingColumnChanged';
+	takeLineBreaks(): ({ readonly injectionOffsets: number[] | null; readonly injectionOptions: T[] | null; readonly breakOffsets: number[]; readonly breakOffsetsVisibleColumn: number[]; readonly wrappedTextIndentLength: number } | null)[];
+	constructLines(versionId: number, lineBreaks: readonly (RustViewLineBreaks<T> | null)[], hiddenAreas: readonly RustTextRange[]): void;
+	onModelFlushed(versionId: number, lineBreaks: readonly (RustViewLineBreaks<T> | null)[]): void;
+	setHiddenAreas(ranges: readonly RustTextRange[], currentHiddenAreas: readonly RustTextRange[]): RustTextRange[] | null;
+	modelPositionIsVisible(modelLineNumber: number, modelColumn: number): boolean;
+	getModelLineViewLineCount(modelLineNumber: number): number;
+	onModelLinesDeleted(versionId: number | null, fromLineNumber: number, toLineNumber: number): RustViewLinesEvent | null;
+	onModelLinesInserted(versionId: number | null, fromLineNumber: number, toLineNumber: number, lineBreaks: readonly (RustViewLineBreaks<T> | null)[]): RustViewLinesEvent | null;
+	onModelLineChanged(versionId: number | null, lineNumber: number, lineBreaks: RustViewLineBreaks<T> | null): {
+		readonly lineMappingChanged: boolean;
+		readonly changed: { readonly fromLineNumber: number; readonly count: number } | null;
+		readonly inserted: RustViewLinesEvent | null;
+		readonly deleted: RustViewLinesEvent | null;
+	};
+	acceptVersionId(versionId: number): void;
+	getViewLineCount(): number;
+	getActiveIndentGuideModelLines(viewLineNumber: number, minLineNumber: number, maxLineNumber: number): { readonly lineNumber: number; readonly minLineNumber: number; readonly maxLineNumber: number };
+	getViewLinesIndentGuides(viewStartLineNumber: number, viewEndLineNumber: number, getModelIndentGuides: (startLineNumber: number, endLineNumber: number) => readonly number[]): number[];
+	getViewLineInfosGroupedByModelRanges(viewStartLineNumber: number, viewEndLineNumber: number): { readonly modelRange: RustTextRange; readonly viewLines: readonly { readonly modelLineNumber: number; readonly wrappedLineIndex: number; readonly minColumn: number; readonly maxColumn: number }[] }[];
+	/** Per position: `[outputLineIndex, column]` within its model line's view lines, then its view `[lineNumber, column]`. */
+	getViewPositionsOfModelPositions(modelLineNumbers: ArrayLike<number>, modelColumns: ArrayLike<number>): Float64Array;
+	getViewLineContent(viewLineNumber: number): string;
+	getViewLineLength(viewLineNumber: number): number;
+	getViewLineMinColumn(viewLineNumber: number): number;
+	getViewLineMaxColumn(viewLineNumber: number): number;
+	getViewLineContinuesWithWrappedLine(viewLineNumber: number): boolean;
+	getViewLinesData(viewStartLineNumber: number, viewEndLineNumber: number, needed: readonly boolean[], tokens: {
+		getLineTokens(lineNumber: number): Uint32Array;
+		/** `[length, metadata]` pairs, or `null` for one default token. */
+		getInjectedTextTokens(options: T): ArrayLike<number> | null;
+	}): (RustViewLineData<T> | null)[];
+	convertViewPositionToModelPosition(viewLineNumber: number, viewColumn: number): void;
+	convertViewRangeToModelRange(viewRange: RustTextRange): void;
+	validateViewPosition(viewLineNumber: number, viewColumn: number, expectedModelPosition: { readonly lineNumber: number; readonly column: number }): void;
+	validateViewRange(viewRange: RustTextRange, expectedModelRange: RustTextRange): void;
+	convertModelPositionToViewPosition(modelLineNumber: number, modelColumn: number, affinity: number, allowZeroLineNumber: boolean, belowHiddenRanges: boolean): void;
+	convertModelRangeToViewRange(modelRange: RustTextRange, affinity: number): void;
+	getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number;
+	/** One range from column 1 if the view range has no hidden lines, else the ranges of its visible stretches. */
+	getDecorationsModelRanges(viewRange: RustTextRange): RustTextRange | RustTextRange[];
+	getInjectedTextAt(viewLineNumber: number, viewColumn: number): T | null;
+	normalizePosition(viewLineNumber: number, viewColumn: number, affinity: number): void;
+	getLineIndentColumn(viewLineNumber: number): number;
 	dispose(): void;
 }

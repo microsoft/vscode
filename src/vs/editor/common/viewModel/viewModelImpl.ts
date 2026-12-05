@@ -45,6 +45,7 @@ import { CustomLineHeightData } from '../viewLayout/lineHeights.js';
 import { TextModelEditSource } from '../textModelEditSource.js';
 import { InlineDecoration } from './inlineDecorations.js';
 import { ICoordinatesConverter } from '../coordinatesConverter.js';
+import { getEditorCore, IEditorCore } from '../model/editorCore.js';
 
 const USE_IDENTITY_LINES_COLLECTION = true;
 
@@ -59,11 +60,17 @@ export class ViewModel extends Disposable implements IViewModel {
 	private readonly _updateConfigurationViewLineCount: RunOnceScheduler;
 	private _hasFocus: boolean;
 	private readonly _viewportStart: ViewportStart;
-	private readonly _lines: IViewModelLines;
+	private readonly _domLineBreaksComputerFactory: ILineBreaksComputerFactory;
+	private readonly _monospaceLineBreaksComputerFactory: ILineBreaksComputerFactory;
+	private readonly _wrapOnEscapedLineFeeds: boolean;
+	private _lines: IViewModelLines;
+	/** The editor core whose view model lines `_lines` are, `undefined` for VS Code's own. */
+	private _linesCore: IEditorCore | undefined;
+	private readonly _coordinatesConverter: ViewModelCoordinatesConverter;
 	public readonly coordinatesConverter: ICoordinatesConverter;
 	public readonly viewLayout: ViewLayout;
 	private readonly _cursor: CursorsController;
-	private readonly _decorations: ViewModelDecorations;
+	private _decorations: ViewModelDecorations;
 	public readonly glyphLanes: IGlyphMarginLanesModel;
 
 	constructor(
@@ -90,38 +97,13 @@ export class ViewModel extends Disposable implements IViewModel {
 		this._hasFocus = false;
 		this._viewportStart = ViewportStart.create(this.model);
 		this.glyphLanes = new GlyphMarginLanesModel(0);
+		this._domLineBreaksComputerFactory = domLineBreaksComputerFactory;
+		this._monospaceLineBreaksComputerFactory = monospaceLineBreaksComputerFactory;
+		this._wrapOnEscapedLineFeeds = this._configuration.options.get(EditorOption.wrapOnEscapedLineFeeds);
 
-		if (USE_IDENTITY_LINES_COLLECTION && this.model.isTooLargeForTokenization()) {
-
-			this._lines = new ViewModelLinesFromModelAsIs(this.model);
-
-		} else {
-			const options = this._configuration.options;
-			const fontInfo = options.get(EditorOption.fontInfo);
-			const wrappingStrategy = options.get(EditorOption.wrappingStrategy);
-			const wrappingInfo = options.get(EditorOption.wrappingInfo);
-			const wrappingIndent = options.get(EditorOption.wrappingIndent);
-			const wordBreak = options.get(EditorOption.wordBreak);
-			const wrapOnEscapedLineFeeds = options.get(EditorOption.wrapOnEscapedLineFeeds);
-			const useTwoCellFullwidthCharacters = options.get(EditorOption.effectiveFullwidthCharacterWidth) === 'twoCells';
-
-			this._lines = new ViewModelLinesFromProjectedModel(
-				this._editorId,
-				this.model,
-				domLineBreaksComputerFactory,
-				monospaceLineBreaksComputerFactory,
-				fontInfo,
-				this.model.getOptions().tabSize,
-				wrappingStrategy,
-				wrappingInfo.wrappingColumn,
-				wrappingIndent,
-				wordBreak,
-				wrapOnEscapedLineFeeds,
-				useTwoCellFullwidthCharacters
-			);
-		}
-
-		this.coordinatesConverter = this._lines.createCoordinatesConverter();
+		this._lines = this._createLines(getEditorCore());
+		this._coordinatesConverter = new ViewModelCoordinatesConverter(this._lines.createCoordinatesConverter());
+		this.coordinatesConverter = this._coordinatesConverter;
 
 		this._cursor = this._register(new CursorsController(model, this, this.coordinatesConverter, this.cursorConfig));
 
@@ -184,6 +166,86 @@ export class ViewModel extends Disposable implements IViewModel {
 
 	public getEditorOption<T extends EditorOption>(id: T): FindComputedEditorOptionValueById<T> {
 		return this._configuration.options.get(id);
+	}
+
+	/** View model lines of `core` if it has them and the model's text buffer is its, else VS Code's own. */
+	private _createLines(core: IEditorCore): IViewModelLines {
+		this._linesCore = undefined;
+		if (USE_IDENTITY_LINES_COLLECTION && this.model.isTooLargeForTokenization()) {
+			return new ViewModelLinesFromModelAsIs(this.model);
+		}
+
+		const options = this._configuration.options;
+		const fontInfo = options.get(EditorOption.fontInfo);
+		const wrappingStrategy = options.get(EditorOption.wrappingStrategy);
+		const wrappingInfo = options.get(EditorOption.wrappingInfo);
+		const wrappingIndent = options.get(EditorOption.wrappingIndent);
+		const wordBreak = options.get(EditorOption.wordBreak);
+		const useTwoCellFullwidthCharacters = options.get(EditorOption.effectiveFullwidthCharacterWidth) === 'twoCells';
+		const tabSize = this.model.getOptions().tabSize;
+
+		if (core.createViewModelLines && core.isOwnTextBuffer(this.model.getTextBuffer())) {
+			this._linesCore = core;
+			return core.createViewModelLines(
+				this._editorId, this.model, this._domLineBreaksComputerFactory, this._monospaceLineBreaksComputerFactory, fontInfo, tabSize,
+				wrappingStrategy, wrappingInfo.wrappingColumn, wrappingIndent, wordBreak, this._wrapOnEscapedLineFeeds, useTwoCellFullwidthCharacters
+			);
+		}
+		return new ViewModelLinesFromProjectedModel(
+			this._editorId,
+			this.model,
+			this._domLineBreaksComputerFactory,
+			this._monospaceLineBreaksComputerFactory,
+			fontInfo,
+			tabSize,
+			wrappingStrategy,
+			wrappingInfo.wrappingColumn,
+			wrappingIndent,
+			wordBreak,
+			this._wrapOnEscapedLineFeeds,
+			useTwoCellFullwidthCharacters
+		);
+	}
+
+	private _replaceLines(lines: IViewModelLines): void {
+		const oldLines = this._lines;
+		this._lines = lines;
+		this._coordinatesConverter.converter = lines.createCoordinatesConverter();
+		this._decorations.dispose();
+		this._decorations = new ViewModelDecorations(this._editorId, this.model, this._configuration, this._lines, this.coordinatesConverter);
+		oldLines.dispose();
+	}
+
+	/**
+	 * Gets called by the text model after it moved to `core`: projects the lines with `core`'s view model lines
+	 * or VS Code's own, keeping the hidden areas and wrapping settings.
+	 */
+	public switchEditorCore(core: IEditorCore): void {
+		if (this._lines instanceof ViewModelLinesFromModelAsIs) {
+			return;
+		}
+		const linesCore = core.createViewModelLines && core.isOwnTextBuffer(this.model.getTextBuffer()) ? core : undefined;
+		if (linesCore === this._linesCore) {
+			return;
+		}
+
+		const stableViewport = this._captureStableViewport();
+		const hiddenAreas = this._lines.getHiddenAreas();
+		this._replaceLines(this._createLines(core));
+		this._lines.setHiddenAreas(hiddenAreas);
+		try {
+			const eventsCollector = this._eventDispatcher.beginEmitViewEvents();
+			eventsCollector.emitViewEvent(new viewEvents.ViewFlushedEvent());
+			eventsCollector.emitViewEvent(new viewEvents.ViewLineMappingChangedEvent());
+			eventsCollector.emitViewEvent(new viewEvents.ViewDecorationsChangedEvent(null));
+			this._cursor.onLineMappingChanged(eventsCollector);
+			this._decorations.onLineMappingChanged();
+			this.viewLayout.onFlushed(this.getLineCount(), this._getCustomLineHeights());
+			stableViewport.recoverViewportStart(this.coordinatesConverter, this.viewLayout);
+		} finally {
+			this._eventDispatcher.endEmitViewEvents();
+		}
+		this._updateConfigurationViewLineCount.schedule();
 	}
 
 	public createLineBreaksComputer(context?: ILineBreaksComputerContext): ILineBreaksComputer {
@@ -357,7 +419,12 @@ export class ViewModel extends Disposable implements IViewModel {
 			for (const change of changes) {
 				switch (change.changeType) {
 					case textModelEvents.RawContentChangedType.Flush: {
-						this._lines.onModelFlushed();
+						if (this._linesCore && !this._linesCore.isOwnTextBuffer(this.model.getTextBuffer())) {
+							// The model took a text buffer of another core.
+							this._replaceLines(this._createLines(this._linesCore));
+						} else {
+							this._lines.onModelFlushed();
+						}
 						eventsCollector.emitViewEvent(new viewEvents.ViewFlushedEvent());
 						this._decorations.reset();
 						this.viewLayout.onFlushed(this.getLineCount(), this._getCustomLineHeights());
@@ -1475,5 +1542,48 @@ class StableViewport {
 		const viewPosition = coordinatesConverter.convertModelPositionToViewPosition(this.viewportStartModelPosition);
 		const viewPositionTop = viewLayout.getVerticalOffsetForLineNumber(viewPosition.lineNumber);
 		viewLayout.setScrollPosition({ scrollTop: viewPositionTop + this.startLineDelta }, ScrollType.Immediate);
+	}
+}
+
+/**
+ * The coordinates converter of the current view model lines, which an editor core switch replaces.
+ */
+class ViewModelCoordinatesConverter implements ICoordinatesConverter {
+	constructor(public converter: ICoordinatesConverter) { }
+
+	public convertViewPositionToModelPosition(viewPosition: Position): Position {
+		return this.converter.convertViewPositionToModelPosition(viewPosition);
+	}
+
+	public convertViewRangeToModelRange(viewRange: Range): Range {
+		return this.converter.convertViewRangeToModelRange(viewRange);
+	}
+
+	public validateViewPosition(viewPosition: Position, expectedModelPosition: Position): Position {
+		return this.converter.validateViewPosition(viewPosition, expectedModelPosition);
+	}
+
+	public validateViewRange(viewRange: Range, expectedModelRange: Range): Range {
+		return this.converter.validateViewRange(viewRange, expectedModelRange);
+	}
+
+	public convertModelPositionToViewPosition(modelPosition: Position, affinity?: PositionAffinity, allowZeroLineNumber?: boolean, belowHiddenRanges?: boolean): Position {
+		return this.converter.convertModelPositionToViewPosition(modelPosition, affinity, allowZeroLineNumber, belowHiddenRanges);
+	}
+
+	public convertModelRangeToViewRange(modelRange: Range, affinity?: PositionAffinity): Range {
+		return this.converter.convertModelRangeToViewRange(modelRange, affinity);
+	}
+
+	public modelPositionIsVisible(modelPosition: Position): boolean {
+		return this.converter.modelPositionIsVisible(modelPosition);
+	}
+
+	public getModelLineViewLineCount(modelLineNumber: number): number {
+		return this.converter.getModelLineViewLineCount(modelLineNumber);
+	}
+
+	public getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number {
+		return this.converter.getViewLineNumberOfModelPosition(modelLineNumber, modelColumn);
 	}
 }

@@ -5,11 +5,14 @@
 
 import { onUnexpectedError } from '../../../base/common/errors.js';
 import { IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { WrappingIndent } from '../config/editorOptions.js';
+import { FontInfo } from '../config/fontInfo.js';
 import { ILanguageIdCodec } from '../languages.js';
-import { DefaultEndOfLine, ITextBuffer, ITextBufferBuilder } from '../model.js';
+import { DefaultEndOfLine, ITextBuffer, ITextBufferBuilder, ITextModel } from '../model.js';
 import { ILineBreaksComputerFactory } from '../modelLineProjectionData.js';
 import { ContiguousTokensStore, IContiguousTokensStore } from '../tokens/contiguousTokensStore.js';
 import { ISparseTokensStore, SparseTokensStore } from '../tokens/sparseTokensStore.js';
+import { IViewModelLines } from '../viewModel/viewModelLines.js';
 import { DecorationsTrees, IDecorationsTrees } from './decorationsTrees.js';
 import { PieceTreeTextBuffer } from './pieceTreeTextBuffer/pieceTreeTextBuffer.js';
 import { PieceTreeTextBufferBuilder } from './pieceTreeTextBuffer/pieceTreeTextBufferBuilder.js';
@@ -27,6 +30,8 @@ export interface IEditorCore {
 	createSparseTokensStore(languageIdCodec: ILanguageIdCodec): ISparseTokensStore;
 	/** Soft wrapping for monospace text breaking around the given characters; without it, VS Code's own wraps. */
 	createMonospaceLineBreaksComputerFactory?(breakBeforeChars: string, breakAfterChars: string): ILineBreaksComputerFactory;
+	/** View model lines of a model whose text buffer is this core's; without it, VS Code's own project the lines. */
+	createViewModelLines?(editorId: number, model: ITextModel, domLineBreaksComputerFactory: ILineBreaksComputerFactory, monospaceLineBreaksComputerFactory: ILineBreaksComputerFactory, fontInfo: FontInfo, tabSize: number, wrappingStrategy: 'simple' | 'advanced', wrappingColumn: number, wrappingIndent: WrappingIndent, wordBreak: 'normal' | 'keepAll', wrapOnEscapedLineFeeds: boolean, useTwoCellFullwidthCharacters: boolean): IViewModelLines;
 }
 
 export const typeScriptEditorCore: IEditorCore = {

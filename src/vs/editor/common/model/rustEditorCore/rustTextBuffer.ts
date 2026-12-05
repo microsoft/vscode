@@ -209,9 +209,9 @@ export class RustTextBuffer extends Disposable implements ITextBuffer {
 		}));
 		const changes: IInternalModelContentChange[] = result.changes.map(change => ({
 			range: toRange(change.range),
-			rangeOffset: change.rangeOffset,
 			rangeLength: change.rangeLength,
 			text: change.text,
+			rangeOffset: change.rangeOffset,
 			forceMoveMarkers: change.forceMoveMarkers,
 		}));
 		this._onDidChangeContent.fire();

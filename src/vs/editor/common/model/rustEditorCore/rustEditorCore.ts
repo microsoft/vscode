@@ -10,12 +10,14 @@ import { RustEditorCore, RustEditorCoreModule } from './rustEditorCoreTypes.js';
 import { RustMonospaceLineBreaksComputerFactory } from './rustLineBreaks.js';
 import { RustTextBuffer, RustTextBufferBuilder } from './rustTextBuffer.js';
 import { RustContiguousTokensStore, RustSparseTokensStore } from './rustTokensStores.js';
+import { RustViewModelLines } from './rustViewModelLines.js';
 
 /**
  * The editor core backed by the Rust/WASM data structures of `@vscode/editor-view`, using VS
  * Code's own for what the package does not provide.
  */
 export function createRustEditorCore(core: RustEditorCore): IEditorCore {
+	const createViewModelLines: IEditorCore['createViewModelLines'] = core.createViewModelLines && ((...args) => new RustViewModelLines(core, ...args));
 	return {
 		...typeScriptEditorCore,
 		id: 'rust',
@@ -25,6 +27,7 @@ export function createRustEditorCore(core: RustEditorCore): IEditorCore {
 		createContiguousTokensStore: languageIdCodec => new RustContiguousTokensStore(core.createContiguousTokensStore(), languageIdCodec),
 		createSparseTokensStore: languageIdCodec => new RustSparseTokensStore(core.createSparseTokensStore(), languageIdCodec),
 		createMonospaceLineBreaksComputerFactory: (breakBeforeChars, breakAfterChars) => new RustMonospaceLineBreaksComputerFactory(core.createMonospaceLineBreaks(breakBeforeChars, breakAfterChars)),
+		createViewModelLines,
 	};
 }
 

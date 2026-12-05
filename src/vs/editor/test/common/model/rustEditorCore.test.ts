@@ -4,15 +4,37 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Emitter } from '../../../../base/common/event.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { equals } from '../../../../base/common/objects.js';
 import { env } from '../../../../base/common/process.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { AccessibilitySupport } from '../../../../platform/accessibility/common/accessibility.js';
+import { MenuId } from '../../../../platform/actions/common/actions.js';
+import { TestThemeService } from '../../../../platform/theme/test/common/testThemeService.js';
+import { IEditorConfiguration } from '../../../common/config/editorConfiguration.js';
+import { ConfigurationChangedEvent, EditorFontLigatures, EditorFontVariations, EditorOption, editorOptionsRegistry, FindComputedEditorOptionValueById, IComputedEditorOptions, IEditorOptions, IEnvironmentalOptions } from '../../../common/config/editorOptions.js';
+import { FontInfo } from '../../../common/config/fontInfo.js';
+import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
-import { EndOfLinePreference, EndOfLineSequence, IIdentifiedSingleEditOperation, IModelDecorationOptions, IModelDeltaDecoration, TrackedRangeStickiness } from '../../../common/model.js';
+import { Selection } from '../../../common/core/selection.js';
+import { MetadataConsts } from '../../../common/encodedTokenAttributes.js';
+import { ILanguageService } from '../../../common/languages/language.js';
+import { ILanguageConfigurationService } from '../../../common/languages/languageConfigurationRegistry.js';
+import { EndOfLinePreference, EndOfLineSequence, IIdentifiedSingleEditOperation, IModelDecorationOptions, IModelDeltaDecoration, InjectedTextCursorStops, InjectedTextOptions, PositionAffinity, TrackedRangeStickiness } from '../../../common/model.js';
 import { getEditorCore, IEditorCore, setEditorCore, typeScriptEditorCore } from '../../../common/model/editorCore.js';
 import { loadRustEditorCore } from '../../../common/model/rustEditorCore/rustEditorCore.js';
 import { RustTextBuffer } from '../../../common/model/rustEditorCore/rustTextBuffer.js';
 import { TextModel } from '../../../common/model/textModel.js';
-import { createTextModel } from '../testTextModel.js';
+import { HorizontalGuidesState } from '../../../common/textModelGuides.js';
+import { IViewLineTokens, TokenArray, TokenInfo } from '../../../common/tokens/lineTokens.js';
+import { SparseMultilineTokens } from '../../../common/tokens/sparseMultilineTokens.js';
+import { ViewLineData } from '../../../common/viewModel.js';
+import { InlineDecoration } from '../../../common/viewModel/inlineDecorations.js';
+import { MonospaceLineBreaksComputerFactory } from '../../../common/viewModel/monospaceLineBreaksComputer.js';
+import { ViewModel } from '../../../common/viewModel/viewModelImpl.js';
+import { TestLanguageConfigurationService } from '../modes/testLanguageConfigurationService.js';
+import { createModelServices, createTextModel, instantiateTextModel } from '../testTextModel.js';
 
 // `VSCODE_TEST_EDITOR_CORE=rust` runs every suite of the test run on the Rust editor core.
 if (env.VSCODE_TEST_EDITOR_CORE === 'rust') {
@@ -53,12 +75,12 @@ function randomRange(random: Random, model: TextModel): Range {
 }
 
 /** Non-overlapping ranges, in random order. */
-function randomEdits(random: Random, model: TextModel): IIdentifiedSingleEditOperation[] {
+function randomEdits(random: Random, model: TextModel, texts: readonly string[] = TEXTS): IIdentifiedSingleEditOperation[] {
 	const edits: IIdentifiedSingleEditOperation[] = [];
 	for (let i = 1 + random.int(4); i > 0; i--) {
 		const range = randomRange(random, model);
 		if (edits.every(edit => !Range.areIntersectingOrTouching(edit.range, range))) {
-			edits.push({ range, text: random.pick(TEXTS), forceMoveMarkers: random.chance(0.2) });
+			edits.push({ range, text: random.pick(texts), forceMoveMarkers: random.chance(0.2) });
 		}
 	}
 	return edits;
@@ -104,6 +126,231 @@ function observe(model: TextModel, ids: string[], random: Random) {
 		overviewRuler: describe(model.getOverviewRulerDecorations()),
 		margin: describe(model.getAllMarginDecorations()),
 		injected: describe(model.getInjectedTextDecorations()),
+	};
+}
+
+/** The monospace font the browser tests' `TestConfiguration` reads. */
+const TEST_FONT_INFO = new FontInfo({
+	pixelRatio: 1, fontFamily: 'mockFont', fontWeight: 'normal', fontSize: 14, fontFeatureSettings: EditorFontLigatures.OFF, fontVariationSettings: EditorFontVariations.OFF,
+	lineHeight: 19, letterSpacing: 1.5, isMonospace: true, typicalHalfwidthCharacterWidth: 10, typicalFullwidthCharacterWidth: 20, canUseHalfwidthRightwardsArrow: true,
+	spaceWidth: 10, middotWidth: 10, wsmiddotWidth: 10, maxDigitWidth: 10,
+}, true);
+
+class TestComputedEditorOptions implements IComputedEditorOptions {
+	private readonly _values: unknown[] = [];
+
+	public get<T extends EditorOption>(id: T): FindComputedEditorOptionValueById<T> {
+		return this._values[id] as FindComputedEditorOptionValueById<T>;
+	}
+
+	public set(id: EditorOption, value: unknown): void {
+		this._values[id] = value;
+	}
+}
+
+function computeEditorOptions(options: IEditorOptions): TestComputedEditorOptions {
+	const environment: IEnvironmentalOptions = {
+		memory: null, outerWidth: 1000, outerHeight: 1000, fontInfo: TEST_FONT_INFO, extraEditorClassName: '', isDominatedByLongLines: false, viewLineCount: 1,
+		lineNumbersDigitCount: 1, emptySelectionClipboard: true, pixelRatio: 1, tabFocusMode: false, inputMode: 'insert', accessibilitySupport: AccessibilitySupport.Unknown,
+		glyphMarginDecorationLaneCount: 1, editContextSupported: true,
+	};
+	const result = new TestComputedEditorOptions();
+	for (const option of editorOptionsRegistry) {
+		const value = option.name === '_never_' ? undefined : (options as Record<string, unknown>)[option.name];
+		result.set(option.id, option.compute(environment, result, option.validate(value)));
+	}
+	return result;
+}
+
+/**
+ * Editor options computed like the browser tests' `TestConfiguration` computes them, without a DOM, for view models
+ * in this common test.
+ */
+class TestEditorConfiguration extends Disposable implements IEditorConfiguration {
+	public readonly isSimpleWidget = false;
+	public readonly contextMenuId = MenuId.EditorContext;
+	public readonly editorViewBackgrounds = undefined;
+	private readonly _onDidChange = this._register(new Emitter<ConfigurationChangedEvent>());
+	public readonly onDidChangeFast = this._onDidChange.event;
+	public readonly onDidChange = this._onDidChange.event;
+	public options: TestComputedEditorOptions;
+
+	constructor(private _rawOptions: IEditorOptions) {
+		super();
+		this.options = computeEditorOptions(_rawOptions);
+	}
+
+	public getRawOptions(): IEditorOptions {
+		return this._rawOptions;
+	}
+
+	public updateOptions(newOptions: Readonly<IEditorOptions>): void {
+		const oldOptions = this.options;
+		this._rawOptions = { ...this._rawOptions, ...newOptions };
+		this.options = computeEditorOptions(this._rawOptions);
+		const changed: boolean[] = [];
+		for (const option of editorOptionsRegistry) {
+			changed[option.id] = !equals(oldOptions.get(option.id), this.options.get(option.id));
+		}
+		this._onDidChange.fire(new ConfigurationChangedEvent(changed));
+	}
+
+	public observeContainer(): void { }
+	public setIsDominatedByLongLines(): void { }
+	public setModelLineCount(): void { }
+	public setViewLineCount(): void { }
+	public setReservedHeight(): void { }
+	public setGlyphMarginDecorationLaneCount(): void { }
+}
+
+function createViewModel(model: TextModel, configuration: IEditorConfiguration, languageConfigurationService: ILanguageConfigurationService): ViewModel {
+	const lineBreaksComputerFactory = MonospaceLineBreaksComputerFactory.create(configuration.options);
+	return new ViewModel(1, configuration, model, lineBreaksComputerFactory, lineBreaksComputerFactory, null!, languageConfigurationService, new TestThemeService(), {
+		setVisibleLines: () => { },
+	}, {
+		batchChanges: callback => callback(),
+	});
+}
+
+/** `core` counting the view model lines it creates. */
+function countingViewModelLines(core: IEditorCore): { core: IEditorCore; readonly created: number } {
+	const result = {
+		created: 0,
+		core: {
+			...core,
+			createViewModelLines: (...args: Parameters<NonNullable<IEditorCore['createViewModelLines']>>) => {
+				result.created++;
+				return core.createViewModelLines!(...args);
+			},
+		},
+	};
+	return result;
+}
+
+const VIEW_TEXTS = ['', ' ', '\t', 'ab', 'word ', '{', '}', '(x)', '😀', '\uD83D', '中文字', ' a long line of words that wraps ', '\n', '\n\t', '\r\n  '];
+
+function randomViewText(random: Random): string {
+	return Array.from({ length: 2 + random.int(12) }, () => random.pick(VIEW_TEXTS)).join('');
+}
+
+function randomTokenMetadata(random: Random): number {
+	return (((1 + random.int(8)) << MetadataConsts.FOREGROUND_OFFSET) | MetadataConsts.SEMANTIC_USE_FOREGROUND) >>> 0;
+}
+
+function randomInjectedText(random: Random): InjectedTextOptions {
+	return {
+		content: random.pick(['', 'x', ' hint ', '😀', 'injected words']),
+		inlineClassName: random.chance(0.7) ? 'injected' : undefined,
+		inlineClassNameAffectsLetterSpacing: random.chance(0.3),
+		cursorStops: random.chance(0.4) ? random.pick([InjectedTextCursorStops.Both, InjectedTextCursorStops.Right, InjectedTextCursorStops.Left, InjectedTextCursorStops.None]) : undefined,
+		widthInEm: random.chance(0.3) ? random.int(3) : undefined,
+		tokens: random.chance(0.3) ? TokenArray.create([new TokenInfo(1 + random.int(3), randomTokenMetadata(random)), new TokenInfo(1 + random.int(5), randomTokenMetadata(random))]) : undefined,
+	};
+}
+
+/** One semantic token on some lines, as quads for `SparseMultilineTokens.create(1, ...)`. */
+function randomSemanticTokens(random: Random, model: TextModel): number[] {
+	const quads: number[] = [];
+	for (let lineNumber = 1; lineNumber <= model.getLineCount(); lineNumber++) {
+		const length = model.getLineLength(lineNumber);
+		if (length > 0 && random.chance(0.5)) {
+			const start = random.int(length);
+			quads.push(lineNumber - 1, start, start + 1 + random.int(length - start), randomTokenMetadata(random));
+		}
+	}
+	return quads;
+}
+
+function describeTokens(tokens: IViewLineTokens): string {
+	const parts: string[] = [];
+	for (let i = 0; i < tokens.getCount(); i++) {
+		parts.push(`${tokens.getEndOffset(i)}:${tokens.getMetadata(i)}`);
+	}
+	return parts.join(',');
+}
+
+function describeInlineDecorations(decorations: readonly InlineDecoration[] | null): string[] {
+	return (decorations ?? []).map(d => `${d.range}${d.inlineClassName}:${d.type}`);
+}
+
+function describeViewLine(data: ViewLineData | null) {
+	return data && {
+		content: data.content,
+		continuesWithWrappedLine: data.continuesWithWrappedLine,
+		minColumn: data.minColumn,
+		maxColumn: data.maxColumn,
+		startVisibleColumn: data.startVisibleColumn,
+		tokens: describeTokens(data.tokens),
+		inlineDecorations: describeInlineDecorations(data.inlineDecorations),
+	};
+}
+
+/** Everything observable about a view model's lines: their data and guides, and conversions of random positions. */
+function observeViewLines(viewModel: ViewModel, random: Random) {
+	const model = viewModel.model;
+	const converter = viewModel.coordinatesConverter;
+	const lineCount = viewModel.getLineCount();
+	const modelLineCount = model.getLineCount();
+	const randomModelPosition = () => {
+		const lineNumber = random.int(modelLineCount + 2);
+		return new Position(lineNumber, random.int(model.getLineMaxColumn(Math.min(Math.max(1, lineNumber), modelLineCount)) + 2));
+	};
+	const randomViewPosition = () => {
+		const lineNumber = 1 + random.int(lineCount);
+		return new Position(lineNumber, 1 + random.int(viewModel.getLineMaxColumn(lineNumber)));
+	};
+	const randomAffinity = () => random.pick([PositionAffinity.Left, PositionAffinity.Right, PositionAffinity.None, PositionAffinity.LeftOfInjectedText, PositionAffinity.RightOfInjectedText]);
+	// VS Code's TypeScript throws for a position below hidden ranges when no line below it is visible.
+	const hasVisibleLineFrom = (lineNumber: number) => {
+		for (let l = Math.min(Math.max(1, lineNumber), modelLineCount); l <= modelLineCount; l++) {
+			if (converter.modelPositionIsVisible(new Position(l, 1))) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	const conversions: string[] = [];
+	for (let i = 0; i < 8; i++) {
+		const modelPosition = randomModelPosition();
+		const viewPosition = randomViewPosition();
+		const modelLineNumber = 1 + random.int(modelLineCount);
+		const belowHiddenRanges = random.chance(0.5) && hasVisibleLineFrom(modelPosition.lineNumber);
+		conversions.push([
+			converter.convertModelPositionToViewPosition(modelPosition, randomAffinity(), random.chance(0.5), belowHiddenRanges),
+			converter.convertModelRangeToViewRange(Range.fromPositions(modelPosition, randomModelPosition()), randomAffinity()),
+			converter.convertViewPositionToModelPosition(viewPosition),
+			converter.convertViewRangeToModelRange(Range.fromPositions(viewPosition, randomViewPosition())),
+			converter.validateViewPosition(viewPosition, model.validatePosition(randomModelPosition())),
+			converter.validateViewRange(Range.fromPositions(viewPosition), model.validateRange(Range.fromPositions(randomModelPosition(), randomModelPosition()))),
+			converter.modelPositionIsVisible(modelPosition),
+			converter.getModelLineViewLineCount(modelPosition.lineNumber),
+			converter.getViewLineNumberOfModelPosition(modelLineNumber, 1 + random.int(model.getLineMaxColumn(modelLineNumber))),
+			viewModel.normalizePosition(viewPosition, randomAffinity()),
+			viewModel.getInjectedTextAt(viewPosition)?.options.content,
+			viewModel.getLineIndentColumn(viewPosition.lineNumber),
+		].join(' '));
+	}
+
+	const batchStart = 1 + random.int(lineCount);
+	const batchEnd = batchStart + random.int(lineCount - batchStart + 1);
+	const needed = Array.from({ length: batchEnd - batchStart + 1 }, () => random.chance(0.7));
+	const bracketGuideOptions = { includeInactive: true, horizontalGuides: HorizontalGuidesState.Enabled, highlightActive: true };
+	return {
+		lineCount,
+		lines: Array.from({ length: lineCount }, (_, i) => describeViewLine(viewModel.getViewLineData(i + 1))),
+		batch: viewModel.getMinimapLinesRenderingData(batchStart, batchEnd, needed).data.map(describeViewLine),
+		rendering: Array.from({ length: lineCount }, (_, i) => {
+			const data = viewModel.getViewLineRenderingData(i + 1);
+			return `${data.content}|${describeTokens(data.tokens)}|${describeInlineDecorations(data.inlineDecorations)}`;
+		}),
+		conversions,
+		hiddenAreas: viewModel.getHiddenAreas().map(String),
+		// VS Code's TypeScript leaves out view lines no model line covers (trailing injected text); Rust gives them 0.
+		indentGuides: Array.from(viewModel.getLinesIndentGuides(1, lineCount), indent => indent ?? 0),
+		activeIndentGuide: viewModel.getActiveIndentGuide(1 + random.int(lineCount), 1, lineCount),
+		bracketGuides: JSON.stringify(viewModel.getBracketGuidesInRangeByLine(1, lineCount, randomViewPosition(), bracketGuideOptions)),
+		decorations: viewModel.getDecorationsInViewport(new Range(1, 1, lineCount, viewModel.getLineMaxColumn(lineCount))).map(d => `${d.range}${d.options.description}`).sort(),
 	};
 }
 
@@ -186,6 +433,163 @@ suite('Rust editor core', () => {
 				assert.deepStrictEqual(actual, expected, `seed ${seed}, step ${step}\n${log.slice(-6).join('\n')}`);
 			}
 			models.forEach(model => model.dispose());
+		}
+	});
+
+	test('view model lines match VS Code\'s through random edits, wrapping, hidden areas and injected text', () => {
+		const seen = { wrappedLines: 0, injectedTexts: 0, hiddenAreas: 0 };
+		for (let seed = 1; seed <= 60; seed++) {
+			const modelStore = new DisposableStore();
+			const viewStore = new DisposableStore();
+			try {
+				const random = createRandom(seed);
+				const instantiationService = createModelServices(modelStore);
+				const languageId = 'rustEditorCoreTest';
+				modelStore.add(instantiationService.get(ILanguageService).registerLanguage({ id: languageId }));
+				const languageConfigurationService = instantiationService.get(ILanguageConfigurationService);
+				modelStore.add(languageConfigurationService.register(languageId, { brackets: [['{', '}'], ['(', ')']] }));
+
+				const text = randomViewText(random);
+				const options: IEditorOptions = {
+					wordWrap: 'wordWrapColumn',
+					wordWrapColumn: 4 + random.int(30),
+					wrappingIndent: random.pick(['none', 'same', 'indent', 'deepIndent'] as const),
+				};
+				const models = [0, 1].map(() => modelStore.add(instantiateTextModel(instantiationService, text, languageId)));
+				const configurations = models.map(() => viewStore.add(new TestEditorConfiguration(options)));
+				const viewModels = models.map((model, i) => viewStore.add(createViewModel(model, configurations[i], languageConfigurationService)));
+				const rust = countingViewModelLines(core!);
+				models[0].switchEditorCore(typeScriptEditorCore);
+				models[1].switchEditorCore(rust.core);
+				assert.strictEqual(rust.created, 1, 'the view model moved to the Rust view model lines');
+
+				const injectedIds: string[][] = [[], []];
+				const log: string[] = [];
+				const both = (action: (model: TextModel, i: number) => void) => models.forEach(action);
+
+				for (let step = 0; step < 40; step++) {
+					const action = random.int(9);
+					log.push(`${step}: action ${action}`);
+					if (action <= 1) {
+						const edits = randomEdits(random, models[0], VIEW_TEXTS);
+						let rejected = false;
+						try {
+							models[0].applyEdits(edits);
+						} catch {
+							// Validation can move random ranges onto each other (off surrogate pairs).
+							rejected = true;
+						}
+						if (!rejected) {
+							models[1].applyEdits(edits);
+						}
+					} else if (action === 2) {
+						const wordWrapColumn = 4 + random.int(30);
+						configurations.forEach(configuration => configuration.updateOptions({ wordWrapColumn }));
+					} else if (action === 3) {
+						const change: IEditorOptions = random.pick<IEditorOptions>([
+							{ wrappingIndent: random.pick(['none', 'same', 'indent', 'deepIndent'] as const) },
+							{ wordWrap: random.pick(['off', 'wordWrapColumn'] as const) },
+							{ wrappingStrategy: random.pick(['simple', 'advanced'] as const) },
+							{ wordBreak: random.pick(['normal', 'keepAll'] as const) },
+						]);
+						configurations.forEach(configuration => configuration.updateOptions(change));
+					} else if (action === 4) {
+						const tabSize = 1 + random.int(8);
+						both(model => model.updateOptions({ tabSize }));
+					} else if (action === 5) {
+						const lineCount = models[0].getLineCount();
+						const ranges = Array.from({ length: random.int(3) }, () => {
+							const startLineNumber = 1 + random.int(lineCount);
+							return new Range(startLineNumber, 1, startLineNumber + random.int(3), 1);
+						});
+						if (random.chance(0.1)) {
+							ranges.push(new Range(1, 1, lineCount, 1));
+						}
+						viewModels.forEach(viewModel => viewModel.setHiddenAreas(ranges));
+					} else if (action === 6) {
+						const decorations: IModelDeltaDecoration[] = Array.from({ length: random.int(3) }, () => ({
+							range: Range.fromPositions(randomRange(random, models[0]).getStartPosition()),
+							options: {
+								description: 'injected',
+								before: random.chance(0.5) ? randomInjectedText(random) : undefined,
+								after: random.chance(0.5) ? randomInjectedText(random) : undefined,
+							},
+						}));
+						const removed = injectedIds[0].map((_, i) => i).filter(() => random.chance(0.4));
+						both((model, i) => {
+							const added = model.deltaDecorations(removed.map(r => injectedIds[i][r]), decorations);
+							injectedIds[i] = injectedIds[i].filter((_, r) => !removed.includes(r)).concat(added);
+						});
+					} else if (action === 7) {
+						const quads = randomSemanticTokens(random, models[0]);
+						both(model => model.tokenization.setSemanticTokens(quads.length ? [SparseMultilineTokens.create(1, new Uint32Array(quads))] : null, true));
+					} else {
+						const which = random.int(3);
+						const newText = randomViewText(random);
+						both(model => which === 0 ? model.undo() : which === 1 ? model.redo() : model.setValue(newText));
+						// A new value comes in a buffer of the active core; move each model back to its core.
+						models[0].switchEditorCore(typeScriptEditorCore);
+						models[1].switchEditorCore(rust.core);
+					}
+					const seedOf = random.int(1 << 30);
+					const [expected, actual] = viewModels.map(viewModel => observeViewLines(viewModel, createRandom(seedOf)));
+					assert.deepStrictEqual(actual, expected, `seed ${seed}, step ${step}\n${log.slice(-6).join('\n')}`);
+					seen.wrappedLines += actual.lines.filter(line => line?.continuesWithWrappedLine).length;
+					seen.injectedTexts += actual.lines.filter(line => line?.inlineDecorations.length).length;
+					seen.hiddenAreas += actual.hiddenAreas.length;
+				}
+			} finally {
+				viewStore.dispose();
+				modelStore.dispose();
+			}
+		}
+		assert.ok(seen.wrappedLines > 0 && seen.injectedTexts > 0 && seen.hiddenAreas > 0, JSON.stringify(seen));
+	});
+
+	test('a live view model keeps its view lines when its model switches editor core', () => {
+		const modelStore = new DisposableStore();
+		const viewStore = new DisposableStore();
+		try {
+			const text = 'function f(a) {\n\tif (a) {\n\t\treturn \'a long line of words that wraps around\';\n\t}\n}\n😀 中文字 end';
+			const models = [0, 1].map(() => modelStore.add(createTextModel(text)));
+			const languageConfigurationService = modelStore.add(new TestLanguageConfigurationService());
+			const viewModels = models.map(model => {
+				const configuration = viewStore.add(new TestEditorConfiguration({ wordWrap: 'wordWrapColumn', wordWrapColumn: 12, wrappingIndent: 'indent' }));
+				return viewStore.add(createViewModel(model, configuration, languageConfigurationService));
+			});
+			models.forEach(model => model.deltaDecorations([], [{ range: new Range(3, 10, 3, 10), options: { description: 'hint', after: { content: ' hint ', inlineClassName: 'hint' } } }]));
+			viewModels.forEach(viewModel => {
+				viewModel.setHiddenAreas([new Range(2, 1, 2, 1)]);
+				viewModel.setSelections('test', [new Selection(3, 20, 3, 24)]);
+			});
+			// The first view model stays on VS Code's view model lines, for reference.
+			models[0].switchEditorCore(typeScriptEditorCore);
+			const assertSameViewLines = (message: string) => {
+				const [expected, actual] = viewModels.map(viewModel => ({ ...observeViewLines(viewModel, createRandom(7)), selections: viewModel.getSelections().map(String) }));
+				assert.deepStrictEqual(actual, expected, message);
+			};
+
+			const rust = countingViewModelLines(core!);
+			models[1].switchEditorCore(rust.core);
+			assert.strictEqual(rust.created, 1);
+			assertSameViewLines('after moving to the Rust core');
+
+			models.forEach(model => model.applyEdits([{ range: new Range(3, 5, 3, 5), text: 'xx\nyy ' }]));
+			assertSameViewLines('after an edit on the Rust core');
+
+			models[1].switchEditorCore(typeScriptEditorCore);
+			assertSameViewLines('after moving back to the TypeScript core');
+
+			models[1].switchEditorCore(rust.core);
+			assert.strictEqual(rust.created, 2);
+			assertSameViewLines('after moving to the Rust core again');
+
+			// The new value's buffer is the active core's: the view model reads it with view model lines that can.
+			models.forEach(model => model.setValue('a new value\n\twith a line of words that wraps around'));
+			assertSameViewLines('after a new value');
+		} finally {
+			viewStore.dispose();
+			modelStore.dispose();
 		}
 	});
 });
