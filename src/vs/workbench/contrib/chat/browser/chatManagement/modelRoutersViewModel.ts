@@ -17,7 +17,7 @@ import { ContextSizeConfigKey } from '../../../../../platform/agentHost/common/a
 import { IAgentModelRouterRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { editModelRouter, IModelRouter, isRoutableModel, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, withModelRouterSwitching, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { ReasoningEffortConfigKey, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
-import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
+import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
@@ -184,6 +184,23 @@ export class ModelRoutersViewModel extends Disposable {
 			this.assertSaved(file);
 			await this.fileService.writeFile(file, VSBuffer.fromString(content), { etag, mtime });
 		});
+	}
+
+	/** Deletes a router's file, to the trash where there is one. Rejects with what is wrong, in words for the user. */
+	async deleteRouter(router: IModelRouterItem): Promise<void> {
+		const file = router.file;
+		if (!file) {
+			return;
+		}
+		await this.writes.queue(async () => {
+			this.assertSaved(file);
+			await this.fileService.del(file, { useTrash: this.deletesToTrash(router) });
+		});
+	}
+
+	/** Whether {@link deleteRouter} moves the router's file to the trash, from where the user can restore it. */
+	deletesToTrash(router: IModelRouterItem): boolean {
+		return !!router.file && this.fileService.hasCapability(router.file, FileSystemProviderCapabilities.Trash);
 	}
 
 	/** A file with changes that an editor has not saved is left alone: writing it would leave the editor with another version. */

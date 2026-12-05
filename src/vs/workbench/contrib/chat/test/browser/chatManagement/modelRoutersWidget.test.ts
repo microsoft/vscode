@@ -17,6 +17,7 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
+import { IConfirmation, IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
@@ -97,10 +98,22 @@ suite('ModelRoutersWidget', () => {
 			override error(message: string) { onDidError.fire(message); }
 		}());
 		const onDidShowMenu = store.add(new Emitter<string[]>());
+		/** The action the next menu is left with, as a click on it does. */
+		let chosen: string | undefined;
 		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
 			override showContextMenu(delegate: IContextMenuDelegate) {
 				onDidShowMenu.fire(delegate.getActions().filter(action => action.id !== Separator.ID).map(action => action.label));
+				delegate.getActions().find(action => action.label === chosen)?.run();
+				chosen = undefined;
 				delegate.onHide?.(false);
+			}
+		}());
+		const onDidConfirm = store.add(new Emitter<IConfirmation>());
+		let confirmed = false;
+		instantiationService.stub(IDialogService, new class extends mock<IDialogService>() {
+			override async confirm(confirmation: IConfirmation) {
+				onDidConfirm.fire(confirmation);
+				return { confirmed };
 			}
 		}());
 		const widget = store.add(instantiationService.createInstance(ModelRoutersWidget, { beforeNavigate: async () => true, openFile: async () => { } }));
@@ -134,7 +147,7 @@ suite('ModelRoutersWidget', () => {
 			});
 			observer.observe(container, { childList: true, subtree: true, characterData: true });
 		});
-		return { widget, container, fileService, rows, search, button, type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, contextKeyService: instantiationService.get(IContextKeyService) };
+		return { widget, container, fileService, rows, search, button, type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, choose: (label: string) => chosen = label, nextConfirmation: (answer: boolean) => { confirmed = answer; return Event.toPromise(onDidConfirm.event); }, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
 
 	test('lists this agent\'s routers with their routes, and finds them by a spaced or dashed query', () => {
@@ -467,8 +480,33 @@ suite('ModelRoutersWidget', () => {
 		const broken = await menu();
 		await fileService.writeFile(file, VSBuffer.fromString('version: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n'));
 		assert.deepStrictEqual({ broken, readable: await menu() }, {
-			broken: ['Open File', 'Edit with AI...', 'Fix with AI'],
-			readable: ['Edit...', 'Open File', 'Edit with AI...', 'Fix with AI'],
+			broken: ['Open File', 'Edit with AI...', 'Fix with AI', 'Delete'],
+			readable: ['Edit...', 'Open File', 'Edit with AI...', 'Fix with AI', 'Delete'],
+		});
+	});
+
+	test('Delete on a router\'s menu deletes its file once the user agrees', async () => {
+		const { container, fileService, choose, nextConfirmation } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		await fileService.writeFile(file, VSBuffer.fromString('version: 1\ndescription: d\nroutes:\n  - model: a\n'));
+		const ask = (answer: boolean) => {
+			const asked = nextConfirmation(answer);
+			choose('Delete');
+			container.querySelector<HTMLElement>('[aria-label="More Actions for Daily Driver"]')!.click();
+			return asked;
+		};
+		const { message, detail, primaryButton, type } = await ask(false);
+		const kept = await fileService.exists(file);
+		const deleted = Event.toPromise(fileService.onDidRunOperation);
+		await ask(true);
+		await deleted;
+		assert.deepStrictEqual({ message, detail, primaryButton, type, kept, exists: await fileService.exists(file) }, {
+			message: 'Are you sure you want to delete \'Daily Driver\'?',
+			detail: 'This action cannot be undone.',
+			primaryButton: 'Delete',
+			type: 'warning',
+			kept: true,
+			exists: false,
 		});
 	});
 
