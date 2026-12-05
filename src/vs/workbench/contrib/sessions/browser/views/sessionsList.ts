@@ -13,7 +13,7 @@ import { SessionsListRenderedRows } from './sessionsListRenderedRows.js';
 import { CANVASES_SECTION_ID, SessionItemContextMenuId, SessionItemOrganizeMenuGroup, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_CANVASES_SECTION_SETTING, IsSessionPinnedContext, SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemHasUnreadNestedSessionsContext, SessionChatItemCanRenameContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemHasMoveDestinationContext, SessionItemHasMoveDestinationContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionChatItemCanMoveUpContext, SessionChatItemCanMoveDownContext, SessionsListFocusedChatItemContext, SessionItemInGroupContext, SessionItemInExternalSectionContext, SessionItemCanImportContext, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasRootFolderContext, SessionSectionHasSessionsContext, SessionSectionWorkspaceKindContext, SessionSectionWorkspaceIsLocalContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem, SessionsListSearchOpenContext } from './sessionsListCommon.js';
 import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, getListedSessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
 import { buildSessionsListModel, computeInboxPlacements, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, filterSessionsForList, getComparisonSessions, getComparisonSortEntry, getSessionListItemId, IHeaderAliases, IPrecomputedInboxFilter, ISessionsListModelInput, ISessionsListRenderSnapshot, ISessionsListSearchContext, SHOW_MORE_FOLDERS_LABEL, sortingToMode } from './sessionsListModel.js';
-import { SESSION_SHORTCUT_SECTION_TEMPLATE_ID, SESSION_HEADER_GAP, SESSION_SHORTCUT_ROW_HEIGHT, EMPTY_GUIDE_SESSION_IDS, isOpenChat, getSessionRowStatus, INSET_ROW_GAP, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowConfig, SessionsTreeDelegate, withSessionsListHoverPresentation, getCreatorHoverData, SessionChatItemRenderer, SessionItemActionRunner, ISessionOnboardingTarget, SessionItemRenderer, getSessionArchiveOnboardingTargetId, getSessionOnboardingTargetId, getWorkspaceSectionOnboardingTargetId, logDefaultSettingExperimentTrigger, ISessionHeaderStatusTrigger, SessionSectionRenderer, SessionShortcutListDelegate, SessionShortcutListRenderer, SessionGroupRenderer, SessionShowMoreRenderer, SessionPlaceholderRenderer, SessionsAccessibilityProvider, ISessionsListRowStateRenderer } from './sessionsListRenderers.js';
+import { SESSION_SHORTCUT_SECTION_TEMPLATE_ID, SESSION_HEADER_GAP, SESSION_SHORTCUT_ROW_HEIGHT, EMPTY_GUIDE_SESSION_IDS, isOpenChat, getSessionRowStatus, INSET_ROW_GAP, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowConfig, SessionsTreeDelegate, withSessionsListHoverPresentation, getCreatorHoverData, SessionChatItemRenderer, SessionItemActionRunner, ISessionOnboardingTarget, SessionItemRenderer, getSessionArchiveOnboardingTargetId, getSessionOnboardingTargetId, getWorkspaceSectionOnboardingTargetId, logDefaultSettingExperimentTrigger, ISessionHeaderStatusTrigger, SessionSectionRenderer, SessionShortcutListDelegate, SessionShortcutListRenderer, SessionGroupRenderer, SessionShowMoreRenderer, SessionPlaceholderRenderer, SessionsAccessibilityProvider } from './sessionsListRenderers.js';
 import { SessionListPlacement, getPlacementState, getSectionPlacement, isSamePlacement, getPlacementHeader, ISessionDropAnchor, ISessionDropDestination, SessionDropEffect, ISessionDropTargetHeader, IDraggedHeader, SessionHeaderDrop, SessionsListDragAndDrop, isDateSectionPlacement, sectorToPosition, findLastVisible } from './sessionsListDragAndDrop.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { NotSelectableGroupId } from '../../../../../base/browser/ui/list/list.js';
@@ -578,8 +578,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 	/** Whether the scheduled update only follows changes of session data; see {@link updateList}. */
 	private scheduledUpdateKeepsRows = false;
 	private readonly renderedRows: SessionsListRenderedRows;
-	/** The renderers whose rows show state of the list that they don't observe, by template ID. */
-	private readonly rowStateRenderers: ReadonlyMap<string, ISessionsListRowStateRenderer>;
 	private readonly sessionChatsObserver = this._register(new MutableDisposable());
 	/** Whether side chats show in the side pane, which the list then does not list below their sessions. */
 	private readonly _hideSideChats: IObservable<boolean>;
@@ -1266,11 +1264,18 @@ export class SessionsList extends Disposable implements ISessionsList {
 					}
 				},
 				overrideStyles: this.options.overrideStyles,
-				twistieAdditionalCssClass: element => this.getTwistieClass(element),
+				twistieAdditionalCssClass: element => {
+					if (!isSessionItem(element) || this.getRenderedSessionListChats(element).length === 0 && !this._renderSnapshot.comparisonParentSessionIds.has(element.sessionId)) {
+						return 'force-no-twistie';
+					}
+					if (this.getComparisonAttemptLabel(element) !== undefined) {
+						return 'session-comparison-attempt-twistie';
+					}
+					return this._renderSnapshot.comparisonParticipantConnectorPositions.has(element.sessionId) ? 'session-comparison-twistie' : 'session-chat-twistie';
+				},
 			}
 		));
-		this.renderedRows = new SessionsListRenderedRows(this.tree, getSessionListItemId, (element, siblings) => this.getRowState(element, siblings));
-		this.rowStateRenderers = new Map([sessionRenderer, chatRenderer, sectionRenderer, shortcutSectionRenderer, showMoreRenderer, placeholderRenderer].map(renderer => [renderer.templateId, renderer]));
+		this.renderedRows = new SessionsListRenderedRows(this.tree, getSessionListItemId, element => this._delegate.getHeight(element));
 		// Collapsing a row, or diffing children, changes the row below a row without rendering it again.
 		treeDisposables.add(this.tree.onDidChangeModel(() => indentGuides.refresh()));
 		treeDisposables.add(this.tree.onDidChangeCollapseState(() => indentGuides.refresh()));
@@ -1769,7 +1774,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	/**
 	 * @param keepRows whether only changes of session data, which rows observe themselves, call for the update, so that it
-	 * can keep the rows that would render as they are; see {@link updateList}
+	 * can leave the tree as it is when it would show the same rows; see {@link updateList}
 	 */
 	private scheduleListUpdate(refresh = false, keepRows = false): void {
 		this.refreshPending ||= refresh;
@@ -1853,8 +1858,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 * Builds the tree again and sets it.
 	 *
 	 * @param keepRows whether only changes of session data call for the update. Rows observe session data themselves, so
-	 * such an update renders again only the rows whose element, or state that they show but do not observe, changed;
-	 * any other update renders every row again.
+	 * such an update leaves the tree as it is when it would show the same rows; any other update renders every row again.
 	 */
 	private updateList(keepRows: boolean): void {
 		// This update also does the work of a scheduled one, which may have to render every row again
@@ -5377,34 +5381,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const session = isSessionChatItem(element) ? element.standalone ? undefined : element.session : element;
 		const isComparison = session !== undefined && this._renderSnapshot.comparisonParticipantConnectorPositions.has(session.sessionId);
 		return { depth: this.getRowGroupDepth(element), indent: isComparison ? SessionRowIndent.Comparison : SessionRowIndent.Item };
-	}
-
-	private getTwistieClass(element: SessionListItem): string {
-		if (!isSessionItem(element) || this.getRenderedSessionListChats(element).length === 0 && !this._renderSnapshot.comparisonParentSessionIds.has(element.sessionId)) {
-			return 'force-no-twistie';
-		}
-		if (this.getComparisonAttemptLabel(element) !== undefined) {
-			return 'session-comparison-attempt-twistie';
-		}
-		return this._renderSnapshot.comparisonParticipantConnectorPositions.has(element.sessionId) ? 'session-comparison-twistie' : 'session-chat-twistie';
-	}
-
-	/**
-	 * What the row of `element` shows of state that it does not observe, given how many rows are under its parent: what
-	 * the tree and the indent guides show, and what its renderer reads (see {@link ISessionsListRowStateRenderer}). An
-	 * update that only follows changes of session data leaves the rows as they are only while this stays the same; see {@link SessionsListRenderedRows}.
-	 */
-	private getRowState(element: SessionListItem, siblings: number): string {
-		const indent = this.getRowIndent(element);
-		// The count of rows under the parent is each row's `aria-setsize`
-		return JSON.stringify([
-			siblings,
-			this._delegate.getHeight(element),
-			this.getTwistieClass(element),
-			indent.depth,
-			indent.indent,
-			this.rowStateRenderers.get(this._delegate.getTemplateId(element))?.getRenderState(element),
-		]);
 	}
 
 	/**

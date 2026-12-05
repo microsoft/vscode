@@ -72,36 +72,35 @@ function keepsCollapseState(element: IObjectTreeElement<SessionListItem>, node: 
 /**
  * Tells whether the children that an update of the Sessions list built would render the rows that the tree already
  * shows, so that an update that only session data caused can leave the tree as it is: its rows observe session data
- * themselves. Any other difference, including state that a row shows but does not observe (see `getRowState`), calls
- * for setting the children, which renders every row again as before.
+ * themselves. Any other difference, including a row height that session data changed, calls for setting the children,
+ * which renders every row again as before.
  */
 export class SessionsListRenderedRows {
 
-	/** What each row showed of state that it does not observe when the list last set its children, by element. */
-	private rowStates = new WeakMap<SessionListItem, string>();
+	/** The height of each row that the tree showed when the list last set its children, by element. */
+	private heights = new WeakMap<SessionListItem, number>();
 
 	/**
 	 * @param getItemId the identity of the row of an element, which stays the same when the list builds the element again
-	 * @param getRowState what the row of an element shows of state that it does not observe, given how many rows are
-	 * under its parent
+	 * @param getHeight the height of the row of an element
 	 */
 	constructor(
 		private readonly tree: ISessionsListRenderedRowsTree,
 		private readonly getItemId: (element: SessionListItem) => string,
-		private readonly getRowState: (element: SessionListItem, siblings: number) => string,
+		private readonly getHeight: (element: SessionListItem) => number,
 	) { }
 
-	/** Records what the rows that the tree shows show, once the list set its children. */
+	/** Records the heights of the rows that the tree shows, once the list set its children. */
 	record(): void {
-		this.rowStates = new WeakMap();
-		// A row below a collapsed row renders from scratch when its parent expands, so only rows that the tree shows need their state
+		this.heights = new WeakMap();
+		// A row below a collapsed row gets its height when its parent expands, so only rows that the tree shows need theirs
 		const visit = (node: ITreeNode<SessionListItem | null, unknown>): void => {
 			if (node.collapsed) {
 				return;
 			}
 			for (const child of node.children) {
 				if (child.element !== null) {
-					this.rowStates.set(child.element, this.getRowState(child.element, node.children.length));
+					this.heights.set(child.element, this.getHeight(child.element));
 					visit(child);
 				}
 			}
@@ -109,7 +108,7 @@ export class SessionsListRenderedRows {
 		visit(this.tree.getNode(null));
 	}
 
-	/** Whether the tree shows `children` as they are, with equal elements and the same state and collapse state in every row. */
+	/** Whether the tree shows `children` as they are, with equal elements and the same height and collapse state in every row. */
 	isRendered(children: readonly IObjectTreeElement<SessionListItem>[]): boolean {
 		const matches = (node: ITreeNode<SessionListItem | null, unknown>, elements: readonly IObjectTreeElement<SessionListItem>[], shown: boolean): boolean => {
 			if (node.children.length !== elements.length) {
@@ -120,7 +119,7 @@ export class SessionsListRenderedRows {
 				return rendered.element !== null
 					&& this.getItemId(rendered.element) === this.getItemId(child.element)
 					&& isSameElement(rendered.element, child.element)
-					&& (!shown || this.rowStates.get(rendered.element) === this.getRowState(rendered.element, elements.length))
+					&& (!shown || this.heights.get(rendered.element) === this.getHeight(rendered.element))
 					&& keepsCollapseState(child, rendered)
 					&& matches(rendered, child.children ? [...child.children] : [], shown && !rendered.collapsed);
 			});

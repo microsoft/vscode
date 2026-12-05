@@ -910,18 +910,14 @@ suite('Sessions - SessionsList', () => {
 				canvas: constObservable(undefined),
 			});
 			const label = (row: Element | null | undefined) => row?.querySelector('.session-title, .session-section-label')?.textContent;
-			const rows = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')]
-				.sort((first, second) => Number(first.dataset.index) - Number(second.dataset.index))
-				.map(row => `${label(row)} ${row.getAttribute('aria-posinset')}/${row.getAttribute('aria-setsize')}`);
 			const results = [];
 			for (const separateNavigation of [false, true]) {
 				const title = observableValue('title', 'Session 0');
-				const built = ['app', 'app', 'docs', 'web'].map((workspace, index) => createTestSession(`Session ${index}`, {
+				const sessions = ['app', 'app', 'docs', 'web'].map((workspace, index) => createTestSession(`Session ${index}`, {
 					workspaceLabel: workspace,
 					workspaceResource: URI.parse(`test-workspace://${workspace}`),
 					createdAt: new Date(Date.now() - index * 60_000),
-				}));
-				const sessions = built.map(({ session }, index) => index === 0 ? { ...session, title } : session);
+				}).session).map((session, index) => index === 0 ? { ...session, title } : session);
 				const changes = disposables.add(new Emitter<ISessionsChangeEvent>());
 				const harness = createListHarness(disposables, sessions, instantiationService => {
 					instantiationService.stub(ISessionsManagementService, new class extends TestSessionsManagementService {
@@ -949,57 +945,23 @@ suite('Sessions - SessionsList', () => {
 					onSessionOpen: () => { },
 				}));
 				list.layout(800, 300);
-				const changed = async (session: ISession) => {
-					changes.fire({ added: [], removed: [], changed: [session] });
-					await nextFrame();
-				};
 				const records: MutationRecord[] = [];
 				const observer = new MutationObserver(mutations => records.push(...mutations));
 				observer.observe(container, { subtree: true, childList: true, attributes: true, characterData: true });
 				title.set('Renamed', undefined);
-				await changed(sessions[0]);
+				changes.fire({ added: [], removed: [], changed: [sessions[0]] });
+				await nextFrame();
 				records.push(...observer.takeRecords());
 				observer.disconnect();
+				// A write outside every row, such as to the tree itself, shows up as `undefined`
 				const writtenRows = [...new Set(records.map(record => label((isHTMLElement(record.target) ? record.target : record.target.parentElement)?.closest('.monaco-list-row'))))];
-
-				// The headers that stay keep their rows, which tell the count of headers again
-				built[3].isArchived.set(true, undefined);
-				await changed(sessions[3]);
-				const archived = { navigation: rows(navigationContainer), tree: rows(listContainer) };
-
-				// A row that moves to another section, past a section that stays, stays focused and selected
-				list.setExcludeArchived(false);
-				list.setFocusedItem({ session: sessions[1].resource });
-				list.setSelectedItems([{ session: sessions[1].resource }]);
-				built[1].isArchived.set(true, undefined);
-				await changed(sessions[1]);
-				list.setItemCollapsed({ section: 'archived' }, false);
-				const moved = {
-					tree: rows(listContainer),
-					focused: [...listContainer.querySelectorAll('.monaco-list-row.focused')].map(label),
-					selected: [...listContainer.querySelectorAll('.monaco-list-row.selected')].map(label),
-				};
-				results.push({ separateNavigation, writtenRows, archived, moved });
+				results.push({ separateNavigation, writtenRows });
 			}
 
-			const moved = { focused: ['Session 1'], selected: ['Session 1'] };
-			assert.deepStrictEqual(results, [{
-				separateNavigation: false,
-				writtenRows: ['Renamed'],
-				archived: {
-					navigation: [],
-					tree: ['Canvases 1/3', 'Canvas plan 1/1', 'app 2/3', 'Renamed 1/2', 'Session 1 2/2', 'docs 3/3', 'Session 2 1/1'],
-				},
-				moved: { ...moved, tree: ['Canvases 1/4', 'Canvas plan 1/1', 'app 2/4', 'Renamed 1/1', 'docs 3/4', 'Session 2 1/1', 'Archived 4/4', 'Session 1 1/2', 'Session 3 2/2'] },
-			}, {
-				separateNavigation: true,
-				writtenRows: ['Renamed'],
-				archived: {
-					navigation: ['New Session 1/4', 'Canvases 2/4', 'Canvas plan 3/4', 'Customizations 4/4'],
-					tree: ['app 1/2', 'Renamed 1/2', 'Session 1 2/2', 'docs 2/2', 'Session 2 1/1'],
-				},
-				moved: { ...moved, tree: ['app 1/3', 'Renamed 1/1', 'docs 2/3', 'Session 2 1/1', 'Archived 3/3', 'Session 1 1/2', 'Session 3 2/2'] },
-			}]);
+			assert.deepStrictEqual(results, [
+				{ separateNavigation: false, writtenRows: ['Renamed'] },
+				{ separateNavigation: true, writtenRows: ['Renamed'] },
+			]);
 		});
 
 		test('rows that a change of session data keeps look as they would after rendering every row again, in both sidebar layouts', async () => {

@@ -304,18 +304,6 @@ export const INSET_ROW_GAP = 2;
 export const DEFAULT_APPROVAL_ROW_MAX_LINES = 3;
 
 /**
- * A renderer whose rows show state of the Sessions list that they don't observe, such as where a row is placed. The
- * list renders such a row again when that state changes, also when an update would otherwise keep the row as it is.
- */
-export interface ISessionsListRowStateRenderer {
-	/**
-	 * What {@link ITreeRenderer.renderElement} reads for `element` without observing it. Keep it next to, and in sync
-	 * with, `renderElement`: a value that is missing here stays stale in a row that the list keeps.
-	 */
-	getRenderState(element: SessionListItem): readonly unknown[];
-}
-
-/**
  * Shared per-list row configuration consumed by {@link SessionItemRenderer},
  * {@link SessionChatItemRenderer}, {@link SessionsTreeDelegate}, and
  * {@link SessionsAccessibilityProvider}. Keeping layout, approval, status, and
@@ -629,7 +617,7 @@ export interface ISessionChatItemRendererOptions {
 	readonly focusChat?: (item: ISessionChatItem) => void;
 }
 
-export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionChatItemTemplate>, ISessionsListRowStateRenderer {
+export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionChatItemTemplate> {
 	static readonly TEMPLATE_ID = 'session-chat-item';
 	readonly templateId = SessionChatItemRenderer.TEMPLATE_ID;
 	readonly rowClassName = 'session-list-inset-row';
@@ -704,19 +692,6 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		disposables.add(Gesture.ignoreTarget(approvalRow));
 
 		return { container, statusIcon, title, titleContainer, titleSearchHint, titleInputContainer, compactHoverDescription, folderRow, titleToolbar, approvalRow, approvalLabel, approvalButtonContainer, canArchiveContext, canDeleteContext, isUntitledContext, isArchivedContext, isStandaloneContext, disposables, elementDisposables };
-	}
-
-	getRenderState(element: SessionListItem): readonly unknown[] {
-		if (!isSessionChatItem(element)) {
-			return [];
-		}
-		// What renderElement reads from the list rather than from the chat's observables
-		return [
-			this.options.getGroupDepth?.(element),
-			element.standalone ? undefined : this.options.getComparisonConnectorPosition?.(element.session),
-			this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat),
-			this.rowConfig.compact(),
-		];
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionChatItemTemplate): void {
@@ -1380,7 +1355,7 @@ export interface ISessionItemRendererOptions {
 	readonly onDidRenderElement?: (session: ISession, container: HTMLElement, disposables: DisposableStore) => void;
 }
 
-export class SessionItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionItemTemplate>, ISessionsListRowStateRenderer {
+export class SessionItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionItemTemplate> {
 	static readonly TEMPLATE_ID = 'session-item';
 	readonly templateId = SessionItemRenderer.TEMPLATE_ID;
 	readonly rowClassName = 'session-list-inset-row';
@@ -1561,26 +1536,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		template.container.closest('.monaco-list-row')?.classList.toggle('sessions-disclosure-row', node.collapsible);
 		this.renderSession(element, template, node.filterData && createMatches(node.filterData));
 		this.options.onDidRenderElement?.(element, template.container, template.elementDisposables);
-	}
-
-	getRenderState(element: SessionListItem): readonly unknown[] {
-		if (!isSessionItem(element)) {
-			return [];
-		}
-		// What renderSession and its details row read from the list rather than from the session's observables
-		return [
-			this.options.getGroupDepth?.(element),
-			this.options.getGroupConnectorPosition?.(element),
-			this.rowConfig.getComparisonAttemptLabel?.(element),
-			this.rowConfig.isPinned(element),
-			this.rowConfig.isRenderedInCustomGroup?.(element),
-			this.rowConfig.isRenderedInExternalSection?.(element),
-			this.rowConfig.getEnvironmentBadgeLabel?.(element),
-			this.rowConfig.showMetadataWhileActive?.(element),
-			this.rowConfig.isWorkspaceScoped?.(),
-			this.rowConfig.grouping(),
-			this.rowConfig.compact(),
-		];
 	}
 
 	renderTwistie(element: SessionListItem, twistieElement: HTMLElement): boolean {
@@ -2475,7 +2430,7 @@ interface ISessionSectionTemplate extends ISessionHeaderTemplate {
 	readonly getPinnedCanvasToolbar: () => MenuWorkbenchToolBar;
 }
 
-export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionSectionTemplate>, ISessionsListRowStateRenderer {
+export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionSectionTemplate> {
 	static readonly TEMPLATE_ID = 'session-section';
 
 	/** Keyed by template because sticky scroll renders a second copy of a header while its tree row stays rendered. */
@@ -2674,19 +2629,6 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 			return;
 		}
 		this.renderSection(element, node.collapsible, node.collapsed, template);
-	}
-
-	getRenderState(element: SessionListItem): readonly unknown[] {
-		if (!isSessionSection(element)) {
-			return [];
-		}
-		// What renderSection reads from the list rather than from the section or its sessions' observables
-		return [
-			this.isSpacedHeader(element),
-			this.isMutedHeader(element),
-			this.getGroupDepth(element),
-			isSessionGroupingSection(element.id) ? this.getAppearance(element.id) : undefined,
-		];
 	}
 
 	renderShortcut(element: ISessionSection, template: ISessionSectionTemplate): void {
@@ -3223,7 +3165,7 @@ function getSessionShowMoreLabel(element: ISessionShowMore): string {
 				: localize('showMoreCompact', "+{0} more", element.remainingCount);
 }
 
-export class SessionShowMoreRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, HTMLElement>, ISessionsListRowStateRenderer {
+export class SessionShowMoreRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, HTMLElement> {
 	static readonly TEMPLATE_ID = 'session-show-more';
 	readonly templateId = SessionShowMoreRenderer.TEMPLATE_ID;
 	readonly rowClassName = 'session-list-inset-row';
@@ -3251,10 +3193,6 @@ export class SessionShowMoreRenderer implements ITreeRenderer<SessionListItem, F
 		template.textContent = getSessionShowMoreLabel(element);
 	}
 
-	getRenderState(element: SessionListItem): readonly unknown[] {
-		return isSessionShowMore(element) ? [this.getGroupDepth(element)] : [];
-	}
-
 	disposeTemplate(_template: HTMLElement): void { }
 }
 
@@ -3265,7 +3203,7 @@ interface ISessionPlaceholderTemplate {
 	readonly hover: MutableDisposable<IDisposable>;
 }
 
-export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionPlaceholderTemplate>, ISessionsListRowStateRenderer {
+export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionPlaceholderTemplate> {
 	static readonly TEMPLATE_ID = 'session-placeholder';
 	readonly templateId = SessionPlaceholderRenderer.TEMPLATE_ID;
 
@@ -3305,10 +3243,6 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 				run: () => this.runCommand(dismiss.id),
 			}), { icon: true, label: false });
 		}
-	}
-
-	getRenderState(element: SessionListItem): readonly unknown[] {
-		return isSessionPlaceholder(element) ? [this.getGroupDepth(element)] : [];
 	}
 
 	disposeTemplate(template: ISessionPlaceholderTemplate): void {
