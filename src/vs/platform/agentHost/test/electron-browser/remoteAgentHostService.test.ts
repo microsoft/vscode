@@ -608,7 +608,7 @@ suite('RemoteAgentHostService', () => {
 		service.dispose();
 		configService.setEntries([{ name: 'User host', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://user:8080' } }]);
 		service = disposables.add(instantiationService.createInstance(EditorWindowRemoteAgentHostService));
-		configService.setWorkspaceEntries([{ name: 'Workspace host', address: 'ws://workspace:8080', connectionToken: 'tkn' }]);
+		configService.setWorkspaceEntries([{ name: 'Workspace host', address: 'ws://workspace:8080', connectionToken: 'tkn', sharesFileSystem: true }]);
 		await waitForCreatedClients(1);
 		createdClients[0].connectDeferred.complete();
 		await waitForConnected();
@@ -623,7 +623,7 @@ suite('RemoteAgentHostService', () => {
 			afterRemoval: service.connections.map(connection => connection.address),
 			clientInfos: createdClientInfos,
 		}, {
-			configuredEntries: [{ name: 'Workspace host', connectionToken: 'tkn', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'workspace:8080' } }],
+			configuredEntries: [{ name: 'Workspace host', connectionToken: 'tkn', sharesFileSystem: true, connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'workspace:8080' } }],
 			connected: ['workspace:8080'],
 			afterRemoval: [],
 			clientInfos: [editorWindowAgentHostClientInfo],
