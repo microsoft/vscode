@@ -194,13 +194,8 @@ export class ModelRoutersViewModel extends Disposable {
 		}
 		await this.writes.queue(async () => {
 			this.assertSaved(file);
-			await this.fileService.del(file, { useTrash: this.deletesToTrash(router) });
+			await this.fileService.del(file, { useTrash: this.fileService.hasCapability(file, FileSystemProviderCapabilities.Trash) });
 		});
-	}
-
-	/** Whether {@link deleteRouter} moves the router's file to the trash, from where the user can restore it. */
-	deletesToTrash(router: IModelRouterItem): boolean {
-		return !!router.file && this.fileService.hasCapability(router.file, FileSystemProviderCapabilities.Trash);
 	}
 
 	/** A file with changes that an editor has not saved is left alone: writing it would leave the editor with another version. */

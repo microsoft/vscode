@@ -18,7 +18,6 @@ import { ITreeNode, ITreeRenderer, ObjectTreeElementCollapseState } from '../../
 import { Action, Separator } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, onUnexpectedError } from '../../../../../base/common/errors.js';
-import { isWindows } from '../../../../../base/common/platform.js';
 import { Disposable, DisposableStore, disposeIfDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
@@ -469,6 +468,8 @@ export class ModelRoutersWidget extends Disposable {
 		const query = this.searchInput.value.trim();
 		const routers = this.viewModel.search(query);
 		const isEmpty = routers.length === 0;
+		// A tree that is hidden can't keep the keyboard focus, as when the last router it lists is deleted.
+		const hidesFocus = isEmpty && DOM.isAncestorOfActiveElement(this.treeContainer);
 		this.emptyState.style.display = isEmpty ? '' : 'none';
 		this.treeContainer.style.display = isEmpty ? 'none' : '';
 		if (isEmpty) {
@@ -484,7 +485,9 @@ export class ModelRoutersWidget extends Disposable {
 			collapsed: query ? ObjectTreeElementCollapseState.Expanded : ObjectTreeElementCollapseState.PreserveOrExpanded,
 			children: item.routes.map((_route, index) => ({ element: { type: 'route', item, index } })),
 		})));
-		if (focusedControl && !this.routerRenderer.focusControl(focusedControl)) {
+		if (hidesFocus) {
+			this.searchInput.focus();
+		} else if (focusedControl && !this.routerRenderer.focusControl(focusedControl)) {
 			this.tree.domFocus();
 		}
 		if (this.size) {
@@ -576,11 +579,7 @@ export class ModelRoutersWidget extends Disposable {
 		}
 		const { confirmed } = await this.dialogService.confirm({
 			message: localize('modelRouters.deleteConfirm', "Are you sure you want to delete '{0}'?", item.name),
-			detail: !this.viewModel.deletesToTrash(item)
-				? localize('modelRouters.deleteDetail', "This action cannot be undone.")
-				: isWindows
-					? localize('modelRouters.deleteDetailBin', "You can restore this file from the Recycle Bin.")
-					: localize('modelRouters.deleteDetailTrash', "You can restore this file from the Trash."),
+			detail: localize('modelRouters.deleteDetail', "This action cannot be undone."),
 			primaryButton: localize('modelRouters.deleteButton', "Delete"),
 			type: 'warning',
 		});
@@ -589,6 +588,8 @@ export class ModelRoutersWidget extends Disposable {
 		}
 		try {
 			await this.viewModel.deleteRouter(item);
+			// The row goes only once the agent has read its folder again.
+			status(localize('modelRouters.deleted', "Deleted {0}", item.name));
 		} catch (error) {
 			this.notificationService.error(localize('modelRouters.deleteFailed', "{0} could not be deleted. {1}", item.name, getErrorMessage(error)));
 		}
