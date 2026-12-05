@@ -31,6 +31,7 @@ const HIDDEN_SETTING = 'test.agentHostSync.hidden';
 const UNSYNCED_SETTING = 'test.agentHostSync.unsynced';
 const ENUM_SETTING = 'test.agentHostSync.enum';
 const FREEFORM_SETTING = 'test.agentHostSync.freeform';
+const CONFIGURED_ONLY_SETTING = 'test.agentHostSync.configuredOnly';
 
 /**
  * Stands in for `IConfigurationService` with per-layer control over `inspect`,
@@ -41,6 +42,7 @@ const FREEFORM_SETTING = 'test.agentHostSync.freeform';
 function createConfigurationService(values: Record<string, IConfigurationValue<unknown>>): IConfigurationService {
 	return {
 		inspect: <T>(key: string) => (values[key] ?? {}) as IConfigurationValue<T>,
+		getConfigurationData: () => null,
 	} as IConfigurationService;
 }
 
@@ -99,6 +101,11 @@ suite('AgentHostConfigurationSync', () => {
 				type: 'string' as const,
 				default: '',
 				agentHost: { key: 'freeformValue' },
+			},
+			[CONFIGURED_ONLY_SETTING]: {
+				type: 'number' as const,
+				default: 20,
+				agentHost: { key: 'configuredOnlyValue', configuredOnly: true, transform: (value: unknown) => Number(value) * 2 },
 			},
 		},
 	};
@@ -238,6 +245,18 @@ suite('AgentHostConfigurationSync', () => {
 			ambientValue: true,
 			hiddenValue: 'on',
 		});
+	});
+
+	test('mirrors only a value set in a global layer, as an object, and an empty one in its place', () => {
+		const resolve = (inspected: IConfigurationValue<unknown>) =>
+			resolveAgentHostConfigurationSyncPatch(createConfigurationService({ [CONFIGURED_ONLY_SETTING]: inspected }), AgentHostConfigurationSyncTarget.Local).configuredOnlyValue;
+
+		assert.deepStrictEqual([
+			resolve({ defaultValue: 20, userValue: 30 }),
+			resolve({ defaultValue: 20, applicationValue: 10, workspaceValue: 40 }),
+			// Neither the default nor a workspace value is the user's global choice: an empty object clears the host's.
+			resolve({ defaultValue: 20, workspaceValue: 40 }),
+		], [{ value: 60 }, { value: 20 }, {}]);
 	});
 
 	test('writes derived keys alongside the mirrored key', () => {

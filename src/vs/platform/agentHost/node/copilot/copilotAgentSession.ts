@@ -7,6 +7,7 @@ import { compactAutoModeResolved, compactContextAttribution, createLocalModelTur
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
 import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, MessageSource, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
+import { nextActionPredictionChangedData, nextActionPredictionRpc, type NextActionPredictionChangedData, type NextActionPredictionOptions } from './copilotNextActionPredictionContract.js';
 import { attributePermissionResult, isPermissionDeniedKind, permissionResultToConfirmKind } from './copilotPermissionAttribution.js';
 import { attributePromptResult } from './copilotPromptAttribution.js';
 import { McpSkillCacheWriter } from '../shared/mcpSkillCache.js';
@@ -179,6 +180,8 @@ import { reportCopilotFusionPhase, type CopilotFusionPhaseEvent } from './copilo
 import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js';
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
+import { answeredByAssistantMessage, appliedSteerMessage, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
+import { readNextActionSuggestion, withAnsweredByNextActionPrediction, withNextActionPredictionAutoAnswer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
 import { getCopilotSkillTelemetry } from './copilotSkillTelemetry.js';
@@ -269,6 +272,14 @@ function getServerSdkToolLoading(def: IAgentServerToolDefinition, toolSearchActi
 
 interface CopilotExitPlanModeResponse extends ExitPlanModeResult {
 	readonly autoApproveEdits?: ExitPlanModeCompletedData['autoApproveEdits'];
+}
+
+/** A question the runtime said it answers itself, as the host shows it. */
+interface IMarkedInputRequest {
+	readonly ahpId: string;
+	readonly questionIds: readonly string[];
+	readonly request: ChatInputRequest;
+	readonly toolCallId?: string;
 }
 
 /** A completed `task_complete` call, rendered once the runtime's review is known. */
@@ -805,6 +816,8 @@ async function isPathWithinDirectory(filePath: string, directory: URI, resolveRe
  */
 export interface ICopilotAgentSessionOptions {
 	readonly onSessionEvent?: (event: SessionEvent) => void;
+	/** The provider's Next Action Prediction, which routes its clients' calls to this session's bridge. */
+	readonly nextActionPrediction?: CopilotNextActionPredictionHub;
 	/** The chat's owner, read at each use: it can change while this runtime lives. */
 	readonly owner: IAgentChatOwnerRef;
 	readonly chatChannelUri: URI;
@@ -2227,6 +2240,14 @@ export class CopilotAgentSession extends Disposable {
 	/** Set once {@link destroySession} starts: trust reconciliation sends a retiring runtime no further requests. */
 	private _retiring = false;
 	private readonly _wrapperDisposables = this._register(new DisposableStore());
+	private readonly _nextActionPredictionHub: CopilotNextActionPredictionHub | undefined;
+	/** The SDK session's Next Action Prediction (CLIENTS.md 6.3). */
+	private _nextActionPrediction: CopilotNextActionPredictionBridge | undefined;
+	/** The settings this host last applied to the live SDK session, so only the user's changes are written. */
+	private _nextActionPredictionApplied: NextActionPredictionOptions | undefined;
+	private _nextActionPredictionSync: Promise<void> = Promise.resolve();
+	/** What the runtime published while the SDK session launched, before its bridge listened: a resume's restored offers. */
+	private _launchedNextActionPredictionChange: NextActionPredictionChangedData | undefined;
 	/** Session error reports deferred while this session is an unclaimed pre-warmed session. */
 	private _heldSessionErrorReports: (() => void)[] | undefined;
 	/** BYOK providers and models registered on {@link _wrapper}; seeded at launch and grown by {@link syncByokModels}. */
@@ -2750,6 +2771,7 @@ export class CopilotAgentSession extends Disposable {
 		this._mcpToolRoutingEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpToolRoutingEnabledConfigKey) === true;
 		this._hostCustomizations = options.hostCustomizations ?? (() => []);
 		this._getUserMcpServers = options.getUserMcpServers;
+		this._nextActionPredictionHub = options.nextActionPrediction;
 		this._realpath = options.realpath ?? realpath;
 		const credentials = this._launchPlan.githubCredentials;
 		this._telemetryReporter = credentials.usesScopedCredential
@@ -3167,7 +3189,8 @@ export class CopilotAgentSession extends Disposable {
 			turnId: newTurnId,
 			startedAt: new Date().toISOString(),
 			message: steering.pendingMessage.message,
-			queuedMessageId: steering.pendingMessage.id,
+			// A steer Next Action Prediction applied was never one of the chat's pending messages.
+			...(steering.pendingMessage.id ? { queuedMessageId: steering.pendingMessage.id } : {}),
 		});
 		// Mirror `resetTurnState` so per-turn counters/mappings (usage total,
 		// streaming part ids) don't bleed from the preempted turn into the new
@@ -5533,6 +5556,7 @@ export class CopilotAgentSession extends Disposable {
 			}
 			this._subscribeToEvents(this._wrapperDisposables);
 			this._subscribeToSdkEvents(this._wrapperDisposables);
+			this._attachNextActionPrediction(wrapper);
 			this._readCommittedAutoTier(wrapper);
 			this._subscribeForMemoInvalidation(this._wrapperDisposables);
 			this._subscribeForInstructionsCollectedTelemetry(this._wrapperDisposables);
@@ -6829,6 +6853,7 @@ export class CopilotAgentSession extends Disposable {
 		}, { kind: 'cancelled' } satisfies McpAuthResult, 'mcp-auth');
 		const launch = {};
 		this._launchMcpRestartObserver = launch;
+		this._launchedNextActionPredictionChange = undefined;
 		this._launchPermissionMode = undefined;
 		return {
 			cancellationToken,
@@ -6859,6 +6884,10 @@ export class CopilotAgentSession extends Disposable {
 					}
 					if (this._launchMcpRestartObserver === launch && event.type === 'session.mcp_server_status_changed') {
 						this._observeMcpRestart(event.data.serverName, event.data.status);
+					}
+					const nextActionPredictionChange = nextActionPredictionChangedData(event);
+					if (this._launchMcpRestartObserver === launch && nextActionPredictionChange) {
+						this._launchedNextActionPredictionChange = nextActionPredictionChange;
 					}
 					this._recordSdkTiming(event);
 					this._onSessionEvent?.(event);
@@ -7524,7 +7553,7 @@ export class CopilotAgentSession extends Disposable {
 		}
 	}
 
-	async send(prompt: string, attachments?: readonly MessageAttachment[], turnId?: string, mode?: CopilotSdkMode, senderClientId?: string, clientType = AgentHostClientType.Unknown, hostInstructions?: readonly string[], clientContext = createUnknownAgentHostClientTelemetryContext(clientType), agentMergeTurn = false, stageRecorder?: IAgentProviderSendStageRecorder, originalMessageText = prompt, messageSource?: MessageSource, turnStartCheckpoint?: Promise<void>): Promise<void> {
+	async send(prompt: string, attachments?: readonly MessageAttachment[], turnId?: string, mode?: CopilotSdkMode, senderClientId?: string, clientType = AgentHostClientType.Unknown, hostInstructions?: readonly string[], clientContext = createUnknownAgentHostClientTelemetryContext(clientType), agentMergeTurn = false, stageRecorder?: IAgentProviderSendStageRecorder, originalMessageText = prompt, messageSource?: MessageSource, turnStartCheckpoint?: Promise<void>, nextActionSuggestion?: INextActionSuggestionTake): Promise<void> {
 		this._assertScopedGitHubCredential();
 		if (this._workingDirectoryMutationInProgress) {
 			throw new Error('Cannot start a turn while the working directory is changing');
@@ -7570,7 +7599,7 @@ export class CopilotAgentSession extends Disposable {
 					return;
 				}
 			}
-			await this._send(prompt, attachments, mode, stageRecorder, messageSource);
+			await this._send(prompt, attachments, mode, stageRecorder, messageSource, nextActionSuggestion);
 		} catch (err) {
 			// A rejected send never reaches the SDK's agentic loop, so no
 			// `session.idle` will ever arrive to close this turn. The host turns
@@ -7930,7 +7959,7 @@ export class CopilotAgentSession extends Disposable {
 		return execution ? { kind: 'executed', value: await execution.result } : { kind: 'skipped' };
 	}
 
-	private async _send(prompt: string, attachments: readonly MessageAttachment[] | undefined, mode: CopilotSdkMode | undefined, stageRecorder?: IAgentProviderSendStageRecorder, messageSource?: MessageSource): Promise<void> {
+	private async _send(prompt: string, attachments: readonly MessageAttachment[] | undefined, mode: CopilotSdkMode | undefined, stageRecorder?: IAgentProviderSendStageRecorder, messageSource?: MessageSource, nextActionSuggestion?: INextActionSuggestionTake): Promise<void> {
 		this._logService.info(`[Copilot:${this.sessionId}] sendMessage called: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}" (${attachments?.length ?? 0} attachments)`);
 
 		// An aborted idle resets the live token; retain the pre-await token to preserve cancellation.
@@ -8167,6 +8196,11 @@ export class CopilotAgentSession extends Disposable {
 					// The message is still recorded as the user sent it.
 					const sdkPrompt = this._withPromptContextFallback(prompt);
 					const sent = sdkPrompt !== prompt ? { prompt: sdkPrompt, displayPrompt: displayPrompt ?? prompt } : { prompt, ...(displayPrompt ? { displayPrompt } : {}) };
+					// Next Action Prediction counts only a person's messages.
+					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(nextActionSuggestion) : undefined;
+					if (reported) {
+						await reported;
+					}
 					return await this._wrapper.session.send({ ...sent, attachments: sdkAttachments?.length ? sdkAttachments : undefined, ...toCopilotMessageSourceOptions(messageSource, sendingTurn?.id) });
 				}
 			});
@@ -8689,6 +8723,199 @@ export class CopilotAgentSession extends Disposable {
 		return this._configurationService.getRootValue(platformRootSchema, AgentHostAutoReplyEnabledConfigKey) === true;
 	}
 
+	// ---- Next Action Prediction ---------------------------------------------
+
+	private _nextActionPredictionOptionsNow(): NextActionPredictionOptions {
+		return nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
+	}
+
+	/** Starts the launched SDK session's bridge, with what its launch asked of Next Action Prediction (CLIENTS.md 6.3). */
+	private _attachNextActionPrediction(wrapper: CopilotSessionWrapper): void {
+		const launched = this._launchedNextActionPredictionChange;
+		this._launchedNextActionPredictionChange = undefined;
+		this._nextActionPrediction = undefined;
+		this._markedInputRequests.clear();
+		this._autoAnswerDeadlines.clearAndDisposeAll();
+		// What this launch asked for (CLIENTS.md 3.1); a setting changed while it launched, or options the
+		// runtime didn't take, are applied below.
+		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction;
+		// A published SDK without the contract has no Next Action Prediction: it stays dormant.
+		const rpc = nextActionPredictionRpc(wrapper.session);
+		if (!this._nextActionPredictionHub || !rpc) {
+			return;
+		}
+		// The runtime answers a question it said it would itself (CLIENTS.md 4.2): close the question with its answer.
+		this._wrapperDisposables.add(wrapper.onQuestionRequested(e => this._nextActionPrediction?.questionAsked(e.requestId, e.toolCallId)));
+		this._wrapperDisposables.add(wrapper.onUserInputCompleted(e => this._onRuntimeAnsweredInput(e.requestId, e.answer)));
+		this._wrapperDisposables.add(wrapper.onElicitationCompleted(e => this._onRuntimeAnsweredElicitation(e.requestId, e.action, e.content)));
+		const bridge = this._wrapperDisposables.add(new CopilotNextActionPredictionBridge(
+			this._chatChannelUri,
+			{ rpc },
+			wrapper.onNextActionPredictionChanged,
+			this._nextActionPredictionOptionsNow().enabled === true,
+			this._logService,
+		));
+		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
+		this._nextActionPrediction = bridge;
+		bridge.start(launched);
+		void this._syncNextActionPredictionOptions();
+	}
+
+	/**
+	 * A steer Next Action Prediction applied starts its own turn, as the user's steering does: the running turn completes,
+	 * and the agent's work after the steer belongs to the steer's turn, whose message clients label as the assistant's
+	 * (CLIENTS.md 4.4). History restores it the same way, from the steer's `user.message`.
+	 */
+	private _beginAppliedSteerTurn(e: SessionEventPayload<'user.message'>): void {
+		this._beginSteeringTurn({ pendingMessage: { id: '', message: appliedSteerMessage(e.data.content) }, sender: undefined }, e);
+		const turn = this._currentTurn.value;
+		if (!turn) {
+			return;
+		}
+		this.turnInteractionCorrelation.resolveSteering(turn.id, e.data.interactionId, e.data.delivery);
+		if (e.data.turnId) {
+			this._recordHostSdkTurn(e.data.turnId, this._turnId);
+		}
+		if (e.data.interactionId) {
+			this._recordTurnInteraction(e.data.interactionId);
+		}
+		// Fork and truncation address the turn by its `user.message`, as for any turn a message starts.
+		void this._withDatabase(db => db.setTurnEventId(turn.id, e.id)).catch(error =>
+			this._logService.error(`[Copilot:${this.sessionId}] Failed to persist the applied steer's turn event id`, error));
+		turn.completeEventId(e.id);
+	}
+
+	/** Links an input request the host minted an id for to the runtime's. */
+	private _linkInputRequest(runtimeRequestId: string | undefined, ahpRequestId: string, questionIds: readonly string[]): void {
+		this._nextActionPrediction?.linkRequest(runtimeRequestId, ahpRequestId, questionIds);
+	}
+
+	/** An input request was answered or ended: the text typed in its answer boxes goes. */
+	private _settleInputRequest(runtimeRequestId: string | undefined): void {
+		this._nextActionPrediction?.settleRequest(runtimeRequestId);
+	}
+
+	/**
+	 * On a change of the mirrored settings, writes each one the user changed, with its value, to the live SDK session.
+	 * Changes apply in order; one that fails stays unapplied, so the next change retries it.
+	 */
+	private _syncNextActionPredictionOptions(): Promise<void> {
+		// Revocation must not wait for a queued SDK update or depend on its success.
+		this._nextActionPrediction?.setShareClientData(this._nextActionPredictionOptionsNow().enabled === true);
+		this._nextActionPredictionSync = this._nextActionPredictionSync.then(() => this._applyNextActionPredictionOptions());
+		return this._nextActionPredictionSync;
+	}
+
+	private async _applyNextActionPredictionOptions(): Promise<void> {
+		const wrapper = this._wrapper as CopilotSessionWrapper | undefined;
+		const applied = this._nextActionPredictionApplied;
+		const bridge = this._nextActionPrediction;
+		if (!bridge || !wrapper || this._store.isDisposed) {
+			return;
+		}
+		const now = this._nextActionPredictionOptionsNow();
+		const update = nextActionPredictionOptionsUpdate(applied, now);
+		if (!update) {
+			return;
+		}
+		if (await bridge.updateOptions(update) && this._wrapper === wrapper) {
+			this._nextActionPredictionApplied = now;
+		}
+	}
+
+	/**
+	 * The questions the runtime said it answers itself (`pendingAutoAnswer` on its Next Action Prediction change), by
+	 * runtime request id: the host's request, its question ids and the `ask_user` call it came from.
+	 */
+	private readonly _markedInputRequests = new Map<string, IMarkedInputRequest>();
+	/** Each marked question's deadline, after which it is answered as autopilot answers. */
+	private readonly _autoAnswerDeadlines = this._register(new DisposableMap<string>());
+	/** The `ask_user` calls whose question the runtime answered, to label their completion the assistant's. */
+	private readonly _answeredByAssistant = new Set<string>();
+
+	/**
+	 * Shows a question the runtime said it answers itself, so a user who is there may answer first (CLIENTS.md 4.2), and
+	 * answers it as autopilot does if it still waits at the deadline, as the runtime then does too.
+	 */
+	private _markInputRequest(runtimeRequestId: string, marked: Omit<IMarkedInputRequest, 'toolCallId'>, deadline: number): void {
+		const toolCallId = this._nextActionPrediction?.questionToolCall(runtimeRequestId);
+		this._markedInputRequests.set(runtimeRequestId, { ...marked, ...(toolCallId ? { toolCallId } : {}) });
+		if (Number.isFinite(deadline)) {
+			this._autoAnswerDeadlines.set(runtimeRequestId, disposableTimeout(() => this._answerMarkedAsAutopilot(runtimeRequestId), Math.max(0, deadline - Date.now())));
+		}
+	}
+
+	private _takeMarkedInputRequest(runtimeRequestId: string | undefined): IMarkedInputRequest | undefined {
+		if (!runtimeRequestId) {
+			return undefined;
+		}
+		const marked = this._markedInputRequests.get(runtimeRequestId);
+		this._markedInputRequests.delete(runtimeRequestId);
+		this._autoAnswerDeadlines.deleteAndDispose(runtimeRequestId);
+		return marked;
+	}
+
+	/** Leaving autopilot releases the question to the user, so it is answered only while autopilot still would. */
+	private _answerMarkedAsAutopilot(runtimeRequestId: string): void {
+		if (!this._isAutopilotMode() && !this._isAutoReplyEnabled()) {
+			return;
+		}
+		const marked = this._takeMarkedInputRequest(runtimeRequestId);
+		if (!marked) {
+			return;
+		}
+		const answers: Record<string, ChatInputAnswer> = Object.fromEntries(marked.questionIds.map(questionId => [questionId, {
+			state: ChatInputAnswerState.Submitted,
+			value: { kind: ChatInputAnswerValueKind.Text, value: AgentHostAutoReplyAnswer },
+		}]));
+		this._emitAction({ type: ActionType.ChatInputCompleted, requestId: marked.ahpId, response: ChatInputResponseKind.Accept, answers });
+		if (this._pendingUserInputs.has(marked.ahpId)) {
+			this._pendingUserInputs.respond(marked.ahpId, { response: ChatInputResponseKind.Accept, answers });
+		} else {
+			this._pendingElicitations.respond(marked.ahpId, { response: ChatInputResponseKind.Accept, answers });
+		}
+	}
+
+	/** Closes a question the runtime answered, labeled as the assistant's answer (CLIENTS.md 4.3). */
+	private _completeRuntimeAnswered(marked: IMarkedInputRequest, response: ChatInputResponseKind, answers: Record<string, ChatInputAnswer> | undefined): void {
+		if (marked.toolCallId) {
+			this._answeredByAssistant.add(marked.toolCallId);
+		}
+		this._emitAction({ type: ActionType.ChatInputRequested, request: withAnsweredByNextActionPrediction(marked.request) });
+		this._emitAction({ type: ActionType.ChatInputCompleted, requestId: marked.ahpId, response, ...(answers ? { answers } : {}) });
+	}
+
+	private _onRuntimeAnsweredInput(runtimeRequestId: string, answer: string | undefined): void {
+		this._nextActionPrediction?.settleRequest(runtimeRequestId);
+		const marked = this._takeMarkedInputRequest(runtimeRequestId);
+		if (!marked || !this._pendingUserInputs.has(marked.ahpId)) {
+			return;
+		}
+		const answers: Record<string, ChatInputAnswer> = {
+			[marked.questionIds[0] ?? 'answer']: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: answer ?? '' } },
+		};
+		this._completeRuntimeAnswered(marked, ChatInputResponseKind.Accept, answers);
+		// The runtime ignores an answer to a request it answered; this only ends the handler.
+		this._pendingUserInputs.respond(marked.ahpId, { response: ChatInputResponseKind.Accept, answers });
+	}
+
+	private _onRuntimeAnsweredElicitation(runtimeRequestId: string, action: string | undefined, content: Readonly<Record<string, unknown>> | undefined): void {
+		this._nextActionPrediction?.settleRequest(runtimeRequestId);
+		const marked = this._takeMarkedInputRequest(runtimeRequestId);
+		if (!marked || !this._pendingElicitations.has(marked.ahpId)) {
+			return;
+		}
+		const response = action === 'accept' ? ChatInputResponseKind.Accept : action === 'decline' ? ChatInputResponseKind.Decline : ChatInputResponseKind.Cancel;
+		const answers: Record<string, ChatInputAnswer> = {};
+		for (const [field, value] of Object.entries(content ?? {})) {
+			if (value !== undefined && value !== null) {
+				answers[field] = { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: Array.isArray(value) ? value.join(', ') : String(value) } };
+			}
+		}
+		this._completeRuntimeAnswered(marked, response, response === ChatInputResponseKind.Accept ? answers : undefined);
+		this._pendingElicitations.respond(marked.ahpId, { response, answers });
+	}
+
 	/**
 	 * Sends a steering message into the running turn. Resolves false, without consuming the message, when
 	 * the turn it was meant to steer ended before the message could be sent; the caller owns it again.
@@ -8727,6 +8954,13 @@ export class CopilotAgentSession extends Disposable {
 					if (this._pendingSteeringFlips.get(steeringMessage.id) !== pending) {
 						this._logService.info(`[Copilot:${this.sessionId}] Steering message was withdrawn or cleared before it was sent: id=${steeringMessage.id}`);
 						return undefined;
+					}
+					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(readNextActionSuggestion(steeringMessage.message._meta)) : undefined;
+					if (reported) {
+						await reported;
+						if (this._pendingSteeringFlips.get(steeringMessage.id) !== pending) {
+							return undefined;
+						}
 					}
 					const messageId = this._otelService.withTraceContext(traceContext, () => this._wrapper.session.send({
 						prompt: steeringPrompt,
@@ -10288,6 +10522,7 @@ export class CopilotAgentSession extends Disposable {
 
 	private _subscribeToPermissionConfigChanges(): void {
 		this._register(this._configurationService.onDidRootConfigChange(() => {
+			void this._syncNextActionPredictionOptions();
 			void this._syncPermissionModeAfterConfigChange();
 			void this._syncAssistedApprovalInstructionsAfterConfigChange();
 			void this._syncImageGenerationAfterConfigChange();
@@ -11362,8 +11597,11 @@ export class CopilotAgentSession extends Disposable {
 			],
 		};
 
-		const isAutopilot = this._isAutopilotMode();
-		if (isAutopilot || this._isAutoReplyEnabled()) {
+		const autoReply = this._isAutopilotMode() || this._isAutoReplyEnabled();
+		const marking = autoReply ? this._nextActionPrediction?.autoAnswerDeadline(request.requestId) : undefined;
+		const deadline = marking && await marking;
+		// A question the runtime will answer itself takes the ask path, so a user who is there may answer first (CLIENTS.md 4.2).
+		if (autoReply && deadline === undefined) {
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
 				request: inputRequest,
@@ -11397,13 +11635,21 @@ export class CopilotAgentSession extends Disposable {
 			this._logService.info(`[Copilot:${this.sessionId}] User input request: requestId=${requestId}, question="${questionPreview}"`);
 
 			const pendingInput = this._pendingUserInputs.register(requestId, { questionId });
+			this._linkInputRequest(request.requestId, requestId, [questionId]);
+			const askRequest = withChatInputRequestPurpose(deadline !== undefined ? withNextActionPredictionAutoAnswer(inputRequest) : inputRequest, ChatInputRequestPurpose.AskUser);
+			if (deadline !== undefined && request.requestId) {
+				this._markInputRequest(request.requestId, { ahpId: requestId, questionIds: [questionId], request: askRequest }, deadline);
+			}
 
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
-				request: withChatInputRequestPurpose(inputRequest, ChatInputRequestPurpose.AskUser),
+				request: askRequest,
 			});
 
 			const result = await pendingInput;
+			this._settleInputRequest(request.requestId);
+			this._takeMarkedInputRequest(request.requestId);
+			await this._nextActionPrediction?.beforeAnswer(request.requestId);
 			this._logService.info(`[Copilot:${this.sessionId}] User input response: requestId=${requestId}, response=${result.response}`);
 
 			// The SDK's user-input reply cannot carry a dismissal, so a person's dismissal is their empty answer.
@@ -11446,7 +11692,9 @@ export class CopilotAgentSession extends Disposable {
 		if (!isAskUser && isAutopilot) {
 			return { action: 'cancel' };
 		}
-		const autoReply = isAskUser && (isAutopilot || this._isAutoReplyEnabled());
+		const marking = isAskUser && (isAutopilot || this._isAutoReplyEnabled()) ? this._nextActionPrediction?.autoAnswerDeadline(context.requestId) : undefined;
+		const deadline = marking && await marking;
+		const autoReply = isAskUser && (isAutopilot || this._isAutoReplyEnabled()) && deadline === undefined;
 		if (!autoReply && !this.hasActiveTurn) {
 			this._logService.warn(`[Copilot:${this.sessionId}] Rejecting elicitation request without an active turn`);
 			return { action: 'decline' };
@@ -11491,13 +11739,22 @@ export class CopilotAgentSession extends Disposable {
 			}
 
 			const pendingElicitation = this._pendingElicitations.register(requestId, { schema });
+			const questionIds = questions?.map(question => question.id) ?? ['answer'];
+			this._linkInputRequest(context.requestId, requestId, questionIds);
+			const shownRequest = withChatInputRequestPurpose(deadline !== undefined ? withNextActionPredictionAutoAnswer(inputRequest) : inputRequest, isAskUser ? ChatInputRequestPurpose.AskUser : ChatInputRequestPurpose.Elicitation);
+			if (deadline !== undefined && context.requestId) {
+				this._markInputRequest(context.requestId, { ahpId: requestId, questionIds, request: shownRequest }, deadline);
+			}
 
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
-				request: withChatInputRequestPurpose(inputRequest, isAskUser ? ChatInputRequestPurpose.AskUser : ChatInputRequestPurpose.Elicitation),
+				request: shownRequest,
 			});
 
 			const result = await pendingElicitation;
+			this._settleInputRequest(context.requestId);
+			this._takeMarkedInputRequest(context.requestId);
+			await this._nextActionPrediction?.beforeAnswer(context.requestId);
 			this._logService.info(`[Copilot:${this.sessionId}] Elicitation response: requestId=${requestId}, response=${result.response}`);
 
 			const attribute = (response: ElicitationHandlerResult) => attributePromptResult(response, result.responseSource);
@@ -12038,6 +12295,9 @@ export class CopilotAgentSession extends Disposable {
 		store.add(wrapper.onUserMessage(e => {
 			this._grepSearchNudge.recordUserMessage(e);
 			if (isSyntheticUserMessage(e)) {
+				if (isNextActionPredictionSteer(e)) {
+					this._beginAppliedSteerTurn(e);
+				}
 				return;
 			}
 			if (e.agentId) {
@@ -12830,10 +13090,13 @@ export class CopilotAgentSession extends Disposable {
 			let terminalOutputStored = false;
 			let completionPublished = false;
 			let publication: Promise<boolean> | undefined;
+			const answeredByAssistant = tracked.toolName === CopilotToolName.AskUser && this._answeredByAssistant.delete(e.data.toolCallId);
 			const complete = (authoritativeOutput?: string) => {
 				const result: ToolCallResult = {
 					success: e.data.success,
-					pastTenseMessage: getPastTenseMessage(tracked.toolName, displayName, tracked.parameters, e.data.success, e.data.success ? toolOutput : undefined, path => this._resolveDisplayFilePath(path), this._resolveAgentName, tracked.meta?.[imageGenerationToolMetaKey], this._resolveSubagentChat),
+					pastTenseMessage: answeredByAssistant
+						? answeredByAssistantMessage(e.data.result?.content)
+						: getPastTenseMessage(tracked.toolName, displayName, tracked.parameters, e.data.success, e.data.success ? toolOutput : undefined, path => this._resolveDisplayFilePath(path), this._resolveAgentName, tracked.meta?.[imageGenerationToolMetaKey], this._resolveSubagentChat),
 					content: content.length > 0 ? content : undefined,
 					structuredContent: e.data.result?.structuredContent as Record<string, unknown> | undefined,
 					resultMetadata: getSdkMcpResultMeta(e.data.result),
@@ -14672,6 +14935,7 @@ export class CopilotAgentSession extends Disposable {
 			recommendedAction: data.recommendedAction,
 			questionId,
 		});
+		this._linkInputRequest(data.requestId, requestId, [questionId]);
 
 		this._onDidSessionProgress.fire({
 			kind: 'action',
@@ -14683,7 +14947,10 @@ export class CopilotAgentSession extends Disposable {
 		});
 
 		try {
-			return await pendingPlanReview;
+			const decision = await pendingPlanReview;
+			this._settleInputRequest(data.requestId);
+			await this._nextActionPrediction?.beforeAnswer(data.requestId);
+			return decision;
 		} catch (err) {
 			this._logService.error(err, `[Copilot:${this.sessionId}] exitPlanMode.request handler failed: rpcId=${requestId}`);
 			return { approved: false };

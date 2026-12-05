@@ -55,6 +55,7 @@ import { defaultButtonStyles } from '../../../../../platform/theme/browser/defau
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { isCopilotAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { isCreateChatTool, isCreateSessionTool, isSendMessageTool } from '../../../../../platform/agentHost/common/openSessionLink.js';
+import { isNextActionPredictionSteerMessage } from '../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { CodiconActionViewItem } from '../../../notebook/browser/view/cellParts/cellActionView.js';
 import { annotateSpecialMarkdownContent, extractSubAgentInvocationIdFromText, hasCodeblockUriTag, hasEditCodeblockUriTag } from '../../common/widget/annotations.js';
@@ -2145,7 +2146,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		// Clear pending-related classes and drag handle from previous renders
 		// Do this before element-type checks to ensure dividers also get cleaned up
-		templateData.rowContainer.classList.remove('pending-item', 'pending-divider', 'pending-request', 'scheduled-request', 'scheduled-request-editing', 'chat-pending-dragging', 'terminal-command-request', 'chat-system-notification-response', persistentFooterClassName);
+		templateData.rowContainer.classList.remove('pending-item', 'pending-divider', 'pending-request', 'draft-request', 'scheduled-request', 'scheduled-request-editing', 'chat-pending-dragging', 'terminal-command-request', 'chat-system-notification-response', persistentFooterClassName);
 		templateData.dragHandle?.remove();
 		templateData.dragHandle = undefined;
 		delete templateData.rowContainer.dataset.pendingRequestId;
@@ -2175,7 +2176,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		ChatContextKeys.itemId.bindTo(templateData.contextKeyService).set(element.id);
 		ChatContextKeys.isRequest.bindTo(templateData.contextKeyService).set(isRequestVM(element) && !element.isPendingRequestHandoff);
 		ChatContextKeys.isFirstRequest.bindTo(templateData.contextKeyService).set(isRequestVM(element) && this.viewModel?.model.getRequests()[0]?.id === element.id);
-		ChatContextKeys.isPendingRequest.bindTo(templateData.contextKeyService).set(isRequestVM(element) && !!element.pendingKind && !element.isPendingRequestHandoff);
+		const isDraft = isRequestVM(element) && element.pendingKind === ChatRequestQueueKind.Draft;
+		ChatContextKeys.isPendingRequest.bindTo(templateData.contextKeyService).set(isRequestVM(element) && !!element.pendingKind && !element.isPendingRequestHandoff && !isDraft);
+		ChatContextKeys.isDraftRequest.bindTo(templateData.contextKeyService).set(isDraft);
 		ChatContextKeys.responseDetectedAgentCommand.bindTo(templateData.contextKeyService).set(isResponseVM(element) && element.agentOrSlashCommandDetected);
 		if (isResponseVM(element)) {
 			ChatContextKeys.responseSupportsIssueReporting.bindTo(templateData.contextKeyService).set(!!element.agent?.metadata.supportIssueReporting);
@@ -2326,6 +2329,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 
 		const isSystemInitiatedRequest = isRequestVM(element) && !!element.isSystemInitiated;
+		// A steer the user's assistant applied is never edited or resent as the user's own message (CLIENTS.md 4.4).
+		const isAssistantSteer = isRequestVM(element) && isNextActionPredictionSteerMessage(element.agentHostMetadata);
 
 		// A chat answered by another agent than its session type's presents that agent, which is not the session type's.
 		const responseIdentity = isResponseVM(element) ? this.rendererOptions.responseIdentity : undefined;
@@ -2408,7 +2413,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.rowContainer.classList.toggle('editing', editing && !isInput);
 		templateData.rowContainer.classList.toggle('editing-input', editing && isInput);
 		templateData.requestHover.classList.toggle('editing', editing && isInput);
-		templateData.requestHover.classList.toggle('hidden', (!!this.viewModel?.editing && !editing) || isResponseVM(element) || !this.rendererOptions.editable || isSystemInitiatedRequest);
+		templateData.requestHover.classList.toggle('hidden', (!!this.viewModel?.editing && !editing) || isResponseVM(element) || !this.rendererOptions.editable || isSystemInitiatedRequest || isAssistantSteer);
 		templateData.requestHover.classList.toggle('expanded', this.configService.getValue<string>('chat.editRequests') === 'hover');
 		templateData.requestHover.classList.toggle('checkpoints-enabled', checkpointEnabled);
 		templateData.elementDisposables.add(dom.addStandardDisposableListener(templateData.rowContainer, dom.EventType.CLICK, (e) => {
@@ -2661,6 +2666,21 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		if (element.dividerKind === 'scheduled') {
 			label.textContent = localize('scheduledDivider', "Scheduled");
+		} else if (element.dividerKind === ChatRequestQueueKind.Draft && element.draft) {
+			dividerContent.classList.add('pending-divider-draft');
+			dom.prepend(dividerContent, dom.$(`span${ThemeIcon.asCSSSelector(Codicon.sparkle)}`));
+			label.textContent = element.draft.label;
+			label.title = localize('draftDividerTooltip', "A suggested message: edit it, steer with it or queue it. It is never sent on its own.");
+			if (element.draft.detail) {
+				const detail = dom.append(dividerContent, dom.$('span.pending-divider-detail'));
+				detail.textContent = element.draft.detail;
+				detail.title = element.draft.detail;
+			}
+			if (element.draft.warning) {
+				const warning = dom.append(dividerContent, dom.$(`span.pending-divider-warning${ThemeIcon.asCSSSelector(Codicon.warning)}`));
+				warning.title = element.draft.warning;
+				warning.setAttribute('aria-label', element.draft.warning);
+			}
 		} else if (element.dividerKind === ChatRequestQueueKind.Steering) {
 			if (element.isSystemInitiated) {
 				label.textContent = localize('systemNotificationDivider', "System notification");
@@ -3269,6 +3289,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.stickyScrollSource = undefined;
 		templateData.rowContainer.classList.toggle('chat-response-loading', false);
 		templateData.rowContainer.classList.toggle('pending-request', !!element.pendingKind);
+		templateData.rowContainer.classList.toggle('draft-request', element.pendingKind === ChatRequestQueueKind.Draft);
 		templateData.rowContainer.classList.toggle('system-initiated-request', !!element.isSystemInitiated);
 		templateData.rowContainer.classList.toggle('terminal-command-request', !element.isSystemInitiated && element.isTerminalCommand);
 
@@ -3278,7 +3299,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			return;
 		}
 
-		if (element.pendingKind && !element.isPendingRequestHandoff && this._pendingDragController) {
+		if (element.pendingKind && element.pendingKind !== ChatRequestQueueKind.Draft && !element.isPendingRequestHandoff && this._pendingDragController) {
 			templateData.rowContainer.dataset.pendingRequestId = element.id;
 			templateData.rowContainer.dataset.pendingKind = element.pendingKind;
 
@@ -3300,7 +3321,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			this._onDidRerender.fire(templateData);
 		}
 
-		if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') !== 'none' && this.rendererOptions.editable) {
+		const isAssistantSteer = isNextActionPredictionSteerMessage(element.agentHostMetadata);
+		if (!element.isPendingRequestHandoff && !isAssistantSteer && this.configService.getValue<string>('chat.editRequests') !== 'none' && this.rendererOptions.editable) {
 			templateData.elementDisposables.add(dom.addDisposableListener(templateData.rowContainer, dom.EventType.KEY_DOWN, e => {
 				const ev = new StandardKeyboardEvent(e);
 				if (ev.equals(KeyCode.Space) || ev.equals(KeyCode.Enter)) {
@@ -3344,6 +3366,11 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			const requestOriginPart = this.instantiationService.createInstance(ChatRequestOriginPart, element.sessionResource, element.origin);
 			templateData.value.appendChild(requestOriginPart.domNode);
 			templateData.elementDisposables.add(requestOriginPart);
+		}
+		if (!isStickyScrollRow && isAssistantSteer) {
+			const label = dom.append(templateData.value, dom.$('.chat-request-steered-by-assistant'));
+			dom.append(label, dom.$(`span${ThemeIcon.asCSSSelector(Codicon.sparkle)}`)).setAttribute('aria-hidden', 'true');
+			dom.append(label, dom.$('span')).textContent = localize('chat.request.steeredByAssistant', "Steered by your assistant");
 		}
 		const parts: IChatContentPart[] = [];
 		let hasRequestContent = !!requestSummary;
@@ -3425,7 +3452,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			}
 
 			container.tabIndex = 0;
-			if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
+			if (!element.isPendingRequestHandoff && !isAssistantSteer && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
 				container.classList.add('clickable');
 				store.add(dom.addDisposableListener(container, dom.EventType.CLICK, (e: MouseEvent) => {
 					if (this.viewModel?.editing?.id === element.id) {
@@ -6660,7 +6687,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		markdownPart.addDisposable(markdownPart.onDidChangeHeight(() => this.fireItemHeightChange(templateData)));
 		if (isRequestVM(element)) {
 			markdownPart.domNode.tabIndex = 0;
-			if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
+			if (!element.isPendingRequestHandoff && !isNextActionPredictionSteerMessage(element.agentHostMetadata) && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
 				markdownPart.domNode.classList.add('clickable');
 				markdownPart.addDisposable(dom.addDisposableListener(markdownPart.domNode, dom.EventType.CLICK, (e: MouseEvent) => {
 					if (this.viewModel?.editing?.id === element.id) {

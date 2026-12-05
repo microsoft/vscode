@@ -31,6 +31,7 @@ import { AgentHostRemoteByokNotificationContribution } from './agentHostRemoteBy
 import { AgentHostSignedOutModelsNotificationContribution } from './agentHostSignedOutModelsNotification.js';
 import { AgentHostTerminalContribution } from './agentHostTerminalContribution.js';
 import { CopilotConfigSlashSubmitHandlerContribution } from './copilotConfigSlashSubmitHandler.js';
+import { AgentHostNextActionPredictionContribution } from './agentHostNextActionPrediction.js';
 import { CopilotAgentSlashSubmitHandler } from './copilotAgentSlashSubmitHandler.js';
 import './agentHostManagedPluginRetry.js';
 import './agentHostSettings.contribution.js';
@@ -49,6 +50,7 @@ registerWorkbenchContribution2(AgentHostSignedOutModelsNotificationContribution.
 registerWorkbenchContribution2(AgentHostRemoteByokNotificationContribution.ID, AgentHostRemoteByokNotificationContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(AgentHostSdkSetupNotificationContribution.ID, AgentHostSdkSetupNotificationContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(AgentHostSandboxNotifications.ID, AgentHostSandboxNotifications, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(AgentHostNextActionPredictionContribution.ID, AgentHostNextActionPredictionContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(AgentHostModelSourceRegistrar.ID, AgentHostModelSourceRegistrar, WorkbenchPhase.AfterRestored);
 
 registerSingleton(IAgentHostByokLmHandler, AgentHostByokLmHandler, InstantiationType.Delayed);

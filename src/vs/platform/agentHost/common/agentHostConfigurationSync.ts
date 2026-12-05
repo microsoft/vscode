@@ -5,8 +5,8 @@
 
 import { Schemas } from '../../../base/common/network.js';
 import { ArtifactIntegrationsSettingId } from '../../artifactIntegrations/common/artifactIntegration.js';
-import { IConfigurationService } from '../../configuration/common/configuration.js';
-import { AgentHostConfigurationSyncScope, Extensions as ConfigurationExtensions, IAgentHostConfigurationSync, IConfigurationPropertySchema, IConfigurationRegistry } from '../../configuration/common/configurationRegistry.js';
+import { getConfigurationValue, IConfigurationService, IConfigurationValue } from '../../configuration/common/configuration.js';
+import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IAgentHostConfigurationSync, IConfigurationPropertySchema, IConfigurationRegistry } from '../../configuration/common/configurationRegistry.js';
 import { Registry } from '../../registry/common/platform.js';
 import { AgentHostResourceIdentity, LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from './agentHostResourceService.js';
 import { AgentMergeSettingId } from './agentMerge.js';
@@ -52,7 +52,8 @@ function matchesSchemaType(value: unknown, type: IConfigurationPropertySchema['t
  * forwarding a workspace value would let one window's workspace settings leak
  * into unrelated windows on a last-writer-wins basis. Resolution order mirrors
  * the platform's own precedence for the layers we keep — policy overrides
- * everything, then user (local merged with remote), then application.
+ * everything, then user (local merged with remote), then application. Hidden
+ * application-scoped settings ignore profile values that the platform filters out.
  *
  * A layer whose value does not conform to the setting's declared `type` is
  * skipped, so a malformed `settings.json` entry falls through to the next layer
@@ -63,10 +64,9 @@ function matchesSchemaType(value: unknown, type: IConfigurationPropertySchema['t
 export function getGlobalConfigurationValue<T>(configurationService: IConfigurationService, settingId: string): T | undefined {
 	const inspected = configurationService.inspect<T>(settingId);
 	const property = getPropertySchema(settingId);
-	for (const value of [inspected.policyValue, inspected.userValue, inspected.applicationValue]) {
-		if (value !== undefined && matchesSchemaType(value, property?.type)) {
-			return value;
-		}
+	const configured = getExplicitGlobalConfigurationValue(configurationService, settingId, inspected, property);
+	if (configured) {
+		return configured[0];
 	}
 	// Hidden experimental settings participate in the default-configuration model.
 	// Other settings hidden with `included: false` have no entry there, so fall
@@ -81,10 +81,21 @@ export function getGlobalConfigurationValue<T>(configurationService: IConfigurat
 export function inspectValue<T>(configurationService: IConfigurationService, settingId: string): readonly [value: T, source: 'policyValue' | 'userValue' | 'applicationValue'] | undefined {
 	const inspected = configurationService.inspect<T>(settingId);
 	const property = getPropertySchema(settingId);
+	return getExplicitGlobalConfigurationValue(configurationService, settingId, inspected, property);
+}
+
+function getExplicitGlobalConfigurationValue<T>(configurationService: IConfigurationService, settingId: string, inspected: IConfigurationValue<T>, property: IConfigurationPropertySchema | undefined): readonly [value: T, source: 'policyValue' | 'userValue' | 'applicationValue'] | undefined {
+	// Inspection exposes raw profile values even when application scope filters them out.
+	const hiddenApplicationSetting = property?.included === false && property.scope === ConfigurationScope.APPLICATION;
+	const data = hiddenApplicationSetting ? configurationService.getConfigurationData() : null;
+	const local = data ? getConfigurationValue<T>(data.userLocal.contents, settingId) : undefined;
+	const remote = data ? getConfigurationValue<T>(data.userRemote.contents, settingId) : undefined;
+	const userValue = data ? (remote !== undefined ? remote : local) : inspected.userValue;
+	const applicationValue = data ? getConfigurationValue<T>(data.application.contents, settingId) : inspected.applicationValue;
 	const values = [
 		['policyValue', inspected.policyValue],
-		['userValue', inspected.userValue],
-		['applicationValue', inspected.applicationValue],
+		['userValue', userValue],
+		['applicationValue', applicationValue],
 	] as const;
 	for (const [source, value] of values) {
 		if (value !== undefined && matchesSchemaType(value, property?.type)) {
@@ -152,6 +163,10 @@ export function getAgentHostConfigurationSyncEntries(target: AgentHostConfigurat
 export function resolveAgentHostConfigurationSyncValue(configurationService: IConfigurationService, entry: IAgentHostConfigurationSyncEntry): unknown {
 	if (entry.settingId === AgentMergeSettingId.Enabled && getGlobalConfigurationValue(configurationService, ArtifactIntegrationsSettingId) === true) {
 		return false;
+	}
+	if (entry.sync.configuredOnly) {
+		const configured = inspectValue(configurationService, entry.settingId);
+		return configured && configured[0] !== null ? { value: entry.sync.transform ? entry.sync.transform(configured[0]) : configured[0] } : {};
 	}
 	const value = getGlobalConfigurationValue(configurationService, entry.settingId);
 	return entry.sync.transform ? entry.sync.transform(value) : value;

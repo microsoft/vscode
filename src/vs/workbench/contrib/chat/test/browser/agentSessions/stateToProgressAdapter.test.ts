@@ -23,6 +23,7 @@ import type { ChatInputRequestWithPlanReview } from '../../../../../../platform/
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { toAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { ChatInputRequestPurpose, withChatInputRequestPurpose } from '../../../../../../platform/agentHost/common/meta/agentChatInputRequestMeta.js';
+import { withAnsweredByNextActionPrediction, withNextActionPredictionAutoAnswer } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { toToolCallMeta } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { compactContextAttribution } from '../../../../../../platform/agentHost/common/meta/agentUsageMeta.js';
 import { buildOpenSessionLinkUri, parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkUri } from '../../../../../../platform/agentHost/common/openSessionLink.js';
@@ -1570,6 +1571,34 @@ suite('stateToProgressAdapter', () => {
 				answerPresentation: 'conversation',
 				answer: { selectedValue: 'fix', freeformValue: undefined },
 			});
+		});
+
+		test('restores an ask_user the assistant answered as one entry, from the host\'s own turn', () => {
+			const call = createCompletedToolCall({ toolName: 'ask_user', pastTenseMessage: 'Answered by your assistant: greetings.py' });
+			const hostTurn = createTurn({
+				id: 'host-turn',
+				responseParts: [
+					{ kind: ResponsePartKind.ToolCall, toolCall: call },
+					{
+						kind: ResponsePartKind.InputRequest,
+						request: withAnsweredByNextActionPrediction(withChatInputRequestPurpose({
+							id: 'input-nap',
+							questions: [{ id: 'helper', kind: ChatInputQuestionKind.SingleSelect, message: 'Helper filename', required: true, options: [{ id: 'greetings.py', label: 'greetings.py' }] }],
+							answers: { helper: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: 'greetings.py' } } },
+						}, ChatInputRequestPurpose.AskUser)),
+						response: ChatInputResponseKind.Accept,
+					},
+				],
+			});
+			const history = turnsToHistory(URI.file('/'), [hostTurn], 'p');
+			const shown = (item: typeof history[number]) => (item.type === 'response' ? item.parts : []).flatMap((part): Record<string, unknown>[] => {
+				if (part.kind === 'toolInvocationSerialized') {
+					return part.presentation === ToolInvocationPresentation.Hidden || part.presentation === ToolInvocationPresentation.HiddenAfterComplete ? [] : [{ kind: part.kind, label: part.pastTenseMessage }];
+				}
+				return part.kind === 'questionCarousel' ? [{ kind: part.kind, answeredByAssistant: part.answeredByAssistant, data: part.data }] : [{ kind: part.kind }];
+			});
+
+			assert.deepStrictEqual(shown(history[1]), [{ kind: 'questionCarousel', answeredByAssistant: true, data: { helper: 'greetings.py' } }]);
 		});
 
 		test('generic failed tool call in history uses error text as output', () => {
@@ -3332,6 +3361,14 @@ suite('stateToProgressAdapter', () => {
 			}, 'local');
 
 			assert.strictEqual(carousel.answerPresentation, 'conversation');
+		});
+
+		test('marks a question the assistant answers itself as needing no one', () => {
+			const request = { id: 'input-1', message: 'Which color?' };
+			assert.deepStrictEqual([
+				createInputRequestCarousel(request, 'local').assistantAnswers,
+				createInputRequestCarousel(withNextActionPredictionAutoAnswer(request), 'local').assistantAnswers,
+			], [undefined, true]);
 		});
 
 		test('presents a structured ask_user batch as one carousel with stable question IDs and freeform choices', () => {

@@ -7,7 +7,7 @@ import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, re
 import { withoutAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { readUsageInfoMeta, readAgentContextUsage, readChatUsage } from '../../../../../../platform/agentHost/common/meta/agentUsageMeta.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
-import { Delayer, disposableTimeout, raceCancellation, raceCancellationError } from '../../../../../../base/common/async.js';
+import { Delayer, disposableTimeout, raceCancellation, raceCancellationError, RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorCode, getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
@@ -199,6 +199,9 @@ import { findSameModel } from '../../widget/input/chatInputModelUtils.js';
 import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuthentication } from './agentHostAuth.js';
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
+import { agentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
+import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
+import { isAnsweredByNextActionPrediction, readNextActionSuggestion, withNextActionSuggestion, withoutAnsweredByNextActionPrediction, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 export { toolDataToDefinition };
 
 /**
@@ -505,6 +508,8 @@ function getSubagentTiming(state: ISessionWithDefaultChat): { startedAt: number 
 	return { startedAt, duration: endedAt !== undefined ? Math.max(0, endedAt - startedAt) : undefined };
 }
 
+const NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS = 400;
+
 function requestMessage(text: string, attachments: readonly MessageAttachment[] | undefined, metadata: Record<string, unknown> | undefined, isSystemInitiated: boolean | undefined, origin?: IChatAgentRequest['agentHostMessageOrigin']): Message {
 	return {
 		text,
@@ -764,8 +769,12 @@ export function convertCarouselAnswers(raw: IChatQuestionAnswers, questions: rea
 	return answers;
 }
 
+/**
+ * A request whose question changed is a new part. The runtime's answer marks the shown request in place, which
+ * changes who answered it, not the question: it keeps its carousel, which closes with that answer.
+ */
 function inputRequestResponsePartKey(part: InputRequestResponsePart): string {
-	return `ir:${part.request.id}:${JSON.stringify({ ...part.request, answers: undefined })}`;
+	return `ir:${part.request.id}:${JSON.stringify({ ...withoutAnsweredByNextActionPrediction(part.request), answers: undefined })}`;
 }
 
 /** `defaultChat` is the session's advertised default chat, which inherits the session title while untitled. */
@@ -1440,6 +1449,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private readonly _activeSessions = new ResourceMap<AgentHostChatSession>();
 	private readonly _chatURIsBySessionResource = new ResourceMap<string>();
+	/** Each session resource's Next Action Prediction binding, released with its chat. */
+	private readonly _nextActionPredictionBindings = this._register(new DisposableResourceMap());
 	/** Per-session subscription to chat model pending request changes. */
 	private readonly _pendingMessageSubscriptions = this._register(new DisposableResourceMap());
 	private readonly _remotePendingMessageProjections = new ResourceSet();
@@ -2185,6 +2196,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					this._surfacedMcpAuthServers.delete(sessionResource);
 					const chatURI = this._chatURIsBySessionResource.get(sessionResource);
 					this._chatURIsBySessionResource.delete(sessionResource);
+					this._nextActionPredictionBindings.deleteAndDispose(sessionResource);
 					this._releaseChatSessionSubscriptions(resolvedSession.toString(), chatURI);
 				},
 				() => {
@@ -2677,6 +2689,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return modeInstructions?.uri ? this._config.connection.resourceUris.toAgentHost(fromAgentHostUri(modeInstructions.uri)).toString() : undefined;
 	}
 
+	/** A pending message's suggestion, decided once when this window queues it: re-syncs must not change the message. */
+	private readonly _nextActionSuggestionByPendingId = new Map<string, INextActionSuggestionTake | null>();
+
+	/** Only a message this window is queueing now is attributed here; one the host already has keeps its own. */
+	private _withNextActionSuggestion(sessionResource: URI, pendingId: string, text: string, kind: 'steer' | 'queue', known: boolean, metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+		const key = JSON.stringify([sessionResource.toString(), pendingId]);
+		let take = this._nextActionSuggestionByPendingId.get(key);
+		if (take === undefined) {
+			take = readNextActionSuggestion(metadata) ?? (known ? undefined : agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, sessionResource, text, kind)) ?? null;
+			this._nextActionSuggestionByPendingId.set(key, take);
+			if (this._nextActionSuggestionByPendingId.size > 256) {
+				this._nextActionSuggestionByPendingId.delete(this._nextActionSuggestionByPendingId.keys().next().value!);
+			}
+		}
+		return take ? withNextActionSuggestion(metadata, take) : metadata;
+	}
+
 	/**
 	 * Diffs the chat model's pending requests against the protocol state in
 	 * `_clientState` and dispatches Set/Removed/Reordered actions as needed.
@@ -2709,7 +2738,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const model = this._createModelSelection(p.sendOptions.userSelectedModelId, p.sendOptions.userSelectedModelConfiguration);
 			const previousMessage = previousMessages.get(p.request.id);
 			const isSystemInitiated = p.request.isSystemInitiated ?? p.sendOptions.isSystemInitiated;
-			const metadata = p.sendOptions.metadata ?? previousMessage?._meta;
+			const metadata = this._withNextActionSuggestion(sessionResource, p.request.id, p.request.message.text, p.kind === ChatRequestQueueKind.Steering ? 'steer' : 'queue', isSystemInitiated || !!previousMessage, p.sendOptions.metadata ?? previousMessage?._meta);
 			const roundTripMetadata = previousMessage && previousMessage.text !== p.request.message.text ? withoutAgentMessageDelegationMeta(metadata) : metadata;
 			// Requests projected from another client carry no mode, so they keep the agent the host already has.
 			const modeInfo = p.request.modeInfo ?? p.sendOptions.modeInfo;
@@ -2940,6 +2969,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private _setChatURI(sessionResource: URI, chatURI: string): void {
 		this._chatURIsBySessionResource.set(sessionResource, chatURI);
+		const bound = agentHostNextActionPredictionRegistry.forResource(sessionResource);
+		if (!this._nextActionPredictionBindings.has(sessionResource) || bound?.chat !== chatURI || bound.connection !== this._config.connection) {
+			this._nextActionPredictionBindings.set(sessionResource, agentHostNextActionPredictionRegistry.bind(sessionResource, chatURI, this._config.connection));
+		}
 	}
 
 	private _getChatURI(sessionResource: URI): string {
@@ -4027,12 +4060,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		// Dispatch session/turnStarted — the server will call sendMessage on
 		// the provider as a side effect.
+		const metadata = request.isSystemInitiated || readNextActionSuggestion(request.metadata) ? request.metadata
+			: withNextActionSuggestion(request.metadata, agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, request.sessionResource, request.message, 'send'));
 		const turnAction: ChatTurnStartedAction = {
 			type: ActionType.ChatTurnStarted,
 			turnId,
 			startedAt: new Date().toISOString(),
 			message: withMessageHiddenFromTranscript({
-				...requestMessage(request.message, messageAttachments, request.metadata, request.isSystemInitiated, request.agentHostMessageOrigin),
+				...requestMessage(request.message, messageAttachments, metadata, request.isSystemInitiated, request.agentHostMessageOrigin),
 				...(selectedModel ? { model: selectedModel } : {}),
 				...(requestedAgentUri ? { agent: { uri: requestedAgentUri } } : {}),
 			}, request.hideFromTranscript),
@@ -5775,6 +5810,71 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}));
 	}
 
+	/**
+	 * Publishes the text typed in a question's answer boxes as the request's answer drafts (`chat/inputAnswerChanged`),
+	 * which Next Action Prediction reads as unsent input (CLIENTS.md 3.10): only this request's boxes, while it is open
+	 * and the runtime serves the session.
+	 */
+	private _syncAnswerBoxDrafts(part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): void {
+		const inputReq = part$.get().request;
+		const questions = inputReq.questions ?? [];
+		if (!questions.length) {
+			return;
+		}
+		const watching = store.add(new MutableDisposable<DisposableStore>());
+		const update = () => {
+			if (part$.get().response !== undefined || !agentHostNextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
+				watching.clear();
+				return;
+			}
+			if (watching.value) {
+				return;
+			}
+			const watchStore = new DisposableStore();
+			const watch = (model: ITextModel) => {
+				const position = model.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME && isEqual(getChatQuestionAnswerSessionResource(model.uri), opts.sessionResource)
+					? getChatQuestionAnswerQuestion(model.uri) : undefined;
+				const question = position?.requestId === inputReq.id && position.count === questions.length ? questions[position.index] : undefined;
+				if (!question) {
+					return;
+				}
+				const modelStore = new DisposableStore();
+				const publish = () => {
+					if (part$.get().response !== undefined || !agentHostNextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
+						return;
+					}
+					const text = model.getValue();
+					this._dispatchAction(opts.backendSession, {
+						type: ActionType.ChatInputAnswerChanged,
+						requestId: inputReq.id,
+						questionId: question.id,
+						answer: text ? { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: text } } : undefined,
+					}, opts.chatURI);
+				};
+				const scheduler = modelStore.add(new RunOnceScheduler(publish, NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
+				modelStore.add(model.onDidChangeContent(() => scheduler.schedule()));
+				modelStore.add(model.onWillDispose(() => {
+					scheduler.flush();
+					modelStore.dispose();
+				}));
+				watchStore.add(modelStore);
+				publish();
+			};
+			this._modelService.getModels().forEach(watch);
+			watchStore.add(this._modelService.onModelAdded(watch));
+			watching.value = watchStore;
+		};
+		store.add(autorun(reader => {
+			part$.read(reader);
+			update();
+		}));
+		store.add(agentHostNextActionPredictionRegistry.onDidChangeServed(resource => {
+			if (isEqual(resource, opts.sessionResource)) {
+				update();
+			}
+		}));
+	}
+
 	private _setupInputRequestPart(
 		part$: IObservable<InputRequestResponsePart>,
 		store: DisposableStore,
@@ -5785,6 +5885,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// it while an observer is rendering it. This covers all render
 		// paths below, since each is reached only through this method.
 		store.add(this._markInputRequestRendered(opts.chatURI, inputReq.id, opts.sessionResource));
+		this._syncAnswerBoxDrafts(part$, store, opts);
 		const planReview = readAgentPlanReview(inputReq);
 		if (planReview) {
 			this._setupPlanReviewInputRequest(part$, planReview, store, opts);
@@ -5833,7 +5934,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			carousel.isUsed = true;
 			carousel.answeredExternally = part.response === ChatInputResponseKind.Accept && !carouselAnswers;
 			carousel.autoReply = containsAutomaticReplyAnswer(protocolAnswers);
-			carousel.answeredExternally ||= carousel.autoReply;
+			carousel.answeredByAssistant = isAnsweredByNextActionPrediction(part.request);
+			carousel.answeredExternally ||= carousel.autoReply || carousel.answeredByAssistant;
 			carousel.draftAnswers = undefined;
 			carousel.draftCurrentIndex = undefined;
 			carousel.draftCollapsed = undefined;
@@ -7798,7 +7900,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		};
 		store.add(autorun(reader => {
 			const state = inputModel.state.read(reader);
-			delayer.trigger(() => syncDraft(state)).catch(() => { /* delayer disposed */ });
+			// Next Action Prediction reads the unsent input at the runtime's 0.4 s debounce (CLIENTS.md 3.10).
+			const delay = agentHostNextActionPredictionRegistry.isServed(sessionResource, this._config.connection) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
+			delayer.trigger(() => syncDraft(state), delay).catch(() => { /* delayer disposed */ });
 		}));
 		store.add(chatSubscription.onDidChange(() => {
 			const remoteDraft = readRemoteDraft();

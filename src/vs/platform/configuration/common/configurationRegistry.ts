@@ -72,6 +72,12 @@ export interface IAgentHostConfigurationSync {
 
 	/** Which Agent Host targets receive this setting. Defaults to {@link AgentHostConfigurationSyncScope.All}. */
 	readonly scope?: AgentHostConfigurationSyncScope;
+
+	/**
+	 * Mirrors a non-null value explicitly set in a global layer as `{ value }`; null or unset sends `{}`.
+	 * {@link transform} maps the value inside; {@link derivedKeys} get the object.
+	 */
+	readonly configuredOnly?: boolean;
 }
 
 export const enum AgentHostConfigurationSyncScope {

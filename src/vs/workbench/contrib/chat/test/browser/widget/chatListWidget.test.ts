@@ -16,7 +16,7 @@ import { toAction } from '../../../../../../base/common/actions.js';
 import { DeferredPromise, retry, timeout } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Event } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
@@ -780,6 +780,27 @@ suite('ChatListWidget', () => {
 		widget.setVisible(true);
 		return { disposables, instantiationService, configurationService, model, viewModel, container, widget, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
+
+	test('updates a suggested draft and its divider when their contents change', async () => {
+		const { model, viewModel, container, widget, disposables } = createWidget();
+		const changed = disposables.add(new Emitter<URI>());
+		let drafts = [{ id: 'd', text: 'Before text', label: 'Before label', detail: 'Before detail', warning: 'Before warning', createdAt: 0 }];
+		viewModel.setDraftSource({ getDrafts: () => drafts, onDidChangeDrafts: changed.event });
+		widget.layout(300, 500);
+		widget.refresh();
+		await waitForStableLayout(widget);
+		assert.ok(container.textContent?.includes('Before text'));
+		assert.strictEqual(container.querySelector('.pending-divider-label')?.textContent, 'Before label');
+
+		drafts = [{ ...drafts[0], text: 'After text', label: 'After label', detail: 'After detail', warning: 'After warning' }];
+		changed.fire(model.sessionResource);
+		widget.refresh();
+		await waitForStableLayout(widget);
+		assert.ok(container.textContent?.includes('After text'));
+		assert.strictEqual(container.querySelector('.pending-divider-label')?.textContent, 'After label');
+		assert.strictEqual(container.querySelector('.pending-divider-detail')?.textContent, 'After detail');
+		assert.strictEqual(container.querySelector('.pending-divider-warning')?.getAttribute('aria-label'), 'After warning');
+	});
 
 	for (const complete of [false, true]) {
 		test(`renders a newly opened large response once when measured preceding rows push it out of the initial viewport (complete=${complete})`, async () => {

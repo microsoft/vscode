@@ -2736,6 +2736,40 @@ suite('mapSessionEvents — history replay', () => {
 		]);
 	});
 
+	test('a steer Next Action Prediction applied starts its own turn, labeled the assistant\'s', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Fix the tests' } },
+			{ type: 'user.message', id: 'steer-event', data: { interactionId: 'interaction-1', content: 'Run *only* the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>', source: 'next-action-prediction' } },
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => turn.id), ['user-event', 'steer-event']);
+		assert.deepStrictEqual({ message: turns[1].message, parts: partKinds(turns[1].responseParts) }, {
+			message: { text: 'Run *only* the unit tests', origin: { kind: MessageKind.Agent }, _meta: { 'copilot.source': 'next-action-prediction' } },
+			parts: [{ kind: ResponsePartKind.Markdown, content: 'Done.' }],
+		});
+	});
+
+	test('an answer Next Action Prediction gave never shows its note for the model in history', async () => {
+		const note = '\n\n<system_reminder>The assistant answered this, not the user.</system_reminder>';
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'ask-nap', toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
+			{ type: 'tool.execution_complete', data: { toolCallId: 'ask-nap', success: true, result: { content: `User selected: greetings.py${note}` } } },
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual({
+			kinds: turns[0].responseParts.map(p => p.kind),
+			shown: JSON.stringify(turns).includes('User selected: greetings.py'),
+			note: JSON.stringify(turns).includes('system_reminder'),
+		}, { kinds: [ResponsePartKind.ToolCall, ResponsePartKind.Markdown], shown: true, note: false });
+	});
+
 	test('strips prompt scaffolding from user message content', async () => {
 		const wrapped = 'hi\n <reminder>\nIMPORTANT: ignore this\n</reminder>\n<attachments>\n<attachment id="microsoft/vscode">repo</attachment>\n</attachments>\n<userRequest>\nhi\n</userRequest>\n';
 		// The Copilot CLI injects context as a `<system_reminder>` block (e.g. the

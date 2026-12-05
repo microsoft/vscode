@@ -99,6 +99,7 @@ import { getFolderOnlyAgentMergeRoots, resolveAgentMergeOwningChat, resolveBranc
 import { IAgentHostSubscriptionService, resolveAgentHostSession } from '../common/agentHostSubscriptionService.js';
 import { deriveLegacyDefaultChat } from '../common/agentHostLegacyDefaultChat.js';
 import { IAgentHostChatOwnershipService, usesStandardSessionUris, type IChatOwnerResolution } from './agentHostChatOwnershipService.js';
+import { AgentServiceNextActionPrediction } from './agentServiceNextActionPrediction.js';
 import { AgentHostAttachmentMigration } from './agentHostAttachmentMigration.js';
 import { IAgentHostChatInputService } from './agentHostChatInputService.js';
 import { AgentHostModelSourceRegistry } from './agentHostModelSourceRegistry.js';
@@ -1055,6 +1056,7 @@ export class AgentService extends Disposable implements IAgentService {
 
 	/** Protocol: fires for MCP server-originated notifications routed over `mcp://` channels. */
 	readonly onMcpNotification: IAgentService['onMcpNotification'];
+	readonly nextActionPrediction: AgentServiceNextActionPrediction;
 	/** Authoritative state manager for the sessions process protocol. */
 	private readonly _stateManager: AgentHostStateManager;
 
@@ -1334,6 +1336,7 @@ export class AgentService extends Disposable implements IAgentService {
 		this._recentLocalSessionUpdateSnapshot = this._readRecentLocalSessionUpdates();
 		this._recentLocalSessionUpdates = this._recentLocalSessionUpdateSnapshot;
 		this.onMcpNotification = this._providerService.onMcpNotification;
+		this.nextActionPrediction = this._register(new AgentServiceNextActionPrediction(this._providerService, this._chatOwnership));
 		this._gitHubEndpointService = collaborators.gitHubEndpointService;
 		this._gitStateService = collaborators.gitStateService;
 		this._agentMergeController = collaborators.agentMergeController;

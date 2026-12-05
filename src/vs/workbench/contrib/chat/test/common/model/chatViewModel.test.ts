@@ -7,6 +7,7 @@ import assert from 'assert';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -297,6 +298,38 @@ suite('ChatViewModel', () => {
 				before: { dividers: [ChatRequestQueueKind.Queued, 'scheduled'], scheduled: ['Follow up'], queued: ['queued'] },
 				changed: true, updatedDescription: 'Next week', remaining: [ChatRequestQueueKind.Queued],
 			});
+		});
+
+		test('a suggested draft the source no longer offers is dropped from the cache', () => {
+			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+			const viewModel = store.add(instantiationService.createInstance(ChatViewModel, model, undefined));
+			const onDidChangeDrafts = store.add(new Emitter<URI>());
+			let drafts = [{ id: 'd', text: 'Run the tests', label: 'Suggested', createdAt: 0 }];
+			viewModel.setDraftSource({ getDrafts: () => drafts, onDidChangeDrafts: onDidChangeDrafts.event });
+			const draftMessage = () => viewModel.getItems().filter(isRequestVM).find(item => item.id === 'd')?.message;
+			const offered = draftMessage();
+			drafts = [];
+			onDidChangeDrafts.fire(model.sessionResource);
+			const withdrawn = draftMessage();
+			drafts = [{ id: 'd', text: 'Run the tests', label: 'Suggested', createdAt: 0 }];
+			onDidChangeDrafts.fire(model.sessionResource);
+			const reoffered = draftMessage();
+
+			assert.deepStrictEqual({ offered: !!offered, withdrawn, reofferedIsFresh: !!reoffered && reoffered !== offered }, { offered: true, withdrawn: undefined, reofferedIsFresh: true });
+		});
+
+		test('changing a suggested draft text changes its render identity', () => {
+			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+			const viewModel = store.add(instantiationService.createInstance(ChatViewModel, model, undefined));
+			const changed = store.add(new Emitter<URI>());
+			let drafts = [{ id: 'd', text: 'Before', label: 'Suggested', createdAt: 0 }];
+			viewModel.setDraftSource({ getDrafts: () => drafts, onDidChangeDrafts: changed.event });
+			const before = viewModel.getItems().find(isRequestVM);
+			drafts = [{ ...drafts[0], text: 'After' }];
+			changed.fire(model.sessionResource);
+			const after = viewModel.getItems().find(isRequestVM);
+			assert.strictEqual(after?.messageText, 'After');
+			assert.notStrictEqual(after?.dataId, before?.dataId);
 		});
 
 		test('getItems cache is invalidated by streaming response changes', () => {

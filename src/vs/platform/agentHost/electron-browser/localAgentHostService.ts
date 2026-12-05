@@ -92,7 +92,9 @@ import {
 	readAgentHostOTelPolicySettings,
 	type IAgentHostDebugLogsChunk,
 	type IAgentImportSessionOptions,
+	type IAgentConnectionNextActionPrediction,
 } from '../common/agentService.js';
+import type { IAgentHostNextActionPredictionSnapshot } from '../common/agentHostNextActionPrediction.js';
 import type { AgentChatMoveDestination } from '../common/agentHostChatMove.js';
 import type { IRemoteWatchHandle } from '../common/agentHostFileSystemProvider.js';
 import type { IActiveSubscriptionInfo, IAgentSubscription } from '../common/state/agentSubscription.js';
@@ -233,6 +235,15 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	readonly onMcpNotification = this._onMcpNotification.event;
 	private readonly _onDidReceiveOtlpLogs = this._register(new Relay<OtlpExportLogsParams>());
 	readonly onDidReceiveOtlpLogs = this._onDidReceiveOtlpLogs.event;
+	private readonly _nextActionPredictionChanges = this._register(new Relay<IAgentHostNextActionPredictionSnapshot>());
+	readonly nextActionPrediction: IAgentConnectionNextActionPrediction = {
+		onDidChange: this._nextActionPredictionChanges.event,
+		get: chat => this._requireClient().nextActionPrediction.get(chat),
+		report: (chat, report) => this._requireClient().nextActionPrediction.report(chat, report),
+		updatePresence: presence => this._requireClient().nextActionPrediction.updatePresence(presence),
+		reportSessions: (chat, request) => this._requireClient().nextActionPrediction.reportSessions(chat, request),
+		list: () => this._requireClient().nextActionPrediction.list(),
+	};
 	private readonly _artifactIntegrationUpdates = this._register(new Relay<ArtifactIntegrationUpdate>());
 	private readonly _artifactIntegrationReset = this._register(new Relay<void>());
 	readonly artifactIntegrationTransport = {
@@ -335,6 +346,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 			this._onMcpNotification.input = this._protocolClient.onMcpNotification;
 			this._onDidReceiveOtlpLogs.input = this._protocolClient.onDidReceiveOtlpLogs;
 			this._artifactIntegrationUpdates.input = this._protocolClient.artifactIntegrationTransport.onDidUpdate;
+			this._nextActionPredictionChanges.input = this._protocolClient.nextActionPrediction.onDidChange;
 			this._artifactIntegrationReset.input = this._protocolClient.artifactIntegrationTransport.onDidReset;
 			this._register(this._protocolClient.onDidChangeConnectionState(state => this._handleConnectionState(state)));
 			this._register(this._protocolClient.onDidFatalClose(() => {

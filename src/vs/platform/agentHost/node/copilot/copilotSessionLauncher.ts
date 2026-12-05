@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { AttributedPermissionResult, ContextTier, CopilotClient, CopilotExpAssignmentResponse, CopilotSession, ElicitationContext, ElicitationHandlerResult, ExitPlanModeRequest, ExitPlanModeResult, ManagedSettingsPermissions, MCPServerConfig, MCPStdioServerConfig, ModelCapabilitiesOverride, NamedProviderConfig, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, ProviderModelConfig, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionHooks, Tool, Verbosity } from '@microsoft/copilot-sdk';
+import { nextActionPredictionRpc, type NextActionPredictionOptions } from './copilotNextActionPredictionContract.js';
 import { mkdir } from 'fs/promises';
 import { homedir } from 'os';
 import { getEagerMcpDiagnosticLevel } from './copilotMcpServerLogs.js';
@@ -59,6 +60,7 @@ import { getSdkCustomAgentName, mapCopilotCustomAgentTools, toSdkClientToolName,
 import { buildCopilotBuiltinAgents, COPILOT_BUILTIN_AGENT_NAMES } from './copilotBuiltinAgents.js';
 import { createCopilotSkillProvider } from './copilotBuiltinSkills.js';
 import { CopilotSessionWrapper, type ICopilotByokSessionConfig } from './copilotSessionWrapper.js';
+import { nextActionPredictionOptions } from './copilotNextActionPrediction.js';
 import type { ILocalModelProvider, ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
 import { getModelSourcePlaceholder, isModelSourceModelId, isModelSourceProviderName, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { ShellManager, createShellTools, type IUnsandboxedCommandConfirmationRequest } from './copilotShellTools.js';
@@ -1505,6 +1507,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		if (resumeAutoTier === null) {
 			await this._resetAutoTier(raw, plan.sessionId);
 		}
+		const nextActionPrediction = await this._askForNextActionPrediction(raw, plan.sessionId);
 		if (this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true) {
 			// Reconciliation restarts the session's Connector MCP servers and resolves only after their remote handshake,
 			// which takes seconds. Opening a session must not wait for it; the session orders later work after it.
@@ -1513,10 +1516,12 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				return undefined;
 			}));
 		}
-		return new CopilotSessionWrapper(raw, config.canvases?.requestRenderer === true, {
+		const wrapper = new CopilotSessionWrapper(raw, config.canvases?.requestRenderer === true, {
 			providers: config.inference?.providers && [...config.inference.providers],
 			models: config.inference?.models && [...config.inference.models],
 		}, config.tools.imageGeneration.enabled, config.tools.imageGeneration.watermark, trustWorkingDirectory, customAgentHooksEnabled, hooksEnabled, config.github?.telemetryEnabled !== false, config.experiments?.flags?.MCP_SKILLS === true, config.experiments?.flags?.CONNECTORS === true, this._logService);
+		wrapper.launchNextActionPrediction = nextActionPrediction;
+		return wrapper;
 	}
 
 	private async _configureExecutionSubagentTool(session: CopilotSessionWrapper['session'], config: ResumeSessionOptions): Promise<boolean> {
@@ -1568,6 +1573,27 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 	}
 
 	/** Sets output verbosity after session creation. */
+	/**
+	 * Every session a user sees here asks for Next Action Prediction right after it opens: the option's presence says VS
+	 * Code renders it (CLIENTS.md 3.1). Resolves what the runtime took, or undefined, so the session asks again.
+	 */
+	private async _askForNextActionPrediction(session: CopilotSessionWrapper['session'], sessionId: string): Promise<NextActionPredictionOptions | undefined> {
+		const rpc = nextActionPredictionRpc(session);
+		if (!rpc) {
+			return undefined;
+		}
+		const nextActionPrediction = nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
+		try {
+			if ((await rpc.options.update({ execution: { nextActionPrediction } })).success) {
+				return nextActionPrediction;
+			}
+			this._logService.warn(`[Copilot:${sessionId}] The runtime did not take Next Action Prediction's options`);
+		} catch (err) {
+			this._logService.warn(`[Copilot:${sessionId}] Failed to apply Next Action Prediction's options`, err);
+		}
+		return undefined;
+	}
+
 	private async _applyVerbosity(session: CopilotSessionWrapper['session'], verbosity: Verbosity, sessionId: string): Promise<void> {
 		try {
 			await session.rpc.options.update({

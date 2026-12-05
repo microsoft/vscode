@@ -43,6 +43,7 @@ import { MenuId } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { AgentHostClientConnectionKind } from '../../../../../platform/agentHost/common/agentHostTelemetry.js';
+import { isNextActionPredictionSteerMessage } from '../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { affectsAgentHostProviderPreference, IAgentHostService, isLocalAgentHostProviderDisabledByPolicy } from '../../../../../platform/agentHost/common/agentService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 
@@ -85,6 +86,7 @@ import { IChatTodoListService } from '../../common/tools/chatTodoListService.js'
 import { recoverAttachmentMentions } from '../../common/attachments/chatInlineAttachments.js';
 import { ChatRequestVariableSet, ChatSessionReferenceVariableId, IChatRequestTranscriptContextVariableEntry, IChatRequestVariableEntry, isPastedTextArtifact, isPromptFileVariableEntry, isPromptTextVariableEntry, isWorkspaceVariableEntry, PromptFileVariableKind, toPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { ChatViewModel, IChatResponseViewModel, IChatScheduledRequestEditing, IChatScheduledRequestViewModel, IChatViewModelChangeEvent, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
+import { ActiveChatSessionHost, IChatDraftRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
 import { ChatMessageRole, IChatMessage } from '../../common/languageModels.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, CONTINUE_CHAT_IN_COPILOT_ACTION_ID, getAgentHostSessionResource, IResolvedNewChatSessionType, isLocalChatSessionSubjectToManagedPolicy, managedPolicyRequiresAgentHostMessage, ThinkingDisplayMode } from '../../common/constants.js';
 import { IManagedSettingsService, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
@@ -537,6 +539,63 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 	private readonly _visible = observableValue(this, false);
 	get visible() { return this._visible.get(); }
+
+	private get draftHost(): ActiveChatSessionHost {
+		return this.viewOptions.isSessionsWindow ? 'agentsWindow' : isIChatViewViewContext(this.viewContext) ? 'chatView' : isIChatResourceViewContext(this.viewContext) && this.viewContext.isQuickChat ? 'quickChat' : 'chatEditor';
+	}
+
+	private draftRequests?: IChatDraftRequestService;
+
+	/** Suggested drafts for this session (Next Action Prediction): shown in the pending list, reported as shown while visible. */
+	private bindDraftRequests(viewModel: ChatViewModel, session: URI): void {
+		let drafts: IChatDraftRequestService | undefined;
+		try {
+			drafts = this.instantiationService.invokeFunction(accessor => accessor.get(IChatDraftRequestService));
+		} catch {
+			return;
+		}
+		// Builds without Next Action Prediction's session observer (mobile, component fixtures) have no draft service.
+		if (!drafts) {
+			return;
+		}
+		this.draftRequests = drafts;
+		viewModel.setDraftSource(drafts);
+		const host = this.draftHost;
+		const announced = new Set<string>();
+		const report = () => {
+			const current = drafts.getDrafts(session);
+			const ids = new Set(current.map(draft => draft.id));
+			for (const id of announced) {
+				if (!ids.has(id)) {
+					announced.delete(id);
+				}
+			}
+			// A session with no turn yet (a new-session composer) shows no transcript, so no drafts.
+			if (this._visible.get() && viewModel.model.hasRequests) {
+				for (const d of current) {
+					drafts.reportDraftState(d.id, 'shown', host);
+				}
+				const newDraft = current.findLast(draft => !announced.has(draft.id));
+				if (newDraft && dom.isAncestorOfActiveElement(this.domNode)) {
+					status(localize('chat.suggestedDraftAvailable', "Suggested draft available: {0}", newDraft.label));
+					for (const draft of current) {
+						announced.add(draft.id);
+					}
+				}
+			}
+		};
+		this.viewModelDisposables.add(this.onDidFocus(report));
+		this.viewModelDisposables.add(drafts.onDidChangeDrafts(uri => {
+			if (uri.toString() === session.toString()) {
+				report();
+			}
+		}));
+		this.viewModelDisposables.add(autorun(reader => {
+			if (this._visible.read(reader)) {
+				report();
+			}
+		}));
+	}
 
 	private _inputVisible = true;
 	private _readOnly = false;
@@ -2741,6 +2800,20 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.clickedRequest(item);
 	}
 
+	takeDraftIntoInput(id: string): void {
+		const drafts = this.draftRequests;
+		const draft = drafts?.getDraft(id);
+		if (!drafts || !draft || !isEqual(draft.session, this.viewModel?.sessionResource) || this.isInputSubmissionBlocked()
+			|| this.viewModel?.editing || this._scheduledRequestEdit || this.getInput() || this.input.attachmentModel.attachments.length) {
+			return;
+		}
+		if (drafts.takeForEditing(id, this.draftHost, this.input.inputUri)) {
+			this.input.setValue(draft.text, false);
+			this.refreshParsedInput();
+			this.focusInput();
+		}
+	}
+
 	startEditing(requestId: string): void {
 		if (this._readOnly || this.isTranscriptProgressActive) {
 			return;
@@ -2769,6 +2842,15 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private clickedRequest(item: IChatListItemTemplate) {
 
 		const currentElement = item.currentElement;
+		if (isRequestVM(currentElement) && isNextActionPredictionSteerMessage(currentElement.agentHostMetadata)) {
+			return;
+		}
+		// A suggested draft is no request of the model, so it is never edited in place: a click takes it
+		// into the input to edit, as its Edit button and Tab do.
+		if (isRequestVM(currentElement) && currentElement.pendingKind === ChatRequestQueueKind.Draft) {
+			this.takeDraftIntoInput(currentElement.id);
+			return;
+		}
 		if (isRequestVM(currentElement) && !currentElement.isPendingRequestHandoff && !this.viewModel?.editing && !this._scheduledRequestEdit) {
 
 			const requests = this.viewModel?.model.getRequests();
@@ -3259,7 +3341,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			input.layout(this.bodyDimension.width);
 		}
 
+		store.add(toDisposable(() => this.draftRequests?.releaseInput(input.inputUri)));
 		store.add(input.onDidLoadInputState(() => {
+			this.clearEditedDraft(input);
 			this.refreshParsedInput();
 		}));
 		store.add(input.onDidChangeDraft(() => this._onDidChangeDraft.fire()));
@@ -3307,6 +3391,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			});
 		}));
 		store.add(input.inputEditor.onDidChangeModelContent(() => {
+			if (this.draftRequests && input.inputEditor.getModel()?.getValueLength() === 0) {
+				this.clearEditedDraft(input);
+			}
 			this.parsedChatRequest = undefined;
 			this.updateChatInputContext();
 		}));
@@ -3541,6 +3628,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.inputPart.setInputModel(model.inputModel, model.getRequests().length === 0, model.sessionResource);
 
 		this.viewModel = this.instantiationService.createInstance(ChatViewModel, model, undefined);
+		this.bindDraftRequests(this.viewModel, model.sessionResource);
 		const archived = this.observeSessionArchived(model);
 		if (!this.viewOptions.isSessionsWindow) {
 			this.viewModelDisposables.add(autorun(reader => this.updateReadOnlyState(model, archived.read(reader), reader)));
@@ -3877,7 +3965,15 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.inputEditor?.updateOptions({ placeholder: base && getSandboxPlaceholder(base, this.input.sandboxToggleChecked.get()) });
 	}
 
+	private clearEditedDraft(input: ChatInputPart): void {
+		const draft = input.boundSessionResource && this.draftRequests?.editingDraft(input.boundSessionResource, input.inputUri);
+		if (draft) {
+			this.draftRequests?.resolveDraft(draft.id, 'expired', { reason: 'cleared' });
+		}
+	}
+
 	setInput(value = ''): void {
+		this.clearEditedDraft(this.input);
 		this.input.setValue(value, false);
 		this.refreshParsedInput();
 	}
@@ -4051,6 +4147,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	}
 
 	async acceptInput(query?: string, options?: IChatAcceptInputOptions): Promise<IChatResponseModel | undefined> {
+		if (options?.suggestedDraftId && (this._scheduledRequestEdit || this.viewModel?.editing || this.viewOptions.hostSubmit)) {
+			return undefined;
+		}
 		if (this._scheduledRequestEdit) {
 			const editing = this._scheduledRequestEdit;
 			if (await CopyPasteController.get(this.input.inputEditor)?.finishedPaste() === false || this._scheduledRequestEdit !== editing) {
@@ -4075,7 +4174,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				return undefined;
 			}
 		}
-		const participant = this.getParticipantForLocalChat(query);
+		const participant = !options?.suggestedDraftId && this.getParticipantForLocalChat(query);
 		if (participant) {
 			return this.acceptParticipantInputInLocalChat(participant, query, options);
 		}
@@ -4352,6 +4451,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		const isUserQuery = !query;
 		const inputValue = isUserQuery ? this.getInput() : query.query;
+		const draft = options.suggestedDraftId ? this.draftRequests?.getDraft(options.suggestedDraftId)
+			: isUserQuery && !this.viewModel.editing && !options.preserveInput ? this.draftRequests?.editingDraft(this.viewModel.sessionResource, this.input.inputUri) : undefined;
+		if (options.suggestedDraftId && (!draft || !isEqual(draft.session, this.viewModel.sessionResource) || draft.text !== inputValue)) {
+			return;
+		}
 		if (this.isSubmissionBlockedByManagedSettingsRefresh()) {
 			return;
 		}
@@ -4363,7 +4467,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				? []
 				: options?.enableImplicitContext === false ? this.input.getAttachedContext().asArray() : this.input.getAttachedAndImplicitContext().asArray(),
 		};
-		const immediateCommandResult = this.viewModel.model.hasActiveRequest.get()
+		const immediateCommandResult = !options.suggestedDraftId && this.viewModel.model.hasActiveRequest.get()
 			? await this._tryExecuteImmediateSlashCommand(inputValue, isUserQuery ? this.parsedInput : undefined, immediateCommandOptions)
 			: undefined;
 		if (immediateCommandResult?.executed) {
@@ -4430,11 +4534,14 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		};
 
 		const attachedContext = this._getAttachedContextForConcurrentSlashCommand(options.preserveInput);
-		if (await this._executeSlashCommandDuringRequest(requestInputs.input, { attachedContext }, isUserQuery, options.preserveFocus, forkPromptSourceInput?.clear)) {
+		if (!options.suggestedDraftId && await this._executeSlashCommandDuringRequest(requestInputs.input, { attachedContext }, isUserQuery, options.preserveFocus, forkPromptSourceInput?.clear)) {
 			return;
 		}
 		const editingViewModel = this.viewModel;
 		const isEditing = editingViewModel.editing;
+		if (options.suggestedDraftId && (isEditing || this._scheduledRequestEdit)) {
+			return;
+		}
 		const submittedFromEditing = shouldUnlockChatPetRequestRevision(isEditing !== undefined, isUserQuery);
 		// Capture the inline pickers before `finishedEditing` tears them down.
 		const isInlineEdit = isEditing && this.configurationService.getValue<string>('chat.editRequests') !== 'input';
@@ -4586,6 +4693,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			...resolvedImageVariables,
 		]);
 		const submittedSessionResource = this.viewModel.sessionResource;
+		if (draft && !isEqual(draft.session, submittedSessionResource)) {
+			return;
+		}
 
 		// For contributed session types, only collect automatic instructions when
 		// the contribution explicitly opts in via autoAttachReferences.
@@ -4596,6 +4706,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const modeInfo = resolveEditedRequestSelection(editedModeInfo, this.input.currentModeInfo);
 		const selectedModelRequestOptions = resolveEditedRequestSelection(editedModelRequestOptions, this.getSelectedModelRequestOptions());
 
+		const draftDispatch = draft && this.draftRequests?.beginDispatch(draft);
+		if (draft && !draftDispatch) {
+			return;
+		}
 		const transcriptContext = this.transcriptContextValue;
 		if (transcriptContext) {
 			requestInputs.attachedContext.insertFirst(transcriptContext);
@@ -4607,6 +4721,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				this.viewOptions.validateInput?.(inputValue);
 			}
 			result = await this.chatService.sendRequest(this.viewModel.sessionResource, requestInputs.input, {
+				...(draft ? { suggestedDraftId: draft.id, metadata: draft.requestMetadata } : {}),
 				onDidCreateResponse,
 				onDidExecuteSlashCommand: forkPromptSourceInput?.clear,
 				...selectedModelRequestOptions,
@@ -4631,6 +4746,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				this.setTranscriptContext(transcriptContext);
 			}
 			throw error;
+		} finally {
+			draftDispatch?.dispose();
 		}
 
 		if (ChatSendResult.isRejected(result)) {
@@ -4713,7 +4830,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				const responses = this.viewModel?.getItems().filter(isResponseVM);
 				const lastResponse = responses?.[responses.length - 1];
 				this.chatAccessibilityService.acceptResponse(lastResponse, submittedSessionResource, options?.isVoiceInput);
-				if (lastResponse?.result?.nextQuestion) {
+				if (!options.preserveInput && lastResponse?.result?.nextQuestion) {
 					const { prompt, participant, command } = lastResponse.result.nextQuestion;
 					const question = formatChatQuestion(this.chatAgentService, this.location, prompt, participant, command);
 					if (question) {

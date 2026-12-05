@@ -584,6 +584,10 @@ export interface IChatQuestionCarousel {
 	answeredExternally?: boolean;
 	/** True when Copilot supplied the answer through automatic reply. */
 	autoReply?: boolean;
+	/** True when Next Action Prediction answered the question for the user, in autopilot: never shown as the user's answer. */
+	answeredByAssistant?: boolean;
+	/** True while Next Action Prediction, which said it answers the question in autopilot, may still answer it. Not persisted. */
+	assistantAnswers?: boolean;
 	/** Top-level message shown above the questions (e.g. from MCP elicitation message) */
 	message?: string | IMarkdownString;
 	/** Source attribution (e.g. MCP server) */
@@ -2050,7 +2054,9 @@ export const enum ChatRequestQueueKind {
 	/** Request is queued to be sent after current request completes */
 	Queued = 'queued',
 	/** Request is queued and signals the active request to yield */
-	Steering = 'steering'
+	Steering = 'steering',
+	/** A suggested message (Next Action Prediction): shown in the pending list, never sent on its own */
+	Draft = 'draft'
 }
 
 /**
@@ -2077,6 +2083,8 @@ export interface IRemotePendingRequest {
 }
 
 export interface IChatSendRequestOptions {
+	/** Local identity of the suggested draft that produced this submission. */
+	suggestedDraftId?: string;
 	/**
 	 * Invoked after a silent slash command has completed successfully. This is
 	 * intentionally not called when command execution throws.
@@ -2181,12 +2189,17 @@ export interface IChatRequestSubmittedEvent {
 
 /** A new submission accepted for sending or queuing, not a retry or a queue drain. */
 export interface IChatRequestAcceptedEvent {
+	readonly suggestedDraftId?: string;
 	readonly chatSessionResource: URI;
 	readonly isNewSession: boolean;
 	/** The mode (agent) the submission was sent with, if the sender chose one. */
 	readonly modeInfo?: IChatRequestModeInfo;
 	/** Actor that produced an Agent Host message, e.g. an agent delegating to another session. Absent for direct sends. */
 	readonly agentHostMessageOrigin?: MessageOrigin;
+	/** The submitted text, as the user sent it. */
+	readonly text?: string;
+	/** Set when the submission was queued or sent as a steering message rather than sent at once. */
+	readonly queue?: ChatRequestQueueKind;
 }
 
 /** A request that is creating its session or in progress. */
