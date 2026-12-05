@@ -8201,6 +8201,9 @@ export class CopilotAgentSession extends Disposable {
 		if (execution.kind === 'skipped') {
 			return;
 		}
+		if (messageSource === undefined && typeof execution.value === 'string') {
+			this._nextActionPrediction?.sent(nextActionSuggestion, execution.value);
+		}
 		this._logService.info(`[Copilot:${this.sessionId}] session.send() returned`);
 		if (sendingTurn && typeof execution.value === 'string') {
 			sendingTurn.sentMessageId = execution.value;
@@ -8743,6 +8746,8 @@ export class CopilotAgentSession extends Disposable {
 			this._logService,
 		));
 		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
+		this._wrapperDisposables.add(wrapper.onUserMessage(e => !e.agentId && bridge.messageRecorded(e.data.messageId)));
+		this._wrapperDisposables.add(wrapper.onHumanResponseRecorded(e => !e.agentId && e.data.actor === 'human_response' && bridge.answerRecorded(e.data.requestId)));
 		this._nextActionPrediction = bridge;
 		bridge.start(launched);
 		void this._syncNextActionPredictionOptions();
@@ -8878,6 +8883,9 @@ export class CopilotAgentSession extends Disposable {
 				this._fireSteeringConsumed(steeringMessage.id);
 			} else if (execution.kind === 'executed' && execution.value !== undefined) {
 				pending.sdkMessageId = execution.value;
+				if (messageSource === undefined) {
+					this._nextActionPrediction?.sent(readNextActionSuggestion(steeringMessage.message._meta), execution.value);
+				}
 			}
 		} catch (err) {
 			this._logService.error(`[Copilot:${this.sessionId}] Steering message failed`, err);
@@ -11535,7 +11543,6 @@ export class CopilotAgentSession extends Disposable {
 
 			const result = await pendingInput;
 			this._settleInputRequest(request.requestId);
-			await this._nextActionPrediction?.beforeAnswer(request.requestId);
 			this._logService.info(`[Copilot:${this.sessionId}] User input response: requestId=${requestId}, response=${result.response}`);
 
 			// The SDK's user-input reply cannot carry a dismissal, so a person's dismissal is their empty answer.
@@ -11633,7 +11640,6 @@ export class CopilotAgentSession extends Disposable {
 
 			const result = await pendingElicitation;
 			this._settleInputRequest(context.requestId);
-			await this._nextActionPrediction?.beforeAnswer(context.requestId);
 			this._logService.info(`[Copilot:${this.sessionId}] Elicitation response: requestId=${requestId}, response=${result.response}`);
 
 			const attribute = (response: ElicitationHandlerResult) => attributePromptResult(response, result.responseSource);
@@ -14825,7 +14831,6 @@ export class CopilotAgentSession extends Disposable {
 		try {
 			const decision = await pendingPlanReview;
 			this._settleInputRequest(data.requestId);
-			await this._nextActionPrediction?.beforeAnswer(data.requestId);
 			return decision;
 		} catch (err) {
 			this._logService.error(err, `[Copilot:${this.sessionId}] exitPlanMode.request handler failed: rpcId=${requestId}`);

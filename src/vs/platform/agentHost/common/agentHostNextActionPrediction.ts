@@ -59,8 +59,7 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 /** One chat's suggestions as the runtime last published them, with the host's ids. */
 export type IAgentHostNextActionPredictionSnapshot = ValidatorType<typeof agentHostNextActionPredictionSnapshotValidator>;
 
-/** Why a suggestion was dismissed, or a steer's notification skipped, as `reportInteraction` takes it. */
-const reasonValidator = vEnum('escape', 'wrong', 'not_now', 'already_handled', 'too_pushy', 'sessionShown', 'windowFocused', 'off');
+const reasonValidator = vEnum('escape', 'wrong', 'not_now', 'already_handled', 'too_pushy');
 export type AgentHostNextActionInteractionReason = ValidatorType<typeof reasonValidator>;
 
 export function isNextActionInteractionReason(reason: string | undefined): reason is AgentHostNextActionInteractionReason {
@@ -69,14 +68,11 @@ export function isNextActionInteractionReason(reason: string | undefined): reaso
 
 export const agentHostNextActionPredictionReportValidator = vObj({
 	suggestionId: vString(),
-	action: vEnum('shown', 'taken', 'used', 'dismissed', 'notificationShown', 'notificationSkipped', 'notificationClicked', 'notificationDismissed'),
-	/** For `taken` of a reply: how many characters the user took, all of them when absent. */
-	acceptedChars: vOptionalProp(vNumber()),
-	/** For `used`: the host's AHP input request id, which the host maps to the runtime's. */
+	/** `applied` only with `requestId`: the host reports a message's own once the runtime recorded it. */
+	action: vEnum('shown', 'accepted', 'dismissed', 'applied'),
+	/** For `applied`: the host's AHP input request id, which the host maps to the runtime's. */
 	requestId: vOptionalProp(vString()),
 	reason: vOptionalProp(reasonValidator),
-	/** For `notificationClicked` or `notificationDismissed`: milliseconds since it was shown. */
-	afterMs: vOptionalProp(vNumber()),
 });
 
 export type IAgentHostNextActionPredictionReport = ValidatorType<typeof agentHostNextActionPredictionReportValidator>;

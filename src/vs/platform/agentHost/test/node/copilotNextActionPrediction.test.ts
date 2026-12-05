@@ -465,11 +465,14 @@ suite('CopilotNextActionPrediction', () => {
 		});
 		assert.deepStrictEqual(published.at(-1)?.suggestions[0].answers, { request: 'elicitation', requestId: 'ahp-1', fields: [{ field: 'size', selectedOptions: ['L'] }], questionIds: ['color', 'size'] });
 
-		bridge.report({ suggestionId: 'r', action: 'used', requestId: 'ahp-1' });
+		bridge.report({ suggestionId: 'r', action: 'applied', requestId: 'ahp-1' });
 		bridge.report({ suggestionId: 'r', action: 'shown', requestId: 'ahp-1' });
+		bridge.answerRecorded('rt-2');
+		bridge.answerRecorded('rt-1');
+		bridge.answerRecorded('rt-1');
 		assert.deepStrictEqual(session.reports, [
-			{ suggestionId: 'r', action: 'used', requestId: 'rt-1' },
 			{ suggestionId: 'r', action: 'shown' },
+			{ suggestionId: 'r', action: 'applied', requestId: 'rt-1' },
 		]);
 
 		bridge.updatePresence('client-a', sharingPresence);
@@ -477,30 +480,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-answer:client-a:rt-1:color', version: session.inputs.at(-1)!.version, requestId: 'rt-1', questionId: 'color', length: 3, focused: false }, 'an unfocused box keeps its text local');
 	});
 
-	test('an answer waits for its used report, and gives up after a second', async () => {
-		const clock = useFakeTimers();
-		try {
-			const session = new FakeSession();
-			const { bridge } = createBridge(session);
-			bridge.linkRequest('rt-1', 'ahp-1', 'user_input');
-			const report = new DeferredPromise<void>();
-			session.reportResult = report.p;
-			bridge.report({ suggestionId: 'r', action: 'used', requestId: 'ahp-1' });
-			let answered = false;
-			const waiting = bridge.beforeAnswer('rt-1').then(() => { answered = true; });
-			await clock.tickAsync(ATTRIBUTION_REPORT_TIMEOUT_MS - 1);
-			assert.strictEqual(answered, false);
-			await clock.tickAsync(1);
-			await waiting;
-			assert.strictEqual(answered, true);
-			// Nothing to wait for: an answer that came from no suggestion goes at once.
-			await bridge.beforeAnswer('rt-2');
-		} finally {
-			clock.restore();
-		}
-	});
-
-	test('a send from a suggestion reports its take first, once, and waits for it a second at most', async () => {
+	test('a send from a suggestion reports its take first, once, and waits for it a second at most; it is applied once recorded', async () => {
 		const clock = useFakeTimers();
 		try {
 			const session = new FakeSession();
@@ -509,21 +489,32 @@ suite('CopilotNextActionPrediction', () => {
 			const report = new DeferredPromise<void>();
 			session.reportResult = report.p;
 			let sent = false;
-			const sending = bridge.beforeSend({ id: 'r', acceptedChars: 4 })!.then(() => { sent = true; });
-			assert.deepStrictEqual(session.reports, [{ suggestionId: 'r', action: 'taken', acceptedChars: 4 }]);
+			const sending = bridge.beforeSend({ id: 'r' })!.then(() => { sent = true; });
+			assert.deepStrictEqual(session.reports, [{ suggestionId: 'r', action: 'accepted' }]);
 			await clock.tickAsync(ATTRIBUTION_REPORT_TIMEOUT_MS - 1);
 			assert.strictEqual(sent, false);
 			await clock.tickAsync(1);
 			await sending;
 			session.reportResult = Promise.resolve();
-			// A steer the user took to edit was reported taken then: its send doesn't report it again.
-			bridge.report({ suggestionId: 's', action: 'taken' });
+			bridge.report({ suggestionId: 's', action: 'accepted' });
 			assert.strictEqual(bridge.beforeSend({ id: 's' }), undefined);
 			// The runtime gives the next message the take, so a send in between uses it up.
-			bridge.report({ suggestionId: 's2', action: 'taken' });
+			bridge.report({ suggestionId: 's2', action: 'accepted' });
 			assert.strictEqual(bridge.beforeSend(undefined), undefined);
 			await bridge.beforeSend({ id: 's2' });
 			assert.deepStrictEqual(session.reports.map(r => r.suggestionId), ['r', 's', 's2', 's2']);
+			const count = session.reports.length;
+			bridge.sent({ id: 'r' }, 'm1');
+			bridge.messageRecorded('m0');
+			bridge.messageRecorded('m1');
+			bridge.messageRecorded('m2');
+			bridge.sent({ id: 's' }, 'm2');
+			bridge.sent(undefined, 'm3');
+			bridge.messageRecorded('m3');
+			assert.deepStrictEqual(session.reports.slice(count), [
+				{ suggestionId: 'r', action: 'applied', messageId: 'm1' },
+				{ suggestionId: 's', action: 'applied', messageId: 'm2' },
+			]);
 		} finally {
 			clock.restore();
 		}
@@ -548,7 +539,7 @@ suite('CopilotNextActionPrediction', () => {
 		set('q1', PendingMessageKind.Queued, withNextActionSuggestion(undefined, { id: 's' }));
 		set('q2', PendingMessageKind.Steering, withNextActionSuggestion(undefined, { id: 's' }));
 		set('q3', PendingMessageKind.Queued, undefined);
-		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'taken']]);
+		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'accepted']]);
 		assert.strictEqual(bridge.beforeSend({ id: 's' }), undefined);
 	});
 
@@ -581,20 +572,20 @@ suite('CopilotNextActionPrediction', () => {
 		const { bridge, changed } = createBridge(session);
 		const steer = (id: string, revision: number) => changed.fire({ epoch: 1, revision, suggestions: [suggestion(id, { kind: 'steer' })] });
 		steer('s', 1);
-		bridge.report({ suggestionId: 's', action: 'taken' });
+		bridge.report({ suggestionId: 's', action: 'accepted' });
 		// A message queued before the edit goes when the turn ends.
 		await bridge.beforeSend(undefined);
-		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'taken'], ['s', 'dismissed']]);
+		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'accepted'], ['s', 'dismissed']]);
 		assert.strictEqual(bridge.beforeSend(undefined), undefined);
 		// The edited steer's own send keeps it, and an edit the window cleared itself isn't ended again.
 		steer('s2', 2);
-		bridge.report({ suggestionId: 's2', action: 'taken' });
+		bridge.report({ suggestionId: 's2', action: 'accepted' });
 		assert.strictEqual(bridge.beforeSend({ id: 's2' }), undefined);
 		steer('s3', 3);
-		bridge.report({ suggestionId: 's3', action: 'taken' });
+		bridge.report({ suggestionId: 's3', action: 'accepted' });
 		bridge.report({ suggestionId: 's3', action: 'dismissed' });
 		assert.strictEqual(bridge.beforeSend(undefined), undefined);
-		assert.deepStrictEqual(session.reports.slice(2).map(r => [r.suggestionId, r.action]), [['s2', 'taken'], ['s3', 'taken'], ['s3', 'dismissed']]);
+		assert.deepStrictEqual(session.reports.slice(2).map(r => [r.suggestionId, r.action]), [['s2', 'accepted'], ['s3', 'accepted'], ['s3', 'dismissed']]);
 	});
 
 	test('a window without its own grant cannot forward ordinary chat drafts or a reconnect draft', () => {

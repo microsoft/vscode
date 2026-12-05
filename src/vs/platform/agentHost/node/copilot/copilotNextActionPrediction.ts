@@ -46,7 +46,6 @@ export function appliedSteerMessage(text: string): Message {
 	return { text: withoutModelNote(text), origin: { kind: MessageKind.Agent }, _meta: withNextActionPredictionSteer(undefined) };
 }
 
-/** How long a send or an answer waits for the `taken` or `used` report that links it to its suggestion (CLIENTS.md 3.9). */
 export const ATTRIBUTION_REPORT_TIMEOUT_MS = 1000;
 
 /** Each of the user's settings that writes a Next Action Prediction option: its root config key and the option. */
@@ -197,11 +196,11 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private _seq = 0;
 	private _focusedAt: (clientId: string) => number | undefined = () => undefined;
 
-	private readonly _used = new Map<string, Promise<unknown>>();
-	/**
-	 * The suggestion a client last reported `taken`, until the next send: the runtime attributes that message to it, and
-	 * counts any next message as the send of a steer taken to edit.
-	 */
+	private readonly _answeredWith = new Map<string, string>();
+	private readonly _sentFrom = new Map<string, string>();
+	/** The latest `user.message` ids: a send's event can come before its id. */
+	private readonly _recorded: string[] = [];
+	/** The suggestion a client last reported `accepted`: the next send is its, unless sent from another one. */
 	private _taken: { readonly id: string; readonly steer: boolean } | undefined;
 	private readonly _runtimeToAhp = new Map<string, IRequestLink>();
 	private readonly _ahpToRuntime = new Map<string, string>();
@@ -353,19 +352,15 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	report(r: IAgentHostNextActionPredictionReport): void {
-		const requestId = r.requestId !== undefined ? this._ahpToRuntime.get(r.requestId) ?? r.requestId : undefined;
-		const request: NextActionPredictionReportInteractionRequest = {
-			suggestionId: r.suggestionId,
-			action: r.action,
-			...(r.acceptedChars !== undefined ? { acceptedChars: r.acceptedChars } : {}),
-			...(requestId !== undefined && r.action === 'used' ? { requestId } : {}),
-			...(r.reason !== undefined ? { reason: r.reason } : {}),
-			...(r.afterMs !== undefined ? { afterMs: r.afterMs } : {}),
-		};
-		const p = this._reportInteraction(request);
-		if (r.action === 'used' && requestId) {
-			this._used.set(requestId, p);
-		} else if (r.action === 'taken') {
+		if (r.action === 'applied') {
+			const requestId = r.requestId !== undefined ? this._ahpToRuntime.get(r.requestId) ?? r.requestId : undefined;
+			if (requestId) {
+				this._answeredWith.set(requestId, r.suggestionId);
+			}
+			return;
+		}
+		void this._reportInteraction({ suggestionId: r.suggestionId, action: r.action, ...(r.reason !== undefined ? { reason: r.reason } : {}) });
+		if (r.action === 'accepted') {
 			this._taken = { id: r.suggestionId, steer: this._snapshot.suggestions.some(s => s.id === r.suggestionId && s.kind === 'steer') };
 		} else if (r.action === 'dismissed' && r.suggestionId === this._taken?.id) {
 			this._taken = undefined;
@@ -377,13 +372,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			.catch(error => this._logService.trace(`[NAP] report ${request.action} dropped`, error));
 	}
 
-	/**
-	 * Called right before each message the host sends the runtime. For one sent from a suggestion the user took, `taken`
-	 * reaches the runtime first, unless a client reported that take since the last send (a steer taken to edit), and the
-	 * runtime attributes the message to it. A message that isn't from a steer still being edited, such as one queued
-	 * before it, ends that edit first: the runtime would count it as the steer's send. Resolves once reported, or after a
-	 * second; undefined when there is nothing to wait for.
-	 */
+	/** Before a send: `accepted` for its take; a steer still being edited that it isn't from ends first. */
 	beforeSend(take: INextActionSuggestionTake | undefined): Promise<void> | undefined {
 		const taken = this._taken;
 		this._taken = undefined;
@@ -395,17 +384,35 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			reports.push(this._reportInteraction({ suggestionId: taken.id, action: 'dismissed' }));
 		}
 		if (take) {
-			reports.push(this._reportInteraction({ suggestionId: take.id, action: 'taken', ...(take.acceptedChars !== undefined ? { acceptedChars: take.acceptedChars } : {}) }));
+			reports.push(this._reportInteraction({ suggestionId: take.id, action: 'accepted' }));
 		}
 		return reports.length ? raceTimeout(Promise.all(reports), ATTRIBUTION_REPORT_TIMEOUT_MS).then(() => undefined) : undefined;
 	}
 
-	/** Answer handlers await this before returning, so `used` reaches the runtime first; it gives up after a second. */
-	async beforeAnswer(runtimeRequestId: string | undefined): Promise<void> {
-		const p = runtimeRequestId ? this._used.get(runtimeRequestId) : undefined;
-		if (p && runtimeRequestId) {
-			await raceTimeout(p, ATTRIBUTION_REPORT_TIMEOUT_MS);
-			this._used.delete(runtimeRequestId);
+	sent(take: INextActionSuggestionTake | undefined, messageId: string): void {
+		if (take && this._recorded.includes(messageId)) {
+			void this._reportInteraction({ suggestionId: take.id, action: 'applied', messageId });
+		} else if (take) {
+			this._sentFrom.set(messageId, take.id);
+		}
+	}
+
+	messageRecorded(messageId: string | undefined): void {
+		const suggestionId = messageId !== undefined ? this._sentFrom.get(messageId) : undefined;
+		if (suggestionId !== undefined && messageId !== undefined) {
+			this._sentFrom.delete(messageId);
+			void this._reportInteraction({ suggestionId, action: 'applied', messageId });
+		} else if (messageId !== undefined) {
+			this._recorded.push(messageId);
+			this._recorded.splice(0, this._recorded.length - 8);
+		}
+	}
+
+	answerRecorded(runtimeRequestId: string): void {
+		const suggestionId = this._answeredWith.get(runtimeRequestId);
+		if (suggestionId !== undefined) {
+			this._answeredWith.delete(runtimeRequestId);
+			void this._reportInteraction({ suggestionId, action: 'applied', requestId: runtimeRequestId });
 		}
 	}
 

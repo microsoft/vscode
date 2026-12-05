@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../../../../base/common/async.js';
+import { timeout } from '../../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../../base/common/map.js';
@@ -126,7 +126,7 @@ suite('AgentHostNextActionPrediction', () => {
 		test('N3, the steer', () => {
 			const draft = { id: 's' };
 			assert.deepStrictEqual(reportForDraftState(draft, 'shown'), { suggestionId: 's', action: 'shown' });
-			assert.deepStrictEqual(reportForDraftState(draft, 'editing'), { suggestionId: 's', action: 'taken' });
+			assert.deepStrictEqual(reportForDraftState(draft, 'editing'), { suggestionId: 's', action: 'accepted' });
 			assert.strictEqual(reportForDraftState(draft, 'hidden'), undefined);
 			const resolved = (outcome: 'steered' | 'queued' | 'sent' | 'discarded' | 'expired', reason?: string) => reportForDraftResolution({ draft: toDraft(suggestion('s', { kind: 'steer' }), URI.parse('s:/')), outcome, ...(reason ? { reason } : {}) });
 			assert.deepStrictEqual(resolved('discarded', 'escape'), { suggestionId: 's', action: 'dismissed', reason: 'escape' });
@@ -353,7 +353,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(host.presence.at(-1)?.[0]?.draft, 'my unsent text');
 		}));
 
-		test('an answer from the suggestion is linked with used before it completes the request', () => {
+		test('an answer from the suggestion is reported applied before it completes the request', () => {
 			const { resource, connection, reports, suggestions, push, fire } = setup();
 			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
 			const submission = { session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', host: 'chatView', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, owner: NAP_OWNER, acceptedChars: 0 } } as const;
@@ -362,19 +362,18 @@ suite('AgentHostNextActionPrediction', () => {
 			suggestions.submit.fire({ ...submission, requestId: 'unrelated' });
 			suggestions.submit.fire({ ...submission, kind: 'planDecision' });
 			suggestions.submit.fire(submission);
-			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'used', requestId: 'ahp-1' }]);
+			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }]);
 		});
 
-		test('a send from an input the reply was taken into carries its take, whatever it says, with its length only for part of it; one before any take carries none', () => {
+		test('a send from an input the reply was taken into carries its take, whatever it says; one before any take carries none', () => {
 			const { resource, connection, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'queue'), undefined);
 			fire({ state: 'partiallyAccepted', acceptedChars: 4 });
 			suggestions.submit.fire({ session: resource, requestId: 'other-question', text: 'Blue', kind: 'answer', host: 'chatView' });
 			// A queued message is built before the chat service accepts it: from the services' state. The runtime decides.
-			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'run the tests please', 'queue'), { id: 'r', acceptedChars: 4 });
-			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'something else', 'queue'), { id: 'r', acceptedChars: 4 });
-			// A send is accepted first: its submission carries the suggestion. The whole reply taken: a full take, no length.
+			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'run the tests please', 'queue'), { id: 'r' });
+			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'something else', 'queue'), { id: 'r' });
 			fire({ state: 'accepted', acceptedChars: 13 });
 			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'queue'), { id: 'r' });
 			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests', kind: 'send', host: 'chatView', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, owner: NAP_OWNER, acceptedChars: 13 } });
@@ -392,11 +391,10 @@ suite('AgentHostNextActionPrediction', () => {
 			await timeout(0);
 			// The body is the steer's text; the title is the session's own, which the notifier adds.
 			assert.deepStrictEqual(notifications, [{ body: 'text s1' }]);
-			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's1', action: 'notificationSkipped', reason: 'windowFocused' });
 
 			drafts.reportDraftState(draft.id, 'shown', 'chatView');
 			drafts.takeForEditing(draft.id, 'chatView', URI.parse('vscode-chat-input:composer'));
-			assert.deepStrictEqual(reports.slice(-2), [{ suggestionId: 's1', action: 'shown' }, { suggestionId: 's1', action: 'taken' }]);
+			assert.deepStrictEqual(reports.slice(-2), [{ suggestionId: 's1', action: 'shown' }, { suggestionId: 's1', action: 'accepted' }]);
 			// The runtime withdraws an edited steer from every client; here it stays the input's, with its id.
 			push([]);
 			assert.strictEqual(drafts.editingDraft(resource)?.id, draft.id);
@@ -435,28 +433,21 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reloaded.notifications.map(n => n.body), ['text s2']);
 		});
 
-		test('a steer\'s notification reports what the OS did with it, once, and none while NAP\'s notifications are off', async () => {
-			const clicked = new DeferredPromise<boolean>();
-			const { reports, notifications, configuration, activeSessions, resource, push } = setup({ notify: { shown: true, clicked: clicked.p } });
+		test('a steer notifies once, reporting nothing, and not while its session is on screen or NAP\'s notifications are off', async () => {
+			const { reports, notifications, configuration, activeSessions, resource, push } = setup({ notify: { shown: true, clicked: Promise.resolve(true) } });
 			const steer = (id: string) => suggestion(id, { kind: 'steer' });
 			push([steer('s1')]);
 			push([steer('s1')]);
 			await timeout(0);
-			assert.deepStrictEqual(reports, [{ suggestionId: 's1', action: 'notificationShown' }]);
-			clicked.complete(true);
-			await timeout(0);
-			assert.deepStrictEqual(reports.map(r => [r.action, typeof r.afterMs]), [['notificationShown', 'undefined'], ['notificationClicked', 'number']]);
 			// The session is on screen in a focused window.
 			activeSessions.push({ resource, host: 'chatView', windowKind: 'editor', windowFocused: true, inputFocused: false });
 			push([steer('s2')]);
 			await timeout(0);
-			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's2', action: 'notificationSkipped', reason: 'sessionShown' });
 			activeSessions.length = 0;
 			await configuration.setUserConfiguration('chat.nextActionPrediction.notifications.enabled', false);
 			push([steer('s3')]);
 			await timeout(0);
-			assert.strictEqual(notifications.length, 1);
-			assert.strictEqual(reports.length, 3);
+			assert.deepStrictEqual({ notified: notifications.map(n => n.body), reports }, { notified: ['text s1'], reports: [] });
 		});
 
 		test('reports presence for the chats it shows, with the answer box that has focus', async () => {
@@ -505,8 +496,8 @@ suite('AgentHostNextActionPrediction', () => {
 			local.fire({ state: 'accepted' });
 			local.drafts.takeForEditing(local.drafts.getDrafts(remote.resource)[0].id, 'chatView', URI.parse('vscode-chat-input:composer'));
 			assert.deepStrictEqual(hosts.map(host => host.reports.map(r => [r.suggestionId, r.action])), [
-				[['steer', 'notificationSkipped'], ['reply', 'shown']],
-				[['steer', 'notificationSkipped'], ['reply', 'shown'], ['steer', 'taken']],
+				[['reply', 'shown']],
+				[['reply', 'shown'], ['steer', 'accepted']],
 			]);
 			assert.deepStrictEqual(hosts.map(host => registry.attributionFor(host.connection, host.resource, 'edited', 'queue')), [{ id: 'reply' }, undefined]);
 			assert.strictEqual(registry.attributionFor(remote.connection, local.resource, 'edited', 'queue'), undefined);

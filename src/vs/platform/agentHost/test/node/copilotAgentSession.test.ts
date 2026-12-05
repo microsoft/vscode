@@ -19998,18 +19998,18 @@ Use the attached image as context.
 				nextActionPrediction: hub,
 				configureMockSession: value => {
 					(value.rpc as unknown as Record<string, unknown>).nextActionPrediction = {
-						reportInteraction: async (r: { action: string; suggestionId: string; acceptedChars?: number }) => { order.push(`${r.action} ${r.suggestionId} ${r.acceptedChars}`); },
+						reportInteraction: async (r: { action: string; suggestionId: string }) => { order.push(`${r.action} ${r.suggestionId}`); },
 					};
 					const send = value.send.bind(value);
 					value.send = async request => { order.push(`send ${Object.keys(request as object).filter(k => k.startsWith('nextAction')).join()}`); return send(request); };
 				},
 			});
-			await session.send('Run the tests', undefined, 'turn-1', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { id: 'r', acceptedChars: 4 });
+			await session.send('Run the tests', undefined, 'turn-1', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { id: 'r' });
 			await session.sendSteering({ id: 'steer-1', message: { text: 'Only the parser', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's' } } });
 			// The runtime doesn't count a message a person didn't send, so it neither reports nor ends a take.
 			await session.send('Continue', undefined, 'turn-2', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'system', undefined, { id: 'r2' });
 			await session.sendSteering({ id: 'steer-2', message: { text: 'And the lexer', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's2' } } }, undefined, { kind: 'automation', id: 'nightly' });
-			assert.deepStrictEqual(order, ['taken r 4', 'send ', 'taken s undefined', 'send ', 'send ', 'send ']);
+			assert.deepStrictEqual(order, ['accepted r', 'send ', 'accepted s', 'send ', 'send ', 'send ']);
 		});
 
 		test('enabling, disabling and resetting Next Action Prediction updates a live session', async () => {

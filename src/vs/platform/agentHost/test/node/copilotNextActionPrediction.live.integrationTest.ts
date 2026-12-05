@@ -567,15 +567,15 @@ class LiveHost {
 		test('sending the reply through VS Code\'s send path attributes it, and the reports land in NAP\'s outcomes', async () => {
 			const since = host.agent.observer.calls.length;
 			host.service.report(a.chat, { suggestionId: reply.id, action: 'shown' });
-			// The workbench writes the take on the AHP message, the whole reply with no length; the provider reports it right
-			// before it sends the message.
 			await host.send(a.chat, a.context, reply.text, withNextActionSuggestion(undefined, { id: reply.id }));
+			await until('the applied report', () => host.agent.observer.callsOf('reportInteraction', since).some(c => c.params.action === 'applied' && c.outcome), 30_000);
 
-			assert.deepStrictEqual(host.agent.observer.callsOf('reportInteraction', since).map(c => ({ action: c.params.action, id: c.params.suggestionId, chars: c.params.acceptedChars, outcome: c.outcome })), [
-				{ action: 'shown', id: reply.id, chars: undefined, outcome: 'ok' },
-				{ action: 'taken', id: reply.id, chars: undefined, outcome: 'ok' },
+			assert.deepStrictEqual(host.agent.observer.callsOf('reportInteraction', since).map(c => ({ action: c.params.action, id: c.params.suggestionId, messageId: !!c.params.messageId, outcome: c.outcome })), [
+				{ action: 'shown', id: reply.id, messageId: false, outcome: 'ok' },
+				{ action: 'accepted', id: reply.id, messageId: false, outcome: 'ok' },
+				{ action: 'applied', id: reply.id, messageId: true, outcome: 'ok' },
 			]);
-			const taken = host.agent.observer.calls.findIndex(c => c.method === 'nextActionPrediction.reportInteraction' && c.params.action === 'taken');
+			const taken = host.agent.observer.calls.findIndex(c => c.method === 'nextActionPrediction.reportInteraction' && c.params.action === 'accepted');
 			const sent = host.agent.observer.sends.findIndex(s => s.sessionId === a.sdkSessionId && s.prompt === reply.text);
 			assert.ok(taken >= 0 && sent >= 0 && host.agent.observer.sends[sent].afterCalls > taken, 'The take reaches the runtime before the send');
 

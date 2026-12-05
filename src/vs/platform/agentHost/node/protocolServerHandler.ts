@@ -4084,7 +4084,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				if (error || !chat || !content) {
 					return invalid(error?.message ?? 'chat must be a visible Agent Host chat URI');
 				}
-				// Synchronous up to the runtime call, so a `used` is registered before the client's next message.
+				// Synchronous up to the runtime call, so an `applied` answer is registered before the client's next message.
 				nap.report(chat, content.report);
 				return Promise.resolve();
 			}

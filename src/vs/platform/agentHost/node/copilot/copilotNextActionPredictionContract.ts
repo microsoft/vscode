@@ -132,62 +132,31 @@ export interface NextActionPredictionReportInteractionRequest {
 	 */
 	action: NextActionInteractionAction;
 	/**
-	 * For `taken` of a reply, how many characters the user took, all of them when absent.
-	 */
-	acceptedChars?: number;
-	/**
-	 * Required for `used`: the pending request the user answers with it.
+	 * For `applied` to a question or plan, its completed request ID. Mutually exclusive with `messageId`.
 	 */
 	requestId?: string;
 	/**
-	 * Why, for `dismissed` or `notificationSkipped`.
+	 * For `applied` to a message, the ordinary send's message ID. Report after its `user.message` event.
 	 */
-	reason?: NextActionInteractionReason;
+	messageId?: string;
 	/**
-	 * For `notificationClicked` or `notificationDismissed`, milliseconds since it was shown.
+	 * Optional explanation for a dismissal, retained only in private learning.
 	 */
-	afterMs?: number;
+	reason?: string;
 }
 
 /** @experimental */
 export type NextActionInteractionAction =
 	/** The client showed it. */
 	'shown'
-	/** The user took it: a reply into the input (see `acceptedChars`), or a steer to send or edit, which leaves the snapshot until it is sent or dismissed. Report it before sending: the next message the user sends is attributed to it. */
-	| 'taken'
-	/** The user answers the pending request `requestId` with it. Report it before answering: the answer is attributed to it. */
-	| 'used'
-	/** The user dismissed it, or cleared a steer they took; see `reason`. */
+	/** The user copied it into their input; this does not claim it was sent. */
+	| 'accepted'
+	/** The user dismissed it. */
 	| 'dismissed'
-	/** The client showed its notification of a steer. */
-	| 'notificationShown'
-	/** The client did not notify of a steer; see `reason`. */
-	| 'notificationSkipped'
-	/** The user clicked the notification of a steer; see `afterMs`. */
-	| 'notificationClicked'
-	/** The user dismissed the notification of a steer; see `afterMs`. */
-	| 'notificationDismissed';
+	/** The user sent or answered with it. Supply exactly one ordinary messageId or requestId; actual text is recovered from authoritative history, including for a recently ended suggestion. */
+	| 'applied';
 
-/** @experimental */
-export type NextActionInteractionReason =
-	/** `dismissed`: the user pressed Escape. */
-	'escape'
-	/** `dismissed`: it was wrong. */
-	| 'wrong'
-	/** `dismissed`: not now. */
-	| 'not_now'
-	/** `dismissed`: the user already handled it. */
-	| 'already_handled'
-	/** `dismissed`: it was too pushy. */
-	| 'too_pushy'
-	/** `notificationSkipped`: the session is on screen. */
-	| 'sessionShown'
-	/** `notificationSkipped`: the window has focus. */
-	| 'windowFocused'
-	/** `notificationSkipped`: notifications are off. */
-	| 'off';
-
-/** @experimental */
+/** @experimental The state of one of the client's inputs, keyed by connection and `inputId`; debounce updates to about 0.4 s. */
 export interface NextActionPredictionUpdateInputRequest {
 	/**
 	 * The client's name for the input box.

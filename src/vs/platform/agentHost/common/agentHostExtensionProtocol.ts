@@ -188,7 +188,6 @@ export const GitHubEnvironmentChangedNotification = 'vscode/githubEnvironment/ch
 export const NextActionPredictionChangedNotification = 'vscode/nextActionPrediction/changed';
 /** Client → host, under `vscode.nextActionPrediction`: a chat's current snapshot, or null when the runtime doesn't serve it. */
 export const NextActionPredictionGetExtensionMethod = 'vscode/nextActionPrediction/get';
-/** What the user did with a suggestion; `used` is registered before the host processes any later message of the client. */
 export const NextActionPredictionReportExtensionMethod = 'vscode/nextActionPrediction/report';
 /** Where the client's window shows the chats the host serves; the host picks the window that notifies from it. */
 export const NextActionPredictionPresenceExtensionMethod = 'vscode/nextActionPrediction/presence';

@@ -85,11 +85,7 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 
 // ---- nap-seams outcomes → reports (CLIENTS.md 6.6) -------------------------------------------
 
-/**
- * N2, the reply: what the runtime hears of a state change of the input suggestion. A take is reported right before the
- * message sent from it (`taken`), and a question's suggested answer with that answer (`used`). Hidden, superseded and
- * invalidated ones the runtime ended or filters.
- */
+/** A take is reported with its send and an answer with the answer, so only shown and rejected map here. */
 export function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id' | 'state'>): IAgentHostNextActionPredictionReport | undefined {
 	switch (e.state) {
 		case 'shown':
@@ -103,7 +99,7 @@ export function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id'
 
 /** N3, the steer: a state change of its draft row. Taking it into the input to edit is its take. */
 export function reportForDraftState(draft: Pick<IChatDraftRequest, 'id'>, state: 'shown' | 'hidden' | 'editing'): IAgentHostNextActionPredictionReport | undefined {
-	return state === 'hidden' ? undefined : { suggestionId: draft.id, action: state === 'editing' ? 'taken' : 'shown' };
+	return state === 'hidden' ? undefined : { suggestionId: draft.id, action: state === 'editing' ? 'accepted' : 'shown' };
 }
 
 /**
@@ -124,15 +120,6 @@ export function presenceFor(chat: string, active: IActiveChatSession | undefined
 		return { chat, clientFocused: windowFocused, sessionVisible: false, inputFocused: false };
 	}
 	return { chat, clientFocused: active.windowFocused, sessionVisible: true, inputFocused: active.inputFocused };
-}
-
-/**
- * A take of the reply: `acceptedChars` only when the user took part of it (a word-accept that leaves the rest), which the
- * runtime counts as a partial take; a take of the whole reply has none.
- */
-function replyTake(entry: ChatEntry, id: string, acceptedChars: number | undefined): INextActionSuggestionTake {
-	const text = entry.suggestions.find(s => s.id === id)?.text;
-	return { id, ...(acceptedChars !== undefined && text !== undefined && acceptedChars < text.length ? { acceptedChars } : {}) };
 }
 
 // ---- the feeder ---------------------------------------------------------------------------------
@@ -262,8 +249,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			const reply = fromSuggestion ? entry.suggestions.find(x => x.id === fromSuggestion) : undefined;
 			if (s.kind === 'answer' || s.kind === 'planDecision') {
 				if (reply?.answers && reply.answers.requestId === s.requestId && (reply.answers.request === 'exit_plan_mode') === (s.kind === 'planDecision')) {
-					// Before the answer completes the request (`chat/inputCompleted`), so the runtime links the two.
-					this._report(entry, { suggestionId: reply.id, action: 'used', requestId: reply.answers.requestId }, true);
+					// Before the answer completes the request (`chat/inputCompleted`), so the host links the two.
+					this._report(entry, { suggestionId: reply.id, action: 'applied', requestId: reply.answers.requestId }, true);
 				}
 				return;
 			}
@@ -273,7 +260,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			entry.takenReply = undefined;
 			const id = !reply?.answers ? fromSuggestion : undefined;
 			if (id) {
-				this._submissions.push({ entry, resource: s.session, text: s.text, take: replyTake(entry, id, s.fromSuggestion!.acceptedChars), at: Date.now() });
+				this._submissions.push({ entry, resource: s.session, text: s.text, take: { id }, at: Date.now() });
 			}
 		}));
 		this._register(this._drafts.onDidChangeDraftState(({ draft, state }) => {
@@ -572,7 +559,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		// speaks for the chat (CLIENTS.md 3.7, 3.17).
 		if (steer && this._speaksFor(entry) && this._notifiedSteers()[resource.toString()] !== steer.id) {
 			this._setNotifiedSteer(resource, steer.id);
-			void this._notify(entry, resource, steer);
+			void this._notify(resource, steer);
 		}
 	}
 
@@ -606,30 +593,13 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		chatSessionAttentionRegistry.set(NAP_OWNER, resource, waiting ? { icon: Codicon.commentDraft, tooltip: waiting } : undefined);
 	}
 
-	/**
-	 * Raises one notification of a steer, its text as the body under the session's own title, unless NAP's notifications
-	 * are off, and reports what happened: skipped while the session is on screen in a focused window, else what the OS
-	 * did (shown or skipped, then clicked or dismissed).
-	 */
-	private async _notify(entry: ChatEntry, resource: URI, steer: IAgentHostNextActionSuggestion): Promise<void> {
-		if (!this._aiFeaturesEnabled() || this._configurationService.getValue<boolean>(NextActionPredictionNotificationsSettingId) === false) {
-			return;
-		}
-		const report = (action: IAgentHostNextActionPredictionReport['action'], details?: Pick<IAgentHostNextActionPredictionReport, 'reason' | 'afterMs'>) => this._report(entry, { suggestionId: steer.id, action, ...details }, true);
-		if (this._observer.activeSessions.some(a => isEqual(a.resource, resource) && a.windowFocused)) {
-			report('notificationSkipped', { reason: 'sessionShown' });
+	private async _notify(resource: URI, steer: IAgentHostNextActionSuggestion): Promise<void> {
+		if (!this._aiFeaturesEnabled() || this._configurationService.getValue<boolean>(NextActionPredictionNotificationsSettingId) === false
+			|| this._observer.activeSessions.some(a => isEqual(a.resource, resource) && a.windowFocused)) {
 			return;
 		}
 		try {
-			const result = await this._attention.notify(NAP_OWNER, resource, { body: steer.text });
-			if (!result.shown) {
-				report('notificationSkipped', result.reason ? { reason: result.reason } : undefined);
-				return;
-			}
-			report('notificationShown');
-			const shownAt = Date.now();
-			const clicked = await result.clicked;
-			report(clicked ? 'notificationClicked' : 'notificationDismissed', { afterMs: Date.now() - shownAt });
+			await this._attention.notify(NAP_OWNER, resource, { body: steer.text });
 		} catch (error) {
 			this._logService.warn('[NAP] steer notification failed', error);
 		}
@@ -646,7 +616,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		const answers = entry.suggestions.find(s => s.id === id)?.answers;
 		if (!answers && entry.replyId === id && (e.state === 'accepted' || e.state === 'partiallyAccepted')) {
-			entry.takenReply = replyTake(entry, id, e.acceptedChars);
+			entry.takenReply = { id };
 		}
 		const report = reportForSuggestionState({ ...e, id });
 		if (report) {

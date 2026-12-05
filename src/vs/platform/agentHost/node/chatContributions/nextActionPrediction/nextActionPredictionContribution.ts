@@ -75,7 +75,7 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 					const reported = this._context.memento(QueuedTake, observed.channel, action.id);
 					if (!reported.get()) {
 						reported.set(true, undefined);
-						this._nextActionPrediction(observed)?.report(URI.parse(observed.channel), { suggestionId: take.id, action: 'taken', ...(take.acceptedChars !== undefined ? { acceptedChars: take.acceptedChars } : {}) });
+						this._nextActionPrediction(observed)?.report(URI.parse(observed.channel), { suggestionId: take.id, action: 'accepted' });
 					}
 				}
 				return;

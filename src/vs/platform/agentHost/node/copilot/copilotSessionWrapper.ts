@@ -556,6 +556,11 @@ export class CopilotSessionWrapper extends Disposable {
 		return this._onNextActionPredictionChanged ??= Event.map(this._sdkEvent(NextActionPredictionChangedEventType as SessionEventType), e => nextActionPredictionChangedData(e)!);
 	}
 
+	private _onHumanResponseRecorded: Event<SessionEventPayload<'human_response.recorded'>> | undefined;
+	get onHumanResponseRecorded(): Event<SessionEventPayload<'human_response.recorded'>> {
+		return this._onHumanResponseRecorded ??= this._sdkEvent('human_response.recorded');
+	}
+
 	private _sdkEvent<K extends SessionEventType>(eventType: K): Event<SessionEventPayload<K>> {
 		const emitter = this._register(new Emitter<SessionEventPayload<K>>({
 			onDidAddFirstListener: () => this._handledEventTypes.add(eventType),
