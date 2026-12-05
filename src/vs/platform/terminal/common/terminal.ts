@@ -351,7 +351,9 @@ export interface IPtyService {
 	 */
 	getLatency(): Promise<IPtyHostLatencyMeasurement[]>;
 
-	start(id: number): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined>;
+	start(id: number, remoteConnectionId?: number): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined>;
+	/** Hand output consumption to the replay buffer when a remote renderer's connection is disposed. */
+	releaseRemoteConnection(remoteConnectionId: number): Promise<void>;
 	shutdown(id: number, immediate: boolean): Promise<void>;
 	input(id: number, data: string): Promise<void>;
 	sendSignal(id: number, signal: string): Promise<void>;
@@ -363,7 +365,7 @@ export interface IPtyService {
 	setParentWindow(id: number, handle: VSBuffer): Promise<void>;
 	getInitialCwd(id: number): Promise<string>;
 	getCwd(id: number): Promise<string>;
-	acknowledgeDataEvent(id: number, charCount: number): Promise<void>;
+	acknowledgeDataEvent(id: number, charCount: number, remoteConnectionId?: number): Promise<void>;
 	setNextCommandId(id: number, commandLine: string, commandId: string): Promise<void>;
 	setUnicodeVersion(id: number, version: '6' | '11'): Promise<void>;
 	processBinary(id: number, data: string): Promise<void>;
