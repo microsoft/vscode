@@ -24,6 +24,7 @@ interface TouchData {
 	initialTimeStamp: number;
 	initialPageX: number;
 	initialPageY: number;
+	maxTravel: number;
 	rollingTimestamps: number[];
 	rollingPageX: number[];
 	rollingPageY: number[];
@@ -36,6 +37,8 @@ export interface GestureEvent extends MouseEvent {
 	pageX: number;
 	pageY: number;
 	tapCount: number;
+	/** Greatest distance from the start of the touch, in CSS pixels. */
+	maxTravel?: number;
 }
 
 interface Touch {
@@ -166,6 +169,7 @@ export class Gesture extends Disposable {
 				initialTimeStamp: timestamp,
 				initialPageX: touch.pageX,
 				initialPageY: touch.pageY,
+				maxTravel: 0,
 				rollingTimestamps: [timestamp],
 				rollingPageX: [touch.pageX],
 				rollingPageY: [touch.pageY]
@@ -206,6 +210,7 @@ export class Gesture extends Disposable {
 				&& Math.abs(data.initialPageY - data.rollingPageY.at(-1)!) < 30) {
 
 				const evt = this.newGestureEvent(EventType.Tap, data.initialTarget);
+				evt.maxTravel = Math.max(data.maxTravel, Math.hypot(touch.pageX - data.initialPageX, touch.pageY - data.initialPageY));
 				evt.pageX = data.rollingPageX.at(-1)!;
 				evt.pageY = data.rollingPageY.at(-1)!;
 				this.dispatchEvent(evt);
@@ -354,7 +359,9 @@ export class Gesture extends Disposable {
 
 			const data = this.activeTouches[touch.identifier];
 
+			data.maxTravel = Math.max(data.maxTravel, Math.hypot(touch.pageX - data.initialPageX, touch.pageY - data.initialPageY));
 			const evt = this.newGestureEvent(EventType.Change, data.initialTarget);
+			evt.maxTravel = data.maxTravel;
 			evt.translationX = touch.pageX - data.rollingPageX.at(-1)!;
 			evt.translationY = touch.pageY - data.rollingPageY.at(-1)!;
 			evt.pageX = touch.pageX;

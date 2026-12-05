@@ -37,7 +37,8 @@ export interface IPointerHandlerHelper {
 	viewLinesDomNode: HTMLElement;
 	viewLineHitTestProvider: IViewLineHitTestProvider | undefined;
 
-	focusTextArea(): void;
+	focusTextArea(tapTravel?: number): boolean;
+	onTouchScroll(maxTravel: number): void;
 	dispatchTextAreaEvent(event: CustomEvent): void;
 
 	/**

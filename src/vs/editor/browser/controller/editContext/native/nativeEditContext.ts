@@ -282,6 +282,10 @@ export class NativeEditContext extends AbstractEditContext {
 
 	// --- Public methods ---
 
+	public override get inputNodes(): readonly HTMLElement[] {
+		return [this.domNode.domNode, this._imeTextArea.domNode];
+	}
+
 	public override dispose(): void {
 		// Force blue the dom node so can write in pane with no native edit context after disposal
 		this.domNode.domNode.editContext = undefined;

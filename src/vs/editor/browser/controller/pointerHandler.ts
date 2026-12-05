@@ -59,12 +59,15 @@ export class PointerEventHandler extends MouseHandler {
 		}
 
 		event.preventDefault();
-		this.viewHelper.focusTextArea();
+		if (!this.viewHelper.focusTextArea(event.maxTravel ?? 0)) {
+			return;
+		}
 		this._dispatchGesture(event, /*inSelectionMode*/false);
 	}
 
 	private onChange(event: GestureEvent): void {
 		if (this._lastPointerType === 'touch') {
+			this.viewHelper.onTouchScroll(event.maxTravel ?? 0);
 			this._context.viewModel.viewLayout.deltaScrollNow(-event.translationX, -event.translationY);
 		}
 		if (this._lastPointerType === 'pen') {
@@ -116,8 +119,9 @@ class TouchHandler extends MouseHandler {
 
 	private onTap(event: GestureEvent): void {
 		event.preventDefault();
-
-		this.viewHelper.focusTextArea();
+		if (!this.viewHelper.focusTextArea(event.maxTravel ?? 0)) {
+			return;
+		}
 
 		const target = this._createMouseTarget(new EditorMouseEvent(event, false, this.viewHelper.viewDomNode), false);
 
@@ -132,6 +136,7 @@ class TouchHandler extends MouseHandler {
 	}
 
 	private onChange(e: GestureEvent): void {
+		this.viewHelper.onTouchScroll(e.maxTravel ?? 0);
 		this._context.viewModel.viewLayout.deltaScrollNow(-e.translationX, -e.translationY);
 	}
 }
