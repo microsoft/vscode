@@ -60,7 +60,7 @@ When effective (resolved across all channels, MDM first), only a fresh successfu
 
 ## Governance presence and third-party harnesses
 
-`IPolicyData.managedSettingsActive` is `true` when any channel supplies managed governance, independent of which keys VS Code declares. `thirdPartyAgentEnabledValue(harness)` (used by `Claude3PIntegration`/`Codex3PIntegration`) forces those harnesses off when preview features are disabled, governance is active, or `vscode.temporaryAllowLocalHarness` is `false`, because managed settings never reach Claude or Codex. The harness permissions `vscode.temporaryAllowLocalHarness` and `vscode.allowedHarnesses` never count as governance; empty or control-only server responses clear a cached governance flag.
+`IPolicyData.managedSettingsActive` is `true` when any channel supplies managed governance, independent of which keys VS Code declares. `thirdPartyAgentEnabledValue(harness)` (used by `Claude3PIntegration`/`Codex3PIntegration`) forces those harnesses off when preview features are disabled, governance is active, or `vscode.temporaryAllowLocalHarness` is `false`, because managed settings never reach Claude or Codex. Model defaults (`model`, legacy `permissions.model`, and `fusionTier`), harness permissions (`vscode.temporaryAllowLocalHarness` and `vscode.allowedHarnesses`), and organization communication do not count as governance. Other keys, including unknown controls alongside model defaults, retain presence-based governance. This exemption also applies to the custom-terminal policy's shared presence check; it does not change runtime enforcement of any setting.
 
 ### Permitting Claude and Codex: `vscode.allowedHarnesses`
 
@@ -71,7 +71,7 @@ An administrator who accepts that boundary can permit one or both third-party ha
 ```
 
 - The list covers only `claude` and `codex`. Copilot and Local are unaffected.
-- Absent, governance presence disables both, as before. A present list replaces that block: it permits the harnesses it names and denies the others, so `[]` denies both, with or without other managed settings.
+- Absent, governance presence disables both; model defaults alone do not. A present list replaces that block: it permits the harnesses it names and denies the others, so `[]` denies both, with or without other managed settings.
 - A permitted harness is exempt from the presence block only. The callback returns `undefined`, never `true`, so user settings, rollout defaults, editor preferences, and SDK availability still decide whether it is offered, and device policy, account and AI gates, the preview-features restriction, and `vscode.temporaryAllowLocalHarness: false` still deny it.
 - **Permitting a harness does not govern it.** Claude and Codex do not receive or enforce Copilot runtime managed settings (permissions, sandbox, MCP and plugin controls, telemetry). The list records that the administrator accepts this; it does not extend enforcement.
 - IDs are exact lowercase. Entries that are not one of those IDs are ignored instead of invalidating the list, so a list can name a harness that only newer clients know without older clients denying `claude` and `codex`. A list with no recognized entry therefore denies both, like `[]`: `["Claude"]` permits nothing. Duplicates are harmless.
