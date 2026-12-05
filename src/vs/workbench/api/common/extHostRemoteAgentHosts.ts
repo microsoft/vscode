@@ -29,6 +29,9 @@ export class ExtHostRemoteAgentHosts {
 		if (host.connectionToken !== undefined && typeof host.connectionToken !== 'string') {
 			throw new Error('The connection token of a remote agent host must be a string.');
 		}
+		if (host.sharesFileSystem !== undefined && typeof host.sharesFileSystem !== 'boolean') {
+			throw new Error('Whether a remote agent host shares the file system must be a boolean.');
+		}
 
 		const handle = this._handlePool++;
 		this._proxy.$registerRemoteAgentHost(handle, {
@@ -37,6 +40,7 @@ export class ExtHostRemoteAgentHosts {
 			name: host.name.trim(),
 			address: parsed.address,
 			connectionToken: host.connectionToken ?? parsed.connectionToken,
+			...(host.sharesFileSystem ? { sharesFileSystem: true } : {}),
 		});
 		return new Disposable(() => this._proxy.$unregisterRemoteAgentHost(handle));
 	}

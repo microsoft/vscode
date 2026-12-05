@@ -85,6 +85,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 					address: { type: 'string', description: localize('chat.workspaceRemoteAgentHosts.address', "The WebSocket address of the remote agent host (e.g. \"localhost:3000\").") },
 					name: { type: 'string', description: localize('chat.workspaceRemoteAgentHosts.name', "A display name for this remote agent host.") },
 					connectionToken: { type: 'string', description: localize('chat.workspaceRemoteAgentHosts.connectionToken', "An optional connection token for authenticating with the remote agent host.") },
+					sharesFileSystem: { type: 'boolean', description: localize('chat.workspaceRemoteAgentHosts.sharesFileSystem', "Whether the remote agent host runs on this machine and works on its files. Chat then lists only the host's sessions that work in this workspace's folders, and starts new sessions in its folder.") },
 				},
 				required: ['address', 'name'],
 			},

@@ -283,6 +283,11 @@ export type RemoteAgentHostConnection = IRemoteAgentHostWebSocketConnection | IR
 export interface IRemoteAgentHostEntry {
 	readonly name: string;
 	readonly connectionToken?: string;
+	/**
+	 * Whether the host's `file:` resources are on this machine's file system. An editor window then lists only the host's
+	 * sessions that work in its folders, and starts new ones in its folder.
+	 */
+	readonly sharesFileSystem?: boolean;
 	readonly connection: RemoteAgentHostConnection;
 }
 
@@ -412,6 +417,7 @@ export interface IRawRemoteAgentHostEntry {
 	readonly address: string;
 	readonly name: string;
 	readonly connectionToken?: string;
+	readonly sharesFileSystem?: boolean;
 	readonly sshConfigHost?: string;
 	readonly sshHostName?: string;
 	readonly sshUser?: string;
@@ -435,6 +441,7 @@ export function isRawRemoteAgentHostEntry(value: unknown): value is IRawRemoteAg
 	return typeof candidate.address === 'string'
 		&& typeof candidate.name === 'string'
 		&& (candidate.connectionToken === undefined || typeof candidate.connectionToken === 'string')
+		&& (candidate.sharesFileSystem === undefined || typeof candidate.sharesFileSystem === 'boolean')
 		&& (candidate.sshConfigHost === undefined || typeof candidate.sshConfigHost === 'string')
 		&& (candidate.sshHostName === undefined || typeof candidate.sshHostName === 'string')
 		&& (candidate.sshUser === undefined || typeof candidate.sshUser === 'string')
@@ -514,8 +521,13 @@ export const WEBSOCKET_ENTRY_TYPE_CONFIG: IPersistedEntryTypeConfig<IRemoteAgent
 	address: connection => connection.address,
 	toRaw: (entry, connection) => ({
 		address: connection.address, name: entry.name, connectionToken: entry.connectionToken,
+		...(entry.sharesFileSystem !== undefined ? { sharesFileSystem: entry.sharesFileSystem } : {}),
 	}),
-	fromRaw: raw => ({ name: raw.name, connectionToken: raw.connectionToken, connection: { type: RemoteAgentHostEntryType.WebSocket, address: raw.address } }),
+	fromRaw: raw => ({
+		name: raw.name, connectionToken: raw.connectionToken,
+		...(raw.sharesFileSystem !== undefined ? { sharesFileSystem: raw.sharesFileSystem } : {}),
+		connection: { type: RemoteAgentHostEntryType.WebSocket, address: raw.address },
+	}),
 };
 
 export const SSH_ENTRY_TYPE_CONFIG: IPersistedEntryTypeConfig<IRemoteAgentHostSSHConnection> = {
