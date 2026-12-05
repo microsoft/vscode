@@ -3541,6 +3541,65 @@ suite('ChatWidget - acceptInput submission', () => {
 		assert.deepStrictEqual(fixture.acceptedRequests, []);
 	});
 
+	for (const activeRequest of [false, true]) {
+		test(`sends programmatic request attachments independently of the preserved draft (active request: ${activeRequest})`, async () => {
+			const fixture = createSubmissionWidget(undefined, 'Keep this draft');
+			fixture.original.hasActiveRequest.set(activeRequest, undefined);
+			fixture.original.requestInProgress.set(activeRequest, undefined);
+			const draftFile = { kind: 'file' as const, id: 'draft', name: 'draft.ts', value: URI.file('/workspace/draft.ts') };
+			const requestFile = { kind: 'file' as const, id: 'request', name: 'request.ts', value: URI.file('/workspace/request.ts') };
+			fixture.attachments.add(draftFile);
+			let accepted = false;
+
+			await fixture.widget.acceptInput('/act-on-feedback', {
+				preserveInput: true,
+				requestAttachments: [requestFile],
+				onRequestAccepted: () => { accepted = true; },
+			});
+
+			const [, query, options] = fixture.chatService.sendRequest.firstCall.args;
+			assert.deepStrictEqual({
+				accepted,
+				query,
+				requestAttachments: options?.attachedContext,
+				queue: options?.queue,
+				draft: fixture.widget.getInput(),
+				draftAttachments: fixture.attachments.asArray(),
+				inputAcceptArgs: fixture.input.acceptInput.firstCall.args,
+				inputReplacements: fixture.input.setValue.callCount,
+			}, {
+				accepted: true,
+				query: '/act-on-feedback',
+				requestAttachments: [requestFile],
+				queue: activeRequest ? ChatRequestQueueKind.Queued : undefined,
+				draft: 'Keep this draft',
+				draftAttachments: [draftFile],
+				inputAcceptArgs: [false, undefined, true],
+				inputReplacements: 0,
+			});
+		});
+	}
+
+	for (const preserveInput of [false, true]) {
+		test(`only prefills a response's next question when the input was consumed (preserveInput: ${preserveInput})`, async () => {
+			const fixture = createSubmissionWidget(undefined, 'Keep this draft');
+			const complete = new DeferredPromise<void>();
+			const question = 'Which option should I use?';
+			Object.defineProperty(fixture.original.viewModel, 'getItems', {
+				value: () => [{ setVote: () => { }, result: { nextQuestion: { prompt: question } } }],
+			});
+			fixture.chatService.sendRequest.resolves({
+				...fixture.sent,
+				data: { ...fixture.sent.data, responseCompletePromise: complete.p },
+			});
+
+			await fixture.widget.acceptInput('/act-on-feedback', { preserveInput });
+			await complete.complete();
+
+			assert.deepStrictEqual(fixture.input.setValue.getCalls().map(call => call.args), preserveInput ? [] : [[question, false]]);
+		});
+	}
+
 	test('a failed send does not report an accepted request', async () => {
 		const fixture = createSubmissionWidget();
 		fixture.chatService.sendRequest.rejects(new Error('Send failed'));
