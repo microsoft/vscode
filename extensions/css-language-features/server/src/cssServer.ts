@@ -55,7 +55,7 @@ export function startServer(connection: Connection, runtime: RuntimeEnvironment)
 	let workspaceFolders: WorkspaceFolder[];
 	let formatterMaxNumberOfEdits = Number.MAX_VALUE;
 
-	let dataProvidersReady: Promise<any> = Promise.resolve();
+	let dataProvidersReady: Promise<void> = Promise.resolve();
 
 	let diagnosticsSupport: DiagnosticsSupport | undefined;
 
@@ -188,11 +188,16 @@ export function startServer(connection: Connection, runtime: RuntimeEnvironment)
 	}
 
 	function updateDataProviders(dataPaths: string[]) {
-		dataProvidersReady = fetchDataProviders(dataPaths, requestService).then(customDataProviders => {
-			for (const lang in languageServices) {
-				languageServices[lang].setDataProviders(true, customDataProviders);
+		const ready = fetchDataProviders(dataPaths, requestService).then(({ providers, useDefaultDataProvider }) => {
+			if (dataProvidersReady !== ready) {
+				return;
 			}
+			for (const lang in languageServices) {
+				languageServices[lang].setDataProviders(useDefaultDataProvider, providers);
+			}
+			diagnosticsSupport?.requestRefresh();
 		});
+		dataProvidersReady = ready;
 	}
 
 	connection.onCompletion((textDocumentPosition, token) => {
