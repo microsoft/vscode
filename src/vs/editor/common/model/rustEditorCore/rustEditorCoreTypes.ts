@@ -113,6 +113,8 @@ export interface RustTextBufferFactory {
 /** A piece tree; `eol` arguments are 0 (as the text has them), 1 (`\n`) or 2 (`\r\n`). */
 export interface RustTextBuffer {
 	equals(other: RustTextBuffer): boolean;
+	/** Absent in older packages. */
+	guessIndentation?(defaultTabSize: number, defaultInsertSpaces: boolean): { tabSize: number; insertSpaces: boolean };
 	mightContainRTL(): boolean;
 	mightContainUnusualLineTerminators(): boolean;
 	resetMightContainUnusualLineTerminators(): void;

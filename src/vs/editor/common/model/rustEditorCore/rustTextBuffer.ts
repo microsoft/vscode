@@ -58,6 +58,10 @@ export class RustTextBuffer extends Disposable implements ITextBuffer {
 		return this.buffer.mightContainRTL();
 	}
 
+	public guessIndentation(defaultTabSize: number, defaultInsertSpaces: boolean): { tabSize: number; insertSpaces: boolean } | undefined {
+		return this.buffer.guessIndentation?.(defaultTabSize, defaultInsertSpaces);
+	}
+
 	public mightContainUnusualLineTerminators(): boolean {
 		return this.buffer.mightContainUnusualLineTerminators();
 	}

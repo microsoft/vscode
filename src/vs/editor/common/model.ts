@@ -1600,6 +1600,11 @@ export class SearchData {
 export interface ITextBuffer extends IReadonlyTextBuffer, IDisposable {
 	setEOL(newEOL: '\r\n' | '\n'): void;
 	applyEdits(rawOperations: ValidAnnotatedEditOperation[], recordTrimAutoWhitespace: boolean, computeUndoEdits: boolean): ApplyEditsResult;
+	/**
+	 * What `guessIndentation` guesses for this buffer, from a buffer that reads its own lines faster than
+	 * its line getters can; `undefined` to read them through those.
+	 */
+	guessIndentation?(defaultTabSize: number, defaultInsertSpaces: boolean): { tabSize: number; insertSpaces: boolean } | undefined;
 }
 
 /**
