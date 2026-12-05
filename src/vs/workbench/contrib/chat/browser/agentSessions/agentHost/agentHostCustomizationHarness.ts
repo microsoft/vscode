@@ -318,7 +318,7 @@ export function toPluginInventory(inventory: ICustomizationInventory<IAgentPlugi
 				effective: installation.effectiveEnabled ?? installation.managedDesiredEnabled ?? installation.repositoryEnabled ?? installation.enabled ?? false,
 				global: installation.enabled ?? false,
 				...(installation.repositoryEnabled !== undefined ? { workspace: installation.repositoryEnabled } : {}),
-				...(managed ? { lockedReason: localize('agentHost.plugin.managed', "This plugin is managed by your organization.") } : {}),
+				...(managed ? { lockedReason: localize('agentHost.plugin.managed', "This plugin is managed by your organization."), organizationRequiredEnabled: installation.managedDesiredEnabled } : {}),
 			};
 			return {
 				id,

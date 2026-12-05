@@ -52,7 +52,7 @@ suite('AgentHostCustomizationHarness', () => {
 				label: 'policy',
 				scope: 'user',
 				marketplaceId: 'corp',
-				enablement: { effective: true, global: true, lockedReason: 'This plugin is managed by your organization.' },
+				enablement: { effective: true, global: true, lockedReason: 'This plugin is managed by your organization.', organizationRequiredEnabled: true },
 				removable: false,
 			}],
 		});
