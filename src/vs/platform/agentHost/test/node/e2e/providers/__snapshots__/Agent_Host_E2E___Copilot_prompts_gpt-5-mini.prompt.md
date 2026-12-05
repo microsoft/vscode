@@ -857,7 +857,7 @@
     },
     {
       "name": "task",
-      "description": "Custom agent: Launch specialized agents in separate context windows for specific tasks.\n\nAvailable agent types:\n- **explore**: Read-only exploration for multiple independent research threads needing separate context. For autonomous routing, never use it for a single continuous trace; use direct search/view. (Read-only tools, fast, lightweight model)\n\n- **task**: Runs verbose commands such as tests, builds, lints, and installs; returns concise success or full failure output. (All CLI tools, fast, lightweight model)\n\n- **general-purpose**: Full-capability agent for self-contained implementation/debugging needing broad tools/reasoning. (All CLI tools, high-capability model)\n\n- **code-review**: Read-only review of staged/unstaged changes and branch diffs for high-confidence bugs and logic errors.\n\n- **research**: Thorough GitHub and web research with source verification and citations.\n\n- **security-review**: /security-review or vulnerability request: invoke first, even without a diff. (Read-only)",
+      "description": "Custom agent: Launch specialized agents in separate context windows for specific tasks.\n\nAvailable agent types:\n- **explore**: Read-only exploration for multiple independent research threads needing separate context. For autonomous routing, never use it for a single continuous trace; use direct search/view. (Read-only tools, fast, lightweight model)\n\n- **general-purpose**: Full-capability agent for self-contained implementation/debugging needing broad tools/reasoning. (All CLI tools, high-capability model)\n\n- **code-review**: Read-only review of staged/unstaged changes and branch diffs for high-confidence bugs and logic errors.\n\n- **research**: Thorough GitHub and web research with source verification and citations.\n\n- **security-review**: /security-review or vulnerability request: invoke first, even without a diff. (Read-only)",
       "parameters": {
         "type": "object",
         "properties": {
@@ -873,7 +873,6 @@
             "type": "string",
             "enum": [
               "explore",
-              "task",
               "general-purpose",
               "code-review",
               "research",
@@ -1363,6 +1362,24 @@
         },
         "required": [
           "folders"
+        ]
+      },
+      "strict": false,
+      "type": "function"
+    },
+    {
+      "name": "checkout_pr_session",
+      "description": "Check out a GitHub pull request from a local clone of its repository and move this chat there. Use it when the user asks to review, test or work on a pull request in this chat, such as \"help me review https://github.com/owner/repo/pull/123\". Not needed to only read a pull request, which you can do remotely; never check one out yourself with git or gh instead. The host fetches the pull request into a new Git worktree or, when the user chooses, into the clone itself on a new branch, using the clone this chat works in or asking the user which clone to use when there are several. If no local clone is found, tell the user that the repository could not be found locally. Follow the tool confirmation flow; if the user skips it or a question, nothing changes and you continue where you are. When the move is scheduled, make this the final tool call and end the turn; the host moves only this chat and continues the task automatically. Do not poll or repeat the request.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pullRequest": {
+            "type": "string",
+            "description": "The pull request: its URL, such as https://github.com/owner/repo/pull/123, or owner/repo#123."
+          }
+        },
+        "required": [
+          "pullRequest"
         ]
       },
       "strict": false,

@@ -125,8 +125,8 @@ allowBuilds:
   kerberos@2.1.1: true
   koffi@3.2.1: false
   native-is-elevated@0.9.0: true
-  native-keymap@3.4.0: true
-  node-pty@1.2.0-beta.18: true
+  native-keymap@3.5.0: true
+  node-pty@1.2.0-beta.19: true
   protobufjs@7.6.5: false
   ssh2: false
   utf-8-validate@5.0.10: true

@@ -156,6 +156,7 @@ export enum ChatConfiguration {
 	SubagentToolCustomAgents = 'chat.customAgentInSubagent.enabled',
 	SubagentsAllowInvocationsFromSubagents = 'chat.subagents.allowInvocationsFromSubagents',
 	SubagentsShowCreditUsage = 'chat.subagents.showCreditUsage',
+	ModelLogos = 'chat.modelLogos.enabled',
 	ShowCodeBlockProgressAnimation = 'chat.agent.codeBlockProgress',
 	RestoreLastPanelSession = 'chat.restoreLastPanelSession',
 	ExitAfterDelegation = 'chat.exitAfterDelegation',
@@ -172,6 +173,7 @@ export enum ChatConfiguration {
 	WelcomePageAgentsWindowSectionStyle = 'chat.welcomePage.agentsWindowSectionStyle',
 	WelcomePageCardSurface = 'chat.welcomePage.cardSurface',
 	TitleBarOpenInAgentsWindowEnabled = 'chat.titleBar.openInAgentsWindow.enabled',
+	TitleBarOpenInAgentsWindowRevealCurrentSession = 'chat.titleBar.openInAgentsWindow.revealCurrentSession',
 	OpenInAgentsWindowTransferDraft = 'chat.experimental.openInAgentsWindow.transferDraft',
 	AgentsParallelWorkBannerEnabled = 'chat.agentsParallelWorkBanner.enabled',
 	AgentsWindowBannerEnabled = 'chat.agentsWindowBanner.enabled',
@@ -181,7 +183,7 @@ export enum ChatConfiguration {
 	HarnessSwitchFeedbackSurveyEnabled = 'chat.harnessSwitchFeedbackSurvey.enabled',
 
 	ChatCustomizationsStructuredPreviewEnabled = 'chat.customizations.structuredPreview.enabled',
-	ChatCustomizationsLocation = 'chat.customizations.location',
+	ChatCustomizationsShowInChatInput = 'chat.customizations.showInChatInput',
 	ChatCustomizationsToggleStyle = 'chat.experimental.customizations.toggleStyle',
 	ChatCustomizationsPromptMigrationEnabled = 'chat.customizations.promptMigration.enabled',
 	ChatCustomizationsUserDataMigrationEnabled = 'chat.customizations.userDataMigration.enabled',
@@ -212,6 +214,7 @@ export enum ChatConfiguration {
 	BtwTipEnabled = 'chat.btwTip.enabled',
 	AutomateTipEnabled = 'chat.automateTip.enabled',
 	SendInBackgroundTipEnabled = 'chat.sendInBackgroundTip.enabled',
+	ComputerUseTipEnabled = 'chat.computerUseTip.enabled',
 	CopilotCliCommandEnabled = 'chat.copilotCliCommand.enabled',
 
 	IncrementalRendering = 'chat.experimental.incrementalRendering.enabled',
@@ -254,6 +257,14 @@ export const enum WelcomeSignInStyle {
 	GitHubCard = 'githubCard',
 	/** A card at the bottom of the page that sums up what signing in brings in one sentence. */
 	CompactCard = 'compactCard',
+	/** A card at the bottom of the page that leads with the AI models that GitHub Copilot offers, then agents and GitHub. */
+	ModelsCard = 'modelsCard',
+	/** Like {@link GitHubCard}, but its GitHub Copilot benefit names the AI models that GitHub Copilot offers. */
+	GitHubModelsCard = 'githubModelsCard',
+	/** Like {@link CopilotCard}, but it names the AI models that GitHub Copilot offers instead of its free features. */
+	CopilotModelsCard = 'copilotModelsCard',
+	/** Like {@link CompactCard}, but its sentence names the AI models that GitHub Copilot offers. */
+	CompactModelsCard = 'compactModelsCard',
 }
 
 /** Reads the sign-in style, falling back to the setting's default, {@link WelcomeSignInStyle.Button}. */
@@ -263,6 +274,10 @@ export function getWelcomeSignInStyle(configurationService: IConfigurationServic
 		case WelcomeSignInStyle.CopilotCard:
 		case WelcomeSignInStyle.GitHubCard:
 		case WelcomeSignInStyle.CompactCard:
+		case WelcomeSignInStyle.ModelsCard:
+		case WelcomeSignInStyle.GitHubModelsCard:
+		case WelcomeSignInStyle.CopilotModelsCard:
+		case WelcomeSignInStyle.CompactModelsCard:
 			return style;
 		default:
 			return WelcomeSignInStyle.Button;
@@ -884,6 +899,8 @@ export const AGENTS_LAUNCHER_COMMAND_METADATA: ICommandMetadata = {
 };
 /** Attaches a screenshot of the window of another app to chat. Desktop only; its keybinding can be made system-wide. */
 export const ATTACH_APP_WINDOW_SCREENSHOT_COMMAND_ID = 'workbench.action.chat.attachAppWindowScreenshot';
+/** Turns Computer Use on for Copilot on the local Agent Host, as `/computer on` does. */
+export const TURN_ON_COMPUTER_USE_COMMAND_ID = 'workbench.action.chat.turnOnComputerUse';
 export { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY } from '../../../../platform/chat/common/agentsWindowInvitation.js';
 export const OPEN_AGENTS_WINDOW_PRECONDITION = ContextKeyExpr.and(
 	ChatEntitlementContextKeys.Setup.hidden.negate(),

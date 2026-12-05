@@ -190,15 +190,15 @@ suite('SettingsTree Agents Window density', () => {
 	});
 });
 
-suite('SettingsTree Agents mode presentation', () => {
+suite('SettingsTree Agents window presentation', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const registry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
 	const configurationNode: IConfigurationNode = {
-		id: 'agentsModePresentationTest',
+		id: 'agentsWindowPresentationTest',
 		properties: {
-			'test.agentsModePresentation': { type: 'boolean', default: true, agentsMode: { default: false }, agentsWindow: { readOnly: true } },
+			'test.agentsWindowReadOnly': { type: 'boolean', default: true, agentsWindow: { readOnly: true } },
 			'test.agentsOnly': { type: 'boolean', default: true, agentsWindow: { default: false, readOnly: true } },
-			'test.agentsModeReadOnly': { type: 'boolean', default: true, agentsMode: { readOnly: true } },
+			'test.ordinary': { type: 'boolean', default: true },
 		},
 	};
 	suiteSetup(() => registry.registerConfiguration(configurationNode));
@@ -206,13 +206,8 @@ suite('SettingsTree Agents mode presentation', () => {
 
 	function createModel(isSessionsWindow = false) {
 		const configuration = new class extends TestConfigurationService {
-			// Like the Agents configuration service, which ignores the user's value of a read-only setting
-			readonly lockedValues = new Map<string, unknown>();
 			isSettingAppliedForAllProfiles(): boolean { return false; }
-			override inspect<T>(key: string, overrides?: IConfigurationOverrides): IConfigurationValue<T> {
-				return this.lockedValues.has(key) ? { value: this.lockedValues.get(key) as T, defaultValue: this.lockedValues.get(key) as T } : super.inspect<T>(key, overrides);
-			}
-		}({ 'test.agentsModePresentation': true, 'test.agentsOnly': true, 'test.agentsModeReadOnly': true });
+		}({ 'test.agentsWindowReadOnly': true, 'test.agentsOnly': true, 'test.ordinary': true });
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IWorkbenchConfigurationService, configuration);
@@ -242,29 +237,13 @@ suite('SettingsTree Agents mode presentation', () => {
 				tagged: element.matchesAllTags(new Set([AGENTS_WINDOW_SETTING_TAG])),
 			};
 		});
-		return { viewState, read, lockedValues: configuration.lockedValues };
+		return read;
 	}
 
-	test('opts in to Agents mode metadata without applying Agents window read-only exclusions, then restores editor presentation', () => {
-		const { viewState, read, lockedValues } = createModel();
-		const initial = read();
-		viewState.isAgentsMode = true;
-		lockedValues.set('test.agentsModeReadOnly', { locked: true });
-		const active = read();
-		viewState.isAgentsMode = false;
-		lockedValues.clear();
+	test('presents Agents window metadata only in the Agents window', () => {
 		const editable = { value: true, scopeValue: true, configured: true, readOnly: false, tagged: false };
-		assert.deepStrictEqual({ initial, active, restored: read() }, {
-			initial: [editable, editable, editable],
-			active: [{ ...editable, tagged: true }, editable, { value: { locked: true }, scopeValue: { locked: true }, configured: false, readOnly: true, tagged: true }],
-			restored: [editable, editable, editable],
-		});
-	});
-
-	test('preserves Agents window metadata even when Agents mode presentation is requested', () => {
-		const { viewState, read } = createModel(true);
-		viewState.isAgentsMode = true;
-		assert.deepStrictEqual(read(), [
+		assert.deepStrictEqual(createModel()(), [editable, editable, editable]);
+		assert.deepStrictEqual(createModel(true)(), [
 			{ value: true, scopeValue: true, configured: false, readOnly: true, tagged: true },
 			{ value: true, scopeValue: true, configured: false, readOnly: true, tagged: true },
 			{ value: true, scopeValue: true, configured: true, readOnly: false, tagged: false },

@@ -1196,8 +1196,23 @@ export class NotebookCellList extends WorkbenchList<CellViewModel> implements ID
 		return null;
 	}
 
+	declare private _onDidFocusWebview: Emitter<void> | undefined;
+	declare private _onDidFocus: Event<void> | undefined;
+
+	override get onDidFocus(): Event<void> {
+		if (!this._onDidFocus) {
+			this._onDidFocusWebview = this.disposables.add(new Emitter<void>());
+			this._onDidFocus = Event.any(super.onDidFocus, this._onDidFocusWebview.event);
+		}
+		return this._onDidFocus;
+	}
+
 	focusView() {
 		this.view.domNode.focus();
+	}
+
+	notifyWebviewFocused(): void {
+		this._onDidFocusWebview?.fire();
 	}
 
 	triggerScrollFromMouseWheelEvent(browserEvent: IMouseWheelEvent) {

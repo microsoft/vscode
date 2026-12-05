@@ -47,6 +47,7 @@ import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { IWorkspaceFolderRepositories } from '../workspaceFolderRepositories.js';
 import { SessionsInScope } from '../sessionScope.js';
 import { SessionsWindowScopeController } from './sessionsWindowScopeController.js';
+import { SessionsWindowChats } from './sessionsWindowChats.js';
 import { getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
@@ -88,8 +89,6 @@ import { ISessionsListUndoService } from '../sessionsListUndoService.js';
 import { SessionsInboxScope } from './sessionsInboxScope.js';
 import { readPaneSessions } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
-import { ChatCustomizationsLocation, resolveChatCustomizationsLocation } from '../../../chat/common/customizationsLocation.js';
-import { ChatConfiguration } from '../../../chat/common/constants.js';
 
 const $ = DOM.$;
 export const SessionsViewId = 'sessions.workbench.view.sessionsView';
@@ -242,12 +241,11 @@ const SESSIONS_SECTION_MIN_HEIGHT = 120;
 const SESSIONS_HEADER_ELLIPSIS_MIN_WIDTH = 8;
 export type CustomizationsPresentation = 'hidden' | 'control' | 'treatment';
 
-export function getCustomizationsPresentation(phoneLayout: boolean, aiEnabled: boolean, aiHidden: boolean, navigationIncludesCustomizations: boolean, location: ChatCustomizationsLocation = 'auto'): CustomizationsPresentation {
+export function getCustomizationsPresentation(phoneLayout: boolean, aiEnabled: boolean, aiHidden: boolean, navigationIncludesCustomizations: boolean): CustomizationsPresentation {
 	if (phoneLayout || !aiEnabled || aiHidden) {
 		return 'hidden';
 	}
-	const resolved = resolveChatCustomizationsLocation(location, true, navigationIncludesCustomizations);
-	return resolved === 'sidebar' ? 'control' : resolved === 'sessionsHeader' ? 'treatment' : 'hidden';
+	return navigationIncludesCustomizations ? 'treatment' : 'control';
 }
 
 /** The Toggle Inbox action, which the view's title shows. */
@@ -363,10 +361,8 @@ export const SessionsViewFocusedContext = ContextKeyExpr.or(FocusedViewContext.i
 
 export const SessionsViewGroupingContext = new RawContextKey<string>('sessionsViewPane.grouping', SessionsGrouping.Workspace);
 export const SessionsViewSortingContext = new RawContextKey<string>('sessionsViewPane.sorting', SessionsSorting.Created);
-/** Whether the Chat view shows the shared sessions list, whose actions contribute to the title of the Chat view. */
-export const ChatViewSessionsListContext = new RawContextKey<boolean>('chatViewSessionsList', false);
 /** The `when` of the actions of the shared sessions list in the title of the Chat view. */
-export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatViewSessionsListContext, ChatContextKeys.enabled, ChatContextKeys.agentSessionsViewerVisible)!;
+export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatContextKeys.chatViewSessionsListTitle)!;
 export const SessionsViewCompactContext = new RawContextKey<boolean>('sessionsViewPane.compact', false);
 /** Whether Group by Workspace lists the custom groups and the workspaces under headers of their own, as the user chose. */
 export const SessionsViewSeparateGroupsAndWorkspacesContext = new RawContextKey<boolean>('sessionsViewPane.separateGroupsAndWorkspaces', DEFAULT_SEPARATE_GROUPS_AND_WORKSPACES);
@@ -528,7 +524,6 @@ export class SessionsView extends ViewPane {
 	private readonly customizationsNavigationState: CustomizationsNavigationState;
 	private customizationsPresentation: CustomizationsPresentation = 'hidden';
 	private navigationShortcutsVisible = false;
-	private readonly customizationsLocation: IObservable<ChatCustomizationsLocation>;
 	private currentGrouping: SessionsGrouping | undefined;
 	private currentSorting: SessionsSorting = SessionsSorting.Created;
 	private currentInboxSorting: SessionsSorting = SessionsSorting.Updated;
@@ -569,6 +564,7 @@ export class SessionsView extends ViewPane {
 	private readonly quickChatsInTimeGrouping: boolean;
 	private readonly scoped: IObservable<boolean> | undefined;
 	private readonly windowScope: SessionsWindowScopeController;
+	private readonly windowChats: SessionsWindowChats;
 
 	constructor(
 		options: ISessionsViewOptions,
@@ -608,10 +604,10 @@ export class SessionsView extends ViewPane {
 		this.hideCustomizations = options.showCustomizations === false;
 		this.scoped = options.scoped;
 		this.windowScope = this._register(instantiationService.createInstance(SessionsWindowScopeController));
+		this.windowChats = this._register(instantiationService.createInstance(SessionsWindowChats));
 		this._mainWindowHost = getMainWindowHost(sessionHostService);
 		this.separateNavigation = observableConfigValue(SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING, false, configurationService);
 		this.customizationsAtBottom = observableConfigValue(SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, false, configurationService);
-		this.customizationsLocation = observableConfigValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation, 'auto', configurationService);
 		this.customizationsNavigationState = this._register(instantiationService.createInstance(CustomizationsNavigationState, this.customizationsNavigationVisible));
 		this.sessionsListRearrangeContext = SessionsListRearrangeContext.bindTo(this.scopedContextKeyService);
 		InSessionsViewContext.bindTo(this.scopedContextKeyService).set(true);
@@ -704,6 +700,8 @@ export class SessionsView extends ViewPane {
 			() => this.sessionsManagementService.getSessions(),
 			this.sessionsManagementService.onDidChangeSessions,
 			this.uriIdentityService.extUri,
+			repositories.workspaceFile,
+			repositories.previousWorkspaceFiles,
 		);
 		const sessionScope = scope.sessionIds;
 		const pendingSessionScope = derived(this, reader => {
@@ -792,6 +790,7 @@ export class SessionsView extends ViewPane {
 			pendingSessionScope,
 			scopeBar: scopePickFixed,
 			scopePickFixed,
+			windowChats: this.windowChats.state,
 			inboxScopeBar,
 			findWidgetContainer,
 			quickChatsInTimeGrouping: this.quickChatsInTimeGrouping,
@@ -1099,14 +1098,13 @@ export class SessionsView extends ViewPane {
 		const navigation = this.separateNavigation.read(reader);
 		const navigationIncludesCustomizations = navigation && !this.customizationsAtBottom.read(reader);
 		this.updateCustomizationsPresentation(
-			this.hideCustomizations ? 'hidden' : getCustomizationsPresentation(phone, enabled, hidden, navigationIncludesCustomizations, this.customizationsLocation.read(reader)),
+			this.hideCustomizations ? 'hidden' : getCustomizationsPresentation(phone, enabled, hidden, navigationIncludesCustomizations),
 			navigation && !phone && enabled && !hidden,
 		);
 	}
 
 	private updateCustomizationsPresentation(presentation: CustomizationsPresentation, navigationShortcutsVisible = presentation === 'treatment'): void {
-		const compact = this.configurationService.getValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation) === 'sidebar';
-		if (this.customizationsPresentation === presentation && this.navigationShortcutsVisible === navigationShortcutsVisible && (presentation !== 'control' || this._customizationsWidget?.compact === compact)) {
+		if (this.customizationsPresentation === presentation && this.navigationShortcutsVisible === navigationShortcutsVisible) {
 			return;
 		}
 
@@ -1177,7 +1175,6 @@ export class SessionsView extends ViewPane {
 		store.add(toDisposable(() => customizationsSection.remove()));
 		const customizationsSizeChange = store.add(new Emitter<void>());
 		const customizationsWidget = this._customizationsWidget = store.add(this.instantiationService.createInstance(AICustomizationShortcutsWidget, customizationsSection, {
-			compact: this.configurationService.getValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation) === 'sidebar',
 			onDidChangeLayout: () => {
 				customizationsSizeChange.fire();
 				this.layoutSidebarSplitView();

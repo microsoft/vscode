@@ -35,12 +35,7 @@ export function getPromptSlashCommandFilterText(name: string): string | undefine
 	const skillName = name.slice(skillStart);
 	const wordSuffixes = [...skillName.matchAll(/-(?=[^-])/g)].map(match => `/${skillName.slice(match.index + 1)}`);
 
-	// Word suffixes go before the commands so that a later word of the name ranks like
-	// the start of a command, in the room the commands leave. When there is no room
-	// even for the shortest suffix, the commands are cut: they keep at least half of the
-	// window, and their start up to the first word of the skill, or only their plugin
-	// prefix when that leaves no room for the last word, so that a long command stays
-	// matchable by its plugin prefix, and the suffixes share the rest.
+	// Keep the command first to favor its prefix, while reserving room for suffixes in the scorer's window.
 	const room = maxPromptSlashCommandFilterTextLength - commands.length;
 	const lastSuffixLength = wordSuffixes.length ? wordSuffixes[wordSuffixes.length - 1].length + 1 : 0;
 	const roomAfter = (commandStartLength: number) => maxPromptSlashCommandFilterTextLength - Math.max(commandStartLength, maxPromptSlashCommandFilterTextLength / 2);
@@ -50,7 +45,9 @@ export function getPromptSlashCommandFilterText(name: string): string | undefine
 		? room
 		: Math.max(roomAfter(commandStartLength), minPromptSlashCommandAliasLength + 1);
 	const suffixes = fitPromptSlashCommandAliases(wordSuffixes, budget);
-	return displayCommand || suffixes.length ? [...suffixes, commands].join(' ') : undefined;
+	const suffixText = suffixes.join(' ');
+	const commandsLength = suffixText ? maxPromptSlashCommandFilterTextLength - suffixText.length - 1 : commands.length;
+	return displayCommand || suffixes.length ? [commands.slice(0, commandsLength), suffixText].filter(Boolean).join(' ') : undefined;
 }
 
 /**

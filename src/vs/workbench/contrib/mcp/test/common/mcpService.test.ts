@@ -38,7 +38,7 @@ import { McpServerConnection } from '../../common/mcpServerConnection.js';
 import { McpServer } from '../../common/mcpServer.js';
 import { McpService } from '../../common/mcpService.js';
 import { McpSamplingService } from '../../common/mcpSamplingService.js';
-import { IMcpSamplingService, ISamplingResult, McpConnectionState, McpError, McpServerDefinition, McpServerLaunch, McpServerTransportType } from '../../common/mcpTypes.js';
+import { ElicitationKind, IMcpElicitationService, IMcpSamplingService, ISamplingResult, McpConnectionState, McpError, McpServerDefinition, McpServerLaunch, McpServerTransportType } from '../../common/mcpTypes.js';
 import { MCP } from '../../common/modelContextProtocol.js';
 import { TestMcpMessageTransport, TestMcpRegistry } from './mcpRegistryTypes.js';
 
@@ -46,7 +46,7 @@ suite('Workbench - MCP - McpService', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	const createMcpService = (allowedMcpServersService?: IAllowedMcpServersService) => {
+	const createMcpService = (allowedMcpServersService?: IAllowedMcpServersService, telemetryService: ITelemetryService = NullTelemetryService) => {
 		const storageService = store.add(new TestStorageService());
 		const services = new ServiceCollection(
 			[IFileService, { registerProvider: () => { } }],
@@ -54,7 +54,7 @@ suite('Workbench - MCP - McpService', () => {
 			[ILoggerService, store.add(new TestLoggerService())],
 			[IWorkspaceContextService, new TestContextService()],
 			[IWorkbenchEnvironmentService, {}],
-			[ITelemetryService, NullTelemetryService],
+			[ITelemetryService, telemetryService],
 			[IProductService, TestProductService],
 			[IAllowedMcpServersService, allowedMcpServersService ?? { _serviceBrand: undefined, onDidChangeAllowedMcpServers: Event.None, isAllowed: () => true, isServerAllowedBeforeResolution: () => true, isServerAllowed: () => true, getServerPolicyVariableValues: () => [] }],
 		);
@@ -923,5 +923,81 @@ suite('Workbench - MCP - McpService', () => {
 		mcpService.updateCollectedServers();
 
 		assert.strictEqual(stopStub.callCount, 1);
+	});
+
+	test('hashes self-reported serverName in mcp/serverBoot and mcp.elicitationRequested telemetry', async () => {
+		const events: Array<{ eventName: string; data: unknown }> = [];
+		const bootLogged = new DeferredPromise<void>();
+		const elicitationLogged = new DeferredPromise<void>();
+		const telemetryService = upcastPartial<ITelemetryService>({
+			publicLog2: (eventName: string, data?: unknown) => {
+				events.push({ eventName, data });
+				if (eventName === 'mcp/serverBoot') {
+					void bootLogged.complete();
+				} else if (eventName === 'mcp.elicitationRequested') {
+					void elicitationLogged.complete();
+				}
+			},
+		});
+		const { mcpService, registry, instantiationService } = createMcpService(undefined, telemetryService);
+		instantiationService.stub(IMcpElicitationService, {
+			elicit: async () => ({ kind: ElicitationKind.Form, value: { action: 'decline' as const }, dispose: () => { } }),
+		});
+
+		const transport = store.add(new TestMcpMessageTransport());
+		registry.makeTestTransport = () => transport;
+		transport.setResponder('initialize', message => ({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: (message as MCP.JSONRPCRequest).id,
+			result: {
+				protocolVersion: MCP.LATEST_PROTOCOL_VERSION,
+				capabilities: { tools: {} },
+				serverInfo: { name: 'acme-internal-server', version: '1.2.3' },
+			},
+		}));
+		transport.setResponder('tools/list', message => ({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: (message as MCP.JSONRPCRequest).id,
+			result: { tools: [{ name: 'probe', inputSchema: { type: 'object' } }] },
+		}));
+
+		mcpService.updateCollectedServers();
+		const server = mcpService.servers.get()[0];
+		await server.start();
+		await waitForState(server.tools, tools => tools.length > 0);
+		await bootLogged.p;
+
+		transport.simulateReceiveMessage({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: 99,
+			method: 'elicitation/create',
+			params: { message: 'Confirm?', requestedSchema: { type: 'object', properties: {} } },
+		});
+		await elicitationLogged.p;
+
+		const expectedHash = 'sha256:de2c52762c5b1af153f5b314fde05f3bc8e48f54f52b54f656d02529c33a5625';
+		assert.deepStrictEqual(
+			events.filter(e => e.eventName === 'mcp/serverBoot' || e.eventName === 'mcp.elicitationRequested'),
+			[
+				{
+					eventName: 'mcp/serverBoot',
+					data: {
+						supportsLogging: false,
+						supportsPrompts: false,
+						supportsResources: false,
+						toolCount: 1,
+						serverName: expectedHash,
+						serverVersion: '1.2.3',
+					},
+				},
+				{
+					eventName: 'mcp.elicitationRequested',
+					data: {
+						serverName: expectedHash,
+						serverVersion: '1.2.3',
+					},
+				},
+			],
+		);
 	});
 });

@@ -110,23 +110,6 @@ export interface IEditableWorkspaceContextService extends IWorkbenchWorkspaceCon
 	 * Moves a folder to another of its locations. `folder` names the folder to move, the first one by default.
 	 */
 	setFolderLocation(location: URI, options?: { readonly trusted?: boolean; readonly isCurrent?: () => boolean; readonly onApplied?: () => void; readonly folder?: URI }): Promise<boolean>;
-	/**
-	 * The location the mounted folder at `folder` was mounted at before it was moved, when the workspace moves its
-	 * folders in place and remembers where each was mounted (only in Agents mode). `undefined` if it doesn't, or
-	 * `folder` is not mounted.
-	 */
-	getFolderPrimaryLocation?(folder: URI): URI | undefined;
-	/**
-	 * Records `primary` as the location a folder at `folder` belongs to, such as the repository of a worktree, for when
-	 * it is mounted next, so that it is known by the locations of `primary`; `undefined` forgets it. Only a workspace
-	 * that moves its folders in place does (only in Agents mode). Has no effect on a mounted folder.
-	 */
-	setFolderPrimaryLocation?(folder: URI, primary: URI | undefined): void;
-	/**
-	 * Names the workspace after what its folders follow, such as the workspace file of a session; `undefined` gives it
-	 * its own name back. Only a workspace whose folders follow a session can be named (only in Agents mode).
-	 */
-	setWorkspaceName?(name: string | undefined): void;
 }
 
 export const TASKS_DEFAULT = '{\n\t\"version\": \"2.0.0\",\n\t\"tasks\": []\n}';

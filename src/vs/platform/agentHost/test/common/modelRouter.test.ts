@@ -130,8 +130,9 @@ suite('modelRouter', () => {
 			}, {
 				oneGuidedRoute: [],
 				oneGuidedRouteWithoutWhen: [],
-				oneRoute: ['A router has 2 to 10 routes; this one has 1.'],
-				oneRouteWithoutWhen: ['A router has 2 to 10 routes; this one has 1.'],
+				// One route is enough, with guidance or without.
+				oneRoute: [],
+				oneRouteWithoutWhen: [],
 				sameName: ['The name `one` is already route 1\'s; each name belongs to one route.'],
 				sameModel: ['`a` is already in route 1; each model belongs to one route, unless the routes have a `name`.'],
 				badName: ['Route 1\'s `name` is lowercase letters, digits and single hyphens, like `bug-fix`.'],
@@ -183,11 +184,12 @@ suite('modelRouter', () => {
 				byteOrderMark: withModelRouterSwitching('\uFEFFswitching: first-turn\nroutes: []\n', 'auto'),
 				read: parseModelRouter(withModelRouterSwitching(valid, 'auto'), 'daily-driver.model-router.yaml').router?.switching,
 			}, {
-				added: '# My routes\ndescription: d\nswitching: auto\nroutes:\n  - model: a\n',
-				changed: 'switching: auto # stay put\r\nroutes: []\r\n',
+				added: '# My routes\ndescription: d\nswitching: true\nroutes:\n  - model: a\n',
+				changed: 'switching: true # stay put\r\nroutes: []\r\n',
+				// The earlier word for `false` already says so.
 				unchanged: withKey,
-				quotedKey: '"switching": auto\n"routes": []\n',
-				byteOrderMark: '\uFEFFswitching: auto\nroutes: []\n',
+				quotedKey: '"switching": true\n"routes": []\n',
+				byteOrderMark: '\uFEFFswitching: true\nroutes: []\n',
 				read: 'auto',
 			});
 		});
@@ -306,12 +308,15 @@ suite('modelRouter', () => {
 			assert.deepStrictEqual(errors(valid.replace('version: 1', 'version: 2')), ['Unsupported version `2`. This version of VS Code reads version 1.']);
 			assert.deepStrictEqual(errors(valid, 'Daily Driver.model-router.yaml'), ['The name must be lowercase letters, digits and single hyphens, like `daily-driver`.']);
 			assert.deepStrictEqual(errors(valid.replace(/^description: .*\n/m, '')), ['Add a `description`; it is shown in the model picker.']);
-			assert.deepStrictEqual(errors(withRoutes('  - model: a\n    when: A.')), ['A router has 2 to 10 routes; this one has 1.']);
+			assert.deepStrictEqual(errors('version: 1\ndescription: Test.\nroutes: []\n'), ['A router has 1 to 10 routes; this one has 0.']);
 			assert.deepStrictEqual(errors(withRoutes(`${twoRoutes}\n  - model: [c, A]\n    when: C.`)), ['`A` is already in route 1; each model belongs to one route, unless the routes have a `name`.']);
 			assert.deepStrictEqual(errors(withRoutes('  - model: a\n  - model: b\n    when: B.')), ['Route 1 needs `when`: when to use this model.']);
 			assert.deepStrictEqual(errors(withRoutes('  - model: a b\n    when: A.\n  - model: b\n    when: B.')), ['Route 1 needs `model`: a model id like `claude-haiku-5.5` or `anthropic/claude-haiku-4-5`, or a list of them in preference order.']);
 			assert.deepStrictEqual(errors(`effort: auto\n${withRoutes('  - model: a\n    when: A.\n    effort: auto\n  - model: b\n    when: B.')}`), ['Route 1\'s `effort` is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`.']);
-			assert.deepStrictEqual(errors(`switching: sometimes\n${withRoutes(twoRoutes)}`), ['`switching` is `auto` or `first-turn`.']);
+			assert.deepStrictEqual(errors(`switching: sometimes\n${withRoutes(twoRoutes)}`), ['`switching` is `true` or `false`.']);
+			// `auto` and `first-turn` are the earlier words for `true` and `false`, and a missing key is `false`.
+			const read = (line: string) => parseModelRouter(`${line}${withRoutes(twoRoutes)}`, 'r.model-router.yaml').router?.switching;
+			assert.deepStrictEqual(['switching: true\n', 'switching: "True"\n', 'switching: auto\n', 'switching: false\n', 'switching: first-turn\n', ''].map(read), ['auto', 'auto', 'auto', 'first-turn', 'first-turn', 'first-turn']);
 		});
 
 		test('warns about unknown and reserved keys but still loads', () => {

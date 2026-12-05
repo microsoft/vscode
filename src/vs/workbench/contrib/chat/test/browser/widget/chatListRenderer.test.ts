@@ -2958,6 +2958,32 @@ suite('ChatListRenderer', () => {
 		});
 	});
 
+	test('sticky progress updates its status once when response parts arrive together', async () => {
+		const { model, request, container, renderer } = createPersistentProgressRenderer();
+		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
+		let measurements = 0;
+		renderer.setWorkingProgressContainer(sticky, () => {
+			measurements++;
+			return true;
+		});
+		const read = () => ({ measurements, label: sticky.querySelector('.chat-working-progress .progress-step')?.textContent });
+		measurements = 0;
+
+		for (let i = 1; i <= 20; i++) {
+			model.acceptResponseProgress(request, { kind: 'progressMessage', content: new MarkdownString(`Step ${i}`) });
+		}
+		const whileArriving = read();
+		await timeout(0);
+		const settled = read();
+		request.response!.complete();
+
+		assert.deepStrictEqual({ whileArriving, settled, copiesAfterCompletion: sticky.querySelectorAll('.chat-working-progress').length }, {
+			whileArriving: { measurements: 0, label: 'Working' },
+			settled: { measurements: 1, label: 'Step 20' },
+			copiesAfterCompletion: 0,
+		});
+	});
+
 	test('sticky progress replaces a stale anchor when a hidden completed turn resumes', async () => {
 		const { request, container, renderer, template, node } = createPersistentProgressRenderer();
 		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
@@ -10142,7 +10168,7 @@ suite('ChatListRenderer', () => {
 			}
 			assert.deepStrictEqual(snapshots, [false, true, false].map(enabled => ({
 				pixelSpinners: type === 'terminal' || !enabled ? 1 : 0,
-				terminalAnimations: type === 'terminal' && !mainWindow.matchMedia('(prefers-reduced-motion: reduce)').matches ? 6 : 0,
+				terminalAnimations: type === 'terminal' ? 6 : 0,
 				workingLogos: enabled ? 1 : 0,
 				contentParts: 1,
 				details: type === 'terminal' ? 'echo hello' : 'Starting MCP servers alpha...',
@@ -17710,8 +17736,6 @@ suite('ChatListRenderer', () => {
 
 		test('keeps agent host MCP confirmations inline while the carousel is enabled', async () => {
 			const context = createConfirmationRenderer();
-			// Agent host protocol tools all carry an internal source; MCP calls are recognizable only by
-			// their `mcp__<server>__<tool>` id, like extension-hosted MCP tools are by their source.
 			const mcpTool = new ChatToolInvocation(
 				{ invocationMessage: 'Query the database', confirmationMessages: { title: 'Run the query?', message: new MarkdownString('Runs a read-only query.') } },
 				{ id: 'mcp__database__query', displayName: 'Query', modelDescription: 'Query', source: ToolDataSource.Internal },
@@ -17727,6 +17751,41 @@ suite('ChatListRenderer', () => {
 				pending: context.carousel?.pendingCount ?? 0,
 				carouselHostsMcp: context.carousel?.hasToolInvocation(mcpTool.toolCallId) ?? false,
 			}, { toolParts: 1, confirmations: 1, pending: 1, carouselHostsMcp: false });
+		});
+
+		test('keeps the second approval for a native MCP tool inline after authentication', async () => {
+			const context = createConfirmationRenderer();
+			context.instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+				override getMcpServers() { return []; }
+			}());
+			const prepared = { invocationMessage: 'Query documentation', confirmationMessages: { title: 'Run the query?', message: 'Allow the MCP tool.' } };
+			const tool = new ChatToolInvocation(
+				prepared,
+				{ id: 'docs-query', displayName: 'Query', modelDescription: 'Query documentation', source: ToolDataSource.AgentHostMcp },
+				'query', undefined, {},
+			);
+			context.model.acceptResponseProgress(context.request, tool);
+			context.render();
+			const snapshot = () => ({
+				inline: [...context.template.value.querySelectorAll('.chat-confirmation-widget2 .monaco-button')].some(button => button.textContent?.trim() === 'Allow Once'),
+				carousel: context.carousel?.hasToolInvocation(tool.toolCallId) ?? false,
+			});
+			const first = snapshot();
+
+			IChatToolInvocation.confirmWith(tool, { type: ToolConfirmKind.UserAction });
+			tool.setAuthenticationRequired({ id: 'docs', name: 'Documentation', resource: 'https://docs.example.com' });
+			context.render();
+			const authentication = context.template.value.textContent?.includes('MCP authentication required');
+			tool.setAuthenticationResolved();
+			tool.requestConfirmation(prepared);
+			await timeout(0);
+			context.render();
+
+			assert.deepStrictEqual({ first, authentication, second: snapshot() }, {
+				first: { inline: true, carousel: false },
+				authentication: true,
+				second: { inline: true, carousel: false },
+			});
 		});
 
 		test('respects read-only rendering and the carousel setting without approving hidden tools', () => {

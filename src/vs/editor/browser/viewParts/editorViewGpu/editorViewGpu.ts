@@ -11,7 +11,7 @@ import { Color } from '../../../../base/common/color.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
-import { markAsSingleton, type IDisposable } from '../../../../base/common/lifecycle.js';
+import { markAsSingleton, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { resolveAmdNodeModulePath } from '../../../../amdX.js';
 import { editorBackground, editorForeground, editorSelectionBackground, editorSelectionForeground, editorInactiveSelection } from '../../../../platform/theme/common/colorRegistry.js';
 import { isHighContrast } from '../../../../platform/theme/common/theme.js';
@@ -26,6 +26,7 @@ import { ViewEventType } from '../../../common/viewEvents.js';
 import type { ViewContext } from '../../../common/viewModel/viewContext.js';
 import { HorizontalPosition, HorizontalRange, LineVisibleRanges, type ILinesVisibleRangesRequest, type IViewLines, type RenderingContext, type RestrictedRenderingContext } from '../../view/renderingContext.js';
 import { ViewPart } from '../../view/viewPart.js';
+import { observeDevicePixelDimensions } from '../../gpu/gpuUtils.js';
 import { Range } from '../../../common/core/range.js';
 import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
 import { EditorViewDecorationResolver, type IInlineTextStyle } from './editorViewDecorations.js';
@@ -228,7 +229,7 @@ function failEditorView(error: unknown): void {
  * are still handled by the regular (DOM) editor underneath.
  *
  * It is only constructed when `editor.experimentalGpuAcceleration` is set to
- * `'editorView'`; with any other value nothing here runs.
+ * `'editorView'` or `'on'`; with `'off'` nothing here runs.
  */
 export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvider, IViewLineHitTestProvider, IViewLines {
 
@@ -256,6 +257,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _unsupportedRendererReported = false;
 	/** Last vertical layout sent to the renderer: `[paddingTop, beforeLine0, height0, ...]`. */
 	private _verticalLayout: number[] = [0];
+	/** Last line heights sent to the renderer (`IViewLayout.getCustomLineHeights`). */
+	private _lineHeights: readonly { readonly lineNumber: number; readonly height: number }[] = [];
 	private _foldingControlsHovered = false;
 	/** `editor.experimental.editorViewGlyphCache`, an experiment; see the README. */
 	private _glyphCache: 'runs' | 'characters';
@@ -278,6 +281,17 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _changedBesidesScrollTop = true;
 	/** The editor's size and pixel ratio when the last frame drew. */
 	private _presentedSize: { width: number; height: number; dpr: number } | undefined;
+	/** The canvas's CSS size, as the last frame set it. */
+	private _canvasCssSize: { width: number; height: number } | undefined;
+	/**
+	 * The device pixels the browser paints the canvas into, observed for a CSS
+	 * size and pixel ratio. At a fractional ratio `round(size × dpr)` can be a
+	 * pixel more or less, depending on where the editor sits, and a backing
+	 * store of another size is stretched to fit: text blurs, and subpixel
+	 * text's color stripes no longer fall on the display's. `undefined` until
+	 * observed, or where the browser can't observe it.
+	 */
+	private _deviceCanvasSize: { cssWidth: number; cssHeight: number; dpr: number; width: number; height: number } | undefined;
 	/**
 	 * Whether lines the canvas draws beyond the viewport lack decorations that
 	 * changed since: a narrow query covers the visible lines only.
@@ -287,6 +301,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _sentGutterLabels: (string | undefined)[] = [];
 	/** Gutter label color of each view line as last sent ({@link _getGutterLabelForeground}). */
 	private _sentGutterLabelForegrounds: (number | undefined)[] = [];
+	/** Gutter label alignment of each view line as last sent ({@link _getGutterLabelAlign}). */
+	private _sentGutterLabelAligns: ('left' | 'right' | undefined)[] = [];
 	/** 1-based view lines in {@link _decorationWindow} with a `lineNumberClassName` decoration. */
 	private _decoratedGutterLines = new Set<number>();
 	/**
@@ -404,6 +420,34 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// `View` mounts the canvas as the editor's bottom layer. Pointer input
 		// reaches the DOM editor above it, which remains the source of truth.
 		this.canvas.domNode.style.pointerEvents = 'none';
+		const onDeviceSize = (width: number, height: number) => {
+			const css = this._canvasCssSize;
+			if (!css) {
+				return;
+			}
+			this._deviceCanvasSize = { cssWidth: css.width, cssHeight: css.height, dpr: this._measure().dpr, width, height };
+			// Observed after layout, before paint: the frame shows sized right.
+			if (this.canvas.domNode.width !== width || this.canvas.domNode.height !== height) {
+				this._present();
+			}
+		};
+		try {
+			const canvasWindow = getWindow(editorRoot);
+			this._register(observeDevicePixelDimensions(this.canvas.domNode, canvasWindow, onDeviceSize));
+			// That observer reports only changes of the device-pixel box. Zoomed
+			// out, a CSS resize can keep that box while the new CSS size rounds to
+			// another, so read the box on CSS resizes too: every entry carries it.
+			const cssObserver = new canvasWindow.ResizeObserver(entries => {
+				const box = entries[entries.length - 1].devicePixelContentBoxSize?.[0];
+				if (box && box.inlineSize > 0 && box.blockSize > 0) {
+					onDeviceSize(box.inlineSize, box.blockSize);
+				}
+			});
+			cssObserver.observe(this.canvas.domNode);
+			this._register(toDisposable(() => cssObserver.disconnect()));
+		} catch {
+			// The browser can't observe device pixels: sizes are rounded.
+		}
 
 		const surfaceHost: IEditorViewSurfaceHost = {
 			getEditorView: () => this._ready ? this._editorView : undefined,
@@ -558,6 +602,23 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		};
 	}
 
+	/**
+	 * Send the configuration now rather than when the next frame presents:
+	 * `ViewLines`, the cursors and the edit context measure through the
+	 * renderer before {@link render}, and keep what they measured, so after a
+	 * font change they would stay where the previous font put them.
+	 */
+	private _sendConfig(): void {
+		if (!this._editorView || this._disposed) {
+			return;
+		}
+		try {
+			this._editorView.setConfig(this._buildConfig());
+		} catch (err) {
+			onUnexpectedError(err);
+		}
+	}
+
 	private _buildConfig(): EditorViewConfig {
 		const options = this._context.configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
@@ -565,8 +626,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const wrappingInfo = options.get(EditorOption.wrappingInfo);
 		const fontLigatures = options.get(EditorOption.fontLigatures) !== EditorFontLigatures.OFF;
 		// An embedder that repaints the DOM backgrounds says which colors to paint.
+		// Where its theme has none, its CSS falls back to the editor's colors.
 		const backgrounds = this._context.configuration.editorViewBackgrounds;
-		const background = this._context.theme.getColor(backgrounds?.content ?? editorBackground);
+		const background = (backgrounds && this._context.theme.getColor(backgrounds.content))
+			?? this._context.theme.getColor(editorBackground);
 		const hasVerifiedAsciiCellWidth =
 			fontInfo.isMonospace || fontInfo.fontFamily.trim().toLowerCase() === 'monospace';
 		const guideColors = [
@@ -593,6 +656,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			letterSpacing: options.get(EditorOption.letterSpacing),
 			fontLigatures,
 			monospaceWidth: !fontLigatures && hasVerifiedAsciiCellWidth ? fontInfo.spaceWidth : undefined,
+			// `IndentGuidesOverlay` places guides by this width for every font.
+			spaceWidth: fontInfo.spaceWidth,
+			// The DOM counts columns in `spaceWidth` cells only with monospace
+			// optimizations (`ViewLineOptions.useMonospaceOptimizations`), and
+			// otherwise rounds an ASCII line's columns to whole pixels.
+			monospaceOptimizations: fontInfo.isMonospace && !options.get(EditorOption.disableMonospaceOptimizations),
 			glyphCache: this._glyphCache,
 			incrementalRendering: this._incrementalRendering,
 			// Match the DOM editor's geometry so text/line-numbers land at the
@@ -600,6 +669,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			// gutter, and expand tabs by the model's tab size.
 			gutterWidth: layoutInfo.contentLeft,
 			lineNumbersRight: layoutInfo.lineNumbersLeft + layoutInfo.lineNumbersWidth,
+			lineNumbersLeft: layoutInfo.lineNumbersLeft,
 			foldingControlLeft: layoutInfo.decorationsLeft,
 			foldingControlWidth: layoutInfo.decorationsWidth,
 			foldingControlForeground: this._packColor(
@@ -766,7 +836,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 *   the theme explicitly defines a border. `renderLineHighlightOnlyWhenFocus`
 	 *   suppresses both when unfocused.
 	 */
-	private _highlightColors(): Pick<EditorViewConfig, 'selectionBackground' | 'lineHighlightBackground' | 'lineHighlightBorder' | 'lineHighlightWidth' | 'highlightLines' | 'highlightContent' | 'highlightMargin'> {
+	private _highlightColors(): Pick<EditorViewConfig, 'selectionBackground' | 'lineHighlightBackground' | 'lineHighlightBorder' | 'lineHighlightWidth' | 'highlightLines' | 'highlightWrappedLines' | 'highlightContent' | 'highlightMargin'> {
 		const theme = this._context.theme;
 		const options = this._context.configuration.options;
 		const selection = this._focused
@@ -800,6 +870,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				options.get(EditorOption.layoutInfo).contentWidth,
 			),
 			highlightLines: this._cursorLines,
+			// `currentLineHighlight.ts` fills a wrapped line's other rows only
+			// when the editor wraps at the viewport.
+			highlightWrappedLines: options.get(EditorOption.layoutInfo).isViewportWrapping,
 			highlightContent,
 			highlightMargin,
 		};
@@ -851,6 +924,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			tokens,
 			gutterLabel: this._getGutterLabel(viewLineNumber),
 			gutterLabelForeground: this._getGutterLabelForeground(viewLineNumber),
+			gutterLabelAlign: this._getGutterLabelAlign(viewLineNumber),
 			continuesWithWrappedLine: lineData.continuesWithWrappedLine,
 			fauxIndentLength: lineData.minColumn - 1,
 			// Re-sending a line replaces its folding control too.
@@ -986,12 +1060,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * runs, and the space of width-only injected text (an inlay hint's
 	 * `paddingLeft`/`paddingRight`). Overlapping decorations combine their
 	 * classes like the DOM's `LineDecorationsNormalizer`, and the browser's
-	 * cascade resolves each combination. Decorations whose CSS needs DOM
-	 * rendering (borders, text decoration lines other than solid underlines
-	 * and line-throughs, font changes, pseudo-element content) are left out,
-	 * so the text keeps its token paint: the DOM view lines hold no text in
-	 * this mode, so nothing falls back to them. Lines the last decoration query
-	 * did not cover get only their injected text's paint; they are off screen.
+	 * cascade resolves each combination. Of each, only the paint the renderer
+	 * can draw applies (see `resolveInlineStyle`): the DOM view lines hold no
+	 * text in this mode, so nothing falls back to them. Lines the last
+	 * decoration query did not cover get only their injected text's paint;
+	 * they are off screen.
 	 */
 	private _inlineStyleRuns(viewLineNumber: number, lineData: ViewLineData): Pick<ILineTextStyle, 'gaps'> & { runs: IInlineStyleRun[] } {
 		const regular = this._inlineDecorations.get(viewLineNumber);
@@ -1110,6 +1183,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				if (modelLineNumber % 10 === 0) {
 					return String(modelLineNumber);
 				}
+				// As `LineNumbersOverlay` does, number the line whose model number
+				// is the view line count: the last line, unless lines wrap or fold.
+				if (modelLineNumber === this._context.viewModel.getLineCount()) {
+					return String(modelLineNumber);
+				}
 				return '';
 			}
 			case RenderLineNumbersType.On:
@@ -1142,6 +1220,16 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const theme = this._context.theme;
 		const color = theme.getColor(editorDimmedLineNumber) ?? theme.getColor(editorLineNumbers)?.transparent(0.4);
 		return color ? this._packColor(color, 0) : undefined;
+	}
+
+	/**
+	 * Where a 1-based view line's gutter label sits. Relative mode left-aligns
+	 * the cursor line's absolute number (`.relative-current-line-number`), as
+	 * `LineNumbersOverlay` does; every other label is right-aligned.
+	 */
+	private _getGutterLabelAlign(viewLineNumber: number): 'left' | undefined {
+		return this._context.configuration.options.get(EditorOption.lineNumbers).renderType === RenderLineNumbersType.Relative
+			&& viewLineNumber - 1 === this._activeGutterLine() ? 'left' : undefined;
 	}
 
 	/** Model line number of the primary cursor (for relative/interval labels). */
@@ -1256,6 +1344,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			if (delta.type === 'replaceLines') {
 				this._sentGutterLabels.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabel));
 				this._sentGutterLabelForegrounds.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelForeground));
+				this._sentGutterLabelAligns.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelAlign));
 				this._sentTextStyle.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => this._builtTextStyle.get(line) ?? ''));
 				this._lineState.replaceLines(delta.start, delta.deleteCount, delta.insert);
 			}
@@ -1284,6 +1373,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 		spliceUnsent(this._sentGutterLabels, start, deleteCount, insertCount);
 		spliceUnsent(this._sentGutterLabelForegrounds, start, deleteCount, insertCount);
+		spliceUnsent(this._sentGutterLabelAligns, start, deleteCount, insertCount);
 		spliceUnsent(this._sentTextStyle, start, deleteCount, insertCount);
 		this._lineState.spliceLines(start, deleteCount, insertCount);
 	}
@@ -1309,6 +1399,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			|| ((all || line < checked.start || line >= checked.end)
 				&& (this._getGutterLabel(line + 1) !== this._sentGutterLabels[line]
 					|| this._getGutterLabelForeground(line + 1) !== this._sentGutterLabelForegrounds[line]
+					|| this._getGutterLabelAlign(line + 1) !== this._sentGutterLabelAligns[line]
 					|| (line + 1 >= styled.start && line + 1 <= styled.end
 						&& this._lineTextStyle(line + 1).key !== this._sentTextStyle[line]))));
 		this._lineStateDirty = false;
@@ -1405,6 +1496,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 			this._sentGutterLabels = [];
 			this._sentGutterLabelForegrounds = [];
+			this._sentGutterLabelAligns = [];
 			this._sentTextStyle = [];
 			this._lineState.reset();
 			this._lineStateDirty = true;
@@ -1658,9 +1750,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	}
 
 	/**
-	 * Mirror `LinesLayout`'s top padding and view-zone whitespace so the renderer
-	 * places lines where VS Code's layout (and hit testing) expects them. Returns
-	 * `false` when they are needed but the installed renderer cannot draw them.
+	 * Mirror `LinesLayout`'s top padding, view-zone whitespace and special
+	 * line heights so the renderer places lines where VS Code's layout (and
+	 * hit testing) expects them. Returns `false` when padding or view zones
+	 * are needed but the installed renderer cannot draw them.
 	 */
 	private _syncVerticalLayout(): boolean {
 		const layout = [this._context.configuration.options.get(EditorOption.padding).top];
@@ -1669,18 +1762,29 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				layout.push(whitespace.afterLineNumber, whitespace.height);
 			}
 		}
-		if (equals(layout, this._verticalLayout)) {
+		// The same array until the heights change, so frames compare nothing.
+		const lineHeights = this._context.viewLayout.getCustomLineHeights();
+		const lineHeightsChanged = lineHeights !== this._lineHeights
+			&& !equals(lineHeights, this._lineHeights, (a, b) => a.lineNumber === b.lineNumber && a.height === b.height);
+		if (equals(layout, this._verticalLayout) && !lineHeightsChanged) {
+			this._lineHeights = lineHeights;
 			return true;
 		}
-		if (!this._editorView?.setVerticalLayout) {
+		const editorView = this._editorView;
+		if (!editorView?.setVerticalLayout) {
 			return layout.length === 1 && layout[0] === 0;
 		}
 		const whitespaces: { beforeLine: number; height: number }[] = [];
 		for (let i = 1; i < layout.length; i += 2) {
 			whitespaces.push({ beforeLine: layout[i], height: layout[i + 1] });
 		}
-		this._editorView.setVerticalLayout({ paddingTop: layout[0], whitespaces });
+		editorView.setVerticalLayout({
+			paddingTop: layout[0],
+			whitespaces,
+			lineHeights: lineHeights.map(l => ({ line: l.lineNumber - 1, height: l.height })),
+		});
 		this._verticalLayout = layout;
+		this._lineHeights = lineHeights;
 		return true;
 	}
 
@@ -1701,13 +1805,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const scrollTop = this._context.viewLayout.getCurrentScrollTop();
 		const scrollLeft = this._context.viewLayout.getCurrentScrollLeft();
 		const canvas = this._placeCanvas(scrollTop, height, dpr);
-		const backingWidth = Math.max(1, Math.round(width * dpr));
-		const backingHeight = Math.max(1, Math.round(canvas.height * dpr));
+		const backing = this._backingSize(width, canvas.height, dpr);
 
 		this.canvas.setWidth(width);
 		this.canvas.setHeight(canvas.height);
-		if (this.canvas.domNode.width !== backingWidth || this.canvas.domNode.height !== backingHeight) {
-			this._editorView.resize(backingWidth, backingHeight);
+		this._canvasCssSize = { width, height: canvas.height };
+		if (this.canvas.domNode.width !== backing.width || this.canvas.domNode.height !== backing.height) {
+			this._editorView.resize(backing.width, backing.height);
 		}
 		this._offsetCanvas(canvas.top, scrollTop, dpr);
 
@@ -1764,6 +1868,19 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._offsetCanvas(placement.top, scrollTop, dpr);
 		this._presentedScrollTop = scrollTop;
 		return true;
+	}
+
+	/**
+	 * The canvas's backing store size for a CSS size: the device pixels the
+	 * browser paints it into where observed for that size and ratio (see
+	 * {@link _deviceCanvasSize}), else the size scaled and rounded.
+	 */
+	private _backingSize(cssWidth: number, cssHeight: number, dpr: number): { width: number; height: number } {
+		const device = this._deviceCanvasSize;
+		if (device && device.cssWidth === cssWidth && device.cssHeight === cssHeight && device.dpr === dpr) {
+			return { width: device.width, height: device.height };
+		}
+		return { width: Math.max(1, Math.round(cssWidth * dpr)), height: Math.max(1, Math.round(cssHeight * dpr)) };
 	}
 
 	/** Move the canvas, which draws from `top`, to show the viewport at `scrollTop`. */
@@ -1832,7 +1949,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	// `render()` → `_present()`, so ensure the model mirror is current before
 	// measuring. `_syncModel` reads the final view-model state and is idempotent
 	// (a subsequent `_present` in the same frame takes an empty plan), so calling
-	// it here does not double-apply edits.
+	// it here does not double-apply edits. The configuration is sent when it
+	// changes (`_sendConfig`), so these needn't send it.
 
 	/**
 	 * Max full-line width (CSS px) across the inclusive 1-based line range, from
@@ -1913,8 +2031,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	}
 
 	public override onConfigurationChanged(e: viewEvents.ViewConfigurationChangedEvent): boolean {
-		// Font/layout/tab changes don't alter the model's text or tokens; the
-		// fresh config is pushed on every present, so just request a repaint.
+		// Font and layout changes don't alter the model's text or tokens.
 		// (Wrapping-column changes surface separately via `onLineMappingChanged`.)
 		// The caret style/blink options may have changed, so re-arm blinking.
 		this._updateBlinking();
@@ -1934,6 +2051,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._sync.scheduleFullReload();
 			this._decorationsDirty = true;
 		}
+		this._sendConfig();
 		return true;
 	}
 	public override onCursorStateChanged(e: viewEvents.ViewCursorStateChangedEvent): boolean {
@@ -1972,6 +2090,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// Focus flips selection / current-line highlight to their active colors,
 		// and gates the caret (hidden when unfocused).
 		this._focused = e.isFocused;
+		// Decoration rules can depend on it, such as `.focused .selectionHighlight`.
+		this._decorationResolver.setFocused(e.isFocused);
+		this._decorationsDirty = true;
 		this._updateBlinking();
 		return true;
 	}
@@ -1979,6 +2100,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// The whole model was replaced (e.g. a different document).
 		this._sync.scheduleFullReload();
 		this._decorationsDirty = true;
+		// A tab size change arrives as a flush.
+		this._sendConfig();
 		return true;
 	}
 	public override onDecorationsChanged(e: viewEvents.ViewDecorationsChangedEvent): boolean {

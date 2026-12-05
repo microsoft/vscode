@@ -199,6 +199,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/contrib/aiToolUsage",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/contrib/chat",
 			"project": "vscode-workbench"
 		},
@@ -571,6 +575,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/services/agentsMode",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/services/authentication",
 			"project": "vscode-workbench"
 		},
@@ -870,6 +878,10 @@
 		},
 		{
 			"name": "vs/sessions/contrib/worktreeSuggestion",
+			"project": "vscode-sessions"
+		},
+		{
+			"name": "vs/sessions/contrib/sessionPorts",
 			"project": "vscode-sessions"
 		}
 	]

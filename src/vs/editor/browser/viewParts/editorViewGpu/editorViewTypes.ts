@@ -17,6 +17,9 @@ export interface EditorViewConfig {
 	letterSpacing?: number;
 	fontLigatures?: boolean;
 	monospaceWidth?: number;
+	/** `fontInfo.spaceWidth`, which indentation and bracket guides at a visible column step by, as `IndentGuidesOverlay` places them. */
+	spaceWidth?: number;
+	monospaceOptimizations?: boolean;
 	/** Newer than 0.0.1, which ignores it. */
 	glyphCache?: 'runs' | 'characters';
 	/** Newer than 0.0.1, which always redraws in full. */
@@ -37,6 +40,7 @@ export interface EditorViewConfig {
 	renderControlCharacters?: boolean;
 	gutterWidth?: number;
 	lineNumbersRight?: number;
+	lineNumbersLeft?: number;
 	foldingControlLeft?: number;
 	foldingControlWidth?: number;
 	foldingControlForeground?: number;
@@ -56,6 +60,7 @@ export interface EditorViewConfig {
 	lineHighlightBorder?: number;
 	lineHighlightWidth?: number;
 	highlightLines?: number[];
+	highlightWrappedLines?: boolean;
 	highlightContent?: boolean;
 	highlightMargin?: boolean;
 	cursors?: CursorInput[];
@@ -101,6 +106,14 @@ export interface TokenInput {
 	strikethrough?: boolean;
 	/** The underline and line-through color; omitted means `foreground`. */
 	decorationColor?: number;
+	/** CSS `text-decoration-style` of the underline and line-through; omitted means `'solid'`. */
+	decorationStyle?: 'solid' | 'dotted';
+	/** Takes no space and draws nothing, as text with `font-size: 0` or `display: none`. */
+	collapsed?: boolean;
+	/** CSS `font-family` when not the editor's. */
+	fontFamily?: string;
+	/** Font size in CSS px when not the editor's. */
+	fontSize?: number;
 }
 
 export interface LineInput {
@@ -108,6 +121,8 @@ export interface LineInput {
 	tokens?: TokenInput[];
 	gutterLabel?: string;
 	gutterLabelForeground?: number;
+	/** Where the label sits: from `lineNumbersLeft`, or (the default) up to `lineNumbersRight`. */
+	gutterLabelAlign?: 'left' | 'right';
 	continuesWithWrappedLine?: boolean;
 	fauxIndentLength?: number;
 	indentGuideCount?: number;
@@ -134,6 +149,10 @@ export interface InlineBoxInput {
 	paddingBottom?: number;
 	radii?: [number, number, number, number];
 	verticalAlign?: 'baseline' | 'middle';
+	/** CSS px: top, right, bottom, left, outside the padding. */
+	borderWidths?: [number, number, number, number];
+	/** Paints the border solid; absent leaves only its space. */
+	borderColor?: number;
 }
 
 /** Text drawn after a line's last character; not part of its columns. */
@@ -184,6 +203,8 @@ export type ModelDeltaInput =
 export interface VerticalLayoutInput {
 	paddingTop?: number;
 	whitespaces: { beforeLine: number; height: number }[];
+	/** Zero-based view lines with their own height in CSS px (special line heights). */
+	lineHeights?: { line: number; height: number }[];
 }
 
 /** Minimap paint settings; lengths are canvas pixels, as in `minimap.ts`. */

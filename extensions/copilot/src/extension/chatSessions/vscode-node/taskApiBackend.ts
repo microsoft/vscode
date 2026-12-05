@@ -25,7 +25,7 @@ import { ICAPIClientService } from '../../../platform/endpoint/common/capiClient
 import { GithubRepoId } from '../../../platform/git/common/gitService';
 import { AuthOptions, IOctoKitService } from '../../../platform/github/common/githubService';
 import { ILogService } from '../../../platform/log/common/logService';
-import { ICloudBackendInstrumentation } from './cloudBackendTelemetry';
+import { CloudTaskTelemetry, ICloudBackendInstrumentation } from './cloudBackendTelemetry';
 import {
 	ITaskApiClient,
 	ListTaskEventsOptions,
@@ -38,6 +38,7 @@ import {
 	CreateCloudSessionParams,
 	PullArtifactRef,
 	TaskContent,
+	TaskEventRead,
 } from '../vscode/cloudAgentBackend';
 import { extractTitle } from '../vscode/copilotCodingAgentUtils';
 
@@ -72,6 +73,10 @@ interface TaskWithAutomation extends AgentTaskGetResponse {
 	readonly custom_agent?: { readonly is_automation?: boolean } | null;
 	readonly repository?: AgentTaskRepository & { readonly full_name?: string };
 	readonly sessions?: readonly (AgentTaskSession & { readonly event_content?: string })[];
+}
+
+function isAutomationTask(task: TaskWithAutomation): boolean {
+	return (typeof task.automation_id === 'string' && !!task.automation_id) || task.custom_agent?.is_automation === true;
 }
 
 /**
@@ -203,6 +208,7 @@ export class TaskApiBackend implements CloudAgentBackend {
 		private readonly _logService: ILogService,
 		private readonly _octoKitService: IOctoKitService,
 		private readonly _instrumentation: ICloudBackendInstrumentation,
+		private readonly _taskTelemetry?: CloudTaskTelemetry,
 	) { }
 
 	async createSession(params: CreateCloudSessionParams): Promise<CloudDelegationResult> {
@@ -252,10 +258,19 @@ export class TaskApiBackend implements CloudAgentBackend {
 		// active workspace's repositories, so always use the global user-scoped list there.
 		if (isAgentWorkspace || !repoIds || repoIds.length === 0) {
 			// The global `agents/tasks` endpoint is already scoped to the authenticated user, so
-			// no creator filter is needed here.
-			const response = await this._taskApiClient.listTasks(listOpts);
-			for (const task of response.tasks) {
-				tasksWithRepo.push({ task, repo: undefined });
+			// no creator filter is needed here. Match the repo-scoped branch below and degrade
+			// gracefully on a transient Task API failure (e.g. HTTP 500): log, route the error
+			// through structured instrumentation, and return no sessions instead of letting the
+			// rejection escape as an unhandled error.
+			try {
+				const response = await this._taskApiClient.listTasks(listOpts);
+				for (const task of response.tasks) {
+					tasksWithRepo.push({ task, repo: undefined });
+				}
+			} catch (e: unknown) {
+				this._logService.warn(`Failed to fetch global cloud task list: ${e}`);
+				this._instrumentation.operationFailed('fetchSessionList', e);
+				return [];
 			}
 		} else {
 			// The repo-scoped endpoint returns every collaborator's tasks by default. Scope it to
@@ -325,8 +340,20 @@ export class TaskApiBackend implements CloudAgentBackend {
 		);
 	}
 
-	async fetchSession(taskId: string): Promise<CloudSessionData> {
+	private async readTaskDetail(taskId: string): Promise<TaskWithAutomation> {
+		// Capture the slot before awaiting: an old account's response may finish after a clear.
+		const attribution = this._taskTelemetry?.forTask(taskId);
 		const task = await this._taskApiClient.getTask(taskId);
+		// Origin is intrinsic to the task. An overlapping read lacking the optional
+		// automation fields must not overwrite positive evidence from another read.
+		if (attribution && task.id === taskId && attribution.taskOrigin !== 'automation') {
+			attribution.taskOrigin = isAutomationTask(task) ? 'automation' : 'regular';
+		}
+		return task;
+	}
+
+	async fetchSession(taskId: string): Promise<CloudSessionData> {
+		const task = await this.readTaskDetail(taskId);
 		if (task.id !== taskId || !isCloudCodingAgentTask(task)) {
 			throw new Error(l10n.t('Task {0} is not a Copilot cloud session.', taskId));
 		}
@@ -355,7 +382,7 @@ export class TaskApiBackend implements CloudAgentBackend {
 
 	async fetchTaskContent(taskId: string): Promise<TaskContent | undefined> {
 		try {
-			const task = await this._taskApiClient.getTask(taskId);
+			const task = await this.readTaskDetail(taskId);
 			return {
 				task,
 				turns: [],
@@ -370,7 +397,7 @@ export class TaskApiBackend implements CloudAgentBackend {
 
 	async getInitialAutomationPrompt(task: TaskWithAutomation): Promise<string | undefined> {
 		const automationId = task.automation_id;
-		if (!automationId && task.custom_agent?.is_automation !== true) {
+		if (!isAutomationTask(task)) {
 			return undefined;
 		}
 		const eventContent = task.sessions?.[0]?.event_content;
@@ -393,7 +420,7 @@ export class TaskApiBackend implements CloudAgentBackend {
 		return '';
 	}
 
-	async fetchTaskEvents(taskId: string): Promise<readonly AgentTaskSessionEvent[]> {
+	async fetchTaskEvents(taskId: string): Promise<TaskEventRead> {
 		const perPage = 100;
 		const events: AgentTaskSessionEvent[] = [];
 		try {
@@ -402,14 +429,13 @@ export class TaskApiBackend implements CloudAgentBackend {
 				const batch = response.events;
 				events.push(...batch);
 				if (batch.length === 0 || batch.length < perPage || (typeof response.total === 'number' && events.length >= response.total)) {
-					break;
+					return { events, complete: typeof response.total !== 'number' || events.length >= response.total };
 				}
 			}
-			return events;
 		} catch (e) {
 			this._logService.warn(`Failed to fetch events for task ${taskId}: ${e}`);
 			this._instrumentation.operationFailed('fetchEvents', e);
-			return events;
+			return { events, complete: false };
 		}
 	}
 

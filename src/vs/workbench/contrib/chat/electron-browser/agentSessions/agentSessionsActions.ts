@@ -37,7 +37,6 @@ import { EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../com
 import { ToggleTitleBarConfigAction } from '../../../../browser/parts/titlebar/titlebarActions.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { CHAT_CATEGORY } from '../../browser/actions/chatActions.js';
-import { AgentsModeToggleAvailable } from '../../browser/agentSessions/agentsModeActions.js';
 import { ChatViewId, IChatWidget, IChatWidgetService, isIChatResourceViewContext } from '../../browser/chat.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { getChatSessionTelemetryContext } from '../../common/chatService/chatServiceTelemetry.js';
@@ -48,7 +47,7 @@ import { ChatInputNotificationSeverity, IChatInputNotificationService } from '..
 import { AGENTS_LAUNCHER_COMMAND_ID, AGENTS_LAUNCHER_COMMAND_METADATA, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, OPEN_AGENTS_WINDOW_PRECONDITION, OPEN_AGENTS_WINDOW_COMMAND_ID, ChatAgentLocation, ChatConfiguration, CopilotHarnessIntroductionMode, getCopilotHarnessIntroductionMode } from '../../common/constants.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { logExperimentTrigger, logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
+import { logExperimentTrigger, logSettingExperimentTrigger, logUnconfiguredSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { AgentsWindowOpenSource, IAgentsLauncherOptions, IAgentsWindowWorkspace, isAgentsWindowOpenSource } from '../../../../../platform/window/common/window.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
@@ -259,16 +258,38 @@ export class OpenWorkspaceInAgentsWindowTitleBarAction extends Action2 {
 				when: ContextKeyExpr.and(
 					OPEN_AGENTS_WINDOW_PRECONDITION,
 					ContextKeyExpr.notEquals(`config.${ChatConfiguration.TitleBarOpenInAgentsWindowEnabled}`, false),
-					// The Agents mode toggle takes this place in the title bar
-					AgentsModeToggleAvailable.negate(),
 				),
 			},
 		});
 	}
 
 	async run(accessor: ServicesAccessor): Promise<void> {
-		await accessor.get(ICommandService).executeCommand(OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, { source: AgentsWindowOpenSource.TitleBar });
+		const commandService = accessor.get(ICommandService);
+		const sessionResource = getRevealableChatSession(accessor.get(IChatWidgetService));
+		if (sessionResource) {
+			const configurationService = accessor.get(IConfigurationService);
+			logUnconfiguredSettingExperimentTrigger(accessor.get(ITelemetryService), configurationService, ChatConfiguration.TitleBarOpenInAgentsWindowRevealCurrentSession);
+			if (configurationService.getValue<boolean>(ChatConfiguration.TitleBarOpenInAgentsWindowRevealCurrentSession) === true) {
+				await commandService.executeCommand(OpenChatSessionInAgentsWindowAction.ID, { agentsWindowOpenSource: AgentsWindowOpenSource.TitleBar }, sessionResource);
+				return;
+			}
+		}
+		await commandService.executeCommand(OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, { source: AgentsWindowOpenSource.TitleBar });
 	}
+}
+
+/**
+ * The saved session of the chat the user last worked in, while it is still shown in the Chat view or a chat editor,
+ * if the Agents window can show it (the session types of {@link OpenChatSessionInAgentsWindowAction}).
+ */
+function getRevealableChatSession(chatWidgetService: IChatWidgetService): URI | undefined {
+	const widget = chatWidgetService.lastFocusedWidget;
+	const resource = widget?.viewModel?.sessionResource;
+	if (!resource || !isChatWidget(widget) || !widget.visible || isUntitledChatSession(resource)) {
+		return undefined;
+	}
+	const sessionType = getChatSessionType(resource);
+	return sessionType === SessionType.CopilotCLI || sessionType === SessionType.AgentHostCopilot ? resource : undefined;
 }
 
 export class ToggleOpenInAgentsWindowTitleBarAction extends ToggleTitleBarConfigAction {

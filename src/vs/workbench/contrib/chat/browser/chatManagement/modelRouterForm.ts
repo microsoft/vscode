@@ -230,7 +230,7 @@ export class ModelRouterForm extends Disposable {
 	private appendSelect(parent: HTMLElement, options: ISelectOptionItem[], selected: number, ariaLabel: string, onSelect: (index: number) => void): SelectBox {
 		const select = this.routeDisposables.add(new SelectBox(options, selected, this.contextViewService, defaultSelectBoxStyles, { useCustomDrawn: !hasNativeContextMenu(this.configurationService), ariaLabel }));
 		select.render(DOM.append(parent, $('.model-router-form-route-select')));
-		select.setEnabled(options.length > 1);
+		this.setSelectOptions(select, options, selected);
 		this.routeDisposables.add(select.onDidSelect(event => {
 			onSelect(event.index);
 			this.updateChanged();
@@ -238,13 +238,20 @@ export class ModelRouterForm extends Disposable {
 		return select;
 	}
 
-	private renderRoutes(focusModelOf?: number): void {
+	/** A select with a single option has nothing to choose, so it is turned off. */
+	private setSelectOptions(select: SelectBox, options: ISelectOptionItem[], selected: number): void {
+		select.setOptions(options, selected);
+		select.setEnabled(options.length > 1);
+	}
+
+	private renderRoutes(): void {
 		this.routeDisposables.clear();
 		DOM.clearNode(this.routesElement);
 		this.routeNameInputs = [];
 		this.routeInputs = [];
 		this.addRouteButton.enabled = this.routes.length < MODEL_ROUTER_MAX_ROUTES;
-		this.routes.forEach((route, index) => this.renderRoute(route, index, focusModelOf === index));
+		this.routes.forEach((route, index) => this.renderRoute(route, index));
+		this.layout();
 		this.updateChanged();
 	}
 
@@ -261,13 +268,11 @@ export class ModelRouterForm extends Disposable {
 		}
 	}
 
-	private renderRoute(route: IModelRouterFormRoute, index: number, focusModel: boolean): void {
+	private renderRoute(route: IModelRouterFormRoute, index: number): void {
 		const position = index + 1;
 		// A model the file names that the agent does not list, such as a family, is offered as it is written, with every setting a route can have.
 		const written = route.models[0];
 		const models = !written || this.models.some(candidate => candidate.reference === written) ? this.models : [...this.models, { reference: written, name: written, efforts: reasoningEffortLevels }];
-		const model = models.find(candidate => candidate.reference === written);
-		const isListed = !!model && this.models.includes(model);
 		const defaultOption = localize('modelRouterForm.route.default', "Default");
 		const card = DOM.append(this.routesElement, $('.model-router-form-route', { role: 'group', 'aria-label': localize('modelRouterForm.route.aria', "Route {0}", position) }));
 
@@ -279,8 +284,14 @@ export class ModelRouterForm extends Disposable {
 		const removeAction = this.routeDisposables.add(new Action('modelRouterForm.removeRoute', localize('modelRouterForm.route.remove', "Remove Route {0}", position), ThemeIcon.asClassName(Codicon.close), this.routes.length > 1, () => {
 			this.routes.splice(index, 1);
 			this.renderRoutes();
-			(this.routeNameInputs[Math.min(index, this.routeNameInputs.length - 1)] ?? this.addRouteButton).focus();
+			const target = this.routeNameInputs[Math.min(index, this.routeNameInputs.length - 1)] ?? this.addRouteButton;
+			target.focus();
+			target.element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 		}));
+		if (!removeAction.enabled) {
+			// Said in place of the action's name, on hover and to a screen reader.
+			removeAction.tooltip = localize('modelRouterForm.route.remove.onlyRoute', "Route {0} can't be removed: a router needs at least one route", position);
+		}
 		this.routeDisposables.add(new ActionBar(DOM.append(header, $('.model-router-form-route-actions')))).push(removeAction, { icon: true, label: false });
 
 		const settings = DOM.append(card, $('.model-router-form-route-settings'));
@@ -290,36 +301,41 @@ export class ModelRouterForm extends Disposable {
 		this.routeNameInputs.push(nameInput);
 		this.routeInputs.push(nameInput);
 
-		const modelSelect = this.appendSelect(this.appendRouteField(settings, localize('modelRouterForm.route.model', "Model")), models.map(candidate => ({ text: candidate.name })), model ? models.indexOf(model) : 0, localize('modelRouterForm.route.model.aria', "Route {0} model", position), selected => {
-			// Effort, context and the models to fall back to are per model, so they start over and the route is drawn again.
-			route.models = [models[selected].reference];
-			route.effort = undefined;
-			route.contextSize = undefined;
-			this.renderRoutes(index);
-		});
-		if (focusModel) {
-			modelSelect.focus();
-		}
-
-		// What the file says is offered even where the model does not list it, so that saving changes nothing by itself.
-		const efforts = [...(model?.efforts ?? []), ...(route.effort && !model?.efforts.includes(route.effort) ? [route.effort] : [])];
-		const longContext = model?.longContextTokens
-			? localize('modelRouterForm.route.context.long', "Long ({0})", formatTokenCount(model.longContextTokens))
-			: route.contextSize === 'long' || !isListed && written ? localize('modelRouterForm.route.context.longUnknown', "Long") : undefined;
-		this.appendSelect(
+		const modelField = this.appendRouteField(settings, localize('modelRouterForm.route.model', "Model"));
+		const effortSelect = this.appendSelect(
 			this.appendRouteField(settings, localize('modelRouterForm.route.effort', "Effort")),
-			[{ text: defaultOption }, ...efforts.map(level => ({ text: getReasoningEffortLabel(level) }))],
-			route.effort ? efforts.indexOf(route.effort) + 1 : 0,
+			[{ text: defaultOption }],
+			0,
 			localize('modelRouterForm.route.effort.aria', "Route {0} effort", position),
 			selected => route.effort = selected === 0 ? undefined : efforts[selected - 1],
 		);
-		this.appendSelect(
+		const contextSelect = this.appendSelect(
 			this.appendRouteField(settings, localize('modelRouterForm.route.context', "Context")),
-			[{ text: defaultOption }, ...(longContext ? [{ text: longContext }] : [])],
-			route.contextSize === 'long' ? 1 : 0,
+			[{ text: defaultOption }],
+			0,
 			localize('modelRouterForm.route.context.aria', "Route {0} context size", position),
 			selected => route.contextSize = selected === 1 ? 'long' : undefined,
 		);
+		let efforts: ModelRouterEffortLevel[] = [];
+		// Effort and context are per model. Their selects change in place, as drawing the routes again makes the form flicker.
+		const updateModelSettings = () => {
+			const model = models.find(candidate => candidate.reference === route.models[0]);
+			const isListed = !!model && this.models.includes(model);
+			// What the file says is offered even where the model does not list it, so that saving changes nothing by itself.
+			efforts = [...(model?.efforts ?? []), ...(route.effort && !model?.efforts.includes(route.effort) ? [route.effort] : [])];
+			const longContext = model?.longContextTokens
+				? localize('modelRouterForm.route.context.long', "Long ({0})", formatTokenCount(model.longContextTokens))
+				: route.contextSize === 'long' || !isListed && route.models[0] ? localize('modelRouterForm.route.context.longUnknown', "Long") : undefined;
+			this.setSelectOptions(effortSelect, [{ text: defaultOption }, ...efforts.map(level => ({ text: getReasoningEffortLabel(level) }))], route.effort ? efforts.indexOf(route.effort) + 1 : 0);
+			this.setSelectOptions(contextSelect, [{ text: defaultOption }, ...(longContext ? [{ text: longContext }] : [])], route.contextSize === 'long' ? 1 : 0);
+		};
+		this.appendSelect(modelField, models.map(candidate => ({ text: candidate.name })), Math.max(0, models.findIndex(candidate => candidate.reference === written)), localize('modelRouterForm.route.model.aria', "Route {0} model", position), selected => {
+			route.models = [models[selected].reference];
+			route.effort = undefined;
+			route.contextSize = undefined;
+			updateModelSettings();
+		});
+		updateModelSettings();
 
 		const whenInput = this.appendInput(this.appendRouteField(card, localize('modelRouterForm.route.when', "When to use it")), localize('modelRouterForm.route.when.placeholder', "Building a feature or fixing a bug"), localize('modelRouterForm.route.when.aria', "When to use route {0}", position), this.routeDisposables, true);
 		whenInput.value = route.when;

@@ -69,7 +69,11 @@ import type { ChatState, ModelSelection } from './state/protocol/state.js';
 /** The runtime flag that turns on `decisions.ask`. */
 export const DecisionsApiFeatureFlag = 'DECISIONS_API';
 
-/** Model ids the client selects to route a chat with a router: `model-router:<name>`. */
+/**
+ * Model ids the client selects to route a chat with a router: `model-router:<key>`. The key of a
+ * router in the host's folders is its name. A router a client registered has a key of its model
+ * source instead, which is no valid name, so the two never share a model id.
+ */
 export const MODEL_ROUTER_MODEL_ID_PREFIX = 'model-router:';
 export const MODEL_ROUTER_FILE_SUFFIXES: readonly string[] = ['.model-router.yaml', '.model-router.yml'];
 /** Folder, under `~/.agents` or `~/.copilot`, that holds router files. */
@@ -79,11 +83,29 @@ export const MODEL_ROUTER_FOLDER = 'model-routers';
 export function userModelRouterFolder(userHome: URI): URI {
 	return joinPath(userHome, '.agents', MODEL_ROUTER_FOLDER);
 }
+
+/**
+ * The definition format of a model router that a client registers with an agent host as a
+ * model source (see {@link IModelRouterDefinition}). It is private to VS Code and its agent
+ * host: the protocol treats it as opaque.
+ */
+export const MODEL_ROUTER_MODEL_SOURCE_FORMAT = 'code.visualstudio.com/model-router@1';
+
+/**
+ * A model router in {@link MODEL_ROUTER_MODEL_SOURCE_FORMAT}: a router file as the client has
+ * it, which the agent host reads as it reads a file of its own.
+ */
+// A type rather than an interface, so it is a registration's `Record<string, unknown>` definition.
+export type IModelRouterDefinition = {
+	/** The file's name, ending in one of {@link MODEL_ROUTER_FILE_SUFFIXES}. It names the router when the content doesn't. */
+	readonly fileName: string;
+	readonly content: string;
+};
 /** The only file-format version this build reads. */
 export const MODEL_ROUTER_VERSION = 1;
 
-/** One route is enough when it has `guidance`: a single way of working is still worth writing down. */
-export const MODEL_ROUTER_MIN_ROUTES = 2;
+/** One route is enough. Nothing is routed then: the router names a model, its settings, and how the work is done on it. */
+export const MODEL_ROUTER_MIN_ROUTES = 1;
 /** The most options a decision model is asked to choose between: rounded probabilities stay trustworthy up to here. */
 export const MODEL_ROUTER_MAX_ROUTES = 10;
 export const MODEL_ROUTER_MAX_FILE_BYTES = 32 * 1024;
@@ -97,7 +119,10 @@ const NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export type ModelRouterEffortLevel = typeof reasoningEffortLevels[number];
 /** `auto` lets the router pick reasoning effort, `off` leaves it alone, and a level always uses that level. */
 export type ModelRouterEffort = 'auto' | 'off' | ModelRouterEffortLevel;
-/** `first-turn` (the default) routes once and keeps that model; `auto` re-routes every turn but keeps the current model in long chats. */
+/**
+ * `first-turn` (the default) routes once and keeps that model; `auto` routes every turn, and moves the chat when a message starts work that fits another route.
+ * A router file writes these as `switching: false` and `switching: true`.
+ */
 export type ModelRouterSwitching = 'auto' | 'first-turn';
 /** `long` is a model's larger context window, where it offers one; `default` is its standard one. */
 export type ModelRouterContextSize = 'default' | 'long';
@@ -171,7 +196,16 @@ export interface IModelRouterKey {
 
 const routerEfforts: readonly ModelRouterEffort[] = ['auto', 'off', ...reasoningEffortLevels];
 const contextSizes: readonly ModelRouterContextSize[] = ['default', 'long'];
-const switchingModes: readonly ModelRouterSwitching[] = ['first-turn', 'auto'];
+const switchingValues: readonly string[] = ['false', 'true'];
+/** How a router file writes `switching`. */
+function switchingText(switching: ModelRouterSwitching): string {
+	return String(switching === 'auto');
+}
+/** What a router file's `switching` value says. `auto` and `first-turn` are how earlier versions wrote `true` and `false`. */
+function readSwitching(value: string | undefined): ModelRouterSwitching | undefined {
+	const enabled = value?.toLowerCase();
+	return enabled === 'true' || value === 'auto' ? 'auto' : enabled === 'false' || value === 'first-turn' ? 'first-turn' : undefined;
+}
 
 /** The keys at the top of a router file. */
 export const modelRouterKeys: readonly IModelRouterKey[] = [
@@ -181,7 +215,7 @@ export const modelRouterKeys: readonly IModelRouterKey[] = [
 	{ name: 'description' },
 	{ name: 'effort', values: routerEfforts },
 	{ name: 'context-size', values: contextSizes },
-	{ name: 'switching', values: switchingModes },
+	{ name: 'switching', values: switchingValues },
 	{ name: 'guidance' },
 	{ name: 'routes', isList: true },
 ];
@@ -270,7 +304,7 @@ function routerProperties(draft: Omit<IModelRouterDraft, 'routes'>, indent: stri
 		properties.push(['context-size', draft.contextSize]);
 	}
 	if (draft.switching && draft.switching !== 'first-turn') {
-		properties.push(['switching', draft.switching]);
+		properties.push(['switching', switchingText(draft.switching)]);
 	}
 	if (draft.guidance) {
 		properties.push(['guidance', yamlText(draft.guidance, `${indent}  `)]);
@@ -512,7 +546,7 @@ function editModelRouterText(text: string, current: IModelRouter, target: IModel
 	return result + text.slice(position);
 }
 
-/** The text of a router file with `switching` set, added before its routes when the file has none. The rest of the file, comments included, is kept. */
+/** The text of a router file with `switching` set to `true` or `false`, added before its routes when the file has none. The rest of the file, comments included, is kept. */
 export function withModelRouterSwitching(content: string, switching: ModelRouterSwitching): string {
 	// Offsets are into the text the parser reads, which is without a byte order mark.
 	const start = content.charCodeAt(0) === 0xFEFF ? 1 : 0;
@@ -521,10 +555,11 @@ export function withModelRouterSwitching(content: string, switching: ModelRouter
 	const replace = (from: number, to: number, text: string) => `${content.slice(0, start + from)}${text}${content.slice(start + to)}`;
 	const existing = properties.find(property => property.key.value === 'switching');
 	if (existing) {
-		return replace(existing.value.startOffset, existing.value.endOffset, switching);
+		// A value that already says so is kept as it is written, earlier wording included.
+		return readSwitching(scalar(existing.value)) === switching ? content : replace(existing.value.startOffset, existing.value.endOffset, switchingText(switching));
 	}
 	const routes = properties.find(property => property.key.value === 'routes');
-	return routes ? replace(routes.key.startOffset, routes.key.startOffset, `switching: ${switching}${content.includes('\r\n') ? '\r\n' : '\n'}`) : content;
+	return routes ? replace(routes.key.startOffset, routes.key.startOffset, `switching: ${switchingText(switching)}${content.includes('\r\n') ? '\r\n' : '\n'}`) : content;
 }
 
 /**
@@ -578,12 +613,17 @@ export function withRoutedModel(chat: Pick<ChatState, 'turns' | 'activeTurn'>, m
 const MODEL_ROUTER_DESCRIPTION_META_KEY = 'modelRouterDescription';
 const MODEL_ROUTER_URI_META_KEY = 'modelRouterUri';
 
-/** The `_meta` of a router's model row: its description and file, for the model picker. */
-export function createModelRouterModelMeta(description: string, uri: { toString(): string }): Record<string, unknown> {
-	return { [MODEL_ROUTER_DESCRIPTION_META_KEY]: description, [MODEL_ROUTER_URI_META_KEY]: uri.toString() };
+/** The `_meta` of a router's model row, for the model picker: its description, and its file when it has one on the agent host. */
+export function createModelRouterModelMeta(description: string, uri: { toString(): string } | undefined): Record<string, unknown> {
+	return { [MODEL_ROUTER_DESCRIPTION_META_KEY]: description, ...(uri ? { [MODEL_ROUTER_URI_META_KEY]: uri.toString() } : {}) };
 }
 
-/** A router row's file on the agent host, or `undefined` for other models. */
+/** Whether a model row is a model router's. */
+export function isModelRouterRow(model: { readonly _meta?: Record<string, unknown> }): boolean {
+	return readModelRouterDescription(model) !== undefined || readModelRouterUri(model) !== undefined;
+}
+
+/** A router row's file on the agent host, or `undefined` for other models and for a router a client registered. */
 export function readModelRouterUri(model: { readonly _meta?: Record<string, unknown> }): string | undefined {
 	const meta = model._meta;
 	const value = meta ? meta[MODEL_ROUTER_URI_META_KEY] : undefined;
@@ -597,7 +637,10 @@ export function readModelRouterDescription(model: { readonly _meta?: Record<stri
 	return typeof value === 'string' ? value : undefined;
 }
 
-/** The router name a picker model id selects, if it selects one. */
+/**
+ * The key of the router a picker model id selects, if it selects one: the name of a router in the
+ * host's folders. Turns record the router that routed them by this key.
+ */
 export function modelRouterNameFromModelId(modelId: string | undefined): string | undefined {
 	return isModelRouterModelId(modelId) ? modelId!.slice(MODEL_ROUTER_MODEL_ID_PREFIX.length) : undefined;
 }
@@ -710,13 +753,13 @@ export function parseModelRouter(content: string, fileName: string): IModelRoute
 	let switching: ModelRouterSwitching = 'first-turn';
 	if (switchingProperty) {
 		const value = scalar(switchingProperty.value);
-		const mode = switchingModes.find(candidate => candidate === value);
-		if (mode) {
-			switching = mode;
+		const read = readSwitching(value);
+		if (read) {
+			switching = read;
 		} else if (value === 'mid-turn') {
 			report.warning('`switching: mid-turn` is reserved for a later version; this router routes on the first turn only.', switchingProperty.value);
 		} else {
-			report.error('`switching` is `auto` or `first-turn`.', switchingProperty.value);
+			report.error('`switching` is `true` or `false`.', switchingProperty.value);
 		}
 	}
 
@@ -765,8 +808,7 @@ export function parseModelRouter(content: string, fileName: string): IModelRoute
 			}
 			routes.push(route);
 		});
-		const guided = routes.some(route => route.mainAgentGuidance);
-		if (items.length > MODEL_ROUTER_MAX_ROUTES || items.length < (guided ? 1 : MODEL_ROUTER_MIN_ROUTES)) {
+		if (items.length > MODEL_ROUTER_MAX_ROUTES || items.length < MODEL_ROUTER_MIN_ROUTES) {
 			report.error(`A router has ${MODEL_ROUTER_MIN_ROUTES} to ${MODEL_ROUTER_MAX_ROUTES} routes; this one has ${items.length}.`, routesProperty.value);
 		}
 	}
@@ -1427,7 +1469,7 @@ export function resolveModelRouter(router: IModelRouter, models: readonly IAgent
 		warning('None of this router\'s models has a larger context size, so `context-size: long` is ignored.');
 	}
 	// A router written with one route never had anything to route between.
-	if (routes.length < MODEL_ROUTER_MIN_ROUTES && router.routes.length >= MODEL_ROUTER_MIN_ROUTES) {
+	if (routes.length <= 1 && router.routes.length > 1) {
 		warning(`Only ${routes.length} of this router's models ${routes.length === 1 ? 'is' : 'are'} available, so there is nothing to route between.`);
 	}
 	return { routes: merged.size === 0 ? routes : routes.map(route => route.route.name || !merged.has(route.model.id) ? route : { ...route, merged: merged.get(route.model.id) }), diagnostics, skipped };

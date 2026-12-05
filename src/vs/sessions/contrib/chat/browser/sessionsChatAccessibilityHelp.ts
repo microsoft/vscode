@@ -35,7 +35,6 @@ import { NAVIGATE_VIEW_COMMANDS } from '../../../../workbench/browser/actions/na
 import { isPhoneLayout } from '../../../../workbench/browser/parts/sessions/mobileLayout.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionComparisonService } from '../../../../workbench/contrib/sessions/common/sessionComparison.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../chatWindow/common/chatWindows.js';
 import { buildSessionComparisonAccessibleContent, isJudgeSession, SessionComparisonResultFocused } from '../../../../workbench/contrib/sessions/browser/chat/sessionComparisonResult.js';
 import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsChatTabsMode } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
@@ -51,6 +50,7 @@ import { CustomizationMarketplaceConfiguration } from '../../../../platform/cust
 import { KEYBINDING_CONTEXT_WEBVIEW_FIND_WIDGET_FOCUSED } from '../../../../workbench/contrib/webview/browser/webview.js';
 import { ChatConfiguration } from '../../../../workbench/contrib/chat/common/constants.js';
 import { getChatNativeComponentsRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatNativeComponents.js';
+import { getChatWorkPresentationRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatWorkPresentation.js';
 import { readPaneSessions } from '../../../../workbench/services/sessions/browser/sessionGridPane.js';
 import { canShowApplicationMenu, SESSIONS_SHOW_APPLICATION_MENU_SETTING } from '../../../browser/parts/applicationMenu.js';
 export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementation {
@@ -95,6 +95,9 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 			if (getChatNativeComponentsRenderer(configurationService)) {
 				content.push(localize('sessionsChat.nativeComponents', "Responses marked with a vscode-ui code fence can show tables, charts, and expandable details when {1} is enabled. A bar chart is read as a table of its labels and values. Press Enter or Space on expandable details to open or close them. Use Tab to focus a visual and press Shift+F10 to open its context menu. Choose Show Source to toggle the original markup. The chat Accessible View{0} presents each visual as text.", '<keybinding:editor.action.accessibleView>', ChatConfiguration.NativeComponentsEnabled));
 			}
+			if (getChatWorkPresentationRenderer(configurationService)) {
+				content.push(localize('sessionsChat.workPresentation', "An agent can end its work with a presentation: a summary with recordings, screenshots, or diagrams, and buttons for the next step, such as Create PR. Choosing a button sends its message to the agent, and the buttons stay available after you decide. Under Needs your call, each item has its own option buttons; pressing one selects it and pressing it again clears it, and Send Decisions sends every choice as one message. Use Tab to move through a presentation and arrow keys to switch between its visual tabs. Under a recording, Comment at the current time opens a field for a comment on that moment; Enter adds it with the frame to the chat input, and each comment's marker seeks back to it. The Annotate button of a screenshot or recording opens a dialog to draw on it and add a note; Add to Chat attaches the result to the chat input, and Escape closes the dialog. The chat Accessible View{0} presents each presentation as text.", '<keybinding:editor.action.accessibleView>'));
+			}
 			if (!isWeb && configurationService.getValue<boolean>(ChatConfiguration.AppWindowScreenshotsEnabled)) {
 				content.push(getAppWindowScreenshotAccessibilityHelp());
 			}
@@ -133,7 +136,7 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 		}
 		content.push(getModePickerAccessibilityHelp());
 		content.push(localize('sessionsChat.agentPicker.openFile', "In the Agent picker, use Up and Down Arrow to focus a custom agent, then Tab to reach its Edit or View action. Press Enter or Space to open the agent file without changing the selected agent. Shift+Tab returns to the agent list."));
-		if (configurationService.getValue<boolean>(CHAT_WINDOWS_ENABLED_SETTING)) {
+		if (!accessor.get(IChatEntitlementService).sentiment.hidden && configurationService.getValue<boolean>('chat.disableAIFeatures') !== true) {
 			content.push(localize('sessionsChat.chatWindow', "Use Open Chat in New Window, or New Window in a chat's Open in context submenu, to open a separate chat window. Its Layout menu arranges chat and editors{0}. Move to Main Window returns the chat to the main window.", '<keybinding:workbench.action.chatWindow.toggleArrangement>'));
 			content.push(localize('sessionsChat.chatWindowNewSession', "In a chat window, New Session{0} opens a composer in that window. Enter sends its prompt; Send in Background{1} starts a session without opening it. Use Open Session in the status to reach a background session.", '<keybinding:sessions.chatWindow.newSession>', `<keybinding:${SEND_IN_BACKGROUND_COMMAND_ID}>`));
 		}
@@ -347,6 +350,9 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 		content.push(localize('sessionsChat.detachChat', "To create an independent sub-session pane without dragging, focus the sub-session and run Detach Chat into New Pane{0} from the Command Palette. The new pane stays open when its parent pane closes.", '<keybinding:sessions.detachChat>'));
 		content.push(localize('sessionsChat.positionalPaneFocus', "Focus Session 1 in Grid{0} and the other numbered focus commands follow visual pane order, including independent sub-session panes even when their parent is closed. Focus Last Session in Grid{1} selects the last pane.", '<keybinding:sessions.focusSessionInGrid1>', '<keybinding:sessions.focusSessionInGrid9>'));
 		content.push(localize('sessionsChat.closeChat', "Use a chat tab's Close button to close it without deleting it. Reopen it from the Chats menu."));
+		if (chatTabsMode !== SessionsChatTabsMode.Single) {
+			content.push(localize('sessionsChat.closeOtherChats', "To close every other chat tab in the tab row at once, focus a chat tab, open its context menu{0}, and choose Close Others. This includes the main chat. Chats closed this way are not offered by Reopen Closed Chat or Session; reopen them from the Chats menu, or open the main chat from its row in the Sessions list. A new chat that was never sent is deleted.", '<keybinding:editor.action.showContextMenu>'));
+		}
 		content.push(localize('sessionsChat.navigateChatTabs', "When a chat tab is focused, Left and Right Arrow activate adjacent tabs; Home and End activate the first and last tabs."));
 		content.push(localize('sessionsChat.deleteChat', "Before a new nested session is committed, its session header and Sessions list row offer Delete without confirmation. After it is committed, those controls offer Archive or Mark as Done instead. To permanently delete a committed nested session, open the chat tab's context menu and choose Delete. This is destructive and cannot be undone."));
 		content.push(localize('sessionsChat.promptTimeline', "When the prompt timeline is enabled, a handle on the left edge of the transcript lists your prompts. Activate it to expand the list, use the up and down arrows (or Home and End) to move between prompts, Enter or Space to jump to a prompt, and Escape to dismiss the list and return focus to the handle. When a prompt title is pinned above the transcript, activate its title to jump to that prompt."));

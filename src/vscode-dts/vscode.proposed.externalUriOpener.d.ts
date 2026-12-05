@@ -53,6 +53,24 @@ declare module 'vscode' {
 	}
 
 	/**
+	 * Result returned by {@link ExternalUriOpener.canOpenExternalUri} when an opener also maps
+	 * the external uri to a resource uri handled by the editor.
+	 */
+	export interface ExternalUriOpenerMatch {
+		/**
+		 * Priority indicating if the opener can open the external uri.
+		 */
+		readonly priority: ExternalUriOpenerPriority;
+
+		/**
+		 * Optional resource uri to open instead of invoking {@link ExternalUriOpener.openExternalUri}.
+		 * The editor opens this uri through its editor and opener infrastructure, honoring placement
+		 * gestures (such as opening to the side) and editor resolution automatically.
+		 */
+		readonly targetUri?: Uri;
+	}
+
+	/**
 	 * Handles opening uris to external resources, such as http(s) links.
 	 *
 	 * Extensions can implement an `ExternalUriOpener` to open `http` links to a webserver
@@ -69,14 +87,15 @@ declare module 'vscode' {
 		 * not yet gone through port forwarding.
 		 * @param token Cancellation token indicating that the result is no longer needed.
 		 *
-		 * @return Priority indicating if the opener can open the external uri.
+		 * @return Priority indicating if the opener can open the external uri, or a match object
+		 * carrying both priority and a `targetUri` for the editor to open directly.
 		 */
-		canOpenExternalUri(uri: Uri, token: CancellationToken): ExternalUriOpenerPriority | Thenable<ExternalUriOpenerPriority>;
+		canOpenExternalUri(uri: Uri, token: CancellationToken): ExternalUriOpenerPriority | ExternalUriOpenerMatch | Thenable<ExternalUriOpenerPriority | ExternalUriOpenerMatch>;
 
 		/**
 		 * Open a uri.
 		 *
-		 * This is invoked when:
+		 * This is invoked when {@link canOpenExternalUri} does not provide a `targetUri` and:
 		 *
 		 * - The user clicks a link which does not have an assigned opener. In this case, first `canOpenExternalUri`
 		 *   is called and if the user selects this opener, then `openExternalUri` is called.
@@ -90,7 +109,7 @@ declare module 'vscode' {
 		 *
 		 * @return Thenable indicating that the opening has completed.
 		 */
-		openExternalUri(resolvedUri: Uri, ctx: OpenExternalUriContext, token: CancellationToken): Thenable<void> | void;
+		openExternalUri?(resolvedUri: Uri, ctx: OpenExternalUriContext, token: CancellationToken): Thenable<void> | void;
 	}
 
 	/**
@@ -161,6 +180,11 @@ declare module 'vscode' {
 		 * standard external opener to be used.
 		 */
 		readonly allowContributedOpeners?: boolean | string;
+
+		/**
+		 * Opens the uri to the side of the active editor group when handled inside the editor.
+		 */
+		readonly openToSide?: boolean;
 	}
 
 	namespace env {
