@@ -8,7 +8,7 @@ import { allowedMarkdownHtmlAttributes, MarkdownRendererMarkedOptions, type Mark
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
 import { createInstantHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
-import { addQuoteCopyButtons } from './chatMarkdownQuoteCopy.js';
+import { addQuoteCopyButtons, getFocusedQuoteCopyButton } from './chatMarkdownQuoteCopy.js';
 import { wrapTablesWithScrollable } from './chatMarkdownTableScrolling.js';
 import { coalesce } from '../../../../../../base/common/arrays.js';
 import { findLast } from '../../../../../../base/common/arraysFind.js';
@@ -241,6 +241,8 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 				return;
 			}
 
+			// Rendering again replaces the quote Copy buttons, so move focus from the one that has it to its replacement
+			const focusedQuote = getFocusedQuoteCopyButton(this.domNode);
 			const previousRenderStore = renderStore.clearAndLeak();
 			const reusableOutputCodeBlockRefs = new Map<string, IDisposableReference<ChatOutputCodeBlockPart>>();
 			const reusableHtmlPreviewRefs = new Map<string, IDisposableReference<ChatHtmlPreviewPart>>();
@@ -295,6 +297,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 			// Response quotes get a Copy button, so collect the Markdown of those outside other quotes.
 			let blockquoteDepth = 0;
 			const copyableQuotes: string[] | undefined = isResponseVM(element) && !element.errorDetails?.responseIsFiltered ? [] : undefined;
+			let hasRawHtmlQuote = false;
 			if (isRequestVM(element) || copyableQuotes) {
 				markedExtensions.push({
 					extensions: [{
@@ -312,6 +315,13 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 							}
 						},
 					}],
+					// A quote written as raw HTML has no Markdown to copy, and one that wraps a Markdown quote would
+					// copy only that, so then no quote gets a button
+					walkTokens: copyableQuotes && content.supportHtml ? token => {
+						if (token.type === 'html' && /<blockquote\b/i.test(token.raw)) {
+							hasRawHtmlQuote = true;
+						}
+					} : undefined,
 				});
 			}
 
@@ -567,8 +577,14 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 
 			store.add(markdownDecorationsRenderer.walkTreeAndAnnotateReferenceLinks(this.markdown, result.element, this.rendererOptions.renderInlineAttachment));
 			store.add(this.hookUpImages(result.element, fileImages, element.sessionResource, element.id));
-			if (copyableQuotes?.length) {
-				store.add(addQuoteCopyButtons(this.domNode, copyableQuotes, this.clipboardService, this.quoteHoverDelegate.value));
+			if (copyableQuotes?.length && !hasRawHtmlQuote) {
+				store.add(addQuoteCopyButtons(this.domNode, {
+					quotes: copyableQuotes,
+					getMarkdown: () => this.markdown.content.value,
+					focusedQuote,
+					clipboardService: this.clipboardService,
+					hoverDelegate: this.quoteHoverDelegate.value,
+				}));
 			}
 
 			const layoutParticipants = new Lazy(() => {
