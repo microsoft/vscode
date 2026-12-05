@@ -1204,7 +1204,8 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 	) {
 		this.toDispose.push(this._onDidChange);
 		this.toDispose.push(this.contextService.onDidChangeWorkspaceFolders(() => this.updateConfiguration()));
-		this.toDispose.push(Event.any<{ scheme: string }>(this.fileService.onDidChangeFileSystemProviderRegistrations, this.fileService.onDidChangeFileSystemProviderCapabilities)(e => this.updateConfiguration(e.scheme)));
+		this.toDispose.push(this.fileService.onDidChangeFileSystemProviderRegistrations(e => this.updateConfiguration(e.scheme, !e.added)));
+		this.toDispose.push(this.fileService.onDidChangeFileSystemProviderCapabilities(e => this.updateConfiguration(e.scheme)));
 		this.toDispose.push(this.configurationService.onDidChangeConfiguration((e) => {
 			if (e.affectsConfiguration('files.exclude') || e.affectsConfiguration('explorer.excludeGitIgnore')) {
 				this.updateConfiguration();
@@ -1285,7 +1286,7 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 		}
 	}
 
-	private updateConfiguration(scheme?: string): void {
+	private updateConfiguration(scheme?: string, providerRemoved = false): void {
 		let shouldFire = false;
 		let updatedGitIgnoreSetting = false;
 		this.contextService.getWorkspace().folders.forEach(folder => {
@@ -1311,7 +1312,8 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 				this.ignoreTreesPerRoot.delete(folder.uri.toString());
 			}
 
-			const ignoreCase = this.uriIdentityService.extUri.ignorePathCasing(folder.uri);
+			// The removal event fires before the file service drops the provider.
+			const ignoreCase = !providerRemoved && this.fileService.hasProvider(folder.uri) && !this.fileService.hasCapability(folder.uri, FileSystemProviderCapabilities.PathCaseSensitive);
 			const cached = this.hiddenExpressionPerRoot.get(folder.uri.toString());
 			if (!cached || cached.ignoreCase !== ignoreCase || !equals(cached.original, excludesConfig)) {
 				const original = deepClone(excludesConfig); // do not keep the config, as it gets mutated under our hoods

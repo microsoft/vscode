@@ -5,8 +5,9 @@
 
 import assert from 'assert';
 import { TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IExpression } from '../../../../../base/common/glob.js';
+import { Lazy } from '../../../../../base/common/lazy.js';
 import { joinPath } from '../../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -15,6 +16,8 @@ import { FileChangesEvent, FileChangeType, FileSystemProviderCapabilities, IFile
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NullFilesConfigurationService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
@@ -31,6 +34,9 @@ suite('Files - FilesFilter', () => {
 			configurationService: () => new TestConfigurationService({ files: { exclude }, explorer: { excludeGitIgnore } }),
 			fileService: () => fileService,
 		}, ds);
+		// FilesFilter can be the first consumer of the delayed URI identity service.
+		const identity = new Lazy(() => ds.add(new UriIdentityService(fileService)));
+		instantiationService.stub(IUriIdentityService, { get extUri() { return identity.value.extUri; } });
 		instantiationService.stub(IExplorerService, {
 			getEditableData: () => undefined,
 			findClosest: () => null,
@@ -66,16 +72,25 @@ suite('Files - FilesFilter', () => {
 		const folders = ['foo', 'Folder', 'Favorite', 'other'].map(name => createItem(root, name, true));
 		const visible = () => folders.filter(folder => filter.filter(folder, TreeVisibility.Visible)).map(folder => folder.name);
 
-		const registration = ds.add(fileService.registerProvider(root.resource.scheme, ds.add(new InMemoryFileSystemProvider())));
-		const caseSensitive = visible();
-		registration.dispose();
-
-		ds.add(fileService.registerProvider(root.resource.scheme, ds.add(new class extends InMemoryFileSystemProvider {
-			override get capabilities() { return super.capabilities & ~FileSystemProviderCapabilities.PathCaseSensitive; }
+		const beforeRegistration = visible();
+		const changes = ds.add(new Emitter<void>());
+		let caseSensitive = false;
+		const registration = ds.add(fileService.registerProvider(root.resource.scheme, ds.add(new class extends InMemoryFileSystemProvider {
+			override readonly onDidChangeCapabilities = changes.event;
+			override get capabilities() { return caseSensitive ? super.capabilities : super.capabilities & ~FileSystemProviderCapabilities.PathCaseSensitive; }
 		})));
-		assert.deepStrictEqual({ caseSensitive, caseInsensitive: visible() }, {
-			caseSensitive: ['foo', 'other'],
+		const caseInsensitive = visible();
+		caseSensitive = true;
+		changes.fire();
+		const afterCapabilityChange = visible();
+		caseSensitive = false;
+		changes.fire();
+		registration.dispose();
+		assert.deepStrictEqual({ beforeRegistration, caseInsensitive, afterCapabilityChange, afterRemoval: visible() }, {
+			beforeRegistration: ['foo', 'other'],
 			caseInsensitive: ['Favorite', 'other'],
+			afterCapabilityChange: ['foo', 'other'],
+			afterRemoval: ['foo', 'other'],
 		});
 	});
 
