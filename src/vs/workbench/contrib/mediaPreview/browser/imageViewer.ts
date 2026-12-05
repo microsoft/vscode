@@ -21,6 +21,7 @@ import { IContextMenuService } from '../../../../platform/contextview/browser/co
 import { WebWorkerDescriptor } from '../../../../platform/webWorker/browser/webWorkerDescriptor.js';
 import { IWebWorkerService } from '../../../../platform/webWorker/browser/webWorkerService.js';
 import { FileAccess } from '../../../../base/common/network.js';
+import { localize } from '../../../../nls.js';
 import { IEditorPane } from '../../../common/editor.js';
 import { ImageEncoderWorker } from './imageEncoderWorker.js';
 
@@ -29,6 +30,15 @@ import { ImageEncoderWorker } from './imageEncoderWorker.js';
  * into the viewer.
  */
 export type ImageViewerScale = number | 'fit';
+
+/**
+ * Gets the label of a zoom level, as shown in the status bar and the image zoom toolbar.
+ */
+export function getImageZoomLabel(scale: ImageViewerScale): string {
+	return scale === 'fit'
+		? localize('imagePreview.zoomFit', "Whole Image")
+		: localize('imagePreview.zoomPercent', "{0}%", Math.round(scale * 100));
+}
 
 export interface IImageViewerViewState {
 	readonly scale: ImageViewerScale;

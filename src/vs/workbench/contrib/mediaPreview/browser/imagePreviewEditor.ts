@@ -11,12 +11,15 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { getMediaMime } from '../../../../base/common/mime.js';
+import { autorun } from '../../../../base/common/observable.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { FileChangesEvent, FileChangeType, IFileContent, IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
@@ -25,9 +28,10 @@ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorMemento, IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { isGitLfsPointer } from '../common/mediaPreview.js';
+import { IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING, isGitLfsPointer } from '../common/mediaPreview.js';
 import { IImageViewerEditorPane, IImageViewerViewState, ImageViewer } from './imageViewer.js';
 import { ImagePreviewEditorInput } from './imagePreviewEditorInput.js';
+import { ImageZoomToolbar } from './imageZoomToolbar.js';
 import { reopenInTextEditor } from './mediaPreviewErrors.js';
 
 function isImageViewerViewState(value: unknown): value is IImageViewerViewState {
@@ -72,6 +76,7 @@ export class ImagePreviewEditor extends EditorPane implements IImageViewerEditor
 		@IEditorService private readonly _editorService: IEditorService,
 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@ITextResourceConfigurationService textResourceConfigurationService: ITextResourceConfigurationService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
 	) {
 		super(ImagePreviewEditor.ID, group, telemetryService, themeService, storageService);
 
@@ -114,6 +119,17 @@ export class ImagePreviewEditor extends EditorPane implements IImageViewerEditor
 			}
 		}));
 		this._message = { label, button };
+
+		// After the viewer in the tab order, and outside of it so that its clicks don't zoom
+		const container = this._container;
+		const showZoomToolbar = observableConfigValue(IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING, false, this._configurationService);
+		this._register(autorun(reader => {
+			if (showZoomToolbar.read(reader)) {
+				const toolbar = reader.store.add(this._instantiationService.createInstance(ImageZoomToolbar, viewer));
+				container.appendChild(toolbar.element);
+			}
+		}));
+		this._register(this.onDidChangeImageInfo(() => container.classList.toggle('has-image', viewer.hasImage)));
 	}
 
 	override async setInput(input: ImagePreviewEditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {

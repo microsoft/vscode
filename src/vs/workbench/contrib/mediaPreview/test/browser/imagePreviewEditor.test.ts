@@ -17,11 +17,14 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileChangesEvent, FileChangeType, IFileContent, IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { IWebWorkerService } from '../../../../../platform/webWorker/browser/webWorkerService.js';
+import { IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING } from '../../common/mediaPreview.js';
 import { ImagePreviewEditor } from '../../browser/imagePreviewEditor.js';
 import { ImagePreviewEditorInput } from '../../browser/imagePreviewEditorInput.js';
 
@@ -205,6 +208,67 @@ suite('Media Preview - ImagePreviewEditor', () => {
 
 		const written = clipboardService.writtenImage;
 		assert.strictEqual(!!written && VSBuffer.wrap(written).equals(displayed), true);
+	});
+
+	test('the zoom toolbar shows when enabled and zooms in and back to fit', async () => {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		instantiationService.stub(IClipboardService, new TestClipboardService());
+		instantiationService.stub(IWebWorkerService, new class extends mock<IWebWorkerService>() { }());
+		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+
+		const image = URI.file('/images/small.png');
+		const content = createPng(40, 20);
+		const fileService = instantiationService.get(IFileService);
+		fileService.readFile = async resource => ({ resource, value: content, size: content.byteLength } as IFileContent);
+
+		const container = $('div');
+		container.style.width = '400px';
+		container.style.height = '400px';
+		mainWindow.document.body.appendChild(container);
+		disposables.add({ dispose: () => container.remove() });
+
+		const editor = disposables.add(instantiationService.createInstance(ImagePreviewEditor, new TestEditorGroupView(1)));
+		editor.create(container);
+		const input = disposables.add(instantiationService.createInstance(ImagePreviewEditorInput, image, undefined));
+		await editor.setInput(input, undefined, {}, CancellationToken.None);
+
+		const shownByDefault = !!container.querySelector('.image-zoom-toolbar');
+		await configurationService.setUserConfiguration(IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING, true);
+		configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+			override affectsConfiguration(key: string) { return key === IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING; }
+		}());
+
+		const toolbar = container.querySelector<HTMLElement>('.image-zoom-toolbar')!;
+		const getState = () => ({
+			scale: editor.imageViewer?.scale,
+			buttons: [...toolbar.querySelectorAll('.action-label')].map(button => button.getAttribute('aria-label')),
+			canZoomToFit: !toolbar.querySelector('.codicon-screen-normal')?.classList.contains('disabled'),
+		});
+
+		const fitted = getState();
+		toolbar.querySelector<HTMLElement>('.codicon-zoom-in')!.click();
+		const zoomedIn = getState();
+		toolbar.querySelector<HTMLElement>('.codicon-screen-normal')!.click();
+
+		assert.deepStrictEqual({ shownByDefault, fitted, zoomedIn, fittedAgain: getState() }, {
+			shownByDefault: false,
+			fitted: {
+				scale: 'fit',
+				buttons: ['Zoom Out', 'Image Zoom: Whole Image, Select Zoom Level', 'Zoom In', 'Zoom to Fit'],
+				canZoomToFit: false,
+			},
+			zoomedIn: {
+				scale: 1.5,
+				buttons: ['Zoom Out', 'Image Zoom: 150%, Select Zoom Level', 'Zoom In', 'Zoom to Fit'],
+				canZoomToFit: true,
+			},
+			fittedAgain: {
+				scale: 'fit',
+				buttons: ['Zoom Out', 'Image Zoom: Whole Image, Select Zoom Level', 'Zoom In', 'Zoom to Fit'],
+				canZoomToFit: false,
+			},
+		});
 	});
 
 	test('shows Git LFS pointers as a message within the editor', async () => {
