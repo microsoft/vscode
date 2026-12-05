@@ -17,6 +17,7 @@ import { EditorTheme } from './editorTheme.js';
 import { EndOfLinePreference, IGlyphMarginLanesModel, IModelDecorationOptions, ITextModel, TextDirection } from './model.js';
 import { ILineBreaksComputer, ILineBreaksComputerContext, InjectedText } from './modelLineProjectionData.js';
 import { IEditorCore } from './model/editorCore.js';
+import { RustViewLinesSource } from './model/rustEditorCore/rustEditorCoreTypes.js';
 import { InternalModelContentChangeEvent, ModelInjectedTextChangedEvent } from './textModelEvents.js';
 import { BracketGuideOptions, IActiveIndentGuideInfo, IndentGuide } from './textModelGuides.js';
 import { IViewLineTokens } from './tokens/lineTokens.js';
@@ -60,6 +61,11 @@ export interface IViewModel extends ICursorSimpleModel, ISimpleModel {
 	getViewLineRenderingData(lineNumber: number): ViewLineRenderingData;
 	getViewLineContinuesWithWrappedLine(lineNumber: number): boolean;
 	getViewLineData(lineNumber: number): ViewLineData;
+	/**
+	 * The Rust editor core's view lines behind this view model, when it has them, for a renderer of the same
+	 * `@vscode/editor-view` module to read in place of {@link getViewLineData}.
+	 */
+	getRustViewLines(): RustViewLinesSource | undefined;
 	getMinimapLinesRenderingData(startLineNumber: number, endLineNumber: number, needed: boolean[]): MinimapLinesRenderingData;
 	getCompletelyVisibleViewRange(): Range;
 	getCompletelyVisibleViewRangeAtScrollTop(scrollTop: number): Range;

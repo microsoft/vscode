@@ -18,6 +18,7 @@ import { ConstantTimePrefixSumComputer } from '../model/prefixSumComputer.js';
 import { ViewLineData } from '../viewModel.js';
 import { ICoordinatesConverter, IdentityCoordinatesConverter } from '../coordinatesConverter.js';
 import { LineInjectedText } from '../textModelEvents.js';
+import { RustViewLinesSource } from '../model/rustEditorCore/rustEditorCoreTypes.js';
 
 export interface IViewModelLines extends IDisposable {
 	createCoordinatesConverter(): ICoordinatesConverter;
@@ -45,6 +46,8 @@ export interface IViewModelLines extends IDisposable {
 	getViewLineContinuesWithWrappedLine(viewLineNumber: number): boolean;
 	getViewLineData(viewLineNumber: number): ViewLineData;
 	getViewLinesData(viewStartLineNumber: number, viewEndLineNumber: number, needed: boolean[]): Array<ViewLineData | null>;
+	/** The Rust editor core's lines, when these are they (see `IViewModel.getRustViewLines`). */
+	getRustSource?(): RustViewLinesSource;
 
 	getDecorationsInRange(range: Range, ownerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, onlyMinimapDecorations: boolean, onlyMarginDecorations: boolean): IModelDecoration[];
 	/**

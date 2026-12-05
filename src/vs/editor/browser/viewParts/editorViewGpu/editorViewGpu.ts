@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './editorViewGpu.css';
-import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStyle, DecorationInput, DecorationRangeInput, FoldingControlInput, InlineBoxInput, LineInput, LineLabelInput, ModelDeltaInput, SelectionInput, TokenInput } from './editorViewTypes.js';
+import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStyle, DecorationInput, DecorationRangeInput, FoldingControlInput, InlineBoxInput, ITextStyleRunInput, LineInput, LineLabelInput, ModelDeltaInput, SelectionInput, TokenInput, ViewLineInput } from './editorViewTypes.js';
 import { addDisposableListener, EventType, getComputedStyle, getWindow, onDidUnregisterWindow, WindowIntervalTimer } from '../../../../base/browser/dom.js';
 import { createFastDomNode, type FastDomNode } from '../../../../base/browser/fastDomNode.js';
 import { Color } from '../../../../base/common/color.js';
@@ -133,6 +133,12 @@ interface ILineTextStyle {
 	readonly gaps: readonly { readonly column: number; readonly width: number }[];
 	readonly key: string;
 }
+
+/**
+ * What resolving a view line's paint reads of it. Its `content` serves only to
+ * keep decoration edges off surrogate pairs.
+ */
+type ILineSpan = Pick<ViewLineData, 'content' | 'minColumn' | 'maxColumn' | 'inlineDecorations'>;
 
 export const EDITOR_VIEW_GPU_CAPABILITIES: EditorViewGpuCapabilities = {
 	text: true,
@@ -314,7 +320,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/** The folding controls and indentation guides the renderer has, so frames send only changes. */
 	private readonly _lineState = new EditorViewLineState();
 	/** Text-style key of lines built by `_buildLine`, recorded when they are sent. */
-	private readonly _builtTextStyle = new WeakMap<LineInput, string>();
+	private readonly _builtTextStyle = new WeakMap<ViewLineInput, string>();
+	/** Whether the renderer reads the Rust editor core's view lines, when they back the view model (see `_sendLinesFromViewLines`). */
+	private _readsViewLines = true;
 	/**
 	 * Inline decorations (`inlineClassName`) with paint the renderer can apply,
 	 * by 1-based view line, from the last decoration query. Lines in
@@ -943,7 +951,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * space collapses as in the view line, whose own spaces are `&nbsp;`.
 	 * Content before the end would push the text after it, so it isn't drawn.
 	 */
-	private _endLabels(viewLineNumber: number, lineData: ViewLineData): LineLabelInput[] | undefined {
+	private _endLabels(viewLineNumber: number, lineData: ILineSpan): LineLabelInput[] | undefined {
 		const decorations = this._inlineDecorations.get(viewLineNumber);
 		if (!decorations) {
 			return undefined;
@@ -954,7 +962,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			.sort(LineDecoration.compare);
 		const labels: LineLabelInput[] = [];
 		// Collapsible space is removed at the start of the line and after another.
-		let afterSpace = lineData.content.length === 0;
+		let afterSpace = lineData.maxColumn === 1;
 		let lastCollapsible = -1;
 		for (const decoration of atEnd) {
 			const label = this._decorationResolver.resolveContentLabel(decoration.className, decoration.type === InlineDecorationType.Before ? '::before' : '::after');
@@ -1017,7 +1025,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * without reading them; the runs are resolved only with `lineData`, for a
 	 * line being built.
 	 */
-	private _lineTextStyle(viewLineNumber: number, lineData?: ViewLineData): ILineTextStyle {
+	private _lineTextStyle(viewLineNumber: number, lineData?: ILineSpan): ILineTextStyle {
 		const selected = this._selectedTextRanges(viewLineNumber);
 		const decorationKey = this._inlineDecorationKey(viewLineNumber);
 		const { runs, gaps } = lineData ? this._inlineStyleRuns(viewLineNumber, lineData) : { runs: [], gaps: [] };
@@ -1066,7 +1074,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * decoration query did not cover get only their injected text's paint;
 	 * they are off screen.
 	 */
-	private _inlineStyleRuns(viewLineNumber: number, lineData: ViewLineData): Pick<ILineTextStyle, 'gaps'> & { runs: IInlineStyleRun[] } {
+	private _inlineStyleRuns(viewLineNumber: number, lineData: ILineSpan): Pick<ILineTextStyle, 'gaps'> & { runs: IInlineStyleRun[] } {
 		const regular = this._inlineDecorations.get(viewLineNumber);
 		const injected = lineData.inlineDecorations;
 		if (!regular && !injected?.length) {
@@ -1342,16 +1350,21 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		try {
 			this._editorView!.applyDelta(delta);
 			if (delta.type === 'replaceLines') {
-				this._sentGutterLabels.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabel));
-				this._sentGutterLabelForegrounds.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelForeground));
-				this._sentGutterLabelAligns.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelAlign));
-				this._sentTextStyle.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => this._builtTextStyle.get(line) ?? ''));
-				this._lineState.replaceLines(delta.start, delta.deleteCount, delta.insert);
+				this._recordSentLines(delta.start, delta.deleteCount, delta.insert);
 			}
 		} catch (err) {
 			onUnexpectedError(err);
 			this._sync.scheduleFullReload();
 		}
+	}
+
+	/** Record what the renderer holds of the lines that replaced `deleteCount` from 0-based `start`. */
+	private _recordSentLines(start: number, deleteCount: number, lines: readonly ViewLineInput[]): void {
+		this._sentGutterLabels.splice(start, deleteCount, ...lines.map(line => line.gutterLabel));
+		this._sentGutterLabelForegrounds.splice(start, deleteCount, ...lines.map(line => line.gutterLabelForeground));
+		this._sentGutterLabelAligns.splice(start, deleteCount, ...lines.map(line => line.gutterLabelAlign));
+		this._sentTextStyle.splice(start, deleteCount, ...lines.map(line => this._builtTextStyle.get(line) ?? ''));
+		this._lineState.replaceLines(start, deleteCount, lines);
 	}
 
 	/**
@@ -1420,11 +1433,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				return;
 			}
 			ctx ??= this._tokenColorContext();
-			const insert: LineInput[] = [];
-			for (let line = runStart; line < runEnd; line++) {
-				insert.push(this._buildLine(line + 1, ctx.colorMap, ctx.defaultForeground));
+			if (!this._sendLinesFromViewLines(runStart, runEnd, ctx)) {
+				this._buildAndSendLines(runStart, runEnd, ctx);
 			}
-			this._applyDelta({ type: 'replaceLines', start: runStart, deleteCount: insert.length, insert });
 			runStart = -1;
 		};
 		for (let line = start; line < end; line++) {
@@ -1437,6 +1448,90 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 		}
 		flush(end);
+	}
+
+	/** Send the lines in 0-based `[start, end)` as built from their view line data. */
+	private _buildAndSendLines(start: number, end: number, ctx: { colorMap: number[]; defaultForeground: number }): void {
+		const insert: LineInput[] = [];
+		for (let line = start; line < end; line++) {
+			insert.push(this._buildLine(line + 1, ctx.colorMap, ctx.defaultForeground));
+		}
+		this._applyDelta({ type: 'replaceLines', start, deleteCount: insert.length, insert });
+	}
+
+	/**
+	 * With the Rust editor core's view lines behind the view model and a renderer of the same
+	 * module, send the lines in 0-based `[start, end)` without their text and tokens crossing to
+	 * JS: the renderer reads them from the view lines and paints the runs of inline decorations and
+	 * selected text resolved here over them. Lines with injected text are built here as before.
+	 * Returns `false` to build them all.
+	 */
+	private _sendLinesFromViewLines(start: number, end: number, ctx: { colorMap: number[]; defaultForeground: number }): boolean {
+		const editorView = this._editorView!;
+		const source = this._readsViewLines && editorView.replaceLinesFromViewLines ? this._context.viewModel.getRustViewLines() : undefined;
+		if (!source) {
+			return false;
+		}
+		const lines: ViewLineInput[] = [];
+		for (let line = start; line < end; line++) {
+			lines.push(this._viewLineInput(line + 1));
+		}
+		let injected: number[];
+		try {
+			injected = editorView.replaceLinesFromViewLines!(start, lines, source.lines, source.tokens, Uint32Array.from(ctx.colorMap), ctx.defaultForeground);
+		} catch (err) {
+			// Build lines from now on, and all of them again.
+			onUnexpectedError(err);
+			this._readsViewLines = false;
+			this._sync.scheduleFullReload();
+			return true;
+		}
+		this._recordSentLines(start, lines.length, lines);
+		for (const index of injected) {
+			this._buildAndSendLines(index, index + 1, ctx);
+		}
+		return true;
+	}
+
+	/** What the renderer takes of a 1-based view line besides what it reads from the view lines. */
+	private _viewLineInput(viewLineNumber: number): ViewLineInput {
+		const input: ViewLineInput = {
+			gutterLabel: this._getGutterLabel(viewLineNumber),
+			gutterLabelForeground: this._getGutterLabelForeground(viewLineNumber),
+			gutterLabelAlign: this._getGutterLabelAlign(viewLineNumber),
+			foldingControl: this._foldingControls.get(viewLineNumber - 1),
+		};
+		if (this._lineTextStyle(viewLineNumber).key === '') {
+			return input;
+		}
+		const viewModel = this._context.viewModel;
+		const span: ILineSpan = {
+			// Without characters outside basic ASCII there are no surrogate pairs to keep whole.
+			content: viewModel.model.mightContainNonBasicASCII() ? viewModel.getLineContent(viewLineNumber) : '',
+			minColumn: viewModel.getLineMinColumn(viewLineNumber),
+			maxColumn: viewModel.getLineMaxColumn(viewLineNumber),
+			// The renderer reports lines with injected text, which are built here.
+			inlineDecorations: null,
+		};
+		const textStyle = this._lineTextStyle(viewLineNumber, span);
+		const textStyles: ITextStyleRunInput[][] = [];
+		if (textStyle.inline.length) {
+			textStyles.push(textStyle.inline.slice());
+		}
+		const selectionForeground = this._selectionForeground;
+		if (textStyle.selected.length && selectionForeground !== undefined) {
+			// Applied last: `inline-selected-text` is the DOM's last decoration class.
+			const runs: ITextStyleRunInput[] = [];
+			for (let i = 0; i < textStyle.selected.length; i += 2) {
+				runs.push({ start: textStyle.selected[i], end: textStyle.selected[i + 1], style: { foreground: selectionForeground } });
+			}
+			textStyles.push(runs);
+		}
+		input.textStyles = textStyles;
+		input.endLabels = this._endLabels(viewLineNumber, span);
+		input.inlineBoxes = textStyle.gaps.map(gap => ({ startColumn: gap.column, endColumn: gap.column, width: gap.width }));
+		this._builtTextStyle.set(input, textStyle.key);
+		return input;
 	}
 
 	/**

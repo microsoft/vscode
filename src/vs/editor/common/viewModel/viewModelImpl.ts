@@ -46,6 +46,7 @@ import { TextModelEditSource } from '../textModelEditSource.js';
 import { InlineDecoration } from './inlineDecorations.js';
 import { ICoordinatesConverter } from '../coordinatesConverter.js';
 import { getEditorCore, IEditorCore } from '../model/editorCore.js';
+import { RustViewLinesSource } from '../model/rustEditorCore/rustEditorCoreTypes.js';
 
 const USE_IDENTITY_LINES_COLLECTION = true;
 
@@ -991,6 +992,10 @@ export class ViewModel extends Disposable implements IViewModel {
 
 	public getViewLineData(lineNumber: number): ViewLineData {
 		return this._lines.getViewLineData(lineNumber);
+	}
+
+	public getRustViewLines(): RustViewLinesSource | undefined {
+		return this._lines.getRustSource?.();
 	}
 
 	public getViewLineContinuesWithWrappedLine(lineNumber: number): boolean {

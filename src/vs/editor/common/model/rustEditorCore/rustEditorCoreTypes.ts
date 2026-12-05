@@ -203,6 +203,23 @@ export interface RustViewLineData<T extends RustInjectedText> {
 	readonly inlineDecorations: readonly { readonly viewLineNumber: number; readonly startColumn: number; readonly endColumn: number; readonly options: T; readonly isWidthOnly: boolean }[] | null;
 }
 
+/** The tokens a batch of view lines reads, from the host's tokenization. */
+export interface RustViewLinesTokens<T extends RustInjectedText> {
+	/** A model line's packed `[endOffset, metadata]` pairs. */
+	getLineTokens(lineNumber: number): Uint32Array;
+	/** `[length, metadata]` pairs, or `null` for one default token. */
+	getInjectedTextTokens(options: T): ArrayLike<number> | null;
+}
+
+/**
+ * The view model lines behind a view model and the tokens they read, for a renderer of the same
+ * `@vscode/editor-view` module to read in place.
+ */
+export interface RustViewLinesSource<T extends RustInjectedText = RustInjectedText> {
+	readonly lines: RustViewModelLines<T>;
+	readonly tokens: RustViewLinesTokens<T>;
+}
+
 /**
  * `ViewModelLinesFromProjectedModel` over a Rust text buffer. Conversions publish their result in the
  * `result` getters: a position's line and column, a range's start and end.
@@ -241,11 +258,7 @@ export interface RustViewModelLines<T extends RustInjectedText> {
 	getViewLineMinColumn(viewLineNumber: number): number;
 	getViewLineMaxColumn(viewLineNumber: number): number;
 	getViewLineContinuesWithWrappedLine(viewLineNumber: number): boolean;
-	getViewLinesData(viewStartLineNumber: number, viewEndLineNumber: number, needed: readonly boolean[], tokens: {
-		getLineTokens(lineNumber: number): Uint32Array;
-		/** `[length, metadata]` pairs, or `null` for one default token. */
-		getInjectedTextTokens(options: T): ArrayLike<number> | null;
-	}): (RustViewLineData<T> | null)[];
+	getViewLinesData(viewStartLineNumber: number, viewEndLineNumber: number, needed: readonly boolean[], tokens: RustViewLinesTokens<T>): (RustViewLineData<T> | null)[];
 	convertViewPositionToModelPosition(viewLineNumber: number, viewColumn: number): void;
 	convertViewRangeToModelRange(viewRange: RustTextRange): void;
 	validateViewPosition(viewLineNumber: number, viewColumn: number, expectedModelPosition: { readonly lineNumber: number; readonly column: number }): void;

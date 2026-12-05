@@ -8,6 +8,9 @@
  * Keep this subset independent of npm so OSS and Monaco compile without it.
  * Positions are zero-based UTF-16; colors are packed 0xRRGGBBAA.
  */
+
+import type { RustInjectedText, RustViewLinesTokens, RustViewModelLines } from '../../../common/model/rustEditorCore/rustEditorCoreTypes.js';
+
 export interface EditorViewConfig {
 	fontFamily: string;
 	fontSize: number;
@@ -132,6 +135,29 @@ export interface LineInput {
 	endLabels?: LineLabelInput[];
 	/** Ignored unless {@link EditorView.supportsInlineBoxes}. */
 	inlineBoxes?: InlineBoxInput[];
+}
+
+/** A line whose text, soft wrapping and syntax tokens come from view model lines (see {@link EditorView.replaceLinesFromViewLines}). */
+export interface ViewLineInput extends Omit<LineInput, 'text' | 'tokens' | 'continuesWithWrappedLine' | 'fauxIndentLength'> {
+	/** Layers of sorted, non-overlapping runs painted over the line's tokens in order, as `applyTextStyleRuns` paints them. */
+	textStyles?: (readonly ITextStyleRunInput[])[];
+}
+
+/** Paint over 0-based columns `[start, end)`, as `ITextStyleRun`; a `box` adds an inline box per token piece it covers. */
+export interface ITextStyleRunInput {
+	readonly start: number;
+	readonly end: number;
+	readonly style: {
+		readonly foreground?: number;
+		readonly opacity?: number;
+		readonly bold?: boolean;
+		readonly italic?: boolean;
+		readonly lines?: { readonly underline: boolean; readonly strikethrough: boolean; readonly color?: number; readonly style?: 'dotted' };
+		readonly fontFamily?: string;
+		readonly fontSize?: number;
+		readonly collapsed?: boolean;
+		readonly box?: Omit<InlineBoxInput, 'startColumn' | 'endColumn' | 'width'>;
+	};
 }
 
 /**
@@ -275,6 +301,14 @@ export interface EditorView {
 	 * whose content hosts send before the renderer reads them. Absent in npm 0.0.1.
 	 */
 	spliceLines?(start: number, deleteCount: number, insertCount: number): void;
+	/**
+	 * Replace `lines.length` lines from `start` with view lines `start + 1` onwards of `source`, view
+	 * model lines of the Rust editor core in this module, reading their text, soft wrapping and syntax
+	 * tokens in WASM. Token colors index `colorMap`, `defaultForeground` past its end. Returns the
+	 * indices of the lines with injected text, whose paint the host applies by replacing them. Absent
+	 * in npm releases.
+	 */
+	replaceLinesFromViewLines?<T extends RustInjectedText>(start: number, lines: readonly ViewLineInput[], source: RustViewModelLines<T>, tokens: RustViewLinesTokens<T>, colorMap: Uint32Array, defaultForeground: number): number[];
 	/** Absent in npm 0.0.1; hosts must check before enabling bracket guide paint. */
 	setBracketGuides?(start: number, guides: BracketGuideInput[][]): void;
 	/** Folding controls for consecutive view lines from `start`; other lines keep theirs. Absent in npm 0.0.1. */

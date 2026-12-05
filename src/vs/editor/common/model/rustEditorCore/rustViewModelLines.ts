@@ -20,7 +20,7 @@ import { ViewLineData } from '../../viewModel.js';
 import { InlineDecoration, InlineDecorationType } from '../../viewModel/inlineDecorations.js';
 import { IViewModelLines } from '../../viewModel/viewModelLines.js';
 import { ModelDecorationOptions } from '../textModel.js';
-import { RustEditorCore, RustViewLineData, RustViewLinesSettings, RustViewModelLines as RustLines } from './rustEditorCoreTypes.js';
+import { RustEditorCore, RustViewLineData, RustViewLinesSettings, RustViewLinesSource, RustViewLinesTokens, RustViewModelLines as RustLines } from './rustEditorCoreTypes.js';
 import { RustTextBuffer } from './rustTextBuffer.js';
 
 const NO_POSITIONS = new Float64Array(0);
@@ -34,6 +34,23 @@ export class RustViewModelLines implements IViewModelLines {
 	private readonly _lines: RustLines<InjectedTextOptions>;
 	private _textBuffer: RustTextBuffer;
 	private _hiddenAreasDecorationIds: string[] = [];
+	/** The codec of the tokens {@link _tokens} last read. */
+	private _languageIdCodec: ILanguageIdCodec | undefined;
+	private readonly _tokens: RustViewLinesTokens<InjectedTextOptions> = {
+		getLineTokens: lineNumber => {
+			const lineTokens = this._model.tokenization.getLineTokens(lineNumber);
+			this._languageIdCodec = lineTokens.languageIdCodec;
+			return lineTokens.getRawTokens();
+		},
+		getInjectedTextTokens: options => {
+			if (!options.tokens) {
+				return null;
+			}
+			const pairs: number[] = [];
+			options.tokens.forEach((range, info) => pairs.push(range.length, info.metadata));
+			return pairs;
+		},
+	};
 
 	constructor(
 		core: RustEditorCore,
@@ -367,23 +384,13 @@ export class RustViewModelLines implements IViewModelLines {
 	}
 
 	public getViewLinesData(viewStartLineNumber: number, viewEndLineNumber: number, needed: boolean[]): Array<ViewLineData | null> {
-		let languageIdCodec: ILanguageIdCodec | undefined;
-		const lines = this._lines.getViewLinesData(viewStartLineNumber, viewEndLineNumber, needed, {
-			getLineTokens: lineNumber => {
-				const lineTokens = this._model.tokenization.getLineTokens(lineNumber);
-				languageIdCodec = lineTokens.languageIdCodec;
-				return lineTokens.getRawTokens();
-			},
-			getInjectedTextTokens: options => {
-				if (!options.tokens) {
-					return null;
-				}
-				const pairs: number[] = [];
-				options.tokens.forEach((range, info) => pairs.push(range.length, info.metadata));
-				return pairs;
-			},
-		});
-		return lines.map(line => line && toViewLineData(line, languageIdCodec!));
+		const lines = this._lines.getViewLinesData(viewStartLineNumber, viewEndLineNumber, needed, this._tokens);
+		return lines.map(line => line && toViewLineData(line, this._languageIdCodec!));
+	}
+
+	/** The lines and their tokens, for a renderer of the same `@vscode/editor-view` module to read in place. */
+	public getRustSource(): RustViewLinesSource<InjectedTextOptions> {
+		return { lines: this._lines, tokens: this._tokens };
 	}
 
 	public validateViewPosition(viewLineNumber: number, viewColumn: number, expectedModelPosition: Position): Position {
