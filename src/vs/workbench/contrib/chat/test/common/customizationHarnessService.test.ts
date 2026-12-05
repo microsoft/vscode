@@ -354,11 +354,14 @@ suite('CustomizationHarnessService', () => {
 			});
 			const service = createService();
 			store.add(service.registerExternalHarness(harness(testSessionType1)));
-			const observer = autorun(reader => events.push(`active ${service.activeOperations.read(reader)?.sessionResource.toString() ?? 'none'}`));
+			const observer = store.add(autorun(reader => events.push(`active ${service.activeOperations.read(reader)?.sessionResource.toString() ?? 'none'}`)));
 
 			store.add(service.bindSession(testSessionResource1));
-			store.add(service.registerExternalHarness(harness('other')));
+			const otherRegistration = store.add(service.registerExternalHarness(harness('other')));
 			store.add(service.bindSession(URI.parse('test-session-type1://session3')));
+			store.add(service.bindSession(URI.parse('other://session4')));
+			otherRegistration.dispose();
+			store.add(service.bindSession(testSessionResource1));
 			observer.dispose();
 
 			assert.deepStrictEqual(events, [
@@ -369,6 +372,13 @@ suite('CustomizationHarnessService', () => {
 				'acquire test-session-type1://session3',
 				'active test-session-type1://session3',
 				'release test-session-type1://session3',
+				'acquire other://session4',
+				'active other://session4',
+				'release other://session4',
+				'active none',
+				'acquire test-session-type1://session1',
+				'active test-session-type1://session1',
+				'release test-session-type1://session1',
 			]);
 		});
 	});
