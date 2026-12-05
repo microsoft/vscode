@@ -74,8 +74,8 @@ export function createAgentHostSandboxToggle(readState: () => IAgentHostSandboxT
 	const selection = { checked, changedByUser: false };
 	const toggle: IActionListItemInlineToggle = {
 		label: state.devContainer
-			? localize('agentHostSandboxToggle.devContainerLabel', 			"Sandbox in Dev Container")
-						: localize('agentHostSandboxToggle.label', "Sandbox"),
+			? localize('agentHostSandboxToggle.devContainerLabel', "Sandbox in Dev Container")
+			: localize('agentHostSandboxToggle.label', "Sandbox"),
 		showInfoIcon: state.devContainer,
 		title: state.devContainerSandboxSupported === false
 			? checked
