@@ -514,7 +514,7 @@ suite('AgentHostPermissionPickerDelegate', () => {
 			hover: delegate.getPermissionLevelHover(ChatPermissionLevel.Default, getPermissionLevelMeta(ChatPermissionLevel.Default)),
 		}, {
 			container: true,
-			label: 'Sandbox in Dev Container',
+			label: 'Sandboxing in Dev Container',
 			sandboxGuidance: true,
 			hover: 'Copilot asks before running tools unless your configured settings allow the tool.',
 		});

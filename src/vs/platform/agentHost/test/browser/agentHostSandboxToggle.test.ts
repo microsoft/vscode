@@ -190,7 +190,7 @@ suite('AgentHostSandboxToggle', () => {
 			showInfoIcon: toggle.showInfoIcon,
 			title: toggle.title,
 		}, {
-			label: 'Sandbox in Dev Container', checked: true, disabled: false, showInfoIcon: true,
+			label: 'Sandboxing in Dev Container', checked: true, disabled: false, showInfoIcon: true,
 			title: 'Start the Dev Container with the additional Docker options that sandboxing requires. This relaxes the outer container\'s isolation; commands and tools still run inside their own sandbox.',
 		});
 	});

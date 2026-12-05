@@ -600,7 +600,7 @@ suite('Copilot PermissionPicker', () => {
 				label: row().querySelector('.title')?.firstChild?.textContent,
 				info: !!row().querySelector('.codicon-info'),
 				checked: row().querySelector('.monaco-switch')?.classList.contains('checked'),
-			}, { label: 'Sandbox in Dev Container', info: true, checked: requestedOn || managed });
+			}, { label: 'Sandboxing in Dev Container', info: true, checked: requestedOn || managed });
 			sandboxDevContainer.set(false, undefined);
 			const item = visibleItems.find(item => item.standaloneToggle)!;
 			assert.deepStrictEqual({
@@ -765,7 +765,7 @@ suite('Copilot PermissionPicker', () => {
 		}, {
 			labels: ['Manual permissions'],
 			presentation: { label: 'Manual permissions', level: ChatPermissionLevel.Default, sandboxed: true },
-			toggleLabel: 'Sandbox in Dev Container',
+			toggleLabel: 'Sandboxing in Dev Container',
 		});
 		sandboxDevContainerSupported.set(false, undefined);
 		assert.deepStrictEqual({
