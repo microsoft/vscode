@@ -98,6 +98,8 @@ export interface IChatMarkdownContentPartOptions {
 	/** Renders closed work presentation fences of responses as presentations. */
 	readonly workPresentations?: IChatWorkPresentationRenderer;
 	readonly allowInlineDiffs?: boolean;
+	/** Adds a Copy button to the quotes of responses, which copies their Markdown. */
+	readonly copyQuotes?: boolean;
 	readonly horizontalPadding?: number;
 	readonly accessibilityOptions?: {
 		/**
@@ -296,7 +298,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 			// Request code blocks are sized from the row width, so count the blockquotes they are rendered in.
 			// Response quotes get a Copy button, so collect the Markdown of those outside other quotes.
 			let blockquoteDepth = 0;
-			const copyableQuotes: string[] | undefined = isResponseVM(element) && !element.errorDetails?.responseIsFiltered ? [] : undefined;
+			const copyableQuotes: string[] | undefined = this.rendererOptions.copyQuotes && isResponseVM(element) && !element.errorDetails?.responseIsFiltered ? [] : undefined;
 			let hasRawHtmlQuote = false;
 			if (isRequestVM(element) || copyableQuotes) {
 				markedExtensions.push({
@@ -796,8 +798,11 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 		}
 
 		if (!this._incrementalMorpher) {
-			if ((this.nativeComponentsRefs.size > 0 || this.allRefs.some(ref => ref.object instanceof ChatOutputCodeBlockPart || ref.object instanceof ChatHtmlPreviewPart))
-				&& newMarkdown.content.value.startsWith(this.markdown.content.value)) {
+			// Parts render again in place to keep rendered blocks, and a focused quote Copy button, which a new part would lose
+			const keepsPart = this.nativeComponentsRefs.size > 0
+				|| this.allRefs.some(ref => ref.object instanceof ChatOutputCodeBlockPart || ref.object instanceof ChatHtmlPreviewPart)
+				|| getFocusedQuoteCopyButton(this.domNode) !== undefined;
+			if (keepsPart && newMarkdown.content.value.startsWith(this.markdown.content.value)) {
 				const previousMarkdown = this.markdown;
 				this.markdown = newMarkdown;
 				try {

@@ -46,8 +46,9 @@ export function addQuoteCopyButtons(domNode: HTMLElement, options: IQuoteCopyBut
 	const copiedClass = ThemeIcon.asClassName(Codicon.check);
 	elements.forEach((element, index) => {
 		const action = store.add(new Action('chat.copyQuote', copyLabel, copyClass, true, async () => {
-			// Dropping the appended link definitions leaves the blank line before them
-			await options.clipboardService.writeText(toPortableMarkdown(withLinkDefinitions(options.quotes[index], options.getMarkdown())).trimEnd());
+			// Dropping the link definitions leaves the blank lines around them
+			const markdown = toPortableMarkdown(withLinkDefinitions(options.quotes[index], options.getMarkdown()));
+			await options.clipboardService.writeText(markdown.replace(/^\s*\n/, '').trimEnd());
 			feedback.show();
 		}));
 		const feedback = store.add(new CopyFeedback(copied => {
@@ -87,13 +88,14 @@ function getCopyableQuotes(domNode: HTMLElement): HTMLElement[] {
 }
 
 /**
- * Appends the link definitions of `markdown` to `quote`, so that reference links in the quote, such
- * as `[docs][d]`, keep targets that are defined outside of it.
+ * Puts the link definitions of `markdown` before `quote`, so that reference links in the quote, such
+ * as `[docs][d]`, keep targets that are defined outside of it. Before it, an unclosed code fence at
+ * the end of the quote can't turn them into code.
  */
 function withLinkDefinitions(quote: string, markdown: string): string {
 	const definitions = Object.entries(marked.lexer(markdown).links).map(([label, { href, title }]) => {
 		const destination = `<${href.replace(/[\\<>]/g, '\\$&')}>`;
 		return `[${label}]: ${destination}${title ? ` "${title.replace(/[\\"]/g, '\\$&')}"` : ''}`;
 	});
-	return definitions.length ? `${quote}\n\n${definitions.join('\n')}` : quote;
+	return definitions.length ? `${definitions.join('\n')}\n\n${quote}` : quote;
 }

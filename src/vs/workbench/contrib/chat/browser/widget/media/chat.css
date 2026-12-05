@@ -774,8 +774,8 @@
 	top: 0;
 	right: 4px;
 	z-index: 1;
-	/* Covers the end of the first line rather than showing it through the icon */
-	background-color: inherit;
+	/* Covers the end of the first line rather than showing it through the icon, also where quotes have no background */
+	background-color: var(--vscode-textBlockQuote-background, var(--vscode-chat-list-background, var(--vscode-editor-background)));
 	border-radius: var(--vscode-cornerRadius-small);
 	opacity: 0;
 	pointer-events: none;
