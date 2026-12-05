@@ -22,7 +22,8 @@ interface ChromiumFileSource {
 const DEFAULT_RETRY_DELAYS_MS = [10_000, 30_000, 60_000];
 
 /**
- * The Chromium files that the build downloads. On a cache miss, every job that restores the cache prefetches all of them
+ * The Chromium files that the build downloads. Their basenames must be unique in the checksum list.
+ * On a cache miss, every job that restores the cache prefetches all of them
  * (build/azure-pipelines/linux/steps/restore-chromium-build-files.yml), so that the cache any job saves serves every job.
  */
 export const CHROMIUM_BUILD_FILES: readonly string[] = ['tools/clang/scripts/update.py', 'third_party/dpkg-shlibdeps/dpkg-shlibdeps.pl'];
@@ -44,15 +45,17 @@ export function getChromiumVersion(): string {
 }
 
 function getChromiumFileChecksum(version: string, filePath: string): string {
-	const checksums = readFileSync(path.join(import.meta.dirname, '..', 'checksums', 'chromium.txt'), 'utf8');
-	const expectedName = `${version}/${filePath}`;
-	for (const line of checksums.split(/\r?\n/)) {
-		const [checksum, name] = line.split(/\s+/);
-		if (name === expectedName && /^[a-f0-9]{64}$/.test(checksum)) {
-			return checksum;
+	if (CHROMIUM_BUILD_FILES.includes(filePath)) {
+		const checksums = readFileSync(path.join(import.meta.dirname, '..', 'checksums', 'chromium.txt'), 'utf8');
+		const expectedName = `${version}-${path.posix.basename(filePath)}`;
+		for (const line of checksums.split(/\r?\n/)) {
+			const [checksum, name] = line.split(/\s+/);
+			if (name === expectedName && /^[a-f0-9]{64}$/.test(checksum)) {
+				return checksum;
+			}
 		}
 	}
-	throw new Error(`No pinned SHA-256 for Chromium ${expectedName}`);
+	throw new Error(`No pinned SHA-256 for Chromium ${version}/${filePath}`);
 }
 
 // Pass headers through a curl config on stdin so the token does not appear in the process list.

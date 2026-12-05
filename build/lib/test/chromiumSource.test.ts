@@ -101,28 +101,28 @@ suite('chromiumSource', () => {
 		assert.strictEqual(fs.existsSync(destination), false);
 	}));
 
-	test('rejects a downloaded script with a valid header but the wrong pinned checksum', () => withTempFile(destination => {
-		assert.throws(() => downloadChromiumFile('a/b.pl', destination, {
-			...testOptions,
-			cacheDir: false,
-			token: '',
-			retryDelaysMs: [],
-			httpGet: url => ({
-				ok: true,
-				body: url.includes('googlesource')
-					? Buffer.from(Buffer.from('#!/usr/bin/env python3\nprint("other")\n').toString('base64'))
-					: Buffer.from('#!/usr/bin/env python3\nprint("other")\n'),
-			}),
-		}), /does not match its pinned SHA-256/);
+	test('finds each build script pin and rejects a script with a valid header but the wrong checksum', () => withTempFile(destination => {
+		for (const file of CHROMIUM_BUILD_FILES) {
+			assert.throws(() => downloadChromiumFile(file, destination, {
+				cacheDir: false,
+				token: '',
+				retryDelaysMs: [],
+				httpGet: url => ({
+					ok: true,
+					body: Buffer.from(url.includes('googlesource') ? Buffer.from(script).toString('base64') : script),
+				}),
+			}), /does not match its pinned SHA-256/);
+		}
 		assert.strictEqual(fs.existsSync(destination), false);
 	}));
 
-	test('fails closed when the script has no pinned checksum', () => withTempFile(destination => {
-		assert.throws(() => downloadChromiumFile('a/b.pl', destination, {
-			version: '1.2.3.4',
+	test('does not reuse a pin for another version or a different source with the same basename', () => withTempFile(destination => {
+		const options = {
 			cacheDir: false,
 			httpGet: () => assert.fail('downloads a script without a pinned checksum'),
-		}), /No pinned SHA-256 for Chromium 1\.2\.3\.4\/a\/b\.pl/);
+		} as const;
+		assert.throws(() => downloadChromiumFile('tools/clang/scripts/update.py', destination, { ...options, version: '1.2.3.4' }), /No pinned SHA-256/);
+		assert.throws(() => downloadChromiumFile('other/update.py', destination, options), /No pinned SHA-256/);
 	}));
 
 	test('uses a cached file of the same version without downloading', () => withTempFile(destination => {
