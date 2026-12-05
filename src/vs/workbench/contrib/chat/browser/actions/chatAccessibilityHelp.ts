@@ -5,6 +5,7 @@
 
 import { getActiveElement, getWindow, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { AccessibleDiffViewerNext } from '../../../../../editor/browser/widget/diffEditor/commands.js';
@@ -120,6 +121,9 @@ export function getAccessibilityHelpText(type: 'panelChat' | 'inlineChat' | 'qui
 		}
 	}
 	content.push(localize('chat.attachments.filesPicker', "To attach files without searching a workspace, open Add Context{0} and choose Files. Select one or more files in the file dialog and choose Attach. In the simplified file dialog, use the checkboxes or Space to select items and Enter to attach them. Images can also be attached when the chat and selected model support them. Closing the dialog returns focus to the chat input.", '<keybinding:workbench.action.chat.attachContext>'));
+	if (isSessionsWindow && !isWeb && type !== 'inlineChat' && type !== 'quickChat') {
+		content.push(localize('chat.attachments.folders', "When the harness can work in several folders on this computer, open Add Context{0} and choose Folder... to add folders to the session or chat. Added folders appear as pills near the input; focus a pill and press Delete or Backspace to remove its folder.", '<keybinding:workbench.action.chat.attachContext>'));
+	}
 	if (appWindowScreenshotsEnabled && type !== 'inlineChat') {
 		content.push(getAppWindowScreenshotAccessibilityHelp());
 	}

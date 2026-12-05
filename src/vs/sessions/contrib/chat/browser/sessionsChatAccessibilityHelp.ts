@@ -16,7 +16,8 @@ import { AccessibilityVerbositySettingId } from '../../../../workbench/contrib/a
 import { IsSessionsWindowContext } from '../../../../workbench/common/contextkeys.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext, SessionWorkspaceEditorFocusedContext, SessionWorktreeCleanupEditorFocusedContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext, SessionWorkspaceEditorFocusedContext, SessionWorkspacesEnabledContext, SessionWorktreeCleanupEditorFocusedContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SESSION_WORKSPACE_EDITOR_WHEN } from '../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { CustomViewVisibleContext } from '../../../common/agentsWindowContextKeys.js';
 import { localize } from '../../../../nls.js';
 import { FOCUS_AI_CUSTOMIZATION_VIEW_ID } from '../../aiCustomizationTreeView/browser/aiCustomizationTreeView.js';
@@ -260,6 +261,17 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 			content.push(localize('sessionsChat.customizationsMore', "Activate More with Enter or Space to show the other customization categories and focus the first one. Activate Less to hide them again and return focus to More. Set {0} to all to always show every category.", SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING));
 		}
 		content.push(localize('sessionsChat.removeWorkspace', "Use arrow keys to focus a workspace row, then Tab to reach Remove. This hides the workspace without deleting its sessions or files."));
+		if (!isWeb) {
+			content.push(localize('sessionsChat.sessionFolders', "When the harness can work in several folders on this computer, open Add Context{0} in a new session or a running chat and choose Folder... to add folders. Added folders appear as pills near the input; focus a pill and press Delete or Backspace to remove its folder. The first folder is the default folder, where the session runs.", '<keybinding:workbench.action.chat.attachContext>'));
+		}
+		const contextKeyService = accessor.get(IContextKeyService);
+		if (!isWeb && SessionWorkspacesEnabledContext.getValue(contextKeyService) === true) {
+			content.push(localize('sessionsChat.sessionWorkspaces', "When This Computer is selected, the workspace picker lists your workspaces, named sets of folders, under Workspaces. Choosing one starts the session in its default folder together with its other folders. Press Tab from a workspace to move through Open in Editor Window, Edit Workspace, and Remove Workspace."));
+			content.push(localize('sessionsChat.worktreeForAllFolders', "When a new session has several Git folders, the isolation picker also offers New Worktree for All Folders, which creates a worktree of each Git folder. New Worktree then creates a worktree of the default folder only."));
+		}
+		if (contextKeyService.contextMatchesRules(SESSION_WORKSPACE_EDITOR_WHEN)) {
+			content.push(localize('sessionsChat.newWorkspace', "To create a workspace, focus New Session in the Sessions header, press Right Arrow to reach More Actions, and choose New Workspace..., or run New Workspace... from the Command Palette. In the Workspace editor, open accessibility help{0} for its fields.", '<keybinding:editor.action.accessibilityHelp>'));
+		}
 		if (isWeb) {
 			content.push(localize('sessionsChat.repositorySelection', "When choosing a GitHub repository in the browser, search or enter a GitHub URL or owner/repository. Use the arrow keys to navigate results, Enter to select, and Escape to cancel. Sign in to GitHub if prompted."));
 		}
