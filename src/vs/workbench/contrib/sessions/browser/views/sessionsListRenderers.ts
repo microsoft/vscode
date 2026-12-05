@@ -17,6 +17,7 @@ import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js
 import { IListRenderer, IListVirtualDelegate } from '../../../../../base/browser/ui/list/list.js';
 import { ITreeNode, ITreeRenderer } from '../../../../../base/browser/ui/tree/tree.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { IntervalTimer } from '../../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { HighlightedLabel } from '../../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
@@ -24,7 +25,7 @@ import { createMatches, FuzzyScore, IMatch } from '../../../../../base/common/fi
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { escapeControlAndFormatCharacters } from '../../../../../base/common/strings.js';
-import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { Color } from '../../../../../base/common/color.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themables.js';
@@ -301,6 +302,18 @@ export const INSET_ROW_GAP = 2;
  * prompt. The blocked-sessions dropdown overrides this to show more lines.
  */
 export const DEFAULT_APPROVAL_ROW_MAX_LINES = 3;
+
+/**
+ * A renderer whose rows show state of the Sessions list that they don't observe, such as where a row is placed. The
+ * list renders such a row again when that state changes, also when an update would otherwise keep the row as it is.
+ */
+export interface ISessionsListRowStateRenderer {
+	/**
+	 * What {@link ITreeRenderer.renderElement} reads for `element` without observing it. Keep it next to, and in sync
+	 * with, `renderElement`: a value that is missing here stays stale in a row that the list keeps.
+	 */
+	getRenderState(element: SessionListItem): readonly unknown[];
+}
 
 /**
  * Shared per-list row configuration consumed by {@link SessionItemRenderer},
@@ -616,7 +629,7 @@ export interface ISessionChatItemRendererOptions {
 	readonly focusChat?: (item: ISessionChatItem) => void;
 }
 
-export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionChatItemTemplate> {
+export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionChatItemTemplate>, ISessionsListRowStateRenderer {
 	static readonly TEMPLATE_ID = 'session-chat-item';
 	readonly templateId = SessionChatItemRenderer.TEMPLATE_ID;
 	readonly rowClassName = 'session-list-inset-row';
@@ -691,6 +704,19 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		disposables.add(Gesture.ignoreTarget(approvalRow));
 
 		return { container, statusIcon, title, titleContainer, titleSearchHint, titleInputContainer, compactHoverDescription, folderRow, titleToolbar, approvalRow, approvalLabel, approvalButtonContainer, canArchiveContext, canDeleteContext, isUntitledContext, isArchivedContext, isStandaloneContext, disposables, elementDisposables };
+	}
+
+	getRenderState(element: SessionListItem): readonly unknown[] {
+		if (!isSessionChatItem(element)) {
+			return [];
+		}
+		// What renderElement reads from the list rather than from the chat's observables
+		return [
+			this.options.getGroupDepth?.(element),
+			element.standalone ? undefined : this.options.getComparisonConnectorPosition?.(element.session),
+			this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat),
+			this.rowConfig.compact(),
+		];
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionChatItemTemplate): void {
@@ -1354,7 +1380,7 @@ export interface ISessionItemRendererOptions {
 	readonly onDidRenderElement?: (session: ISession, container: HTMLElement, disposables: DisposableStore) => void;
 }
 
-export class SessionItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionItemTemplate> {
+export class SessionItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionItemTemplate>, ISessionsListRowStateRenderer {
 	static readonly TEMPLATE_ID = 'session-item';
 	readonly templateId = SessionItemRenderer.TEMPLATE_ID;
 	readonly rowClassName = 'session-list-inset-row';
@@ -1535,6 +1561,26 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		template.container.closest('.monaco-list-row')?.classList.toggle('sessions-disclosure-row', node.collapsible);
 		this.renderSession(element, template, node.filterData && createMatches(node.filterData));
 		this.options.onDidRenderElement?.(element, template.container, template.elementDisposables);
+	}
+
+	getRenderState(element: SessionListItem): readonly unknown[] {
+		if (!isSessionItem(element)) {
+			return [];
+		}
+		// What renderSession and its details row read from the list rather than from the session's observables
+		return [
+			this.options.getGroupDepth?.(element),
+			this.options.getGroupConnectorPosition?.(element),
+			this.rowConfig.getComparisonAttemptLabel?.(element),
+			this.rowConfig.isPinned(element),
+			this.rowConfig.isRenderedInCustomGroup?.(element),
+			this.rowConfig.isRenderedInExternalSection?.(element),
+			this.rowConfig.getEnvironmentBadgeLabel?.(element),
+			this.rowConfig.showMetadataWhileActive?.(element),
+			this.rowConfig.isWorkspaceScoped?.(),
+			this.rowConfig.grouping(),
+			this.rowConfig.compact(),
+		];
 	}
 
 	renderTwistie(element: SessionListItem, twistieElement: HTMLElement): boolean {
@@ -2429,7 +2475,7 @@ interface ISessionSectionTemplate extends ISessionHeaderTemplate {
 	readonly getPinnedCanvasToolbar: () => MenuWorkbenchToolBar;
 }
 
-export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionSectionTemplate> {
+export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionSectionTemplate>, ISessionsListRowStateRenderer {
 	static readonly TEMPLATE_ID = 'session-section';
 
 	/** Keyed by template because sticky scroll renders a second copy of a header while its tree row stays rendered. */
@@ -2628,6 +2674,19 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 			return;
 		}
 		this.renderSection(element, node.collapsible, node.collapsed, template);
+	}
+
+	getRenderState(element: SessionListItem): readonly unknown[] {
+		if (!isSessionSection(element)) {
+			return [];
+		}
+		// What renderSection reads from the list rather than from the section or its sessions' observables
+		return [
+			this.isSpacedHeader(element),
+			this.isMutedHeader(element),
+			this.getGroupDepth(element),
+			isSessionGroupingSection(element.id) ? this.getAppearance(element.id) : undefined,
+		];
 	}
 
 	renderShortcut(element: ISessionSection, template: ISessionSectionTemplate): void {
@@ -3164,7 +3223,7 @@ function getSessionShowMoreLabel(element: ISessionShowMore): string {
 				: localize('showMoreCompact', "+{0} more", element.remainingCount);
 }
 
-export class SessionShowMoreRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, HTMLElement> {
+export class SessionShowMoreRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, HTMLElement>, ISessionsListRowStateRenderer {
 	static readonly TEMPLATE_ID = 'session-show-more';
 	readonly templateId = SessionShowMoreRenderer.TEMPLATE_ID;
 	readonly rowClassName = 'session-list-inset-row';
@@ -3192,6 +3251,10 @@ export class SessionShowMoreRenderer implements ITreeRenderer<SessionListItem, F
 		template.textContent = getSessionShowMoreLabel(element);
 	}
 
+	getRenderState(element: SessionListItem): readonly unknown[] {
+		return isSessionShowMore(element) ? [this.getGroupDepth(element)] : [];
+	}
+
 	disposeTemplate(_template: HTMLElement): void { }
 }
 
@@ -3202,7 +3265,7 @@ interface ISessionPlaceholderTemplate {
 	readonly hover: MutableDisposable<IDisposable>;
 }
 
-export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionPlaceholderTemplate> {
+export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionPlaceholderTemplate>, ISessionsListRowStateRenderer {
 	static readonly TEMPLATE_ID = 'session-placeholder';
 	readonly templateId = SessionPlaceholderRenderer.TEMPLATE_ID;
 
@@ -3244,6 +3307,10 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 		}
 	}
 
+	getRenderState(element: SessionListItem): readonly unknown[] {
+		return isSessionPlaceholder(element) ? [this.getGroupDepth(element)] : [];
+	}
+
 	disposeTemplate(template: ISessionPlaceholderTemplate): void {
 		template.hover.dispose();
 		template.actions.dispose();
@@ -3265,7 +3332,17 @@ export interface ISessionsAccessibilityProviderOptions {
 	readonly getChatHarnessLabel?: (session: ISession, chat: IChat, reader: IReader | undefined) => string | undefined;
 }
 
+/** Fires every minute while it has listeners. */
+const onDidPassMinute: Event<void> = listener => {
+	const timer = new IntervalTimer();
+	timer.cancelAndSet(() => listener(), 60_000);
+	return timer;
+};
+
 export class SessionsAccessibilityProvider {
+	/** Changes every minute while a label reads it, so the times that labels read out stay as fresh as the times that rows show. */
+	private readonly minute = observableFromEvent(this, onDidPassMinute, () => Math.floor(Date.now() / 60_000));
+
 	constructor(
 		private readonly rowConfig: ISessionRowConfig,
 		private readonly automationStatus?: IObservable<SessionStatus | undefined>,
@@ -3285,6 +3362,9 @@ export class SessionsAccessibilityProvider {
 				const title = this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader);
 				const chatStatus = element.chat.status.read(reader);
 				const updatedAt = chatStatus === SessionStatus.InProgress ? undefined : element.chat.updatedAt.read(reader);
+				if (updatedAt) {
+					this.minute.read(reader);
+				}
 				const status = getSessionConversationStatusAriaLabel(chatStatus);
 				const chatDescription = element.chat.description.read(reader);
 				const statusMessage = getSessionStatusMessage(chatStatus, chatDescription);
@@ -3422,6 +3502,9 @@ export class SessionsAccessibilityProvider {
 			const mainChat = element.mainChat.read(reader);
 			const showMetadataWhileActive = this.rowConfig.showMetadataWhileActive?.(element);
 			const updatedAt = getSessionRowUpdatedAt(element, mainChat, reader, this.rowConfig.grouping(), showMetadataWhileActive);
+			if (updatedAt) {
+				this.minute.read(reader);
+			}
 			let label: string;
 			if (!this.rowConfig.useCompactQuickChatRows && element.isQuickChat?.read(reader)) {
 				label = updatedAt ? localize('sessionItemQuickChatAria', "{0}, chat, updated {1}", title, fromNow(updatedAt, true)) : localize('sessionItemQuickChatWithoutTimeAria', "{0}, chat", title);

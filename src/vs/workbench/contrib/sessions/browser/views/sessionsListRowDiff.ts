@@ -137,7 +137,8 @@ export class SessionsListRowDiff {
 		const listed = new Set<string>();
 		const order: IRowPlace[] = [];
 		const states = new WeakMap<SessionListItem, string>();
-		const visit = (elements: readonly IObjectTreeElement<SessionListItem>[], parentId: string | undefined): IObjectTreeElement<SessionListItem>[] => elements.map(child => {
+		// A row below a collapsed row renders from scratch when its parent expands, so only rows that the tree shows need their state
+		const visit = (elements: readonly IObjectTreeElement<SessionListItem>[], parentId: string | undefined, shown: boolean): IObjectTreeElement<SessionListItem>[] => elements.map(child => {
 			const id = this.getItemId(child.element);
 			listed.add(id);
 			const previous = rendered.get(id);
@@ -145,15 +146,18 @@ export class SessionsListRowDiff {
 				order.push({ parentId, id });
 			}
 			const element = previous !== undefined && isSameElement(previous, child.element) ? previous : child.element;
-			const state = this.getRowState(element, elements.length);
-			if (!this.tree.hasElement(element) || this.rowStates.get(element) !== state || !keepsCollapseState(child, this.tree.getNode(element))) {
+			const node = this.tree.hasElement(element) ? this.tree.getNode(element) : undefined;
+			const state = shown ? this.getRowState(element, elements.length) : undefined;
+			if (!node || (state !== undefined && this.rowStates.get(element) !== state) || !keepsCollapseState(child, node)) {
 				this.ids.set(element, String(++this.lastId));
 			}
-			states.set(element, state);
-			const grandchildren = child.children && visit([...child.children], id);
+			if (state !== undefined) {
+				states.set(element, state);
+			}
+			const grandchildren = child.children && visit([...child.children], id, shown && !!node && !node.collapsed);
 			return { ...child, element, children: grandchildren };
 		});
-		const prepared = visit(children, undefined);
+		const prepared = visit(children, undefined, true);
 		if (!equals(renderedOrder.filter(place => listed.has(place.id)), order, (a, b) => a.parentId === b.parentId && a.id === b.id)) {
 			this.reset();
 			return undefined;

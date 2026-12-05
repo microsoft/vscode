@@ -21,7 +21,7 @@ import { extractChatReferenceDropData } from '../../../../../platform/dnd/browse
 import { ExtUri, extUriBiasedIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
-import { autorun, constObservable, derived, IObservable, IReader, ISettableObservable, observableFromEvent, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, IReader, ISettableObservable, ITransaction, observableFromEvent, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { isMacintosh, isWindows, OS } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -132,7 +132,7 @@ import { OPEN_SESSION_COMPARISON_COMMAND_ID } from '../../../../../workbench/con
 import { BlockedSessionReason, BlockedSessions } from '../../../../../workbench/contrib/sessions/browser/blockedSessions.js';
 import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
-import { buildTestSession } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
+import { buildTestSession, buildTestWorkspace } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
 import { getInboxWorkspaceFilter, getSessionEnvironments } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { getSessionInboxSection, SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
@@ -1005,6 +1005,169 @@ suite('Sessions - SessionsList', () => {
 				},
 				moved: { ...moved, tree: ['app 1/3', 'Renamed 1/1', 'docs 2/3', 'Session 2 1/1', 'Archived 3/3', 'Session 1 1/2', 'Session 3 2/2'] },
 			}]);
+		});
+
+		test('rows that a change of session data keeps look as they would after rendering every row again, in both sidebar layouts', async () => {
+			const pin = upcastPartial<IPinnedCanvas>({
+				id: 'plan',
+				title: constObservable('Canvas plan'),
+				chatTitle: constObservable('Fix login bug'),
+				state: constObservable(PinnedCanvasState.Live),
+				canvas: constObservable(undefined),
+			});
+			// Compares rows by their structure, attributes and text, not by the order in which their classes, styles and attributes were
+			// set, nor by the IDs of their list and of their templates' context key scopes
+			const serialize = (node: Node): string => {
+				if (!(node instanceof Element)) {
+					return node.nodeType === Node.TEXT_NODE ? node.textContent ?? '' : '';
+				}
+				const attributes = [...node.attributes].flatMap(attribute => {
+					const value = attribute.name === 'data-keybinding-context' ? undefined
+						: attribute.name === 'class' ? [...node.classList].sort().join(' ')
+							: attribute.name === 'style' ? attribute.value.split(';').map(part => part.trim()).filter(part => part).sort().join(';')
+								: attribute.value.replace(/list_id_\d+/g, 'list_id');
+					return value ? [`${attribute.name}="${value}"`] : [];
+				}).sort();
+				return `<${node.localName} ${attributes.join(' ')}>${[...node.childNodes].map(serialize).join('')}</${node.localName}>`;
+			};
+			const rows = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')]
+				.sort((first, second) => Number(first.dataset.index) - Number(second.dataset.index))
+				.map(serialize);
+			// Rows are long, so a mismatch shows where they first differ
+			const firstDifference = (actual = '', expected = '') => {
+				let index = 0;
+				while (index < actual.length && actual[index] === expected[index]) {
+					index++;
+				}
+				return { actual: actual.slice(Math.max(0, index - 60), index + 140), expected: expected.slice(Math.max(0, index - 60), index + 140) };
+			};
+			const configurations = [SessionsGrouping.Workspace, SessionsGrouping.Date, SessionsGrouping.Inbox].flatMap(grouping => [false, true].map(separateNavigation => ({ grouping, separateNavigation })));
+			// The configurations run side by side, as each waits for the menus of its rows to update after every step
+			const results = await Promise.all(configurations.map(async ({ grouping, separateNavigation }) => {
+				const mismatches: { step: number; rows: { index: number; label: string; actual: string; expected: string }[] }[] = [];
+				let steps = 0;
+				const built = ['app', 'app', 'docs', 'web', 'docs'].map((workspace, index) => buildTestSession({
+					id: `s${index}`,
+					title: `Session ${index}`,
+					workspace,
+					createdMinutesAgo: index + 1,
+					minutesAgo: index + 1,
+					chats: index === 0 ? [{ id: 'peer', title: 'Peer' }] : undefined,
+				}));
+				const live = built.map(({ session, mainChat }) => ({
+					workspace: observableValue<ISessionWorkspace | undefined>('workspace', session.workspace.get()),
+					isQuickChat: observableValue('isQuickChat', false),
+					isExternal: observableValue('isExternal', false),
+					chats: observableValue<readonly IChat[]>('chats', [mainChat.chat]),
+					updatedAt: observableValue('updatedAt', session.updatedAt.get()),
+					description: observableValue<IMarkdownString | undefined>('description', undefined),
+				}));
+				const sessions = built.map(({ session }, index) => ({ ...session, ...live[index] }));
+				const changes = disposables.add(new Emitter<ISessionsChangeEvent>());
+				const harness = createListHarness(disposables, sessions, instantiationService => {
+					instantiationService.stub(ISessionsManagementService, new class extends TestSessionsManagementService {
+						override readonly onDidChangeSessions = changes.event;
+					}(sessions));
+					const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+					ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+					instantiationService.stub(IContextKeyService, contextKeyService);
+					(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_CANVASES_SECTION_SETTING, true);
+					instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
+					instantiationService.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
+						override readonly activeCustomView = constObservable(undefined);
+					});
+				});
+				if (grouping === SessionsGrouping.Inbox) {
+					harness.instantiationService.stub(ISessionsListModelService, harness.store.add(harness.instantiationService.createInstance(SessionsListModelService)));
+				}
+				// One list takes only the updates that session data causes; the other renders every row again after each change
+				const [kept, full] = [0, 1].map(() => {
+					const container = harness.createContainer(300, 900);
+					const navigationContainer = mainWindow.document.createElement('div');
+					const listContainer = mainWindow.document.createElement('div');
+					container.append(navigationContainer, listContainer);
+					const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, listContainer, {
+						grouping: () => grouping,
+						sorting: () => grouping === SessionsGrouping.Inbox ? SessionsSorting.Updated : SessionsSorting.Created,
+						showNavigationShortcuts: () => separateNavigation,
+						navigationContainer,
+						pinnedCanvases: upcastPartial<IPinnedCanvasService>({ enabled: constObservable(true), entries: constObservable([pin]), selected: constObservable(undefined) }),
+						onSessionOpen: () => { },
+					}));
+					list.setExcludeArchived(false);
+					list.layout(900, 300);
+					return { list, navigationContainer, listContainer };
+				});
+				const [a, b, c, d, e] = built;
+				const compare = async () => {
+					full.list.update();
+					// A toolbar shows the actions of its menu once the menu's debounced change event fires
+					await timeout(60);
+					steps++;
+					const actual = [...rows(kept.navigationContainer), ...rows(kept.listContainer)];
+					const expected = [...rows(full.navigationContainer), ...rows(full.listContainer)];
+					const differing = [...new Array(Math.max(actual.length, expected.length)).keys()].filter(index => actual[index] !== expected[index]);
+					if (differing.length) {
+						mismatches.push({ step: steps, rows: differing.map(index => ({ index, label: /aria-label="([^"]*)"/.exec(expected[index] ?? actual[index] ?? '')?.[1] ?? '', ...firstDifference(actual[index], expected[index]) })) });
+					}
+				};
+				const change = async (index: number, apply: (tx: ITransaction) => void) => {
+					transaction(apply);
+					changes.fire({ added: [], removed: [], changed: [sessions[index]] });
+					await nextFrame();
+					await nextFrame();
+					await compare();
+				};
+				// What the user does in the tree, which does not update the list
+				const act = async (apply: (list: TestSessionsList) => void) => {
+					apply(kept.list);
+					apply(full.list);
+					await nextFrame();
+					await compare();
+				};
+				await nextFrame();
+				await change(0, tx => a.title.set('Renamed', tx));
+				await change(1, tx => {
+					b.status.set(SessionStatus.InProgress, tx);
+					b.mainChat.status.set(SessionStatus.InProgress, tx);
+					live[1].description.set(new MarkdownString('Running tests'), tx);
+				});
+				await change(1, tx => {
+					b.status.set(SessionStatus.NeedsInput, tx);
+					b.mainChat.status.set(SessionStatus.NeedsInput, tx);
+				});
+				await change(2, tx => {
+					c.isRead.set(false, tx);
+					c.mainChat.isRead.set(false, tx);
+				});
+				await change(1, tx => {
+					b.status.set(SessionStatus.Completed, tx);
+					b.mainChat.status.set(SessionStatus.Completed, tx);
+					live[1].description.set(undefined, tx);
+				});
+				await change(0, tx => live[0].chats.set([a.mainChat.chat, a.chats.get('peer')!.chat], tx));
+				await act(list => list.setItemCollapsed({ session: sessions[0].resource }, true));
+				await change(4, tx => {
+					live[4].isQuickChat.set(true, tx);
+					live[4].workspace.set(undefined, tx);
+				});
+				await change(2, tx => live[2].workspace.set(buildTestWorkspace('web'), tx));
+				await change(3, tx => live[3].isExternal.set(true, tx));
+				await change(0, tx => {
+					// Hours ahead, so that the time that rows read out does not change while the test runs
+					const updatedAt = new Date(Date.now() + 2 * 60 * 60_000);
+					live[0].updatedAt.set(updatedAt, tx);
+					a.mainChat.updatedAt.set(updatedAt, tx);
+				});
+				await change(0, tx => a.chats.get('peer')!.status.set(SessionStatus.NeedsInput, tx));
+				await act(list => list.setItemCollapsed({ session: sessions[0].resource }, false));
+				await change(0, tx => a.chats.get('peer')!.status.set(SessionStatus.Completed, tx));
+				await change(3, tx => d.isArchived.set(true, tx));
+				await change(4, tx => e.title.set('Quick question', tx));
+				return { grouping, separateNavigation, steps, mismatches };
+			}));
+
+			assert.deepStrictEqual(results, configurations.map(configuration => ({ ...configuration, steps: 16, mismatches: [] })));
 		});
 	});
 
