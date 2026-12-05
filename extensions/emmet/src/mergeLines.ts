@@ -47,20 +47,13 @@ function getRangesToReplace(document: vscode.TextDocument, selection: vscode.Sel
 		return;
 	}
 
-	const startPos = document.positionAt(startNodeToUpdate.start);
-	const startLine = startPos.line;
-	const startChar = startPos.character;
-	const endPos = document.positionAt(endNodeToUpdate.end);
-	const endLine = endPos.line;
-	if (startLine === endLine) {
+	const rangeToReplace = offsetRangeToVsRange(document, startNodeToUpdate.start, endNodeToUpdate.end);
+	if (rangeToReplace.start.line === rangeToReplace.end.line) {
 		return;
 	}
 
-	const rangeToReplace = offsetRangeToVsRange(document, startNodeToUpdate.start, endNodeToUpdate.end);
-	let textToReplaceWith = document.lineAt(startLine).text.substr(startChar);
-	for (let i = startLine + 1; i <= endLine; i++) {
-		textToReplaceWith += document.lineAt(i).text.trim();
-	}
+	const [firstLine, ...otherLines] = document.getText(rangeToReplace).split(/\r?\n/);
+	const textToReplaceWith = firstLine + otherLines.map(line => line.trim()).join('');
 
 	return new vscode.TextEdit(rangeToReplace, textToReplaceWith);
 }
