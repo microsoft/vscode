@@ -47,6 +47,8 @@ import { IEditorService, SIDE_GROUP } from '../../../../../services/editor/commo
 import { AccessibilityWorkbenchSettingId } from '../../../../accessibility/browser/accessibilityConfiguration.js';
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { MarkedKatexSupport } from '../../../../markdown/browser/markedKatexSupport.js';
+import { MarkedTermsExtension, termAttributeName, termDefinitionAttributeName, termOccurrenceAttributeName, TermTable } from '../../../../markdown/common/markedTermsExtension.js';
+import { hasTermSyntax, hookUpTermHovers } from './chatMarkdownTermHovers.js';
 import type { MarkedExtension, Tokens } from '../../../../../../base/common/marked/marked.js';
 import { extractCodeblockUrisFromText, extractVulnerabilitiesFromText } from '../../../common/widget/annotations.js';
 import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
@@ -176,6 +178,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
 		@IChatImageCarouselService private readonly chatImageCarouselService: IChatImageCarouselService,
 		@IOpenerService private readonly openerService: IOpenerService,
+		@IHoverService private readonly hoverService: IHoverService,
 	) {
 		super();
 
@@ -271,9 +274,11 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 			const content = this.markdown.content;
 			const renderMath = enableMath && !content.supportHtml && !(content.isTrusted && /<span/i.test(content.value));
 			const hasMath = renderMath && content.value.includes('$');
+			const terms = renderMath && hasTermSyntax(content.value) ? new TermTable() : undefined;
 			const markedExtensions: MarkedExtension[] = hasMath
 				? coalesce([MarkedKatexSupport.getExtension(dom.getWindow(context.container), {
-					throwOnError: false
+					throwOnError: false,
+					...(terms ? { transformLatex: latex => terms.prepareLatex(latex), transformHtml: html => terms.replaceMarkerColors(html) } : {}),
 				})])
 				: [];
 			if (hasMath && markedExtensions.length === 0) {
@@ -284,6 +289,9 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 						}
 					})
 					.catch(e => console.error('Failed to load MarkedKatexSupport extension:', e));
+			}
+			if (terms) {
+				markedExtensions.push(MarkedTermsExtension.extension(terms));
 			}
 
 			// Request code blocks are sized from the row width, so count the blockquotes they are rendered in
@@ -520,7 +528,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 				markedExtensions: [...markedExtensions, ...(markdownRenderOptions?.markedExtensions ?? [])],
 				sanitizerConfig: {
 					...(renderMath
-						? MarkedKatexSupport.getSanitizerOptions({ allowedTags: allowedChatMarkdownHtmlTags, allowedAttributes: allowedMarkdownHtmlAttributes })
+						? MarkedKatexSupport.getSanitizerOptions({ allowedTags: allowedChatMarkdownHtmlTags, allowedAttributes: [...allowedMarkdownHtmlAttributes, termAttributeName, termDefinitionAttributeName, termOccurrenceAttributeName] })
 						: { allowedTags: { override: allowedChatMarkdownHtmlTags } }),
 					...markdownRenderOptions?.sanitizerConfig,
 					allowedMediaSchemes: { augment: [AGENT_HOST_SCHEME] },
@@ -556,6 +564,9 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 
 			store.add(markdownDecorationsRenderer.walkTreeAndAnnotateReferenceLinks(this.markdown, result.element, this.rendererOptions.renderInlineAttachment));
 			store.add(this.hookUpImages(result.element, fileImages, element.sessionResource, element.id));
+			if (terms) {
+				store.add(hookUpTermHovers(result.element, terms, this.hoverService));
+			}
 
 			const layoutParticipants = new Lazy(() => {
 				const observer = store.add(new dom.DisposableResizeObserver('ChatMarkdownContentPart.mathLayout', () => this.mathLayoutParticipants.forEach(layout => layout()), undefined, { resizeObserverCtor: this.rendererOptions.resizeObserverCtor }));
