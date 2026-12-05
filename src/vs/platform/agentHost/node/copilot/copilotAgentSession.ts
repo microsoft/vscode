@@ -180,8 +180,9 @@ import { reportCopilotFusionPhase, type CopilotFusionPhaseEvent } from './copilo
 import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js';
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
-import { answeredByAssistantMessage, appliedSteerMessage, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
-import { readNextActionSuggestion, withAnsweredByNextActionPrediction, withNextActionPredictionAutoAnswer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { appliedSteerMessage, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
+import { readNextActionSuggestion, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
+import type { IAgentHostNextActionSuggestionAnswerRequest } from '../../common/agentHostNextActionPrediction.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
 import { getCopilotSkillTelemetry } from './copilotSkillTelemetry.js';
@@ -272,14 +273,6 @@ function getServerSdkToolLoading(def: IAgentServerToolDefinition, toolSearchActi
 
 interface CopilotExitPlanModeResponse extends ExitPlanModeResult {
 	readonly autoApproveEdits?: ExitPlanModeCompletedData['autoApproveEdits'];
-}
-
-/** A question the runtime said it answers itself, as the host shows it. */
-interface IMarkedInputRequest {
-	readonly ahpId: string;
-	readonly questionIds: readonly string[];
-	readonly request: ChatInputRequest;
-	readonly toolCallId?: string;
 }
 
 /** A completed `task_complete` call, rendered once the runtime's review is known. */
@@ -8734,8 +8727,6 @@ export class CopilotAgentSession extends Disposable {
 		const launched = this._launchedNextActionPredictionChange;
 		this._launchedNextActionPredictionChange = undefined;
 		this._nextActionPrediction = undefined;
-		this._markedInputRequests.clear();
-		this._autoAnswerDeadlines.clearAndDisposeAll();
 		// What this launch asked for (CLIENTS.md 3.1); a setting changed while it launched, or options the
 		// runtime didn't take, are applied below.
 		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction;
@@ -8744,10 +8735,6 @@ export class CopilotAgentSession extends Disposable {
 		if (!this._nextActionPredictionHub || !rpc) {
 			return;
 		}
-		// The runtime answers a question it said it would itself (CLIENTS.md 4.2): close the question with its answer.
-		this._wrapperDisposables.add(wrapper.onQuestionRequested(e => this._nextActionPrediction?.questionAsked(e.requestId, e.toolCallId)));
-		this._wrapperDisposables.add(wrapper.onUserInputCompleted(e => this._onRuntimeAnsweredInput(e.requestId, e.answer)));
-		this._wrapperDisposables.add(wrapper.onElicitationCompleted(e => this._onRuntimeAnsweredElicitation(e.requestId, e.action, e.content)));
 		const bridge = this._wrapperDisposables.add(new CopilotNextActionPredictionBridge(
 			this._chatChannelUri,
 			{ rpc },
@@ -8786,8 +8773,8 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	/** Links an input request the host minted an id for to the runtime's. */
-	private _linkInputRequest(runtimeRequestId: string | undefined, ahpRequestId: string, questionIds: readonly string[]): void {
-		this._nextActionPrediction?.linkRequest(runtimeRequestId, ahpRequestId, questionIds);
+	private _linkInputRequest(runtimeRequestId: string | undefined, ahpRequestId: string, request: IAgentHostNextActionSuggestionAnswerRequest, questionIds: readonly string[]): void {
+		this._nextActionPrediction?.linkRequest(runtimeRequestId, ahpRequestId, request, questionIds);
 	}
 
 	/** An input request was answered or ended: the text typed in its answer boxes goes. */
@@ -8821,99 +8808,6 @@ export class CopilotAgentSession extends Disposable {
 		if (await bridge.updateOptions(update) && this._wrapper === wrapper) {
 			this._nextActionPredictionApplied = now;
 		}
-	}
-
-	/**
-	 * The questions the runtime said it answers itself (`pendingAutoAnswer` on its Next Action Prediction change), by
-	 * runtime request id: the host's request, its question ids and the `ask_user` call it came from.
-	 */
-	private readonly _markedInputRequests = new Map<string, IMarkedInputRequest>();
-	/** Each marked question's deadline, after which it is answered as autopilot answers. */
-	private readonly _autoAnswerDeadlines = this._register(new DisposableMap<string>());
-	/** The `ask_user` calls whose question the runtime answered, to label their completion the assistant's. */
-	private readonly _answeredByAssistant = new Set<string>();
-
-	/**
-	 * Shows a question the runtime said it answers itself, so a user who is there may answer first (CLIENTS.md 4.2), and
-	 * answers it as autopilot does if it still waits at the deadline, as the runtime then does too.
-	 */
-	private _markInputRequest(runtimeRequestId: string, marked: Omit<IMarkedInputRequest, 'toolCallId'>, deadline: number): void {
-		const toolCallId = this._nextActionPrediction?.questionToolCall(runtimeRequestId);
-		this._markedInputRequests.set(runtimeRequestId, { ...marked, ...(toolCallId ? { toolCallId } : {}) });
-		if (Number.isFinite(deadline)) {
-			this._autoAnswerDeadlines.set(runtimeRequestId, disposableTimeout(() => this._answerMarkedAsAutopilot(runtimeRequestId), Math.max(0, deadline - Date.now())));
-		}
-	}
-
-	private _takeMarkedInputRequest(runtimeRequestId: string | undefined): IMarkedInputRequest | undefined {
-		if (!runtimeRequestId) {
-			return undefined;
-		}
-		const marked = this._markedInputRequests.get(runtimeRequestId);
-		this._markedInputRequests.delete(runtimeRequestId);
-		this._autoAnswerDeadlines.deleteAndDispose(runtimeRequestId);
-		return marked;
-	}
-
-	/** Leaving autopilot releases the question to the user, so it is answered only while autopilot still would. */
-	private _answerMarkedAsAutopilot(runtimeRequestId: string): void {
-		if (!this._isAutopilotMode() && !this._isAutoReplyEnabled()) {
-			return;
-		}
-		const marked = this._takeMarkedInputRequest(runtimeRequestId);
-		if (!marked) {
-			return;
-		}
-		const answers: Record<string, ChatInputAnswer> = Object.fromEntries(marked.questionIds.map(questionId => [questionId, {
-			state: ChatInputAnswerState.Submitted,
-			value: { kind: ChatInputAnswerValueKind.Text, value: AgentHostAutoReplyAnswer },
-		}]));
-		this._emitAction({ type: ActionType.ChatInputCompleted, requestId: marked.ahpId, response: ChatInputResponseKind.Accept, answers });
-		if (this._pendingUserInputs.has(marked.ahpId)) {
-			this._pendingUserInputs.respond(marked.ahpId, { response: ChatInputResponseKind.Accept, answers });
-		} else {
-			this._pendingElicitations.respond(marked.ahpId, { response: ChatInputResponseKind.Accept, answers });
-		}
-	}
-
-	/** Closes a question the runtime answered, labeled as the assistant's answer (CLIENTS.md 4.3). */
-	private _completeRuntimeAnswered(marked: IMarkedInputRequest, response: ChatInputResponseKind, answers: Record<string, ChatInputAnswer> | undefined): void {
-		if (marked.toolCallId) {
-			this._answeredByAssistant.add(marked.toolCallId);
-		}
-		this._emitAction({ type: ActionType.ChatInputRequested, request: withAnsweredByNextActionPrediction(marked.request) });
-		this._emitAction({ type: ActionType.ChatInputCompleted, requestId: marked.ahpId, response, ...(answers ? { answers } : {}) });
-	}
-
-	private _onRuntimeAnsweredInput(runtimeRequestId: string, answer: string | undefined): void {
-		this._nextActionPrediction?.settleRequest(runtimeRequestId);
-		const marked = this._takeMarkedInputRequest(runtimeRequestId);
-		if (!marked || !this._pendingUserInputs.has(marked.ahpId)) {
-			return;
-		}
-		const answers: Record<string, ChatInputAnswer> = {
-			[marked.questionIds[0] ?? 'answer']: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: answer ?? '' } },
-		};
-		this._completeRuntimeAnswered(marked, ChatInputResponseKind.Accept, answers);
-		// The runtime ignores an answer to a request it answered; this only ends the handler.
-		this._pendingUserInputs.respond(marked.ahpId, { response: ChatInputResponseKind.Accept, answers });
-	}
-
-	private _onRuntimeAnsweredElicitation(runtimeRequestId: string, action: string | undefined, content: Readonly<Record<string, unknown>> | undefined): void {
-		this._nextActionPrediction?.settleRequest(runtimeRequestId);
-		const marked = this._takeMarkedInputRequest(runtimeRequestId);
-		if (!marked || !this._pendingElicitations.has(marked.ahpId)) {
-			return;
-		}
-		const response = action === 'accept' ? ChatInputResponseKind.Accept : action === 'decline' ? ChatInputResponseKind.Decline : ChatInputResponseKind.Cancel;
-		const answers: Record<string, ChatInputAnswer> = {};
-		for (const [field, value] of Object.entries(content ?? {})) {
-			if (value !== undefined && value !== null) {
-				answers[field] = { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: Array.isArray(value) ? value.join(', ') : String(value) } };
-			}
-		}
-		this._completeRuntimeAnswered(marked, response, response === ChatInputResponseKind.Accept ? answers : undefined);
-		this._pendingElicitations.respond(marked.ahpId, { response, answers });
 	}
 
 	/**
@@ -11597,11 +11491,8 @@ export class CopilotAgentSession extends Disposable {
 			],
 		};
 
-		const autoReply = this._isAutopilotMode() || this._isAutoReplyEnabled();
-		const marking = autoReply ? this._nextActionPrediction?.autoAnswerDeadline(request.requestId) : undefined;
-		const deadline = marking && await marking;
-		// A question the runtime will answer itself takes the ask path, so a user who is there may answer first (CLIENTS.md 4.2).
-		if (autoReply && deadline === undefined) {
+		const isAutopilot = this._isAutopilotMode();
+		if (isAutopilot || this._isAutoReplyEnabled()) {
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
 				request: inputRequest,
@@ -11635,20 +11526,15 @@ export class CopilotAgentSession extends Disposable {
 			this._logService.info(`[Copilot:${this.sessionId}] User input request: requestId=${requestId}, question="${questionPreview}"`);
 
 			const pendingInput = this._pendingUserInputs.register(requestId, { questionId });
-			this._linkInputRequest(request.requestId, requestId, [questionId]);
-			const askRequest = withChatInputRequestPurpose(deadline !== undefined ? withNextActionPredictionAutoAnswer(inputRequest) : inputRequest, ChatInputRequestPurpose.AskUser);
-			if (deadline !== undefined && request.requestId) {
-				this._markInputRequest(request.requestId, { ahpId: requestId, questionIds: [questionId], request: askRequest }, deadline);
-			}
+			this._linkInputRequest(request.requestId, requestId, 'user_input', [questionId]);
 
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
-				request: askRequest,
+				request: withChatInputRequestPurpose(inputRequest, ChatInputRequestPurpose.AskUser),
 			});
 
 			const result = await pendingInput;
 			this._settleInputRequest(request.requestId);
-			this._takeMarkedInputRequest(request.requestId);
 			await this._nextActionPrediction?.beforeAnswer(request.requestId);
 			this._logService.info(`[Copilot:${this.sessionId}] User input response: requestId=${requestId}, response=${result.response}`);
 
@@ -11692,9 +11578,7 @@ export class CopilotAgentSession extends Disposable {
 		if (!isAskUser && isAutopilot) {
 			return { action: 'cancel' };
 		}
-		const marking = isAskUser && (isAutopilot || this._isAutoReplyEnabled()) ? this._nextActionPrediction?.autoAnswerDeadline(context.requestId) : undefined;
-		const deadline = marking && await marking;
-		const autoReply = isAskUser && (isAutopilot || this._isAutoReplyEnabled()) && deadline === undefined;
+		const autoReply = isAskUser && (isAutopilot || this._isAutoReplyEnabled());
 		if (!autoReply && !this.hasActiveTurn) {
 			this._logService.warn(`[Copilot:${this.sessionId}] Rejecting elicitation request without an active turn`);
 			return { action: 'decline' };
@@ -11740,20 +11624,15 @@ export class CopilotAgentSession extends Disposable {
 
 			const pendingElicitation = this._pendingElicitations.register(requestId, { schema });
 			const questionIds = questions?.map(question => question.id) ?? ['answer'];
-			this._linkInputRequest(context.requestId, requestId, questionIds);
-			const shownRequest = withChatInputRequestPurpose(deadline !== undefined ? withNextActionPredictionAutoAnswer(inputRequest) : inputRequest, isAskUser ? ChatInputRequestPurpose.AskUser : ChatInputRequestPurpose.Elicitation);
-			if (deadline !== undefined && context.requestId) {
-				this._markInputRequest(context.requestId, { ahpId: requestId, questionIds, request: shownRequest }, deadline);
-			}
+			this._linkInputRequest(context.requestId, requestId, 'elicitation', questionIds);
 
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
-				request: shownRequest,
+				request: withChatInputRequestPurpose(inputRequest, isAskUser ? ChatInputRequestPurpose.AskUser : ChatInputRequestPurpose.Elicitation),
 			});
 
 			const result = await pendingElicitation;
 			this._settleInputRequest(context.requestId);
-			this._takeMarkedInputRequest(context.requestId);
 			await this._nextActionPrediction?.beforeAnswer(context.requestId);
 			this._logService.info(`[Copilot:${this.sessionId}] Elicitation response: requestId=${requestId}, response=${result.response}`);
 
@@ -13090,13 +12969,10 @@ export class CopilotAgentSession extends Disposable {
 			let terminalOutputStored = false;
 			let completionPublished = false;
 			let publication: Promise<boolean> | undefined;
-			const answeredByAssistant = tracked.toolName === CopilotToolName.AskUser && this._answeredByAssistant.delete(e.data.toolCallId);
 			const complete = (authoritativeOutput?: string) => {
 				const result: ToolCallResult = {
 					success: e.data.success,
-					pastTenseMessage: answeredByAssistant
-						? answeredByAssistantMessage(e.data.result?.content)
-						: getPastTenseMessage(tracked.toolName, displayName, tracked.parameters, e.data.success, e.data.success ? toolOutput : undefined, path => this._resolveDisplayFilePath(path), this._resolveAgentName, tracked.meta?.[imageGenerationToolMetaKey], this._resolveSubagentChat),
+					pastTenseMessage: getPastTenseMessage(tracked.toolName, displayName, tracked.parameters, e.data.success, e.data.success ? toolOutput : undefined, path => this._resolveDisplayFilePath(path), this._resolveAgentName, tracked.meta?.[imageGenerationToolMetaKey], this._resolveSubagentChat),
 					content: content.length > 0 ? content : undefined,
 					structuredContent: e.data.result?.structuredContent as Record<string, unknown> | undefined,
 					resultMetadata: getSdkMcpResultMeta(e.data.result),
@@ -14935,7 +14811,7 @@ export class CopilotAgentSession extends Disposable {
 			recommendedAction: data.recommendedAction,
 			questionId,
 		});
-		this._linkInputRequest(data.requestId, requestId, [questionId]);
+		this._linkInputRequest(data.requestId, requestId, 'exit_plan_mode', [questionId]);
 
 		this._onDidSessionProgress.fire({
 			kind: 'action',

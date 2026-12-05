@@ -4,8 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { INextActionPredictionSessionRpc, NextActionPredictionChangedData, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from './copilotNextActionPredictionContract.js';
-import { DeferredPromise, raceTimeout } from '../../../../base/common/async.js';
-import { localize } from '../../../../nls.js';
+import { raceTimeout } from '../../../../base/common/async.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
@@ -15,7 +14,7 @@ import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } fro
 import { NextActionPredictionMessageSource, withNextActionPredictionSteer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { MessageKind, type Message } from '../../common/state/sessionState.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionEnabledDefault, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionSuggestion, IAgentHostNextActionSuggestionAnswerRequest } from '../../common/agentHostNextActionPrediction.js';
 
 // Next Action Prediction from the Copilot runtime (CLIENTS.md 6.4): the only place in the agent host that calls
 // `session.rpc.nextActionPrediction.*`. One bridge per SDK session keeps the session's snapshot, maps the runtime's
@@ -45,17 +44,6 @@ export function withoutModelNote(text: string): string {
  */
 export function appliedSteerMessage(text: string): Message {
 	return { text: withoutModelNote(text), origin: { kind: MessageKind.Agent }, _meta: withNextActionPredictionSteer(undefined) };
-}
-
-/**
- * An `ask_user` call Next Action Prediction answered, labeled with its answer: the result's text without the note for
- * the model and the runtime's "User responded:" or "User selected:" (as the CLI shows it, `timelineDisplay.tsx`).
- */
-export function answeredByAssistantMessage(resultContent?: string): string {
-	const answer = resultContent === undefined ? '' : withoutModelNote(resultContent).replace(/^User (?:responded|selected):\s*/, '').trim();
-	return answer
-		? localize('nextActionPrediction.answeredByAssistantWith', "Answered by your assistant: {0}", answer)
-		: localize('nextActionPrediction.answeredByAssistant', "Answered by your assistant");
 }
 
 /** How long a send or an answer waits for the `taken` or `used` report that links it to its suggestion (CLIENTS.md 3.9). */
@@ -196,6 +184,7 @@ interface ITrackedInput {
 
 interface IRequestLink {
 	readonly ahpId: string;
+	readonly request: IAgentHostNextActionSuggestionAnswerRequest;
 	readonly questionIds?: readonly string[];
 }
 
@@ -206,7 +195,6 @@ interface IRequestLink {
 export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _snapshot = new NextActionPredictionSnapshot();
 	private _seq = 0;
-	private _lastSuggestionId: string | undefined;
 	private _focusedAt: (clientId: string) => number | undefined = () => undefined;
 
 	private readonly _used = new Map<string, Promise<unknown>>();
@@ -215,12 +203,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	 * counts any next message as the send of a steer taken to edit.
 	 */
 	private _taken: { readonly id: string; readonly steer: boolean } | undefined;
-	/** The agent's questions the runtime said it answers itself (`pendingAutoAnswer`), by tool call id: since when. */
-	private readonly _autoAnswered = new Map<string, number>();
-	private _autoAnswerTimeoutMs: number | undefined;
-	/** The tool call of each question the runtime asked, by its request id, from the question's `.requested` event. */
-	private readonly _questions = new Map<string, string | undefined>();
-	private readonly _questionWaiters = new Map<string, DeferredPromise<void>>();
 	private readonly _runtimeToAhp = new Map<string, IRequestLink>();
 	private readonly _ahpToRuntime = new Map<string, string>();
 
@@ -244,31 +226,10 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	) {
 		super();
 		this._register(onChanged(data => {
-			if (this._accept(data)) {
-				this._publish(data.suggestionId);
+			if (this._snapshot.accept(data)) {
+				this._publish();
 			}
 		}));
-		this._register(toDisposable(() => this._questionWaiters.forEach(waiter => waiter.complete())));
-	}
-
-	private _accept(data: NextActionPredictionChangedData): boolean {
-		if (!this._snapshot.accept(data)) {
-			return false;
-		}
-		this._lastSuggestionId = data.suggestionId;
-		const listed = new Set(data.pendingAutoAnswer);
-		for (const call of [...this._autoAnswered.keys()]) {
-			if (!listed.has(call)) {
-				this._autoAnswered.delete(call);
-			}
-		}
-		for (const call of listed) {
-			if (!this._autoAnswered.has(call)) {
-				this._autoAnswered.set(call, Date.now());
-			}
-		}
-		this._autoAnswerTimeoutMs = data.autoAnswerTimeoutMs;
-		return true;
 	}
 
 	/** Permission to share drafts and other sessions, independent of the runtime's prediction rollout. */
@@ -291,7 +252,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 					.catch(error => this._logService.trace('[NAP] reportSessions dropped', error));
 			}
 		}
-		this._publish(undefined);
+		this._publish();
 	}
 
 	/**
@@ -300,9 +261,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	 */
 	start(launched?: NextActionPredictionChangedData): void {
 		if (launched) {
-			this._accept(launched);
+			this._snapshot.accept(launched);
 		}
-		this._publish(undefined);
+		this._publish();
 	}
 
 	/** Applies a change of the user's settings to the live session (CLIENTS.md 3.1). Resolves whether it applied. */
@@ -324,7 +285,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	/** The chat's snapshot with the host's ids. */
 	snapshot(): IAgentNextActionPredictionChange {
-		return this._project(undefined);
+		return this._project();
 	}
 
 	/** When each window last had focus, for picking the notifier among the windows that show this chat. */
@@ -332,12 +293,12 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._focusedAt = focusedAt;
 	}
 
-	private _publish(suggestionId: string | undefined): void {
+	private _publish(): void {
 		this._seq = ++publishSeq;
-		this._onDidChange.fire(this._project(suggestionId));
+		this._onDidChange.fire(this._project());
 	}
 
-	private _project(suggestionId: string | undefined): IAgentNextActionPredictionChange {
+	private _project(): IAgentNextActionPredictionChange {
 		const notifier = pickNextActionNotifier(this._presence, this._focusedAt);
 		return {
 			chat: this.chat.toString(),
@@ -346,7 +307,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			suggestions: this._snapshot.suggestions.map(s => this._projectSuggestion(s)),
 			served: this.served,
 			seq: this._seq,
-			...(suggestionId ? { suggestionId } : {}),
 			...(notifier ? { notifier } : {}),
 		};
 	}
@@ -357,11 +317,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			id: s.id,
 			kind: s.kind,
 			text: s.text,
-			trigger: s.trigger,
-			createdAt: s.createdAt,
 			...(s.answers ? {
 				answers: {
-					request: s.answers.request,
+					request: link?.request ?? 'user_input',
 					requestId: link?.ahpId ?? s.answers.requestId,
 					fields: s.answers.fields.map(f => ({
 						...(f.field !== undefined ? { field: f.field } : {}),
@@ -373,59 +331,20 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			} : {}),
 			...(s.continues ? { continues: { ...s.continues } } : {}),
 			...(s.applied ? { applied: true } : {}),
-			...(s.reason ? { reason: s.reason } : {}),
 			...(s.externalInstruction ? { externalInstruction: true } : {}),
 		};
 	}
 
 	/** Called by the input-request handlers, which mint the AHP id; the question ids are in the carousel's order. */
-	linkRequest(runtimeRequestId: string | undefined, ahpRequestId: string, questionIds?: readonly string[]): void {
+	linkRequest(runtimeRequestId: string | undefined, ahpRequestId: string, request: IAgentHostNextActionSuggestionAnswerRequest, questionIds?: readonly string[]): void {
 		if (!runtimeRequestId) {
 			return;
 		}
-		this._runtimeToAhp.set(runtimeRequestId, { ahpId: ahpRequestId, ...(questionIds ? { questionIds } : {}) });
+		this._runtimeToAhp.set(runtimeRequestId, { ahpId: ahpRequestId, request, ...(questionIds ? { questionIds } : {}) });
 		this._ahpToRuntime.set(ahpRequestId, runtimeRequestId);
 		if (this._snapshot.suggestions.some(s => s.answers?.requestId === runtimeRequestId)) {
-			this._publish(this._lastSuggestionId);
+			this._publish();
 		}
-	}
-
-	/** A question the runtime asked, from its `.requested` event. */
-	questionAsked(runtimeRequestId: string, toolCallId: string | undefined): void {
-		this._questions.set(runtimeRequestId, toolCallId);
-		this._questionWaiters.get(runtimeRequestId)?.complete();
-		this._questionWaiters.delete(runtimeRequestId);
-	}
-
-	/** The tool call a question the runtime asked came from. */
-	questionToolCall(runtimeRequestId: string): string | undefined {
-		return this._questions.get(runtimeRequestId);
-	}
-
-	/**
-	 * For a question the runtime said it answers itself (CLIENTS.md 4.2), the time after which a client answers it as
-	 * autopilot does if it still waits (infinite without a timeout); undefined for any other. Undefined at once while the
-	 * runtime answers none, else once the question's `.requested` event names its tool call, which may come after the
-	 * handler is called.
-	 */
-	autoAnswerDeadline(runtimeRequestId: string | undefined): Promise<number | undefined> | undefined {
-		if (!runtimeRequestId || !this._autoAnswered.size) {
-			return undefined;
-		}
-		const deadline = () => {
-			const call = this._questions.get(runtimeRequestId);
-			const listedAt = call !== undefined ? this._autoAnswered.get(call) : undefined;
-			return listedAt === undefined ? undefined : listedAt + (this._autoAnswerTimeoutMs ?? Number.POSITIVE_INFINITY);
-		};
-		if (this._questions.has(runtimeRequestId) || this._store.isDisposed) {
-			return Promise.resolve(deadline());
-		}
-		let waiter = this._questionWaiters.get(runtimeRequestId);
-		if (!waiter) {
-			waiter = new DeferredPromise<void>();
-			this._questionWaiters.set(runtimeRequestId, waiter);
-		}
-		return waiter.p.then(deadline);
 	}
 
 	/** The host's id for a runtime request, if the bridge linked it. */
@@ -587,9 +506,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (link && this._ahpToRuntime.get(link.ahpId) === runtimeRequestId) {
 			this._ahpToRuntime.delete(link.ahpId);
 		}
-		this._questions.delete(runtimeRequestId);
-		this._questionWaiters.get(runtimeRequestId)?.complete();
-		this._questionWaiters.delete(runtimeRequestId);
 		for (const [inputId, tracked] of [...this._inputs]) {
 			if (tracked.box?.requestId === runtimeRequestId) {
 				this._inputs.delete(inputId);

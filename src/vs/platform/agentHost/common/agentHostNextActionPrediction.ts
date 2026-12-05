@@ -16,27 +16,27 @@ const answerFieldValidator = vObj({
 	text: vOptionalProp(vString()),
 });
 
+const answerRequestValidator = vEnum('user_input', 'elicitation', 'exit_plan_mode');
+
 const suggestionValidator = vObj({
 	id: vString(),
 	kind: vEnum('reply', 'steer'),
 	text: vString(),
 	answers: vOptionalProp(vObj({
-		request: vEnum('user_input', 'elicitation', 'exit_plan_mode'),
+		request: answerRequestValidator,
 		/** The host's AHP input request id. */
 		requestId: vString(),
 		fields: vArray(answerFieldValidator),
 		/** The request's question ids, in the order its question carousel shows them, when the host knows them. */
 		questionIds: vOptionalProp(vArray(vString())),
 	})),
-	continues: vOptionalProp(vObj({ inputId: vString(), version: vNumber(), text: vString() })),
+	continues: vOptionalProp(vObj({ inputId: vString(), version: vNumber() })),
 	applied: vOptionalProp(vBoolean()),
-	reason: vOptionalProp(vString()),
 	externalInstruction: vOptionalProp(vBoolean()),
-	trigger: vString(),
-	createdAt: vString(),
 });
 
 export type IAgentHostNextActionSuggestion = ValidatorType<typeof suggestionValidator>;
+export type IAgentHostNextActionSuggestionAnswerRequest = ValidatorType<typeof answerRequestValidator>;
 export type IAgentHostNextActionSuggestionAnswerField = ValidatorType<typeof answerFieldValidator>;
 
 export const agentHostNextActionPredictionSnapshotValidator = vObj({
@@ -47,8 +47,6 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	suggestions: vArray(suggestionValidator),
 	/** The host accepts client drafts and outside-session data. Suggestions can be offered independently. */
 	served: vBoolean(),
-	/** On a change the runtime pushed: the suggestion it is about. */
-	suggestionId: vOptionalProp(vString()),
 	/** The client that notifies of a new steer, where several show the chat: the one that last had focus with it. */
 	notifier: vOptionalProp(vString()),
 	/**

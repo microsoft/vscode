@@ -2168,9 +2168,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			if (answer !== undefined) {
 				const formattedAnswer = this.formatAnswerForSummary(question, answer);
 				const answerRow = dom.$('div.chat-question-summary-answer-title');
-				answerRow.textContent = this.carousel.answeredByAssistant
-					? localize('chat.questionCarousel.summaryAnswerByAssistant', 'Answered by your assistant: {0}', formattedAnswer)
-					: localize('chat.questionCarousel.summaryAnswer', 'A: {0}', formattedAnswer);
+				answerRow.textContent = localize('chat.questionCarousel.summaryAnswer', 'A: {0}', formattedAnswer);
 				summaryItem.appendChild(answerRow);
 			} else {
 				const unanswered = dom.$('div.chat-question-summary-unanswered');
@@ -2212,9 +2210,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			const answerValue = answer === undefined
 				? options?.answerFallback ?? localize('chat.questionCarousel.conversationNotAnswered', "Not answered yet")
 				: this.formatAnswerForSummary(question, answer);
-			const answerPrefix = options?.hideAnswerPrefix ? undefined : this.carousel.answeredByAssistant
-				? localize('chat.questionCarousel.answerPrefixByAssistant', "Answered by your assistant:")
-				: localize('chat.questionCarousel.answerPrefix', "Answered:");
+			const answerPrefix = options?.hideAnswerPrefix ? undefined : localize('chat.questionCarousel.answerPrefix', "Answered:");
 			const answerTitle = answerPrefix
 				? localize('chat.questionCarousel.conversationAnswer', "{0} {1}", answerPrefix, answerValue)
 				: answerValue;
@@ -2227,7 +2223,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				answerTitle,
 				answerPrefix,
 				answerValue,
-				options?.answerIcon ?? (this.carousel.autoReply || this.carousel.answeredByAssistant ? Codicon.copilotCompact : Codicon.commentCompact),
+				options?.answerIcon ?? (this.carousel.autoReply ? Codicon.copilotCompact : Codicon.commentCompact),
 				collapsibleContext,
 				question.options?.length ? () => this.renderConversationOptions(question, answer) : undefined,
 				() => this._onDidChangeHeight.fire(),

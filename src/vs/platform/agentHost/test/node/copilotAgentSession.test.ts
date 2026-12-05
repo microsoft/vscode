@@ -108,7 +108,6 @@ import { AhpErrorCodes, AuthenticateTargetKind } from '../../common/state/sessio
 import { CopilotGitHubTelemetryForwarder } from '../../node/copilot/copilotGitHubTelemetryForwarder.js';
 import { CopilotNextActionPredictionHub } from '../../node/copilot/copilotNextActionPrediction.js';
 import { NextActionPredictionChangedEventType, type NextActionPredictionChangedData } from '../../node/copilot/copilotNextActionPredictionContract.js';
-import { isAnsweredByNextActionPrediction, isNextActionPredictionAutoAnswer } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { ShellManager } from '../../node/copilot/copilotShellTools.js';
 import { buildMcpChannel } from '../../node/shared/mcpCustomizationController.js';
 import type { FileEditTracker } from '../../node/shared/fileEditTracker.js';
@@ -2179,11 +2178,6 @@ function createTestShellManager(disposables: DisposableStore, workingDirectory: 
 		dispose: () => { },
 	} as unknown as ShellManager;
 	return { shellManager, preflightCalls: () => preflightCalls, setCalls };
-}
-
-/** Fires the runtime's `next_action_prediction.changed`, which published SDKs don't type (see copilotNextActionPredictionContract.ts). */
-function fireNextActionPredictionChanged(session: MockCopilotSession, data: NextActionPredictionChangedData): void {
-	session.fire(NextActionPredictionChangedEventType as SessionEventType, data as never);
 }
 
 suite('CopilotAgentSession', () => {
@@ -19986,12 +19980,12 @@ Use the attached image as context.
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const published: IAgentNextActionPredictionChange[] = [];
 			disposables.add(hub.onDidChange(change => published.push(change)));
-			const reply = { id: 'restored', kind: 'reply' as const, text: 'Commit it', trigger: 'handback' as const, createdAt: new Date(0).toISOString() };
+			const reply = { id: 'restored', kind: 'reply' as const, text: 'Commit it' };
 			await createAgentSession(disposables, {
 				nextActionPrediction: hub,
 				duringLaunch: runtime => runtime.onSessionEvent?.({
 					type: NextActionPredictionChangedEventType, id: 'nap-1', timestamp: new Date(0).toISOString(), parentId: null, ephemeral: true,
-					data: { epoch: 2, revision: 1, cause: 'suggested', suggestionId: 'restored', suggestions: [reply] } satisfies NextActionPredictionChangedData,
+					data: { epoch: 2, revision: 1, suggestions: [reply] } satisfies NextActionPredictionChangedData,
 				} as unknown as SessionEvent),
 			});
 			assert.deepStrictEqual(published.map(change => change.suggestions.map(s => s.id)), [['restored']]);
@@ -31564,61 +31558,6 @@ Use the attached image as context.
 				message: 'Delete README.md?',
 				requestedSchema: { type: 'object', properties: { confirm: { type: 'string' } } },
 			}), { action: 'accept', content: { confirm: AgentHostAutoReplyAnswer } });
-		});
-
-		test('in autopilot, a question the runtime will answer is shown and waits, and the user may answer first', async () => {
-			const { session, runtime, signals, mockSession } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.Mode]: 'autopilot' }, nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
-			session.resetTurnState('turn-marked');
-			// NAP's event lists the questions the runtime answers, by tool call, before they are asked.
-			fireNextActionPredictionChanged(mockSession, { epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1', 'call-2'], autoAnswerTimeoutMs: 60_000 });
-
-			const unmarked = runtime.handleUserInputRequest({ question: 'Unmarked?', requestId: 'rt-0' }, { sessionId: 'test-session-1' });
-			mockSession.fire('user_input.requested', { requestId: 'rt-0', toolCallId: 'call-0', question: 'Unmarked?' });
-			assert.deepStrictEqual(await unmarked, { answer: AgentHostAutoReplyAnswer, wasFreeform: true });
-			signals.length = 0;
-
-			// The handler may run before the question's own event names its tool call.
-			const marked = runtime.handleUserInputRequest({ question: 'Which color?', choices: ['Red', 'Blue'], requestId: 'rt-1' }, { sessionId: 'test-session-1' });
-			mockSession.fire('user_input.requested', { requestId: 'rt-1', toolCallId: 'call-1', question: 'Which color?' });
-			const markedForm = runtime.handleElicitationRequest({
-				sessionId: 'test-session-1',
-				requestId: 'rt-2',
-				message: 'Pick one',
-				requestedSchema: { type: 'object', properties: { size: { type: 'string', enum: ['S', 'L'] } } },
-			});
-			mockSession.fire('elicitation.requested', { requestId: 'rt-2', toolCallId: 'call-2', message: 'Pick one' });
-			await timeout(0);
-			const requests = getActions(signals).filter(a => a.type === ActionType.ChatInputRequested);
-			assert.deepStrictEqual(requests.map(a => isNextActionPredictionAutoAnswer(a.request)), [true, true], 'both marked questions take the ask path, marked as the assistant\'s to answer');
-			assert.ok(!getActions(signals).some(a => a.type === ActionType.ChatInputCompleted), 'neither is auto-answered');
-
-			session.respondToUserInputRequest(getInputRequest(signals[0]).id, ChatInputResponseKind.Accept, { answer: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Selected, value: 'Blue' } } });
-			session.respondToUserInputRequest(getInputRequest(signals[1]).id, ChatInputResponseKind.Accept, { size: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Selected, value: 'L' } } });
-			assert.deepStrictEqual({ marked: await marked, markedForm: await markedForm }, {
-				marked: { answer: 'Blue', wasFreeform: false },
-				markedForm: { action: 'accept', content: { size: 'L' } },
-			});
-		});
-
-		test('a question the runtime answered is labeled the assistant\'s, and one still waiting at its deadline is answered as autopilot answers', async () => {
-			const { session, runtime, signals, mockSession } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.Mode]: 'autopilot' }, nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
-			session.resetTurnState('turn-marked');
-			fireNextActionPredictionChanged(mockSession, { epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1'], autoAnswerTimeoutMs: 60_000 });
-			const answered = runtime.handleUserInputRequest({ question: 'Which color?', requestId: 'rt-1' }, { sessionId: 'test-session-1' });
-			mockSession.fire('user_input.requested', { requestId: 'rt-1', toolCallId: 'call-1', question: 'Which color?' });
-			await timeout(0);
-			mockSession.fire('user_input.completed', { requestId: 'rt-1', answer: 'Blue' });
-			assert.deepStrictEqual(await answered, { answer: 'Blue', wasFreeform: true });
-			const relabeled = getActions(signals).filter(a => a.type === ActionType.ChatInputRequested).map(a => isAnsweredByNextActionPrediction(a.request));
-			assert.deepStrictEqual(relabeled, [false, true]);
-
-			signals.length = 0;
-			fireNextActionPredictionChanged(mockSession, { epoch: 1, revision: 2, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-2'], autoAnswerTimeoutMs: 10 });
-			const waiting = runtime.handleUserInputRequest({ question: 'Which size?', requestId: 'rt-2' }, { sessionId: 'test-session-1' });
-			mockSession.fire('user_input.requested', { requestId: 'rt-2', toolCallId: 'call-2', question: 'Which size?' });
-			assert.deepStrictEqual(await waiting, { answer: AgentHostAutoReplyAnswer, wasFreeform: true });
-			const completed = getActions(signals).filter(a => a.type === ActionType.ChatInputCompleted);
-			assert.deepStrictEqual(completed.map(a => a.answers?.answer), [{ state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: AgentHostAutoReplyAnswer } }]);
 		});
 
 		test('autopilot auto-cancels without firing a progress event', async () => {

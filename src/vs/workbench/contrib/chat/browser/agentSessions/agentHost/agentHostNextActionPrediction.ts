@@ -78,9 +78,8 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 		text: s.text,
 		label: localize('nap.draft.label', "Suggested by NAP"),
 		requestMetadata: withNextActionSuggestion(undefined, { id: s.id }),
-		...(s.reason ? { detail: s.reason } : {}),
 		...(s.externalInstruction ? { warning: localize('nap.draft.external', "Relays someone else's instruction: check it before sending") } : {}),
-		createdAt: Date.parse(s.createdAt) || Date.now(),
+		createdAt: Date.now(),
 	};
 }
 
@@ -504,10 +503,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			this._entries.set(key, entry);
 		}
 		const tookClientData = this._takesClientData(entry);
+		const [epoch, revision] = [entry.epoch, entry.revision];
 		const changed = entry.accept(snapshot);
 		const resource = this._resourceFor(entry);
 		this._updateServed(entry, resource);
-		if (resource && source === 'push' && snapshot.suggestionId !== undefined && !entry.steer) {
+		if (resource && source === 'push' && (entry.epoch !== epoch || entry.revision !== revision) && !entry.steer) {
 			// The runtime's snapshot no longer offers a steer, so the one notified of never comes back.
 			this._setNotifiedSteer(resource, undefined);
 		}

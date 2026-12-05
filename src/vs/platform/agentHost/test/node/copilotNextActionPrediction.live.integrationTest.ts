@@ -33,13 +33,13 @@ import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.j
 import { AgentSession, fixedChatOwnerRef, GITHUB_COPILOT_PROTECTED_RESOURCE, type AgentSignal, type IAgentChatContext, type IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 import { AgentHostAutoReplyAnswer, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey } from '../../common/agentHostSchema.js';
-import { isAnsweredByNextActionPrediction, isNextActionPredictionSteerMessage, readNextActionSuggestion, withNextActionSuggestion, withoutAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { isNextActionPredictionSteerMessage, readNextActionSuggestion, withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { normalizeCAPIBilling } from '../../common/meta/vscode/agentModelPricing.js';
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { buildDefaultChatUri, ChatInputAnswerState, ChatInputResponseKind, MessageKind, ResponsePartKind } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, MessageKind, ResponsePartKind } from '../../common/state/sessionState.js';
 import type { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import { AgentHostClientCommandsRegistry, IAgentHostClientCommandsRegistry } from '../../node/agentHostClientCommandsRegistry.js';
@@ -177,7 +177,7 @@ class RuntimeObserver {
 		return this.opened.findLast(o => o.sessionId === sessionId);
 	}
 
-	changes(sessionId: string): { epoch: number; revision: number; suggestions: { id: string; kind: string; text: string; trigger: string; applied?: boolean }[] }[] {
+	changes(sessionId: string): { epoch: number; revision: number; suggestions: { id: string; kind: string; text: string; applied?: boolean }[] }[] {
 		return this.opened.filter(o => o.sessionId === sessionId).flatMap(o => o.events)
 			.flatMap(e => nextActionPredictionChangedData(e) ?? []);
 	}
@@ -546,11 +546,10 @@ class LiveHost {
 			await host.send(a.chat, a.context, 'Say hello in one short sentence. Do not use any tools.');
 			const raw = () => host.agent.observer.changes(a.sdkSessionId);
 			// Presence alone may have brought a `catch_up` reply before the turn: the hand-back's is the one to wait for.
-			reply = await until('a reply at the hand-back', () => host.publishedFor(a.chat).at(-1)?.suggestions.find(s => s.kind === 'reply' && !s.applied && s.text && s.trigger === 'handback'), 120_000,
+			reply = await until('a reply at the hand-back', () => host.publishedFor(a.chat).at(-1)?.suggestions.find(s => s.kind === 'reply' && !s.applied && s.text), 120_000,
 				() => `raw changes: ${JSON.stringify(raw().map(c => [c.epoch, c.revision, c.suggestions.map(s => s.kind)]))}\n${host.agent.observer.summary()}`);
 			assert.ok(host.bridged.some(c => c.chat === a.chat.toString() && c.suggestions.some(s => s.id === reply.id)), 'The bridge fired the reply');
-			notes.handbackReply = { id: reply.id, text: reply.text, trigger: reply.trigger };
-			assert.strictEqual(reply.trigger, 'handback');
+			notes.handbackReply = { id: reply.id, text: reply.text };
 
 			// Every publish is at least as new as the one before it, and the last is the runtime's newest.
 			const publishes = host.publishedFor(a.chat);
@@ -594,7 +593,7 @@ class LiveHost {
 			const redraft = await until('a redraft that continues the typed text', () => host.publishedFor(a.chat).at(-1)?.suggestions.find(s => s.kind === 'reply' && s.id !== second.id && s.continues), 120_000,
 				() => host.agent.observer.summary());
 			notes.redraft = { id: redraft.id, text: redraft.text, continues: redraft.continues };
-			assert.deepStrictEqual({ inputId: redraft.continues?.inputId, text: redraft.continues?.text }, { inputId: composerInputId(WINDOW), text: typed });
+			assert.strictEqual(redraft.continues?.inputId, composerInputId(WINDOW));
 			const inputs = host.agent.observer.callsOf('updateInput', since);
 			assert.deepStrictEqual(inputs.map(c => ({ inputId: c.params.inputId, text: c.params.text, length: c.params.length, focused: c.params.focused, requestId: c.params.requestId, outcome: c.outcome })).slice(0, 1),
 				[{ inputId: composerInputId(WINDOW), text: typed, length: typed.length, focused: true, requestId: undefined, outcome: 'ok' }]);
@@ -631,7 +630,7 @@ class LiveHost {
 			await resumed.otherClient.updateOptions({ enabled: true });
 			const since = host.agent.observer.calls.length;
 			await host.send(a.chat, a.context, 'Thanks, that is all. Reply with one word. Do not use any tools.');
-			const shownReply = await until('the reply at the hand-back, published to the windows', () => host.publishedFor(a.chat).at(-1)?.suggestions.find(s => s.kind === 'reply' && s.text && s.trigger === 'handback' && host.agent.observer.changes(a.sdkSessionId).some(c => isAfter(c, before) && c.suggestions.some(x => x.id === s.id))), 120_000,
+			const shownReply = await until('the reply at the hand-back, published to the windows', () => host.publishedFor(a.chat).at(-1)?.suggestions.find(s => s.kind === 'reply' && s.text && host.agent.observer.changes(a.sdkSessionId).some(c => isAfter(c, before) && c.suggestions.some(x => x.id === s.id))), 120_000,
 				() => host.agent.observer.summary());
 			notes.replyAfterOtherClient = { id: shownReply.id, text: shownReply.text };
 
@@ -664,7 +663,7 @@ class LiveHost {
 			await host?.dispose();
 		});
 
-		test('the runtime answers a marked question and applies a steer; VS Code labels both, and never shows the note', async () => {
+		test('the runtime answers a question itself and applies a steer; VS Code labels the steer, and never shows the note', async () => {
 			// NAP checks a working run every 20 agent requests (or 5 minutes), so the run takes about 30, one tool call per turn, and
 			// then waits in `sleep`: the check's decision lands while the agent still works. NAP steers only a run that drifts (most
 			// often, several tool calls in one turn): one that follows the ask to the letter leaves it nothing to steer, so the run
@@ -695,31 +694,12 @@ class LiveHost {
 			notes.harnessAttempts = attempts;
 			const { c, events } = run;
 
-			const requested = events.filter(e => e.type === 'elicitation.requested' || e.type === 'user_input.requested');
-			const completed = events.filter(e => e.type === 'elicitation.completed' || e.type === 'user_input.completed');
-			const diagnostics = JSON.stringify({ requested: requested.map(e => e.data), completed: completed.map(e => e.data) }).slice(0, 4000);
-			assert.ok(requested.length > 0, `The agent asked a question: ${diagnostics}`);
-			// NAP's own event listed each question, by its tool call, before it was asked.
-			const promised = new Set(events.flatMap(e => nextActionPredictionChangedData(e)?.pendingAutoAnswer ?? []));
-			assert.ok(requested.every(e => promised.has((e.data as { toolCallId?: string }).toolCallId ?? '')), `The runtime said it answers the question: ${diagnostics}`);
-
-			// VS Code's autopilot didn't answer it: the host closed its question with the runtime's answer, labeled the assistant's.
+			const asked = events.filter(e => e.type === 'tool.execution_complete' && (e.data as { toolName?: string }).toolName === 'ask_user');
 			const actions = host.signalsFor(c.chat).flatMap(s => s.kind === 'action' ? [s.action] : []);
-			const inputCompleted = actions.filter(a => a.type === ActionType.ChatInputCompleted);
-			assert.ok(!JSON.stringify(inputCompleted).includes(AgentHostAutoReplyAnswer), 'VS Code\'s auto-reply never answered the marked question');
-			assert.ok(actions.some(a => a.type === ActionType.ChatInputRequested && isAnsweredByNextActionPrediction(a.request)), 'The question is relabeled as answered by the assistant');
-			assert.ok(inputCompleted.length > 0, 'The host closed the question');
-			// One question part each, never a skipped one: the relabel is the shown request, marked in place (the window
-			// keeps its carousel for it), and the request's one completion is the runtime's answer.
-			const shownRequests = actions.flatMap(a => a.type === ActionType.ChatInputRequested ? [a.request] : []);
-			for (const id of new Set(shownRequests.map(r => r.id))) {
-				const shown = shownRequests.filter(r => r.id === id);
-				assert.deepStrictEqual(shown.map(r => withoutAnsweredByNextActionPrediction(r)), shown.map(() => shown[0]), `The question is shown once, then marked in place: ${JSON.stringify(shown)}`);
-				const closed = inputCompleted.filter(a => a.requestId === id);
-				assert.ok(closed.length === 1 && closed[0].response === ChatInputResponseKind.Accept && Object.keys(closed[0].answers ?? {}).length > 0 && Object.values(closed[0].answers ?? {}).every(answer => answer.state !== ChatInputAnswerState.Skipped), `The question closes once, answered: ${JSON.stringify(closed)}`);
-			}
+			assert.ok(asked.length > 0, 'The agent asked a question');
+			assert.ok(!actions.some(a => a.type === ActionType.ChatInputRequested), 'VS Code was never asked the question');
+			assert.ok(!JSON.stringify(actions).includes(AgentHostAutoReplyAnswer), 'VS Code\'s auto-reply never answered it');
 			const toolLabels = actions.flatMap(a => a.type === ActionType.ChatToolCallComplete && a.result.pastTenseMessage ? [JSON.stringify(a.result.pastTenseMessage)] : []);
-			assert.ok(toolLabels.some(l => l.includes('Answered by your assistant: ')), `The ask_user call reads "Answered by your assistant: <answer>": ${toolLabels.join(' | ')}`);
 
 			// An applied steer: NAP's own message, shown as the assistant's, its note for the model only.
 			const steers = events.filter(e => e.type === 'user.message' && (e.data as { source?: string }).source === 'next-action-prediction');
@@ -731,8 +711,7 @@ class LiveHost {
 			assert.deepStrictEqual(steerTurns.map(m => ({ text: m.text, origin: m.origin.kind })), steers.map(e => ({ text: (e.data as { content: string }).content, origin: MessageKind.Agent })), 'Each applied steer starts a turn labeled the assistant\'s');
 
 			notes.harness = {
-				question: requested.map(e => e.data),
-				answer: completed.map(e => e.data),
+				answer: asked.map(e => e.data),
 				steers: steers.map(e => ({ content: (e.data as { content?: string }).content, noteForTheModelOnly: !!(e.data as { transformedContent?: string }).transformedContent?.includes('<system_reminder>') })),
 				toolLabels, steerTurns: steerTurns.map(m => m.text),
 			};

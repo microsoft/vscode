@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, ElicitationCompletedData, NamedProviderConfig, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType, UserInputCompletedData } from '@microsoft/copilot-sdk';
+import type { CopilotSession, NamedProviderConfig, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType } from '@microsoft/copilot-sdk';
 import { NextActionPredictionChangedEventType, nextActionPredictionChangedData, type NextActionPredictionChangedData, type NextActionPredictionOptions } from './copilotNextActionPredictionContract.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -554,25 +554,6 @@ export class CopilotSessionWrapper extends Disposable {
 	get onNextActionPredictionChanged(): Event<NextActionPredictionChangedData> {
 		// Published SDKs don't type the event (see copilotNextActionPredictionContract.ts); their sessions never fire it.
 		return this._onNextActionPredictionChanged ??= Event.map(this._sdkEvent(NextActionPredictionChangedEventType as SessionEventType), e => nextActionPredictionChangedData(e)!);
-	}
-
-	private _onQuestionRequested: Event<{ readonly requestId: string; readonly toolCallId?: string }> | undefined;
-	/** A question the runtime asked (`user_input.requested`, `elicitation.requested`), with the tool call it came from. */
-	get onQuestionRequested(): Event<{ readonly requestId: string; readonly toolCallId?: string }> {
-		return this._onQuestionRequested ??= Event.any<{ readonly requestId: string; readonly toolCallId?: string }>(
-			Event.map(this._sdkEvent('user_input.requested'), e => e.data),
-			Event.map(this._sdkEvent('elicitation.requested'), e => e.data),
-		);
-	}
-
-	private _onUserInputCompleted: Event<UserInputCompletedData> | undefined;
-	get onUserInputCompleted(): Event<UserInputCompletedData> {
-		return this._onUserInputCompleted ??= Event.map(this._sdkEvent('user_input.completed'), e => e.data);
-	}
-
-	private _onElicitationCompleted: Event<ElicitationCompletedData> | undefined;
-	get onElicitationCompleted(): Event<ElicitationCompletedData> {
-		return this._onElicitationCompleted ??= Event.map(this._sdkEvent('elicitation.completed'), e => e.data);
 	}
 
 	private _sdkEvent<K extends SessionEventType>(eventType: K): Event<SessionEventPayload<K>> {

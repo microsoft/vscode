@@ -54,7 +54,7 @@ function createMementoContext(): { context: IAgentHostChatContributionContext; e
 }
 
 function suggestion(id: string, overrides: Partial<NextActionSuggestion> = {}): NextActionSuggestion {
-	return { id, kind: 'reply', text: `text ${id}`, trigger: 'handback', createdAt: '2026-11-28T00:00:00.000Z', ...overrides };
+	return { id, kind: 'reply', text: `text ${id}`, ...overrides };
 }
 
 class FakeSession implements ICopilotNextActionPredictionSession {
@@ -146,8 +146,8 @@ suite('CopilotNextActionPrediction', () => {
 		const session = new FakeSession();
 		const { bridge, changed, published } = createBridge(session);
 		bridge.start();
-		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestions: [suggestion('r', { answers: { request: 'user_input', requestId: 'rt-1', fields: [{ text: 'yes' }] } })] });
-		bridge.linkRequest('rt-1', 'ahp-1', ['answer']);
+		changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('r', { answers: { requestId: 'rt-1', fields: [{ text: 'yes' }] } })] });
+		bridge.linkRequest('rt-1', 'ahp-1', 'user_input', ['answer']);
 		const [before, after] = published.slice(-2);
 		assert.deepStrictEqual([before.epoch, before.revision, before.suggestions[0].answers?.requestId], [1, 1, 'rt-1']);
 		assert.deepStrictEqual([after.epoch, after.revision, after.suggestions[0].answers?.requestId], [1, 1, 'ahp-1']);
@@ -202,7 +202,7 @@ suite('CopilotNextActionPrediction', () => {
 		store.add(hub.register(bridge));
 		bridge.start();
 		// Another client enabled suggestions without granting this client data sharing.
-		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestions: [suggestion('r')] });
+		changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('r')] });
 		assert.deepStrictEqual(published.at(-1)?.suggestions.map(s => s.id), ['r']);
 		bridge.report({ suggestionId: 'r', action: 'shown' });
 		let title = 'before';
@@ -247,8 +247,8 @@ suite('CopilotNextActionPrediction', () => {
 		const session = new FakeSession();
 		const { bridge } = createBridge(session);
 		bridge.start();
-		bridge.linkRequest('rt-1', 'ahp-1', ['color']);
-		bridge.linkRequest('rt-2', 'ahp-2', ['size']);
+		bridge.linkRequest('rt-1', 'ahp-1', 'elicitation', ['color']);
+		bridge.linkRequest('rt-2', 'ahp-2', 'elicitation', ['size']);
 		bridge.updatePresence('w', sharingPresence);
 		bridge.updateInput('w', { kind: 'composer', text: 'later' });
 		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'blue, the darker one' });
@@ -268,7 +268,7 @@ suite('CopilotNextActionPrediction', () => {
 	test('each input reports its own focus, and only the focused one carries its text: the composer, or the answer box its window focused', () => {
 		const session = new FakeSession();
 		const { bridge } = createBridge(session);
-		bridge.linkRequest('rt-1', 'ahp-1', ['color', 'size']);
+		bridge.linkRequest('rt-1', 'ahp-1', 'elicitation', ['color', 'size']);
 		bridge.updatePresence('w', { ...sharingPresence, inputFocused: false, focusedAnswer: { requestId: 'ahp-1', question: 1 } });
 		bridge.updateInput('w', { kind: 'composer', text: 'later' });
 		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'blue' });
@@ -322,7 +322,7 @@ suite('CopilotNextActionPrediction', () => {
 		const { bridge, changed } = createBridge(new FakeSession());
 		bridge.start();
 		const registration = hub.register(bridge);
-		changed.fire({ epoch: 2, revision: 3, cause: 'suggested', suggestions: [suggestion('r')] });
+		changed.fire({ epoch: 2, revision: 3, suggestions: [suggestion('r')] });
 		const published: IAgentNextActionPredictionChange[] = [];
 		store.add(hub.onDidChange(c => published.push(c)));
 		registration.dispose();
@@ -425,11 +425,11 @@ suite('CopilotNextActionPrediction', () => {
 		// Neither window has had focus with the chat on screen.
 		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: false, sessionVisible: false, inputFocused: false }]);
 		hub.updatePresence('b', [{ chat: CHAT.toString(), clientFocused: true, sessionVisible: false, inputFocused: false }]);
-		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestionId: 's', suggestions: [suggestion('s', { kind: 'steer' })] });
+		changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('s', { kind: 'steer' })] });
 		assert.strictEqual(published.at(-1)?.notifier, 'b');
 		// A window that had focus with it wins.
 		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: false }]);
-		changed.fire({ epoch: 1, revision: 2, cause: 'suggested', suggestionId: 's2', suggestions: [suggestion('s2', { kind: 'steer' })] });
+		changed.fire({ epoch: 1, revision: 2, suggestions: [suggestion('s2', { kind: 'steer' })] });
 		assert.strictEqual(published.at(-1)?.notifier, 'a');
 	});
 
@@ -445,11 +445,11 @@ suite('CopilotNextActionPrediction', () => {
 		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: false, sessionVisible: false, inputFocused: false }]);
 		// Window b is the most recently focused, but doesn't show this chat.
 		hub.updatePresence('b', [{ chat: other.toString(), clientFocused: true, sessionVisible: false, inputFocused: false }]);
-		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestionId: 's', suggestions: [suggestion('s', { kind: 'steer' })] });
+		changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('s', { kind: 'steer' })] });
 		assert.strictEqual(published.at(-1)?.notifier, 'a');
 		hub.updatePresence('c', [{ chat: CHAT.toString(), clientFocused: false, sessionVisible: false, inputFocused: false }]);
 		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: true, sessionVisible: false, inputFocused: false }]);
-		changed.fire({ epoch: 1, revision: 2, cause: 'suggested', suggestionId: 's2', suggestions: [suggestion('s2', { kind: 'steer' })] });
+		changed.fire({ epoch: 1, revision: 2, suggestions: [suggestion('s2', { kind: 'steer' })] });
 		assert.strictEqual(published.at(-1)?.notifier, 'a');
 	});
 
@@ -457,10 +457,10 @@ suite('CopilotNextActionPrediction', () => {
 		const session = new FakeSession();
 		const { bridge, changed, published } = createBridge(session);
 		bridge.start();
-		bridge.linkRequest('rt-1', 'ahp-1', ['color', 'size']);
+		bridge.linkRequest('rt-1', 'ahp-1', 'elicitation', ['color', 'size']);
 		changed.fire({
-			epoch: 1, revision: 1, cause: 'suggested', suggestions: [suggestion('r', {
-				answers: { request: 'elicitation', requestId: 'rt-1', fields: [{ field: 'size', selectedOptions: ['L'] }] },
+			epoch: 1, revision: 1, suggestions: [suggestion('r', {
+				answers: { requestId: 'rt-1', fields: [{ field: 'size', selectedOptions: ['L'] }] },
 			})],
 		});
 		assert.deepStrictEqual(published.at(-1)?.suggestions[0].answers, { request: 'elicitation', requestId: 'ahp-1', fields: [{ field: 'size', selectedOptions: ['L'] }], questionIds: ['color', 'size'] });
@@ -482,7 +482,7 @@ suite('CopilotNextActionPrediction', () => {
 		try {
 			const session = new FakeSession();
 			const { bridge } = createBridge(session);
-			bridge.linkRequest('rt-1', 'ahp-1');
+			bridge.linkRequest('rt-1', 'ahp-1', 'user_input');
 			const report = new DeferredPromise<void>();
 			session.reportResult = report.p;
 			bridge.report({ suggestionId: 'r', action: 'used', requestId: 'ahp-1' });
@@ -498,27 +498,6 @@ suite('CopilotNextActionPrediction', () => {
 		} finally {
 			clock.restore();
 		}
-	});
-
-	test('a question the runtime said it answers has a deadline, known once its own event names its tool call', async () => {
-		const { bridge, changed } = createBridge(new FakeSession());
-		assert.strictEqual(bridge.autoAnswerDeadline('rt-1'), undefined);
-		const before = Date.now();
-		changed.fire({ epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1'], autoAnswerTimeoutMs: 1000 });
-		const marked = bridge.autoAnswerDeadline('rt-1')!;
-		const other = bridge.autoAnswerDeadline('rt-2')!;
-		bridge.questionAsked('rt-1', 'call-1');
-		bridge.questionAsked('rt-2', 'call-2');
-		const deadline = await marked;
-		assert.ok(deadline !== undefined && deadline >= before + 1000 && deadline <= Date.now() + 1000, `deadline ${deadline}`);
-		assert.deepStrictEqual([await other, bridge.questionToolCall('rt-1')], [undefined, 'call-1']);
-		// One that ended before its event came no longer waits.
-		const ended = bridge.autoAnswerDeadline('rt-3')!;
-		bridge.settleRequest('rt-3');
-		assert.strictEqual(await ended, undefined);
-		// No longer listed: the runtime answers none.
-		changed.fire({ epoch: 1, revision: 2, cause: 'interaction', suggestions: [] });
-		assert.strictEqual(bridge.autoAnswerDeadline('rt-1'), undefined);
 	});
 
 	test('a send from a suggestion reports its take first, once, and waits for it a second at most', async () => {
@@ -553,7 +532,7 @@ suite('CopilotNextActionPrediction', () => {
 	test('a message queued from a take reports it as it is queued, once, and its send later reports nothing more', () => {
 		const session = new FakeSession();
 		const { bridge, changed } = createBridge(session);
-		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestionId: 's', suggestions: [suggestion('s', { kind: 'steer' })] });
+		changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('s', { kind: 'steer' })] });
 		const providers = new class extends mock<IAgentHostProviderService>() {
 			override getProviderForChat() {
 				return { nextActionPrediction: { report: (_chat: URI, r: Parameters<typeof bridge.report>[0]) => bridge.report(r) } } as unknown as ReturnType<IAgentHostProviderService['getProviderForChat']>;
@@ -600,7 +579,7 @@ suite('CopilotNextActionPrediction', () => {
 	test('a message sent while a steer is being edited, not from it, ends the edit first: the runtime would count it as the steer\'s', async () => {
 		const session = new FakeSession();
 		const { bridge, changed } = createBridge(session);
-		const steer = (id: string, revision: number) => changed.fire({ epoch: 1, revision, cause: 'suggested', suggestionId: id, suggestions: [suggestion(id, { kind: 'steer' })] });
+		const steer = (id: string, revision: number) => changed.fire({ epoch: 1, revision, suggestions: [suggestion(id, { kind: 'steer' })] });
 		steer('s', 1);
 		bridge.report({ suggestionId: 's', action: 'taken' });
 		// A message queued before the edit goes when the turn ends.

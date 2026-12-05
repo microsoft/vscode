@@ -41,7 +41,7 @@ import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputS
 import '../../../../browser/sessionObserver/sessionObserver.contribution.js';
 
 function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestion> = {}): IAgentHostNextActionSuggestion {
-	return { id, kind: 'reply', text: `text ${id}`, trigger: 'handback', createdAt: '2026-11-28T00:00:00.000Z', ...overrides };
+	return { id, kind: 'reply', text: `text ${id}`, ...overrides };
 }
 
 suite('AgentHostNextActionPrediction', () => {
@@ -99,12 +99,12 @@ suite('AgentHostNextActionPrediction', () => {
 				{ id: 'r', answer: { reviewId: 'ahp-3', selectedOptions: ['Approve'], freeform: 'go ahead' } });
 		});
 
-		test('a steer is a NAP draft with its reason and the warning for a relayed instruction', () => {
+		test('a steer is a NAP draft with the warning for a relayed instruction', () => {
 			const session = URI.parse('agent-host-copilot:/s');
-			const draft = toDraft(suggestion('s', { kind: 'steer', text: 'Run the tests', reason: 'They were skipped', externalInstruction: true }), session);
-			assert.deepStrictEqual({ ...draft, session: draft.session.toString() }, {
-				id: 's', owner: NAP_OWNER, session: session.toString(), text: 'Run the tests', label: 'Suggested by NAP', detail: 'They were skipped', requestMetadata: { 'copilot.nextActionSuggestionId': 's' },
-				warning: 'Relays someone else\'s instruction: check it before sending', createdAt: Date.parse('2026-11-28T00:00:00.000Z'),
+			const draft = toDraft(suggestion('s', { kind: 'steer', text: 'Run the tests', externalInstruction: true }), session);
+			assert.deepStrictEqual({ ...draft, session: draft.session.toString(), createdAt: 0 }, {
+				id: 's', owner: NAP_OWNER, session: session.toString(), text: 'Run the tests', label: 'Suggested by NAP', requestMetadata: { 'copilot.nextActionSuggestionId': 's' },
+				warning: 'Relays someone else\'s instruction: check it before sending', createdAt: 0,
 			});
 		});
 	});
@@ -208,9 +208,8 @@ suite('AgentHostNextActionPrediction', () => {
 				},
 			});
 			let revision = 0;
-			const push = (suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string) => changes.fire({
+			const push = (suggestions: IAgentHostNextActionSuggestion[]) => changes.fire({
 				session: 'ahp-session:/s', chat, epoch: 1, revision: ++revision, suggestions, served: true,
-				...(suggestionId ? { suggestionId } : {}),
 			});
 			const reinitialize = () => initializeResult.set(initialized(), undefined);
 			return { connection, reports, presence, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), reinitialize };
@@ -325,7 +324,7 @@ suite('AgentHostNextActionPrediction', () => {
 		test('disabling AI revokes sharing and clears offers until AI is enabled again', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const host = setup();
 			host.setComposer(host.resource, 'my unsent text');
-			host.push([suggestion('reply'), suggestion('steer', { kind: 'steer' })], 'steer');
+			host.push([suggestion('reply'), suggestion('steer', { kind: 'steer' })]);
 			await timeout(80);
 			assert.strictEqual(host.presence.at(-1)?.[0]?.shareClientData, true);
 			const [draft] = host.drafts.getDrafts(host.resource);
@@ -342,7 +341,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(host.presence.at(-1), []);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(host.connection, host.resource, 'text reply', 'send'), undefined);
 			const notifications = host.notifications.length;
-			host.push([suggestion('new-reply'), suggestion('new-steer', { kind: 'steer' })], 'new-steer');
+			host.push([suggestion('new-reply'), suggestion('new-steer', { kind: 'steer' })]);
 			assert.strictEqual(host.suggestions.getSuggestion(host.resource), undefined);
 			assert.deepStrictEqual(host.drafts.getDrafts(host.resource), []);
 			assert.strictEqual(host.notifications.length, notifications);
@@ -386,9 +385,9 @@ suite('AgentHostNextActionPrediction', () => {
 
 		test('renders the steer and marks the session with its text, notifies of it, and reports each N3 outcome', async () => {
 			const { resource, connection, reports, drafts, notifications, push } = setup();
-			push([suggestion('s1', { kind: 'steer', reason: 'Tests were skipped' })], 's1');
+			push([suggestion('s1', { kind: 'steer' })]);
 			const [draft] = drafts.getDrafts(resource);
-			assert.deepStrictEqual([draft.text, draft.owner, draft.detail], ['text s1', NAP_OWNER, 'Tests were skipped']);
+			assert.deepStrictEqual([draft.text, draft.owner], ['text s1', NAP_OWNER]);
 			assert.strictEqual(chatSessionAttentionRegistry.get(resource)?.tooltip, 'text s1');
 			await timeout(0);
 			// The body is the steer's text; the title is the session's own, which the notifier adds.
@@ -405,10 +404,10 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(chatSessionAttentionRegistry.get(resource), undefined);
 
 			// One that's withdrawn before anyone took it expires; an applied one is no offer, and never notifies.
-			push([suggestion('s2', { kind: 'steer' })], 's2');
+			push([suggestion('s2', { kind: 'steer' })]);
 			push([]);
 			assert.deepStrictEqual(drafts.getDrafts(resource), []);
-			push([suggestion('s3', { kind: 'steer', applied: true })], 's3');
+			push([suggestion('s3', { kind: 'steer', applied: true })]);
 			push([suggestion('s4', { kind: 'steer' })]);
 			drafts.resolveDraft(drafts.getDrafts(resource)[0].id, 'discarded', { reason: 'not_now' });
 			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's4', action: 'dismissed', reason: 'not_now' });
@@ -419,19 +418,19 @@ suite('AgentHostNextActionPrediction', () => {
 		test('never notifies of a steer twice, across a reload or a resume, until the runtime moves on from it', async () => {
 			const storage = disposables.add(new InMemoryStorageService());
 			const first = setup({ storage });
-			first.push([suggestion('s1', { kind: 'steer' })], 's1');
+			first.push([suggestion('s1', { kind: 'steer' })]);
 			await timeout(0);
 			first.feeder.dispose();
 			// The window reloads, and the resumed session offers the same steer again, in a new epoch.
 			const reloaded = setup({ storage, resource: first.resource });
-			const offer = (epoch: number, revision: number, suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string) => reloaded.pushSnapshot({ session: 'ahp-session:/s', chat: reloaded.chat, epoch, revision, served: true, suggestions, ...(suggestionId ? { suggestionId } : {}) });
+			const offer = (epoch: number, revision: number, suggestions: IAgentHostNextActionSuggestion[]) => reloaded.pushSnapshot({ session: 'ahp-session:/s', chat: reloaded.chat, epoch, revision, served: true, suggestions });
 			offer(1, 1, [suggestion('s1', { kind: 'steer' })]);
-			offer(2, 1, [suggestion('s1', { kind: 'steer' })], 's1');
+			offer(2, 1, [suggestion('s1', { kind: 'steer' })]);
 			await timeout(0);
 			assert.deepStrictEqual([first.notifications.length, reloaded.notifications.length], [1, 0]);
 			// The runtime withdrew it: a later steer notifies.
-			offer(2, 2, [], 's1');
-			offer(2, 3, [suggestion('s2', { kind: 'steer' })], 's2');
+			offer(2, 2, []);
+			offer(2, 3, [suggestion('s2', { kind: 'steer' })]);
 			await timeout(0);
 			assert.deepStrictEqual(reloaded.notifications.map(n => n.body), ['text s2']);
 		});
@@ -440,8 +439,8 @@ suite('AgentHostNextActionPrediction', () => {
 			const clicked = new DeferredPromise<boolean>();
 			const { reports, notifications, configuration, activeSessions, resource, push } = setup({ notify: { shown: true, clicked: clicked.p } });
 			const steer = (id: string) => suggestion(id, { kind: 'steer' });
-			push([steer('s1')], 's1');
-			push([steer('s1')], 's1');
+			push([steer('s1')]);
+			push([steer('s1')]);
 			await timeout(0);
 			assert.deepStrictEqual(reports, [{ suggestionId: 's1', action: 'notificationShown' }]);
 			clicked.complete(true);
@@ -449,12 +448,12 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports.map(r => [r.action, typeof r.afterMs]), [['notificationShown', 'undefined'], ['notificationClicked', 'number']]);
 			// The session is on screen in a focused window.
 			activeSessions.push({ resource, host: 'chatView', windowKind: 'editor', windowFocused: true, inputFocused: false });
-			push([steer('s2')], 's2');
+			push([steer('s2')]);
 			await timeout(0);
 			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's2', action: 'notificationSkipped', reason: 'sessionShown' });
 			activeSessions.length = 0;
 			await configuration.setUserConfiguration('chat.nextActionPrediction.notifications.enabled', false);
-			push([steer('s3')], 's3');
+			push([steer('s3')]);
 			await timeout(0);
 			assert.strictEqual(notifications.length, 1);
 			assert.strictEqual(reports.length, 3);
@@ -485,7 +484,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const hosts = [local, remote];
 			for (const [i, host] of hosts.entries()) {
 				local.setComposer(host.resource, `composer ${i}`);
-				host.push([suggestion('reply', { text: `reply ${i}` }), suggestion('steer', { kind: 'steer', text: `steer ${i}` })], 'steer');
+				host.push([suggestion('reply', { text: `reply ${i}` }), suggestion('steer', { kind: 'steer', text: `steer ${i}` })]);
 			}
 			local.activeSessions.push({ resource: local.resource, host: 'chatView', windowKind: 'editor', windowFocused: true, inputFocused: true });
 			await timeout(80);
@@ -603,7 +602,6 @@ suite('AgentHostNextActionPrediction', () => {
 			const snapshot = (seq: number) => pushSnapshot({
 				session: 'ahp-session:/s', chat, epoch: 1, revision: 1, seq, served: true,
 				suggestions: [suggestion('reply'), suggestion('steer', { kind: 'steer' })],
-				suggestionId: 'steer',
 			});
 			snapshot(1);
 			await timeout(0);
@@ -638,7 +636,7 @@ suite('AgentHostNextActionPrediction', () => {
 		test('what the runtime applied itself is never offered', () => {
 			const { suggestions, drafts, resource, connection, chat, pushSnapshot } = setup();
 			pushSnapshot({
-				session: 'ahp-session:/s', chat, epoch: 9, revision: 1, suggestions: [suggestion('r', { applied: true }), suggestion('s', { kind: 'steer', applied: true })], suggestionId: 's', served: true,
+				session: 'ahp-session:/s', chat, epoch: 9, revision: 1, suggestions: [suggestion('r', { applied: true }), suggestion('s', { kind: 'steer', applied: true })], served: true,
 			});
 			assert.deepStrictEqual(suggestions.set, []);
 			assert.deepStrictEqual(drafts.getDrafts(resource), []);

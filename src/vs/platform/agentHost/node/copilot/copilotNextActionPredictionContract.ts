@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// The Next Action Prediction contract from github/copilot-agent-runtime#48702, until the pinned @microsoft/copilot-sdk
+// The Next Action Prediction contract from github/copilot-agent-runtime#52349, until the pinned @microsoft/copilot-sdk
 // includes it; then import these from the SDK instead. The types are the runtime's generated Node SDK types, as they are.
 
 /** @experimental */
@@ -26,52 +26,21 @@ export interface NextActionPredictionOptions {
 	applySteers?: boolean;
 }
 
-/** @experimental */
+/** @experimental Current memory-only suggestions; keep the snapshot with the highest (epoch, revision). */
 export interface NextActionPredictionChangedData {
 	/**
-	 * With `pendingAutoAnswer`, how long the runtime takes at most to answer one; then it answers as autopilot does.
-	 */
-	autoAnswerTimeoutMs?: number;
-	/**
-	 * Why they changed.
-	 */
-	cause: NextActionPredictionChangedCause;
-	/**
-	 * Increases each time suggestions start for the session, on create, resume or turning them on.
+	 * Session incarnation; changes when the runtime owner is replaced.
 	 */
 	epoch: number;
 	/**
-	 * In autopilot mode, the agent's questions the runtime answers itself, by the `toolCallId` on their `.requested` event: show them, but don't answer them for the user unless one is still pending `autoAnswerTimeoutMs` after it was listed.
-	 */
-	pendingAutoAnswer?: string[];
-	/**
-	 * Increases with every change within an epoch.
+	 * Monotonic revision within this incarnation.
 	 */
 	revision: number;
 	/**
-	 * The suggestion the change is about, if any.
-	 */
-	suggestionId?: string;
-	/**
-	 * At most one reply and one steer.
+	 * At most one reply and one steer; empty when disabled or after a cold resume.
 	 */
 	suggestions: NextActionSuggestion[];
 }
-
-/** @experimental */
-export type NextActionPredictionChangedCause =
-	/** A new suggestion is on offer. */
-	'suggested'
-	/** The moment a suggestion was for has passed. */
-	| 'withdrawn'
-	/** A newer suggestion replaced one. */
-	| 'superseded'
-	/** What the user did ended a suggestion. */
-	| 'interaction'
-	/** The runtime applied a suggestion in autopilot mode. */
-	| 'applied'
-	/** The runtime will answer one of the agent's questions itself; see `pendingAutoAnswer`. */
-	| 'auto_answer';
 
 /** @experimental */
 export interface NextActionSuggestion {
@@ -88,15 +57,11 @@ export interface NextActionSuggestion {
 	 */
 	continues?: NextActionSuggestionContinues;
 	/**
-	 * An ISO 8601 timestamp.
-	 */
-	createdAt: string;
-	/**
 	 * For a steer, true when it relays someone else's instructions; show it with a warning.
 	 */
 	externalInstruction?: boolean;
 	/**
-	 * Pass it back in `reportInteraction`, which attributes what the user sends or answers with it.
+	 * Pass this ID to `nextActionPrediction.reportInteraction`; ordinary send and answer APIs need no prediction fields.
 	 */
 	id: string;
 	/**
@@ -104,17 +69,9 @@ export interface NextActionSuggestion {
 	 */
 	kind: NextActionSuggestionKind;
 	/**
-	 * For a steer, a one-line reason to show as its detail.
-	 */
-	reason?: string;
-	/**
 	 * The message exactly as it would be sent.
 	 */
 	text: string;
-	/**
-	 * What prompted it.
-	 */
-	trigger: NextActionSuggestionTrigger;
 }
 
 /** @experimental */
@@ -125,40 +82,16 @@ export type NextActionSuggestionKind =
 	| 'steer';
 
 /** @experimental */
-export type NextActionSuggestionTrigger =
-	/** The agent handed back to the user. */
-	'handback'
-	/** The agent asked the user a question. */
-	| 'question'
-	/** The user typed in an input. */
-	| 'typing'
-	/** A periodic check while the agent works. */
-	| 'progress_check';
-
-/** @experimental */
 export interface NextActionSuggestionAnswers {
 	/**
 	 * One per question.
 	 */
 	fields: NextActionSuggestionAnswerField[];
 	/**
-	 * Which kind of pending request it answers.
-	 */
-	request: NextActionSuggestionAnswerRequest;
-	/**
 	 * As on the request's `.requested` event.
 	 */
 	requestId: string;
 }
-
-/** @experimental */
-export type NextActionSuggestionAnswerRequest =
-	/** A `user_input.requested` question. */
-	'user_input'
-	/** An `elicitation.requested` form from `ask_user`. */
-	| 'elicitation'
-	/** An `exit_plan_mode.requested` plan review. */
-	| 'exit_plan_mode';
 
 /** @experimental */
 export interface NextActionSuggestionAnswerField {
@@ -182,10 +115,6 @@ export interface NextActionSuggestionContinues {
 	 * As reported with `updateInput`.
 	 */
 	inputId: string;
-	/**
-	 * The input text it continues exactly.
-	 */
-	text: string;
 	/**
 	 * The input's `updateInput` version it was made for.
 	 */

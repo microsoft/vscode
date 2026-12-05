@@ -36,7 +36,6 @@ import { AICustomizationManagementCommands, AICustomizationManagementSection } f
 import { AGENT_HOST_SCHEME, createAgentHostResourceUriMapper, type IAgentHostResourceUriMapper, toAgentHostContentUri, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostElementAttachmentDisplayKind, getElementAttachmentCorrelationId } from '../../../../../../platform/agentHost/common/meta/agentElementAttachments.js';
 import { AgentHostAutoReplyAnswer } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
-import { isAnsweredByNextActionPrediction, isNextActionPredictionAutoAnswer } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { isPresentWorkTool, SessionServerToolName } from '../../../../../../platform/agentHost/common/serverToolNames.js';
 import { mapWorkPresentationMediaPaths, toWorkPresentationMarkdown } from '../../../../../../platform/agentHost/common/workPresentation.js';
 import { getAgentFeedbackAttachmentMetadata, isAgentFeedbackAnnotationsAttachment, isAgentFeedbackAttachment } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAttachments.js';
@@ -380,7 +379,6 @@ export function createInputRequestCarousel(inputReq: ChatInputRequest, connectio
 		carouselMessage,
 	);
 	carousel.answerPresentation = 'conversation';
-	carousel.assistantAnswers = isNextActionPredictionAutoAnswer(inputReq) || undefined;
 	return carousel;
 }
 
@@ -559,8 +557,7 @@ export function inputRequestResponsePartToProgress(part: InputRequestResponsePar
 	carousel.data = answers ?? {};
 	carousel.isUsed = true;
 	carousel.autoReply = containsAutomaticReplyAnswer(inputReq.answers);
-	carousel.answeredByAssistant = isAnsweredByNextActionPrediction(inputReq);
-	carousel.answeredExternally = part.response === ChatInputResponseKind.Accept && (carousel.autoReply || carousel.answeredByAssistant || !answers);
+	carousel.answeredExternally = part.response === ChatInputResponseKind.Accept && (carousel.autoReply || !answers);
 	return carousel;
 }
 
