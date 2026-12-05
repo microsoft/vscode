@@ -31,7 +31,7 @@ import { CellContextKeyPart } from '../cellParts/cellContextKeys.js';
 import { CellDecorations } from '../cellParts/cellDecorations.js';
 import { CellDragAndDropController, CellDragAndDropPart } from '../cellParts/cellDnd.js';
 import { CodeCellDragImageRenderer } from '../cellParts/cellDragRenderer.js';
-import { CellEditorOptions } from '../cellParts/cellEditorOptions.js';
+import { CellEditorOptions, cellEditorViewBackgrounds } from '../cellParts/cellEditorOptions.js';
 import { CellEditorOverflowWidgets } from '../cellParts/cellEditorOverflowWidgets.js';
 import { CellExecutionPart } from '../cellParts/cellExecution.js';
 import { CellFocusPart } from '../cellParts/cellFocus.js';
@@ -301,7 +301,8 @@ export class CodeCellRenderer extends AbstractCellRenderer implements IListRende
 				useShadows: false,
 			},
 		}, {
-			contributions: this.notebookEditor.creationOptions.cellEditorContributions
+			contributions: this.notebookEditor.creationOptions.cellEditorContributions,
+			editorViewBackgrounds: cellEditorViewBackgrounds,
 		});
 
 		templateDisposables.add(editor);

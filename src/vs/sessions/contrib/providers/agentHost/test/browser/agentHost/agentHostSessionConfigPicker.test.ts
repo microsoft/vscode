@@ -27,6 +27,10 @@ import { JsonRpcErrorCodes, ProtocolError } from '../../../../../../../platform/
 import { ResolveSessionConfigResult, SessionConfigPropertySchema, SessionConfigValueItem } from '../../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IProductService } from '../../../../../../../platform/product/common/productService.js';
+import { IUriIdentityService } from '../../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { extUri, extUriIgnorePathCase } from '../../../../../../../base/common/resources.js';
+import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { Context } from '../../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService, type IPrompt, type IPromptResult } from '../../../../../../../platform/dialogs/common/dialogs.js';
@@ -49,16 +53,19 @@ import { IAgentWorkbenchLayoutService } from '../../../../../../browser/workbenc
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { Menus } from '../../../../../../../workbench/contrib/sessions/browser/menus.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
-import { SessionUsesExperimentalComposerLayoutContext } from '../../../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { IsQuickChatSessionContext, SessionIdContext, SessionUsesExperimentalComposerLayoutContext } from '../../../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { DevContainerWorktreeEnabledSettingId } from '../../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { devContainerSamples, devContainerSampleUri } from '../../../../../../../platform/agentHost/common/devContainerSamples.js';
 import { ISessionChangesService } from '../../../../../../../workbench/contrib/sessionChanges/browser/sessionChangesService.js';
 import { CHANGES_VIEW_ID } from '../../../../../../../workbench/contrib/sessions/common/changes.js';
 import { ISessionsProvidersService } from '../../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsService } from '../../../../../../../workbench/contrib/sessions/browser/sessionsService.js';
-import { IChat, ISessionChangeset, ISessionChangesetOperationTarget, ISessionWorkspace, SessionChangesetOperationScope, SessionChangesetOperationStatus, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../../../../../workbench/services/sessions/common/session.js';
+import { IChat, ISessionChangeset, ISessionChangesetOperationTarget, ISessionWorkspace, SessionChangesetOperationScope, SessionChangesetOperationStatus, SessionRepositoryKind, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsProvider } from '../../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
-import { AgentHostSessionConfigPicker, AgentHostSessionConfigPickerContribution, IConfigPickerItem, PickerActionViewItem } from '../../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostSessionConfigPicker.js';
+import { AgentHostSessionConfigPicker, MobileAgentHostSessionConfigPicker, AgentHostSessionConfigPickerContribution, PickerActionViewItem } from '../../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostSessionConfigPicker.js';
+import { IConfigPickerItem } from '../../../../../../../workbench/contrib/sessions/browser/newSessionInputPresentation.js';
+import { IChatViewFactory } from '../../../../../../../workbench/contrib/sessions/browser/chatViewFactory.js';
+import { worktreeSuggestionInputPresentation } from '../../../../../../../workbench/contrib/sessions/browser/worktreeSuggestion/worktreeSuggestionInputPresentation.js';
 import { getWindow } from '../../../../../../../base/browser/dom.js';
 import { createStyleSheet } from '../../../../../../../base/browser/domStylesheets.js';
 import { ENVIRONMENT_PICKER_SETTING } from '../../../../../../../workbench/contrib/sessions/common/chatConstants.js';
@@ -68,7 +75,7 @@ import { WorktreeSuggestionVariant } from '../../../../../../../workbench/contri
 import '../../../../../../../workbench/contrib/sessions/browser/chat/media/chatWidget.css';
 // The actions and menu items of the pickers, which the tests of their placement read, as the workbench registers them
 import '../../../browser/agentHostSessionConfigPicker.contribution.js';
-import { InSessionHostScopeContext, ISessionHost } from '../../../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { InSessionHostScopeContext, ISessionHost, ISessionHostService } from '../../../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { ITestSessionWithChat, testChatSourceOf, testGridPanes } from '../../../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { IChatSessionFileChange2 } from '../../../../../../../workbench/common/chatSessionFileChange.js';
 
@@ -121,6 +128,54 @@ function makeRepoConfig(branchValue?: string, isolation: 'folder' | 'worktree' =
 		},
 		values: { [SessionConfigKey.Isolation]: isolation, ...(branchValue ? { [SessionConfigKey.Branch]: branchValue } : {}) },
 	} as ResolveSessionConfigResult;
+}
+
+/** A workspace whose folders are in the given Git repositories, or in no repository for `undefined`. */
+/**
+ * A workspace of one folder per entry, each in the Git repository at the given root, or in no repository for
+ * `undefined`. Like the provider's, each folder's own repository is the folder itself, until the host reads it:
+ * - `reported`: the host lists the repositories it found, by their roots;
+ * - `gitStateOnly`: the host read each folder's Git state, but has not listed its repositories yet;
+ * - `unread`: the host has not read the folders yet.
+ */
+function makeMultiFolderWorkspace(repositories: readonly (string | undefined)[], state: 'reported' | 'gitStateOnly' | 'unread' = 'reported'): ISessionWorkspace {
+	const workspace = makeWorkspace(undefined);
+	const folders = repositories.map((repository, index) => {
+		const root = URI.file(`/folder${index}`);
+		return {
+			root,
+			workingDirectory: root,
+			name: `folder${index}`,
+			description: undefined,
+			gitRepository: repository === undefined ? undefined : { ...workspace.folders[0].gitRepository!, uri: root, isRepository: constObservable(state !== 'unread') },
+		};
+	});
+	return {
+		...workspace,
+		folders,
+		...(state === 'reported' ? {
+			repositories: repositories.flatMap((repository, index) => repository === undefined ? [] : [{ root: URI.file(repository), folder: folders[index].root, kind: SessionRepositoryKind.Folder }]),
+		} : {}),
+	};
+}
+
+/** {@link makeRepoConfig} with the host's Worktree Folders property. */
+function makeWorktreeFoldersConfig(isolation: 'folder' | 'worktree', worktreeFolders: 'primary' | 'all' = 'primary'): ResolveSessionConfigResult {
+	const config = makeRepoConfig('main', isolation);
+	return {
+		schema: {
+			...config.schema,
+			properties: {
+				...config.schema.properties,
+				[SessionConfigKey.WorktreeFolders]: {
+					title: 'Worktree Folders', type: 'string',
+					enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'],
+					default: 'primary', sessionMutable: false,
+				},
+			},
+		},
+		values: { ...config.values, [SessionConfigKey.WorktreeFolders]: worktreeFolders },
+	};
 }
 
 /** A config whose Branch property is resolved dynamically (no static `enum`), as the real branch picker is. */
@@ -179,6 +234,9 @@ class FakeProvider implements Pick<IAgentHostSessionsProvider, 'id' | 'onDidChan
 	completions: readonly SessionConfigValueItem[] = [];
 	readonly completionQueries: (string | undefined)[] = [];
 	completionBarrier: DeferredPromise<void> | undefined;
+	/** Holds every `setSessionConfigValue` until it completes, as a config resolve does. */
+	writeBarrier: DeferredPromise<void> | undefined;
+	readonly trackedOperations: Promise<void>[] = [];
 
 	constructor(
 		private readonly _emitter: Emitter<string>,
@@ -194,13 +252,16 @@ class FakeProvider implements Pick<IAgentHostSessionsProvider, 'id' | 'onDidChan
 		this.setSessionConfigValueCalls++;
 		this.setSessionConfigValueArguments.push({ sessionId, property, value });
 		this._onSetSessionConfigValue?.(value);
+		await this.writeBarrier?.p;
 		this.config = {
 			...this.config,
 			values: { ...this.config.values, [property]: value },
 		};
 		this._emitter.fire(sessionId);
 	}
-	trackSessionConfigOperation(_sessionId: string, _operation: Promise<void>): void { }
+	trackSessionConfigOperation(_sessionId: string, operation: Promise<void>): void {
+		this.trackedOperations.push(operation);
+	}
 	async getSessionConfigCompletions(_sessionId: string, property: string, query?: string): Promise<readonly SessionConfigValueItem[]> {
 		this.completionQueries.push(query);
 		await this.completionBarrier?.p;
@@ -283,6 +344,7 @@ function setupServices(
 		checkoutDialogChoice?: 'Stash & Checkout' | 'Commit & Checkout';
 		checkoutDialogShown?: DeferredPromise<void>;
 		checkoutDialogRelease?: DeferredPromise<void>;
+		worktreeSuggestions?: boolean;
 	},
 	onCheckout?: (_meta?: Record<string, unknown>) => Promise<void>,
 ) {
@@ -293,6 +355,10 @@ function setupServices(
 	const notificationErrors: string[] = [];
 
 	const instantiationService = store.add(new TestInstantiationService());
+	const inputPresentation = options?.worktreeSuggestions === false ? undefined : worktreeSuggestionInputPresentation;
+	instantiationService.stub(IChatViewFactory, new class extends mock<IChatViewFactory>() {
+		override readonly newSessionInput = inputPresentation;
+	}());
 	instantiationService.stub(IQuickInputService, new class extends mock<IQuickInputService>() {
 		override async input() { return undefined; }
 	}());
@@ -320,15 +386,20 @@ function setupServices(
 		},
 	} as Partial<IActionWidgetService> as IActionWidgetService);
 	instantiationService.stub(IHoverService, NullHoverService);
+	instantiationService.stub(ISessionHostService, upcastPartial<ISessionHostService>({ hosts: constObservable<readonly ISessionHost[]>([]) }));
 	instantiationService.stub(IKeybindingService, new MockKeybindingService());
 	instantiationService.stub(ISessionInputPickerVisibility, store.add(new SessionInputPickerVisibility()));
 	instantiationService.stub(ITelemetryService, NullTelemetryService);
-	instantiationService.stub(IWorktreeSuggestionService, new NullWorktreeSuggestionService());
+	if (inputPresentation) {
+		instantiationService.stub(IWorktreeSuggestionService, new NullWorktreeSuggestionService());
+	}
 	const configurationService = new TestConfigurationService({
 		[DevContainerWorktreeEnabledSettingId]: false,
 	});
 	store.add(configurationService.onDidChangeConfigurationEmitter);
 	instantiationService.stub(IConfigurationService, configurationService);
+	instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: 'insider' }));
+	instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
 	const checkoutDialogs: { message: string; buttons: readonly string[]; cancelButton: boolean; alignment: string | undefined }[] = [];
 	instantiationService.stub(IDialogService, {
 		prompt: async <T,>(prompt: IPrompt<T>): Promise<IPromptResult<T>> => {
@@ -413,12 +484,14 @@ function setupServices(
 		override readonly activeChat = constObservable(activeChat);
 	}();
 	const sessionObs = observableValue<ITestSessionWithChat | undefined>('activeSession', activeSession);
-	return { instantiationService, provider, activeSession, sessionObs, workspaceObs, changesetsObs, uncommittedChangeset, actionWidget, checkoutInvocations, branchSelectionEvents, checkoutDialogs, configurationService, notificationErrors };
+	return { instantiationService, inputPresentation, provider, activeSession, sessionObs, workspaceObs, changesetsObs, uncommittedChangeset, actionWidget, checkoutInvocations, branchSelectionEvents, checkoutDialogs, configurationService, notificationErrors };
 }
 
 /** Create and render a fresh picker instance, as the toolbar does on a rebuild. */
 function renderPicker(store: Pick<ReturnType<typeof ensureNoDisposablesAreLeakedInTestSuite>, 'add'>, services: ReturnType<typeof setupServices>) {
-	const picker = store.add(services.instantiationService.createInstance(AgentHostSessionConfigPicker, testChatSourceOf(services.sessionObs), undefined));
+	const picker = store.add(services.instantiationService.createInstance(AgentHostSessionConfigPicker, testChatSourceOf(services.sessionObs), {
+		isolationPresentation: services.inputPresentation?.createIsolationPicker?.(services.sessionObs, services.instantiationService),
+	}));
 	const container = document.createElement('div');
 	picker.render(container);
 	return { picker, container };
@@ -426,7 +499,9 @@ function renderPicker(store: Pick<ReturnType<typeof ensureNoDisposablesAreLeaked
 
 /** Renders a picker attached to the document, so its controls are laid out. */
 function renderAttachedPicker(store: Pick<ReturnType<typeof ensureNoDisposablesAreLeakedInTestSuite>, 'add'>, services: ReturnType<typeof setupServices>) {
-	const picker = store.add(services.instantiationService.createInstance(AgentHostSessionConfigPicker, testChatSourceOf(services.sessionObs), undefined));
+	const picker = store.add(services.instantiationService.createInstance(AgentHostSessionConfigPicker, testChatSourceOf(services.sessionObs), {
+		isolationPresentation: services.inputPresentation?.createIsolationPicker?.(services.sessionObs, services.instantiationService),
+	}));
 	const container = mainWindow.document.body.appendChild(document.createElement('div'));
 	store.add(toDisposable(() => container.remove()));
 	picker.render(container);
@@ -492,6 +567,26 @@ suite('Agent Host Session Config Picker', () => {
 				{ sessionId: SESSION_ID, property: 'branch', value: 'new-session-branch' },
 			],
 			checkouts: [],
+		});
+	});
+
+	test('isolation selection works without a suggestion service or presentation', async () => {
+		const services = setupServices(store, { worktreeSuggestions: false });
+		services.provider.config = makeRepoConfig('main', 'folder');
+		const { container } = renderPicker(store, services);
+		container.querySelector<HTMLElement>('.sessions-chat-isolation-picker .action-label')!.click();
+		await timeout(0);
+		const choices = services.actionWidget.items.map(row => ({ value: row.item?.value, badge: row.item?.badge }));
+		await services.actionWidget.delegate!.onSelect(services.actionWidget.items.find(row => row.item?.value === 'worktree')!.item!);
+		await timeout(0);
+		assert.deepStrictEqual({
+			choices,
+			count: container.querySelector('.sessions-chat-uncommitted-count'),
+			writes: services.provider.setSessionConfigValueArguments,
+		}, {
+			choices: [{ value: 'folder', badge: undefined }, { value: 'worktree', badge: undefined }],
+			count: null,
+			writes: [{ sessionId: SESSION_ID, property: SessionConfigKey.Isolation, value: 'worktree' }],
 		});
 	});
 
@@ -568,6 +663,33 @@ suite('Agent Host Session Config Picker', () => {
 		});
 	}
 
+	for (const workspaces of [false, true]) {
+		test(`never renders the host's worktree folders choice as a picker of its own (workspaces ${workspaces ? 'on' : 'off'})`, async () => {
+			const services = setupServices(store);
+			await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, workspaces);
+			services.provider.isNew = true;
+			services.provider.config = {
+				schema: {
+					type: 'object', properties: {
+						[SessionConfigKey.Isolation]: { type: 'string', title: 'Isolation', enum: ['folder', 'worktree'], default: 'worktree', sessionMutable: false },
+						[SessionConfigKey.Branch]: { type: 'string', title: 'Branch', enum: ['main'], default: 'main', sessionMutable: false },
+						[SessionConfigKey.WorktreeFolders]: { type: 'string', title: 'Worktree Folders', enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'], default: 'primary', sessionMutable: false },
+					}
+				},
+				values: { [SessionConfigKey.Isolation]: 'folder', [SessionConfigKey.Branch]: 'main', [SessionConfigKey.WorktreeFolders]: 'primary' },
+			};
+			const { container } = renderPicker(store, services);
+
+			assert.deepStrictEqual({
+				properties: Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]')).map(element => element.dataset.sessionConfigProperty),
+				mainFolderShown: container.textContent?.includes('Main Folder'),
+			}, {
+				properties: [SessionConfigKey.Isolation, SessionConfigKey.Branch],
+				mainFolderShown: false,
+			});
+		});
+	}
+
 	test('isolation dropdown preserves worktree and branch configuration values', async () => {
 		const services = setupServices(store);
 		const { container } = renderPicker(store, services);
@@ -603,6 +725,343 @@ suite('Agent Host Session Config Picker', () => {
 			finalLabel: 'New Worktree',
 			checkbox: null,
 		});
+	});
+
+	test('offers New Worktree for All Folders for a new session with several Git repositories and sets the isolation of every folder', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other', undefined]), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		const { container } = renderPicker(store, services);
+		const properties = Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]')).map(element => element.dataset.sessionConfigProperty);
+		const steps = [];
+		for (const value of ['worktree:allFolders', 'worktree', 'worktree:allFolders', 'folder']) {
+			isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+			await timeout(0);
+			const items = services.actionWidget.items.map(item => ({ value: item.item?.value, checked: item.item?.checked }));
+			services.provider.setSessionConfigValueArguments.length = 0;
+			await services.actionWidget.delegate!.onSelect(services.actionWidget.items.find(item => item.item?.value === value)!.item!);
+			await timeout(0);
+			steps.push({
+				items,
+				writes: services.provider.setSessionConfigValueArguments.map(({ property, value }) => `${property}=${value}`),
+				label: isolationSlot(container)?.textContent,
+				icon: isolationSlot(container)?.querySelector('.codicon')?.className,
+			});
+		}
+		const items = (checked: string) => ['folder', 'worktree', 'worktree:allFolders'].map(value => ({ value, checked: value === checked }));
+		assert.deepStrictEqual({ properties, steps }, {
+			properties: [SessionConfigKey.Isolation, SessionConfigKey.Branch],
+			steps: [
+				{ items: items('folder'), writes: ['isolation=worktree', 'worktreeFolders=all'], label: 'New Worktree for All Folders', icon: 'codicon codicon-worktree' },
+				{ items: items('worktree:allFolders'), writes: ['worktreeFolders=primary'], label: 'New Worktree', icon: 'codicon codicon-worktree' },
+				{ items: items('worktree'), writes: ['worktreeFolders=all'], label: 'New Worktree for All Folders', icon: 'codicon codicon-worktree' },
+				{ items: items('worktree:allFolders'), writes: ['isolation=folder', 'worktreeFolders=primary'], label: 'Branch', icon: 'codicon codicon-git-branch-checkout' },
+			],
+		});
+	});
+
+	test('offers New Worktree for All Folders only with workspaces and several Git repositories', async () => {
+		const offers = [];
+		for (const { workspacesEnabled, repositories } of [
+			{ workspacesEnabled: true, repositories: ['/repo', '/other'] },
+			{ workspacesEnabled: false, repositories: ['/repo', '/other'] },
+			{ workspacesEnabled: true, repositories: ['/repo', '/repo'] },
+			{ workspacesEnabled: true, repositories: ['/repo', undefined] },
+			// A draft of one folder, whose host offers the choice as it does not know the draft's folders
+			{ workspacesEnabled: true, repositories: ['/repo'] },
+		]) {
+			const services = setupServices(store);
+			await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, workspacesEnabled);
+			services.workspaceObs.set(makeMultiFolderWorkspace(repositories), undefined);
+			services.provider.config = makeWorktreeFoldersConfig('worktree');
+			const { container } = renderPicker(store, services);
+			isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+			await timeout(0);
+			offers.push({
+				values: services.actionWidget.items.map(item => item.item?.value),
+				descriptions: services.actionWidget.items.map(item => item.item?.description),
+				label: isolationSlot(container)?.textContent,
+			});
+		}
+		const notOffered = { values: ['folder', 'worktree'], descriptions: ['Works in the repository already on this computer', 'Creates a separate copy for this session'], label: 'New Worktree' };
+		assert.deepStrictEqual(offers, [
+			{
+				values: ['folder', 'worktree', 'worktree:allFolders'],
+				descriptions: ['Works in the existing folders', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
+				label: 'New Worktree',
+			},
+			notOffered,
+			notOffered,
+			notOffered,
+			notOffered,
+		]);
+	});
+
+	test('offers New Worktree for All Folders as folders are added and the host finds their repositories', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo']), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('worktree');
+		const { container } = renderPicker(store, services);
+		const labels = [isolationSlot(container)?.textContent];
+		const offered: boolean[] = [];
+		for (const workspace of [
+			// A second folder the host has not looked into yet
+			makeMultiFolderWorkspace(['/repo', '/other'], 'unread'),
+			// A subfolder of the first's repository whose Git state the host read before finding the repositories
+			makeMultiFolderWorkspace(['/repo', '/repo'], 'gitStateOnly'),
+			// The second folder is a subfolder of the first's repository
+			makeMultiFolderWorkspace(['/repo', '/repo']),
+			// Two repositories, each a folder's own
+			makeMultiFolderWorkspace(['/repo', '/other']),
+		]) {
+			services.workspaceObs.set(workspace, undefined);
+			labels.push(isolationSlot(container)?.textContent);
+			isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+			await timeout(0);
+			offered.push(services.actionWidget.items.some(item => item.item?.value === 'worktree:allFolders'));
+		}
+		assert.deepStrictEqual({ labels, offered, writes: services.provider.setSessionConfigValueArguments }, {
+			labels: ['New Worktree', 'New Worktree', 'New Worktree', 'New Worktree', 'New Worktree'],
+			offered: [false, false, false, true],
+			writes: [],
+		});
+	});
+
+	test('keeps showing New Worktree for All Folders as the session\'s choice once its folders no longer offer it', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('worktree', 'all');
+		const { container } = renderPicker(store, services);
+		const properties = () => Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]')).map(element => element.dataset.sessionConfigProperty);
+		const state = async () => {
+			isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+			await timeout(0);
+			const item = services.actionWidget.items.find(item => item.item?.value === 'worktree:allFolders');
+			return { label: isolationSlot(container)?.textContent, properties: properties(), item: item && { checked: item.item?.checked, disabled: !!item.disabled, focusable: !!item.focusableWhenDisabled, detail: item.detail } };
+		};
+		const offered = await state();
+		// The second repository is removed from the session
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo']), undefined);
+		const kept = await state();
+		assert.deepStrictEqual({ offered, kept, writes: services.provider.setSessionConfigValueArguments }, {
+			offered: { label: 'New Worktree for All Folders', properties: [SessionConfigKey.Isolation, SessionConfigKey.Branch], item: { checked: true, disabled: false, focusable: false, detail: 'Creates a separate copy of each Git folder for this session' } },
+			kept: { label: 'New Worktree for All Folders', properties: [SessionConfigKey.Isolation, SessionConfigKey.Branch], item: { checked: true, disabled: true, focusable: true, detail: 'Saved choice; not available here' } },
+			writes: [],
+		});
+	});
+
+	test('offers New Worktree for All Folders in the phone repository sheet', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		const mainContainer = services.instantiationService.get(IWorkbenchLayoutService).mainContainer;
+		mainContainer.classList.add('phone-layout');
+		mainWindow.document.body.appendChild(mainContainer);
+		store.add(toDisposable(() => mainContainer.remove()));
+		const picker = store.add(services.instantiationService.createInstance(MobileAgentHostSessionConfigPicker, testChatSourceOf(services.sessionObs), { property: SessionConfigKey.Isolation }));
+		const container = document.createElement('div');
+		picker.render(container);
+		// A confirmed sheet stays in the DOM while it animates closed, so read the latest one.
+		const rows = () => Array.from(Array.from(mainContainer.querySelectorAll<HTMLElement>('.mobile-picker-sheet')).at(-1)?.querySelectorAll<HTMLElement>('.mobile-picker-sheet-item') ?? []);
+		const labels = () => rows().map(row => `${row.querySelector('.mobile-picker-sheet-label')?.textContent}${row.classList.contains('checked') ? ' (checked)' : ''}`);
+		container.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const offered = labels();
+		const descriptions = rows().slice(0, 3).map(row => row.querySelector('.mobile-picker-sheet-description')?.textContent);
+		const wrapped = rows().map(row => !!row.querySelector('.mobile-picker-sheet-description.wraps'));
+		rows().find(row => row.textContent?.includes('New Worktree for All Folders'))!.click();
+		await Promise.all(services.provider.trackedOperations);
+		await timeout(0);
+		container.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const selected = labels();
+		Array.from(mainContainer.querySelectorAll<HTMLButtonElement>('.mobile-picker-sheet-done')).at(-1)?.click();
+		assert.deepStrictEqual({
+			offered,
+			descriptions,
+			wrapped,
+			writes: services.provider.setSessionConfigValueArguments.map(({ property, value }) => `${property}=${value}`),
+			selected,
+			label: container.textContent,
+		}, {
+			offered: ['Folder (checked)', 'Worktree', 'New Worktree for All Folders', 'main (checked)', 'dev'],
+			descriptions: ['Works in the existing folders', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
+			// Only the isolation rows wrap their descriptions; the branch rows keep theirs on one line
+			wrapped: [true, true, true, false, false],
+			writes: ['isolation=worktree', 'worktreeFolders=all'],
+			selected: ['Folder', 'Worktree', 'New Worktree for All Folders (checked)', 'main (checked)', 'dev'],
+			label: 'New Worktree for All Folders',
+		});
+	});
+
+	test('does not write New Worktree for All Folders once the isolation no longer offers it', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		const { container } = renderPicker(store, services);
+		isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const item = services.actionWidget.items.find(item => item.item?.value === 'worktree:allFolders')!.item!;
+		const config = makeWorktreeFoldersConfig('folder');
+		services.provider.config = {
+			...config,
+			schema: { ...config.schema, properties: { ...config.schema.properties, [SessionConfigKey.Isolation]: { title: 'Isolation', type: 'string', enum: ['folder', 'worktree', 'sandbox'] } } },
+		};
+		await services.actionWidget.delegate!.onSelect(item);
+		await timeout(0);
+		assert.deepStrictEqual({ writes: services.provider.setSessionConfigValueArguments, errors: services.notificationErrors }, { writes: [], errors: [] });
+	});
+
+	test('does not write New Worktree for All Folders from the phone sheet once the isolation no longer offers it', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		const mainContainer = services.instantiationService.get(IWorkbenchLayoutService).mainContainer;
+		mainContainer.classList.add('phone-layout');
+		mainWindow.document.body.appendChild(mainContainer);
+		store.add(toDisposable(() => mainContainer.remove()));
+		const picker = store.add(services.instantiationService.createInstance(MobileAgentHostSessionConfigPicker, testChatSourceOf(services.sessionObs), { property: SessionConfigKey.Isolation }));
+		const container = document.createElement('div');
+		picker.render(container);
+		container.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const config = makeWorktreeFoldersConfig('folder');
+		services.provider.config = {
+			...config,
+			schema: { ...config.schema, properties: { ...config.schema.properties, [SessionConfigKey.Isolation]: { title: 'Isolation', type: 'string', enum: ['folder', 'worktree', 'sandbox'] } } },
+		};
+		const row = Array.from(mainContainer.querySelectorAll<HTMLElement>('.mobile-picker-sheet-item')).find(row => row.textContent?.includes('New Worktree for All Folders'))!;
+		row.click();
+		await timeout(0);
+		const checked = row.classList.contains('checked');
+		mainContainer.querySelector<HTMLButtonElement>('.mobile-picker-sheet-done')?.click();
+		assert.deepStrictEqual({ writes: services.provider.setSessionConfigValueArguments, errors: services.notificationErrors, checked }, { writes: [], errors: [], checked: false });
+	});
+
+	test('does not select New Worktree for All Folders once Dev Container execution is on', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		const { container } = renderPicker(store, services);
+		isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const item = services.actionWidget.items.find(item => item.item?.value === 'worktree:allFolders')!.item!;
+		services.provider.devContainerEnabled = true;
+		await services.actionWidget.delegate!.onSelect(item);
+		await timeout(0);
+		assert.deepStrictEqual(services.provider.setSessionConfigValueArguments, []);
+	});
+
+	test('disables both worktree choices but not Folder in the phone repository sheet with Dev Container execution', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		services.provider.devContainerEnabled = true;
+		const mainContainer = services.instantiationService.get(IWorkbenchLayoutService).mainContainer;
+		mainContainer.classList.add('phone-layout');
+		mainWindow.document.body.appendChild(mainContainer);
+		store.add(toDisposable(() => mainContainer.remove()));
+		const picker = store.add(services.instantiationService.createInstance(MobileAgentHostSessionConfigPicker, testChatSourceOf(services.sessionObs), { property: SessionConfigKey.Isolation }));
+		const container = document.createElement('div');
+		picker.render(container);
+		container.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const isolationRows = Array.from(mainContainer.querySelectorAll<HTMLElement>('.mobile-picker-sheet-item')).slice(0, 3)
+			.map(row => ({ label: row.querySelector('.mobile-picker-sheet-label')?.textContent, description: row.querySelector('.mobile-picker-sheet-description')?.textContent, disabled: row.getAttribute('aria-disabled') === 'true' }));
+		mainContainer.querySelector<HTMLButtonElement>('.mobile-picker-sheet-done')?.click();
+		assert.deepStrictEqual(isolationRows, [
+			{ label: 'Folder', description: 'Works in the existing folders', disabled: false },
+			{ label: 'Worktree', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
+			{ label: 'New Worktree for All Folders', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
+		]);
+	});
+
+	test('disables both worktree choices with the reason but not Branch in the isolation picker with Dev Container execution', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		services.provider.devContainerEnabled = true;
+		const { container } = renderPicker(store, services);
+		isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		assert.deepStrictEqual(services.actionWidget.items.map(item => ({ value: item.item?.value, description: item.item?.description, disabled: !!item.disabled })), [
+			{ value: 'folder', description: 'Works in the existing folders', disabled: false },
+			{ value: 'worktree', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
+			{ value: 'worktree:allFolders', description: 'New Worktree cannot be combined with Dev Container execution.', disabled: true },
+		]);
+	});
+
+	test('completes New Worktree for All Folders for its draft when another session shows while the isolation resolves', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		const { container } = renderPicker(store, services);
+		isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		services.provider.writeBarrier = new DeferredPromise<void>();
+		await services.actionWidget.delegate!.onSelect(services.actionWidget.items.find(item => item.item?.value === 'worktree:allFolders')!.item!);
+		services.sessionObs.set(otherActiveSession(services.activeSession), undefined);
+		services.provider.writeBarrier.complete();
+		await Promise.all(services.provider.trackedOperations);
+		assert.deepStrictEqual({
+			tracked: services.provider.trackedOperations.length,
+			writes: services.provider.setSessionConfigValueArguments,
+		}, {
+			tracked: 1,
+			writes: [
+				{ sessionId: SESSION_ID, property: SessionConfigKey.Isolation, value: 'worktree' },
+				{ sessionId: SESSION_ID, property: SessionConfigKey.WorktreeFolders, value: 'all' },
+			],
+		});
+	});
+
+	test('never shows a Worktree Folders picker, whether or not the isolation choice offers worktrees for all folders', async () => {
+		const shown = [];
+		for (const { isolation, repositories } of [
+			{ isolation: { enum: ['folder', 'worktree', 'sandbox'] }, repositories: ['/repo', '/other'] },
+			{ isolation: { enum: ['folder', 'worktree'], enumDynamic: true }, repositories: ['/repo', '/other'] },
+			{ isolation: { enum: ['folder', 'worktree'], readOnly: true }, repositories: ['/repo', '/other'] },
+			{ isolation: { enum: ['folder', 'worktree'] }, repositories: ['/repo'] },
+			{ isolation: { enum: ['folder', 'worktree'] }, repositories: ['/repo', '/other'] },
+		]) {
+			const services = setupServices(store);
+			await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+			services.workspaceObs.set(makeMultiFolderWorkspace(repositories), undefined);
+			const config = makeWorktreeFoldersConfig('folder');
+			services.provider.config = {
+				...config,
+				schema: { ...config.schema, properties: { ...config.schema.properties, [SessionConfigKey.Isolation]: { title: 'Isolation', type: 'string', ...isolation } } },
+			};
+			const { container } = renderPicker(store, services);
+			shown.push(Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]')).some(element => element.dataset.sessionConfigProperty === SessionConfigKey.WorktreeFolders));
+		}
+		assert.deepStrictEqual(shown, [false, false, false, false, false]);
+	});
+
+	test('counts a repository once across case variants of its path on a case-insensitive platform', async () => {
+		const offers = [];
+		for (const repositories of [['/C:/Repo', '/c:/repo'], ['//Server/Share/repo', '//server/share/REPO'], ['/C:/Repo', '/C:/Other']]) {
+			const services = setupServices(store);
+			services.instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: extUriIgnorePathCase }));
+			await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+			services.workspaceObs.set(makeMultiFolderWorkspace(repositories), undefined);
+			services.provider.config = makeWorktreeFoldersConfig('worktree');
+			const { container } = renderPicker(store, services);
+			isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+			await timeout(0);
+			offers.push(services.actionWidget.items.some(item => item.item?.value === 'worktree:allFolders'));
+		}
+		assert.deepStrictEqual(offers, [false, false, true]);
 	});
 
 	for (const enumDynamic of [false, true]) {
@@ -653,8 +1112,8 @@ suite('Agent Host Session Config Picker', () => {
 
 	test('renders one repository control per toolbar action view item', () => {
 		const services = setupServices(store);
-		const isolationPicker = store.add(services.instantiationService.createInstance(AgentHostSessionConfigPicker, testChatSourceOf(services.sessionObs), SessionConfigKey.Isolation));
-		const branchPicker = store.add(services.instantiationService.createInstance(AgentHostSessionConfigPicker, testChatSourceOf(services.sessionObs), SessionConfigKey.Branch));
+		const isolationPicker = store.add(services.instantiationService.createInstance(AgentHostSessionConfigPicker, testChatSourceOf(services.sessionObs), { property: SessionConfigKey.Isolation }));
+		const branchPicker = store.add(services.instantiationService.createInstance(AgentHostSessionConfigPicker, testChatSourceOf(services.sessionObs), { property: SessionConfigKey.Branch }));
 		const isolationContainer = document.createElement('div');
 		const branchContainer = document.createElement('div');
 		isolationPicker.render(isolationContainer);
@@ -712,6 +1171,40 @@ suite('Agent Host Session Config Picker', () => {
 			.filter(item => item.command.id.startsWith('sessions.agentHost.sessionConfigPicker.'))
 			.map(item => typeof item.command.title === 'string' ? item.command.title : item.command.title.value);
 		assert.deepStrictEqual(localEntries, entries);
+	});
+
+	test('offers a quick chat of a new session the host options that need no workspace', () => {
+		const services = setupServices(store);
+		const repository = makeRepoConfig('main');
+		services.provider.config = {
+			...repository,
+			schema: { ...repository.schema, properties: { ...repository.schema.properties, runner: { title: 'Runner', description: '', type: 'string', enum: ['*', 'm1'], enumLabels: ['Any runner', 'm1'] } } },
+		};
+		services.instantiationService.stub(IActionViewItemService, new class extends mock<IActionViewItemService>() {
+			override readonly onDidChange = Event.None;
+			override register() { return toDisposable(() => { }); }
+		}());
+		services.instantiationService.stub(IWorkbenchLayoutService, new class extends mock<IWorkbenchLayoutService>() {
+			override readonly mainContainer = document.createElement('div');
+		}());
+		services.instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
+			readonly gridShown = constObservable([services.activeSession]);
+			override readonly slotPanes = testGridPanes(this.gridShown);
+		}());
+		store.add(services.instantiationService.createInstance(AgentHostSessionConfigPickerContribution));
+
+		const context = new Context(1, null);
+		context.setValue(ChatContextKeys.enabled.key, true);
+		context.setValue(SessionIdContext.key, SESSION_ID);
+		const shown = (quickChat: boolean) => {
+			context.setValue(IsQuickChatSessionContext.key, quickChat);
+			return MenuRegistry.getMenuItems(Menus.NewSessionRepositoryConfig)
+				.filter(isIMenuItem)
+				.filter(item => item.command.id.startsWith('sessions.agentHost.sessionConfigPicker.') && (item.when?.evaluate(context) ?? true))
+				.map(item => typeof item.command.title === 'string' ? item.command.title : item.command.title.value);
+		};
+
+		assert.deepStrictEqual({ workspace: shown(false), quickChat: shown(true) }, { workspace: ['Isolation', 'Base Branch', 'Runner'], quickChat: ['Runner'] });
 	});
 
 	test('repository pickers keep their menu action so the composer can identify them', async () => {
@@ -898,7 +1391,7 @@ suite('Agent Host Session Config Picker', () => {
 		});
 	});
 
-	test('places running session controls from the scoped composer layout', () => {
+	test('places running session controls from the scoped composer layout, and none with AI features disabled', () => {
 		const runningSessionIds = [
 			'sessions.agentHost.runningSessionModePicker',
 			'sessions.agentHost.runningSessionConfigPicker',
@@ -906,6 +1399,7 @@ suite('Agent Host Session Config Picker', () => {
 			'sessions.agentHost.runningSessionCodexApprovalsPicker',
 		];
 		const context = new Context(1, null);
+		context.setValue(ChatContextKeys.enabled.key, true);
 		context.setValue(ChatContextKeys.chatIsAgentHostSession.key, true);
 		// The chat input of a session host's scope.
 		context.setValue(InSessionHostScopeContext.key, true);
@@ -925,10 +1419,15 @@ suite('Agent Host Session Config Picker', () => {
 			primary: visible(MenuId.ChatInput),
 			secondary: visible(MenuId.ChatInputSecondary),
 		};
+		context.setValue(ChatContextKeys.enabled.key, false);
+		const aiDisabledExperimental = [...visible(MenuId.ChatInput), ...visible(MenuId.ChatInputSecondary)];
+		context.setValue(SessionUsesExperimentalComposerLayoutContext.key, false);
+		const aiDisabled = { experimental: aiDisabledExperimental, legacy: [...visible(MenuId.ChatInput), ...visible(MenuId.ChatInputSecondary)] };
 
-		assert.deepStrictEqual({ legacy, experimental }, {
+		assert.deepStrictEqual({ legacy, experimental, aiDisabled }, {
 			legacy: { primary: [], secondary: runningSessionIds },
 			experimental: { primary: runningSessionIds, secondary: [] },
+			aiDisabled: { experimental: [], legacy: [] },
 		});
 	});
 
@@ -1096,7 +1595,7 @@ suite('Agent Host Session Config Picker', () => {
 			},
 			values: { autoApprove: 'default' },
 		};
-		const picker = store.add(services.instantiationService.createInstance(AlwaysRenderConfigPicker, testChatSourceOf(services.sessionObs), SessionConfigKey.AutoApprove));
+		const picker = store.add(services.instantiationService.createInstance(AlwaysRenderConfigPicker, testChatSourceOf(services.sessionObs), { property: SessionConfigKey.AutoApprove }));
 		const container = document.createElement('div');
 		picker.render(container);
 		container.querySelector<HTMLElement>('.action-label')!.click();
@@ -1192,7 +1691,7 @@ suite('Agent Host Session Config Picker', () => {
 				rows: [
 					'Branch · Works alongside your 5 uncommitted files',
 					'New Worktree · Recommended · Creates a separate copy for this session',
-					'[5 Uncommitted Files]',
+					'[5 Modified Files]',
 					'app.ts',
 					'README.md',
 					'todo.ts',
@@ -1201,7 +1700,7 @@ suite('Agent Host Session Config Picker', () => {
 				header: undefined,
 				className: 'sessions-chat-isolation-listed-changes',
 			},
-			ariaLabel: 'app.ts, 5 Uncommitted Files',
+			ariaLabel: 'app.ts, 5 Modified Files',
 			calls: [
 				'shown:uncommittedFilesCount',
 				'opened:uncommittedFilesCount',
@@ -1256,6 +1755,31 @@ suite('Agent Host Session Config Picker', () => {
 		});
 	});
 
+	test('isolation picker recommends New Worktree with a secondary badge once the user has started a session in a new worktree', async () => {
+		const services = setupServices(store);
+		const suggestions = new TestWorktreeSuggestionService(WorktreeSuggestionVariant.InlineHint);
+		services.instantiationService.stub(IWorktreeSuggestionService, suggestions);
+		services.provider.config = makeRepoConfig('main', 'folder');
+		services.workspaceObs.set(makeWorkspace(3), undefined);
+		const { container } = renderAttachedPicker(store, services);
+		const trigger = isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!;
+		const recommendation = async () => {
+			trigger.click();
+			await timeout(0);
+			const worktree = services.actionWidget.items.find(item => item.item?.value === 'worktree');
+			return { badge: worktree?.badge, className: worktree?.className };
+		};
+
+		const firstTime = await recommendation();
+		suggestions.worktreeSessionCreated.set(true, undefined);
+		const afterWorktreeSession = await recommendation();
+
+		assert.deepStrictEqual({ firstTime, afterWorktreeSession }, {
+			firstTime: { badge: 'Recommended', className: undefined },
+			afterWorktreeSession: { badge: 'Recommended', className: 'sessions-chat-config-secondary-badge' },
+		});
+	});
+
 	test('uncommitted files count lists the files once they load while its picker is open, until it closes', async () => {
 		const services = setupServices(store);
 		const suggestions = new TestWorktreeSuggestionService(WorktreeSuggestionVariant.UncommittedFilesCount, undefined, 2);
@@ -1276,8 +1800,8 @@ suite('Agent Host Session Config Picker', () => {
 
 		assert.deepStrictEqual({ whileLoading, loaded, afterClosing: rows(), updates: services.actionWidget.events.filter(event => event === 'updateItems').length }, {
 			whileLoading: ['Branch', 'New Worktree'],
-			loaded: ['Branch', 'New Worktree', '[2 Uncommitted Files]', 'app.ts', 'README.md'],
-			afterClosing: ['Branch', 'New Worktree', '[2 Uncommitted Files]', 'app.ts', 'README.md'],
+			loaded: ['Branch', 'New Worktree', '[2 Modified Files]', 'app.ts', 'README.md'],
+			afterClosing: ['Branch', 'New Worktree', '[2 Modified Files]', 'app.ts', 'README.md'],
 			updates: 1,
 		});
 	});
@@ -2220,8 +2744,8 @@ suite('Agent Host Session Config Picker', () => {
 	test('serializes interleaved branch and isolation selections before deciding checkout', async () => {
 		const services = setupServices(store);
 		services.provider.config = makeDynamicBranchConfig('main', 'worktree');
-		const branchPicker = store.add(services.instantiationService.createInstance(AlwaysRenderConfigPicker, testChatSourceOf(services.sessionObs), SessionConfigKey.Branch));
-		const isolationPicker = store.add(services.instantiationService.createInstance(AlwaysRenderConfigPicker, testChatSourceOf(services.sessionObs), SessionConfigKey.Isolation));
+		const branchPicker = store.add(services.instantiationService.createInstance(AlwaysRenderConfigPicker, testChatSourceOf(services.sessionObs), { property: SessionConfigKey.Branch }));
+		const isolationPicker = store.add(services.instantiationService.createInstance(AlwaysRenderConfigPicker, testChatSourceOf(services.sessionObs), { property: SessionConfigKey.Isolation }));
 
 		await Promise.all([
 			branchPicker.setSessionConfigValueForTest(services.provider, SessionConfigKey.Branch, 'featureA'),

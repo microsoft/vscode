@@ -4,6 +4,11 @@ parameters:
   - name: VSCODE_POOL_NAME
     type: string
     default: 1es-ubuntu-22.04-x64
+  # Whether to include the steps that need a privileged service connection
+  # (CDN uploads). Required: only builds of main and release/* branches
+  # pass true.
+  - name: VSCODE_PRIVILEGED_CONNECTIONS
+    type: boolean
 
 jobs:
   - job: Alpine_${{ parameters.VSCODE_ARCH }}
@@ -15,6 +20,11 @@ jobs:
     variables:
       NPM_ARCH: ${{ parameters.VSCODE_ARCH }}
       VSCODE_ARCH: ${{ parameters.VSCODE_ARCH }}
+      # The build agent is x64, so Docker must be told which platform of the build image to use.
+      ${{ if eq(parameters.VSCODE_ARCH, 'x64') }}:
+        VSCODE_CONTAINER_PLATFORM: linux/amd64
+      ${{ else }}:
+        VSCODE_CONTAINER_PLATFORM: linux/${{ parameters.VSCODE_ARCH }}
       VSCODE_EXTENSION_TARGET: alpine-${{ parameters.VSCODE_ARCH }}
       BUILDS_API_URL: $(System.CollectionUri)$(System.TeamProject)/_apis/build/builds/$(Build.BuildId)/
     templateContext:
@@ -82,20 +92,10 @@ jobs:
         condition: and(succeeded(), ne(variables['NPM_REGISTRY'], 'none'))
         displayName: Setup NPM Registry
 
-      - script: mkdir -p .build && node build/azure-pipelines/common/computeNodeModulesCacheKey.ts alpine $VSCODE_ARCH $(node -p process.arch) alpine-3.22 > .build/packagelockhash
-        displayName: Prepare node_modules cache key
-
-      - task: Cache@2
-        inputs:
-          key: '"node_modules" | .build/packagelockhash'
-          path: .build/node_modules_cache
-          cacheHitVar: NODE_MODULES_RESTORED
-        displayName: Restore node_modules cache
-        retryCountOnTaskFailure: 2
-
-      - script: tar -xzf .build/node_modules_cache/cache.tgz
-        condition: and(succeeded(), eq(variables.NODE_MODULES_RESTORED, 'true'))
-        displayName: Extract node_modules cache
+      - template: ../common/restore-pnpm-store.yml@self
+        parameters:
+          keyArgs: alpine $(VSCODE_ARCH) alpine-3.22
+          os: linux
 
       - script: |
           set -e
@@ -120,22 +120,21 @@ jobs:
 
       - template: ../common/setup-qemu.yml@self
         parameters:
-          condition: and(succeeded(), ne(variables.NODE_MODULES_RESTORED, 'true'), eq(variables['NPM_ARCH'], 'arm64'))
+          condition: and(succeeded(), eq(variables['NPM_ARCH'], 'arm64'))
 
       - task: Docker@1
         inputs:
-          azureSubscriptionEndpoint: vscode
+          azureSubscriptionEndpoint: vscodehub-ro
           azureContainerRegistry: vscodehub.azurecr.io
           command: "Run an image"
           imageName: "vscode-linux-build-agent:alpine-$(VSCODE_ARCH)"
-          arguments: --pull=always
+          arguments: --pull=always --platform $(VSCODE_CONTAINER_PLATFORM)
           containerCommand: uname
         displayName: "Pull image"
-        condition: and(succeeded(), ne(variables.NODE_MODULES_RESTORED, 'true'))
 
-      - script: sudo apt-get update && sudo apt-get install -y libkrb5-dev
+      - script: ./build/azure-pipelines/linux/apt-install-with-retry.sh libkrb5-dev
         displayName: Install build dependencies
-        condition: and(succeeded(), ne(variables.NODE_MODULES_RESTORED, 'true'))
+        timeoutInMinutes: 25
 
       - script: |
           set -e
@@ -156,11 +155,9 @@ jobs:
         env:
           AZURE_DEVOPS_EXT_PAT: "$(System.AccessToken)"
         displayName: Download NodeJS MUSL
-        condition: and(succeeded(), ne(variables.NODE_MODULES_RESTORED, 'true'))
 
       - script: pnpm run preinstall
         displayName: Install Electron headers
-        condition: and(succeeded(), ne(variables.NODE_MODULES_RESTORED, 'true'))
 
       - script: |
           set -e
@@ -181,10 +178,10 @@ jobs:
           FOUNDRY_LOCAL_NUGET_MODE: dotnet
           FOUNDRY_LOCAL_NUGET_FEEDS: "https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/nuget/v3/index.json"
           VSCODE_REMOTE_DEPENDENCIES_CONTAINER_NAME: vscodehub.azurecr.io/vscode-linux-build-agent:alpine-$(VSCODE_ARCH)
+          VSCODE_REMOTE_DEPENDENCIES_CONTAINER_PLATFORM: $(VSCODE_CONTAINER_PLATFORM)
           VSCODE_HOST_MOUNT: "/mnt/vss/_work/1/s"
           VSCODE_NPMRC_PATH: $(NPMRC_PATH)
         displayName: Install dependencies
-        condition: and(succeeded(), ne(variables.NODE_MODULES_RESTORED, 'true'))
 
       # NuGetAuthenticate@1 exposes its access token to all later steps as the
       # VSS_NUGET_ACCESSTOKEN environment variable, from where they can write it
@@ -198,15 +195,10 @@ jobs:
 
       - script: node build/azure-pipelines/distro/mixin-npm.ts
         displayName: Mixin distro node modules
-        condition: and(succeeded(), ne(variables.NODE_MODULES_RESTORED, 'true'))
 
-      - script: |
-          set -e
-          node build/azure-pipelines/common/listNodeModules.ts .build/node_modules_list.txt
-          mkdir -p .build/node_modules_cache
-          tar -czf .build/node_modules_cache/cache.tgz --files-from .build/node_modules_list.txt
-        condition: and(succeeded(), ne(variables.NODE_MODULES_RESTORED, 'true'))
-        displayName: Create node_modules archive
+      - template: ../common/prune-pnpm-store.yml@self
+        parameters:
+          os: linux
 
       - script: node build/azure-pipelines/distro/mixin-quality.ts
         displayName: Mixin distro quality
@@ -224,11 +216,7 @@ jobs:
       - template: ../common/agent-sdk-produce.yml@self
         parameters:
           vscodePlatform: alpine
-
-      - script: pnpm exec deemon --detach --wait -- node build/azure-pipelines/common/downloadCopilotVsix.ts
-        env:
-          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-        displayName: Download Copilot VSIX (background)
+          VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
       - template: ../common/mixin-vscode-capi.yml@self
 
@@ -237,10 +225,7 @@ jobs:
           GITHUB_TOKEN: "$(github-token-code-oss)"
         displayName: Compile
 
-      - script: pnpm exec deemon --attach -- node build/azure-pipelines/common/downloadCopilotVsix.ts
-        env:
-          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-        displayName: Download Copilot VSIX
+      - template: ../copilot/builtin-steps.yml@self
 
       - script: pnpm exec deemon --attach -- node build/azure-pipelines/common/waitForArtifacts.ts "--producer=unsigned_copilot_shim_alpine_$(VSCODE_ARCH)=Alpine CLI (${{ upper(parameters.VSCODE_ARCH) }})"
         env:

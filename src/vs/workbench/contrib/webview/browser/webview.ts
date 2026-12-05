@@ -5,6 +5,7 @@
 
 import { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
+import { IAction } from '../../../../base/common/actions.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { Event } from '../../../../base/common/event.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
@@ -102,9 +103,23 @@ export interface WebviewOptions {
 	 */
 	readonly disableServiceWorker?: boolean;
 
+	/** Round up intrinsic height and include native horizontal scrollbar space for auto-sized content. */
+	readonly includeHorizontalScrollbarInContentHeight?: boolean;
+
 	readonly tryRestoreScrollPosition?: boolean;
 	readonly retainContextWhenHidden?: boolean;
+	/**
+	 * Intended for use with `retainContextWhenHidden`. When `true`, indicates that the host can
+	 * restore the webview's state on restart, so retaining context should not block unattended
+	 * restarts.
+	 */
+	readonly canRestoreOnRestart?: boolean;
+	/** Enable the Fullscreen API for host-owned content. Defaults to false. */
+	readonly allowFullscreen?: boolean;
 	transformCssVariables?(styles: WebviewStyles): WebviewStyles;
+
+	/** Host-owned actions prepended to this webview's context menu. */
+	getContextMenuActions?(): IAction[];
 }
 
 export interface WebviewContentOptions {

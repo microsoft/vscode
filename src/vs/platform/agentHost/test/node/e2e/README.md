@@ -143,7 +143,6 @@ Permission enforcement, routing, persistence, checkpoints, customizations, manag
 | `suites/workingDirectoriesSuite.ts` | Multi-root peer scoping, delegated folders, additional worktree ownership, and workspace persistence. |
 | `suites/mcpSideChannelSuite.ts` | Real MCP application requests tunneled over AHP, including resources, tool results, concurrent callers, and lifecycle recovery. |
 | `suites/terminalResilienceSuite.ts` | Client-owned real PTYs: working directory, UTF-8 input, resizing, fragmented output, independent processes, and retained output across subscription changes. |
-| `suites/providerCheckpointSuite.ts` | Provider-executed edits and historical Git checkpoint comparisons, including index preservation and restart. |
 | `suites/providerErrorSuite.ts` | Endpoint-scoped model API failures, provider error classification, retries, and subsequent-turn recovery. |
 | `harness/` | Record/replay, AHP snapshots, shared turn drivers, and server lifecycle. |
 | `harness/agentHostTarget.ts` | The portability seam: the only code that knows how to launch a concrete AHP implementation. |
@@ -180,6 +179,8 @@ Automation lifecycle coverage uses manual-only definitions: provider-unavailable
 The MCP side-channel scenarios use the `channel` advertised by a real ready server, never a synthesized implementation URI. Copilot and Codex support this surface; Claude does not. Codex additionally exposes resource and template inventories, while Copilot supports stop/start. A recorded no-tool turn materializes the provider; side-channel calls then exercise the actual MCP process without model requests.
 
 The expanded side-channel cases cover structured results, ordered content/resource encodings, empty results, concurrent error isolation, resource retry, and catalog additions/removals/schema changes. Catalog readiness is established by the actual `tools/list` result, not by a model-facing tool-change notification that need not fire for an idle MCP Apps request.
+
+The root stdio MCP environment scenario exercises the addressed chat's normal first-turn server loading, then checks its `Ready` notification and actual tool result. Registering an OAuth listener does not start MCP servers ([github/copilot-agent-runtime#36782](https://github.com/github/copilot-agent-runtime/pull/36782)).
 
 Copilot's `runtime MCP: identical plugin republished under a different URI does not restart servers` scenario copies a client's plugin without changing its content nonce, republishes it at a new URI, and checks that the next turn retains a single MCP process start without stopped/starting transitions. Two replayed no-tool turns exercise the live-session restart check; an unclaimed early launch would bypass that check for a host-only MCP start. Cache eviction of older materialized roots and duplicate-name plugin ownership are outside this scenario.
 
@@ -314,6 +315,10 @@ Copilot session finalization preloads the SDK agent catalog before exposing a cr
 
 The managed-permissions AHP suite sends real client policy contributions rather than calling SDK tools directly. It checks native read/write asks under Allow All and Assisted approval, one-time confirmation, denied side effects, unconditional managed denials, live updates to default and peer chats, and current contributions on cold resume. Successful file mutations and real tool results are the oracles; replayed assistant responses are not proof of enforcement.
 
+The synthetic managed-permissions suite checks native read-only shell approval on both platforms: `echo` and `Write-Output` complete without a callback unless a managed ask applies. Managed asks still require approval on create and cold resume, and removing them restores the read-only fast path.
+
+The synthetic credential-sponsorship suite selects GPT-5.3 Codex for its native `apply_patch` and `rg` tool contract and advertises the local fixture's Chat Completions transport for that model. It retains actual file mutations, shell credential isolation, scoped/legacy prompt parity, and cold-history assertions; legacy GPT models do not support the freeform patch tool.
+
 Client tool results that require confirmation remain in protocol state without being forwarded to the provider. Approval forwards the stored result; denial forwards a failure without the denied content. The Copilot result-confirmation scenario asserts that no continuation model request is made while the result is pending, and unit routing tests cover both decisions on default and peer chats from client and server actions.
 
 Provider availability:
@@ -349,6 +354,8 @@ The parallel runner defaults to `--storage split` on Linux CI: the selected repl
 `--storage disk` runs the selected suite with normal temporary storage; `--storage tmpfs` runs only the RAM-backed pass. Local runs and other platforms retain disk-backed storage by default. Linux tmpfs requires noninteractive `sudo mount`/`umount`; allocation, capacity, and cleanup errors fail explicitly rather than falling back to disk. Each mount uses a uniquely allocated directory under `/tmp`, outside the checkout so providers cannot discover repository instructions through parent directories. Only that directory is removed after unmounting and child cleanup; diagnostics remain in the workspace logs artifact. Temporary-directory overrides apply only to E2E children, not other integration suites.
 
 On Windows, test-server cleanup records descendants before requesting graceful shutdown and terminates any survivors after the server exits, before temporary directories are removed. Recording descendants and waiting for graceful exit share the existing shutdown deadline.
+
+Temporary-directory cleanup awaits `fs.promises.rm` with per-entry retries disabled so recursive retries do not multiply with directory depth and outlast the existing outer retry deadline. Its permission-repair fallback preserves cleanup of owned read-only directories on POSIX, but uses `lstat` and skips symbolic links and directory junctions at every recursion boundary. External files and their attributes must remain unchanged. Cleanup errors still fail teardown.
 
 - **Per-test** (always while recording) — fork a fresh server + proxy for every test and kill it in teardown. Full isolation: nothing carries over between tests. The cost is that every test re-pays the server fork **and** the provider SDK/CLI cold start (`_ensureClient` spawns and caches the CLI subprocess per server).
 
@@ -515,6 +522,8 @@ After recording, **review the diff** (paths normalized? no usernames, tokens, or
 
 The same suite verifies the bundled model-policy composition contract: model-specific effort/context options stay with the channel supplying the model, Auto and missing-model policies discard those options with diagnostics, and lock/default metadata survives composition. Composition is not model-catalog validation: an unavailable model or unsupported effort can still appear in `values`. These tests do not certify session enforcement or picker behavior.
 
+The sandbox network schema accepts IPv4/IPv6 CIDR rules and describes resolved-address allow/deny checks. Private-network destinations follow outbound rules; host-loopback access is controlled independently. The snapshot pins this runtime-owned contract, not live network enforcement.
+
 The runtime-owned `fusionTier` policy uses `standard` for Auto Balance, `high` for HydraFusion with Auto Intelligence fallback, and `max` for HydraFusion Max. Explicit `unmanaged` suppresses the legacy `autoTier` fallback. Without an explicit Fusion policy, composition reports legacy Auto efficiency/balance as `standard` and intelligence as `high` without changing legacy execution.
 
 The Agent Host model-default integration in [`copilotManagedModelConfiguration.ts`](../../../node/copilot/copilotManagedModelConfiguration.ts) projects matching runtime values onto offered model options and uses scalar configuration-source markers to distinguish implicit defaults from explicit choices across serialization. It enables managed settings without opting into `enforceManagedModelDefaults`: plain server-delivered model defaults do not create picker locks. Authoring wrappers may have been removed by server composition, so their absence cannot establish end-user mutability. Generic host-advertised read-only schema properties remain supported independently. Live sessions resolve policy with their working directory and publish a protected, chat-scoped report with defaults and SDK `model.getCurrent()` values. Reports do not become personal preferences. The runtime must supply a concrete matching model ID; the client never implements its own alias resolver.
@@ -608,7 +617,7 @@ Getting the host into that configuration needs a feature that genuinely reaches 
 | Flag / condition | Effect |
 |---|---|
 | `enabled` | Skips the whole suite if the SDK isn't present. |
-| `supportsSubagents` | Gates subagent routing, custom-agent execution, and restoration scenarios. |
+| `supportsSubagents` | Gates the subagent routing and reopen scenarios. The custom-agent and retained-subagent scenarios in `suites/subagentSuite.ts` also require `provider === 'copilotcli'`; see [Expected capability skips](./KNOWN_ISSUES.md#expected-capability-skips). |
 | `supportsWorktreeIsolation` | Gates the worktree test. |
 | `planModeStyle` | Gates the plan-mode test and selects its provider contract: `session-state` for a plan document or `input-request` for an interactive planning question. |
 | `fileOperationStrategy` | Selects native file-tool prompts or pinned portable shell commands for shared file-operation scenarios. |
@@ -616,7 +625,7 @@ Getting the host into that configuration needs a feature that genuinely reaches 
 | `fileDeleteReplayUnstableOnWindows` | Skips the file-deletion replay test on **Windows** for that provider. Recording and other platforms remain enabled. |
 | `fileCreateReplayUnstableOnWindows` | Skips the file-creation replay test on **Windows** for that provider. Recording and other platforms remain enabled. |
 | `RECORD` (env) | Set by `AGENT_HOST_REPLAY_RECORD=1` and internally during the first `AGENT_HOST_UPDATE_SNAPSHOTS=1` pass. The `can abort a running turn` test runs only for direct record mode, not bulk snapshot updates. |
-| `isWindows` | The worktree test is skipped on Windows (POSIX-shaped `.worktrees` paths + host-terminal `pwd`). |
+| `isWindows` with `supportsHostTerminalTool` | The worktree test is skipped on Windows for providers that use the host terminal tool, which publishes no terminal content there. Claude, which asserts the path in its own shell tool's text result, runs it on Windows. |
 
 File-operation capability and coverage are separate concerns. A provider with no native file tools can still run the behavior scenarios through `fileOperationStrategy: 'shell'`; those prompts pin portable `node -e` commands and retain direct filesystem assertions. Native-tool-only behavior, such as streaming file-creation argument deltas, remains gated by the corresponding tool-name field. Codex shell-backed file and peer-chat scenarios also run on Linux; the independent shell-result-text and Windows file-creation limitations remain tracked in [`KNOWN_ISSUES.md`](./KNOWN_ISSUES.md).
 
@@ -625,7 +634,7 @@ File-operation capability and coverage are separate concerns. A provider with no
 The Codex suite intentionally skips scenarios for unsupported capabilities and known limitations:
 
 - freeform and multi-select questions, because `request_user_input` requires non-empty, mutually exclusive options;
-- native streaming file creation and the two subagent scenarios, because Codex advertises neither capability;
+- native streaming file creation and the two subagent routing and reopen scenarios, because Codex advertises neither capability, and the seven custom-agent and retained-subagent scenarios, which run only for Copilot;
 - client-plugin discovery, because plugin synchronization can race the first turn and leave it incomplete;
 - the three live workspace-agent watcher scenarios, because Codex discovers workspace customizations initially but does not watch them;
 - mid-turn abort, which is record-only for every provider;
@@ -727,6 +736,12 @@ The Responses (`/responses`) regenerator announces each output item before strea
 ### A test passes on macOS/Linux but fails on Windows
 
 Same as above — it's platform-specific real execution, not the proxy. See the worktree and provider-specific file-operation gates for established patterns.
+
+### Windows cleanup fails on FNM junctions
+
+A PowerShell profile can run FNM inside the isolated home and create `AppData/Local/fnm_multishells` junctions pointing to a Node installation outside that home. Synchronous recursive removal in Windows Electron can traverse these junctions: a running external executable produces `EPERM`, while an unlocked external target can be deleted even when teardown reports success. A recursive `stat`/`chmod` fallback also follows the links and can change external file attributes.
+
+Use `removeTempDirs` and its awaited asynchronous removal rather than synchronous removal. Its permission-repair fallback must skip links, including when the supplied root itself is a link. Do not terminate processes using the external Node installation: they are not owned by the test. Reproduce with isolated external targets and verify both content and attributes survive; a passing teardown alone does not establish link safety.
 
 ### Codex passes its tests but cannot remove its temporary home
 

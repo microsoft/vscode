@@ -24,21 +24,22 @@ import { isRetryableMissionControlError, MissionControlErrorMetadata } from '../
 import { CLOUD_SANDBOX_TASK_SCHEME } from './agentHostSessionType.js';
 export { CLOUD_SANDBOX_TASK_SCHEME } from './agentHostSessionType.js';
 
-/** Configuration key gating the cloud-sandbox connection path. Disabled by default. */
-export const CloudSandboxEnabledSettingId = 'chat.agentHost.cloudSandbox.enabled';
-
 export const CloudSandboxAutoConnectOnOpenSettingId = 'chat.agentHost.cloudSandbox.autoConnectOnOpen';
 
-export const CloudSandboxEarlyPreparationSettingId = 'chat.agentHost.cloudSandbox.earlyPreparation';
 export const CloudSandboxSessionFeedEnabledSettingId = 'chat.agentHost.cloudSandbox.sessionFeed.enabled';
+
+/**
+ * Configuration key showing the Ports panel of a cloud sandbox in the Agents Window. Disabled by
+ * default, because GitHub enables port forwarding per account.
+ */
+export const CloudSandboxPortForwardingEnabledSettingId = 'chat.agentHost.cloudSandbox.portForwarding.enabled';
 
 /**
  * Whether cloud sandbox sessions can be created or connected to. A sandbox is reached over the
  * remote-agent-host relay, so it needs that setting too.
  */
 export function isCloudSandboxEnabled(configurationService: IConfigurationService): boolean {
-	return configurationService.getValue<boolean>(CloudSandboxEnabledSettingId) === true
-		&& configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId) === true;
+	return configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId) === true;
 }
 
 /** Prefix for the synthesized display address of a cloud sandbox connection. */
@@ -65,13 +66,6 @@ export function isCloudSandboxPlaceholderTitle(title: string | undefined, sessio
 	return title !== undefined && title === AgentSession.id(session);
 }
 
-/** Prefix of a sealed token envelope (`copilot-sealed.v1.<key_id>.<b64url>`). */
-export const CLOUD_SANDBOX_SEALED_TOKEN_PREFIX = 'copilot-sealed.v1.';
-
-/** Whether {@link token} is a sealed envelope, and so safe to forward over the relay. */
-export function isCloudSandboxSealedToken(token: string | undefined): boolean {
-	return typeof token === 'string' && token.startsWith(CLOUD_SANDBOX_SEALED_TOKEN_PREFIX);
-}
 /** The Mission Control environment id encoded in a cloud sandbox connection address, if any. */
 export function cloudSandboxEnvironmentId(address: string): string | undefined {
 	return address.startsWith(CLOUD_SANDBOX_ADDRESS_PREFIX)
@@ -225,6 +219,30 @@ export function cloudSandboxTaskResource(taskId: string): URI {
 	return URI.from({ scheme: CLOUD_SANDBOX_TASK_SCHEME, path: `/${taskId}` });
 }
 
+/** The ID of the task a {@link cloudSandboxTaskResource} names, or `undefined` for any other resource. */
+export function getCloudSandboxTaskId(resource: URI | undefined): string | undefined {
+	if (resource?.scheme !== CLOUD_SANDBOX_TASK_SCHEME) {
+		return undefined;
+	}
+	const taskId = resource.path.slice(1);
+	return taskId && !taskId.includes('/') ? taskId : undefined;
+}
+
+/** The task's page on GitHub, where it can be followed and steered. GitHub Mobile opens these pages in the app. */
+export function cloudSandboxTaskWebUrl(taskId: string): URI {
+	return URI.from({ scheme: 'https', authority: 'github.com', path: `/copilot/tasks/${taskId}` });
+}
+
+/** A task page as VS Code shares it with GitHub Mobile, tagged so the app can tell where it was opened from. */
+export function cloudSandboxTaskMobileUrl(webUrl: URI): URI {
+	return webUrl.with({ query: webUrl.query ? `${webUrl.query}&source=vscode` : 'source=vscode' });
+}
+
+/** The task page of a session that an environment mirrors to Mission Control, showing that session. */
+export function environmentSessionTaskWebUrl(task: ICloudSandboxEnvironmentSessionTask): URI {
+	return cloudSandboxTaskWebUrl(task.taskId).with({ query: new URLSearchParams({ session_id: task.sessionId }).toString() });
+}
+
 /** Whether a default-titled task has remained queued and unmodified for at least 24 hours. */
 export function isStaleQueuedCloudSandboxTask(task: ICloudSandboxTask, now = Date.now()): boolean {
 	return task.isQueued === true && task.name === 'New remote session'
@@ -340,6 +358,13 @@ export interface ICloudSandboxEnvironment {
 	readonly encryption_keys?: readonly IHostEncryptionKey[];
 }
 
+/** A sandbox environment port forwarded to a private preview URL. */
+export interface ICloudSandboxForwardedPort {
+	readonly port: number;
+	/** Preview URL that requires the user's own GitHub sign-in; never attach credentials to it. */
+	readonly url: string;
+}
+
 /** Credential-free discovery metadata for a Mission Control environment. */
 export interface IMissionControlEnvironment {
 	readonly id: string;
@@ -347,6 +372,10 @@ export interface IMissionControlEnvironment {
 	readonly status: string;
 	readonly kind: string;
 	readonly name: string;
+	/** Service-reported heartbeat time, not the client's discovery time. */
+	readonly lastHeartbeatAt?: number;
+	/** Host session count at the last heartbeat, not a current activity measurement. */
+	readonly reportedSessionCount?: number;
 }
 
 /** Identifies which sandbox environment/session credentials are being minted for. */
@@ -360,7 +389,7 @@ export interface ICloudSandboxConnectionRequest {
 	 * uses it to resolve the repository when minting the token.
 	 */
 	readonly sessionId?: string;
-	/** Reports credential HTTP dispatch or a pending response locally; never sent to the server. */
+	/** Reports a credential operation submitted to the shared client or a pending response, not physical HTTP dispatch. */
 	readonly onRequest?: (event: 'issued' | 'waking') => void;
 }
 
@@ -400,6 +429,14 @@ export interface ICloudSandboxSessionFeedConnection {
 	readonly expires_in?: number;
 	readonly reconnect_in?: number;
 	readonly frame_schema_version: 1;
+}
+
+/** The task of a session that an environment mirrors to Mission Control. */
+export interface ICloudSandboxEnvironmentSessionTask {
+	/** The task whose GitHub page shows the session. */
+	readonly taskId: string;
+	/** The session's ID in Mission Control, which differs from its ID on its agent host. */
+	readonly sessionId: string;
 }
 
 /** Account identity and control-plane APIs for sandbox credentials, discovery, and persisted history. */
@@ -449,6 +486,17 @@ export interface ICloudSandboxApiService {
 	listEnvironments(token: CancellationToken, options?: { readonly refresh?: boolean }): Promise<readonly IMissionControlEnvironment[]>;
 	/** Hard-delete an environment owned by the expected account; managed sandboxes also delete backing compute and storage. */
 	deleteEnvironment(environmentId: string, token: CancellationToken, expectedAccountKey: string): Promise<void>;
+	/**
+	 * Read an environment's forwarded ports without waking it.
+	 *
+	 * TODO: The live session feed doesn't advertise port changes yet. Read when a session opens and on demand,
+	 * never on a timer. Once the feed advertises port changes, read again when it does.
+	 */
+	listPorts(environmentId: string, token: CancellationToken): Promise<readonly ICloudSandboxForwardedPort[]>;
+	/** Forward an environment port privately, or return its existing forwarding. */
+	forwardPort(environmentId: string, port: number, token: CancellationToken): Promise<ICloudSandboxForwardedPort>;
+	/** Stop forwarding an environment port without stopping the server listening on it. */
+	stopForwardingPort(environmentId: string, port: number, token: CancellationToken): Promise<void>;
 	/** Returns fresh credential-free inventory for the current account without issuing a request. */
 	getCachedEnvironments(): readonly IMissionControlEnvironment[] | undefined;
 
@@ -458,12 +506,18 @@ export interface ICloudSandboxApiService {
 	/** Resolve one task's execution when opening it, reusing a previously learned binding. */
 	resolveSession(taskId: string, token: CancellationToken): Promise<ICloudSandboxDiscoveredSession>;
 
+	/**
+	 * Find the task of a session that an environment, such as this computer shared as a GitHub environment, mirrors to
+	 * Mission Control, by the session's resource on its agent host. `undefined` until Mission Control lists the session.
+	 */
+	findEnvironmentSessionTask(environmentId: string, backendSession: string, token: CancellationToken): Promise<ICloudSandboxEnvironmentSessionTask | undefined>;
+
 	/** Reserve or renew an unsubmitted task for the draft's repository or default compute scope. */
 	reserveSession(request: ICloudSandboxReserveSessionRequest, token: CancellationToken): Promise<ICloudSandboxReservedSession>;
 
 	/**
 	 * Create a sandbox task and bound session, optionally consuming a reservation or reusing an online environment.
-	 * The optional callback reports the HTTP dispatch attempt, after local validation and authentication.
+	 * The optional callback reports submission to the typed client after local validation and authentication, not physical HTTP dispatch.
 	 */
 	createSession(request: ICloudSandboxCreateSessionRequest, token: CancellationToken, onRequest?: () => void): Promise<ICloudSandboxCreatedSession>;
 
@@ -559,13 +613,16 @@ export class CloudSandboxRequestError extends Error {
 	readonly code: string | undefined;
 	readonly limitedResource: string | undefined;
 	readonly requestId: string | undefined;
+	/** The service may have applied the mutation before returning the failure. */
+	readonly outcome: 'indeterminate' | undefined;
 
-	constructor(readonly statusCode: number | undefined, message: string, readonly retryAfterSeconds?: number, metadata?: MissionControlErrorMetadata) {
+	constructor(readonly statusCode: number | undefined, message: string, readonly retryAfterSeconds?: number, metadata?: MissionControlErrorMetadata, outcome?: 'indeterminate') {
 		super(message);
 		this.name = 'CloudSandboxRequestError';
 		this.code = metadata?.code;
 		this.limitedResource = metadata?.limitedResource;
 		this.requestId = metadata?.requestId;
+		this.outcome = outcome;
 	}
 }
 

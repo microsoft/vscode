@@ -98,7 +98,7 @@ export interface IPermissionPickerDelegate {
 	readonly sandboxSelectionRejected?: IObservable<boolean>;
 	readonly sandboxDevContainer?: IObservable<boolean>;
 	readonly sandboxDevContainerSupported?: IObservable<boolean | undefined>;
-	setSandboxEnabled?(enabled: boolean): void;
+	setSandboxEnabled?(enabled: boolean): void | Promise<void>;
 	readonly managedSandboxEnforced?: IObservable<boolean>;
 	readonly managedSandboxAllowsBypass?: IObservable<boolean>;
 	readonly sandboxToggleConfigurationKeys?: readonly string[];
@@ -659,7 +659,7 @@ export class PermissionPicker extends Disposable {
 	private _getTriggerHover(level: ChatPermissionLevel, meta: IPermissionLevelMeta): string {
 		const hover = this._getPermissionLevelHover(level, meta) ?? '';
 		return this._isSandboxToggleAvailable() && this._isSandboxingEnabled()
-			? localize('permissionPicker.sandboxedHover', "{0} Terminal commands are sandboxed.", hover)
+			? localize('permissionPicker.sandboxedHover', "{0} Sandbox is on.", hover)
 			: hover;
 	}
 

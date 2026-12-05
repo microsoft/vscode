@@ -9,11 +9,12 @@ import { LoadClientCertificatesExtensionMethod, type IAgentHostClientCertificate
 import sinon from 'sinon';
 import { CancelablePromise, DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { VSBuffer } from '../../../../base/common/buffer.js';
+import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationError, errorHandler, getErrorCode, setUnexpectedErrorHandler, transformErrorForSerialization, transformErrorFromSerialization } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { observableValue } from '../../../../base/common/observable.js';
+import { Schemas } from '../../../../base/common/network.js';
+import { autorun, observableValue } from '../../../../base/common/observable.js';
 import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
@@ -22,17 +23,20 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import type { ArtifactIntegrationRequest, ArtifactIntegrationUpdate } from '../../../artifactIntegrations/common/artifactIntegrationProtocol.js';
 import { ArtifactIntegrationsSettingId, type ArtifactIntegrationDescriptor } from '../../../artifactIntegrations/common/artifactIntegration.js';
-import { AgentHostClientState, AgentHostProtocolClient, type IAgentHostProtocolClientOptions } from '../../browser/agentHostProtocolClient.js';
+import { AgentHostClientState, AgentHostProtocolClient, RetryableAuthenticationError, type IAgentHostProtocolClientOptions } from '../../browser/agentHostProtocolClient.js';
 import { AgentHostClientProxyCapabilityMetaKey } from '../../common/meta/agentHostClientProxyMeta.js';
-import { ClientProxyChangedExtensionMethod, LookupClientProxyKerberosAuthorizationExtensionMethod, ResolveClientProxyExtensionMethod, type IAgentHostClientProxyProvider } from '../../common/clientProxyProtocol.js';
+import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, LookupClientProxyKerberosAuthorizationExtensionMethod, ResolveClientProxyExtensionMethod, type IAgentHostClientProxyProvider } from '../../common/clientProxyProtocol.js';
+import { ClientForwardingDataNotification, ClientGitConfigExtensionMethod, ClientGitCredentialExtensionMethod, ClientGpgKeysExtensionMethod, DescribeClientForwardingExtensionMethod, OpenClientForwardingExtensionMethod, type IAgentHostClientForwardingProvider } from '../../common/clientForwardingProtocol.js';
+import { AgentHostClientForwardingCapabilityMetaKey } from '../../common/meta/agentHostClientForwardingMeta.js';
+import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../../common/meta/agentHostClientRecentFoldersMeta.js';
 import { WebPubSubRelayTransport, type IWebSocketLike } from '../../browser/webPubSubRelayTransport.js';
-import { AgentHostSessionMoveUnsupportedError, DevContainerConnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerRelayMessageNotification, DevContainerRelaySendExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, getAgentHostExtensionInitializeResultMeta, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, type IAgentHostMcpAuthenticationRequest, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
+import { AgentHostSessionMoveUnsupportedError, DevContainerConnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerRelayMessageNotification, DevContainerRelaySendExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, getAgentHostExtensionInitializeResultMeta, ListClientRecentFoldersExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, type IAgentHostMcpAuthenticationRequest, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, GitHubEnvironmentChangedNotification } from '../../common/agentHostExtensionProtocol.js';
+import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { McpAuthRequiredReason } from '../../common/state/protocol/channels-session/state.js';
 import { AgentPolicyError, AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
-import { authenticationAccountMeta } from '../../common/meta/agentAuthenticationAccount.js';
 import { readAgentSandboxCertificate, withAgentSandboxCertificate, type IAgentSandboxCertificateStatus } from '../../common/meta/agentSandboxCertificate.js';
 import { getAgentHostArtifactIntegrationsCapability } from '../../common/meta/agentHostArtifactIntegrationMeta.js';
-import { agentHostAuthority, createEditorRemoteAgentHostResourceUriMapper, toAgentHostUri } from '../../common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, agentHostAuthority, createAgentHostResourceUriMapper, createEditorRemoteAgentHostResourceUriMapper, LOCAL_AGENT_HOST_AUTHORITY, registerLocalAgentHostWindowScheme, toAgentHostUri } from '../../common/agentHostUri.js';
 import { AgentHostFileSystemProvider } from '../../common/agentHostFileSystemProvider.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from '../../common/agentHostChatProviders.js';
 import { agentHostStateReceiveLimits } from '../../common/agentHostChannel.js';
@@ -42,7 +46,7 @@ import { buildAnnotationsUri } from '../../common/annotationsUri.js';
 import { CODEX_SESSION_MODEL_META_KEY, withCodexSessionModel } from '../../common/meta/codexSessionModel.js';
 import { toAgentPermissionResponseMeta } from '../../common/meta/agentPermissionResponseMeta.js';
 import { ConfigurationTarget, type IConfigurationValue } from '../../../configuration/common/configuration.js';
-import { ContentEncoding, ReconnectResultType } from '../../common/state/protocol/commands.js';
+import { CompletionItemKind, ContentEncoding, ReconnectResultType, type InitializeParams, type ReconnectParams } from '../../common/state/protocol/commands.js';
 import { ChatSourceKind } from '../../common/state/protocol/channels-chat/commands.js';
 import { ChatInteractivity, ResourceChangeType, ResponsePartKind, SessionLifecycle } from '../../common/state/protocol/state.js';
 import { AhpErrorCodes, JsonRpcErrorCodes } from '../../common/state/protocol/errors.js';
@@ -51,12 +55,12 @@ import { isActionKnownToVersion, PROTOCOL_VERSION } from '../../common/state/pro
 import { ActionType, AuthRequiredReason, type ActionEnvelope, type ChatTurnCompleteAction, type ChatTurnStartedAction, type SessionActiveClientSetAction, type SessionActiveClientRemovedAction, type SessionTitleChangedAction } from '../../common/state/sessionActions.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { chatReducer } from '../../common/state/sessionReducers.js';
-import { AuthenticateTargetKind, ProtocolError, type AhpServerNotification, type JsonRpcNotification, type JsonRpcRequest, type JsonRpcResponse, type ProtocolMessage, type IStateSnapshot } from '../../common/state/sessionProtocol.js';
+import { AuthenticateTargetKind, ClientProtocolError, ProtocolError, type AhpServerNotification, type JsonRpcNotification, type JsonRpcRequest, type JsonRpcResponse, type ProtocolMessage, type IStateSnapshot, isMcpServerAuthenticateTarget } from '../../common/state/sessionProtocol.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createSessionState, CustomizationType, MessageAttachmentKind, MessageKind, PendingMessageKind, readSessionExternal, readSessionWorkspaceless, ROOT_STATE_URI, SessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, TurnState, customizationId, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChatState, type Message, type SessionState } from '../../common/state/sessionState.js';
 import { AgentHostTransportFailureReason, NonReconnectableTransportError, parseProtocolMessage, type IClientTransport, type IProtocolTransport, type ITransportCloseDetails } from '../../common/state/sessionTransport.js';
-import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { LegacyDynamicAutoTiersConfigKey } from '../../common/copilotCliConfig.js';
 import { ITelemetryService, TelemetryConfiguration, TelemetryLevel, TELEMETRY_SETTING_ID } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
@@ -70,6 +74,8 @@ import type { IConnectionDiagnosticEvent } from '../../common/connectionDiagnost
 import type { IAgentHostFirstResponseDiagnostic } from '../../common/otel/agentHostTiming.js';
 import { AgentHostAuthenticationPendingError } from '../../common/agentHostAdvertisedAuthentication.js';
 import type { IMissionControlCredentialSealingRequest } from '../../common/agentService.js';
+import { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement, AgentHostCatalogManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 
 // Settings used to exercise declarative agent-host mirroring. Registered by this
 // suite rather than pulling in a product configuration contribution: the
@@ -456,6 +462,46 @@ suite('AgentHostProtocolClient', () => {
 		await connectPromise;
 	}
 
+	/** Sends a reverse request from the host and returns the client's result or error message. */
+	async function sendRequest(transport: TestProtocolTransport, id: number, method: string, params: Record<string, unknown>): Promise<unknown> {
+		transport.fireExtensionRequest(id, method, params);
+		await timeout(0);
+		const response = transport.sentMessages.at(-1) as { result?: unknown; error?: { message: string } };
+		return response.error ? response.error.message : response.result;
+	}
+
+	for (const nativeHost of [true, false]) {
+		test(`normalizes legacy skill completions only for VS Code hosts (native=${nativeHost})`, async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport, nativeHost ? { 'vscode.agentHost': true } : {});
+			const legacy = {
+				insertText: '/review ', rangeStart: 0, rangeEnd: 1,
+				attachment: {
+					type: MessageAttachmentKind.Simple, label: '/review',
+					_meta: { uri: 'file:///skills/review/SKILL.md', argumentHint: 'Files', description: 'Review changes' },
+				},
+			};
+			const resource = {
+				insertText: '/current ',
+				attachment: {
+					type: MessageAttachmentKind.Resource, label: '/current', displayKind: 'skill', uri: 'custom-skill:/current',
+					_meta: { uri: 'file:///not-the-resource/SKILL.md' },
+				},
+			};
+			const sent = Event.toPromise(Event.filter(transport.onDidSend, () => transport.sentMessages.some(message => hasKey(message, { method: true }) && message.method === 'completions')));
+			const completion = client.completions({ kind: CompletionItemKind.UserMessage, channel: 'custom-session:/session', text: '/', offset: 1 });
+			await sent;
+			const request = transport.sentMessages.findLast((message): message is JsonRpcRequest => hasKey(message, { id: true, method: true }) && message.method === 'completions')!;
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { items: [legacy, resource] } });
+			assert.deepStrictEqual(await completion, {
+				items: [nativeHost ? {
+					...legacy,
+					attachment: { ...legacy.attachment, type: MessageAttachmentKind.Resource, displayKind: 'skill', uri: legacy.attachment._meta.uri },
+				} : legacy, resource],
+			});
+		});
+	}
+
 	test('artifact integration capability is independent of timing and session import', async () => {
 		const capabilities: ReturnType<typeof getAgentHostArtifactIntegrationsCapability>[] = [];
 		for (const enabled of [false, true]) {
@@ -481,6 +527,27 @@ suite('AgentHostProtocolClient', () => {
 		transport.fireExtensionNotification({ jsonrpc: '2.0', method: ArtifactIntegrationUpdateNotification, params: { ...update, revision: -1 } });
 		assert.deepStrictEqual({ received, errors: errors.args }, {
 			received: [update], errors: [['[ArtifactIntegrations] Invalid update from the agent host']],
+		});
+	});
+
+	test('tracks the GitHub environment status the host reports', async () => {
+		const log = new NullLogService();
+		const errors = sinon.spy(log, 'error');
+		const statuses: (IAgentHostGitHubEnvironmentStatus | undefined)[] = [];
+		const unsupported = createClient();
+		await connectClient(unsupported.client, unsupported.transport);
+		statuses.push(unsupported.client.gitHubEnvironment.get());
+		const { client, transport } = createClient(undefined, undefined, undefined, log);
+		await connectClient(client, transport, { [AgentHostGitHubEnvironmentCapabilityMetaKey]: { instanceId: 'instance' } });
+		statuses.push(client.gitHubEnvironment.get());
+		const registered: IAgentHostGitHubEnvironmentStatus = { instanceId: 'instance', registration: { accountId: 'account', environmentId: 'environment', name: 'Remote' } };
+		transport.fireExtensionNotification({ jsonrpc: '2.0', method: GitHubEnvironmentChangedNotification, params: registered });
+		statuses.push(client.gitHubEnvironment.get());
+		transport.fireExtensionNotification({ jsonrpc: '2.0', method: GitHubEnvironmentChangedNotification, params: { registration: registered.registration } });
+		statuses.push(client.gitHubEnvironment.get());
+		assert.deepStrictEqual({ statuses, errors: errors.args.length }, {
+			statuses: [undefined, { instanceId: 'instance' }, registered, registered],
+			errors: 1,
 		});
 	});
 
@@ -743,6 +810,21 @@ suite('AgentHostProtocolClient', () => {
 			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { state: 'failed', message: 123 } });
 			await assert.rejects(status, /invalid worktree cleanup status/);
 		});
+
+		test('requires explicit preparation support and preserves opaque session identities', async () => {
+			const unsupported = createClient();
+			await connectClient(unsupported.client, unsupported.transport, { 'vscode.worktreeCleanup': true });
+			await assert.rejects(unsupported.client.prepareSessionWorktreeCleanup(URI.parse('opaque-session://tenant/exact-id')), /does not support preparing/);
+			const { client, transport } = createClient();
+			await connectClient(client, transport, { 'vscode.prepareSessionWorktreeCleanup': true });
+			const preparation = client.prepareSessionWorktreeCleanup(URI.parse('opaque-session://tenant/exact-id'));
+			const request = transport.sentMessages.at(-1) as JsonRpcRequest;
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: null });
+			await preparation;
+			assert.deepStrictEqual({ method: request.method, params: request.params }, {
+				method: 'vscode/prepareSessionWorktreeCleanup', params: { session: 'opaque-session://tenant/exact-id' },
+			});
+		});
 	});
 
 	suite('worktree disk usage', () => {
@@ -919,12 +1001,44 @@ suite('AgentHostProtocolClient', () => {
 			});
 		});
 
+		test('reports the initiating relay close before reconnecting and does not report disposal', async () => {
+			const { client, sockets } = createRelayClient();
+			await client.connect();
+			const observations: object[] = [];
+			disposables.add(client.onDidConnectionDiagnostic(event => {
+				if (event.phase === 'transport.closed') {
+					observations.push({ reason: event.closeReason, state: client.connectionState });
+				}
+			}));
+			disposables.add(client.onDidChangeConnectionState(state => observations.push({ state })));
+			const recovered = Event.toPromise(client.onDidReconnect);
+			sockets[0].receive({
+				type: 'message', from: 'group', group: `${prefix}.to-client`, dataType: 'json',
+				data: { kind: 'closed', generation: 7 },
+			});
+			sockets[0].onclose?.({ code: 1006, reason: 'private remote text' });
+			await recovered;
+			client.dispose();
+			assert.deepStrictEqual(observations, [
+				{ reason: 'hostLaneClosed', state: AgentHostClientState.Connected },
+				{ state: AgentHostClientState.Reconnecting },
+				{ state: AgentHostClientState.Connected },
+				{ state: AgentHostClientState.Closed },
+			]);
+		});
+
 		test('fails the client connection before AHP initialization when capability publication is rejected', async () => {
 			const { client, sockets } = createRelayClient(true);
+			const reasons: IConnectionDiagnosticEvent['closeReason'][] = [];
+			disposables.add(client.onDidConnectionDiagnostic(event => {
+				if (event.phase === 'transport.connect' && event.outcome === 'failed') {
+					reasons.push(event.closeReason);
+				}
+			}));
 			await assert.rejects(client.connect(), /WPS publish failed/);
-			assert.deepStrictEqual(sockets[0].sent.filter(frame => frame.type === 'sendToGroup').map(frame => frame.data), [
-				{ kind: 'capabilities', accepts: ['batch'] },
-			]);
+			assert.deepStrictEqual({
+				reasons, frames: sockets[0].sent.filter(frame => frame.type === 'sendToGroup').map(frame => frame.data),
+			}, { reasons: ['publishRejected'], frames: [{ kind: 'capabilities', accepts: ['batch'] }] });
 		});
 	});
 
@@ -932,7 +1046,7 @@ suite('AgentHostProtocolClient', () => {
 		const channel = 'session-store://tenant/sessions/windowed?generation%3D2';
 		const flowControl = {
 			clientReceive: agentHostStateReceiveLimits,
-			hostReceive: { windowBytes: 64 * 1024, maximumFrameBytes: 1024 },
+			hostReceive: { windowBytes: 64 * 1024, maxFrameBytes: 1024 },
 		};
 		const state: SessionState = {
 			provider: 'other-agent', title: 'Initial', status: SessionStatus.Idle,
@@ -968,6 +1082,23 @@ suite('AgentHostProtocolClient', () => {
 				],
 				snapshots: [{ resource: channel, state, fromSeq: 5 }, { resource: ROOT_STATE_URI, state: { agents: [] }, fromSeq: 6 }],
 				dispatch: { jsonrpc: '2.0', method: 'dispatchAction', params: { channel, clientSeq: 1, action: { type: ActionType.SessionTitleChanged, title: 'Ordinary' } } },
+			});
+		});
+
+		test('offers both frame-limit spellings to a pre-sync host and accepts its legacy-only limits', async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport);
+			const pending = client.subscribe(URI.parse(channel));
+			const request = transport.sentMessages.at(-1) as JsonRpcRequest;
+			transport.fireWireMessage({
+				jsonrpc: '2.0', id: request.id,
+				result: JSON.parse('{"flowControl":{"clientReceive":{"windowBytes":1048576,"maximumFrameBytes":16777216},"hostReceive":{"windowBytes":65536,"maximumFrameBytes":1024}}}'),
+			});
+			const snapshot = { resource: channel, state, fromSeq: 5 };
+			transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot } });
+			assert.deepStrictEqual({ offered: request.params, snapshot: await pending }, {
+				offered: { channel, flowControl: { receive: { windowBytes: 1048576, maxFrameBytes: 16777216, maximumFrameBytes: 16777216 } } },
+				snapshot,
 			});
 		});
 
@@ -1163,7 +1294,7 @@ suite('AgentHostProtocolClient', () => {
 			});
 		}
 
-		for (const limit of ['windowBytes', 'maximumFrameBytes'] as const) {
+		for (const limit of ['windowBytes', 'maxFrameBytes'] as const) {
 			test(`rejects a host that increases the offered ${limit}`, async () => {
 				const { client, transport } = createClient();
 				await connectClient(client, transport);
@@ -1588,6 +1719,151 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual(findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey), { enabled: false, trustedUris: [] });
 	});
 
+	test('workspace trust evaluates remote workspace candidates via getUriTrustInfo for Dev Containers', async () => {
+		const transport = disposables.add(new TestProtocolTransport());
+		const authority = 'dev-container+2f55736572732f616c65782f7265706f';
+		const identity = `vscode-remote://${authority}`;
+		const containerFolder = URI.from({ scheme: Schemas.vscodeRemote, authority, path: '/workspaces/repo' });
+		const secondFolder = URI.from({ scheme: Schemas.vscodeRemote, authority, path: '/workspaces/other' });
+		const onDidChangeTrustedFolders = disposables.add(new Emitter<void>());
+		const onDidChangeFolders = disposables.add(new Emitter<void>());
+		let folders: URI[] = [containerFolder];
+		const trustedFolders = new Set<string>([containerFolder.toString()]);
+		const trustService = new class extends TestWorkspaceTrustManagementService {
+			override onDidChangeTrustedFolders = onDidChangeTrustedFolders.event;
+			override getTrustedUris() { return [URI.file('/Users/alex/repo')]; }
+			override async getUriTrustInfo(uri: URI) {
+				return { uri, trusted: trustedFolders.has(uri.toString()) };
+			}
+		};
+		const client = disposables.add(new AgentHostProtocolClient(
+			identity,
+			transport,
+			{
+				resourceUris: createEditorRemoteAgentHostResourceUriMapper(authority, agentHostAuthority(identity)),
+				workspaceTrustCandidates: { getUris: () => folders, onDidChange: onDidChangeFolders.event },
+			},
+			new NullLogService(),
+			createPermissionService(),
+			new TestConfigurationService(),
+			NullTelemetryService,
+			workspaceTrustEnablementService,
+			trustService,
+			createWorkspaceTrustServices().request,
+		));
+		await connectClient(client, transport);
+		await timeout(0);
+		const afterConnect = findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey);
+
+		// Unrelated folder trust change must not transiently revoke the Dev Container folder.
+		transport.sentMessages.length = 0;
+		onDidChangeTrustedFolders.fire();
+		await timeout(0);
+		const messagesAfterUnrelatedChange = transport.sentMessages.length;
+
+		// Adding a second trusted folder updates the forwarded list; revoking trust clears it.
+		folders = [containerFolder, secondFolder];
+		trustedFolders.add(secondFolder.toString());
+		onDidChangeFolders.fire();
+		await timeout(0);
+		const afterAddFolder = findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey);
+
+		transport.sentMessages.length = 0;
+		trustedFolders.clear();
+		onDidChangeTrustedFolders.fire();
+		await timeout(0);
+		const afterRevoke = findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey);
+
+		assert.deepStrictEqual({ afterConnect, messagesAfterUnrelatedChange, afterAddFolder, afterRevoke }, {
+			afterConnect: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString()] },
+			messagesAfterUnrelatedChange: 0,
+			afterAddFolder: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString(), URI.file('/workspaces/other').toString()] },
+			afterRevoke: { enabled: true, trustedUris: [] },
+		});
+	});
+
+	test('workspace trust matches remote trust authorities and canonical SSH authorities from getTrustedUris', async () => {
+		const hexPlainMybox = 'ssh-remote+7b22686f73744e616d65223a226d79626f78227d';
+		const mappedTransport = disposables.add(new TestProtocolTransport());
+		const mappedTrust = new TestWorkspaceTrustManagementService();
+		mappedTrust.trustedUris = [
+			URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/home/dev/repo' }),
+			URI.from({ scheme: Schemas.vscodeRemote, authority: hexPlainMybox, path: '/home/dev/hex' }),
+			URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+other', path: '/other' }),
+		];
+		const mappedClient = disposables.add(new AgentHostProtocolClient('ssh://mybox', mappedTransport, undefined, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, mappedTrust, createWorkspaceTrustServices().request));
+		mappedClient.setRemoteTrustAuthorities(['ssh-remote+mybox']);
+		await connectClient(mappedClient, mappedTransport);
+
+		const hexEditorTransport = disposables.add(new TestProtocolTransport());
+		const hexEditorIdentity = `vscode-remote://${hexPlainMybox}`;
+		const hexEditorClient = disposables.add(new AgentHostProtocolClient(
+			hexEditorIdentity,
+			hexEditorTransport,
+			{ resourceUris: createEditorRemoteAgentHostResourceUriMapper(hexPlainMybox, agentHostAuthority(hexEditorIdentity)) },
+			new NullLogService(),
+			createPermissionService(),
+			new TestConfigurationService(),
+			NullTelemetryService,
+			workspaceTrustEnablementService,
+			mappedTrust,
+			createWorkspaceTrustServices().request,
+		));
+		await connectClient(hexEditorClient, hexEditorTransport);
+
+		assert.deepStrictEqual({
+			mapped: findRootConfigValue(mappedTransport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+			hexEditor: findRootConfigValue(hexEditorTransport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+		}, {
+			mapped: { enabled: true, trustedUris: [URI.file('/home/dev/repo').toString(), URI.file('/home/dev/hex').toString()] },
+			hexEditor: { enabled: true, trustedUris: [URI.file('/home/dev/repo').toString(), URI.file('/home/dev/hex').toString()] },
+		});
+	});
+
+	test('workspace trust tracks folders approved via RequestAgentHostWorkspaceTrustExtensionMethod for canonical-backed remotes', async () => {
+		const transport = disposables.add(new TestProtocolTransport());
+		const authority = 'dev-container+2f55736572732f616c65782f7265706f';
+		const identity = `vscode-remote://${authority}`;
+		const approved = new Set<string>();
+		const trustService = new class extends TestWorkspaceTrustManagementService {
+			override getTrustedUris() { return []; }
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: approved.has(uri.toString()) }; }
+		};
+		const requestService = new class extends mock<IWorkspaceTrustRequestService>() {
+			override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
+				approved.add(options.uri.toString());
+				return true;
+			}
+		};
+		const client = disposables.add(new AgentHostProtocolClient(
+			identity,
+			transport,
+			{ resourceUris: createEditorRemoteAgentHostResourceUriMapper(authority, agentHostAuthority(identity)) },
+			new NullLogService(),
+			createPermissionService(),
+			new TestConfigurationService(),
+			NullTelemetryService,
+			workspaceTrustEnablementService,
+			trustService,
+			requestService,
+		));
+		await connectClient(client, transport);
+		transport.sentMessages.length = 0;
+
+		transport.fireExtensionRequest(91, RequestAgentHostWorkspaceTrustExtensionMethod, {
+			workspace: URI.file('/workspaces/extra').toString(),
+		});
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			forwardedTrust: findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+			response: transport.sentMessages.at(-1),
+		}, {
+			forwardedTrust: { enabled: true, trustedUris: [URI.file('/workspaces/extra').toString()] },
+			response: { jsonrpc: '2.0', id: 91, result: { trusted: true } },
+		});
+	});
+
 	test('exposes client-owned connection kind independently of host identity', async () => {
 		const kinds = [undefined, AgentHostClientConnectionKind.WebPubSub, AgentHostClientConnectionKind.MissionControl, AgentHostClientConnectionKind.SSH];
 		const actual = [];
@@ -1611,6 +1887,7 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual((initialize.params as { _meta?: Record<string, unknown> })._meta, {
 			[AgentHostSessionUrisCapabilityMetaKey]: true,
 			[AgentHostChatUrisCapabilityMetaKey]: true,
+			[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 			'vscode.clientConnectionKind': AgentHostClientConnectionKind.RemoteExtensionHost,
 			'vscode.telemetryLevel': 'all',
 			'vscode.clientMachineId': 'client-machine-id',
@@ -1631,6 +1908,7 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual((noTelemetryInitialize.params as { _meta?: Record<string, unknown> })._meta, {
 			[AgentHostSessionUrisCapabilityMetaKey]: true,
 			[AgentHostChatUrisCapabilityMetaKey]: true,
+			[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 			'vscode.telemetryLevel': 'off',
 		});
 		noTelemetryTransport.fireMessage({
@@ -1730,7 +2008,7 @@ suite('AgentHostProtocolClient', () => {
 	test('retains targeted MCP authentication independently for reconnect replay', async () => {
 		const { client, transport } = createClient();
 		const resource = 'https://mcp.slack.com';
-		const target = (customizationId: string) => ({ kind: AuthenticateTargetKind.McpServer, session: 'other-agent://tenant/session', customizationId });
+		const target = (customizationId: string) => ({ kind: AuthenticateTargetKind.McpServer as const, session: 'other-agent://tenant/session', customizationId });
 		const send = async (params: AuthenticateParams) => {
 			const pending = client.authenticate(params);
 			const request = transport.sentMessages[transport.sentMessages.length - 1] as JsonRpcRequest;
@@ -1742,7 +2020,7 @@ suite('AgentHostProtocolClient', () => {
 		await send({ resource, scopes: ['read'], token: 'second-token', target: target('second') });
 		await send({ resource, scopes: ['read'], token: '', target: target('first') });
 
-		assert.deepStrictEqual([...client['_authentication'].values()].map(entry => [entry.params.token, entry.params.target?.customizationId]), [
+		assert.deepStrictEqual([...client['_authentication'].values()].map(entry => [entry.params.token, isMcpServerAuthenticateTarget(entry.params.target) ? entry.params.target.customizationId : undefined]), [
 			['provider-token', undefined],
 			['second-token', 'second'],
 		]);
@@ -1785,7 +2063,7 @@ suite('AgentHostProtocolClient', () => {
 			return request.params as AuthenticateParams;
 		}
 
-		test('seals provider and targeted MCP credentials with separate keys without changing scopes or addressing', async () => {
+		test('seals provider and targeted MCP credentials with separate keys without changing scopes, addressing or the ID token', async () => {
 			const { client, transport } = createClient();
 			const sealed: IMissionControlCredentialSealingRequest[] = [];
 			disposables.add(client.registerAuthenticationTokenSealer(async request => {
@@ -1793,15 +2071,15 @@ suite('AgentHostProtocolClient', () => {
 				return `copilot-sealed.v1.${request.key.key_id}.ciphertext`;
 			}));
 			await initialize(client, transport);
-			const target = { kind: AuthenticateTargetKind.McpServer, session: 'opaque-session://tenant/id', customizationId: 'server/one' };
-			const provider = await acknowledgeAuthentication(transport, client.authenticate({ resource, token: 'provider-token', scopes: ['write', 'read'], expiresIn: 300 }));
+			const target = { kind: AuthenticateTargetKind.McpServer as const, session: 'opaque-session://tenant/id', customizationId: 'server/one' };
+			const provider = await acknowledgeAuthentication(transport, client.authenticate({ resource, token: 'provider-token', scopes: ['write', 'read'], expiresIn: 300, idToken: 'id-token' }));
 			const mcp = await acknowledgeAuthentication(transport, client.authenticate({ resource, token: 'mcp-token', scopes: ['read'], target }));
 			assert.deepStrictEqual({
 				sealed: sealed.map(request => [request.token, request.resource, request.key.use, request.challenge]),
 				provider, mcp,
 			}, {
 				sealed: [['provider-token', resource, 'auth-token', challenge], ['mcp-token', resource, 'mcp-auth-token', challenge]],
-				provider: { channel: ROOT_STATE_URI, resource, token: 'copilot-sealed.v1.auth-token.ciphertext', scopes: ['read', 'write'], expiresIn: 300 },
+				provider: { channel: ROOT_STATE_URI, resource, token: 'copilot-sealed.v1.auth-token.ciphertext', scopes: ['read', 'write'], expiresIn: 300, idToken: 'id-token' },
 				mcp: { channel: ROOT_STATE_URI, resource, token: 'copilot-sealed.v1.mcp-auth-token.ciphertext', scopes: ['read'], target },
 			});
 		});
@@ -1950,6 +2228,38 @@ suite('AgentHostProtocolClient', () => {
 	});
 
 	suite('connection resource URI mappers', () => {
+		test('local host-only skill sources are routed through the agent host filesystem', async () => {
+			const { client, transport } = createClientForIdentity(LOCAL_AGENT_HOST_RESOURCE_IDENTITY);
+			const source = URI.parse('agent-builtin-skill:/troubleshoot/SKILL.md');
+			const wrapped = client.resourceUris.fromAgentHost(source);
+			assert.deepStrictEqual({ scheme: wrapped.scheme, authority: wrapped.authority }, { scheme: AGENT_HOST_SCHEME, authority: LOCAL_AGENT_HOST_AUTHORITY });
+
+			const provider = disposables.add(new AgentHostFileSystemProvider());
+			disposables.add(provider.registerAuthority(LOCAL_AGENT_HOST_AUTHORITY, client));
+			const reading = provider.readFile(wrapped);
+			await flushMicrotasks();
+			const request = transport.sentMessages.find((message): message is JsonRpcRequest => hasKey(message, { method: true, id: true }) && message.method === 'resourceRead');
+			assert.ok(request);
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { data: '# Troubleshoot', encoding: ContentEncoding.Utf8, contentType: 'text/markdown' } });
+
+			assert.deepStrictEqual({
+				request: request.params,
+				content: VSBuffer.wrap(await reading).toString(),
+				hostUri: client.resourceUris.toAgentHost(wrapped).toString(),
+			}, {
+				request: { channel: ROOT_STATE_URI, uri: source.toString(), encoding: ContentEncoding.Base64 },
+				content: '# Troubleshoot',
+				hostUri: source.toString(),
+			});
+		});
+
+		test('local files and registered window schemes stay directly readable', () => {
+			const { client } = createClientForIdentity(LOCAL_AGENT_HOST_RESOURCE_IDENTITY);
+			disposables.add(registerLocalAgentHostWindowScheme('vscode-vfs'));
+			const resources = [URI.file('/workspace/SKILL.md'), URI.parse('vscode-remote://ssh-remote+test/workspace/SKILL.md'), URI.parse('vscode-vfs://github/repo/SKILL.md')];
+			assert.deepStrictEqual(resources.map(uri => client.resourceUris.fromAgentHost(uri)), resources);
+		});
+
 		for (const kind of agentHostConnectionKinds) {
 			function createMappedClient(permissionService = createPermissionService()) {
 				const identity = 'vscode-remote://ssh-remote+test';
@@ -1959,6 +2269,17 @@ suite('AgentHostProtocolClient', () => {
 				const client = disposables.add(new AgentHostProtocolClient(identity, transport, { resourceUris }, new NullLogService(), permissionService, new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request));
 				return { client, transport };
 			}
+
+			test(`lists the registered recent folders once each in host space, without folders elsewhere (${kind.name})`, async () => {
+				const { client, transport } = createMappedClient();
+				const folder = URI.file('/work/vscode');
+				const other = URI.file('/work/other');
+				disposables.add(client.registerRecentFoldersProvider(() => [kind.toClient(folder), URI.parse('https://github.com/microsoft/vscode')]));
+				disposables.add(client.registerRecentFoldersProvider(() => [kind.toClient(other), kind.toClient(folder)]));
+				transport.fireExtensionRequest(81, ListClientRecentFoldersExtensionMethod, {});
+				await flushMicrotasks();
+				assert.deepStrictEqual(transport.sentMessages.at(-1), { jsonrpc: '2.0', id: 81, result: { folders: [folder.toString(), other.toString()] } });
+			});
 
 			test(`createSession maps working directories but retains client customization URIs and implicit grants (${kind.name})`, async () => {
 				const granted = new Set<string>();
@@ -2014,12 +2335,13 @@ suite('AgentHostProtocolClient', () => {
 				const listing = client.listSessions();
 				const sent = transport.sentMessages[0] as JsonRpcRequest;
 				const directorySets = [undefined, [], ['file:///workspace'], ['file:///workspace', 'file:///second']];
+				const annotations = { resource: 'ahp-annotations://another-host/reviews?scope=one', annotationCount: 2, entryCount: 3 };
 				transport.fireMessage({
 					jsonrpc: '2.0', id: sent.id, result: {
 						items: directorySets.map((workingDirectories, index) => ({
 							resource: `session-store://tenant/session-${index}`, provider: 'other-agent', title: 'Session',
 							status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
-							workingDirectories, project: { uri: 'file:///workspace', displayName: 'Workspace' },
+							workingDirectories, project: { uri: 'file:///workspace', displayName: 'Workspace' }, annotations,
 						})),
 					}
 				});
@@ -2031,14 +2353,38 @@ suite('AgentHostProtocolClient', () => {
 					workingDirectory: session.workingDirectory?.toString(),
 					workingDirectories: session.workingDirectories?.map(uri => uri.toString()),
 					project: session.project?.uri.toString(),
+					annotations: session.annotations,
 				})), [
-					{ workingDirectory: undefined, workingDirectories: undefined, project: workspace },
-					{ workingDirectory: undefined, workingDirectories: [], project: workspace },
-					{ workingDirectory: workspace, workingDirectories: [workspace], project: workspace },
-					{ workingDirectory: workspace, workingDirectories: [workspace, secondDirectory], project: workspace },
+					{ workingDirectory: undefined, workingDirectories: undefined, project: workspace, annotations },
+					{ workingDirectory: undefined, workingDirectories: [], project: workspace, annotations },
+					{ workingDirectory: workspace, workingDirectories: [workspace], project: workspace, annotations },
+					{ workingDirectory: workspace, workingDirectories: [workspace, secondDirectory], project: workspace, annotations },
 				]);
 			});
 		}
+
+		test('lists the client\'s own files as recent folders only for a local host', async () => {
+			const own = URI.file('/client/vscode');
+			const listed: Record<string, unknown> = {};
+			for (const [name, resourceUris] of [
+				['local', createAgentHostResourceUriMapper(LOCAL_AGENT_HOST_AUTHORITY)],
+				['remote agent host', createAgentHostResourceUriMapper('remote-test')],
+				['editor remote', createEditorRemoteAgentHostResourceUriMapper('ssh-remote+test', 'editor-remote-test')],
+			] as const) {
+				const transport = disposables.add(new TestProtocolTransport());
+				const trust = createWorkspaceTrustServices();
+				const client = disposables.add(new AgentHostProtocolClient('vscode-remote://ssh-remote+test', transport, { resourceUris }, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request));
+				disposables.add(client.registerRecentFoldersProvider(() => [own]));
+				transport.fireExtensionRequest(81, ListClientRecentFoldersExtensionMethod, {});
+				await flushMicrotasks();
+				listed[name] = transport.sentMessages.at(-1);
+			}
+			assert.deepStrictEqual(listed, {
+				'local': { jsonrpc: '2.0', id: 81, result: { folders: [own.toString()] } },
+				'remote agent host': { jsonrpc: '2.0', id: 81, result: { folders: [] } },
+				'editor remote': { jsonrpc: '2.0', id: 81, result: { folders: [] } },
+			});
+		});
 	});
 
 	for (const identity of [LOCAL_AGENT_HOST_RESOURCE_IDENTITY, 'test.example:1234'] as const) {
@@ -3103,7 +3449,7 @@ suite('AgentHostProtocolClient', () => {
 				snapshot: {
 					resource: resource.toString(), state: {
 						instanceId: 'preview', extensionId: 'example:provider', canvasId: 'preview',
-						url: 'https://example.test/preview',
+						uri: 'https://example.test/preview',
 					}, fromSeq: 1
 				}
 			},
@@ -3111,7 +3457,7 @@ suite('AgentHostProtocolClient', () => {
 		await timeout(0);
 		assert.deepStrictEqual({ params: request.params, state: reference.object.value }, {
 			params: { channel: resource.toString(), flowControl: { receive: agentHostStateReceiveLimits } },
-			state: { instanceId: 'preview', extensionId: 'example:provider', canvasId: 'preview', url: 'https://example.test/preview' },
+			state: { instanceId: 'preview', extensionId: 'example:provider', canvasId: 'preview', uri: 'https://example.test/preview' },
 		});
 	});
 
@@ -3316,6 +3662,20 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
+	test('a request pending as liveness force-closes the connection fails with the client\'s own error rather than one its host answered with', async () => {
+		return runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 10_000 }, async () => {
+			const { client } = createClient(undefined, undefined, { hasHighLoad: () => false });
+			const pending = client.resolveSessionConfig({ provider: 'copilot', config: { branch: 'gone' } }).then(() => undefined, (error: unknown) => error);
+
+			// The ping sent when idle ages out, which closes the connection with the request pending
+			await timeout(30_000);
+
+			const error = await pending;
+			assert.deepStrictEqual({ client: error instanceof ClientProtocolError, code: error instanceof ProtocolError ? error.code : undefined }, { client: true, code: -32000 });
+			client.dispose();
+		});
+	});
+
 	test('liveness keeps the connection open while pings are answered', async () => {
 		return runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 10_000 }, async () => {
 			const lowLoad = { hasHighLoad: () => false };
@@ -3385,26 +3745,31 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
-	test('liveness watchdog does not time out local child-process connections', async () => {
-		const clock = sinon.useFakeTimers();
-		const transport = disposables.add(new TestProtocolTransport(AgentHostClientConnectionKind.Local));
-		const { client } = createClient(transport);
-		let closeCount = 0;
-		disposables.add(client.onDidClose(() => closeCount++));
-		disposables.add(toDisposable(() => {
-			client.dispose();
-			clock.restore();
-		}));
-		await clock.tickAsync(60_000);
+	for (const [label, connectionKind] of [
+		['local child-process', AgentHostClientConnectionKind.Local],
+		['remote extension host', AgentHostClientConnectionKind.RemoteExtensionHost],
+	] as const) {
+		test(`liveness watchdog does not time out ${label} connections`, async () => {
+			const clock = sinon.useFakeTimers();
+			const transport = disposables.add(new TestProtocolTransport(connectionKind));
+			const { client } = createClient(transport, undefined, { hasHighLoad: () => false });
+			let closeCount = 0;
+			disposables.add(client.onDidClose(() => closeCount++));
+			disposables.add(toDisposable(() => {
+				client.dispose();
+				clock.restore();
+			}));
+			await clock.tickAsync(60_000);
 
-		assert.deepStrictEqual({
-			sentPing: transport.sentMessages.some(isPingRequest),
-			closeCount,
-		}, {
-			sentPing: true,
-			closeCount: 0,
+			assert.deepStrictEqual({
+				sentPing: transport.sentMessages.some(isPingRequest),
+				closeCount,
+			}, {
+				sentPing: true,
+				closeCount: 0,
+			});
 		});
-	});
+	}
 
 	test('liveness stops after the connection is closed', async () => {
 		return runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 10_000 }, async () => {
@@ -3573,6 +3938,7 @@ suite('AgentHostProtocolClient', () => {
 			_meta: {
 				[AgentHostSessionUrisCapabilityMetaKey]: true,
 				[AgentHostChatUrisCapabilityMetaKey]: true,
+				[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 				'vscode.clientConnectionKind': 'dev_tunnel',
 				'vscode.telemetryLevel': 'all',
 				'vscode.clientMachineId': 'client-machine-id',
@@ -3630,6 +3996,7 @@ suite('AgentHostProtocolClient', () => {
 			'vscode.telemetryLevel': 'off',
 			[AgentHostSessionUrisCapabilityMetaKey]: true,
 			[AgentHostChatUrisCapabilityMetaKey]: true,
+			[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 		});
 		transport.fireMessage({
 			jsonrpc: '2.0',
@@ -3711,6 +4078,22 @@ suite('AgentHostProtocolClient', () => {
 				{ [AgentHostArtifactIntegrationsConfigKey]: false, [AgentMergeConfigKey.Enabled]: true },
 			],
 			preference: true,
+		});
+	});
+
+	test('mirrors the artifact integrations value that an experiment assigns, also when it is assigned after connecting', async () => {
+		const configurationService = new TestExperimentConfigurationService({ [ArtifactIntegrationsSettingId]: false, [AgentMergeSettingId.Enabled]: true });
+		const { client, transport } = createClient(undefined, undefined, undefined, undefined, configurationService);
+		await connectClient(client, transport);
+		const onConnect = findRootConfigValue(transport.sentMessages, AgentHostArtifactIntegrationsConfigKey);
+
+		transport.sentMessages.length = 0;
+		await configurationService.setUserConfiguration(ArtifactIntegrationsSettingId, true);
+		fireConfigurationChange(configurationService, ArtifactIntegrationsSettingId, ConfigurationTarget.DEFAULT);
+
+		assert.deepStrictEqual({ onConnect, afterAssignment: getRootConfig(findLastRootConfigNotification(transport.sentMessages, AgentHostArtifactIntegrationsConfigKey)) }, {
+			onConnect: false,
+			afterAssignment: { [AgentHostArtifactIntegrationsConfigKey]: true, [AgentMergeConfigKey.Enabled]: false },
 		});
 	});
 
@@ -4281,6 +4664,167 @@ suite('AgentHostProtocolClient', () => {
 		assert.strictEqual(transport.sentMessages.length, before);
 	});
 
+	test('routes typed catalog transactions and native MCP requests without replaying failures', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostCatalogManagementCapability]: true });
+		transport.sentMessages.length = 0;
+		const session = URI.parse('other-agent://host/opaque');
+		const scope = { provider: 'copilotcli', session: session.toString() };
+		const handle = { hostGeneration: 'generation', ownershipToken: 'owner-token', operationId: 'operation' };
+		const preparation = { kind: 'review', hostGeneration: 'generation', ownershipToken: 'owner-token', review: { operationId: 'operation', kind: 'skill', action: 'install', displayName: 'skill', source: 'catalog', target: '/skills', fileCount: 1, totalBytes: 10 } };
+		const operations = [
+			{ method: 'vscode/searchCustomizationMarketplace', invoke: () => client.searchCustomizationMarketplace!('copilotcli', session, { query: '', limit: 30 }), params: { ...scope, request: { query: '', limit: 30 } }, result: { kind: 'page', items: [] } },
+			{ method: 'vscode/listCustomizationInstallations', invoke: () => client.listCustomizationInstallations!('copilotcli', session), params: scope, result: [] },
+			{ method: 'vscode/prepareCustomizationInstallation', invoke: () => client.prepareCustomizationInstallation!('copilotcli', session, { installationId: 'receipt' }), params: { ...scope, request: { installationId: 'receipt' } }, result: preparation },
+			{ method: 'vscode/applyCustomizationInstallation', invoke: () => client.applyCustomizationInstallation!('copilotcli', handle), params: { provider: 'copilotcli', request: handle }, result: null },
+			{ method: 'vscode/recoverCustomizationInstallations', invoke: () => client.recoverCustomizationInstallations!('copilotcli', session), params: scope, result: [] },
+			{ method: 'vscode/addMcpServerConfiguration', invoke: () => client.addMcpServerConfiguration!('copilotcli', 'docs', { type: McpServerType.REMOTE, url: 'https://example.com' }), params: { provider: 'copilotcli', name: 'docs', config: { type: 'http', url: 'https://example.com' } }, result: null },
+		];
+		const results: unknown[] = [];
+		for (const [index, operation] of operations.entries()) {
+			const pending = operation.invoke();
+			transport.fireMessage({ jsonrpc: '2.0', id: index + 2, result: operation.result });
+			results.push(await pending);
+		}
+		const failed = client.applyCustomizationInstallation!('copilotcli', handle);
+		transport.fireMessage({ jsonrpc: '2.0', id: 8, error: { code: -32603, message: 'Expired operation' } });
+		await assert.rejects(failed, /Expired operation/);
+		assert.deepStrictEqual({ requests: transport.sentMessages, results }, {
+			requests: [...operations.map((operation, index) => ({ jsonrpc: '2.0', id: index + 2, method: operation.method, params: operation.params })),
+			{ jsonrpc: '2.0', id: 8, method: 'vscode/applyCustomizationInstallation', params: { provider: 'copilotcli', request: handle } }],
+			results: [{ kind: 'page', items: [] }, [], preparation, undefined, [], null],
+		});
+	});
+
+	test('preserves owned MCP configuration choices and submitted answers across catalog requests', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostCatalogManagementCapability]: true });
+		const session = URI.parse('other-agent://host/opaque');
+		const preparation = {
+			kind: 'configuration', hostGeneration: 'generation', ownershipToken: 'owner-token',
+			operationId: 'operation', displayName: 'Docs', serverName: 'docs', target: '/remote/mcp-config.json', recommendedChoiceId: 'http',
+			choices: [{
+				choiceId: 'http', transport: 'http', endpointSummary: 'https://example.com', configurationFields: ['url', 'headers'],
+				values: [{ key: 'region', category: 'url-variable', valueType: 'enum', required: true, isRepeated: false, enumValues: ['east', 'west'], defaultValue: 'east' }],
+				secrets: [{ key: 'auth', placeholder: '${input:auth}', title: 'Authorization' }],
+			}],
+		};
+		const requested = client.prepareCustomizationInstallation!('copilotcli', session, {
+			mediaType: 'application/mcp-server+json', identifier: 'docs', displayName: 'Docs', description: '',
+			installation: { kind: 'mcp', source: { kind: 'url', mediaType: 'application/mcp-server+json', url: 'https://example.com/card' } },
+		});
+		transport.fireMessage({ jsonrpc: '2.0', id: 2, result: preparation });
+		assert.deepStrictEqual(await requested, preparation);
+		const request = {
+			hostGeneration: 'generation', ownershipToken: 'owner-token', operationId: 'operation',
+			answers: { choiceId: 'http', inputs: [{ key: 'region', category: 'url-variable' as const, value: 'east' }], secrets: [{ placeholder: '${input:auth}', value: 'secret-value' }] },
+		};
+		const applied = client.applyCustomizationInstallation!('copilotcli', request);
+		transport.fireMessage({ jsonrpc: '2.0', id: 3, result: { kind: 'receipt', installationId: 'receipt' } });
+		assert.deepStrictEqual({ request: transport.sentMessages.at(-1), result: await applied }, {
+			request: { jsonrpc: '2.0', id: 3, method: 'vscode/applyCustomizationInstallation', params: { provider: 'copilotcli', request } },
+			result: { kind: 'receipt', installationId: 'receipt' },
+		});
+	});
+
+	test('routes all nine plugin management operations over the existing AHP connection', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true });
+		transport.sentMessages.length = 0;
+		const session = URI.parse('vendor-session://host/opaque');
+		const chat = URI.parse('vendor-chat://host/peer');
+		const scope = { provider: 'copilotcli', session: session.toString(), chat: chat.toString() };
+		const marketplace = { name: 'test', source: 'owner/repo', isDefault: false, managed: false, available: true };
+		const operations = [
+			{ method: 'vscode/installPlugin', invoke: () => client.installPlugin!('copilotcli', { source: 'sample@test' }, session, chat), params: { ...scope, source: 'sample@test' }, result: null },
+			{ method: 'vscode/listPluginInstallations', invoke: () => client.listPluginInstallations!('copilotcli', session, chat), params: scope, result: [] },
+			{ method: 'vscode/uninstallPlugin', invoke: () => client.uninstallPlugin!('copilotcli', { name: 'sample', marketplace: 'test' }, session, chat), params: { ...scope, name: 'sample', marketplace: 'test' }, result: null },
+			{ method: 'vscode/setPluginEnabled', invoke: () => client.setPluginEnabled!('copilotcli', 'sample@test', null, 'repository', session, chat), params: { ...scope, plugin: 'sample@test', enabled: null, scope: 'repository' }, result: null },
+			{ method: 'vscode/listPluginMarketplaces', invoke: () => client.listPluginMarketplaces!('copilotcli'), params: { provider: 'copilotcli' }, result: [marketplace] },
+			{ method: 'vscode/addPluginMarketplace', invoke: () => client.addPluginMarketplace!('copilotcli', session, 'owner/repo', chat), params: { ...scope, source: 'owner/repo' }, result: marketplace },
+			{ method: 'vscode/browsePluginMarketplace', invoke: () => client.browsePluginMarketplace!('copilotcli', session, 'test', chat), params: { ...scope, name: 'test' }, result: [{ name: 'sample' }] },
+			{ method: 'vscode/removePluginMarketplace', invoke: () => client.removePluginMarketplace!('copilotcli', session, 'test', true, chat), params: { ...scope, name: 'test', force: true }, result: { removed: true } },
+			{ method: 'vscode/refreshPluginMarketplaces', invoke: () => client.refreshPluginMarketplaces!('copilotcli', session, 'test', chat), params: { ...scope, name: 'test' }, result: [{ name: 'test', success: true }] },
+		];
+		const results: unknown[] = [];
+		for (const [index, operation] of operations.entries()) {
+			const pending = operation.invoke();
+			transport.fireMessage({ jsonrpc: '2.0', id: index + 2, result: operation.result });
+			results.push(await pending);
+		}
+		assert.deepStrictEqual({
+			requests: transport.sentMessages,
+			results,
+		}, {
+			requests: operations.map((operation, index) => ({ jsonrpc: '2.0', id: index + 2, method: operation.method, params: operation.params })),
+			results: [null, [], null, null, [marketplace], marketplace, [{ name: 'sample' }], { removed: true }, [{ name: 'test', success: true }]],
+		});
+	});
+
+	for (const { name, resourceUris, toClient } of agentHostConnectionKinds) {
+		test(`maps catalog receipt URIs to ${name} exactly once and rejects malformed responses`, async () => {
+			const transport = disposables.add(new TestProtocolTransport());
+			const trust = createWorkspaceTrustServices();
+			const client = disposables.add(new AgentHostProtocolClient('catalog-test', transport, { resourceUris }, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request));
+			await connectClient(client, transport, { [AgentHostCatalogManagementCapability]: true });
+			const session = URI.parse('other-agent://host/opaque');
+			const receipt = { kind: 'skill', installationId: 'receipt', mediaType: 'text/markdown', name: 'skill', state: 'installed', targetUri: 'file:///skills/SKILL.md' };
+			const list = client.listCustomizationInstallations!('copilotcli', session);
+			transport.fireMessage({ jsonrpc: '2.0', id: 2, result: [receipt] });
+			const installations = await list;
+			const invalid = client.prepareCustomizationInstallation!('copilotcli', session, { installationId: 'receipt' });
+			transport.fireMessage({ jsonrpc: '2.0', id: 3, result: { kind: 'review', review: {} } });
+			await assert.rejects(invalid, /Invalid vscode\/prepareCustomizationInstallation response/);
+			assert.deepStrictEqual(installations.map(installation => installation.kind === 'skill' ? installation.targetUri?.toString() : undefined), [toClient(URI.file('/skills/SKILL.md')).toString()]);
+		});
+		test(`maps plugin inventory to ${name} resources exactly once`, async () => {
+			const transport = disposables.add(new TestProtocolTransport());
+			const trust = createWorkspaceTrustServices();
+			const client = disposables.add(new AgentHostProtocolClient('plugins-test', transport, { resourceUris }, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request));
+			await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true });
+			const resource = URI.file('/plugins/sample');
+			const inventory = client.listPluginInstallations!('copilotcli');
+			transport.fireMessage({ jsonrpc: '2.0', id: 2, result: [{ name: 'sample', marketplace: 'test', resource: resource.toString(), enabled: false, repositoryEnabled: null }] });
+			assert.deepStrictEqual((await inventory).map(plugin => ({ ...plugin, resource: plugin.resource?.toString() })), [{ name: 'sample', marketplace: 'test', resource: toClient(resource).toString(), enabled: false, repositoryEnabled: null }]);
+		});
+	}
+
+	for (const capability of [undefined, false, 'true', {}]) {
+		test(`keeps catalog management unavailable without a valid capability (${JSON.stringify(capability)})`, async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true, [AgentHostCatalogManagementCapability]: capability });
+			assert.deepStrictEqual([
+				client.searchCustomizationMarketplace, client.listCustomizationInstallations, client.prepareCustomizationInstallation,
+				client.applyCustomizationInstallation, client.recoverCustomizationInstallations, client.addMcpServerConfiguration,
+			], Array(6).fill(undefined));
+		});
+		test(`keeps plugin management unavailable for an absent or malformed capability (${JSON.stringify(capability)})`, async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport, capability === undefined ? undefined : { [AgentHostPluginManagementCapability]: capability });
+			assert.deepStrictEqual([client.searchCustomizationMarketplace, client.prepareCustomizationInstallation, client.applyCustomizationInstallation, client.addMcpServerConfiguration], [undefined, undefined, undefined, undefined]);
+			transport.sentMessages.length = 0;
+			assert.deepStrictEqual({
+				supported: supportsAgentHostPluginManagement(client.initializeResult.get()),
+				methods: [client.installPlugin, client.listPluginInstallations, client.uninstallPlugin, client.setPluginEnabled, client.listPluginMarketplaces, client.addPluginMarketplace, client.browsePluginMarketplace, client.removePluginMarketplace, client.refreshPluginMarketplaces],
+				requests: transport.sentMessages,
+			}, { supported: false, methods: Array(9).fill(undefined), requests: [] });
+		});
+	}
+
+	test('rejects malformed plugin management responses and propagates runtime refusal', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true });
+		const inventory = client.listPluginInstallations!('copilotcli');
+		transport.fireMessage({ jsonrpc: '2.0', id: 2, result: [{ name: 'sample', marketplace: 'test', enabled: 'true' }] });
+		await assert.rejects(inventory, /Invalid vscode\/listPluginInstallations response/);
+		const marketplaces = client.listPluginMarketplaces!('copilotcli');
+		transport.fireMessage({ jsonrpc: '2.0', id: 3, result: { marketplaces: [] } });
+		await assert.rejects(marketplaces, /Invalid vscode\/listPluginMarketplaces response/);
+		const install = client.installPlugin!('copilotcli', { source: 'sample@test' });
+		transport.fireMessage({ jsonrpc: '2.0', id: 4, error: { code: JsonRpcErrorCodes.InvalidRequest, message: 'Disabled by runtime policy' } });
+		await assert.rejects(install, /Disabled by runtime policy/);
+	});
+
 	test('manages Copilot extensions through advertised extension methods', async () => {
 		const { client, transport } = createClient();
 		await connectClient(client, transport, getAgentHostExtensionInitializeResultMeta(true, false, false, false, false, false, false, false, true));
@@ -4377,6 +4921,11 @@ suite('AgentHostProtocolClient', () => {
 					source: 'user',
 					status: 'running',
 				}, {
+					id: 'user:lazy',
+					name: 'Lazy',
+					source: 'user',
+					status: 'dormant',
+				}, {
 					id: 'session:preview',
 					name: 'Session Preview',
 					source: 'session',
@@ -4425,6 +4974,14 @@ suite('AgentHostProtocolClient', () => {
 				resourcePath: undefined,
 				source: 'user',
 				status: 'running',
+				pluginName: undefined,
+			}, {
+				id: 'user:lazy',
+				name: 'Lazy',
+				resourceScheme: undefined,
+				resourcePath: undefined,
+				source: 'user',
+				status: 'dormant',
 				pluginName: undefined,
 			}, {
 				id: 'plugin:dashboard',
@@ -4662,16 +5219,16 @@ suite('AgentHostProtocolClient', () => {
 					}
 					return 'Negotiate ticket';
 				},
+				lookupBasicAuthorization: async (proxyUrl, realm, attempt) => {
+					calls.push(['lookupBasicAuthorization', proxyUrl, String(realm), String(attempt)]);
+					if (proxyUrl.includes('failing')) {
+						throw new Error('secret failure detail');
+					}
+					return proxyUrl.includes('unknown') ? undefined : { username: 'user', password: 'secret' };
+				},
 			};
 			const client = disposables.add(new AgentHostProtocolClient('wsl-test', transport, { clientProxy }, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request));
 			return { client, transport, onDidChange };
-		}
-
-		async function sendRequest(transport: TestProtocolTransport, id: number, method: string, params: Record<string, unknown>): Promise<unknown> {
-			transport.fireExtensionRequest(id, method, params);
-			await timeout(0);
-			const response = transport.sentMessages.at(-1) as { result?: unknown; error?: { message: string } };
-			return response.error ? response.error.message : response.result;
 		}
 
 		test('advertises the capability and serves proxy resolution and Kerberos lookups', async () => {
@@ -4711,6 +5268,35 @@ suite('AgentHostProtocolClient', () => {
 			assert.deepStrictEqual({ calls, errors }, { calls: [], errors: Array(proxyUrls.length).fill('Unsupported proxy URL') });
 		});
 
+		test('serves Basic credential lookups and rejects unsupported proxy URLs and attempts', async () => {
+			const calls: string[][] = [];
+			const { client, transport } = createProxyClient(calls);
+			await connectClient(client, transport);
+			const results = [
+				await sendRequest(transport, 70, LookupClientProxyBasicAuthorizationExtensionMethod, { proxyUrl: 'http://proxy.example:8080', realm: 'Corp', attempt: 1 }),
+				await sendRequest(transport, 71, LookupClientProxyBasicAuthorizationExtensionMethod, { proxyUrl: 'http://unknown.example:8080', attempt: 2 }),
+				await sendRequest(transport, 72, LookupClientProxyBasicAuthorizationExtensionMethod, { proxyUrl: 'http://failing.example:8080', attempt: 1 }),
+				await sendRequest(transport, 73, LookupClientProxyBasicAuthorizationExtensionMethod, { proxyUrl: 'socks5://proxy.example:1080', attempt: 1 }),
+				await sendRequest(transport, 74, LookupClientProxyBasicAuthorizationExtensionMethod, { proxyUrl: 'http://proxy.example:8080', attempt: 0 }),
+				await sendRequest(transport, 75, LookupClientProxyBasicAuthorizationExtensionMethod, { proxyUrl: 'http://proxy.example:8080', attempt: 1.5 }),
+			];
+			assert.deepStrictEqual({ calls, results }, {
+				calls: [
+					['lookupBasicAuthorization', 'http://proxy.example:8080', 'Corp', '1'],
+					['lookupBasicAuthorization', 'http://unknown.example:8080', 'undefined', '2'],
+					['lookupBasicAuthorization', 'http://failing.example:8080', 'undefined', '1'],
+				],
+				results: [
+					{ username: 'user', password: 'secret' },
+					{},
+					'Proxy credential lookup failed',
+					'Unsupported proxy URL',
+					'Unsupported attempt',
+					'Unsupported attempt',
+				],
+			});
+		});
+
 		test('neither advertises nor serves proxy lookups when disabled or not supplied', async () => {
 			const calls: string[][] = [];
 			const disabled = createProxyClient(calls, false);
@@ -4723,11 +5309,12 @@ suite('AgentHostProtocolClient', () => {
 				errors: [
 					await sendRequest(disabled.transport, 51, ResolveClientProxyExtensionMethod, { url: 'https://example.com' }),
 					await sendRequest(ordinary.transport, 52, LookupClientProxyKerberosAuthorizationExtensionMethod, { proxyUrl: 'http://proxy.example:8080' }),
+					await sendRequest(disabled.transport, 53, LookupClientProxyBasicAuthorizationExtensionMethod, { proxyUrl: 'http://proxy.example:8080', attempt: 1 }),
 				],
 				calls,
 			}, {
 				advertised: [undefined, undefined],
-				errors: ['This client does not resolve proxies for this agent host', 'This client does not provide Kerberos credentials for this agent host'],
+				errors: ['This client does not resolve proxies for this agent host', 'This client does not provide Kerberos credentials for this agent host', 'This client does not provide proxy credentials for this agent host'],
 				calls: [],
 			});
 		});
@@ -4743,6 +5330,89 @@ suite('AgentHostProtocolClient', () => {
 			unconfirmed.onDidChange.fire();
 
 			assert.deepStrictEqual({ confirmed: sentChanges(confirmed.transport), unconfirmed: sentChanges(unconfirmed.transport) }, { confirmed: 1, unconfirmed: 0 });
+		});
+	});
+	suite('client forwarding', () => {
+		function createForwardingClient(enabled: boolean, opened?: Promise<void>) {
+			const transport = disposables.add(new TestProtocolTransport());
+			const trust = createWorkspaceTrustServices();
+			const onDidReceiveData = disposables.add(new Emitter<VSBuffer>());
+			const events: string[] = [];
+			const clientForwarding: IAgentHostClientForwardingProvider = {
+				isEnabled: () => enabled,
+				describe: async () => ({ gitConfig: true, gitCredentials: true, sshAgent: true, gpgAgent: false, keyboxd: false }),
+				open: async socket => {
+					await opened;
+					return {
+						onDidReceiveData: onDidReceiveData.event,
+						onDidClose: Event.None,
+						write: data => events.push(`write ${socket}: ${data.toString()}`),
+						dispose: () => events.push(`dispose ${socket}`),
+					};
+				},
+				gitCredential: async (operation, input) => `${operation} ${input}`,
+				gpgKeys: async () => ({ ownertrust: 'dHJ1c3Q=' }),
+				gitConfig: async () => ({ user: { name: 'Client User' } }),
+			};
+			const client = disposables.add(new AgentHostProtocolClient('dev-container-test', transport, { clientForwarding }, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request));
+			return { client, transport, onDidReceiveData, events };
+		}
+
+		const advertised = (transport: TestProtocolTransport) => ((transport.sentMessages[0] as JsonRpcRequest).params as { _meta: Record<string, unknown> })._meta[AgentHostClientForwardingCapabilityMetaKey];
+
+		test('advertises client forwarding and connects agents for the host until the transport closes', async () => {
+			const { client, transport, onDidReceiveData, events } = createForwardingClient(true);
+			await connectClient(client, transport);
+			const results = [
+				await sendRequest(transport, 51, DescribeClientForwardingExtensionMethod, {}),
+				await sendRequest(transport, 52, OpenClientForwardingExtensionMethod, { connection: 3, socket: 'ssh-agent' }),
+				await sendRequest(transport, 53, ClientGitCredentialExtensionMethod, { operation: 'get', input: 'host=example.com\n' }),
+				await sendRequest(transport, 54, ClientGpgKeysExtensionMethod, {}),
+				await sendRequest(transport, 55, ClientGitConfigExtensionMethod, {}),
+			];
+			transport.fireExtensionNotification({ jsonrpc: '2.0', method: ClientForwardingDataNotification, params: { connection: 3, data: encodeBase64(VSBuffer.fromString('request')) } });
+			onDidReceiveData.fire(VSBuffer.fromString('reply'));
+			const sent = transport.sentMessages.filter(message => (message as JsonRpcNotification).method === ClientForwardingDataNotification).map(message => (message as JsonRpcNotification).params);
+			transport.fireClose();
+
+			assert.deepStrictEqual({ advertised: advertised(transport), results, sent, events }, {
+				advertised: true,
+				results: [{ gitConfig: true, gitCredentials: true, sshAgent: true, gpgAgent: false, keyboxd: false }, {}, { gitCredential: 'get host=example.com\n' }, { ownertrust: 'dHJ1c3Q=' }, { user: { name: 'Client User' } }],
+				sent: [{ connection: 3, data: encodeBase64(VSBuffer.fromString('reply')) }],
+				events: ['write ssh-agent: request', 'dispose ssh-agent'],
+			});
+		});
+
+		test('closes a connection that opens only after the transport closed', async () => {
+			const opened = new DeferredPromise<void>();
+			const { client, transport, onDidReceiveData, events } = createForwardingClient(true, opened.p);
+			await connectClient(client, transport);
+			transport.fireExtensionRequest(51, OpenClientForwardingExtensionMethod, { connection: 3, socket: 'ssh-agent' });
+			await timeout(0);
+			transport.fireClose();
+			opened.complete();
+			await timeout(0);
+			onDidReceiveData.fire(VSBuffer.fromString('reply'));
+			const sent = transport.sentMessages.filter(message => (message as JsonRpcNotification).method === ClientForwardingDataNotification);
+
+			assert.deepStrictEqual({ sent, events }, { sent: [], events: ['dispose ssh-agent'] });
+		});
+
+		test('neither advertises nor serves client forwarding when disabled', async () => {
+			const { client, transport, events } = createForwardingClient(false);
+			await connectClient(client, transport);
+			assert.deepStrictEqual({
+				advertised: advertised(transport),
+				errors: [
+					await sendRequest(transport, 51, OpenClientForwardingExtensionMethod, { connection: 3, socket: 'ssh-agent' }),
+					await sendRequest(transport, 52, ClientGitCredentialExtensionMethod, { operation: 'get', input: 'host=example.com\n' }),
+				],
+				events,
+			}, {
+				advertised: undefined,
+				errors: ['This client does not forward its agents to this agent host', 'This client does not forward its Git credentials to this agent host'],
+				events: [],
+			});
 		});
 	});
 	suite('reverse MCP authentication', () => {
@@ -5565,6 +6235,8 @@ suite('AgentHostProtocolClient', () => {
 				transport.fireMessage({ jsonrpc: '2.0', id: watchSubscription.id, result: {} });
 				await flushMicrotasks();
 
+				const start = chatTurnStarted('delivery', 'Continue', '2026-10-02T00:01:00Z');
+				client.dispatch(chatUri.toString(), start);
 				transport.fireMessage({
 					jsonrpc: '2.0', method: 'auth/required',
 					params: { channel: ROOT_STATE_URI, resource: { resource: 'https://api.github.com' }, reason: AuthRequiredReason.Expired },
@@ -5576,7 +6248,7 @@ suite('AgentHostProtocolClient', () => {
 				transport.fireMessage({ jsonrpc: '2.0', id: rootSubscription.id, result: root });
 				for (const [index, snapshot] of snapshots.entries()) {
 					const subscribe = await waitForRequestAtWithin(transport, 'subscribe', index + 5);
-					assert.deepStrictEqual(subscribe.params, { channel: snapshot.resource });
+					assert.deepStrictEqual(subscribe.params, { channel: snapshot.resource, ...(index === 1 ? { view: { turns: 10 } } : {}) });
 					if (index === 0) {
 						transport.fireMessage({
 							jsonrpc: '2.0', method: 'auth/required',
@@ -5585,10 +6257,11 @@ suite('AgentHostProtocolClient', () => {
 					}
 					transport.fireMessage({
 						jsonrpc: '2.0', id: subscribe.id,
-						result: { snapshot: { ...snapshot, state: { ...snapshot.state, title: 'After expiry' }, fromSeq: 3 } },
+						result: { snapshot: { ...snapshot, state: { ...snapshot.state, title: 'After expiry', ...(index === 1 && connectionKind === AgentHostClientConnectionKind.WebPubSub ? { activeTurn: chatReducer(chatState, start).activeTurn } : {}) }, fromSeq: 3 } },
 					});
 				}
 				await renewed;
+				assert.strictEqual(transport.sentMessages.filter(m => hasKey(m, { method: true }) && m.method === 'dispatchAction').length, connectionKind === AgentHostClientConnectionKind.WebPubSub ? 1 : 2);
 				const restoredWatch = await waitForRequestAtWithin(transport, 'createResourceWatch', 1);
 				transport.fireMessage({ jsonrpc: '2.0', id: restoredWatch.id, result: { channel: 'ahp-resource-watch:/restored' } });
 				const restoredWatchSubscription = await waitForRequestAtWithin(transport, 'subscribe', 7);
@@ -5645,7 +6318,7 @@ suite('AgentHostProtocolClient', () => {
 				transport.fireMessage({ jsonrpc: '2.0', id: restored.id, result: { snapshot: { resource, state, fromSeq: 2 } } });
 				await renewed;
 				assert.deepStrictEqual({ request: restored.params, state: subscription.object.value }, {
-					request: { channel: resource }, state,
+					request: { channel: resource, ...(kind === StateComponents.Chat ? { view: { turns: 10 } } : {}) }, state,
 				});
 			});
 		}
@@ -5978,12 +6651,98 @@ suite('AgentHostProtocolClient', () => {
 			await connectPromise;
 		}
 
+		for (const recovery of ['fresh', 'oversize', 'replayLostRequest', 'replayLostEcho', 'snapshotHiddenEcho', 'snapshotLostRequest'] as const) {
+			test(`pages an opaque chat and reconciles its pending prompt on ${recovery}`, async () => {
+				const fresh = recovery === 'fresh';
+				const kind = fresh ? AgentHostClientConnectionKind.MissionControl : AgentHostClientConnectionKind.WebPubSub;
+				const { client, transports } = createFactoryClient(undefined, undefined, undefined, { autoRestore: true, initialDelayMs: 1, maxDelayMs: 1, maxAttempts: 1 }, undefined, undefined, undefined, undefined, kind);
+				const connecting = client.connect();
+				await completeHandshake(transports[0], connecting);
+				const chat = URI.parse('store://other-host/conversations/not-a-local-id');
+				const channel = chat.toString();
+				const state = createChatState({ resource: channel, title: 'Recent messages', status: SessionStatus.Idle, modifiedAt: new Date(0).toISOString() });
+				const snapshot = { resource: channel, fromSeq: 5, state };
+				const ref = disposables.add(client.getSubscription<ChatState>(StateComponents.Chat, chat, 'test'));
+				const first = await waitForRequestAtWithin(transports[0], 'subscribe', 0);
+				transports[0].fireWireMessage({ jsonrpc: '2.0', id: first.id, result: { snapshot: { ...snapshot, state: { ...state, turnsNextCursor: 'opaque previous page' } } } });
+				await flushMicrotasks();
+				const tail = ref.object.value;
+				assert.ok(tail && !(tail instanceof Error) && tail.turnsNextCursor);
+				const fetching = client.fetchTurns(chat, tail.turnsNextCursor);
+				const page = await waitForRequestAtWithin(transports[0], 'fetchTurns', 0);
+				const start = chatTurnStarted('pending', 'Continue', '2026-01-02T00:00:00.000Z');
+				const prior = chatReducer(chatReducer(state, { ...start, turnId: 'earlier' }), chatTurnComplete('earlier', 1)).turns;
+				transports[0].fireWireMessage({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: 6, action: { type: ActionType.ChatTurnsLoaded, turns: prior, turnsNextCursor: 'older' } } });
+				transports[0].fireWireMessage({ jsonrpc: '2.0', id: page.id, result: {} });
+				await fetching;
+				client.dispatch(channel, start);
+				const original = findDispatchAction(transports[0], ActionType.ChatTurnStarted)!;
+				const origin = { clientId: client.clientId, clientSeq: (original.params as { clientSeq: number }).clientSeq };
+
+				const recovered = Event.toPromise(client.onDidReconnect);
+				transports[0].fireClose();
+				const transport = await waitForTransport(transports, 1);
+				transport.connectDeferred.complete();
+				const reconnect = await waitForRequestAtWithin(transport, 'reconnect', 0);
+				if (fresh) {
+					transport.fireWireMessage({ jsonrpc: '2.0', id: reconnect.id, error: { code: AhpErrorCodes.NotFound, message: 'Client not found' } });
+					const initialize = await waitForRequestAtWithin(transport, 'initialize', 0);
+					assert.deepStrictEqual((initialize.params as InitializeParams).initialSubscriptions, [ROOT_STATE_URI]);
+					transport.fireWireMessage({ jsonrpc: '2.0', id: initialize.id, result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 6, snapshots: [] } });
+					const root = await waitForRequestAtWithin(transport, 'subscribe', 0);
+					assert.deepStrictEqual(root.params, { channel: ROOT_STATE_URI });
+					transport.fireWireMessage({ jsonrpc: '2.0', id: root.id, result: { snapshot: { resource: ROOT_STATE_URI, fromSeq: 6, state: { agents: [] } } } });
+					const restore = await waitForRequestAtWithin(transport, 'subscribe', 1);
+					assert.deepStrictEqual(restore.params, { channel, view: { turns: 10 } });
+					// A host that ignores the advisory view is also valid.
+					transport.fireWireMessage({ jsonrpc: '2.0', id: restore.id, result: { snapshot } });
+				} else if (recovery === 'oversize') {
+					transport.fireWireMessage({ jsonrpc: '2.0', id: reconnect.id, error: { code: -32603, message: 'Handshake does not fit' } });
+					const reduced = await waitForRequestAtWithin(transport, 'reconnect', 1);
+					assert.deepStrictEqual((reduced.params as ReconnectParams).subscriptions, [ROOT_STATE_URI]);
+					transport.fireWireMessage({ jsonrpc: '2.0', id: reduced.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+					const restore = await waitForRequestAtWithin(transport, 'subscribe', 0);
+					assert.deepStrictEqual(restore.params, { channel, view: { turns: 10 } });
+					transport.fireWireMessage({ jsonrpc: '2.0', id: restore.id, result: { snapshot: { ...snapshot, state: { ...state, turns: prior, turnsNextCursor: 'older' } } } });
+				} else if (recovery === 'snapshotHiddenEcho' || recovery === 'snapshotLostRequest') {
+					const cursor = recovery === 'snapshotHiddenEcho' ? '' : 'check';
+					transport.fireWireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Snapshot, snapshots: [{ ...snapshot, fromSeq: 8, state: { ...state, turnsNextCursor: cursor } }] } });
+					const check = await waitForRequestAtWithin(transport, 'fetchTurns', 0);
+					assert.deepStrictEqual(check.params, { channel, cursor });
+					const turns = recovery === 'snapshotLostRequest' ? prior : chatReducer(chatReducer(state, start), chatTurnComplete(start.turnId, 1)).turns;
+					transport.fireWireMessage({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: 9, action: { type: ActionType.ChatTurnsLoaded, turns, turnsNextCursor: 'older' } } });
+					transport.fireWireMessage({ jsonrpc: '2.0', id: check.id, result: {} });
+				} else {
+					const actions = recovery === 'replayLostEcho' ? [{ channel, serverSeq: 7, origin, action: start }] : [];
+					transport.fireWireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions, missing: [] } });
+				}
+				await recovered;
+				const restored = ref.object.value;
+				assert.ok(restored && !(restored instanceof Error));
+				assert.deepStrictEqual({
+					first: first.params, previous: page.params, handshake: (reconnect.params as ReconnectParams).subscriptions,
+					retries: transport.sentMessages.filter(m => hasKey(m, { method: true }) && m.method === 'dispatchAction'),
+					resource: restored.resource, cursor: restored.turnsNextCursor, turns: restored.turns.map(t => t.id),
+				}, {
+					first: { channel, view: { turns: 10 } }, previous: { channel, cursor: 'opaque previous page' }, handshake: [ROOT_STATE_URI, channel],
+					retries: fresh || recovery === 'oversize' || recovery === 'replayLostRequest' || recovery === 'snapshotLostRequest' ? [original] : [],
+					resource: channel, cursor: fresh ? undefined : 'older', turns: fresh ? [] : recovery === 'snapshotHiddenEcho' ? ['pending'] : ['earlier'],
+				});
+			});
+		}
+
 		/**
 		 * Connects a client whose host's `multipleChatProviders` gate is off at the handshake (no capability), then turns
 		 * the gate on through a root config action, as this client's own mirror does. Returns the requests each transport sent.
 		 */
 		async function connectWithHostGateTurningOn(clientSetting: boolean) {
 			const { client, transports, configurationService } = createFactoryClient(undefined, undefined, undefined, { autoRestore: true, initialDelayMs: 1, maxDelayMs: 1, maxAttempts: 3 });
+			const reasons: IConnectionDiagnosticEvent['closeReason'][] = [];
+			disposables.add(client.onDidConnectionDiagnostic(event => {
+				if (event.phase === 'transport.closed') {
+					reasons.push(event.closeReason);
+				}
+			}));
 			configurationService.setUserConfiguration(ChatProvidersSettingId.Enabled, clientSetting);
 			const connecting = client.connect();
 			transports[0].connectDeferred.complete();
@@ -5999,11 +6758,11 @@ suite('AgentHostProtocolClient', () => {
 				},
 			});
 			await flushMicrotasks();
-			return { client, transports };
+			return { client, transports, reasons };
 		}
 
 		test('re-initializes once when the host enables chats with their own agents after the handshake', async () => {
-			const { client, transports } = await connectWithHostGateTurningOn(true);
+			const { client, transports, reasons } = await connectWithHostGateTurningOn(true);
 			const replacement = await waitForTransport(transports, 1);
 			replacement.connectDeferred.complete();
 			const initialize = await waitForRequest(replacement, 'initialize');
@@ -6024,7 +6783,8 @@ suite('AgentHostProtocolClient', () => {
 				transports: transports.length,
 				replacementMethods: replacement.sentMessages.filter((message): message is JsonRpcRequest => 'id' in message && 'method' in message).map(message => message.method).filter(method => method === 'initialize' || method === 'reconnect'),
 				capability: client.initializeResult.get()?.multipleChatProviders,
-			}, { transports: 2, replacementMethods: ['initialize'], capability: {} });
+				reasons,
+			}, { transports: 2, replacementMethods: ['initialize'], capability: {}, reasons: ['protocolReinitialize'] });
 		});
 
 		test('a subscribe in flight when the host enables chats with their own agents succeeds after the re-initialize', async () => {
@@ -6242,8 +7002,43 @@ suite('AgentHostProtocolClient', () => {
 			assert.deepStrictEqual({
 				state: client.connectionState,
 				requests: transports[0].sentMessages.filter(message => hasKey(message, { method: true, id: true })).map(message => message.method),
-			}, { state: AgentHostClientState.Incompatible, requests: ['initialize'] });
+			}, { state: AgentHostClientState.Closed, requests: ['initialize'] });
 		});
+
+		test('retries a transient trusted-key lookup without sending unencrypted credentials', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			let lookups = 0;
+			const { client, transports } = createFactoryClient(undefined, undefined, undefined, undefined, { hasHighLoad: () => false }, undefined, {
+				resolveInitialAuthentication: async () => ({ resource: advertisedAgent.protectedResources[0].resource, token: 'must-not-leak' }),
+				sealAuthenticationToken: async () => {
+					if (++lookups === 1) {
+						throw new RetryableAuthenticationError(new Error('key lookup offline'));
+					}
+					return 'copilot-sealed.v1.key.ciphertext';
+				},
+			});
+			const metadata = { 'copilot.authChallenge': { challenge: 'a'.repeat(32), required: true } };
+			const connecting = assert.rejects(client.connect(), /key lookup offline/);
+			await initializeAdvertised(transports[0], {
+				'copilot.encryptionKeys': [{ keyId: 'key', publicKey: 'public-key', use: 'auth-token', algorithm: 'x25519-sealedbox' }],
+			}, metadata);
+			await connecting;
+			const replacement = await waitForTransport(transports, 1);
+			replacement.connectDeferred.complete();
+			const reconnect = await waitForRequest(replacement, 'reconnect');
+			replacement.fireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [], _meta: metadata } });
+			const authenticate = await waitForRequest(replacement, 'authenticate');
+			replacement.fireMessage({ jsonrpc: '2.0', id: authenticate.id, result: { authenticated: true } });
+			await waitForConnectedWithin(client);
+			assert.deepStrictEqual({
+				lookups, state: client.connectionState,
+				initialAuthentication: findRequest(transports[0], 'authenticate'),
+				token: (authenticate.params as { token: string }).token,
+			}, {
+				lookups: 2, state: AgentHostClientState.Connected,
+				initialAuthentication: undefined, token: 'copilot-sealed.v1.key.ciphertext',
+			});
+			client.dispose();
+		}));
 
 		test('reconnect encrypts cached credentials again with the replacement host key and challenge', async function () {
 			this.timeout(20_000);
@@ -6355,7 +7150,7 @@ suite('AgentHostProtocolClient', () => {
 				transports[0].fireMessage({ jsonrpc: '2.0', id: first.id, result: {} });
 				await acknowledgeRoot(transports[0], 0);
 				await connecting;
-				const target = { kind: AuthenticateTargetKind.McpServer, session: 'opaque-session://tenant/id', customizationId: 'mcp/server' };
+				const target = { kind: AuthenticateTargetKind.McpServer as const, session: 'opaque-session://tenant/id', customizationId: 'mcp/server' };
 				const authenticatingMcp = client.authenticate({ resource, target, token: 'mcp-token' });
 				const mcp = await waitForRequestAtWithin(transports[0], 'authenticate', 1);
 				transports[0].fireMessage({ jsonrpc: '2.0', id: mcp.id, result: {} });
@@ -7012,6 +7807,55 @@ suite('AgentHostProtocolClient', () => {
 			return { transport, request };
 		}
 
+		test('re-forwards the latest requested configuration after reconnect', async () => {
+			const { client, transports, configurationService } = createFactoryClient();
+			await configurationService.setUserConfiguration(SYNC_SETTING_A, true);
+			await completeHandshake(transports[0], client.connect());
+
+			const { transport, request } = await beginRecovery(client, transports);
+			await configurationService.setUserConfiguration(SYNC_SETTING_A, false);
+			fireConfigurationChange(configurationService, SYNC_SETTING_A);
+			const whileDisconnected = findOptionalRootConfigValue(transport.sentMessages, SYNC_CONFIG_KEY_A);
+			const reconnected = Event.toPromise(Event.filter(client.onDidChangeConnectionState, state => state === AgentHostClientState.Connected));
+			transport.fireMessage({
+				jsonrpc: '2.0', id: request.id,
+				result: { type: ReconnectResultType.Replay, actions: [], missing: [] },
+			});
+			await reconnected;
+
+			assert.deepStrictEqual({
+				initialConnection: findRootConfigValue(transports[0].sentMessages, SYNC_CONFIG_KEY_A),
+				whileDisconnected,
+				reconnected: findRootConfigValue(transport.sentMessages, SYNC_CONFIG_KEY_A),
+			}, {
+				initialConnection: true,
+				whileDisconnected: undefined,
+				reconnected: false,
+			});
+		});
+
+		test('reports the current availability to connection state listeners', async () => {
+			const { client, transports } = createFactoryClient();
+			await completeHandshake(transports[0], client.connect());
+			const observed: { state: AgentHostClientState; available: boolean }[] = [];
+			// Registered before anything observes the availability, like the remote host service that rewires sessions providers.
+			disposables.add(client.onDidChangeConnectionState(state => observed.push({ state, available: client.connectionAvailable.get() })));
+			disposables.add(autorun(reader => client.connectionAvailable.read(reader)));
+
+			const { transport, request } = await beginRecovery(client, transports);
+			const reconnected = Event.toPromise(Event.filter(client.onDidChangeConnectionState, state => state === AgentHostClientState.Connected));
+			transport.fireMessage({
+				jsonrpc: '2.0', id: request.id,
+				result: { type: ReconnectResultType.Replay, actions: [], missing: [] },
+			});
+			await reconnected;
+
+			assert.deepStrictEqual(observed, [
+				{ state: AgentHostClientState.Reconnecting, available: false },
+				{ state: AgentHostClientState.Connected, available: true },
+			]);
+		});
+
 		test('re-forwards the legacy Dynamic Auto Tiers value to a remote after reconnect', async () => {
 			const { client, transports } = createFactoryClient();
 			await completeHandshake(transports[0], client.connect());
@@ -7420,6 +8264,210 @@ suite('AgentHostProtocolClient', () => {
 			});
 		}
 
+		for (const suspendBeforeDrop of [false, true]) {
+			test(`OS sleep pauses retries until Wi-Fi recovers (suspend before drop: ${suspendBeforeDrop})`, async () => {
+				const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+				disposables.add(toDisposable(() => clock.restore()));
+				const suspend = disposables.add(new Emitter<void>());
+				const resume = disposables.add(new Emitter<void>());
+				let preparations = 0;
+				const policy: IRemoteAgentHostReconnectPolicy = {
+					autoRestore: true, initialDelayMs: 10, maxDelayMs: 20, maxAttempts: 3, maxElapsedTimeMs: 100,
+				};
+				const { client, transports } = createFactoryClient(undefined, undefined, undefined, policy, { hasHighLoad: () => false }, async () => {
+					if (++preparations === 1) {
+						throw new Error('Wi-Fi is not ready');
+					}
+				}, undefined, { onDidSuspend: suspend.event, onDidResume: resume.event });
+				await completeHandshake(transports[0], client.connect());
+				const reasons: IConnectionDiagnosticEvent['closeReason'][] = [];
+				disposables.add(client.onDidConnectionDiagnostic(event => {
+					if (event.phase === 'transport.closed') {
+						reasons.push(event.closeReason);
+					}
+				}));
+				if (suspendBeforeDrop) {
+					suspend.fire();
+				}
+				transports[0].fireClose();
+				if (!suspendBeforeDrop) {
+					suspend.fire();
+				}
+				await clock.tickAsync(600_000);
+				const whileAsleep = { preparations, transports: transports.length, state: client.connectionState };
+				resume.fire();
+				await clock.tickAsync(30);
+				const replacement = transports[1];
+				replacement.connectDeferred.complete();
+				await flushMicrotasks();
+				const reconnect = findRequest(replacement, 'reconnect')!;
+				replacement.fireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				await flushMicrotasks();
+				assert.deepStrictEqual({ whileAsleep, preparations, state: client.connectionState, reasons }, {
+					whileAsleep: { preparations: 0, transports: 1, state: AgentHostClientState.Reconnecting },
+					preparations: 2, state: AgentHostClientState.Connected,
+					reasons: [suspendBeforeDrop ? 'osSuspend' : 'unknown'],
+				});
+				client.dispose();
+			});
+		}
+
+		for (const stage of ['preparation', 'transport', 'protocol', 'authentication'] as const) {
+			test(`a successful last reconnect attempt finishing ${stage} during sleep continues after wake`, async () => {
+				const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+				disposables.add(toDisposable(() => clock.restore()));
+				const suspend = disposables.add(new Emitter<void>());
+				const resume = disposables.add(new Emitter<void>());
+				const preparation = new DeferredPromise<void>();
+				let restoring = false;
+				const policy: IRemoteAgentHostReconnectPolicy = {
+					autoRestore: true, initialDelayMs: 10, maxDelayMs: 10, maxAttempts: 1, maxElapsedTimeMs: 60_000,
+				};
+				const { client, transports } = createFactoryClient(undefined, undefined, undefined, policy, { hasHighLoad: () => false },
+					stage === 'preparation' ? () => preparation.p : undefined, {
+					resolveInitialAuthentication: async () => restoring && stage === 'authentication'
+						? { resource: 'https://api.example.com', token: 'fresh-credential' } : undefined,
+				}, { onDidSuspend: suspend.event, onDidResume: resume.event });
+				await completeHandshake(transports[0], client.connect());
+				restoring = true;
+				transports[0].fireClose();
+				client.reconnectNow();
+				if (stage === 'preparation') {
+					suspend.fire();
+					await preparation.complete();
+				} else {
+					const replacement = transports[1];
+					if (stage === 'transport') {
+						suspend.fire();
+						replacement.connectDeferred.complete();
+					} else {
+						replacement.connectDeferred.complete();
+						await flushMicrotasks();
+						const reconnect = findRequest(replacement, 'reconnect')!;
+						if (stage === 'protocol') {
+							suspend.fire();
+							replacement.fireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+						} else {
+							replacement.fireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+							await flushMicrotasks();
+							const authentication = findRequest(replacement, 'authenticate')!;
+							suspend.fire();
+							replacement.fireMessage({ jsonrpc: '2.0', id: authentication.id, result: { authenticated: true } });
+						}
+					}
+				}
+				await clock.tickAsync(600_000);
+				const whileAsleep = { state: client.connectionState, transports: transports.length };
+				resume.fire();
+				await clock.tickAsync(0);
+				const replacement = transports[1];
+				if (stage === 'preparation') {
+					replacement.connectDeferred.complete();
+					await flushMicrotasks();
+				}
+				if (stage === 'preparation' || stage === 'transport') {
+					const reconnect = findRequest(replacement, 'reconnect')!;
+					replacement.fireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+					await flushMicrotasks();
+				}
+				await clock.tickAsync(100);
+				assert.deepStrictEqual({ whileAsleep, state: client.connectionState, transports: transports.length }, {
+					whileAsleep: { state: AgentHostClientState.Reconnecting, transports: stage === 'preparation' ? 1 : 2 },
+					state: AgentHostClientState.Connected, transports: 2,
+				});
+				client.dispose();
+			});
+		}
+
+		for (const failure of ['authentication', 'protocol'] as const) {
+			test(`preserves a terminal ${failure} rejection received during sleep`, async () => {
+				const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+				disposables.add(toDisposable(() => clock.restore()));
+				const suspend = disposables.add(new Emitter<void>());
+				const resume = disposables.add(new Emitter<void>());
+				let restoring = false;
+				const { client, transports } = createFactoryClient(undefined, undefined, undefined, undefined, { hasHighLoad: () => false }, undefined, {
+					resolveInitialAuthentication: async () => restoring && failure === 'authentication'
+						? { resource: 'https://api.example.com', token: 'rejected-credential' } : undefined,
+				}, { onDidSuspend: suspend.event, onDidResume: resume.event });
+				await completeHandshake(transports[0], client.connect());
+				restoring = true;
+				transports[0].fireClose();
+				client.reconnectNow();
+				const replacement = transports[1];
+				replacement.connectDeferred.complete();
+				await flushMicrotasks();
+				const reconnect = findRequest(replacement, 'reconnect')!;
+				replacement.fireMessage(failure === 'protocol'
+					? { jsonrpc: '2.0', id: reconnect.id, error: { code: AhpErrorCodes.NotFound, message: 'host restarted' } }
+					: { jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				await flushMicrotasks();
+				const request = findRequest(replacement, failure === 'protocol' ? 'initialize' : 'authenticate')!;
+				suspend.fire();
+				replacement.fireMessage({
+					jsonrpc: '2.0', id: request.id, error: {
+						code: failure === 'protocol' ? AhpErrorCodes.UnsupportedProtocolVersion : JsonRpcErrorCodes.InvalidParams,
+						message: `${failure} rejected`,
+					},
+				});
+				await clock.tickAsync(600_000);
+				const stateBeforeWake = client.connectionState;
+				resume.fire();
+				await clock.tickAsync(1000);
+				assert.deepStrictEqual({ stateBeforeWake, stateAfterWake: client.connectionState, transports: transports.length }, {
+					stateBeforeWake: failure === 'protocol' ? AgentHostClientState.Incompatible : AgentHostClientState.Closed,
+					stateAfterWake: failure === 'protocol' ? AgentHostClientState.Incompatible : AgentHostClientState.Closed,
+					transports: 2,
+				});
+				client.dispose();
+			});
+		}
+
+		for (const teardown of ['transport loss', 'disposal'] as const) {
+			test(`a reconnect response held for wake does not survive ${teardown}`, async () => {
+				const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+				disposables.add(toDisposable(() => clock.restore()));
+				const suspend = disposables.add(new Emitter<void>());
+				const resume = disposables.add(new Emitter<void>());
+				const policy: IRemoteAgentHostReconnectPolicy = {
+					autoRestore: true, initialDelayMs: 10, maxDelayMs: 10, maxAttempts: 2, maxElapsedTimeMs: 60_000,
+				};
+				const { client, transports } = createFactoryClient(undefined, undefined, undefined, policy, { hasHighLoad: () => false }, undefined, undefined,
+					{ onDidSuspend: suspend.event, onDidResume: resume.event });
+				await completeHandshake(transports[0], client.connect());
+				transports[0].fireClose();
+				client.reconnectNow();
+				transports[1].connectDeferred.complete();
+				await flushMicrotasks();
+				const reconnect = findRequest(transports[1], 'reconnect')!;
+				suspend.fire();
+				transports[1].fireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				await clock.tickAsync(0);
+				if (teardown === 'disposal') {
+					client.dispose();
+				} else {
+					transports[1].fireClose();
+				}
+				await clock.tickAsync(600_000);
+				const whileAsleep = { state: client.connectionState, transports: transports.length };
+				resume.fire();
+				await clock.tickAsync(10);
+				if (teardown === 'transport loss') {
+					transports[2].connectDeferred.complete();
+					await flushMicrotasks();
+					const retry = findRequest(transports[2], 'reconnect')!;
+					transports[2].fireMessage({ jsonrpc: '2.0', id: retry.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+					await waitForConnectedWithin(client, 100);
+				}
+				assert.deepStrictEqual({ whileAsleep, state: client.connectionState, transports: transports.length }, {
+					whileAsleep: { state: teardown === 'disposal' ? AgentHostClientState.Closed : AgentHostClientState.Reconnecting, transports: 2 },
+					state: teardown === 'disposal' ? AgentHostClientState.Closed : AgentHostClientState.Connected,
+					transports: teardown === 'disposal' ? 2 : 3,
+				});
+				client.dispose();
+			});
+		}
+
 		test('recovery begun during OS sleep gets its bounded budget on resume', async () => {
 			const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 			disposables.add(toDisposable(() => clock.restore()));
@@ -7444,6 +8492,139 @@ suite('AgentHostProtocolClient', () => {
 			});
 			client.dispose();
 		});
+
+		test('a real protocol mismatch during recovery retains the transport for upgrading the server', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { client, transports } = createFactoryClient();
+			await completeHandshake(transports[0], client.connect());
+			transports[0].fireClose();
+			const replacement = await waitForTransport(transports, 1);
+			replacement.connectDeferred.complete();
+			const reconnect = await waitForRequest(replacement, 'reconnect');
+			replacement.fireMessage({ jsonrpc: '2.0', id: reconnect.id, error: { code: AhpErrorCodes.NotFound, message: 'host restarted' } });
+			const initialize = await waitForRequest(replacement, 'initialize');
+			const mismatch = {
+				code: AhpErrorCodes.UnsupportedProtocolVersion, message: 'version mismatch',
+				data: { supportedVersions: ['2.0.0'], _meta: { vscodeUpgradeMethod: '_vscodeUpgrade' } },
+			};
+			replacement.fireMessage({
+				jsonrpc: '2.0', id: initialize.id,
+				error: mismatch,
+			});
+			await flushMicrotasks();
+			const upgrade = client.triggerVscodeUpgrade('_vscodeUpgrade');
+			const request = await waitForRequest(replacement, '_vscodeUpgrade');
+			replacement.fireMessage({ jsonrpc: '2.0', id: request.id, result: { ok: true, upgradeStarted: true } });
+			const result = await raceTimeout(upgrade, 100);
+			assert.deepStrictEqual({ result, state: client.connectionState, transports: transports.length, errorData: client.connectionError?.data }, {
+				result: { ok: true, upgradeStarted: true }, state: AgentHostClientState.Incompatible, transports: 2,
+				errorData: mismatch.data,
+			});
+			client.dispose();
+		}));
+
+		test('a credential fetch interrupted by sleep cannot stop recovery before wake', async () => {
+			const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+			disposables.add(toDisposable(() => clock.restore()));
+			const suspend = disposables.add(new Emitter<void>());
+			const resume = disposables.add(new Emitter<void>());
+			const pending = new DeferredPromise<void>();
+			const resolving = new DeferredPromise<void>();
+			let resolutions = 0;
+			const { client, transports } = createFactoryClient(undefined, undefined, undefined, undefined, { hasHighLoad: () => false }, undefined, {
+				resolveInitialAuthentication: async () => {
+					if (++resolutions === 1) {
+						return undefined;
+					}
+					if (resolutions === 2) {
+						resolving.complete();
+						await pending.p;
+					}
+					return { resource: 'https://api.example.com', token: 'fresh-credential' };
+				},
+			}, { onDidSuspend: suspend.event, onDidResume: resume.event });
+			await completeHandshake(transports[0], client.connect());
+			transports[0].fireClose();
+			client.reconnectNow();
+			transports[1].connectDeferred.complete();
+			await flushMicrotasks();
+			const first = findRequest(transports[1], 'reconnect')!;
+			transports[1].fireMessage({ jsonrpc: '2.0', id: first.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+			await resolving.p;
+			suspend.fire();
+			await pending.error(new Error('identity request interrupted'));
+			await clock.tickAsync(600_000);
+			const whileAsleep = { resolutions, transports: transports.length, state: client.connectionState };
+			resume.fire();
+			await clock.tickAsync(2000);
+			const replacement = transports[2];
+			replacement.connectDeferred.complete();
+			await flushMicrotasks();
+			const reconnect = findRequest(replacement, 'reconnect')!;
+			replacement.fireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+			await flushMicrotasks();
+			const authenticate = findRequest(replacement, 'authenticate')!;
+			replacement.fireMessage({ jsonrpc: '2.0', id: authenticate.id, result: { authenticated: true } });
+			await flushMicrotasks();
+			assert.deepStrictEqual({ whileAsleep, state: client.connectionState }, {
+				whileAsleep: { resolutions: 2, transports: 2, state: AgentHostClientState.Reconnecting },
+				state: AgentHostClientState.Connected,
+			});
+			client.dispose();
+		});
+
+		for (const pendingRequest of ['reconnect', 'initialize', 'authenticate'] as const) {
+			test(`rearms the watchdog after sleep during an unanswered ${pendingRequest}`, async () => {
+				const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+				disposables.add(toDisposable(() => clock.restore()));
+				const suspend = disposables.add(new Emitter<void>());
+				const resume = disposables.add(new Emitter<void>());
+				let resolvingAuthentication = false;
+				const policy: IRemoteAgentHostReconnectPolicy = {
+					autoRestore: true, initialDelayMs: 10, maxDelayMs: 10, maxAttempts: 10, maxElapsedTimeMs: 60_000,
+				};
+				const { client, transports } = createFactoryClient(undefined, undefined, undefined, policy, { hasHighLoad: () => false }, undefined, {
+					resolveInitialAuthentication: async () => resolvingAuthentication ? { resource: 'https://api.example.com', token: 'fresh-credential' } : undefined,
+				}, { onDidSuspend: suspend.event, onDidResume: resume.event });
+				await completeHandshake(transports[0], client.connect());
+				transports[0].fireClose();
+				client.reconnectNow();
+				transports[1].connectDeferred.complete();
+				await flushMicrotasks();
+				const reconnect = findRequest(transports[1], 'reconnect')!;
+				if (pendingRequest === 'initialize') {
+					transports[1].fireMessage({ jsonrpc: '2.0', id: reconnect.id, error: { code: AhpErrorCodes.NotFound, message: 'host restarted' } });
+				} else if (pendingRequest === 'authenticate') {
+					resolvingAuthentication = true;
+					transports[1].fireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				}
+				await flushMicrotasks();
+				assert.ok(findRequest(transports[1], pendingRequest));
+				suspend.fire();
+				await clock.tickAsync(600_000);
+				const whileAsleep = { state: client.connectionState, transports: transports.length };
+				resume.fire();
+				await clock.tickAsync(25_010);
+				assert.deepStrictEqual({ whileAsleep, afterWake: { state: client.connectionState, transports: transports.length } }, {
+					whileAsleep: { state: AgentHostClientState.Reconnecting, transports: 2 },
+					afterWake: { state: AgentHostClientState.Reconnecting, transports: 3 },
+				});
+				resolvingAuthentication = false;
+				const replacement = transports[2];
+				replacement.connectDeferred.complete();
+				await flushMicrotasks();
+				const retry = findRequest(replacement, 'reconnect')!;
+				replacement.fireMessage({ jsonrpc: '2.0', id: retry.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				await flushMicrotasks();
+				const authenticate = findRequest(replacement, 'authenticate');
+				if (authenticate) {
+					replacement.fireMessage({ jsonrpc: '2.0', id: authenticate.id, result: { authenticated: true } });
+					await flushMicrotasks();
+				}
+				await waitForConnectedWithin(client, 100);
+				assert.strictEqual(client.connectionState, AgentHostClientState.Connected);
+				client.dispose();
+			});
+		}
 
 		test('failed attempts and immediate retries do not restart the recovery deadline', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const policy: IRemoteAgentHostReconnectPolicy = {
@@ -7668,7 +8849,52 @@ suite('AgentHostProtocolClient', () => {
 				client.dispose();
 				assert.deepStrictEqual({ afterFailure, final }, code === JsonRpcErrorCodes.InternalError
 					? { afterFailure: AgentHostClientState.Reconnecting, final: AgentHostClientState.Connected }
-					: { afterFailure: AgentHostClientState.Incompatible, final: AgentHostClientState.Incompatible });
+					: { afterFailure: AgentHostClientState.Closed, final: AgentHostClientState.Closed });
+			}));
+		}
+
+		for (const duringRecovery of [false, true]) {
+			test(`retries credential acquisition without reporting protocol incompatibility (recovery: ${duringRecovery})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				let resolutions = 0;
+				const { client, transports } = createFactoryClient(undefined, undefined, undefined, undefined, { hasHighLoad: () => false }, undefined, {
+					resolveInitialAuthentication: async () => {
+						if (++resolutions === (duringRecovery ? 2 : 1)) {
+							throw new Error('identity-token request failed');
+						}
+						return duringRecovery && resolutions === 1 ? undefined : { resource: 'https://api.example.com', token: 'fresh-credential' };
+					},
+				});
+				const states: AgentHostClientState[] = [];
+				disposables.add(client.onDidChangeConnectionState(state => states.push(state)));
+				if (duringRecovery) {
+					await completeHandshake(transports[0], client.connect());
+					transports[0].fireClose();
+				} else {
+					const connecting = assert.rejects(client.connect(), /identity-token request failed/);
+					transports[0].connectDeferred.complete();
+					const initialize = await waitForRequest(transports[0], 'initialize');
+					transports[0].fireMessage({ jsonrpc: '2.0', id: initialize.id, result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 1, snapshots: [] } });
+					await connecting;
+				}
+				const firstRetry = await waitForTransport(transports, 1);
+				firstRetry.connectDeferred.complete();
+				const firstReconnect = await waitForRequest(firstRetry, 'reconnect');
+				firstRetry.fireMessage({ jsonrpc: '2.0', id: firstReconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				const replacement = duringRecovery ? await waitForTransport(transports, 2) : firstRetry;
+				if (duringRecovery) {
+					replacement.connectDeferred.complete();
+					const reconnect = await waitForRequest(replacement, 'reconnect');
+					replacement.fireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				}
+				const authenticate = await waitForRequest(replacement, 'authenticate');
+				replacement.fireMessage({ jsonrpc: '2.0', id: authenticate.id, result: { authenticated: true } });
+				await waitForConnectedWithin(client);
+				assert.deepStrictEqual({ states, resolutions }, {
+					states: duringRecovery ? [AgentHostClientState.Connected, AgentHostClientState.Reconnecting, AgentHostClientState.Connected]
+						: [AgentHostClientState.Reconnecting, AgentHostClientState.Connected],
+					resolutions: duringRecovery ? 3 : 2,
+				});
+				client.dispose();
 			}));
 		}
 
@@ -7903,7 +9129,7 @@ suite('AgentHostProtocolClient', () => {
 			reconnectTransport.fireMessage({
 				jsonrpc: '2.0',
 				id: initialize.id,
-				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [] },
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: { [AgentHostPluginManagementCapability]: true } },
 			});
 			while (client.connectionState !== AgentHostClientState.Connected) {
 				await Promise.resolve();
@@ -7913,7 +9139,12 @@ suite('AgentHostProtocolClient', () => {
 			const listRequest = await waitForRequest(reconnectTransport, 'listSessions');
 			reconnectTransport.fireMessage({ jsonrpc: '2.0', id: listRequest.id, result: { items: [] } });
 			await listing;
+			const installation = client.installPlugin!('copilotcli', { source: 'sample@test' });
+			const installRequest = await waitForRequest(reconnectTransport, 'vscode/installPlugin');
+			reconnectTransport.fireMessage({ jsonrpc: '2.0', id: installRequest.id, result: null });
+			await installation;
 			assert.deepStrictEqual({
+				installation: installRequest.params,
 				state: client.connectionState,
 				transportCount: transports.length,
 				transportFailure: diagnostics.find(event => event.phase === 'transport.connect' && event.outcome === 'failed')?.error?.message,
@@ -7921,6 +9152,7 @@ suite('AgentHostProtocolClient', () => {
 				retrySucceeded: diagnostics.some(event => event.phase === 'reconnect.succeeded'),
 				firstRequestOperations: diagnostics.filter(event => event.phase === 'protocol.firstSessionRequest').map(event => event.connectionOperation),
 			}, {
+				installation: { provider: 'copilotcli', source: 'sample@test' },
 				state: AgentHostClientState.Connected,
 				transportCount: 2,
 				transportFailure: 'initial transport failed',
@@ -8166,7 +9398,7 @@ suite('AgentHostProtocolClient', () => {
 
 		suite('windowed state recovery', () => {
 			const channel = 'session-store://tenant/sessions/windowed?generation%3D2';
-			const flowControl = { clientReceive: agentHostStateReceiveLimits, hostReceive: { windowBytes: 64 * 1024, maximumFrameBytes: 1024 } };
+			const flowControl = { clientReceive: agentHostStateReceiveLimits, hostReceive: { windowBytes: 64 * 1024, maxFrameBytes: 1024 } };
 			const window = { channel, flowControl, recovery: 'snapshot' };
 			const offer = { channel, flowControl: { receive: agentHostStateReceiveLimits } };
 			const state: SessionState = {
@@ -8217,6 +9449,29 @@ suite('AgentHostProtocolClient', () => {
 					});
 				});
 			}
+
+			test('reconnect sends both frame limits and accepts legacy-only window recovery', async () => {
+				const { client, transports, subscription } = await fixture();
+				const { transport, request } = await beginRecovery(client, transports);
+				transport.fireWireMessage({
+					jsonrpc: '2.0', id: request.id,
+					result: {
+						type: ReconnectResultType.Replay, actions: [], missing: [],
+						windows: {
+							items: [{
+								channel, recovery: 'snapshot',
+								flowControl: JSON.parse('{"clientReceive":{"windowBytes":1048576,"maximumFrameBytes":16777216},"hostReceive":{"windowBytes":65536,"maximumFrameBytes":1024}}'),
+							}]
+						},
+					},
+				});
+				transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot: { resource: channel, state: { ...state, title: 'Legacy recovery' }, fromSeq: 8 } } });
+				await waitForConnectedWithin(client);
+				assert.deepStrictEqual({ offered: (request.params as { windows?: unknown }).windows, title: subscription.object.verifiedValue?.title }, {
+					offered: { items: [{ channel, flowControl: { receive: { windowBytes: 1048576, maxFrameBytes: 16777216, maximumFrameBytes: 16777216 } } }] },
+					title: 'Legacy recovery',
+				});
+			});
 
 			test('does not resend an optimistic action whose echo was missed before windowed snapshot recovery', async () => {
 				const { client, transports, subscription } = await fixture();
@@ -8390,7 +9645,7 @@ suite('AgentHostProtocolClient', () => {
 				clientId: client.clientId,
 				lastSeenServerSeq: 5,
 				subscriptions: [ROOT_STATE_URI],
-				_meta: { 'vscode.telemetryLevel': 'off', [AgentHostSessionUrisCapabilityMetaKey]: true, [AgentHostChatUrisCapabilityMetaKey]: true },
+				_meta: { 'vscode.telemetryLevel': 'off', [AgentHostSessionUrisCapabilityMetaKey]: true, [AgentHostChatUrisCapabilityMetaKey]: true, [AgentHostClientRecentFoldersCapabilityMetaKey]: true },
 			});
 			transport.fireMessage({
 				jsonrpc: '2.0', id: request.id,
@@ -8429,6 +9684,107 @@ suite('AgentHostProtocolClient', () => {
 				await flushMicrotasks();
 				assert.deepStrictEqual(findRootConfigValue(reconnectTransport.sentMessages, AgentHostWorkspaceTrustConfigKey), { enabled: true, trustedUris: [] });
 				client.dispose();
+			});
+		});
+
+		test('awaits deferred canonical workspace trust lookup before releasing queued requests on connect and reconnect', async function () {
+			this.timeout(10_000);
+			const authority = 'dev-container+2f55736572732f616c65782f7265706f';
+			const identity = `vscode-remote://${authority}`;
+			const folder = URI.from({ scheme: Schemas.vscodeRemote, authority, path: '/workspaces/repo' });
+			const transports: TestClientProtocolTransport[] = [];
+			let pendingTrust = new DeferredPromise<boolean>();
+			const trustService = new class extends TestWorkspaceTrustManagementService {
+				override getTrustedUris() { return []; }
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: await pendingTrust.p }; }
+			};
+			const client = disposables.add(new AgentHostProtocolClient(
+				identity,
+				() => {
+					const t = disposables.add(new TestClientProtocolTransport());
+					transports.push(t);
+					onDidCreateTransport.fire();
+					return t;
+				},
+				{
+					reconnectPolicy: immediateReconnectPolicy,
+					resourceUris: createEditorRemoteAgentHostResourceUriMapper(authority, agentHostAuthority(identity)),
+					workspaceTrustCandidates: { getUris: () => [folder] },
+				},
+				new NullLogService(),
+				createPermissionService(),
+				new TestConfigurationService(),
+				NullTelemetryService,
+				workspaceTrustEnablementService,
+				trustService,
+				createWorkspaceTrustServices().request,
+			));
+
+			// Initial connect: queue a session request while connecting; neither Connected nor the queued request may release until trust resolves.
+			let connectResolved = false;
+			const connectPromise = client.connect().then(() => { connectResolved = true; });
+			const initialListPromise = client.listSessions();
+			transports[0].connectDeferred.complete();
+			const initReq = await waitForRequest(transports[0], 'initialize');
+			transports[0].fireMessage({
+				jsonrpc: '2.0', id: initReq.id,
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 5, agents: [] },
+			});
+			await flushMicrotasks();
+			const beforeConnectTrust = {
+				connectResolved,
+				state: client.connectionState,
+				listSent: findRequest(transports[0], 'listSessions') !== undefined,
+			};
+
+			pendingTrust.complete(true);
+			await connectPromise;
+			const initialListReq = await waitForRequest(transports[0], 'listSessions');
+			transports[0].fireMessage({ jsonrpc: '2.0', id: initialListReq.id, result: { items: [] } });
+			await initialListPromise;
+			const connectTrustIndex = transports[0].sentMessages.indexOf(findRootConfigNotification(transports[0].sentMessages, AgentHostWorkspaceTrustConfigKey));
+			const connectListIndex = transports[0].sentMessages.indexOf(initialListReq);
+
+			// Reconnect: defer canonical trust again and queue a request while reconnecting.
+			pendingTrust = new DeferredPromise<boolean>();
+			transports[0].fireClose();
+			await waitForReconnecting(client);
+			const reconnectListPromise = client.listSessions();
+			const reconnectTransport = await waitForTransport(transports, 1);
+			reconnectTransport.connectDeferred.complete();
+			const reconnectReq = await waitForRequest(reconnectTransport, 'reconnect');
+			reconnectTransport.fireMessage({
+				jsonrpc: '2.0', id: reconnectReq.id,
+				result: { type: ReconnectResultType.Replay, actions: [], missing: [] },
+			});
+			await flushMicrotasks();
+			const beforeReconnectTrust = {
+				state: client.connectionState,
+				listSent: findRequest(reconnectTransport, 'listSessions') !== undefined,
+			};
+
+			pendingTrust.complete(true);
+			await waitForConnectedWithin(client);
+			const reconnectListReq = await waitForRequest(reconnectTransport, 'listSessions');
+			reconnectTransport.fireMessage({ jsonrpc: '2.0', id: reconnectListReq.id, result: { items: [] } });
+			await reconnectListPromise;
+			const reconnectTrustIndex = reconnectTransport.sentMessages.indexOf(findRootConfigNotification(reconnectTransport.sentMessages, AgentHostWorkspaceTrustConfigKey));
+			const reconnectListIndex = reconnectTransport.sentMessages.indexOf(reconnectListReq);
+
+			assert.deepStrictEqual({
+				beforeConnectTrust,
+				connectTrustValue: findRootConfigValue(transports[0].sentMessages, AgentHostWorkspaceTrustConfigKey),
+				connectTrustBeforeList: connectTrustIndex >= 0 && connectTrustIndex < connectListIndex,
+				beforeReconnectTrust,
+				reconnectTrustValue: findRootConfigValue(reconnectTransport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+				reconnectTrustBeforeList: reconnectTrustIndex >= 0 && reconnectTrustIndex < reconnectListIndex,
+			}, {
+				beforeConnectTrust: { connectResolved: false, state: AgentHostClientState.Connecting, listSent: false },
+				connectTrustValue: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString()] },
+				connectTrustBeforeList: true,
+				beforeReconnectTrust: { state: AgentHostClientState.Reconnecting, listSent: false },
+				reconnectTrustValue: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString()] },
+				reconnectTrustBeforeList: true,
 			});
 		});
 
@@ -8484,6 +9840,7 @@ suite('AgentHostProtocolClient', () => {
 			assert.deepStrictEqual((reconnect.params as { _meta?: Record<string, unknown> })._meta, {
 				[AgentHostSessionUrisCapabilityMetaKey]: true,
 				[AgentHostChatUrisCapabilityMetaKey]: true,
+				[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 				'vscode.telemetryLevel': 'all',
 				'vscode.clientMachineId': 'client-machine-id',
 				'vscode.clientDevDeviceId': 'client-dev-device-id',
@@ -8505,6 +9862,7 @@ suite('AgentHostProtocolClient', () => {
 				meta: {
 					[AgentHostSessionUrisCapabilityMetaKey]: true,
 					[AgentHostChatUrisCapabilityMetaKey]: true,
+					[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 					'vscode.telemetryLevel': 'all',
 					'vscode.clientMachineId': 'client-machine-id',
 					'vscode.clientDevDeviceId': 'client-dev-device-id',
@@ -8778,10 +10136,12 @@ suite('AgentHostProtocolClient', () => {
 				jsonrpc: '2.0', id: initialAnnotationsSubscribe.id,
 				result: { snapshot: { resource: annotationsUri.toString(), state: { annotations: [] }, fromSeq: 5 } },
 			});
-			const accountMeta = authenticationAccountMeta({ providerId: 'github', accountId: 'account' });
-			const authentication = client.authenticate({ resource: 'https://api.github.com', token: 'token', expiresIn: 3600, _meta: accountMeta });
+			const meta = { 'example.other': true };
+			const accountId = '["github","account",null]';
+			const authentication = client.authenticate({ resource: 'https://api.github.com', token: 'token', expiresIn: 3600, accountId, _meta: meta });
 			const initialAuthenticate = await waitForRequest(transports[0], 'authenticate');
-			assert.deepStrictEqual((initialAuthenticate.params as AuthenticateParams)._meta, accountMeta);
+			const initialParams = initialAuthenticate.params as AuthenticateParams;
+			assert.deepStrictEqual({ accountId: initialParams.accountId, _meta: initialParams._meta }, { accountId, _meta: meta });
 			transports[0].fireMessage({ jsonrpc: '2.0', id: initialAuthenticate.id, result: {} });
 			await authentication;
 			await flushMicrotasks();
@@ -8821,7 +10181,8 @@ suite('AgentHostProtocolClient', () => {
 			});
 
 			const restoredAuthenticate = await waitForRequestAt(reconnectTransport, 'authenticate', 0);
-			assert.deepStrictEqual((restoredAuthenticate.params as AuthenticateParams)._meta, accountMeta);
+			const restoredParams = restoredAuthenticate.params as AuthenticateParams;
+			assert.deepStrictEqual({ accountId: restoredParams.accountId, _meta: restoredParams._meta }, { accountId, _meta: meta });
 			const restoredExpiresIn = (restoredAuthenticate.params as { expiresIn?: number }).expiresIn;
 			assert.ok(restoredExpiresIn !== undefined && restoredExpiresIn > 0 && restoredExpiresIn <= 3600);
 			const managedSettings = reconnectTransport.sentMessages.find(message => hasKey(message, { method: true }) && message.method === 'setClientManagedSettingsPermissions');
@@ -10351,6 +11712,12 @@ suite('AgentHostProtocolClient', () => {
 				// Inject a no-load estimator: the shared LoadEstimator singleton
 				// installs a 1s interval that never drains under fake timers.
 				const { client, transports } = createFactoryClient(createPermissionService(), undefined, NullTelemetryService, undefined, { hasHighLoad: () => false });
+				const reasons: IConnectionDiagnosticEvent['closeReason'][] = [];
+				disposables.add(client.onDidConnectionDiagnostic(event => {
+					if (event.phase === 'transport.closed') {
+						reasons.push(event.closeReason);
+					}
+				}));
 				const connectPromise = client.connect();
 				await completeHandshake(transports[0], connectPromise);
 
@@ -10367,6 +11734,7 @@ suite('AgentHostProtocolClient', () => {
 				const err = await pending;
 				assert.ok(err instanceof ProtocolError);
 				assert.match((err as ProtocolError).message, /Connection appears dead/);
+				assert.deepStrictEqual(reasons, ['watchdog']);
 			});
 		});
 
