@@ -142,6 +142,7 @@ import { CopilotSandboxCertificate } from './copilotSandboxCertificate.js';
 import { readCopilotSessionMetadataEvents, toCopilotSessionMetadataEvent } from './copilotSessionMetadataEvents.js';
 import { deferCopilotSdkExecution, getDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
 import { readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSessionHistory.js';
+import { CopilotSessionSync } from './copilotSessionSync.js';
 import { mapSessionEvents } from './mapSessionEvents.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { addCopilotSandboxPath, createCopilotCliEnvironment, setLocalModelRequestHandlerEnvironment } from './copilotCliEnvironment.js';
@@ -1349,6 +1350,7 @@ class BackgroundWorkWatch extends Disposable {
  * Agent provider backed by the Copilot SDK {@link CopilotClient}.
  */
 export class CopilotAgent extends Disposable implements IAgent {
+	private readonly _sessionSync: CopilotSessionSync;
 	readonly id = COPILOT_CLI_AGENT_PROVIDER_ID;
 	readonly agentHostCapabilities = { workspaceConversion: true } as const;
 	protected readonly _now = Date.now;
@@ -1721,6 +1723,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		@IAgentHostClientCommandsRegistry private readonly _clientCommandsRegistry: IAgentHostClientCommandsRegistry,
 	) {
 		super();
+		this._sessionSync = new CopilotSessionSync(this._configurationService, this._sessionDataService, this._gitService, this._logService);
 		this._managedSettingsResolver = this._register(new CopilotManagedSettingsResolver(this._logService));
 		this._entraAuthentication = this._accountService.authentication;
 		if (this._entraAuthentication) {
@@ -7635,12 +7638,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
+	prepareSessionForEnvironmentPublication(session: URI, token: CancellationToken): Promise<void> {
+		return this._sessionSync.prepareForPublication(session, token);
+	}
+
 	/** Reserves an SDK id now and defers real session creation to the first send. */
 	private async _reserveChatBacking(chat: URI, context: IAgentChatContext, options: IAgentCreateChatOptions): Promise<IAgentCreateChatResult> {
 		const session = context.owner.get();
 		const sessionId = AgentSession.id(session);
 		this._logService.info(`[Copilot] Creating chat ${chat.toString()} with a deferred backing... ${options.model ? `model=${options.model.id}` : ''}`);
-		const sdkSessionId = generateUuid();
 		// No working directory means a workspace-less chat that runs in a stable scratch dir.
 		const isWorkspaceless = !options.workingDirectories?.length;
 		const workingDirectory = await this._resolveCreateWorkingDirectory(options, sessionId, isWorkspaceless);
@@ -7711,6 +7717,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// reported relative to the user's chosen folder.
 		const project = await (workingDirectory.scheme === Schemas.file ? projectFromCopilotContext({ cwd: workingDirectory.fsPath }, this._gitService) : Promise.resolve(undefined));
 
+		const sdkSessionId = reserved?.sdkSessionId ?? (
+			sessionStorage && isEqual(sessionStorage, session)
+				&& options.workingDirectories?.length === 1 && workingDirectory.scheme === Schemas.file
+				&& !options.isEphemeral && !options.isInlineChatSurface && !options.hasScopedEditSurface
+				&& !context.credentials && !this._credentialSources.has(chat.toString()) && !this._gitHubEndpointService.getEnterpriseHost()
+				&& await this._sessionSync.reserve(session)
+				? sessionId : generateUuid()
+		);
 		if (!reserved) {
 			this._resetSessionLifetime(sessionId);
 			this._provisionalSessions.set(reservationKey, {
@@ -7736,7 +7750,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			resolvedWorkingDirectory: workingDirectory,
 			provisional: true,
 			...(project ? { project } : {}),
-			...this._chatBackingResult(sessionId, { sdkSessionId: reserved?.sdkSessionId ?? sdkSessionId }),
+			...this._chatBackingResult(sessionId, { sdkSessionId }),
 		};
 	}
 
@@ -11899,6 +11913,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 						}
 					}
 				},
+				startSessionSync: (sdk, lifetime) => this._sessionSync.start(
+					identity.resource ?? owner.get(), sdk, lifetime,
+					() => isEqual(identity.resource, owner.get()) && owner.isDefaultChat?.() !== false,
+					owner.onDidChange,
+					!launchPlan.isEphemeral && !launchPlan.accountContext && !credentials && workspace?.kind === 'local' && !this._gitHubEndpointService.getEnterpriseHost(),
+				),
+				stopSessionSync: sdk => this._sessionSync.stop(sdk),
 				sessionLauncher: this._sessionLauncher,
 				sandboxCertificate: this._sandboxCertificate,
 				launchPlan: localModelProvider ? { ...launchPlan, localModelProvider } : launchPlan,

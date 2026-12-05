@@ -805,6 +805,8 @@ async function isPathWithinDirectory(filePath: string, directory: URI, resolveRe
  */
 export interface ICopilotAgentSessionOptions {
 	readonly onSessionEvent?: (event: SessionEvent) => void;
+	readonly startSessionSync?: (session: CopilotSession, lifetime: DisposableStore) => void;
+	readonly stopSessionSync?: (session: CopilotSession) => Promise<void>;
 	/** The chat's owner, read at each use: it can change while this runtime lives. */
 	readonly owner: IAgentChatOwnerRef;
 	readonly chatChannelUri: URI;
@@ -2421,6 +2423,8 @@ export class CopilotAgentSession extends Disposable {
 	 */
 	private _reasoningSummaryOmitted = false;
 	private readonly _onSessionEvent: ((event: SessionEvent) => void) | undefined;
+	private readonly _startSessionSync: ICopilotAgentSessionOptions['startSessionSync'];
+	private readonly _stopSessionSync: ICopilotAgentSessionOptions['stopSessionSync'];
 	private readonly _canvasByInstanceId = new Map<string, ICanvasProjectionEntry>();
 	/** In-flight user closes by canvas channel, so concurrent requests from several clients share one RPC. */
 	private readonly _canvasCloses = new Map<string, Promise<void>>();
@@ -2683,6 +2687,8 @@ export class CopilotAgentSession extends Disposable {
 			this._register(directRequestWaits(event => this._showLocalModelDirectRequestWait(event)));
 		}
 		this._onSessionEvent = options.onSessionEvent;
+		this._startSessionSync = options.startSessionSync;
+		this._stopSessionSync = options.stopSessionSync;
 		this._sandbox = this._register(this._instantiationService.createInstance(CopilotSessionSandbox, {
 			sessionId: this.sessionId,
 			ownerSession: this.launchOwner,
@@ -7458,6 +7464,7 @@ export class CopilotAgentSession extends Disposable {
 
 			let result: Awaited<ReturnType<CopilotSession['rpc']['metadata']['setWorkingDirectory']>>;
 			try {
+				await this._stopSessionSync?.(this._wrapper.session);
 				result = await this._wrapper.session.rpc.metadata.setWorkingDirectory({ workingDirectory: workingDirectory.fsPath });
 			} catch (sdkError) {
 				try {
@@ -8153,6 +8160,7 @@ export class CopilotAgentSession extends Disposable {
 		if (!this._canSendTurn(sendingTurn, abortToken)) {
 			return;
 		}
+		this._startSessionSync?.(this._wrapper.session, this._wrapperDisposables);
 		const traceContext = this._otelService.getSessionTraceContext(this.sessionId, this.resourceUri.toString());
 		const execution = await this._executeSdkOperation(() => this._otelService.withTraceContext(traceContext, () => {
 			stageRecorder?.mark('modelResponse');
