@@ -74,7 +74,8 @@ export function splitGlobAware(pattern: string, splitChar: string): string[] {
 	let inBrackets = false;
 
 	let curVal = '';
-	for (const char of pattern) {
+	for (let i = 0; i < pattern.length; i++) {
+		const char = pattern[i];
 		switch (char) {
 			case splitChar:
 				if (!inBraces && !inBrackets) {
@@ -85,13 +86,19 @@ export function splitGlobAware(pattern: string, splitChar: string): string[] {
 				}
 				break;
 			case '{':
-				inBraces = true;
+				// an opening brace only starts a brace group when a closing brace follows, otherwise it is a literal character
+				if (pattern.indexOf('}', i + 1) !== -1) {
+					inBraces = true;
+				}
 				break;
 			case '}':
 				inBraces = false;
 				break;
 			case '[':
-				inBrackets = true;
+				// an opening bracket only starts a character class when a closing bracket follows, otherwise it is a literal character
+				if (hasClosingBracket(pattern, i + 1)) {
+					inBrackets = true;
+				}
 				break;
 			case ']':
 				inBrackets = false;
@@ -107,6 +114,22 @@ export function splitGlobAware(pattern: string, splitChar: string): string[] {
 	}
 
 	return segments;
+}
+
+/**
+ * Determines whether a character class that starts at the opening bracket
+ * just before `start` is closed by a `]` again, mirroring how the parser
+ * treats a `]` as a literal only when it is the first character in the class.
+ */
+function hasClosingBracket(text: string, start: number): boolean {
+	let bracketValLength = 0;
+	for (let i = start; i < text.length; i++) {
+		if (text[i] === ']' && bracketValLength > 0) {
+			return true;
+		}
+		bracketValLength++;
+	}
+	return false;
 }
 
 function parseRegExp(pattern: string): string {
@@ -150,7 +173,8 @@ function parseRegExp(pattern: string): string {
 				let inBrackets = false;
 				let bracketVal = '';
 
-				for (const char of segment) {
+				for (let charIndex = 0; charIndex < segment.length; charIndex++) {
+					const char = segment[charIndex];
 
 					// Support brace expansion
 					if (char !== '}' && inBraces) {
@@ -189,14 +213,30 @@ function parseRegExp(pattern: string): string {
 
 					switch (char) {
 						case '{':
-							inBraces = true;
+							// an opening brace only starts a brace group when a closing brace follows, otherwise it is a literal character
+							if (segment.indexOf('}', charIndex + 1) !== -1) {
+								inBraces = true;
+							} else {
+								regEx += escapeRegExpCharacters(char);
+							}
 							continue;
 
 						case '[':
-							inBrackets = true;
+							// an opening bracket only starts a character class when a closing bracket follows, otherwise it is a literal character
+							if (hasClosingBracket(segment, charIndex + 1)) {
+								inBrackets = true;
+							} else {
+								regEx += escapeRegExpCharacters(char);
+							}
 							continue;
 
 						case '}': {
+							if (!inBraces) {
+								// a closing brace without opening brace is a literal character
+								regEx += escapeRegExpCharacters(char);
+								break;
+							}
+
 							const choices = splitGlobAware(braceVal, ',');
 
 							// Converts {foo,bar} => [foo|bar]
@@ -211,6 +251,12 @@ function parseRegExp(pattern: string): string {
 						}
 
 						case ']': {
+							if (!inBrackets) {
+								// a closing bracket without opening bracket is a literal character
+								regEx += escapeRegExpCharacters(char);
+								break;
+							}
+
 							regEx += ('[' + bracketVal + ']');
 
 							inBrackets = false;
