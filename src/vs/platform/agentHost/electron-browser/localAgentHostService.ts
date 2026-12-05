@@ -5,6 +5,7 @@
 
 import { DeferredPromise, disposableTimeout } from '../../../base/common/async.js';
 import type { CancellationToken } from '../../../base/common/cancellation.js';
+import type { IAgentDecisionsRequest, IAgentDecisionsResult } from '../common/agentDecisions.js';
 import { Emitter, Event, Relay } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals } from '../../../base/common/objects.js';
@@ -204,6 +205,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	private readonly _ahpLogger: AhpJsonlLogger | undefined;
 	private _protocolClient: AgentHostProtocolClient | undefined;
 	private _mcpAuthenticationHandler: ((request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>) | undefined;
+	private readonly _recentFoldersProviders = new Set<() => readonly URI[]>();
 	private _connectStarted = false;
 	private _didAcquireInitialMessagePort = false;
 	private _didConnectInitially = false;
@@ -327,6 +329,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 				{ clientId: this.clientId, clientInfo: this._clientInfo, reconnectPolicy: LOCAL_RECONNECT_POLICY },
 			));
 			this._register(this._protocolClient.registerMcpAuthenticationHandler(async request => this._mcpAuthenticationHandler?.(request) ?? false));
+			this._register(this._protocolClient.registerRecentFoldersProvider(() => [...this._recentFoldersProviders].flatMap(provider => provider())));
 			this._onDidAction.input = this._protocolClient.onDidAction;
 			this._onDidNotification.input = this._protocolClient.onDidNotification;
 			this._onMcpNotification.input = this._protocolClient.onMcpNotification;
@@ -523,6 +526,14 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		});
 	}
 
+	/** Registers recent folders even before the local protocol client is created. */
+	registerRecentFoldersProvider(provider: () => readonly URI[]): IDisposable {
+		this._recentFoldersProviders.add(provider);
+		return toDisposable(() => {
+			this._recentFoldersProviders.delete(provider);
+		});
+	}
+
 	listSessions(): Promise<IAgentSessionMetadata[]> {
 		this._startupTelemetry?.sessionListRequested();
 		if (!this._didStartInitialSessionList) {
@@ -591,6 +602,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 
 	answerShellAuthentication(chat: URI, requestId: string, answer: string | undefined): Promise<boolean> {
 		return this._requireClient().answerShellAuthentication(chat, requestId, answer);
+	}
+
+	askDecisions(request: IAgentDecisionsRequest, token: CancellationToken): Promise<IAgentDecisionsResult> {
+		return this._requireClient().askDecisions(request, token);
 	}
 
 	readonly sandboxCertificateInstallationSupported = constObservable(true);

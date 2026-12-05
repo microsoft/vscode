@@ -29,6 +29,12 @@ run_group_alone() {
 	INTEGRATION_SOLO_GROUPS+="$1 "
 }
 
+# Creates the file and succeeds only for the one caller that created it. mkdir can't do that: the mkdir
+# of Ubuntu 26.04 (uutils coreutils before 0.11) also succeeds when the folder already exists.
+create_once() { # <file>
+	(set -o noclobber; : > "$1") 2>/dev/null
+}
+
 # Runs one suite of a parallel lane and prints its output when it finishes.
 run_parallel_suite() { # <name> <title> <function> <state folder>
 	local name=$1 title=$2 fn=$3 state=$4
@@ -44,29 +50,26 @@ run_parallel_suite() { # <name> <title> <function> <state folder>
 	) > "$output" 2>&1
 	status=$?
 	set -e
-	until mkdir "$state/output-lock" 2>/dev/null; do sleep 0.1; done
+	until create_once "$state/output-lock"; do sleep 0.1; done
 	echo
 	echo "### $title ($((SECONDS - start))s)"
 	echo
 	cat "$output"
-	rmdir "$state/output-lock"
+	rm "$state/output-lock"
 	if [[ $status -ne 0 ]]; then
 		echo "$title|$status" >> "$state/failed"
 	fi
 }
 
-# Runs the groups of the queue one after another, until the queue is empty.
+# Runs each group, longest first, that no other lane claimed before it. Claiming a group creates a file
+# that stays until the run ends, so the lanes share no lock or counter that they would have to update.
 run_lane() { # <state folder> <groups, longest first...>
 	local state=$1
 	shift
 	local groups=("$@") index entry group name estimate title fn
-	while true; do
-		until mkdir "$state/queue-lock" 2>/dev/null; do sleep 0.1; done
-		index=$(cat "$state/next")
-		echo $((index + 1)) > "$state/next"
-		rmdir "$state/queue-lock"
-		if (( index >= ${#groups[@]} )); then
-			return 0
+	for ((index = 0; index < ${#groups[@]}; index++)); do
+		if ! create_once "$state/claimed-$index"; then
+			continue
 		fi
 		for entry in "${INTEGRATION_SUITES[@]}"; do
 			IFS='|' read -r group name estimate title fn <<< "$entry"
@@ -121,7 +124,6 @@ run_suites() {
 	# A short folder: macOS limits the IPC socket path inside each user data folder to 103 characters,
 	# which the default macOS $TMPDIR already uses most of.
 	state=$(mktemp -d /tmp/vscode-it.XXXXXX)
-	echo 0 > "$state/next"
 	echo
 	echo "Running ${#solo[@]} suites alone, then $((${#INTEGRATION_SUITES[@]} - ${#solo[@]})) suites in $lanes parallel lanes; each suite's output follows when it finishes."
 	for entry in "${solo[@]}"; do

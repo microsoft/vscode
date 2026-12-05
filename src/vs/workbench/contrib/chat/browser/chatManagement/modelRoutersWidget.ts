@@ -30,6 +30,7 @@ import { ModelRouterSwitching } from '../../../../../platform/agentHost/common/m
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../platform/agentHost/common/agent.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
@@ -339,6 +340,7 @@ export class ModelRoutersWidget extends Disposable {
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
+		@IDialogService private readonly dialogService: IDialogService,
 	) {
 		super();
 		this.viewModel = this._register(instantiationService.createInstance(ModelRoutersViewModel));
@@ -466,6 +468,8 @@ export class ModelRoutersWidget extends Disposable {
 		const query = this.searchInput.value.trim();
 		const routers = this.viewModel.search(query);
 		const isEmpty = routers.length === 0;
+		// A tree that is hidden can't keep the keyboard focus, as when the last router it lists is deleted.
+		const hidesFocus = isEmpty && DOM.isAncestorOfActiveElement(this.treeContainer);
 		this.emptyState.style.display = isEmpty ? '' : 'none';
 		this.treeContainer.style.display = isEmpty ? 'none' : '';
 		if (isEmpty) {
@@ -481,7 +485,9 @@ export class ModelRoutersWidget extends Disposable {
 			collapsed: query ? ObjectTreeElementCollapseState.Expanded : ObjectTreeElementCollapseState.PreserveOrExpanded,
 			children: item.routes.map((_route, index) => ({ element: { type: 'route', item, index } })),
 		})));
-		if (focusedControl && !this.routerRenderer.focusControl(focusedControl)) {
+		if (hidesFocus) {
+			this.searchInput.focus();
+		} else if (focusedControl && !this.routerRenderer.focusControl(focusedControl)) {
 			this.tree.domFocus();
 		}
 		if (this.size) {
@@ -533,7 +539,7 @@ export class ModelRoutersWidget extends Disposable {
 		this.searchInput.focus();
 	}
 
-	/** A router's menu: changing it here or in its file, then what the model router skill can do with it. A router without a file has none. */
+	/** A router's menu: changing it here or in its file, what the model router skill can do with it, then deleting it. A router without a file has none. */
 	private async showRouterMenu(item: IModelRouterItem, anchor: ReturnType<IContextMenuDelegate['getAnchor']>): Promise<void> {
 		if (!item.file) {
 			return;
@@ -556,12 +562,37 @@ export class ModelRoutersWidget extends Disposable {
 		if (canEdit) {
 			open.unshift(action('modelRouter.edit', localize('modelRouters.edit', "Edit..."), () => this.editRouter(item)));
 		}
-		const actions = Separator.join(open, withSkill);
+		// A router whose file has errors can be deleted too.
+		const remove = this.viewModel.canEdit(item) ? [action('modelRouter.delete', localize('modelRouters.delete', "Delete"), () => this.deleteRouter(item))] : [];
+		const actions = Separator.join(open, withSkill, remove);
 		this.contextMenuService.showContextMenu({
 			getAnchor: () => anchor,
 			getActions: () => actions,
 			onHide: () => disposeIfDisposable(actions),
 		});
+	}
+
+	/** Deletes a router's file once the user agrees. The row goes once the agent has read its folder again. */
+	private async deleteRouter(item: IModelRouterItem): Promise<void> {
+		if (!item.file) {
+			return;
+		}
+		const { confirmed } = await this.dialogService.confirm({
+			message: localize('modelRouters.deleteConfirm', "Are you sure you want to delete '{0}'?", item.name),
+			detail: localize('modelRouters.deleteDetail', "This action cannot be undone."),
+			primaryButton: localize('modelRouters.deleteButton', "Delete"),
+			type: 'warning',
+		});
+		if (!confirmed) {
+			return;
+		}
+		try {
+			await this.viewModel.deleteRouter(item);
+			// The row goes only once the agent has read its folder again.
+			status(localize('modelRouters.deleted', "Deleted {0}", item.name));
+		} catch (error) {
+			this.notificationService.error(localize('modelRouters.deleteFailed', "{0} could not be deleted. {1}", item.name, getErrorMessage(error)));
+		}
 	}
 
 	/** The row follows once the agent has read the file again. When the file cannot be written, the row goes back to what the file says. */

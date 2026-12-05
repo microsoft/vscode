@@ -62,14 +62,19 @@ export function getClientForwardingSetup(state: IClientForwardingSetupState): IC
 }
 
 /**
- * How a connection to an agent socket was served: forwarded to the client (`success` or `error`), to the agent the agent
- * host had (`fallback`), by an SSH agent without keys (`emptyAgent`), or closed (`noClient`), also when a session is
- * sandboxed (`sandboxed`).
+ * How a connection to an agent socket was served: forwarded to the client (`success`, `notFound` when the client has no
+ * such agent, or `error`), to the agent the agent host had (`fallback`), by an SSH agent without keys (`emptyAgent`), or
+ * closed (`noClient`), also when a session is sandboxed (`sandboxed`).
  */
-export type ClientForwardingSocketOutcome = 'success' | 'error' | 'fallback' | 'emptyAgent' | 'noClient' | 'sandboxed';
-export type ClientGitCredentialOutcome = 'credential' | 'none' | 'success' | 'error' | 'noClient' | 'sandboxed';
+export type ClientForwardingSocketOutcome = 'success' | 'notFound' | 'error' | 'fallback' | 'emptyAgent' | 'noClient' | 'sandboxed';
+/** `gitNotFound` when the client has no Git. */
+export type ClientGitCredentialOutcome = 'credential' | 'none' | 'success' | 'gitNotFound' | 'error' | 'noClient' | 'sandboxed';
 export type GitProtocolCategory = 'https' | 'http' | 'other' | 'none';
 export type GitHostCategory = 'github' | 'ghe' | 'azureDevOps' | 'gitlab' | 'bitbucket' | 'other' | 'none';
+
+const socketErrorCodes = ['ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'EACCES', 'EPERM', 'EPIPE', 'ETIMEDOUT', 'ENOTSOCK', 'EINVAL'] as const;
+/** The Node.js error code of a failed connection to a client's agent, like the Dev Containers extension's, else `other`. */
+export type ClientForwardingSocketErrorCategory = typeof socketErrorCodes[number] | 'other';
 
 interface IClientForwardingUse {
 	readonly service: ClientForwardingSocket | 'git-credential-helper';
@@ -77,6 +82,7 @@ interface IClientForwardingUse {
 	readonly outcome: ClientForwardingSocketOutcome | ClientGitCredentialOutcome;
 	readonly protocol?: GitProtocolCategory;
 	readonly hostCategory?: GitHostCategory;
+	readonly errorCategory?: ClientForwardingSocketErrorCategory;
 }
 
 type ClientForwardingSetupEvent = {
@@ -108,17 +114,19 @@ type ClientForwardingUseEvent = {
 	outcome: string;
 	protocol: string | undefined;
 	hostCategory: string | undefined;
+	errorCategory: string | undefined;
 };
 
 type ClientForwardingUseClassification = {
 	owner: 'chrmarti';
-	comment: 'Reports the first use per client connection of each forwarded service with a given operation, outcome, protocol and host category, like the Dev Containers extension\'s forwardingUse event. Like there, connections to the GPG agent and keyboxd while the agent host imports the client\'s GPG keys, once when the first client offering its GPG agent connects, are not counted, as importing connects to them.';
+	comment: 'Reports the first use per client connection of each forwarded service with a given operation, outcome, protocol, host category and error category, like the Dev Containers extension\'s forwardingUse event. Like there, connections to the GPG agent and keyboxd while the agent host imports the client\'s GPG keys, once when the first client offering its GPG agent connects, are not counted, as importing connects to them.';
 	clientId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The opaque AHP client identifier of the client serving the request, else of the newest connected client, to join with agentHost.forwardingSetup. Absent when no client is connected.' };
 	service: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Fixed id of the forwarded service a process of the agent host used: ssh-agent, gpg-agent, keyboxd or git-credential-helper.' };
 	operation: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Fixed operation: connect for agent sockets; get, store or erase for the Git credential helper.' };
-	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Fixed outcome. Sockets: success or error (connecting to the client\'s agent), fallback (the agent the agent host had), emptyAgent (an SSH agent without keys), noClient or sandboxed (not forwarded because a session is sandboxed). Git credentials: credential or none for gets, success for other operations, error, noClient or sandboxed.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Fixed outcome. Sockets: success, notFound (the client has no such agent) or error (connecting to the client\'s agent), fallback (the agent the agent host had), emptyAgent (an SSH agent without keys), noClient or sandboxed (not forwarded because a session is sandboxed). Git credentials: credential or none for gets, success for other operations, gitNotFound (the client has no Git), error, noClient or sandboxed.' };
 	protocol: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Protocol of a Git credential request: https, http, other or none.' };
 	hostCategory: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Fixed category of the host of a Git credential request: github, ghe, azureDevOps, gitlab, bitbucket, other or none.' };
+	errorCategory: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Why connecting to the client\'s agent failed, for the socket outcome error: one of the Node.js error codes ECONNREFUSED, ECONNRESET, ECONNABORTED, EACCES, EPERM, EPIPE, ETIMEDOUT, ENOTSOCK and EINVAL, else other. Never an error message or path.' };
 };
 
 /**
@@ -155,8 +163,8 @@ export class ClientForwardingTelemetry {
 		});
 	}
 
-	reportSocketUse(clientId: string | undefined, service: ClientForwardingSocket, outcome: ClientForwardingSocketOutcome): void {
-		this._reportUse(clientId, () => ({ service, operation: 'connect', outcome }));
+	reportSocketUse(clientId: string | undefined, service: ClientForwardingSocket, outcome: ClientForwardingSocketOutcome, errorCategory?: ClientForwardingSocketErrorCategory): void {
+		this._reportUse(clientId, () => ({ service, operation: 'connect', outcome, errorCategory }));
 	}
 
 	/** @param input The request Git sent the credential helper, of which only the protocol and host category are reported. */
@@ -169,8 +177,8 @@ export class ClientForwardingTelemetry {
 
 	private _reportUse(clientId: string | undefined, getUse: () => IClientForwardingUse): void {
 		this._report(() => {
-			const { service, operation, outcome, protocol, hostCategory } = getUse();
-			const key = JSON.stringify([clientId, service, operation, outcome, protocol, hostCategory]);
+			const { service, operation, outcome, protocol, hostCategory, errorCategory } = getUse();
+			const key = JSON.stringify([clientId, service, operation, outcome, protocol, hostCategory, errorCategory]);
 			if (this._uses.has(key)) {
 				return;
 			}
@@ -182,6 +190,7 @@ export class ClientForwardingTelemetry {
 				outcome,
 				protocol,
 				hostCategory,
+				errorCategory,
 			});
 		});
 	}
@@ -204,6 +213,36 @@ export function getGitCredentialOutcome(operation: ClientGitCredentialOperation,
 		return /^(password|credential)=./m.test(output) ? 'credential' : 'none';
 	}
 	return 'success';
+}
+
+/** The outcome of a connection to a client's agent that failed with `error`. */
+export function getSocketErrorOutcome(error: unknown): { readonly outcome: 'notFound' | 'error'; readonly errorCategory?: ClientForwardingSocketErrorCategory } {
+	const code = getErrorCode(error);
+	if (code === 'ENOENT') {
+		return { outcome: 'notFound' };
+	}
+	return { outcome: 'error', errorCategory: socketErrorCodes.find(category => category === code) ?? 'other' };
+}
+
+/** The outcome of a Git credential operation that failed on the client with `error`. */
+export function getGitCredentialErrorOutcome(error: unknown): 'gitNotFound' | 'error' {
+	return getErrorCode(error) === 'ENOENT' ? 'gitNotFound' : 'error';
+}
+
+/**
+ * The Node.js error code of an error. The client's errors reach the agent host as messages only, which name the code like
+ * Node.js's own do, e.g., `connect ECONNREFUSED 127.0.0.1:50123` or `ENOENT: no ssh-agent on this machine`.
+ */
+function getErrorCode(error: unknown): string | undefined {
+	if (!(error instanceof Error)) {
+		return undefined;
+	}
+	// A protocol error's code is a number.
+	const code = (error as NodeJS.ErrnoException).code;
+	if (typeof code === 'string') {
+		return code;
+	}
+	return /^(?:[a-z]+ )?(?<code>E[A-Z0-9_]+)(?=[:\s]|$)/.exec(error.message)?.groups?.code;
 }
 
 /** The protocol and host of a Git credential helper request, also from its `url`. */
