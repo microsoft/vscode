@@ -5,7 +5,9 @@
 
 import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { unmnemonicLabel } from '../../../../base/common/labels.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { isMacintosh } from '../../../../base/common/platform.js';
 import Severity from '../../../../base/common/severity.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
@@ -21,6 +23,7 @@ import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickin
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
+import { hasNativeContextMenu, MenuSettings } from '../../../../platform/window/common/window.js';
 import { ToggleSidebarVisibilityAction } from '../../../browser/actions/layoutActions.js';
 import { LayoutDensityMenu } from '../../../browser/actions/layoutDensityActions.js';
 import { ToggleAuxiliaryBarAction } from '../../../browser/parts/auxiliarybar/auxiliaryBarActions.js';
@@ -131,11 +134,27 @@ export class NamedLayoutsContribution extends Disposable implements IWorkbenchCo
 	private layoutControlTitle: string | undefined;
 	private readonly layoutEntries = this._register(new MutableDisposable<DisposableStore>());
 
+	/** Whether context menus, such as the menu of the layout control, are native, which escape the ampersands of their labels themselves. */
+	private nativeContextMenu: boolean;
+
 	constructor(
 		@INamedLayoutsService private readonly namedLayoutsService: INamedLayoutsService,
 		@IContextKeyService contextKeyService: IContextKeyService,
+		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
+
+		this.nativeContextMenu = hasNativeContextMenu(configurationService);
+		if (isMacintosh) {
+			// Like the context menu service, which switches between native and custom menus without a restart only on macOS
+			this._register(configurationService.onDidChangeConfiguration(e => {
+				const nativeContextMenu = hasNativeContextMenu(configurationService);
+				if (e.affectsConfiguration(MenuSettings.MenuStyle) && nativeContextMenu !== this.nativeContextMenu) {
+					this.nativeContextMenu = nativeContextMenu;
+					this.registerLayoutEntries();
+				}
+			}));
+		}
 
 		const activeNamedLayout = ActiveNamedLayoutContext.bindTo(contextKeyService);
 		const hasNamedLayouts = HasNamedLayoutsContext.bindTo(contextKeyService);
@@ -170,7 +189,8 @@ export class NamedLayoutsContribution extends Disposable implements IWorkbenchCo
 			const id = `workbench.action.switchToLayout.${layout.id}`;
 			store.add(CommandsRegistry.registerCommand(id, () => switchToLayout(this.namedLayoutsService, layout)));
 			store.add(MenuRegistry.appendMenuItem(NamedLayoutsMenu, {
-				command: { id, title: layout.name, toggled: ActiveNamedLayoutContext.isEqualTo(layout.id) },
+				// A custom menu takes an ampersand for a mnemonic, so that a layout named R&D would show as RD
+				command: { id, title: this.nativeContextMenu ? layout.name : unmnemonicLabel(layout.name), toggled: ActiveNamedLayoutContext.isEqualTo(layout.id) },
 				group: NamedLayoutsMenuGroup.Layouts,
 				order: index
 			}));

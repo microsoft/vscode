@@ -4,13 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Menu, unthemedMenuStyles } from '../../../../../base/browser/ui/menu/menu.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter } from '../../../../../base/common/event.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestCommandService } from '../../../../../editor/test/browser/editorTestServices.js';
 import { MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -63,6 +67,7 @@ suite('NamedLayoutsContribution', () => {
 		};
 
 		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(INamedLayoutsService, namedLayoutsService);
 		const commandService = new TestCommandService(instantiationService);
@@ -78,9 +83,20 @@ suite('NamedLayoutsContribution', () => {
 		/** The visible entries of a menu by group, as labels that mark checked entries and submenus. */
 		const menu = (id: MenuId) => getActions(id).map(actions => actions.map(toLabel));
 		const findAction = (id: MenuId, label: string) => getActions(id).flat().find(action => toLabel(action) === label) ?? assert.fail(`The menu has no entry ${label}.`);
+		const findCommand = (id: MenuId, commandId: string) => getActions(id).flat().find(action => action.id === commandId) ?? assert.fail(`The menu has no entry for ${commandId}.`);
 		const restore = () => store.add(instantiationService.createInstance(NamedLayoutsContribution));
 
-		return { menu, findAction, restore, changeLayouts };
+		return { menu, findAction, findCommand, restore, changeLayouts };
+	}
+
+	/** The label that a custom context menu shows for an entry. */
+	function customMenuLabel(action: MenuItemAction): string {
+		const host = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		const menu = new Menu(host, [action], {}, unthemedMenuStyles);
+		const label = host.querySelector('.action-label')?.textContent ?? '';
+		menu.dispose();
+		host.remove();
+		return label;
 	}
 
 	function toLabel(action: MenuItemAction | SubmenuItemAction): string {
@@ -151,6 +167,29 @@ suite('NamedLayoutsContribution', () => {
 				['New Layout...', 'Customize Layout...'],
 			],
 			withoutModernUI: ['Primary Side Bar (checked)', 'Secondary Side Bar', 'Panel'],
+		});
+	});
+
+	test('the layouts menu shows the names of the layouts as they are, also with an ampersand, which a custom context menu takes for a mnemonic', () => {
+		const researchLayout: INamedLayout = { id: 'research', name: 'R&D' };
+		const rdLayout: INamedLayout = { id: 'rd', name: 'RD' };
+		const entries = (configuration: Record<string, unknown>) => {
+			const window = createWindow(configuration);
+			const contribution = window.restore();
+			window.changeLayouts([defaultLayout, researchLayout, rdLayout]);
+			const actions = [researchLayout, rdLayout].map(layout => window.findCommand(NamedLayoutsMenu, `workbench.action.switchToLayout.${layout.id}`)).filter((action): action is MenuItemAction => action instanceof MenuItemAction);
+			const result = actions.map(action => ({ title: action.label, shown: customMenuLabel(action) }));
+			contribution.dispose();
+			return result;
+		};
+
+		assert.deepStrictEqual({
+			custom: entries({ window: { menuStyle: 'custom' } }).map(({ shown }) => shown),
+			native: entries({ window: { menuStyle: 'native', titleBarStyle: 'native' } }).map(({ title }) => title),
+		}, {
+			custom: ['R&D', 'RD'],
+			// A native context menu escapes the ampersands itself. On the web, context menus are always custom
+			native: isWeb ? ['R&&D', 'RD'] : ['R&D', 'RD'],
 		});
 	});
 });
