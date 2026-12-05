@@ -514,7 +514,6 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 						connectionAuthority: sanitized,
 						onDidChange: Event.map(connection.rootState.onDidChange, () => undefined),
 					},
-					undefined,
 				))
 				: undefined;
 			const pluginManagement = hasPlugins ? management : undefined;
