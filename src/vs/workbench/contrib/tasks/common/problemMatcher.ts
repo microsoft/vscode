@@ -248,6 +248,7 @@ export async function getResource(filename: string, matcher: ProblemMatcher, fil
 
 async function searchForFileLocation(filename: string, fsProvider: IFileSystemProvider, args: Config.SearchFileLocationArgs): Promise<URI | undefined> {
 	const exclusions = new Set(asArray(args.exclude || []).map(x => URI.file(x).path));
+	const pathSuffix = filename.startsWith('/') ? filename : `/${filename}`;
 	async function search(dir: URI): Promise<URI | undefined> {
 		if (exclusions.has(dir.path)) {
 			return undefined;
@@ -269,10 +270,10 @@ async function searchForFileLocation(filename: string, fsProvider: IFileSystemPr
 				 * `filename` can be "/subdir/name.ext". So, just comparing
 				 * `name` as `filename` is not sufficient. The workaround here
 				 * is to form the URI with `dir` and `name` and check if it ends
-				 * with the given `filename`.
+				 * with the given `filename` as whole path segments.
 				 */
 				const fullUri = URI.joinPath(dir, name);
-				if (fullUri.path.endsWith(filename)) {
+				if (fullUri.path.endsWith(pathSuffix)) {
 					return fullUri;
 				}
 			}
