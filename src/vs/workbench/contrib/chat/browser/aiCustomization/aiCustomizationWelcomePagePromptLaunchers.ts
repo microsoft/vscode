@@ -230,6 +230,10 @@ export class PromptLaunchersAICustomizationWelcomePage extends Disposable implem
 			this._register(DOM.addDisposableListener(submitBtn, 'click', e => { e.stopPropagation(); submit(); }));
 			this._register(DOM.addDisposableListener(this.inputElement, 'keydown', (e: KeyboardEvent) => {
 				if (e.key === 'Enter') {
+					if (e.isComposing || e.keyCode === 229) {
+						// Leave Enter to an IME that is still composing
+						return;
+					}
 					e.preventDefault();
 					submit();
 				}
