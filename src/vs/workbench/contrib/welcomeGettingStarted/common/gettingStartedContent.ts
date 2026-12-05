@@ -430,7 +430,7 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 				{
 					id: 'goToSymbol',
 					title: localize('gettingStarted.goToSymbol.title', "Navigate to symbols in a file"),
-					description: localize('gettingStarted.goToSymbol.description.interpolated', "The Go to Symbol command is useful for navigating between important landmarks in a document.\n{0}", Button(localize('openGoToSymbol', "Go to Symbol"), 'command:editor.action.goToSymbol')),
+					description: localize('gettingStarted.goToSymbol.description.interpolated', "The Go to Symbol command is useful for navigating between important landmarks in a document.\n{0}", Button(localize('openGoToSymbol', "Go to Symbol"), 'command:workbench.action.gotoSymbol')),
 					media: {
 						type: 'markdown', path: 'empty'
 					}
