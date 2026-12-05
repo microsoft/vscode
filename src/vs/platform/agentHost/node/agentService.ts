@@ -85,6 +85,7 @@ import { AgentHostAutomationService, enqueueAutomationConversation } from './age
 import { agentHostAutomationSessionOrigin, getAgentHostScheduledChat } from '../common/meta/agentHostAutomationsMeta.js';
 import { createAgentChatContext, createAgentChatCreationContext, inheritedChatFolders } from './agentChatContext.js';
 import { captureCredentialSource, parseCredentialPrincipal, type IAgentHostAuthenticationScope, type IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
+import { AgentDecisionsUnavailableError, ClientDecisionsConfigKeys, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../common/agentDecisions.js';
 import { AgentHostDebugLogsCollector, type IAgentHostDebugLogsEnvironment } from './agentHostDebugLogs.js';
 import { withAgentHostDebugLogsProgress } from '../common/meta/agentHostDebugLogsMeta.js';
 import { IAgentHostDatabase, IAgentHostDatabaseSessionOptions, type IAgentHostDatabaseCatalogSnapshotEntry, type IAgentHostDatabaseSessionsV2Exclusion } from './agentHostDatabase.js';
@@ -3174,6 +3175,15 @@ export class AgentService extends Disposable implements IAgentService {
 			return false;
 		}
 		return await this._providerService.getProviderForChat(URI.parse(owner), chat)?.answerShellAuthentication?.(chat, requestId, answer) ?? false;
+	}
+
+	askDecisions(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult> {
+		const agent = this._providerService.getProvider(COPILOT_CLI_AGENT_PROVIDER_ID);
+		if (!ClientDecisionsConfigKeys.some(key => this._configurationService.getRootValue(platformRootSchema, key) === true)
+			|| !agent?.askDecisions || this._isAgentDisabledOnHost(agent.id)) {
+			return Promise.reject(new AgentDecisionsUnavailableError({ kind: 'notEnabled' }));
+		}
+		return agent.askDecisions(request, credentials, token);
 	}
 
 	private _isArtifactToolsEnabled(): boolean {

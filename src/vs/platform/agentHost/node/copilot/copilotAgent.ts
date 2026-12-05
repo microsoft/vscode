@@ -81,7 +81,7 @@ import { type IAgentPluginInstallation, type IAgentTelemetryContext, type AgentC
 import { createModelRouterModelMeta, DecisionsApiFeatureFlag, MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, resolveModelRouter, summarizeModelRouterRoutes, userModelRouterFolder } from '../../common/modelRouter.js';
 import { UserModelRouterSource } from '../../common/modelRouterFiles.js';
 import { resolveModelRouterGuidance } from '../../common/modelRouterGuidance.js';
-import { AgentDecisionsUnavailableError, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
+import { AgentDecisionsUnavailableError, ClientDecisionsConfigKeys, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
 import { DecisionsGate } from '../../common/decisionsGate.js';
 import { DecisionsModelRouterPicker } from './copilotModelRouterPicker.js';
 import { ModelRouterDecisionModelConfigKey, ModelRouterEnabledConfigKey } from '../../common/modelRouterConfig.js';
@@ -2351,6 +2351,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._getPolicyHelper(),
 			this._isBrowserUseEnabled(),
 			this._isModelRouterEnabled(),
+			this._areClientDecisionsEnabled(),
 		);
 	}
 
@@ -4815,6 +4816,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	private _isModelRouterEnabled(): boolean {
 		return this._configurationService.getRootValue(platformRootSchema, ModelRouterEnabledConfigKey) === true;
+	}
+
+	private _areClientDecisionsEnabled(): boolean {
+		return ClientDecisionsConfigKeys.some(key => this._configurationService.getRootValue(platformRootSchema, key) === true);
 	}
 
 	/** Reads the user's routers while the setting is on, and republishes the model list as they change. */
