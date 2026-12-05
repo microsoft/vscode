@@ -146,12 +146,13 @@ test('allows shared fixture examples in each topic kind and checks their Markdow
 			[{ actions: 'baseUI/Buttons' }, '# Example\n\n<!-- design-example: actions -->\n<!-- design-example: actions -->'],
 			[{ actions: 'baseUI/Buttons' }, '# Example\n\n```\n<!-- design-example: actions -->\n```'],
 			[{ actions: 'baseUI/Buttons' }, '# Example\n\n    <!-- design-example: actions -->'],
-			[{ actions: 'baseUI/Buttons' }, '# Example\n\n\t<!-- design-example: actions -->']
+			[{ actions: 'baseUI/Buttons' }, '# Example\n\n\t<!-- design-example: actions -->'],
+			[{ actions: 'baseUI/Buttons' }, '# Example\n\n```\n``` not a close\n<!-- design-example: actions -->\n```']
 		] as const) {
 			await writeSpec(root, file, { title: 'Example', kind, examples }, body);
 			await assert.rejects(discoverDesignSpecs(root), /one matching Markdown design-example marker/);
 		}
-		for (const body of ['# Example\n\n    <!-- design-example: actions -->', '# Example\n\n\t<!-- design-example: actions -->']) {
+		for (const body of ['# Example\n\n    <!-- design-example: actions -->', '# Example\n\n\t<!-- design-example: actions -->', '# Example\n\n```\n``` not a close\n<!-- design-example: actions -->\n```  ']) {
 			await writeSpec(root, file, { title: 'Example', kind }, body);
 			assert.strictEqual((await discoverDesignSpecs(root)).find(spec => spec.path === file)?.examples, undefined);
 		}

@@ -190,13 +190,19 @@ async function sharedExamples(root: string, value: unknown, file: string): Promi
 	let comment = false;
 	// Markdown blocks indented by four or more columns are code, so only 0-3 spaces can open a fence, comment, or marker.
 	for (const line of source.split(/\r?\n/)) {
-		const delimiter = !comment && /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+		const delimiter = !comment && /^ {0,3}(?<run>`{3,}|~{3,})(?<rest>.*)$/.exec(line)?.groups;
 		if (delimiter) {
 			if (!fence) {
-				fence = delimiter;
-			} else if (delimiter[0] === fence[0] && delimiter.length >= fence.length) {
-				fence = '';
+				fence = delimiter.run;
+				continue;
 			}
+			// A closing fence may only be followed by whitespace; anything else is a line inside the block.
+			if (delimiter.run[0] === fence[0] && delimiter.run.length >= fence.length && !delimiter.rest.trim()) {
+				fence = '';
+				continue;
+			}
+		}
+		if (fence) {
 			continue;
 		}
 		if (!fence && !comment && /^ {0,3}<a\s+(?:id|name)=/i.test(line)) {
