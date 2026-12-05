@@ -18,8 +18,10 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileChangesEvent, FileChangeType, IFileContent, IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -317,6 +319,45 @@ suite('Media Preview - ImagePreviewEditor', () => {
 		assert.deepStrictEqual({ focusedOutside, focusedInToolbar: getFocused() }, {
 			focusedOutside: 'outside',
 			focusedInToolbar: 'Open in Text Editor',
+		});
+	});
+
+	test('logs the zoom toolbar experiment trigger once an image shows, unless the user configured the toolbar', async () => {
+		const showImage = async (configurationService: TestConfigurationService) => {
+			const disposables = store.add(new DisposableStore());
+			const instantiationService = workbenchInstantiationService(undefined, disposables);
+			instantiationService.stub(IClipboardService, new TestClipboardService());
+			instantiationService.stub(IWebWorkerService, new class extends mock<IWebWorkerService>() { }());
+			instantiationService.stub(IConfigurationService, configurationService);
+			const telemetryService = new TestExperimentTriggerTelemetryService();
+			instantiationService.stub(ITelemetryService, telemetryService);
+
+			const image = URI.file('/images/small.png');
+			const content = createPng(40, 20);
+			const fileService = instantiationService.get(IFileService);
+			fileService.readFile = async resource => ({ resource, value: content, size: content.byteLength } as IFileContent);
+
+			const container = $('div');
+			mainWindow.document.body.appendChild(container);
+			disposables.add({ dispose: () => container.remove() });
+
+			const editor = disposables.add(instantiationService.createInstance(ImagePreviewEditor, new TestEditorGroupView(1)));
+			editor.create(container);
+			const triggersBeforeImage = [...telemetryService.triggers];
+			const input = disposables.add(instantiationService.createInstance(ImagePreviewEditorInput, image, undefined));
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			return { beforeImage: triggersBeforeImage, afterImage: telemetryService.triggers };
+		};
+
+		const treatmentName = `config.${IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING}`;
+		assert.deepStrictEqual({
+			control: await showImage(new TestExperimentConfigurationService({ [IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING]: false })),
+			treatment: await showImage(new TestExperimentConfigurationService({ [IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING]: true })),
+			configured: await showImage(new TestExperimentConfigurationService({}, { [IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING]: true })),
+		}, {
+			control: { beforeImage: [], afterImage: [treatmentName] },
+			treatment: { beforeImage: [], afterImage: [treatmentName] },
+			configured: { beforeImage: [], afterImage: [] },
 		});
 	});
 

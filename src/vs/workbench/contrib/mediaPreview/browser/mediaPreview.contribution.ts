@@ -48,8 +48,10 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		[IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING]: {
 			type: 'boolean',
 			default: false,
-			// The Agents window has no status bar, which otherwise shows and changes the zoom
+			// The Agents window has no status bar, which otherwise shows and changes the zoom. An assigned
+			// experiment value overrides this default there too, so experiments should target editor windows.
 			agentsWindow: { default: true },
+			experiment: { mode: 'auto' },
 			markdownDescription: localize('mediaPreview.image.zoomToolbar.enabled', "Show a toolbar to zoom images in, out and to fit while hovering over an image preview."),
 		},
 	}

@@ -21,6 +21,7 @@ import { FileChangesEvent, FileChangeType, IFileContent, IFileService } from '..
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -129,7 +130,13 @@ export class ImagePreviewEditor extends EditorPane implements IImageViewerEditor
 				container.appendChild(toolbar.element);
 			}
 		}));
-		this._register(this.onDidChangeImageInfo(() => container.classList.toggle('has-image', viewer.hasImage)));
+		this._register(this.onDidChangeImageInfo(() => {
+			container.classList.toggle('has-image', viewer.hasImage);
+			// The zoom toolbar is only available while an image shows, in every experiment arm alike
+			if (viewer.hasImage) {
+				logUnconfiguredSettingExperimentTrigger(this.telemetryService, this._configurationService, IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING);
+			}
+		}));
 	}
 
 	override async setInput(input: ImagePreviewEditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
