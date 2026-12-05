@@ -168,5 +168,29 @@ describe('flowchartAst', () => {
 		assert.equal(chainedDoc.edges[0].isChained, true);
 		assert.deepEqual(removeEdge(chainedDoc, 0), []);
 		assert.deepEqual(removeNode(chainedDoc, 'B'), []);
+		assert.deepEqual(retargetEdge(chainedDoc, 0, 'D'), []);
+		assert.deepEqual(retargetEdgeSource(chainedDoc, 1, 'D'), []);
+	});
+
+	it('handles no-space arrows, last-declaration-wins labels, and declines unsupported/ambiguous syntax', () => {
+		const compact = 'flowchart LR\n  my-a-->my-b\n';
+		const compactDoc = parseFlowchart(compact);
+		assert.ok(compactDoc);
+		assert.deepEqual(
+			compactDoc.edges.map(e => ({ from: e.fromId, op: e.operator, to: e.toId })),
+			[{ from: 'my-a', op: '-->', to: 'my-b' }],
+		);
+
+		const relabeled = 'flowchart LR\n  A[Old] --> B\n  A[Current]\n';
+		const relabeledDoc = parseFlowchart(relabeled)!;
+		assert.equal(relabeledDoc.nodes.get('A')?.label, 'Current');
+		assert.equal(
+			applyStringEdits(relabeled, editNodeLabel(relabeledDoc, 'A', 'Updated')),
+			'flowchart LR\n  A[Old] --> B\n  A[Updated]\n',
+		);
+
+		assert.equal(parseFlowchart('flowchart LR\n  A --> B; C --> D\n'), undefined);
+		assert.equal(parseFlowchart('flowchart LR\n  A --> B & C\n'), undefined);
+		assert.equal(parseFlowchart('flowchart LR\n  A --> B\n  linkStyle 0 stroke:red\n'), undefined);
 	});
 });

@@ -93,12 +93,18 @@ export function mountMermaidEditor(options: MermaidEditorMountOptions): MermaidE
 	let disposed = false;
 
 	const interactive = new InteractiveFlowchartController({
-		applyEdits: edits => client.applyStringEdits(edits),
+		applyEdits: edits => {
+			// Guard against stale SVG controls writing offsets computed from an older source snapshot.
+			if (typeof lastSource !== 'string' || client.getContent() !== lastSource || client.getReadOnly()) {
+				return;
+			}
+			client.applyStringEdits(edits);
+		},
 		isReadOnly: () => client.getReadOnly(),
 	});
 
 	const syncInteractive = () => {
-		if (!extensionConfig.interactiveEditing || client.getReadOnly() || !lastDiagram || typeof lastSource !== 'string' || lastDiagram.querySelector('.mermaid-error')) {
+		if (!extensionConfig.interactiveEditing || client.getReadOnly() || !lastDiagram || typeof lastSource !== 'string' || client.getContent() !== lastSource || lastDiagram.querySelector('.mermaid-error')) {
 			interactive.detach();
 			return;
 		}
@@ -147,12 +153,21 @@ export function mountMermaidEditor(options: MermaidEditorMountOptions): MermaidE
 		root.replaceChildren(diagram);
 		root.setAttribute('aria-busy', 'false');
 		reportSize();
-		lastDiagram = diagram;
-		lastSource = typeof content === 'string' ? content : undefined;
+		if (typeof content === 'string' && client.getContent() === content) {
+			lastDiagram = diagram;
+			lastSource = content;
+		} else {
+			lastDiagram = undefined;
+			lastSource = undefined;
+		}
 		syncInteractive();
 	};
 
 	const contentListener = client.onDidChangeContent(event => {
+		// Invalidate interactive controls synchronously so stale SVG offsets cannot write against newer source.
+		lastDiagram = undefined;
+		lastSource = undefined;
+		interactive.detach();
 		if (event?.force) {
 			// Frame was reused for a newly bound logical editor whose contentHeight is unset; re-report height.
 			reportedHeight = undefined;

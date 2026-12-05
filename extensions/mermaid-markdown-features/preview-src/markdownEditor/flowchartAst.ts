@@ -81,7 +81,43 @@ export interface FlowchartDocument {
 
 const HEADER_RE = /^\s*(?:flowchart|graph)(?:\s+(TB|TD|BT|RL|LR))?\s*(?:%%.*)?$/;
 
-const SKIP_LINE_RE = /^\s*(?:$|%%|subgraph\b|end\b|direction\b|classDef\b|class\b|style\b|linkStyle\b|click\b|accTitle\b|accDescr\b)/;
+const SKIP_LINE_RE = /^\s*(?:$|%%|subgraph\b|end\b|direction\b|classDef\b|class\b|style\b|click\b|accTitle\b|accDescr\b)/;
+
+/** Positional `linkStyle` directives depend on numeric edge indices; decline interactive editing to avoid breaking them. */
+const UNSUPPORTED_DIRECTIVE_RE = /^\s*linkStyle\b/;
+
+/** Standard arrow/link operators ordered longest-first (plain strings, avoiding regex literals with HTML comment markers). */
+const EDGE_OPERATORS: readonly string[] = [
+	'<-->',
+	'<==>',
+	'<-.->',
+	'-.->',
+	'-.-',
+	'===>',
+	'==>',
+	'===',
+	'--->',
+	'-->',
+	'---',
+	'--o',
+	'--x',
+	'o--o',
+	'x--x',
+	'~~~',
+];
+
+/** Hyphen-led operators that terminate a preceding node ID even without whitespace (e.g. `A-->B`). */
+const HYPHEN_EDGE_PREFIXES: readonly string[] = [
+	'-.->',
+	'-.-',
+	'--->',
+	'-->',
+	'---',
+	'--o',
+	'--x',
+	'-. ',
+	'-- ',
+];
 
 /** Shape delimiter pairs ordered longest-first so `([` matches before `(`. */
 const SHAPE_DELIMITERS: readonly (readonly [string, string])[] = [
@@ -163,6 +199,9 @@ export function parseFlowchart(source: string): FlowchartDocument | undefined {
 		const line = source.slice(lineStart, lineEnd);
 		offset = nextOffset;
 
+		if (UNSUPPORTED_DIRECTIVE_RE.test(line)) {
+			return undefined;
+		}
 		if (SKIP_LINE_RE.test(line)) {
 			continue;
 		}
@@ -176,12 +215,15 @@ export function parseFlowchart(source: string): FlowchartDocument | undefined {
 		const effectiveEnd = findCommentStart(source, lineStart, lineEnd);
 		const lineSpan: SourceSpan = { offset: lineStart, length: nextOffset - lineStart };
 
-		parseStatement(source, lineStart, effectiveEnd, lineSpan, recordNode, edges);
+		if (!parseStatement(source, lineStart, effectiveEnd, lineSpan, recordNode, edges)) {
+			return undefined;
+		}
 	}
 
 	const nodes = new Map<string, FlowchartNodeAst>();
 	for (const [id, declarations] of nodeDecls) {
-		const withLabel = declarations.find(d => d.labelSpan !== undefined);
+		// Mermaid displays the last labeled declaration for a node.
+		const withLabel = findLast(declarations, d => d.labelSpan !== undefined);
 		nodes.set(id, {
 			id,
 			label: withLabel ? withLabel.label : id,
@@ -221,42 +263,46 @@ function parseStatement(
 	lineSpan: SourceSpan,
 	recordNode: (decl: FlowchartNodeDecl) => void,
 	edges: FlowchartEdgeAst[],
-): void {
+): boolean {
 	let pos = skipSpaces(source, start, end);
 	if (pos >= end) {
-		return;
+		return true;
 	}
 
 	const firstNode = readNodeDecl(source, pos, end);
 	if (!firstNode) {
-		return;
+		return false;
 	}
 	recordNode(firstNode.decl);
 	pos = firstNode.nextPos;
 
 	const lineEdges: FlowchartEdgeAst[] = [];
 	let currentFrom = firstNode.decl;
-	let hasAmpersand = false;
 
 	while (pos < end) {
 		pos = skipSpaces(source, pos, end);
-		if (pos >= end || source[pos] === ';') {
+		if (pos >= end) {
 			break;
 		}
+		if (source[pos] === ';') {
+			// Allow a single trailing semicolon, but decline multi-statement lines (`A --> B; C --> D`).
+			const afterSemi = skipSpaces(source, pos + 1, end);
+			return afterSemi >= end && finishLineEdges(lineEdges, edges);
+		}
 		if (source[pos] === '&') {
-			hasAmpersand = true;
-			break;
+			// Fan-out syntax (`A --> B & C`) is not expanded; decline interactive binding for the diagram.
+			return false;
 		}
 
 		const edgeOp = readEdgeOperator(source, pos, end);
 		if (!edgeOp) {
-			break;
+			return false;
 		}
 		pos = skipSpaces(source, edgeOp.nextPos, end);
 
 		const targetNode = readNodeDecl(source, pos, end);
 		if (!targetNode) {
-			break;
+			return false;
 		}
 		recordNode(targetNode.decl);
 		pos = targetNode.nextPos;
@@ -284,10 +330,15 @@ function parseStatement(
 		currentFrom = targetNode.decl;
 	}
 
-	const isChained = lineEdges.length > 1 || hasAmpersand;
+	return finishLineEdges(lineEdges, edges);
+}
+
+function finishLineEdges(lineEdges: readonly FlowchartEdgeAst[], edges: FlowchartEdgeAst[]): boolean {
+	const isChained = lineEdges.length > 1;
 	for (const edge of lineEdges) {
 		edges.push(isChained ? { ...edge, isChained: true } : edge);
 	}
+	return true;
 }
 
 function readNodeDecl(source: string, start: number, end: number): { decl: FlowchartNodeDecl; nextPos: number } | undefined {
@@ -296,6 +347,9 @@ function readNodeDecl(source: string, start: number, end: number): { decl: Flowc
 		return undefined;
 	}
 	while (pos < end && isNodeIdChar(source[pos])) {
+		if (source[pos] === '-' && startsWithHyphenEdgeOperator(source, pos, end)) {
+			break;
+		}
 		pos++;
 	}
 	const idSpan: SourceSpan = { offset: start, length: pos - start };
@@ -365,37 +419,42 @@ interface ParsedEdgeOp {
 function readEdgeOperator(source: string, start: number, end: number): ParsedEdgeOp | undefined {
 	const slice = source.slice(start, end);
 
-	// 1. Inline label forms: `-- text -->`, `-. text .->`, `== text ==>`, `-- text ---`
-	const inlinePatterns: readonly { re: RegExp; canonicalOp: EdgeOperator }[] = [
-		{ re: /^--\s+(.+?)\s+(-->)/, canonicalOp: '-->' },
-		{ re: /^--\s+(.+?)\s+(---)/, canonicalOp: '---' },
-		{ re: /^-\.\s+(.+?)\s+(\.->)/, canonicalOp: '-.->' },
-		{ re: /^==\s+(.+?)\s+(==>)/, canonicalOp: '==>' },
+	// 1. Inline label forms: `-- text -->`, `-- text ---`, `-. text .->`, `== text ==>`
+	const inlineForms: readonly { open: string; close: string; canonicalOp: EdgeOperator }[] = [
+		{ open: '-- ', close: ' -->', canonicalOp: '-->' },
+		{ open: '-- ', close: ' ---', canonicalOp: '---' },
+		{ open: '-. ', close: ' .->', canonicalOp: '-.->' },
+		{ open: '== ', close: ' ==>', canonicalOp: '==>' },
 	];
-	for (const { re, canonicalOp } of inlinePatterns) {
-		const m = re.exec(slice);
-		if (m) {
-			const fullLen = m[0].length;
-			const labelText = m[1];
-			const labelRelOffset = m[0].indexOf(labelText);
-			return {
-				operator: canonicalOp,
-				operatorSpan: { offset: start, length: fullLen },
-				labelStyle: 'inline',
-				labelSpan: { offset: start + labelRelOffset, length: labelText.length },
-				labelContainerSpan: { offset: start, length: fullLen },
-				label: unquote(labelText),
-				nextPos: start + fullLen,
-			};
+	for (const { open, close, canonicalOp } of inlineForms) {
+		if (!slice.startsWith(open)) {
+			continue;
+		}
+		const closeIdx = slice.indexOf(close, open.length);
+		if (closeIdx > open.length) {
+			const raw = slice.slice(open.length, closeIdx);
+			const trimmed = raw.trim();
+			if (trimmed.length > 0) {
+				const leadWs = raw.indexOf(trimmed);
+				const fullLen = closeIdx + close.length;
+				return {
+					operator: canonicalOp,
+					operatorSpan: { offset: start, length: fullLen },
+					labelStyle: 'inline',
+					labelSpan: { offset: start + open.length + leadWs, length: trimmed.length },
+					labelContainerSpan: { offset: start, length: fullLen },
+					label: unquote(trimmed),
+					nextPos: start + fullLen,
+				};
+			}
 		}
 	}
 
 	// 2. Standard arrow/link operators, longest first.
-	const opMatch = /^(<-->|<==>|<-.->|-\.->|-\.-|===>|==>|===|--->|-->|---|--o|--x|o--o|x--x|~~~)/.exec(slice);
-	if (!opMatch) {
+	const opText = EDGE_OPERATORS.find(op => slice.startsWith(op));
+	if (!opText) {
 		return undefined;
 	}
-	const opText = opMatch[1];
 	const operatorSpan: SourceSpan = { offset: start, length: opText.length };
 	const pos = start + opText.length;
 
@@ -426,7 +485,8 @@ function readEdgeOperator(source: string, start: number, end: number): ParsedEdg
 
 /**
  * Generates minimal edits to update a node's display label.
- * If the node already has a shape declaration (`A[Old]`), replaces its label in place.
+ * If the node already has a shape declaration (`A[Old]`), replaces its last labeled declaration in place
+ * (matching Mermaid's last-declaration-wins rendering).
  * If it is a bare node (`A`), turns its first occurrence into `A[New Label]`.
  */
 export function editNodeLabel(doc: FlowchartDocument, nodeId: string, newLabel: string): readonly StringEdit[] {
@@ -436,7 +496,7 @@ export function editNodeLabel(doc: FlowchartDocument, nodeId: string, newLabel: 
 	}
 
 	const formatted = formatNodeLabel(newLabel);
-	const withShape = node.declarations.find(d => d.rawLabelSpan !== undefined);
+	const withShape = findLast(node.declarations, d => d.rawLabelSpan !== undefined);
 	if (withShape?.rawLabelSpan) {
 		return [{
 			offset: withShape.rawLabelSpan.offset,
@@ -508,12 +568,13 @@ export function editEdgeLabel(doc: FlowchartDocument, edgeIndex: number, newLabe
 
 /**
  * Retargets an existing edge's destination node in place.
+ * Refuses chained edges (`A --> B --> C`) so retargeting one edge cannot mutate an adjacent edge.
  * Preserves the old target node as a standalone declaration right before the edge if removing
  * it from this edge would drop the node or its only shape/label declaration.
  */
 export function retargetEdge(doc: FlowchartDocument, edgeIndex: number, newTargetId: string): readonly StringEdit[] {
 	const edge = doc.edges[edgeIndex];
-	if (!edge || edge.toId === newTargetId) {
+	if (!edge || edge.isChained || edge.toId === newTargetId) {
 		return [];
 	}
 
@@ -522,12 +583,13 @@ export function retargetEdge(doc: FlowchartDocument, edgeIndex: number, newTarge
 
 /**
  * Retargets an existing edge's source node in place.
+ * Refuses chained edges (`A --> B --> C`) so retargeting one edge cannot mutate an adjacent edge.
  * Preserves the old source node as a standalone declaration right before the edge if removing
  * it from this edge would drop the node or its only shape/label declaration.
  */
 export function retargetEdgeSource(doc: FlowchartDocument, edgeIndex: number, newSourceId: string): readonly StringEdit[] {
 	const edge = doc.edges[edgeIndex];
-	if (!edge || edge.fromId === newSourceId) {
+	if (!edge || edge.isChained || edge.fromId === newSourceId) {
 		return [];
 	}
 
@@ -861,6 +923,20 @@ function isNodeIdStart(ch: string): boolean {
 
 function isNodeIdChar(ch: string): boolean {
 	return /[A-Za-z0-9_.-]/.test(ch);
+}
+
+function startsWithHyphenEdgeOperator(source: string, pos: number, end: number): boolean {
+	const remaining = source.slice(pos, end);
+	return HYPHEN_EDGE_PREFIXES.some(prefix => remaining.startsWith(prefix));
+}
+
+function findLast<T>(items: readonly T[], predicate: (item: T) => boolean): T | undefined {
+	for (let i = items.length - 1; i >= 0; i--) {
+		if (predicate(items[i])) {
+			return items[i];
+		}
+	}
+	return undefined;
 }
 
 function findClosingDelimiter(source: string, start: number, end: number, close: string): number {

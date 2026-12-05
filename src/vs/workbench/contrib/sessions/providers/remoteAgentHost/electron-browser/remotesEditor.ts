@@ -29,7 +29,7 @@ import { RemotesModel } from '../browser/remotesModel.js';
 import { RemotesWidget } from '../browser/remotesWidget.js';
 import { ThisComputerSection } from './thisComputerSection.js';
 import { SegmentedThisComputerSection } from './segmentedThisComputerSection.js';
-import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING, REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING } from '../../../common/chatConstants.js';
+import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING } from '../../../common/chatConstants.js';
 
 export const RemotesEditorFocusedContext = new RawContextKey<boolean>('remotesEditorFocused', false);
 
@@ -59,7 +59,7 @@ export class RemotesEditor extends EditorPane {
 	) {
 		super(RemotesEditor.ID, group, telemetryService, themeService, storageService);
 		this._register(configurationService.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration(RemoteAgentHostsEnabledSettingId) || event.affectsConfiguration('chat.disableAIFeatures') || event.affectsConfiguration(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING) || event.affectsConfiguration(ENVIRONMENT_PICKER_SETTING) || event.affectsConfiguration(REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING) || event.affectsConfiguration(REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING)) {
+			if (event.affectsConfiguration(RemoteAgentHostsEnabledSettingId) || event.affectsConfiguration('chat.disableAIFeatures') || event.affectsConfiguration(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING) || event.affectsConfiguration(ENVIRONMENT_PICKER_SETTING) || event.affectsConfiguration(REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING)) {
 				this.updateWidget();
 			}
 		}));
@@ -101,6 +101,8 @@ export class RemotesEditor extends EditorPane {
 		this.detailsVisibility.clear();
 		this.widget.clear();
 		this.thisComputer.clear();
+		// Hide the emptied container now: hiding it from the resize observer would resize the observed element during delivery.
+		this.layoutContents();
 		super.clearInput();
 	}
 
@@ -135,18 +137,16 @@ export class RemotesEditor extends EditorPane {
 				this.layoutContents();
 			});
 		}
-		const showThisComputer = this.isThisComputerEnabled();
-		this.thisComputerContainer.hidden = !showThisComputer;
-		const describeMethods = showThisComputer && this.isSharingMethodDescriptionsEnabled();
-		if (!showThisComputer || this.thisComputer.value && (this.thisComputer.value instanceof ThisComputerSection) !== describeMethods) {
+		const describeMethods = this.isSharingMethodDescriptionsEnabled();
+		if (this.thisComputer.value && (this.thisComputer.value instanceof ThisComputerSection) !== describeMethods) {
 			this.thisComputer.clear();
 		}
-		if (showThisComputer && !this.thisComputer.value) {
+		if (!this.thisComputer.value) {
 			this.thisComputer.value = describeMethods
 				? this.widgetInstantiationService.createInstance(ThisComputerSection, this.thisComputerContainer)
 				: this.widgetInstantiationService.createInstance(SegmentedThisComputerSection, this.thisComputerContainer);
 		}
-		this.widget.value.setHeading(showThisComputer ? localize('remotes.otherEnvironments', "Other environments") : undefined);
+		this.widget.value.setHeading(localize('remotes.otherEnvironments', "Other environments"));
 		this.widget.value.setVisible(this.isVisible());
 		this.layoutContents();
 	}
@@ -156,17 +156,8 @@ export class RemotesEditor extends EditorPane {
 	}
 
 	/**
-	 * Reads the experiment-controlled This Computer setting. Only called once the editor shows its content,
-	 * so the experiment trigger is logged in every arm whenever the section would be shown.
-	 */
-	private isThisComputerEnabled(): boolean {
-		logSettingExperimentTrigger(this.telemetryService, REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING);
-		return !!this.configurationService.getValue<boolean>(REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING);
-	}
-
-	/**
-	 * Reads the experiment-controlled sharing method descriptions setting. Only called when the This Computer section
-	 * is shown, so the experiment trigger is logged in every arm whenever either design of the section would render.
+	 * Reads the experiment-controlled sharing method descriptions setting. Only called once the editor shows its content,
+	 * so the experiment trigger is logged in every arm whenever either design of the This Computer section would render.
 	 */
 	private isSharingMethodDescriptionsEnabled(): boolean {
 		logSettingExperimentTrigger(this.telemetryService, REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING);

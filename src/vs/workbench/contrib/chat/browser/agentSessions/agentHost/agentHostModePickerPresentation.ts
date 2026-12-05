@@ -182,7 +182,7 @@ export function renderModePickerTrigger(
 	trigger.classList.add('agent-host-mode-permissions-trigger');
 	modeButton.ariaLabel = localize('agentHostModePicker.modeButton', "Pick Mode, {0}", mode.label);
 	permissionsButton.ariaLabel = permissions.sandboxed
-		? localize('agentHostModePicker.permissionsButtonSandboxed', "Pick Permissions, {0}, terminal sandboxed", permissions.label)
+		? localize('agentHostModePicker.permissionsButtonSandboxed', "Pick Permissions, {0}, sandboxed", permissions.label)
 		: localize('agentHostModePicker.permissionsButton', "Pick Permissions, {0}", permissions.label);
 	for (const button of [modeButton, permissionsButton]) {
 		button.ariaHasPopup = 'menu';
@@ -239,12 +239,12 @@ export function renderModePickerPermissions(trigger: HTMLElement, permissions: I
 
 export function getModePickerAriaLabel(mode: string, permissions: IModePickerPermissions): string {
 	return permissions.sandboxed
-		? localize('agentHostModePicker.withSandboxedPermissions', "Pick Mode and Permissions, {0}, {1}, terminal sandboxed", mode, permissions.label)
+		? localize('agentHostModePicker.withSandboxedPermissions', "Pick Mode and Permissions, {0}, {1}, sandboxed", mode, permissions.label)
 		: localize('agentHostModePicker.withPermissions', "Pick Mode and Permissions, {0}, {1}", mode, permissions.label);
 }
 
 export function getModePickerAccessibilityHelp(): string {
-	return localize('agentHostModePicker.accessibilityHelp', "When the experimental combined picker is enabled for a Copilot Agent Host session or a new Cloud session, Tab reaches separate Mode and Permissions buttons. Press Enter or Space on Mode to open the picker with Agent Mode expanded, or on Permissions to open it with Permissions expanded. Each section header shows its current selection, and the opened section initially focuses that selection. Press Enter or Space on a section header to expand or collapse it, or use Right Arrow to expand and Left Arrow to collapse. Hover or keyboard navigation moves the single row highlight without changing the selection until you activate a choice. Focus the Permissions header and press Tab to reach Configure Permissions, which opens the related settings. Use Up and Down Arrow to navigate and Enter to select a mode, permission level, or terminal sandboxing. Assisted permissions is experimental and evaluates risk before running tools. When Assisted permissions or Allow all is unavailable for a session, the option remains visible but cannot be selected, with a reason such as Disabled by your organization. Use the arrow keys to focus an unavailable option and hear the reason. When the session's host requires terminal sandboxing, its sandbox toggle is checked and disabled. If your organization permits bypassing, a supported outside-sandbox permission prompt can offer Allow in this Session. After that action succeeds, you can use the toggle to enable sandboxing again. This restriction applies only to that session. Cloud draft choices are locked while the first request starts the session. Escape closes the picker and returns focus to the button that opened it.");
+	return localize('agentHostModePicker.accessibilityHelp', "When the experimental combined picker is enabled for a Copilot Agent Host session or a new Cloud session, Tab reaches separate Mode and Permissions buttons. Press Enter or Space on Mode to open the picker with Agent Mode expanded, or on Permissions to open it with Permissions expanded. Each section header shows its current selection, and the opened section initially focuses that selection. Press Enter or Space on a section header to expand or collapse it, or use Right Arrow to expand and Left Arrow to collapse. Hover or keyboard navigation moves the single row highlight without changing the selection until you activate a choice. Focus the Permissions header and press Tab to reach Configure Permissions, which opens the related settings. Use Up and Down Arrow to navigate and Enter to select a mode, permission level, or the sandbox. Assisted permissions is experimental and evaluates risk before running tools. When Assisted permissions or Allow all is unavailable for a session, the option remains visible but cannot be selected, with a reason such as Disabled by your organization. Use the arrow keys to focus an unavailable option and hear the reason. When the session's host requires sandboxing, its sandbox toggle is checked and disabled. If your organization permits bypassing, a supported outside-sandbox permission prompt can offer Allow in this Session. After that action succeeds, you can use the toggle to enable sandboxing again. This restriction applies only to that session. Cloud draft choices are locked while the first request starts the session. Escape closes the picker and returns focus to the button that opened it.");
 }
 
 function getPermissionLevelStyle(level: ChatPermissionLevel): string | undefined {
@@ -274,7 +274,7 @@ export function createModePickerPermissionsItems<T>(permissions: IModePickerPerm
 		isSectionToggle: true,
 		description: getShortPermissionLabel(permissions),
 		ariaDescription: permissions.sandboxed
-			? localize('agentHostModePicker.permissionsSandboxed', "{0}, terminal sandboxed", permissions.label)
+			? localize('agentHostModePicker.permissionsSandboxed', "{0}, sandboxed", permissions.label)
 			: permissions.label,
 		className: ['agent-host-mode-permissions', getPermissionLevelStyle(permissions.level)].filter(Boolean).join(' '),
 		toolbarActions: [toAction({

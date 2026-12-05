@@ -687,6 +687,8 @@ export interface IChatAutoModeResolutionPart {
 	fusion?: boolean;
 	/** The chat that holds a host-side model router's decisions, when the host published one. The resolved row opens it. */
 	decisionChat?: string;
+	/** The request of {@link decisionChat} that holds this turn's decision. */
+	decisionRequestId?: string;
 }
 
 /**

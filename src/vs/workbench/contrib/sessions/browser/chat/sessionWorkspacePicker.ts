@@ -11,6 +11,7 @@ import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { CountBadge } from '../../../../../base/browser/ui/countBadge/countBadge.js';
 import { IAction, SubmenuAction, toAction } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { disposableTimeout, Limiter, RunOnceScheduler } from '../../../../../base/common/async.js';
@@ -34,7 +35,7 @@ import { ContextKeyExpression, IContextKey, IContextKeyService } from '../../../
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IDialogService, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegate.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
@@ -318,8 +319,9 @@ export class WorkspacePicker extends Disposable {
 	readonly onDidSelectWorkspaceMode = this._onDidSelectWorkspaceMode.event;
 	private readonly _onDidChangeSelectedWorkspaceFolders = this._register(new Emitter<URI>());
 	/**
-	 * The folders of the selected workspace changed, as its file was edited, which the selection follows: a workspace that
-	 * starts with another folder now is selected in it, where it can be. Fires the workspace's URI.
+	 * The folders of the selected workspace changed, as its file was edited, or its file moved, as it was renamed, which the
+	 * selection follows: a workspace that starts with another folder now is selected in it, where it can be. Fires the
+	 * workspace's URI, as it is now.
 	 */
 	readonly onDidChangeSelectedWorkspaceFolders: Event<URI> = this._onDidChangeSelectedWorkspaceFolders.event;
 	protected readonly _onDidChangeSelection = this._register(new Emitter<void>());
@@ -760,6 +762,7 @@ export class WorkspacePicker extends Disposable {
 			const historyLoadState = this.recentWorkspacesService.historyLoadState.read(reader);
 			const previousFolders = this._selectedSessionWorkspaceUri && workspaceFolders.get(this._selectedSessionWorkspaceUri);
 			workspaceFolders = new ResourceMap<readonly URI[]>(workspaces.map((workspace): [URI, readonly URI[]] => [workspace.uri, workspace.folders]), uri => this.uriIdentityService.extUri.getComparisonKey(uri));
+			const renamed = this._followRenamedSessionWorkspace();
 			// The selected workspace's folders as last read are kept while it is not listed, such as while its file is read
 			// again, so that a change is noticed once it is listed again
 			if (this._selectedSessionWorkspaceUri && previousFolders && !workspaceFolders.has(this._selectedSessionWorkspaceUri)) {
@@ -769,7 +772,8 @@ export class WorkspacePicker extends Disposable {
 				this._resolvePendingRestoredSessionWorkspace();
 				const workspaceUri = this._selectedSessionWorkspaceUri;
 				const folders = workspaceUri && workspaceFolders.get(workspaceUri);
-				const followsWorkspaceFolders = !!previousFolders && !!workspaceUri && !!folders && !!this._selectedFolderUri && !this._isSameFolderList(previousFolders, folders);
+				// A renamed workspace is followed into its new file also with the same folders
+				const followsWorkspaceFolders = !!previousFolders && !!workspaceUri && !!folders && !!this._selectedFolderUri && (renamed || !this._isSameFolderList(previousFolders, folders));
 				// The selection following its workspace's folders below tells their change once
 				if (!followsWorkspaceFolders) {
 					this._reannounceRestoredSessionWorkspace(historyLoadState !== 'loading');
@@ -1825,6 +1829,28 @@ export class WorkspacePicker extends Disposable {
 		return true;
 	}
 
+	/**
+	 * Selects the selected workspace by the file it has now, once it is renamed, which moves its file: watches that file,
+	 * and has the checked recent entry restore the workspace by it.
+	 * @returns whether the selected workspace was renamed.
+	 */
+	private _followRenamedSessionWorkspace(): boolean {
+		const uri = this._selectedSessionWorkspaceUri;
+		const current = uri && this._workspacesEnabled.get() ? this.sessionWorkspacesService.getWorkspace(uri)?.uri : undefined;
+		const extUri = this.uriIdentityService.extUri;
+		if (!uri || !current || extUri.isEqual(uri, current)) {
+			return false;
+		}
+		this._selectedSessionWorkspaceUri = current;
+		this._watchSelectedWorkspaceFile();
+		const checked = this._shouldPersistSelection() ? this._restoreCheckedWorkspace() : undefined;
+		const checkedFolder = checked?.workspace.folders[0]?.root;
+		if (checked && checkedFolder && extUri.isEqual(checked.sessionWorkspaceUri, uri)) {
+			this.recentWorkspacesService.addRecentWorkspace(checkedFolder, checked.providerId, true, current);
+		}
+		return true;
+	}
+
 	private _watchSelectedWorkspaceFile(): void {
 		const uri = this._selectedSessionWorkspaceUri;
 		if (this.uriIdentityService.extUri.isEqual(uri, this._watchedSelectedWorkspaceUri)) {
@@ -2040,9 +2066,11 @@ export class WorkspacePicker extends Disposable {
 		await Promise.all(this._getRecentWorkspaces(true).map(({ workspace }) => {
 			const folderUri = workspace.folders[0]?.root ?? workspace.uri;
 			return this._localWorkspaceChecks.queue(async () => {
-				if (folderUri.scheme === Schemas.file && this.fileService.hasProvider(folderUri)
-					&& !await this.fileService.exists(folderUri) && !this._store.isDisposed) {
-					this._removeRecentWorkspace(folderUri);
+				if (folderUri.scheme === Schemas.file && this.fileService.hasProvider(folderUri)) {
+					const error = await this._statLocalFolder(folderUri);
+					if (error && toFileOperationResult(error) === FileOperationResult.FILE_NOT_FOUND && !this._store.isDisposed) {
+						this._removeRecentWorkspace(folderUri);
+					}
 				}
 			});
 		}));
@@ -2051,11 +2079,18 @@ export class WorkspacePicker extends Disposable {
 	private async _validateLocalWorkspace(folderUri: URI, removeMissingWorkspace = true): Promise<boolean> {
 		if (folderUri.scheme === Schemas.file && this.fileService.hasProvider(folderUri)) {
 			const generation = this._selectionGeneration;
-			const exists = await this.fileService.exists(folderUri);
+			const error = await this._statLocalFolder(folderUri);
 			if (generation !== this._selectionGeneration) {
 				return false;
 			}
-			if (!exists) {
+			if (error && toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+				await this.dialogService.info(
+					localize('pathNotAccessibleTitle', "Could not access the path"),
+					localize('pathNotAccessibleDetail', "Could not access '{0}': {1}", folderUri.fsPath, toErrorMessage(error)),
+				);
+				return false;
+			}
+			if (error) {
 				if (removeMissingWorkspace) {
 					this._removeRecentWorkspace(folderUri);
 				}
@@ -2067,6 +2102,19 @@ export class WorkspacePicker extends Disposable {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * The error reading a local folder, if any. Only a not-found error means the folder is gone. Others, such as a share
+	 * that is offline or a permission error, may not last.
+	 */
+	private async _statLocalFolder(folderUri: URI): Promise<Error | undefined> {
+		try {
+			await this.fileService.stat(folderUri);
+			return undefined;
+		} catch (error) {
+			return error;
+		}
 	}
 
 	private async _canSelectWorkspace(folderUri: URI, providerId: string | undefined, attachesContext = false): Promise<boolean> {

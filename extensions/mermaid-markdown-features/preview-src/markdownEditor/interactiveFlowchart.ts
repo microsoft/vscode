@@ -98,6 +98,7 @@ export class InteractiveFlowchartController {
 	private _actionPill: HTMLDivElement | undefined;
 
 	private _boundCleanups: (() => void)[] = [];
+	private _dragCleanup: (() => void) | undefined;
 	private _disposed = false;
 
 	constructor(private readonly _host: InteractiveFlowchartHost) {
@@ -137,7 +138,11 @@ export class InteractiveFlowchartController {
 		svg.insertBefore(hitGroup, overlaySvg);
 		this._boundCleanups.push(() => hitGroup.remove());
 
-		this._bindSvgElements(svg, doc, hitGroup);
+		if (!this._bindSvgElements(svg, doc, hitGroup)) {
+			// Rendered edges do not match the parsed AST 1-to-1; leave the diagram read-only rather than guessing.
+			this._clearAttached();
+			return;
+		}
 
 		// HTML layer for inline text inputs and floating edge action pill.
 		const floating = document.createElement('div');
@@ -180,6 +185,8 @@ export class InteractiveFlowchartController {
 
 	private _clearAttached(): void {
 		this._closeInlineEditor(false);
+		this._dragCleanup?.();
+		this._dragCleanup = undefined;
 		for (const fn of this._boundCleanups) {
 			fn();
 		}
@@ -213,7 +220,7 @@ export class InteractiveFlowchartController {
 		this._drag = undefined;
 	}
 
-	private _bindSvgElements(svg: SVGSVGElement, doc: FlowchartDocument, hitGroup: SVGGElement): void {
+	private _bindSvgElements(svg: SVGSVGElement, doc: FlowchartDocument, hitGroup: SVGGElement): boolean {
 		for (const el of svg.querySelectorAll<SVGGElement>('g.node')) {
 			const id = extractNodeId(el, doc);
 			if (!id || !doc.nodes.has(id)) {
@@ -225,43 +232,55 @@ export class InteractiveFlowchartController {
 		}
 
 		const edgePaths = [...svg.querySelectorAll<SVGPathElement>('path.flowchart-link')];
+		if (edgePaths.length !== doc.edges.length) {
+			return false;
+		}
+
 		const edgeLabels = [...svg.querySelectorAll<SVGGElement>('g.edgeLabels > g.edgeLabel')];
+
+		// Validate 1-to-1 correspondence between rendered edges and parsed AST edges in statement order.
+		for (let i = 0; i < edgePaths.length; i++) {
+			const pathEl = edgePaths[i];
+			const edgeAst = doc.edges[i];
+			const dataId = pathEl.getAttribute('data-id') ?? '';
+			if (dataId && !matchesEdgeDataId(dataId, edgeAst.fromId, edgeAst.toId)) {
+				return false;
+			}
+		}
 
 		for (let i = 0; i < edgePaths.length; i++) {
 			const pathEl = edgePaths[i];
-			const edgeIndex = extractEdgeIndex(pathEl, i, doc);
-			const edgeAst = doc.edges[edgeIndex];
-			if (!edgeAst) {
-				continue;
-			}
+			const edgeAst = doc.edges[i];
 			pathEl.classList.add('mme-edge');
-			pathEl.dataset.mmeEdgeIndex = String(edgeIndex);
+			pathEl.dataset.mmeEdgeIndex = String(edgeAst.index);
 
 			// Add an invisible wide hit-target stroke in our dedicated hit layer (leaving `.edgePaths` untouched).
 			const hitPath = document.createElementNS(SVG_NS, 'path');
 			hitPath.setAttribute('d', pathEl.getAttribute('d') ?? '');
-			const transform = pathEl.getAttribute('transform') ?? pathEl.parentElement?.getAttribute('transform');
-			if (transform) {
-				hitPath.setAttribute('transform', transform);
+			const relativeTransform = getRelativeSvgTransform(svg, pathEl);
+			if (relativeTransform) {
+				hitPath.setAttribute('transform', relativeTransform);
 			}
 			hitPath.setAttribute('class', 'mme-edge-hit');
-			hitPath.dataset.mmeEdgeIndex = String(edgeIndex);
+			hitPath.dataset.mmeEdgeIndex = String(edgeAst.index);
 			hitGroup.appendChild(hitPath);
 
-			const labelEl = edgeLabels[edgeIndex];
+			const labelEl = edgeLabels[i];
 			if (labelEl) {
 				labelEl.classList.add('mme-edge-label');
-				labelEl.dataset.mmeEdgeIndex = String(edgeIndex);
+				labelEl.dataset.mmeEdgeIndex = String(edgeAst.index);
 			}
 
-			this._edges.set(edgeIndex, {
-				index: edgeIndex,
+			this._edges.set(edgeAst.index, {
+				index: edgeAst.index,
 				fromId: edgeAst.fromId,
 				toId: edgeAst.toId,
 				pathEl,
 				labelEl,
 			});
 		}
+
+		return true;
 	}
 
 	private _wireEvents(svg: SVGSVGElement): void {
@@ -340,7 +359,8 @@ export class InteractiveFlowchartController {
 				const edgeIndex = Number(retargetEl.dataset.mmeRetargetEdge);
 				const edge = this._edges.get(edgeIndex);
 				if (edge) {
-					const startPt = edge.pathEl.getPointAtLength(0);
+					const rawStart = edge.pathEl.getPointAtLength(0);
+					const startPt = elementToSvgPoint(svg, edge.pathEl, rawStart.x, rawStart.y);
 					const pt = clientToSvgPoint(svg, e.clientX, e.clientY);
 					this._drag = {
 						kind: 'retarget',
@@ -366,7 +386,8 @@ export class InteractiveFlowchartController {
 				const edge = this._edges.get(edgeIndex);
 				if (edge) {
 					const totalLen = edge.pathEl.getTotalLength();
-					const endPt = edge.pathEl.getPointAtLength(totalLen);
+					const rawEnd = edge.pathEl.getPointAtLength(totalLen);
+					const endPt = elementToSvgPoint(svg, edge.pathEl, rawEnd.x, rawEnd.y);
 					const pt = clientToSvgPoint(svg, e.clientX, e.clientY);
 					this._drag = {
 						kind: 'retarget-source',
@@ -477,8 +498,10 @@ export class InteractiveFlowchartController {
 	}
 
 	private _startPointerDrag(svg: SVGSVGElement, pointerId: number): void {
+		this._dragCleanup?.();
+
 		const onMove = (e: PointerEvent) => {
-			if (!this._drag) {
+			if (e.pointerId !== pointerId || !this._drag) {
 				return;
 			}
 			const pt = clientToSvgPoint(svg, e.clientX, e.clientY);
@@ -492,11 +515,30 @@ export class InteractiveFlowchartController {
 			this._renderOverlay();
 		};
 
-		const onUp = () => {
+		const cleanup = () => {
 			window.removeEventListener('pointermove', onMove);
 			window.removeEventListener('pointerup', onUp);
-			window.removeEventListener('pointercancel', onUp);
+			window.removeEventListener('pointercancel', onCancel);
 			try { svg.releasePointerCapture(pointerId); } catch { /* ignore */ }
+			if (this._dragCleanup === cleanup) {
+				this._dragCleanup = undefined;
+			}
+		};
+
+		const onCancel = (e: PointerEvent) => {
+			if (e.pointerId !== pointerId) {
+				return;
+			}
+			cleanup();
+			this._drag = undefined;
+			this._renderOverlay();
+		};
+
+		const onUp = (e: PointerEvent) => {
+			if (e.pointerId !== pointerId) {
+				return;
+			}
+			cleanup();
 
 			const drag = this._drag;
 			this._drag = undefined;
@@ -540,10 +582,11 @@ export class InteractiveFlowchartController {
 			}
 		};
 
+		this._dragCleanup = cleanup;
 		try { svg.setPointerCapture(pointerId); } catch { /* ignore */ }
 		window.addEventListener('pointermove', onMove);
 		window.addEventListener('pointerup', onUp);
-		window.addEventListener('pointercancel', onUp);
+		window.addEventListener('pointercancel', onCancel);
 	}
 
 	private _findNodeAtPoint(x: number, y: number, excludeId?: string): string | undefined {
@@ -647,7 +690,7 @@ export class InteractiveFlowchartController {
 
 		const totalLen = edge.pathEl.getTotalLength();
 		const mid = edge.pathEl.getPointAtLength(totalLen / 2);
-		const screenPt = svgToClientPoint(this._svg, mid.x, mid.y);
+		const screenPt = elementToClientPoint(edge.pathEl, mid.x, mid.y);
 		const containerRect = this._floatingLayer.getBoundingClientRect();
 
 		this._mountInlineEditor(
@@ -776,31 +819,35 @@ export class InteractiveFlowchartController {
 			}
 		}
 
-		// 3. Selected edge: source & target retarget handles + subtle floating action pill.
+		// 3. Selected edge: source & target retarget handles (for non-chained edges) + subtle floating action pill.
 		if (this._selection?.kind === 'edge' && !this._drag && !this._isReadOnly()) {
 			const edge = this._edges.get(this._selection.index);
 			const astEdge = this._doc.edges[this._selection.index];
 			if (edge && astEdge) {
-				const totalLen = edge.pathEl.getTotalLength();
-				const startPt = edge.pathEl.getPointAtLength(0);
-				const sourceHandle = document.createElementNS(SVG_NS, 'circle');
-				sourceHandle.setAttribute('cx', String(startPt.x));
-				sourceHandle.setAttribute('cy', String(startPt.y));
-				sourceHandle.setAttribute('r', '5.5');
-				sourceHandle.setAttribute('class', 'mme-retarget-source-handle');
-				sourceHandle.dataset.mmeRetargetSourceEdge = String(edge.index);
-				sourceHandle.setAttribute('title', 'Drag to move edge source');
-				this._overlaySvg.appendChild(sourceHandle);
+				if (!astEdge.isChained) {
+					const totalLen = edge.pathEl.getTotalLength();
+					const rawStart = edge.pathEl.getPointAtLength(0);
+					const startPt = elementToSvgPoint(this._svg, edge.pathEl, rawStart.x, rawStart.y);
+					const sourceHandle = document.createElementNS(SVG_NS, 'circle');
+					sourceHandle.setAttribute('cx', String(startPt.x));
+					sourceHandle.setAttribute('cy', String(startPt.y));
+					sourceHandle.setAttribute('r', '5.5');
+					sourceHandle.setAttribute('class', 'mme-retarget-source-handle');
+					sourceHandle.dataset.mmeRetargetSourceEdge = String(edge.index);
+					sourceHandle.setAttribute('title', 'Drag to move edge source');
+					this._overlaySvg.appendChild(sourceHandle);
 
-				const endPt = edge.pathEl.getPointAtLength(totalLen);
-				const handle = document.createElementNS(SVG_NS, 'circle');
-				handle.setAttribute('cx', String(endPt.x));
-				handle.setAttribute('cy', String(endPt.y));
-				handle.setAttribute('r', '6');
-				handle.setAttribute('class', 'mme-retarget-handle');
-				handle.dataset.mmeRetargetEdge = String(edge.index);
-				handle.setAttribute('title', 'Drag to retarget edge');
-				this._overlaySvg.appendChild(handle);
+					const rawEnd = edge.pathEl.getPointAtLength(totalLen);
+					const endPt = elementToSvgPoint(this._svg, edge.pathEl, rawEnd.x, rawEnd.y);
+					const handle = document.createElementNS(SVG_NS, 'circle');
+					handle.setAttribute('cx', String(endPt.x));
+					handle.setAttribute('cy', String(endPt.y));
+					handle.setAttribute('r', '6');
+					handle.setAttribute('class', 'mme-retarget-handle');
+					handle.dataset.mmeRetargetEdge = String(edge.index);
+					handle.setAttribute('title', 'Drag to retarget edge');
+					this._overlaySvg.appendChild(handle);
+				}
 
 				this._renderEdgeActionPill(edge, astEdge);
 			}
@@ -894,7 +941,7 @@ export class InteractiveFlowchartController {
 		}
 		const totalLen = edge.pathEl.getTotalLength();
 		const mid = edge.pathEl.getPointAtLength(totalLen / 2);
-		const screenPt = svgToClientPoint(this._svg, mid.x, mid.y);
+		const screenPt = elementToClientPoint(edge.pathEl, mid.x, mid.y);
 		const containerRect = this._floatingLayer.getBoundingClientRect();
 
 		const pill = document.createElement('div');
@@ -1116,25 +1163,13 @@ function extractNodeId(el: SVGGElement, doc: FlowchartDocument): string | undefi
 	return undefined;
 }
 
-function extractEdgeIndex(pathEl: SVGPathElement, fallbackIndex: number, doc: FlowchartDocument): number {
-	// Mermaid 12 emits `data-id="L_<from>_<to>_<pairIndex>"` where `<pairIndex>` is per-(from,to) pair,
-	// whereas the DOM order of `path.flowchart-link` matches statement order in `doc.edges`.
-	const dataId = pathEl.getAttribute('data-id') ?? '';
-	const match = /^L_(.+)_(\d+)$/.exec(dataId);
-	if (match) {
-		const pairIdx = Number(match[2]);
-		const fromTo = match[1];
-		let seen = 0;
-		for (const edge of doc.edges) {
-			if (`${edge.fromId}_${edge.toId}` === fromTo) {
-				if (seen === pairIdx) {
-					return edge.index;
-				}
-				seen++;
-			}
-		}
+function matchesEdgeDataId(dataId: string, fromId: string, toId: string): boolean {
+	// Mermaid 12 emits `L_<fromId>_<toId>_<n>` (where `<n>` may be non-contiguous across parallel links).
+	const prefix = `L_${fromId}_${toId}_`;
+	if (!dataId.startsWith(prefix)) {
+		return false;
 	}
-	return fallbackIndex;
+	return /^\d+$/.test(dataId.slice(prefix.length));
 }
 
 function getSvgElementBox(svg: SVGSVGElement, el: SVGGraphicsElement): DOMRect {
@@ -1153,11 +1188,29 @@ function clientToSvgPoint(svg: SVGSVGElement, clientX: number, clientY: number):
 	return { x: pt.x, y: pt.y };
 }
 
-function svgToClientPoint(svg: SVGSVGElement, svgX: number, svgY: number): { x: number; y: number } {
-	const ctm = svg.getScreenCTM();
+function elementToClientPoint(el: SVGGraphicsElement, localX: number, localY: number): { x: number; y: number } {
+	const ctm = el.getScreenCTM();
 	if (!ctm) {
-		return { x: svgX, y: svgY };
+		return { x: localX, y: localY };
 	}
-	const pt = new DOMPoint(svgX, svgY).matrixTransform(ctm);
+	const pt = new DOMPoint(localX, localY).matrixTransform(ctm);
 	return { x: pt.x, y: pt.y };
+}
+
+function elementToSvgPoint(svg: SVGSVGElement, el: SVGGraphicsElement, localX: number, localY: number): { x: number; y: number } {
+	const screenPt = elementToClientPoint(el, localX, localY);
+	return clientToSvgPoint(svg, screenPt.x, screenPt.y);
+}
+
+function getRelativeSvgTransform(svg: SVGSVGElement, el: SVGGraphicsElement): string | undefined {
+	const svgCtm = svg.getScreenCTM();
+	const elCtm = el.getScreenCTM();
+	if (!svgCtm || !elCtm) {
+		return el.getAttribute('transform') ?? el.parentElement?.getAttribute('transform') ?? undefined;
+	}
+	const m = svgCtm.inverse().multiply(elCtm);
+	if (m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1 && m.e === 0 && m.f === 0) {
+		return undefined;
+	}
+	return `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`;
 }
