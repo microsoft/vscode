@@ -16,7 +16,8 @@ type ExtensionMessage =
 	| { readonly type: 'goToPage'; readonly page: string }
 	| { readonly type: 'goToSection'; readonly index: number }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
-	| { readonly type: 'findClose' };
+	| { readonly type: 'findClose' }
+	| { readonly type: 'colors'; readonly inverted: boolean };
 
 type Destination = string | unknown[];
 
@@ -182,6 +183,9 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			break;
 		case 'findClose':
 			eventBus.dispatch('findbarclose', { source: null });
+			break;
+		case 'colors':
+			container.classList.toggle('inverted', data.inverted);
 			break;
 	}
 });

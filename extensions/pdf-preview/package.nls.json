@@ -11,5 +11,8 @@
 	"command.find": "Find",
 	"command.findNext": "Find Next",
 	"command.findPrevious": "Find Previous",
-	"command.saveAs": "Save As..."
+	"command.saveAs": "Save As...",
+	"command.invertColors": "Invert Colors",
+	"command.restoreColors": "Restore Original Colors",
+	"configuration.invertColors": "Controls whether the PDF preview shows pages with inverted lightness, for example light text on a dark page. Hues are kept, so colored content stays recognizable. Has no effect in high contrast themes, which show pages in the colors of the theme."
 }
