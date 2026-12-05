@@ -5,17 +5,8 @@
 
 import type * as nbformat from '@jupyterlab/nbformat';
 import { extensions, NotebookCellData, NotebookCellExecutionSummary, NotebookCellKind, NotebookCellOutput, NotebookCellOutputItem, NotebookData } from 'vscode';
-import { CellMetadata, CellOutputMetadata } from './common';
+import { CellMetadata, CellOutputMetadata, translateKernelLanguageToMonaco } from './common';
 import { textMimeTypes } from './constants';
-
-const jupyterLanguageToMonacoLanguageMapping = new Map([
-	['c#', 'csharp'],
-	['f#', 'fsharp'],
-	['q#', 'qsharp'],
-	['c++11', 'c++'],
-	['c++12', 'c++'],
-	['c++14', 'c++']
-]);
 
 export function getPreferredLanguage(metadata?: nbformat.INotebookMetadata) {
 	const jupyterLanguage =
@@ -30,14 +21,6 @@ export function getPreferredLanguage(metadata?: nbformat.INotebookMetadata) {
 
 	// Note, whatever language is returned here, when the user selects a kernel, the cells (of blank documents) get updated based on that kernel selection.
 	return translateKernelLanguageToMonaco(jupyterLanguage || defaultLanguage);
-}
-
-function translateKernelLanguageToMonaco(language: string): string {
-	language = language.toLowerCase();
-	if (language.length === 2 && language.endsWith('#')) {
-		return `${language.substring(0, 1)}sharp`;
-	}
-	return jupyterLanguageToMonacoLanguageMapping.get(language) || language;
 }
 
 const orderOfMimeTypes = [

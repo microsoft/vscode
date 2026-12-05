@@ -5,7 +5,7 @@
 
 import type * as nbformat from '@jupyterlab/nbformat';
 import type { NotebookCell, NotebookCellData, NotebookCellOutput, NotebookData, NotebookDocument } from 'vscode';
-import { CellOutputMetadata, hasKey, type CellMetadata } from './common';
+import { CellOutputMetadata, hasKey, translateKernelLanguageToMonaco, type CellMetadata } from './common';
 import { textMimeTypes, NotebookCellKindMarkup, CellOutputMimeTypes, defaultNotebookFormat } from './constants';
 
 const textDecoder = new TextDecoder();
@@ -462,7 +462,8 @@ function fixupOutput(output: nbformat.IOutput): nbformat.IOutput {
 export function serializeNotebookToString(data: NotebookData): string {
 	const notebookContent = getNotebookMetadata(data);
 	// use the preferred language from document metadata or the first cell language as the notebook preferred cell language
-	const preferredCellLanguage = notebookContent.metadata?.language_info?.name ?? data.cells.find(cell => cell.kind === 2)?.languageId;
+	const kernelLanguage = notebookContent.metadata?.language_info?.name;
+	const preferredCellLanguage = kernelLanguage ? translateKernelLanguageToMonaco(kernelLanguage) : data.cells.find(cell => cell.kind === 2)?.languageId;
 
 	notebookContent.cells = data.cells
 		.map(cell => createJupyterCellFromNotebookCell(cell, preferredCellLanguage))
