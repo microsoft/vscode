@@ -4,8 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
+import sinon from 'sinon';
+import { timeout } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { INativeEnvironmentService } from '../../../environment/common/environment.js';
@@ -19,11 +24,13 @@ import { ILogService, NullLogService } from '../../../log/common/log.js';
 import product from '../../../product/common/product.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { IRequestService } from '../../../request/common/request.js';
+import { TestSecretStorageService } from '../../../secrets/test/common/testSecretStorageService.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { IAgentService } from '../../common/agentService.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
+import { AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY } from '../../common/automationConfig.js';
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { IAgentHostAuthenticationController, IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
@@ -180,6 +187,117 @@ suite('Agent Host service registrations', () => {
 		assert.deepStrictEqual({ tokens, rejected }, {
 			tokens: ['same-token', 'same-token', undefined],
 			rejected: { authenticated: false },
+		});
+	});
+
+	suite('shared background authentication gate', () => {
+		teardown(() => sinon.restore());
+
+		function configuration(values: Record<string, boolean | string | undefined>): URI {
+			const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-auth-config-'));
+			disposables.add(toDisposable(() => fs.rmSync(directory, { recursive: true, force: true })));
+			const resource = URI.file(join(directory, 'agent-host-config.json'));
+			fs.writeFileSync(resource.fsPath, JSON.stringify(values));
+			return resource;
+		}
+
+		function create(rootConfigResource: URI, storage: TestSecretStorageService, logService = new NullLogService()) {
+			const owned = disposables.add(new DisposableStore());
+			const foundation = createAgentServiceFoundation({
+				services: new ServiceCollection(), owned, logService, rootConfigResource,
+				productService: { _serviceBrand: undefined, ...product },
+				transientProxyConfiguration: false,
+				authenticationCache: storage,
+			});
+			const resource = foundation.gitHubEndpointService.getCopilotResource();
+			const provider = owned.add(new class extends MockAgent {
+				override getProtectedResources() { return [resource]; }
+				override async authenticate() { return true; }
+			}());
+			const credential = { resource: resource.resource, scopes: resource.scopes_supported, token: 'synthetic-access-token', expiresIn: 60 };
+			return { ...foundation, owned, provider, credential };
+		}
+
+		for (const [name, values] of Object.entries({
+			missing: {},
+			legacy: { 'authentication.cache': true },
+			disabled: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: false, 'authentication.cache': true },
+			invalid: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: 'true', 'authentication.cache': true },
+		})) {
+			test(`${name} opt-in does not cache or recover while connected authentication still works`, async () => {
+				const storage = disposables.add(new TestSecretStorageService());
+				const get = sinon.spy(storage, 'get');
+				const set = sinon.spy(storage, 'set');
+				const current = create(configuration(values), storage);
+				const accepted = await current.authenticationService.authenticate(current.credential, [current.provider]);
+				const recovered = await current.authenticationService.recoverCachedAuthentication([current.provider]);
+				assert.deepStrictEqual({
+					accepted, recovered, enabled: current.authenticationService.authenticationCachingEnabled,
+					connected: current.authenticationService.getAuthToken(current.credential), reads: get.callCount, writes: set.callCount,
+				}, { accepted: { authenticated: true }, recovered: false, enabled: false, connected: current.credential.token, reads: 0, writes: 0 });
+			});
+		}
+
+		test('shared opt-in alone persists accepted authentication and restores it without a client', async () => {
+			const storage = disposables.add(new TestSecretStorageService());
+			const resource = configuration({ [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true });
+			const first = create(resource, storage);
+			await first.authenticationService.authenticate(first.credential, [first.provider]);
+			const persisted = (await storage.keys()).length;
+			first.owned.dispose();
+			const restarted = create(resource, storage);
+			const recovered = await restarted.authenticationService.recoverCachedAuthentication([restarted.provider]);
+			assert.deepStrictEqual({
+				persisted, recovered, enabled: restarted.authenticationService.authenticationCachingEnabled,
+				token: restarted.authenticationService.getAuthToken(restarted.credential),
+			}, { persisted: 1, recovered: true, enabled: true, token: restarted.credential.token });
+		});
+
+		for (const action of ['disable', 'remove', 'sign-out'] as const) {
+			test(`${action} clears the cache across restart without a legacy bypass`, async () => {
+				const storage = disposables.add(new TestSecretStorageService());
+				const resource = configuration({ [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true });
+				const first = create(resource, storage);
+				await first.authenticationService.authenticate(first.credential, [first.provider]);
+				if (action === 'sign-out') {
+					await first.authenticationService.authenticate({ ...first.credential, token: '' }, [first.provider]);
+				} else {
+					first.configurationService.updateRootConfig({
+						'authentication.cache': true,
+						...(action === 'disable' ? { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: false } : {}),
+					}, true);
+					await first.configurationService.whenIdle();
+					await timeout(0);
+				}
+				const keysBeforeRestart = await storage.keys();
+				const connected = first.authenticationService.getAuthToken(first.credential);
+				first.owned.dispose();
+				const restarted = create(resource, storage);
+				const recovered = await restarted.authenticationService.recoverCachedAuthentication([restarted.provider]);
+				assert.deepStrictEqual({
+					keysBeforeRestart, connected, recovered, token: restarted.authenticationService.getAuthToken(restarted.credential),
+				}, { keysBeforeRestart: [], connected: action === 'sign-out' ? undefined : first.credential.token, recovered: false, token: undefined });
+			});
+		}
+
+		test('off-state startup retries failed legacy cache deletion on the next restart', async () => {
+			const storage = disposables.add(new TestSecretStorageService());
+			await storage.set('agentHost.authentication', 'synthetic-cache-value');
+			const deletion = sinon.stub(storage, 'delete').callThrough();
+			deletion.onFirstCall().rejects(new Error('keychain locked'));
+			const logService = new NullLogService();
+			const error = sinon.spy(logService, 'error');
+			const resource = configuration({ 'authentication.cache': true });
+			const first = create(resource, storage, logService);
+			await timeout(0);
+			const retainedAfterFailure = (await storage.keys()).length;
+			first.owned.dispose();
+			const restarted = create(resource, storage, logService);
+			await timeout(0);
+			assert.deepStrictEqual({
+				retainedAfterFailure, remaining: await storage.keys(), deletes: deletion.callCount, errors: error.callCount,
+				enabled: restarted.authenticationService.authenticationCachingEnabled,
+			}, { retainedAfterFailure: 1, remaining: [], deletes: 2, errors: 1, enabled: false });
 		});
 	});
 

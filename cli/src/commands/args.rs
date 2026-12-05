@@ -386,6 +386,9 @@ pub struct AgentArgs {
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum AgentSubcommand {
+	/// Internal OS-keychain bridge for the Agent Host.
+	#[clap(hide = true)]
+	AuthCache(AgentAuthCacheArgs),
 	/// Manage sandbox certificate trust on this computer as the current OS user.
 	Sandbox(AgentSandboxArgs),
 
@@ -416,6 +419,21 @@ pub enum AgentSubcommand {
 	/// bridge to reach `editor`-owned (socket/pipe) endpoints remotely.
 	#[clap(hide = true)]
 	Relay(AgentRelayArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AgentAuthCacheArgs {
+	#[clap(value_enum)]
+	pub operation: AgentAuthCacheOperation,
+	#[clap(long)]
+	pub namespace: String,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone)]
+pub enum AgentAuthCacheOperation {
+	Get,
+	Set,
+	Delete,
 }
 
 #[derive(Args, Debug, Clone)]

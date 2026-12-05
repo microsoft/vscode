@@ -109,6 +109,9 @@ export interface IAgentHostAutomationExecution {
 	/** Resolves the exact existing target without submitting; the returned callback performs normal queue admission. */
 	prepareConversation?(conversation: IAgentHostScheduledChatConversation, message: Message, messageId: string): Promise<() => void>;
 	isSessionTemplateAvailable(template: AutomationSessionTemplate, reader?: IReader): boolean;
+	/** Allows a missing-auth run to try the host's opted-in cache before allocating a session. */
+	canRecoverAuthentication?(template: AutomationSessionTemplate, reader?: IReader): boolean;
+	recoverAuthentication?(template: AutomationSessionTemplate): Promise<void>;
 	/** Chooses an unused session identity without reserving resources; callers may discard it without cleanup. */
 	allocateSession(template: AutomationSessionTemplate): Promise<{ readonly session: URI; readonly provider: string }>;
 	createSession(template: AutomationSessionTemplate, run: AutomationRunState, session: URI, activeClient?: SessionActiveClient): Promise<URI>;
@@ -1300,8 +1303,15 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			const template = { ...sessionTemplate, agent };
 			const activeClient = this._customizations.toRunActiveClient(entry);
 			if (!this._execution.isSessionTemplateAvailable(template)) {
-				this._logService.info(`[AgentHostAutomationService] Deferring Automation run until its provider is available: run=${initialRun.resource}.`);
-				return;
+				if (this._execution.canRecoverAuthentication?.(template)) {
+					await this._execution.recoverAuthentication?.(template);
+					if (!this._execution.isSessionTemplateAvailable(template)) {
+						throw new Error('Automation authentication is unavailable after trying the cached credential. Connect a client and sign in again.');
+					}
+				} else {
+					this._logService.info(`[AgentHostAutomationService] Deferring Automation run until its provider is available: run=${initialRun.resource}.`);
+					return;
+				}
 			}
 			const configuration = this._configurationTelemetry(definition.session);
 			// Each turn applies its own model and agent, independently of the session's creation defaults.
@@ -1899,7 +1909,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	private _isExecutionAvailable(automation: AutomationEntry, reader?: IReader): boolean {
 		return getAgentHostScheduledChat(automation.definition)?.conversation
 			? !!this._execution.supportsExistingConversation
-			: this._execution.isSessionTemplateAvailable(getExecutionSessionTemplate(automation.definition), reader);
+			: this._execution.isSessionTemplateAvailable(getExecutionSessionTemplate(automation.definition), reader)
+			|| this._execution.canRecoverAuthentication?.(getExecutionSessionTemplate(automation.definition), reader) === true;
 	}
 
 	private _requireOperation(automation: AutomationEntry, operation: AutomationOperation): void {

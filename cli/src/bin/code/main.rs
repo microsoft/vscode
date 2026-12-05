@@ -9,8 +9,8 @@ use std::process::Command;
 use clap::Parser;
 use cli::{
 	commands::{
-		agent_endpoints, agent_host, agent_kill, agent_logs, agent_ps, agent_relay, agent_stop,
-		args, serve_web, tunnels, update, version, CommandContext,
+		agent_auth_cache, agent_endpoints, agent_host, agent_kill, agent_logs, agent_ps,
+		agent_relay, agent_stop, args, serve_web, tunnels, update, version, CommandContext,
 	},
 	constants::get_default_user_agent,
 	desktop, log,
@@ -122,6 +122,9 @@ async fn run() -> Result<i32, AnyError> {
 				.subcommand
 				.unwrap_or(args::AgentSubcommand::Host(agent_args.host_args))
 			{
+				args::AgentSubcommand::AuthCache(cache_args) => {
+					agent_auth_cache::agent_auth_cache(cache_args)
+				}
 				args::AgentSubcommand::Sandbox(sandbox_args) => {
 					cli::commands::agent_certificate::run(context!(), sandbox_args).await
 				}

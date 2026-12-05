@@ -170,6 +170,8 @@ suite('AgentHostAutomationService', () => {
 			supportsExistingConversation: execution?.supportsExistingConversation,
 			prepareConversation: execution?.prepareConversation,
 			isSessionTemplateAvailable: execution?.isSessionTemplateAvailable ?? (() => true),
+			canRecoverAuthentication: execution?.canRecoverAuthentication,
+			recoverAuthentication: execution?.recoverAuthentication,
 			allocateSession: execution?.allocateSession ?? (async template => ({ session: URI.parse(`mock:/${generateUuid()}`), provider: template.provider ?? 'copilotcli' })),
 			createSession: execution?.createSession ?? (async () => { throw new Error('Unexpected session creation'); }),
 			getRecoverableSessionProvider: execution?.getRecoverableSessionProvider ?? (async session => stateManager.getSessionSummary(session.toString())?.provider),
@@ -2280,6 +2282,51 @@ suite('AgentHostAutomationService', () => {
 			status: AutomationRunStatus.Running,
 		});
 	});
+
+	for (const recovers of [true, false]) {
+		test(`scheduled missing authentication ${recovers ? 'recovers once before session allocation' : 'fails explicitly without creating a session'}`, () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+			let authenticated = false;
+			let attempts = 0;
+			let creates = 0;
+			let starts = 0;
+			const session = URI.parse('mock:/cached-auth');
+			const settled = new DeferredPromise<void>();
+			const service = createService({
+				isSessionTemplateAvailable: () => authenticated,
+				canRecoverAuthentication: () => true,
+				recoverAuthentication: async () => { attempts++; authenticated = recovers; },
+				createSession: async () => {
+					creates++;
+					stateManager.createSession({
+						resource: session.toString(), provider: 'mock', title: '', status: SessionStatus.Idle,
+						createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+						defaultChat: buildDefaultChatUri(session.toString()),
+					});
+					return session;
+				},
+				startSession: async () => { starts++; await settled.complete(); },
+			});
+			disposables.add(stateManager.onDidEmitEnvelope(envelope => {
+				if (envelope.action.type === ActionType.AutomationRunLifecycleChanged && envelope.action.lifecycle.status === AutomationRunStatus.Failed) {
+					void settled.complete();
+				}
+			}));
+			await service.handleCreate({
+				...createAction(),
+				definition: {
+					...definition(),
+					triggers: [{ id: 'hourly', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 * * * *', timeZone: 'UTC' } }],
+				},
+			});
+			await settled.p;
+			const runs = stateManager.getAutomationCatalogState()!.entries[0].runs;
+			const lifecycle = runs[0].lifecycle;
+			assert.deepStrictEqual({
+				attempts, creates, starts, runs: runs.length, status: lifecycle.status,
+				authError: lifecycle.status === AutomationRunStatus.Failed && lifecycle.error?.message.includes('authentication'),
+			}, { attempts: 1, creates: recovers ? 1 : 0, starts: recovers ? 1 : 0, runs: 1, status: recovers ? AutomationRunStatus.Running : AutomationRunStatus.Failed, authError: !recovers });
+		}));
+	}
 
 	test('scheduled occurrences start independently while an earlier run is still active', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
 		const started = [new DeferredPromise<void>(), new DeferredPromise<void>()];

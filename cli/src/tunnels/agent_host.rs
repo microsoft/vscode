@@ -415,6 +415,19 @@ impl AgentHostManager {
 			cmd.env_remove(AGENT_HOST_CLIENT_FORWARDING_ENV);
 		}
 		cmd.env(MANAGEMENT_SOCKET_ENV, &self.management_socket_path);
+		match std::env::current_exe() {
+			Ok(exe) => {
+				cmd.env("VSCODE_AGENT_HOST_CLI", exe);
+			}
+			Err(e) => {
+				cmd.env_remove("VSCODE_AGENT_HOST_CLI");
+				warning!(
+					self.log,
+					"Authentication keychain bridge unavailable: {}",
+					e
+				);
+			}
+		}
 		cmd.env_remove("VSCODE_DEV");
 
 		let mut child = match cmd.spawn() {
