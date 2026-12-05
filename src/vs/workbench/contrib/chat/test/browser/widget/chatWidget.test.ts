@@ -26,6 +26,7 @@ import { DocumentPasteEditProvider } from '../../../../../../editor/common/langu
 import { withAsyncTestCodeEditor } from '../../../../../../editor/test/browser/testCodeEditor.js';
 import { IActionWidgetService } from '../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
+import { withNextActionPredictionSteer } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostClaudeAgentEnabledSettingId, AgentHostCodexAgentEnabledSettingId } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
@@ -1200,6 +1201,20 @@ suite('ChatWidget', () => {
 		widget.startEditing(request.id);
 
 		assert.deepStrictEqual(input.requestModelByIdentifier.firstCall.args, [modelId, modelConfiguration]);
+	});
+
+	test('cannot start editing a steer applied by the assistant', () => {
+		const input = mockObject<ChatInputPart>()({});
+		const request = upcastPartial<IChatRequestViewModel>({
+			id: 'assistant-steer',
+			agentHostMetadata: withNextActionPredictionSteer(undefined),
+		});
+		const widget = createStartEditingWidget(input, request, new TestConfigurationService());
+
+		widget.startEditing(request.id);
+
+		assert.strictEqual(widget.viewModel?.editing, undefined);
+		assert.strictEqual(input.requestModelByIdentifier.called, false);
 	});
 
 	test('inline session references preserve their kind, title and metadata when edited and resent', async () => {

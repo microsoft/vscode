@@ -5675,11 +5675,6 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 }
 
-/* A pushed input suggestion (Next Action Prediction) replaces the placeholder while it shows */
-.interactive-input-part .monaco-editor:has(.ghost-text-decoration, .ghost-text) .editorPlaceholder {
-	display: none;
-}
-
 /* Suggested drafts (Next Action Prediction): dashed, muted, never sent on their own */
 .interactive-item-container.draft-request .value {
 	border: 1px dashed var(--vscode-focusBorder);

@@ -21,6 +21,7 @@ import { identityAgentHostResourceUriMapper } from '../../../../../../../platfor
 import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey } from '../../../../../../../platform/agentHost/common/agentHostSchema.js';
+import { ChatAIDisabledSettingId } from '../../../../../../../platform/chat/common/chatSettings.js';
 import type { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../../../platform/configuration/common/configurationRegistry.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -273,7 +274,11 @@ suite('AgentHostNextActionPrediction', () => {
 			const notifications: { readonly title?: string; readonly body: string }[] = [];
 			const notify: IChatSessionNotificationResult = options.notify ?? { shown: false, reason: 'windowFocused', clicked: Promise.resolve(false) };
 			const configuration = new TestConfigurationService({ [NextActionPredictionEnabledSettingId]: options.enabled === 'unset' ? undefined : options.enabled ?? true });
-			const attention = upcastPartial<IChatSessionAttentionService>({ notify: async (_owner, _session, n) => { notifications.push(n); return notify; } });
+			const clearedAttentionOwners: string[] = [];
+			const attention = upcastPartial<IChatSessionAttentionService>({
+				notify: async (_owner, _session, n) => { notifications.push(n); return notify; },
+				clearOwner: owner => { clearedAttentionOwners.push(owner); },
+			});
 			const activeSessions: IActiveChatSession[] = [];
 			const activeChanged = store.add(new Emitter<readonly IActiveChatSession[]>());
 			const observer = upcastPartial<IChatSessionObserverService>({
@@ -327,9 +332,13 @@ suite('AgentHostNextActionPrediction', () => {
 				await configuration.setUserConfiguration(NextActionPredictionEnabledSettingId, value);
 				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: id => id === NextActionPredictionEnabledSettingId }));
 			};
+			const setAIDisabled = async (value: boolean) => {
+				await configuration.setUserConfiguration(ChatAIDisabledSettingId, value);
+				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: id => id === ChatAIDisabledSettingId }));
+			};
 			store.add(toDisposable(() => chatSessionAttentionRegistry.set(NAP_OWNER, resource, undefined)));
 			const focusAnswer = (uri: URI | undefined) => focusedAnswer = uri;
-			return { feeder, ...host, configuration, resource, chat, suggestions, drafts, notifications, activeSessions, activeChanged, fire, addHost, setEnabled, setComposer, connections, focusAnswer };
+			return { feeder, ...host, configuration, resource, chat, suggestions, drafts, notifications, clearedAttentionOwners, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, setComposer, connections, focusAnswer };
 		}
 
 		test('renders the reply and reports each N2 outcome once', () => {
@@ -355,6 +364,38 @@ suite('AgentHostNextActionPrediction', () => {
 			push([]);
 			assert.deepStrictEqual(suggestions.set.slice(-2).map(s => s?.text), ['text r3', undefined]);
 		});
+
+		test('disabling AI revokes sharing and clears offers until AI is enabled again', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const host = setup();
+			host.setComposer(host.resource, 'my unsent text');
+			host.push([suggestion('reply'), suggestion('steer', { kind: 'steer' })], 'steer');
+			await timeout(80);
+			assert.strictEqual(host.presence.at(-1)?.[0]?.shareClientData, true);
+			const [draft] = host.drafts.getDrafts(host.resource);
+			host.drafts.takeForEditing(draft.id, 'chatView', URI.parse('vscode-chat-input:composer'));
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(host.resource, host.connection), true);
+
+			await host.setAIDisabled(true);
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(host.resource, host.connection), false);
+			assert.strictEqual(host.suggestions.getSuggestion(host.resource), undefined);
+			assert.deepStrictEqual(host.drafts.getDrafts(host.resource), []);
+			assert.strictEqual(host.drafts.editingDraft(host.resource), undefined);
+			assert.strictEqual(chatSessionAttentionRegistry.get(host.resource), undefined);
+			assert.deepStrictEqual(host.clearedAttentionOwners, [NAP_OWNER]);
+			assert.deepStrictEqual(host.presence.at(-1), []);
+			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(host.connection, host.resource, 'text reply', 'send'), undefined);
+			const notifications = host.notifications.length;
+			host.push([suggestion('new-reply'), suggestion('new-steer', { kind: 'steer' })], 'new-steer');
+			assert.strictEqual(host.suggestions.getSuggestion(host.resource), undefined);
+			assert.deepStrictEqual(host.drafts.getDrafts(host.resource), []);
+			assert.strictEqual(host.notifications.length, notifications);
+
+			await host.setAIDisabled(false);
+			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(host.resource, host.connection), true);
+			assert.strictEqual(host.suggestions.getSuggestion(host.resource)?.text, 'text new-reply');
+			assert.strictEqual(host.drafts.getDrafts(host.resource)[0]?.text, 'text new-steer');
+			assert.strictEqual(host.presence.at(-1)?.[0]?.draft, 'my unsent text');
+		}));
 
 		test('an answer from the suggestion is linked with used before it completes the request', () => {
 			const { resource, connection, reports, suggestions, push, fire } = setup();
@@ -609,6 +650,34 @@ suite('AgentHostNextActionPrediction', () => {
 				observed: ['vscode-chat-session:/s1', 'vscode-chat-session:/s2', 'vscode-chat-session:/s2'],
 				sent: [['S1@1: asked /s1', 'S2@1: asked /s2'], ['S2@9: asked /s2']],
 			});
+		}));
+
+		test('reports changed session metadata without rereading unchanged turns', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			let info = upcastPartial<IChatSessionObservedInfo>({
+				resource: URI.parse('vscode-chat-session:/metadata'), provider: 'local', title: 'Before', lastActivityAt: 1,
+				repository: { remoteUrl: 'https://github.com/o/r', owner: 'o', name: 'r', branch: 'old' },
+			});
+			const changed = disposables.add(new Emitter<IChatSessionsObservedChangeEvent>());
+			const sent: IAgentHostNextActionPredictionSessionsRequest[] = [];
+			let reads = 0;
+			const host = setup({
+				getSessions: async () => [info],
+				observe: async () => {
+					reads++;
+					return upcastPartial<IChatSessionTranscript>({ events: [{ seq: 1, id: 'u', at: 5, kind: 'userMessage', text: 'hello', origin: 'user', attachments: [] }], dispose: () => { } });
+				},
+				reportSessions: async request => { sent.push(request); },
+				onDidChangeSessions: changed.event,
+			});
+			host.push([]);
+			await timeout(3_000);
+			info = { ...info, title: 'After', repository: { remoteUrl: 'https://github.com/o/r', owner: 'o', name: 'r', branch: 'new' } };
+			changed.fire({ added: [], removed: [], changed: [info] });
+			await timeout(3_000);
+			assert.strictEqual(reads, 1);
+			assert.deepStrictEqual(sent.map(request => request.sessions.map(session => [session.title, session.branch, session.turns[0]?.userMessage])), [
+				[['Before', 'old', 'hello']], [['After', 'new', 'hello']],
+			]);
 		}));
 
 		test('a served session reads as served from its first snapshot, while nothing is on offer', () => {

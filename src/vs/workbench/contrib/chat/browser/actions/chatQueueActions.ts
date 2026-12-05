@@ -386,6 +386,14 @@ function draftContext(accessor: ServicesAccessor, args: unknown[]) {
 	return accessor.get(IChatDraftRequestService).getDraft(context.id);
 }
 
+function draftWidget(accessor: ServicesAccessor, args: unknown[]): IChatWidget | undefined {
+	const [context] = args;
+	if (!isRequestVM(context) || context.pendingKind !== ChatRequestQueueKind.Draft) {
+		return undefined;
+	}
+	return accessor.get(IChatWidgetService).getAllWidgets().find(widget => widget.viewModel === context.session);
+}
+
 const draftMenu = (order: number, group = 'navigation') => [{
 	id: MenuId.ChatMessageTitle,
 	group,
@@ -400,7 +408,7 @@ export class ChatEditDraftRequestAction extends Action2 {
 	}
 	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
 		const d = draftContext(accessor, args);
-		const widget = d && accessor.get(IChatWidgetService).getWidgetBySessionResource(d.session);
+		const widget = d && draftWidget(accessor, args);
 		if (!d || !widget) {
 			return;
 		}
@@ -412,7 +420,7 @@ abstract class ChatSendDraftAction extends Action2 {
 	protected abstract readonly queue: ChatRequestQueueKind;
 	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
 		const d = draftContext(accessor, args);
-		const widget = d && accessor.get(IChatWidgetService).getWidgetBySessionResource(d.session);
+		const widget = d && draftWidget(accessor, args);
 		if (!d || !widget) {
 			return;
 		}

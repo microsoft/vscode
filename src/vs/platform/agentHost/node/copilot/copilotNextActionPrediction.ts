@@ -571,6 +571,11 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (!runtimeRequestId) {
 			return;
 		}
+		const link = this._runtimeToAhp.get(runtimeRequestId);
+		this._runtimeToAhp.delete(runtimeRequestId);
+		if (link && this._ahpToRuntime.get(link.ahpId) === runtimeRequestId) {
+			this._ahpToRuntime.delete(link.ahpId);
+		}
 		this._questions.delete(runtimeRequestId);
 		this._questionWaiters.get(runtimeRequestId)?.complete();
 		this._questionWaiters.delete(runtimeRequestId);

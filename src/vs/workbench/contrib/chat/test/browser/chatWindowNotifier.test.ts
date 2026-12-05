@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -19,7 +19,7 @@ import { ChatWindowNotifier } from '../../browser/chatWindowNotifier.js';
 import { IChatQuestionCarousel, IChatResponseErrorDetails, IChatService, IChatToolInvocation } from '../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatNotificationMode } from '../../common/constants.js';
 import { setChatNotificationResource } from '../../common/chatNotification.js';
-import { IChatModel, IChatPendingRequest, IChatProgressResponseContent, IChatRequestModel, IChatRequestNeedsInputInfo, IChatResponseModel, IResponse } from '../../common/model/chatModel.js';
+import { ChatResponseModelChangeReason, defaultChatResponseModelChangeReason, IChatModel, IChatPendingRequest, IChatProgressResponseContent, IChatRequestModel, IChatRequestNeedsInputInfo, IChatResponseModel, IResponse } from '../../common/model/chatModel.js';
 import { IChatAgentResult } from '../../common/participants/chatAgents.js';
 import { IHostService, IToastOptions, IToastResult } from '../../../../services/host/browser/host.js';
 
@@ -65,14 +65,17 @@ function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: {
 	model: IChatModel;
 	requestInProgress: ReturnType<typeof observableValue<boolean>>;
 	requestNeedsInput: ReturnType<typeof observableValue<IChatRequestNeedsInputInfo | undefined>>;
+	fireResponseChange: () => void;
 	setPendingRequestCount: (count: number) => void;
 	endLastResponse: (outcome?: { isCanceled?: boolean; errorDetails?: IChatResponseErrorDetails; completionTimestamp?: number | null }) => void;
 } {
 	const requestInProgress = observableValue<boolean>(`in-progress-${id}`, options.requestInProgress ?? true);
 	const requestNeedsInput = observableValue<IChatRequestNeedsInputInfo | undefined>(`needs-input-${id}`, undefined);
 	const onDidChangePendingRequests = store.add(new Emitter<void>());
+	const onDidChangeResponse = store.add(new Emitter<ChatResponseModelChangeReason>());
 	let pendingRequests: readonly IChatPendingRequest[] = [];
 	const response = new class extends mock<IChatResponseModel>() {
+		override readonly onDidChange = onDidChangeResponse.event;
 		override isCanceled = false;
 		override result: IChatAgentResult | undefined = undefined;
 		override completionTimestamp: number | undefined = undefined;
@@ -106,7 +109,7 @@ function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: {
 		response.completionTimestamp = outcome.completionTimestamp === null ? undefined : outcome.completionTimestamp ?? Date.now();
 		requestInProgress.set(false, undefined);
 	};
-	return { model, requestInProgress, requestNeedsInput, setPendingRequestCount, endLastResponse };
+	return { model, requestInProgress, requestNeedsInput, fireResponseChange: () => onDidChangeResponse.fire(defaultChatResponseModelChangeReason), setPendingRequestCount, endLastResponse };
 }
 
 suite('ChatWindowNotifier', () => {
@@ -132,10 +135,9 @@ suite('ChatWindowNotifier', () => {
 		await timeout(0);
 	}
 
-	function createNotifier(model: IChatModel): TestHostService {
+	function createNotifier(model: IChatModel, host = new TestHostService()): TestHostService {
 		const chatService = new TestChatService();
 		chatService.chatModels.set([model], undefined);
-		const host = new TestHostService();
 		store.add(new TestChatWindowNotifier(
 			chatService,
 			new TestChatWidgetService(),
@@ -147,6 +149,32 @@ suite('ChatWindowNotifier', () => {
 		));
 		return host;
 	}
+
+	test('a replaced idle toast cannot cancel a newer input notification', async () => {
+		const { model, endLastResponse, requestNeedsInput } = createModel(store, 'replaced');
+		const pending: DeferredPromise<IToastResult>[] = [];
+		const tokens: CancellationToken[] = [];
+		const host = new class extends TestHostService {
+			override async showToast(options: IToastOptions, token: CancellationToken): Promise<IToastResult> {
+				this.toasts.push(options);
+				tokens.push(token);
+				const result = new DeferredPromise<IToastResult>();
+				pending.push(result);
+				return result.p;
+			}
+		};
+		createNotifier(model, host);
+		endLastResponse();
+		await flushNotifications();
+		requestNeedsInput.set({ title: model.title }, undefined);
+		await flushNotifications();
+		assert.strictEqual(tokens[0].isCancellationRequested, true);
+		assert.strictEqual(tokens[1].isCancellationRequested, false);
+		await pending[0].complete({ supported: true, clicked: false });
+		await flushNotifications();
+		assert.strictEqual(tokens[1].isCancellationRequested, false);
+		await pending[1].complete({ supported: true, clicked: false });
+	});
 
 	test('does not notify while a queued request remains', async () => {
 		const { model, requestInProgress, setPendingRequestCount } = createModel(store, 'queued');
@@ -256,6 +284,7 @@ suite('ChatWindowNotifier', () => {
 			requestInProgress.set(false, undefined);
 			return host;
 		});
+
 		await flushNotifications();
 
 		assert.deepStrictEqual(hosts.map(host => host.toasts.map(toast => toast.dedupeKey)), [
@@ -265,5 +294,22 @@ suite('ChatWindowNotifier', () => {
 			['chat-session:test:/tool:needsInput'],
 			['chat-session:test:/plan:needsInput'],
 		]);
+	});
+
+	test('notifies when human input becomes necessary while an assistant question remains pending', async () => {
+		const parts: IChatProgressResponseContent[] = [{ kind: 'questionCarousel', questions: [], allowSkip: true, assistantAnswers: true }];
+		const { model, requestNeedsInput, fireResponseChange } = createModel(store, 'human-after-assistant', { parts });
+		const host = createNotifier(model);
+		requestNeedsInput.set({ title: model.title }, undefined);
+		await flushNotifications();
+		assert.strictEqual(host.toasts.length, 0);
+
+		parts.push({ kind: 'toolInvocation', state: observableValue('state', { type: IChatToolInvocation.StateKind.WaitingForConfirmation }) } as unknown as IChatToolInvocation);
+		fireResponseChange();
+		await flushNotifications();
+		assert.deepStrictEqual(host.toasts.map(toast => [toast.body, toast.actions]), [['Approval needed to continue.', ['Allow']]]);
+		fireResponseChange();
+		await flushNotifications();
+		assert.strictEqual(host.toasts.length, 1);
 	});
 });

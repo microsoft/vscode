@@ -1166,6 +1166,7 @@ suite('ChatListRenderer', () => {
 
 		renderer.renderElement(node(requestViewModel), 0, template);
 		const hadTimestamp = !!template.requestTimestampContainer.querySelector('time');
+		template.rowContainer.classList.add('draft-request');
 		renderer.renderElement(node({
 			kind: 'pendingDivider',
 			id: 'pending-divider-steering',
@@ -1188,11 +1189,13 @@ suite('ChatListRenderer', () => {
 		assert.deepStrictEqual({
 			hadTimestamp,
 			hasTimestamp: !!template.requestTimestampContainer.querySelector('time'),
+			hasDraftClass: template.rowContainer.classList.contains('draft-request'),
 			steeringDividerLabel,
 			systemNotificationDividerLabel: template.value.textContent,
 		}, {
 			hadTimestamp: true,
 			hasTimestamp: false,
+			hasDraftClass: false,
 			steeringDividerLabel: 'Steering',
 			systemNotificationDividerLabel: 'System notification',
 		});

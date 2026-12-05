@@ -7,7 +7,7 @@ import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, re
 import { withoutAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { readUsageInfoMeta, readAgentContextUsage, readChatUsage } from '../../../../../../platform/agentHost/common/meta/agentUsageMeta.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
-import { Delayer, disposableTimeout, raceCancellation, raceCancellationError } from '../../../../../../base/common/async.js';
+import { Delayer, disposableTimeout, raceCancellation, raceCancellationError, RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorCode, getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
@@ -2694,10 +2694,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	/** Only a message this window is queueing now is attributed here; one the host already has keeps its own. */
 	private _withNextActionSuggestion(sessionResource: URI, pendingId: string, text: string, kind: 'steer' | 'queue', known: boolean, metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-		let take = this._nextActionSuggestionByPendingId.get(pendingId);
+		const key = JSON.stringify([sessionResource.toString(), pendingId]);
+		let take = this._nextActionSuggestionByPendingId.get(key);
 		if (take === undefined) {
 			take = readNextActionSuggestion(metadata) ?? (known ? undefined : agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, sessionResource, text, kind)) ?? null;
-			this._nextActionSuggestionByPendingId.set(pendingId, take);
+			this._nextActionSuggestionByPendingId.set(key, take);
 			if (this._nextActionSuggestionByPendingId.size > 256) {
 				this._nextActionSuggestionByPendingId.delete(this._nextActionSuggestionByPendingId.keys().next().value!);
 			}
@@ -5838,18 +5839,26 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					return;
 				}
 				const modelStore = new DisposableStore();
-				const delayer = modelStore.add(new Delayer<void>(NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
-				modelStore.add(model.onDidChangeContent(() => {
+				const publish = () => {
+					if (part$.get().response !== undefined || !agentHostNextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
+						return;
+					}
 					const text = model.getValue();
-					delayer.trigger(() => this._dispatchAction(opts.backendSession, {
+					this._dispatchAction(opts.backendSession, {
 						type: ActionType.ChatInputAnswerChanged,
 						requestId: inputReq.id,
 						questionId: question.id,
 						answer: text ? { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: text } } : undefined,
-					}, opts.chatURI)).catch(() => { /* delayer disposed */ });
+					}, opts.chatURI);
+				};
+				const scheduler = modelStore.add(new RunOnceScheduler(publish, NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
+				modelStore.add(model.onDidChangeContent(() => scheduler.schedule()));
+				modelStore.add(model.onWillDispose(() => {
+					scheduler.flush();
+					modelStore.dispose();
 				}));
-				modelStore.add(model.onWillDispose(() => modelStore.dispose()));
 				watchStore.add(modelStore);
+				publish();
 			};
 			this._modelService.getModels().forEach(watch);
 			watchStore.add(this._modelService.onModelAdded(watch));

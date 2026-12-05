@@ -16,6 +16,7 @@ import { IAgentHostConnectionsService } from '../../../../../../platform/agentHo
 import { isNextActionInteractionReason, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -359,11 +360,28 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._register(this._hostService.onDidChangeFocus(() => this._presenceScheduler.schedule()));
 		this._register(this._observer.onDidChangeSessions(() => this._sessionsScheduler.schedule()));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(NextActionPredictionEnabledSettingId)) {
+			const aiChanged = e.affectsConfiguration(ChatAIDisabledSettingId);
+			if (aiChanged || e.affectsConfiguration(NextActionPredictionEnabledSettingId)) {
+				if (aiChanged && !this._aiFeaturesEnabled()) {
+					this._presenceScheduler.cancel();
+					this._sessionsScheduler.cancel();
+					this._reportedSessions.clear();
+					this._submissions.length = 0;
+					this._attention.clearOwner(NAP_OWNER);
+				}
 				let reportSessions = false;
 				for (const entry of this._entries.values()) {
 					entry.dataGeneration++;
-					this._updateServed(entry, this._resourceFor(entry));
+					const resource = this._resourceFor(entry);
+					this._updateServed(entry, resource);
+					if (aiChanged && resource) {
+						entry.resendDraft = true;
+						this._render(entry, resource);
+						const editing = this._drafts.editingDraft(resource);
+						if (!this._aiFeaturesEnabled() && editing?.owner === NAP_OWNER && entry.suggestionId(editing.id) !== undefined) {
+							this._drafts.resolveDraft(editing.id, 'expired', { reason: 'withdrawn' });
+						}
+					}
 					reportSessions ||= this._canReportSessions(entry);
 				}
 				this._sendPresence();
@@ -391,12 +409,16 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return !!connection.nextActionPrediction && connection.connectionAvailable?.get() !== false && supportsAgentHostNextActionPrediction(connection.initializeResult.get());
 	}
 
+	private _aiFeaturesEnabled(): boolean {
+		return this._configurationService.getValue<boolean>(ChatAIDisabledSettingId) !== true;
+	}
+
 	/**
 	 * Whether this window sends its own data for the chat (the other sessions it lists): while the session asks for Next
 	 * Action Prediction (CLIENTS.md 3.19).
 	 */
 	private _takesClientData(entry: ChatEntry): boolean {
-		return this._supports(entry.connection) && entry.served && inspectValue<boolean>(this._configurationService, NextActionPredictionEnabledSettingId)?.[0] === true;
+		return this._aiFeaturesEnabled() && this._supports(entry.connection) && entry.served && inspectValue<boolean>(this._configurationService, NextActionPredictionEnabledSettingId)?.[0] === true;
 	}
 
 	private _updateServed(entry: ChatEntry, resource: URI | undefined): void {
@@ -573,7 +595,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	/** Renders what the chat has on offer. */
 	private _render(entry: ChatEntry, resource: URI): void {
-		const bound = !!agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat);
+		const bound = this._aiFeaturesEnabled() && !!agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat);
 		const reply = bound ? entry.reply : undefined;
 		const steer = bound ? entry.steer : undefined;
 
@@ -656,7 +678,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	 * did (shown or skipped, then clicked or dismissed).
 	 */
 	private async _notify(entry: ChatEntry, resource: URI, steer: IAgentHostNextActionSuggestion): Promise<void> {
-		if (this._configurationService.getValue<boolean>(NextActionPredictionNotificationsSettingId) === false) {
+		if (!this._aiFeaturesEnabled() || this._configurationService.getValue<boolean>(NextActionPredictionNotificationsSettingId) === false) {
 			return;
 		}
 		const report = (action: IAgentHostNextActionPredictionReport['action'], details?: Pick<IAgentHostNextActionPredictionReport, 'reason' | 'afterMs'>) => this._report(entry, { suggestionId: steer.id, action, ...details }, true);
@@ -700,7 +722,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	/** Once per action per suggestion id, unless `repeatable`. */
 	private _report(entry: ChatEntry, report: IAgentHostNextActionPredictionReport, repeatable = false): void {
-		if (!entry.connection.nextActionPrediction) {
+		if (!this._aiFeaturesEnabled() || !entry.connection.nextActionPrediction) {
 			return;
 		}
 		const key = JSON.stringify([entry.key, report.suggestionId, report.action]);
@@ -721,6 +743,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	 * taken into the input.
 	 */
 	attributionFor(resource: URI, text: string, _kind: AgentHostNextActionPredictionSendKind): INextActionSuggestionTake | undefined {
+		if (!this._aiFeaturesEnabled()) {
+			return undefined;
+		}
 		const now = Date.now();
 		while (this._submissions.length && now - this._submissions[0].at > SUBMISSION_ATTRIBUTION_MS) {
 			this._submissions.shift();
@@ -749,7 +774,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			const resource = agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat)?.resource;
 			// Every chat the runtime runs Next Action Prediction for: the host picks the window that speaks for it from these
 			// (CLIENTS.md 3.17), and reads the composer's focus for its input (3.10).
-			if (!this._supports(entry.connection) || !resource) {
+			if (!this._aiFeaturesEnabled() || !this._supports(entry.connection) || !resource) {
 				continue;
 			}
 			const active = this._observer.activeSessions.find(a => isEqual(a.resource, resource));
@@ -844,7 +869,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const id = info.resource.toString();
 		const known = this._reportedSessions.get(id);
 		if (known?.updatedAt === info.lastActivityAt) {
-			return known;
+			const current = { ...toReportedSession(info, []), turns: known.turns };
+			this._reportedSessions.set(id, current);
+			return current;
 		}
 		try {
 			const transcript = await this._observer.observe(info.resource);

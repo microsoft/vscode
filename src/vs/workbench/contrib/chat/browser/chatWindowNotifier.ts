@@ -8,7 +8,7 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { RunOnceScheduler, timeout } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableResourceMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorunDelta, autorunIterableDelta, IObservable } from '../../../../base/common/observable.js';
+import { autorun, autorunDelta, autorunIterableDelta, IObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -93,17 +93,26 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		const isIdle = observeChatModelIsIdle(model);
 		const watchingSince = Date.now();
 		const idleScheduler = store.add(new RunOnceScheduler(() => void this._notifyIdleIfNeeded(model, isIdle, watchingSince), this._getIdleNotificationDelay()));
-		store.add(autorunDelta(model.requestNeedsInput, ({ lastValue, newValue }) => {
-			const currentNeedsInput = !!newValue;
-			const previousNeedsInput = !!lastValue;
-
-			// Only notify on transition from false -> true
-			if (!previousNeedsInput && currentNeedsInput && newValue) {
-				this._notifyIfNeeded(model, newValue);
-			} else if (previousNeedsInput && !currentNeedsInput) {
-				// Clear any active notification for this session when input is no longer needed
+		let needsHumanInput = false;
+		const checkInput = () => {
+			const info = model.requestNeedsInput.get();
+			const current = !!info && !this._isAnsweredByAssistant(model.sessionResource);
+			if (current && !needsHumanInput && info) {
+				void this._notifyIfNeeded(model, info);
+			} else if (!current && needsHumanInput) {
 				this._clearNotification(model.sessionResource);
 			}
+			needsHumanInput = current;
+		};
+		store.add(autorun(reader => {
+			const response = model.lastRequestObs.read(reader)?.response;
+			if (response) {
+				reader.store.add(response.onDidChange(checkInput));
+			}
+		}));
+		store.add(autorun(reader => {
+			model.requestNeedsInput.read(reader);
+			checkInput();
 		}));
 		store.add(autorunDelta(isIdle, ({ lastValue, newValue }) => {
 			// Only notify on a genuine busy -> idle transition of a response that finished
@@ -178,7 +187,9 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				widget?.focusInput();
 			}
 		} finally {
-			this._clearNotification(sessionResource);
+			if (!cts.token.isCancellationRequested) {
+				this._clearNotification(sessionResource);
+			}
 		}
 	}
 
@@ -220,7 +231,9 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				openedWidget?.focusInput();
 			}
 		} finally {
-			this._clearNotification(model.sessionResource);
+			if (!cts.token.isCancellationRequested) {
+				this._clearNotification(model.sessionResource);
+			}
 		}
 	}
 
@@ -287,7 +300,7 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 			return false;
 		}
 		return lastResponse.response.value.some(
-			part => part.kind === 'questionCarousel' && !part.isUsed
+			part => part.kind === 'questionCarousel' && !part.isUsed && !part.assistantAnswers
 		);
 	}
 

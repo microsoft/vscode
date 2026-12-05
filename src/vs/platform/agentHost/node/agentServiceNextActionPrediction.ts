@@ -52,8 +52,12 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 	}
 
 	private _forChat(chat: URI): { readonly session: string; readonly nap: IAgentNextActionPrediction } | undefined {
-		const session = this._chatOwnership.getChatOwner(chat.toString());
-		const nap = session !== undefined ? this._providerService.getProviderForChat(session, chat)?.nextActionPrediction : undefined;
+		const chatId = chat.toString();
+		const liveSession = this._chatOwnership.getChatOwner(chatId);
+		const session = liveSession ?? this._chatOwnership.findRetainedChatOwner(chatId);
+		const nap = liveSession !== undefined
+			? this._providerService.getProviderForChat(liveSession, chat)?.nextActionPrediction
+			: this._all.find(candidate => candidate.snapshots().some(snapshot => snapshot.chat === chatId));
 		return session !== undefined && nap ? { session, nap } : undefined;
 	}
 

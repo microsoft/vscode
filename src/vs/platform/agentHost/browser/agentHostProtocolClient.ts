@@ -437,7 +437,17 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	/** Next Action Prediction over this connection (CLIENTS.md 6.5 B); the host serves it under `vscode.nextActionPrediction`. */
 	readonly nextActionPrediction: IAgentConnectionNextActionPrediction = {
 		onDidChange: this._onDidChangeNextActionPrediction.event,
-		get: async chat => (await this._sendExtensionRequest(NextActionPredictionGetExtensionMethod, { chat: chat.toString() })) ?? undefined,
+		get: async chat => {
+			const snapshot = await this._sendExtensionRequest(NextActionPredictionGetExtensionMethod, { chat: chat.toString() });
+			if (snapshot === null || snapshot === undefined) {
+				return undefined;
+			}
+			const validated = agentHostNextActionPredictionSnapshotValidator.validate(snapshot);
+			if (validated.error) {
+				throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid Next Action Prediction snapshot');
+			}
+			return validated.content;
+		},
 		report: (chat, report) => this._sendExtensionRequest(NextActionPredictionReportExtensionMethod, { chat: chat.toString(), report }),
 		updatePresence: presence => this._sendExtensionRequest(NextActionPredictionPresenceExtensionMethod, { presence: [...presence] }),
 		reportSessions: (chat, request) => this._sendExtensionRequest(NextActionPredictionSessionsExtensionMethod, { chat: chat.toString(), ...request }),

@@ -318,6 +318,20 @@ suite('ChatViewModel', () => {
 			assert.deepStrictEqual({ offered: !!offered, withdrawn, reofferedIsFresh: !!reoffered && reoffered !== offered }, { offered: true, withdrawn: undefined, reofferedIsFresh: true });
 		});
 
+		test('changing a suggested draft text changes its render identity', () => {
+			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+			const viewModel = store.add(instantiationService.createInstance(ChatViewModel, model, undefined));
+			const changed = store.add(new Emitter<URI>());
+			let drafts = [{ id: 'd', text: 'Before', label: 'Suggested', createdAt: 0 }];
+			viewModel.setDraftSource({ getDrafts: () => drafts, onDidChangeDrafts: changed.event });
+			const before = viewModel.getItems().find(isRequestVM);
+			drafts = [{ ...drafts[0], text: 'After' }];
+			changed.fire(model.sessionResource);
+			const after = viewModel.getItems().find(isRequestVM);
+			assert.strictEqual(after?.messageText, 'After');
+			assert.notStrictEqual(after?.dataId, before?.dataId);
+		});
+
 		test('getItems cache is invalidated by streaming response changes', () => {
 			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 			const request = add(model, 'a');

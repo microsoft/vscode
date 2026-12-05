@@ -9,14 +9,15 @@ import { marked } from '../../../../../base/common/marked/marked.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { localize } from '../../../../../nls.js';
 import { IAccessibleViewService } from '../../../../../platform/accessibility/browser/accessibleView.js';
+import { isNextActionPredictionSteerMessage } from '../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { getTerminalExecutionTargetDescription, migrateLegacyTerminalToolSpecificData } from '../../common/chat.js';
 import { getExplicitFileOrImageAttachmentSummary } from '../../common/attachments/chatVariableEntries.js';
-import { IChatToolInvocation } from '../../common/chatService/chatService.js';
-import { IChatResponseViewModel, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
+import { ChatRequestQueueKind, IChatToolInvocation } from '../../common/chatService/chatService.js';
+import { IChatResponseViewModel, isPendingDividerVM, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
 import { isToolResultInputOutputDetails, isToolResultOutputDetails, toolContentToA11yString } from '../../common/tools/languageModelToolsService.js';
 import { CancelChatActionId } from '../actions/chatExecuteActions.js';
 import { AcceptToolConfirmationActionId } from '../actions/chatToolActions.js';
@@ -120,10 +121,29 @@ export class ChatAccessibilityProvider implements IListAccessibilityProvider<Cha
 		if (isScheduledRequestVM(element)) {
 			return getChatScheduledRequestAccessibleText(element);
 		}
+		if (isPendingDividerVM(element)) {
+			if (element.dividerKind === ChatRequestQueueKind.Draft && element.draft) {
+				return [element.draft.label, element.draft.detail, element.draft.warning].filter(isDefined).join(', ');
+			}
+			if (element.dividerKind === 'scheduled') {
+				return localize('scheduledDividerAria', "Scheduled");
+			}
+			if (element.dividerKind === ChatRequestQueueKind.Steering) {
+				return element.isSystemInitiated ? localize('systemDividerAria', "System notification") : localize('steeringDividerAria', "Steering");
+			}
+			return localize('queuedDividerAria', "Queued");
+		}
 		if (isRequestVM(element)) {
-			return getChatRequestText(element).trim()
+			const text = getChatRequestText(element).trim()
 				|| getExplicitFileOrImageAttachmentSummary(element.variables)
 				|| '';
+			if (element.pendingKind === ChatRequestQueueKind.Draft) {
+				return localize('suggestedDraftRequestAria', "Suggested draft, not sent: {0}", text);
+			}
+			if (isNextActionPredictionSteerMessage(element.agentHostMetadata)) {
+				return localize('assistantSteerRequestAria', "Steered by your assistant: {0}", text);
+			}
+			return text;
 		}
 
 		if (isResponseVM(element)) {

@@ -48,6 +48,8 @@ import { ChatAttachmentModel } from '../../../browser/attachments/chatAttachment
 import { IChatAttachmentResolveService } from '../../../browser/attachments/chatAttachmentResolveService.js';
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
+import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
+import { agentHostNextActionPredictionRegistry } from '../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { AgentHostInputCompletions } from '../../../browser/widget/input/editor/agentHostInputCompletions.js';
 import { IChatVariablesService, type IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { ChatRequestParser } from '../../../common/requestParser/chatRequestParser.js';
@@ -950,6 +952,7 @@ class MockChatWidgetService extends mock<IChatWidgetService>() {
 
 class MockModelService extends mock<IModelService>() {
 	private readonly _models = new Map<string, ITextModel>();
+	override readonly onModelAdded = Event.None;
 
 	constructor(private readonly _disposables: DisposableStore) {
 		super();
@@ -961,6 +964,10 @@ class MockModelService extends mock<IModelService>() {
 
 	override getModel(uri: URI): ITextModel | null {
 		return this._models.get(uri.toString()) ?? null;
+	}
+
+	override getModels(): ITextModel[] {
+		return [...this._models.values()];
 	}
 }
 
@@ -13033,6 +13040,32 @@ suite('AgentHostChatContribution', () => {
 			await turnPromise;
 		}));
 
+		test('answer editor publishes restored text on sharing and flushes edits on disposal', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { sessionHandler, agentHostService, chatAgentService, modelService } = createContribution(disposables);
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-answer-draft-sync' });
+			const answerUri = URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/answer', query: sessionResource.toString(), fragment: 'q0of1@input-1' });
+			modelService.setModelContent(answerUri, 'restored answer');
+			const model = modelService.getModel(answerUri)!;
+			const { turnPromise, turnId, fire, session } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			fire({
+				type: ActionType.ChatInputRequested,
+				request: { id: 'input-1', message: 'A question', questions: [{ kind: ChatInputQuestionKind.Text, id: 'question-1', message: 'What?', required: true }] },
+			} as ChatAction);
+			await timeout(10);
+			agentHostService.dispatchedActions.length = 0;
+			agentHostNextActionPredictionRegistry.setServed(sessionResource, agentHostService, session!, true);
+			disposables.add(toDisposable(() => agentHostNextActionPredictionRegistry.setServed(sessionResource, agentHostService, session!, false)));
+			model.setValue('edited answer');
+			model.dispose();
+			const answers = agentHostService.dispatchedActions.flatMap(({ action }) => action.type === ActionType.ChatInputAnswerChanged ? [action.answer] : []);
+			assert.deepStrictEqual(answers, [
+				{ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'restored answer' } },
+				{ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'edited answer' } },
+			]);
+			fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
+			await turnPromise;
+		}));
+
 		test('input request cancellation does not show draft answers as submitted', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService, chatWidgetService } = createContribution(disposables);
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-cancelled-input-request-test' });
@@ -23710,6 +23743,34 @@ suite('AgentHostChatContribution', () => {
 				initialTitle: undefined,
 				titleChanges: ['Generated title'],
 			});
+		});
+
+		test('keeps suggestion attribution separate for the same pending ID in different chats', async () => {
+			const { sessionHandler, agentHostService, chatService } = createContribution(disposables);
+			for (const id of ['first', 'second']) {
+				const backendSession = AgentSession.uri('copilot', id);
+				agentHostService.sessionStates.set(backendSession.toString(), {
+					...createSessionState({
+						resource: backendSession.toString(), provider: 'copilot', title: id, status: SessionStatus.InProgress,
+						createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
+					}),
+					lifecycle: SessionLifecycle.Ready,
+					activeTurn: createActiveTurn('active', { text: 'Working', origin: { kind: MessageKind.User } }, new Date(0).toISOString()),
+				});
+				const resource = URI.from({ scheme: 'agent-host-copilot', path: `/${id}` });
+				disposables.add(await sessionHandler.provideChatSessionContent(resource, CancellationToken.None));
+				const pending: IChatPendingRequest[] = [];
+				const chatModel = createPendingChatModel(resource, pending);
+				chatService.setSession(resource, chatModel.model);
+				pending.push({
+					request: upcastPartial<IChatRequestModel>({ id: 'same-id', message: { text: id, parts: [] }, variableData: { variables: [] } }),
+					kind: ChatRequestQueueKind.Queued,
+					sendOptions: { metadata: { 'copilot.nextActionSuggestionId': id } },
+				});
+				chatModel.firePendingRequestsChanged();
+			}
+			assert.deepStrictEqual(agentHostService.dispatchedActions.flatMap(({ action }) =>
+				action.type === ActionType.ChatPendingMessageSet ? [action.message._meta?.['copilot.nextActionSuggestionId']] : []), ['first', 'second']);
 		});
 
 		for (const kind of [ChatRequestQueueKind.Queued, ChatRequestQueueKind.Steering]) {

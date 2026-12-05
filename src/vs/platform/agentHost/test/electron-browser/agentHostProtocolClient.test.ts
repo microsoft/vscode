@@ -4727,6 +4727,22 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
+	test('validates Next Action Prediction snapshots returned by get', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport);
+		const chat = URI.parse('agent-host-copilotcli:/chat');
+		const snapshot = { session: 'agent-host-copilotcli:/session', chat: chat.toString(), epoch: 1, revision: 1, suggestions: [], served: true };
+		const valid = client.nextActionPrediction.get(chat);
+		transport.fireMessage({ jsonrpc: '2.0', id: 2, result: snapshot });
+		assert.deepStrictEqual(await valid, snapshot);
+		const absent = client.nextActionPrediction.get(chat);
+		transport.fireMessage({ jsonrpc: '2.0', id: 3, result: null });
+		assert.strictEqual(await absent, undefined);
+		const invalid = client.nextActionPrediction.get(chat);
+		transport.fireMessage({ jsonrpc: '2.0', id: 4, result: { chat: chat.toString(), suggestions: 'invalid' } });
+		await assert.rejects(invalid, /invalid Next Action Prediction snapshot/);
+	});
+
 	test('routes all nine plugin management operations over the existing AHP connection', async () => {
 		const { client, transport } = createClient();
 		await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true });

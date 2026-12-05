@@ -45,7 +45,7 @@ import { AgentSessionHoverWidget } from './agentSessionHoverWidget.js';
 import { AgentSessionChatToolbar, AgentSessionProviders, getAgentSessionProvider, getAgentSessionProviderIcon } from './agentSessions.js';
 import { agentSessionNeedsInputForeground } from '../../../../common/agentsColors.js';
 import { AgentSessionsGrouping, AgentSessionsSorting } from './agentSessionsFilter.js';
-import { autorun, IObservable } from '../../../../../base/common/observable.js';
+import { autorun, IObservable, observableFromEvent } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
@@ -61,6 +61,10 @@ import { createPixelSpinner, IPixelSpinner } from '../../../../../base/browser/u
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 
 export type AgentSessionListItem = IAgentSession | IAgentSessionSection | IAgentSessionShowMore | IAgentSessionShowLess;
+
+function agentSessionAttentionResources(session: IAgentSession): URI[] {
+	return [session.resource, ...(session.children?.map(child => child.resource) ?? [])];
+}
 
 //#region Agent Session Renderer
 
@@ -428,14 +432,15 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 		}));
 
 		// Next Action Prediction calling the user to the session (e.g. a steer to review), until it clears it.
+		const attentionResources = agentSessionAttentionResources(session.element);
 		const renderAttention = () => {
-			const attention = chatSessionAttentionRegistry.get(sessionResource);
+			const attention = chatSessionAttentionRegistry.get(...attentionResources);
 			template.attentionIndicator.className = 'agent-session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
 			template.attentionIndicator.title = attention?.tooltip ?? '';
 		};
 		renderAttention();
 		template.elementDisposable.add(chatSessionAttentionRegistry.onDidChange(resource => {
-			if (isEqual(resource, sessionResource)) {
+			if (attentionResources.some(candidate => isEqual(resource, candidate))) {
 				renderAttention();
 			}
 		}));
@@ -807,6 +812,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 
 interface IAgentSessionChatItemTemplate extends IAgentSessionApprovalTemplate {
 	readonly element: HTMLElement;
+	readonly attentionIndicator: HTMLElement;
 	readonly statusIcon: AgentSessionStatusIcon;
 	readonly title: IconLabel;
 	readonly titleToolbar: MenuWorkbenchToolBar;
@@ -840,6 +846,7 @@ export class AgentSessionChatRenderer implements ICompressibleTreeRenderer<IAgen
 				h('div.agent-session-chat-title-row', [
 					h('div.agent-session-chat-icon@icon', { 'aria-hidden': 'true' }),
 					h('div.agent-session-chat-title@title'),
+					h('div.agent-session-nap-attention@attentionIndicator', { 'aria-hidden': 'true' }),
 					h('div.agent-session-title-toolbar@titleToolbar'),
 				]),
 				h('div.agent-session-approval-row@approvalRow', [
@@ -860,6 +867,7 @@ export class AgentSessionChatRenderer implements ICompressibleTreeRenderer<IAgen
 
 		return {
 			element: elements.item,
+			attentionIndicator: elements.attentionIndicator,
 			statusIcon: disposables.add(new AgentSessionStatusIcon(elements.icon, getAgentSessionStatusIcon, this.accessibilityService, 'agent-session-chat-icon')),
 			title: disposables.add(new IconLabel(elements.title, { supportHighlights: true, supportIcons: true })),
 			titleToolbar,
@@ -878,6 +886,18 @@ export class AgentSessionChatRenderer implements ICompressibleTreeRenderer<IAgen
 		}
 
 		template.elementDisposable.clear();
+		const resource = session.element.resource;
+		const renderAttention = () => {
+			const attention = chatSessionAttentionRegistry.get(resource);
+			template.attentionIndicator.className = 'agent-session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
+			template.attentionIndicator.title = attention?.tooltip ?? '';
+		};
+		renderAttention();
+		template.elementDisposable.add(chatSessionAttentionRegistry.onDidChange(changed => {
+			if (isEqual(changed, resource)) {
+				renderAttention();
+			}
+		}));
 		ChatContextKeys.agentSessionChildCanArchive.bindTo(template.contextKeyService).set(session.element.canArchive === true);
 		ChatContextKeys.isArchivedAgentSession.bindTo(template.contextKeyService).set(session.element.isArchived());
 		template.titleToolbar.context = session.element;
@@ -1192,7 +1212,7 @@ export class AgentSessionsAccessibilityProvider implements IListAccessibilityPro
 		return localize('agentSessions', "Agent Sessions");
 	}
 
-	getAriaLabel(element: AgentSessionListItem): string | null {
+	getAriaLabel(element: AgentSessionListItem): string | IObservable<string> | null {
 		if (isAgentSessionSection(element)) {
 			const count = element.sessions.length;
 			if (count === 1) {
@@ -1209,18 +1229,25 @@ export class AgentSessionsAccessibilityProvider implements IListAccessibilityPro
 			return localize('agentSessionShowLessAriaLabel', "Show less sessions");
 		}
 
+		let label: string;
 		if (isAgentSessionChild(element)) {
-			return element.statusKnown === false
+			label = element.statusKnown === false
 				? localize('agentSessionChatItemAriaLabelWithoutStatus', "{0}, chat in session {1}", element.label, element.parentSession.label)
 				: localize('agentSessionChatItemAriaLabel', "{0}, chat in session {1} ({2})", element.label, element.parentSession.label, toStatusLabel(element.status));
-		}
-		if (element.children?.length) {
+		} else if (element.children?.length) {
 			if (element.children.length === 1) {
-				return localize('agentSessionParentItemAriaLabel.singular', "{0} session {1}, 1 peer chat ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+				label = localize('agentSessionParentItemAriaLabel.singular', "{0} session {1}, 1 peer chat ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+			} else {
+				label = localize('agentSessionParentItemAriaLabel', "{0} session {1}, {2} peer chats ({3}), created {4}", element.providerLabel, element.label, element.children.length, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
 			}
-			return localize('agentSessionParentItemAriaLabel', "{0} session {1}, {2} peer chats ({3}), created {4}", element.providerLabel, element.label, element.children.length, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+		} else {
+			label = localize('agentSessionItemAriaLabel', "{0} session {1} ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
 		}
-		return localize('agentSessionItemAriaLabel', "{0} session {1} ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+		const resources = agentSessionAttentionResources(element);
+		return observableFromEvent(this, Event.filter(chatSessionAttentionRegistry.onDidChange, resource => resources.some(candidate => isEqual(candidate, resource))), () => {
+			const attention = chatSessionAttentionRegistry.get(...resources);
+			return attention ? localize('agentSessionAttentionAria', "{0}, suggested action: {1}", label, attention.tooltip) : label;
+		});
 	}
 }
 

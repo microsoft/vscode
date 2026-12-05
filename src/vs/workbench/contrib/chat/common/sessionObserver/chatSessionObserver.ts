@@ -368,6 +368,8 @@ export interface IChatSessionAttentionService {
 	 * One toast per owner and session at a time: a newer one replaces it.
 	 */
 	notify(owner: string, session: URI, notification: IChatSessionNotification): Promise<IChatSessionNotificationResult>;
+	/** Overrides how a notification opens its session in a window with its own session UI. */
+	registerSessionOpener(opener: (session: URI) => Promise<void>): IDisposable;
 	/** Withdraws an owner's toasts (the owner went away). */
 	clearOwner(owner: string): void;
 }

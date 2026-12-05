@@ -24,6 +24,7 @@ import { AgentSessionStatus, IAgentSession } from '../../../browser/agentSession
 import { AgentSessionProviders } from '../../../browser/agentSessions/agentSessions.js';
 import { MarkAgentSessionDoneAction, RestoreAgentSessionAction } from '../../../browser/agentSessions/agentSessionsActions.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
+import { chatSessionAttentionRegistry } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IMenuService, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../../platform/actions/common/menuService.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -169,6 +170,12 @@ suite('AgentSessionsRenderer', () => {
 		const changed = Event.toPromise(template.titleToolbar.onDidChangeMenuItems, listeners);
 		renderer.renderElement(node, 0, template);
 		await changed;
+		store.add(toDisposable(() => chatSessionAttentionRegistry.set('test', chat.resource, undefined)));
+		chatSessionAttentionRegistry.set('test', chat.resource, { icon: Codicon.sparkle, tooltip: 'Review the steer' });
+		assert.strictEqual(template.attentionIndicator.classList.contains('visible'), true);
+		assert.strictEqual(template.attentionIndicator.title, 'Review the steer');
+		chatSessionAttentionRegistry.set('test', chat.resource, undefined);
+		assert.strictEqual(template.attentionIndicator.classList.contains('visible'), false);
 		const actionLabels = () => [...template.element.querySelectorAll('.agent-session-title-toolbar .action-label')].map(action => action.getAttribute('aria-label'));
 		const completion = actionLabels();
 		const restoreChanged = Event.toPromise(template.titleToolbar.onDidChangeMenuItems, listeners);

@@ -115,6 +115,7 @@ export function getAccessibilityHelpText(type: 'panelChat' | 'inlineChat' | 'qui
 	}
 	if (type !== 'inlineChat') {
 		content.push(getChatInputSessionLinkAccessibilityHelp());
+		content.push(localize('chat.suggestedDraftHelp', "When a suggested draft is available and the input is empty, Edit Suggested Draft{0} moves it into the input, and Discard Suggested Draft{1} dismisses it. A draft is not sent until you send it.", '<keybinding:workbench.action.chat.takeDraftIntoInput>', '<keybinding:workbench.action.chat.dismissDraft>'));
 		if (!isSessionsWindow) {
 			content.push(localize('chat.pasteOptions', "When the paste options button is available, Change Paste Type{0} opens paste choices instead of the agent picker. Use Up or Down Arrow to choose, Enter to apply, and Escape to close the choices and return to the input.", '<keybinding:editor.changePasteType>'));
 		}

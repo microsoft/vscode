@@ -43,6 +43,7 @@ import { MenuId } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { AgentHostClientConnectionKind } from '../../../../../platform/agentHost/common/agentHostTelemetry.js';
+import { isNextActionPredictionSteerMessage } from '../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { affectsAgentHostProviderPreference, IAgentHostService, isLocalAgentHostProviderDisabledByPolicy } from '../../../../../platform/agentHost/common/agentService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 
@@ -560,14 +561,30 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.draftRequests = drafts;
 		viewModel.setDraftSource(drafts);
 		const host = this.draftHost;
+		const announced = new Set<string>();
 		const report = () => {
+			const current = drafts.getDrafts(session);
+			const ids = new Set(current.map(draft => draft.id));
+			for (const id of announced) {
+				if (!ids.has(id)) {
+					announced.delete(id);
+				}
+			}
 			// A session with no turn yet (a new-session composer) shows no transcript, so no drafts.
 			if (this._visible.get() && viewModel.model.hasRequests) {
-				for (const d of drafts.getDrafts(session)) {
+				for (const d of current) {
 					drafts.reportDraftState(d.id, 'shown', host);
+				}
+				const newDraft = current.findLast(draft => !announced.has(draft.id));
+				if (newDraft && dom.isAncestorOfActiveElement(this.domNode)) {
+					status(localize('chat.suggestedDraftAvailable', "Suggested draft available: {0}", newDraft.label));
+					for (const draft of current) {
+						announced.add(draft.id);
+					}
 				}
 			}
 		};
+		this.viewModelDisposables.add(this.onDidFocus(report));
 		this.viewModelDisposables.add(drafts.onDidChangeDrafts(uri => {
 			if (uri.toString() === session.toString()) {
 				report();
@@ -2825,6 +2842,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private clickedRequest(item: IChatListItemTemplate) {
 
 		const currentElement = item.currentElement;
+		if (isRequestVM(currentElement) && isNextActionPredictionSteerMessage(currentElement.agentHostMetadata)) {
+			return;
+		}
 		// A suggested draft is no request of the model, so it is never edited in place: a click takes it
 		// into the input to edit, as its Edit button and Tab do.
 		if (isRequestVM(currentElement) && currentElement.pendingKind === ChatRequestQueueKind.Draft) {

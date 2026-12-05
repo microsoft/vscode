@@ -24,7 +24,7 @@ import { createMatches, FuzzyScore, IMatch } from '../../../../../base/common/fi
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { escapeControlAndFormatCharacters } from '../../../../../base/common/strings.js';
-import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { Color } from '../../../../../base/common/color.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themables.js';
@@ -32,6 +32,7 @@ import { fromNow } from '../../../../../base/common/date.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { OS } from '../../../../../base/common/platform.js';
 import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { MenuId, IMenuService, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
@@ -352,6 +353,15 @@ export interface ISessionRowConfig {
 	readonly scheduledRequests?: IObservable<ReadonlyMap<string, readonly IChatScheduledRequest[]>>;
 }
 
+function sessionAttentionResources(session: ISession, rowConfig: ISessionRowConfig, reader?: IReader): URI[] {
+	const collapsed = rowConfig.collapsedSessionIds?.read(reader).has(session.sessionId) ?? true;
+	return [session.resource, session.mainChat.read(reader).resource, ...(collapsed ? session.chats.read(reader).map(chat => chat.resource) : [])];
+}
+
+function attentionChanged(owner: object, resources: () => readonly URI[]): IObservable<void> {
+	return observableSignalFromEvent(owner, Event.filter(chatSessionAttentionRegistry.onDidChange, resource => resources().some(candidate => isEqual(candidate, resource))));
+}
+
 export interface ISessionsTreeDelegateLayoutOptions {
 	readonly isPhone?: () => boolean;
 	readonly useInsetRowSpacing?: boolean;
@@ -542,6 +552,7 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 
 interface ISessionChatItemTemplate {
 	readonly container: HTMLElement;
+	readonly attentionIndicator: HTMLElement;
 	scheduledIndicator?: HTMLElement;
 	readonly statusIcon: SessionStatusIcon;
 	readonly title: HighlightedLabel;
@@ -655,6 +666,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		const statusIcon = disposables.add(this.instantiationService.createInstance(SessionStatusIcon, iconContainer));
 		const titleContainer = DOM.append(titleRow, $('.session-chat-title'));
 		const title = disposables.add(new HighlightedLabel(titleContainer));
+		const attentionIndicator = DOM.append(titleRow, $('.session-nap-attention', { 'aria-hidden': 'true' }));
 		// The row's ARIA label names the search hint.
 		const titleSearchHint = DOM.append(titleRow, $('span.session-search-hint.session-search-hint-title', { 'aria-hidden': 'true' }));
 		const titleInputContainer = DOM.append(titleRow, $('.session-chat-title-input.session-inline-rename-input'));
@@ -691,7 +703,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		}
 		disposables.add(Gesture.ignoreTarget(approvalRow));
 
-		return { container, statusIcon, title, titleContainer, titleSearchHint, titleInputContainer, compactHoverDescription, folderRow, titleToolbar, approvalRow, approvalLabel, approvalButtonContainer, canArchiveContext, canDeleteContext, isUntitledContext, isArchivedContext, isStandaloneContext, disposables, elementDisposables };
+		return { container, attentionIndicator, statusIcon, title, titleContainer, titleSearchHint, titleInputContainer, compactHoverDescription, folderRow, titleToolbar, approvalRow, approvalLabel, approvalButtonContainer, canArchiveContext, canDeleteContext, isUntitledContext, isArchivedContext, isStandaloneContext, disposables, elementDisposables };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionChatItemTemplate): void {
@@ -701,6 +713,20 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		}
 
 		template.elementDisposables.clear();
+		const renderAttention = () => {
+			const attention = chatSessionAttentionRegistry.get(element.chat.resource);
+			template.attentionIndicator.className = 'session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
+		};
+		renderAttention();
+		template.elementDisposables.add(chatSessionAttentionRegistry.onDidChange(resource => {
+			if (isEqual(resource, element.chat.resource)) {
+				renderAttention();
+			}
+		}));
+		template.elementDisposables.add(this.hoverService.setupManagedHover(
+			getDefaultHoverDelegate('element'), template.attentionIndicator,
+			() => chatSessionAttentionRegistry.get(element.chat.resource)?.tooltip ?? '',
+		));
 		this.options.scheduledIndicatorRenderer?.render(() => element.chat.resource, template, () => this.options.focusChat?.(element));
 		template.titleToolbar.context = element;
 		const groupDepth = this.options.getGroupDepth?.(element) ?? 0;
@@ -1656,23 +1682,18 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		}));
 
 		// Next Action Prediction calling the user to the session (e.g. a steer to review), until it clears it.
-		const attentionResources = [element.resource, element.mainChat.get().resource];
-		const renderAttention = () => {
-			const attention = chatSessionAttentionRegistry.get(...attentionResources);
+		const attentionSignal = attentionChanged(this, () => sessionAttentionResources(element, this.rowConfig));
+		template.elementDisposables.add(autorun(reader => {
+			attentionSignal.read(reader);
+			const attention = chatSessionAttentionRegistry.get(...sessionAttentionResources(element, this.rowConfig, reader));
 			template.attentionIndicator.className = 'session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
-			template.attentionIndicator.setAttribute('aria-label', attention?.tooltip ?? '');
-		};
-		renderAttention();
+			template.attentionIndicator.setAttribute('aria-hidden', 'true');
+		}));
 		template.elementDisposables.add(this.hoverService.setupManagedHover(
 			getDefaultHoverDelegate('element'),
 			template.attentionIndicator,
-			() => chatSessionAttentionRegistry.get(...attentionResources)?.tooltip ?? '',
+			() => chatSessionAttentionRegistry.get(...sessionAttentionResources(element, this.rowConfig))?.tooltip ?? '',
 		));
-		template.elementDisposables.add(chatSessionAttentionRegistry.onDidChange(resource => {
-			if (attentionResources.some(r => isEqual(r, resource))) {
-				renderAttention();
-			}
-		}));
 
 		// Toolbar context
 		if (template.titleToolbar) {
@@ -3304,7 +3325,9 @@ export class SessionsAccessibilityProvider {
 			return getPendingSessionAriaLabel(element);
 		}
 		if (isSessionChatItem(element)) {
+			const attentionSignal = attentionChanged(this, () => [element.chat.resource]);
 			return derived(this, reader => {
+				attentionSignal.read(reader);
 				const title = this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader);
 				const chatStatus = element.chat.status.read(reader);
 				const updatedAt = chatStatus === SessionStatus.InProgress ? undefined : element.chat.updatedAt.read(reader);
@@ -3335,6 +3358,10 @@ export class SessionsAccessibilityProvider {
 				}
 				if (this.rowConfig.scheduledRequests?.read(reader).get(getComparisonKey(element.chat.resource))?.length) {
 					label = localize('scheduledSessionAria', "{0}, has scheduled messages", label);
+				}
+				const attention = chatSessionAttentionRegistry.get(element.chat.resource);
+				if (attention) {
+					label = localize('sessionChatAttentionAria', "{0}, suggested action: {1}", label, attention.tooltip);
 				}
 				const isArchived = element.chat.isArchived.read(reader);
 				const readLabel = !isArchived && !element.chat.isRead.read(reader)
@@ -3440,7 +3467,9 @@ export class SessionsAccessibilityProvider {
 				? localize('sessionPlaceholderAria', "{0}. {1}", element.label, element.hover)
 				: element.label;
 		}
+		const attentionSignal = attentionChanged(this, () => sessionAttentionResources(element, this.rowConfig));
 		return derived(this, reader => {
+			attentionSignal.read(reader);
 			const title = this.rowConfig.getComparisonAttemptLabel?.(element) ?? element.title.read(reader);
 			const mainChat = element.mainChat.read(reader);
 			const showMetadataWhileActive = this.rowConfig.showMetadataWhileActive?.(element);
@@ -3454,6 +3483,10 @@ export class SessionsAccessibilityProvider {
 				label = updatedAt ? localize('sessionItemAria', "{0}, updated {1}", title, fromNow(updatedAt, true)) : title;
 			}
 			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
+			const attention = chatSessionAttentionRegistry.get(...sessionAttentionResources(element, this.rowConfig, reader));
+			if (attention) {
+				label = localize('sessionAttentionAria', "{0}, suggested action: {1}", label, attention.tooltip);
+			}
 			if (this.rowConfig.highPrioritySessionIds?.read(reader)?.has(element.sessionId)) {
 				label = localize('sessionItemHighPriorityAria', "{0}, high priority", label);
 			}

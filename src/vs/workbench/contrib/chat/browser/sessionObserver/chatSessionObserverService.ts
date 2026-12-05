@@ -243,7 +243,7 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 			const prev = this.known.get(resource);
 			if (!prev) {
 				added.push(info);
-			} else if (prev.status !== info.status || prev.title !== info.title || prev.lastActivityAt !== info.lastActivityAt || prev.archived !== info.archived || prev.readState.isRead !== info.readState.isRead) {
+			} else if (JSON.stringify(prev) !== JSON.stringify(info)) {
 				changed.push(info);
 			}
 		}

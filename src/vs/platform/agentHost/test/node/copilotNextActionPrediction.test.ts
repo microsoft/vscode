@@ -250,6 +250,9 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.settleRequest('rt-1');
 		bridge.settleRequest('rt-unknown');
 		assert.strictEqual(session.inputs.length, count);
+		assert.strictEqual(bridge.ahpRequestId('rt-1'), undefined);
+		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'stale' });
+		assert.strictEqual(session.inputs.length, count);
 		// Gone: a focus change sends the inputs that are left.
 		bridge.updatePresence('w', { ...sharingPresence, focusedAnswer: { requestId: 'ahp-2', question: 0 }, inputFocused: false });
 		assert.deepStrictEqual(session.inputs.slice(count).map(i => [i.requestId ?? 'composer', i.focused]), [['composer', false], ['rt-2', true]]);
@@ -343,9 +346,11 @@ suite('CopilotNextActionPrediction', () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());
 		const provider = new class extends mock<IAgent>() { override readonly nextActionPrediction = hub; }();
+		const wrongProvider = new class extends mock<IAgent>() { override readonly nextActionPrediction = store.add(new CopilotNextActionPredictionHub()); }();
 		const providers = new class extends mock<IAgentHostProviderService>() {
 			override readonly onDidRegisterProvider = Event.None;
-			override getProviders() { return [provider]; }
+			override getProviders() { return [wrongProvider, provider]; }
+			override getProviderForChat() { return wrongProvider; }
 		}();
 		// An evicted session's chat is no longer registered; only its retained summary knows the owner.
 		const ownership = new class extends mock<IAgentHostChatOwnershipService>() {
@@ -357,6 +362,7 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.start();
 		hub.register(bridge).dispose();
 		assert.deepStrictEqual(service.snapshots().map(c => ({ session: c.session, served: c.served })), [{ session: 'ahp-session:/s1', served: true }]);
+		assert.deepStrictEqual((await service.get(CHAT))?.session, 'ahp-session:/s1');
 		const published: IAgentHostNextActionPredictionSnapshot[] = [];
 		store.add(service.onDidChange(c => published.push(c)));
 		hub.stopServingReleased();

@@ -117,6 +117,7 @@ export interface IChatViewModel {
 
 export interface IChatRequestViewModel {
 	readonly id: string;
+	readonly session: IChatViewModel;
 	readonly sessionResource: URI;
 	/** This ID updates every time the underlying data changes */
 	readonly dataId: string;
@@ -388,7 +389,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 		this._register(this._onDidChange.event(() => this._visibleItemsCache = undefined));
 
 		_model.getRequests().forEach((request, i) => {
-			const requestModel = this.instantiationService.createInstance(ChatRequestViewModel, request);
+			const requestModel = this.instantiationService.createInstance(ChatRequestViewModel, request, this);
 			this._items.push(requestModel);
 
 			if (request.response) {
@@ -419,7 +420,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 				if (index < 0) {
 					throw new BugIndicatingError('Chat request insertion anchor is missing from the view');
 				}
-				const requestModel = this.instantiationService.createInstance(ChatRequestViewModel, e.request);
+				const requestModel = this.instantiationService.createInstance(ChatRequestViewModel, e.request, this);
 				this._visibleItemsCache = undefined;
 				this._items.splice(index, 0, requestModel);
 
@@ -500,6 +501,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 		if (!r || r.message.text !== d.text) {
 			r = new ChatRequestModel({
 				session: this._model as ChatModel, restoredId: d.id, timestamp: d.createdAt, variableData: { variables: [] },
+				version: r ? r.version + 1 : undefined,
 				message: { text: d.text, parts: [new ChatRequestTextPart(new OffsetRange(0, d.text.length), new Range(1, 1, 1, d.text.length + 1), d.text)] },
 			});
 			this._draftRequests.set(d.id, r);
@@ -547,10 +549,10 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 				const isSystemInitiated = steeringRequests.every(p => p.request.isSystemInitiated) && handoffs.every(request => request.isSystemInitiated);
 				items.push({ kind: 'pendingDivider', id: 'pending-divider-steering', sessionResource: this._model.sessionResource, isComplete: true, dividerKind: ChatRequestQueueKind.Steering, isSystemInitiated, currentRenderedHeight: undefined });
 				for (const request of handoffs) {
-					items.push(this.instantiationService.createInstance(ChatRequestViewModel, request, ChatRequestQueueKind.Steering, true));
+					items.push(this.instantiationService.createInstance(ChatRequestViewModel, request, this, ChatRequestQueueKind.Steering, true));
 				}
 				for (const pending of steeringRequests) {
-					const requestVM = this.instantiationService.createInstance(ChatRequestViewModel, pending.request, pending.kind);
+					const requestVM = this.instantiationService.createInstance(ChatRequestViewModel, pending.request, this, pending.kind);
 					items.push(requestVM);
 				}
 			}
@@ -559,7 +561,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 			if (queuedRequests.length > 0) {
 				items.push({ kind: 'pendingDivider', id: 'pending-divider-queued', sessionResource: this._model.sessionResource, isComplete: true, dividerKind: ChatRequestQueueKind.Queued, currentRenderedHeight: undefined });
 				for (const pending of queuedRequests) {
-					const requestVM = this.instantiationService.createInstance(ChatRequestViewModel, pending.request, pending.kind);
+					const requestVM = this.instantiationService.createInstance(ChatRequestViewModel, pending.request, this, pending.kind);
 					items.push(requestVM);
 				}
 			}
@@ -580,7 +582,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 		}
 		for (const d of drafts) {
 			items.push({ kind: 'pendingDivider', id: `pending-divider-draft-${d.id}`, sessionResource: this._model.sessionResource, isComplete: true, dividerKind: ChatRequestQueueKind.Draft, draft: { id: d.id, label: d.label, ...(d.detail ? { detail: d.detail } : {}), ...(d.warning ? { warning: d.warning } : {}) }, currentRenderedHeight: undefined });
-			items.push(this.instantiationService.createInstance(ChatRequestViewModel, this.draftRequest(d), ChatRequestQueueKind.Draft));
+			items.push(this.instantiationService.createInstance(ChatRequestViewModel, this.draftRequest(d), this, ChatRequestQueueKind.Draft));
 		}
 
 		return items;
@@ -749,6 +751,7 @@ class ChatRequestViewModel implements IChatRequestViewModel {
 
 	constructor(
 		private readonly _model: IChatRequestModel,
+		readonly session: IChatViewModel,
 		private readonly _pendingKind?: ChatRequestQueueKind,
 		readonly isPendingRequestHandoff = false,
 	) { }

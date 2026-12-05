@@ -543,6 +543,11 @@ suite('chatSessionObserver', () => {
 		changed.fire();
 		assert.deepStrictEqual(events.map(e => e.added.map(i => i.title)), [['New in the window']]);
 		assert.deepStrictEqual(await titles(), ['From the model', 'New in the window', 'Only in the window']);
+		listed = listed.map(i => i.title === 'Only in the window' ? { ...i, workspace: { folder: URI.file('/workspace') }, repository: { remoteUrl: '', branch: 'feature' } } : i);
+		changed.fire();
+		assert.deepStrictEqual(events.at(-1)?.changed.map(i => ({ title: i.title, branch: i.repository?.branch, folder: i.workspace?.folder?.path })), [{ title: 'Only in the window', branch: 'feature', folder: '/workspace' }]);
+		changed.fire();
+		assert.strictEqual(events.length, 2);
 	});
 
 	test('attention: a mark per owner, found by the session or its chat, gone with its owner', () => {
@@ -580,6 +585,15 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(shown.shown, true);
 		assert.strictEqual(await shown.clicked, true);
 		assert.ok(calls.includes(`toast:Session: Ambient names|NAP drafted a steer|chat-session:${session.toString()}:attention`));
+		assert.strictEqual(calls.at(-1), 'open');
+
+		const opener = store.add(service.registerSessionOpener(async resource => { calls.push(`agents:${resource.toString()}`); }));
+		const inAgents = await service.notify('ext', session, { body: 'NAP drafted a steer' });
+		assert.strictEqual(await inAgents.clicked, true);
+		assert.strictEqual(calls.at(-1), `agents:${session.toString()}`);
+		opener.dispose();
+		const fallback = await service.notify('ext', session, { body: 'NAP drafted a steer' });
+		assert.strictEqual(await fallback.clicked, true);
 		assert.strictEqual(calls.at(-1), 'open');
 	});
 });

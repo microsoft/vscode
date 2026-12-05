@@ -6,7 +6,7 @@
 import * as dom from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
-import { Disposable, DisposableMap, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -26,6 +26,7 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 	declare readonly _serviceBrand: undefined;
 
 	private readonly toasts = this._register(new DisposableMap<string>());
+	private sessionOpener: ((session: URI) => Promise<void>) | undefined;
 
 	constructor(
 		@IHostService private readonly hostService: IHostService,
@@ -68,8 +69,12 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 				const wasClicked = result.clicked || typeof result.actionIndex === 'number';
 				if (wasClicked) {
 					await this.hostService.focus(targetWindow, { mode: FocusMode.Force });
-					const opened = await this.chatWidgetService.openSession(session);
-					opened?.focusInput();
+					if (this.sessionOpener) {
+						await this.sessionOpener(session);
+					} else {
+						const opened = await this.chatWidgetService.openSession(session);
+						opened?.focusInput();
+					}
 				}
 				return wasClicked;
 			} finally {
@@ -79,6 +84,15 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 			}
 		})();
 		return { shown: true, clicked };
+	}
+
+	registerSessionOpener(opener: (session: URI) => Promise<void>): IDisposable {
+		this.sessionOpener = opener;
+		return toDisposable(() => {
+			if (this.sessionOpener === opener) {
+				this.sessionOpener = undefined;
+			}
+		});
 	}
 
 	clearOwner(owner: string): void {
