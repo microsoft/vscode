@@ -7,6 +7,7 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { IKeyboardLayoutInfo, IKeyboardMapping, IMacLinuxKeyboardMapping, IWindowsKeyboardMapping, macLinuxKeyboardMappingEquals, windowsKeyboardMappingEquals } from '../../../../platform/keyboardLayout/common/keyboardLayout.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
+import { equals } from '../../../../base/common/objects.js';
 import { OperatingSystem, OS } from '../../../../base/common/platform.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { INativeKeyboardLayoutService as IBaseNativeKeyboardLayoutService } from '../../../../platform/keyboardLayout/common/keyboardLayoutService.js';
@@ -50,8 +51,7 @@ export class NativeKeyboardLayoutService extends Disposable implements INativeKe
 
 		this._register(this._keyboardLayoutService.onDidChangeKeyboardLayout(async ({ keyboardLayoutInfo, keyboardMapping }) => {
 			await this.initialize();
-			if (keyboardMappingEquals(this._keyboardMapping, keyboardMapping)) {
-				// the mappings are equal
+			if (equals(this._keyboardLayoutInfo, keyboardLayoutInfo) && keyboardMappingEquals(this._keyboardMapping, keyboardMapping)) {
 				return;
 			}
 

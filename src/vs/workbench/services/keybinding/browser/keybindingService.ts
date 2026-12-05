@@ -202,7 +202,7 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 
 		this.isComposingGlobalContextKey = contextKeyService.createKey(EditorContextKeys.isComposing.key, false);
 
-		this.kbsJsonSchema = new KeybindingsJsonSchema();
+		this.kbsJsonSchema = new KeybindingsJsonSchema(this._store);
 		this.updateKeybindingsJsonSchema();
 
 		this._keyboardMapper = this.keyboardLayoutService.getKeyboardMapper();
@@ -225,7 +225,7 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 			this.updateResolver();
 		}));
 
-		keybindingsExtPoint.setHandler((extensions) => {
+		this._register(keybindingsExtPoint.setHandler((extensions) => {
 
 			const keybindings: IExtensionKeybindingRule[] = [];
 			for (const extension of extensions) {
@@ -234,7 +234,7 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 
 			KeybindingsRegistry.setExtensionKeybindings(keybindings);
 			this.updateResolver();
-		});
+		}));
 
 		this.updateKeybindingsJsonSchema();
 		this._register(extensionService.onDidRegisterExtensions(() => this.updateKeybindingsJsonSchema()));
@@ -493,8 +493,9 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 				result[resultLen++] = new ResolvedKeybindingItem(undefined, item.command, item.commandArgs, when, isDefault, null, false, item.systemWide);
 			} else {
 				const resolvedKeybindings = this._keyboardMapper.resolveKeybinding(item.keybinding);
-				for (const resolvedKeybinding of resolvedKeybindings) {
-					result[resultLen++] = new ResolvedKeybindingItem(resolvedKeybinding, item.command, item.commandArgs, when, isDefault, null, false, item.systemWide);
+				// As with defaults, put the mapper's preferred variant last for primary lookup.
+				for (let i = resolvedKeybindings.length - 1; i >= 0; i--) {
+					result[resultLen++] = new ResolvedKeybindingItem(resolvedKeybindings[i], item.command, item.commandArgs, when, isDefault, null, false, item.systemWide);
 				}
 			}
 		}
@@ -942,8 +943,8 @@ class KeybindingsJsonSchema {
 
 	private readonly schemaRegistry = Registry.as<IJSONContributionRegistry>(Extensions.JSONContribution);
 
-	constructor() {
-		this.schemaRegistry.registerSchema(KeybindingsJsonSchema.schemaId, this.schema);
+	constructor(store: DisposableStore) {
+		this.schemaRegistry.registerSchema(KeybindingsJsonSchema.schemaId, this.schema, store);
 	}
 
 	// TODO@ulugbekna: can updates happen incrementally rather than rebuilding; concerns:

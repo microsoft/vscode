@@ -8,7 +8,7 @@ import * as json from '../../../../../base/common/json.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { KeyCodeChord } from '../../../../../base/common/keybindings.js';
 import { KeybindingParser } from '../../../../../base/common/keybindingParser.js';
-import { OS } from '../../../../../base/common/platform.js';
+import { OperatingSystem, OS } from '../../../../../base/common/platform.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
@@ -18,6 +18,8 @@ import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/commo
 import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { KeybindingsEditingService } from '../../common/keybindingEditing.js';
+import { MacLinuxKeyboardMapper } from '../../common/macLinuxKeyboardMapper.js';
+import { KeybindingResolver } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { ITextFileService } from '../../../textfile/common/textfiles.js';
 import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
@@ -252,6 +254,35 @@ suite('KeybindingsEditing', () => {
 		const expected: IUserFriendlyKeybinding[] = [{ key: 'alt+c', command: '-a' }];
 		await testObject.removeKeybinding(aResolvedKeybindingItem({ command: 'a', firstChord: { keyCode: KeyCode.KeyC, modifiers: { altKey: true } } }));
 		assert.deepStrictEqual(await getUserKeybindings(), expected);
+	});
+
+	test('editing a when clause preserves logical Escape and does not edit its physical sibling', async () => {
+		const escape = { value: '\x1b', withShift: '\x1b', withAltGr: '\x1b', withShiftAltGr: '\x1b' };
+		const mapper = new MacLinuxKeyboardMapper(true, { CapsLock: escape, Escape: escape }, false, OperatingSystem.Linux);
+		const resolve = (key: string) => mapper.resolveKeybinding(KeybindingParser.parseKeybinding(key)!);
+		instantiationService.stub(IKeybindingService, 'resolveUserBinding', resolve);
+		const key = 'ctrl+escape';
+		const physical = { key: 'ctrl+[Escape]', command: 'a' };
+		await writeToKeybindingsFile({ key, command: 'a' }, physical);
+		const binding = resolve(key)[0];
+		await testObject.editKeybinding(new ResolvedKeybindingItem(binding, 'a', undefined, undefined, false, null, false), binding.getUserSettingsLabel()!, 'editorTextFocus');
+		assert.deepStrictEqual(await getUserKeybindings(), [{ key, command: 'a', when: 'editorTextFocus' }, physical]);
+	});
+
+	test('a default removal written from the swapped Caps position survives adding or clearing the remap', async () => {
+		const escape = { value: '\x1b', withShift: '\x1b', withAltGr: '\x1b', withShiftAltGr: '\x1b' };
+		const caps = { value: '', withShift: '', withAltGr: '', withShiftAltGr: '' };
+		const mappers = [{ Escape: caps, CapsLock: escape }, { Escape: escape, CapsLock: escape }, { Escape: escape, CapsLock: caps }]
+			.map(mapping => new MacLinuxKeyboardMapper(true, mapping, false, OperatingSystem.Linux));
+		const key = KeybindingParser.parseKeybinding('ctrl+escape')!;
+		const asItem = (binding: ResolvedKeybindingItem['resolvedKeybinding'], command: string, isDefault: boolean) => new ResolvedKeybindingItem(binding, command, undefined, undefined, isDefault, null, false);
+		await testObject.removeKeybinding(asItem(mappers[0].resolveKeybinding(key)[0], 'a', true));
+		const [removal] = await getUserKeybindings();
+		const remaining = mappers.map(mapper => KeybindingResolver.handleRemovals([
+			...mapper.resolveKeybinding(key).map(binding => asItem(binding, 'a', true)),
+			...mapper.resolveKeybinding(KeybindingParser.parseKeybinding(removal.key)!).map(binding => asItem(binding, removal.command, false)),
+		]).length);
+		assert.deepStrictEqual({ removal, remaining }, { removal: { key: 'ctrl+escape', command: '-a' }, remaining: [0, 0, 0] });
 	});
 
 	test('remove a default keybinding should not ad duplicate entries', async () => {

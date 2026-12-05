@@ -8,11 +8,13 @@ import * as uuid from '../../../../../base/common/uuid.js';
 import { OS, OperatingSystem } from '../../../../../base/common/platform.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { KeyCodeChord } from '../../../../../base/common/keybindings.js';
+import { KeybindingParser } from '../../../../../base/common/keybindingParser.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { IExtensionService } from '../../../extensions/common/extensions.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { KeybindingsEditorModel } from '../../browser/keybindingsEditorModel.js';
+import { MacLinuxKeyboardMapper } from '../../../keybinding/common/macLinuxKeyboardMapper.js';
 import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
 import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
 
@@ -81,6 +83,18 @@ suite('KeybindingsEditorModel', () => {
 		await testObject.resolve();
 
 		assert.deepStrictEqual(testObject.fetch('').filter(entry => entry.keybindingItem.command === keybinding.command).map(entry => entry.keybindingItem.keybindingItem.systemWide).sort(), [false, true]);
+	});
+
+	test('a logical Escape binding and a physical Caps binding with the same displayed key remain editable', async () => {
+		const mapper = new MacLinuxKeyboardMapper(true, {
+			CapsLock: { value: '\x1b', withShift: '\x1b', withAltGr: '\x1b', withShiftAltGr: '\x1b' },
+			Escape: { value: '', withShift: '', withAltGr: '', withShiftAltGr: '' },
+		}, false, OperatingSystem.Linux);
+		const command = 'test.swapescape';
+		prepareKeybindingService(...['escape', '[CapsLock]'].map(key =>
+			new ResolvedKeybindingItem(mapper.resolveKeybinding(KeybindingParser.parseKeybinding(key)!)[0], command, undefined, undefined, false, null, false)));
+		await testObject.resolve();
+		assert.deepStrictEqual(testObject.fetch(`@command:${command}`).map(entry => entry.keybindingItem.keybinding?.getUserSettingsLabel()).sort(), ['[CapsLock]', 'escape']);
 	});
 
 	test('fetch returns default keybindings at the top', async () => {

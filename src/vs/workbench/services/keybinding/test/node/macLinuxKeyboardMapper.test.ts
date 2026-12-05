@@ -320,6 +320,67 @@ suite('keyboardMapper - LINUX en_us', () => {
 		return assertMapping(WRITE_FILE_IF_DIFFERENT, mapper, 'linux_en_us.txt');
 	});
 
+	test('XKB Caps Lock remapped to Escape expands logical bindings without rewriting physical events', async () => {
+		const raw = await readRawMapping<IMacLinuxKeyboardMapping>('linux_en_us');
+		const remapped = new MacLinuxKeyboardMapper(true, { ...raw, CapsLock: { value: '\x1b', withShift: '', withAltGr: '\x1b', withShiftAltGr: '' } }, false, OperatingSystem.Linux);
+		const dispatch = (chord: KeyCodeChord | ScanCodeChord) => remapped.resolveKeybinding(new Keybinding([chord])).map(binding => binding.getDispatchChords());
+
+		assert.deepStrictEqual({
+			escape: dispatch(new KeyCodeChord(false, false, false, false, KeyCode.Escape)),
+			shiftEscape: dispatch(new KeyCodeChord(false, true, false, false, KeyCode.Escape)),
+			ctrlAltEscape: dispatch(new KeyCodeChord(true, false, true, false, KeyCode.Escape)),
+			physicalEscape: dispatch(new ScanCodeChord(false, false, false, false, ScanCode.Escape)),
+			physicalCapsLock: remapped.resolveKeyboardEvent(keyboardEvent({}, 'CapsLock', KeyCode.Escape)).getDispatchChords(),
+			recordedKeys: ['CapsLock', 'Escape'].map(code => remapped.resolveKeyboardEvent(keyboardEvent({}, code, KeyCode.Escape)).getUserSettingsLabel()),
+			menuAccelerators: remapped.resolveKeybinding(new KeyCodeChord(false, false, false, false, KeyCode.Escape).toKeybinding()).map(binding => binding.getElectronMenuAccelerator()),
+		}, {
+			escape: [['[Escape]'], ['[CapsLock]']],
+			shiftEscape: [['shift+[Escape]']],
+			ctrlAltEscape: [['ctrl+alt+[Escape]'], ['ctrl+alt+[CapsLock]']],
+			physicalEscape: [['[Escape]']],
+			physicalCapsLock: ['[CapsLock]'],
+			recordedKeys: ['[CapsLock]', '[Escape]'],
+			menuAccelerators: ['Escape', null],
+		});
+	});
+
+	test('XKB swapped Escape and Caps Lock does not dispatch logical Escape from the Caps Lock keysym', async () => {
+		const raw = await readRawMapping<IMacLinuxKeyboardMapping>('linux_en_us');
+		const swapped = new MacLinuxKeyboardMapper(true, { ...raw, CapsLock: raw.Escape, Escape: raw.CapsLock }, false, OperatingSystem.Linux);
+		const escape = new KeyCodeChord(false, false, false, false, KeyCode.Escape);
+		const physicalEscape = new ScanCodeChord(false, false, false, false, ScanCode.Escape);
+		assert.deepStrictEqual(swapped.resolveKeybinding(escape.toKeybinding()).map(binding => ({
+			dispatch: binding.getDispatchChords(),
+			accelerator: binding.getElectronMenuAccelerator(),
+			settings: binding.getUserSettingsLabel(),
+			layoutMatches: binding.isWYSIWYG(),
+		})), [{ dispatch: ['[CapsLock]'], accelerator: 'Escape', settings: 'escape', layoutMatches: false }]);
+		assert.strictEqual(swapped.resolveKeybinding(new Keybinding([physicalEscape, escape]))[0].getUserSettingsLabel(), '[Escape] escape');
+	});
+
+	test('Linux Ctrl+Alt and AltGraph select different XKB levels without losing physical Caps bindings', async () => {
+		const raw = await readRawMapping<IMacLinuxKeyboardMapping>('linux_en_us');
+		const mapping = { ...raw, CapsLock: { value: '\x1b', withShift: 'X', withAltGr: 'x', withShiftAltGr: '\x1b' } };
+		for (const mapAltGr of [false, true]) {
+			const mapper = new MacLinuxKeyboardMapper(true, mapping, mapAltGr, OperatingSystem.Linux);
+			const matches = (shiftKey: boolean, altGraphKey: boolean, physical: boolean) => {
+				const ctrlAlt = !altGraphKey || mapAltGr;
+				const event = { ...keyboardEvent({ ctrlKey: !altGraphKey, altKey: !altGraphKey, shiftKey }, 'CapsLock'), altGraphKey };
+				const chord = physical
+					? new ScanCodeChord(ctrlAlt, shiftKey, ctrlAlt, false, ScanCode.CapsLock)
+					: new KeyCodeChord(ctrlAlt, shiftKey, ctrlAlt, false, KeyCode.Escape);
+				const dispatch = mapper.resolveKeyboardEvent(event).getDispatchChords()[0];
+				return mapper.resolveKeybinding(new Keybinding([chord])).some(binding => binding.getDispatchChords()[0] === dispatch);
+			};
+			assert.deepStrictEqual([false, true].flatMap(shift => [false, true].map(altGr => [
+				matches(shift, altGr, false), matches(shift, altGr, true),
+			])), [[true, true], [false, true], [false, true], [true, true]]);
+		}
+		const swappedLevels = new MacLinuxKeyboardMapper(true, { ...mapping, Escape: { ...mapping.CapsLock, value: 'x', withAltGr: '\x1b' } }, false, OperatingSystem.Linux);
+		const primary = swappedLevels.resolveKeybinding(new KeyCodeChord(true, false, true, false, KeyCode.Escape).toKeybinding())[0];
+		assert.deepStrictEqual([primary.getDispatchChords(), primary.getElectronMenuAccelerator()], [['ctrl+alt+[CapsLock]'], 'Ctrl+Alt+Escape']);
+	});
+
 	function _assertResolveKeybinding(k: number, expected: IResolvedKeybinding[]): void {
 		assertResolveKeybinding(mapper, decodeKeybinding(k, OperatingSystem.Linux)!, expected);
 	}
