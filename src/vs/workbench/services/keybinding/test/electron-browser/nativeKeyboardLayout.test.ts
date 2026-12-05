@@ -57,22 +57,22 @@ import { NativeKeyboardLayoutService } from '../../electron-browser/nativeKeyboa
 
 		const pressCtrlSlash = (key: string) => {
 			const keyboardEvent = new StandardKeyboardEvent(new KeyboardEvent('keydown', { code: 'Slash', key, ctrlKey: true }));
-			keyboardLayoutService.validateCurrentKeyboardMapping(keyboardEvent);
-			return keyboardLayoutService.getKeyboardMapper().resolveKeyboardEvent(keyboardEvent).getUserSettingsLabel();
+			const switched = keyboardLayoutService.validateCurrentKeyboardMapping(keyboardEvent);
+			return { switched, label: keyboardLayoutService.getKeyboardMapper().resolveKeyboardEvent(keyboardEvent).getUserSettingsLabel() };
 		};
 
 		assert.deepStrictEqual({
 			inRussian: pressCtrlSlash('.'),
-			changesInRussian: changes,
 			inEnglish: pressCtrlSlash('/'),
-			changesInEnglish: changes,
+			inEnglishAgain: pressCtrlSlash('/'),
+			changes,
 			layout: keyboardLayoutService.getCurrentKeyboardLayout(),
 		}, {
 			// In Russian, the Slash key types `.`: Ctrl+Slash is Ctrl+., which runs Quick Fix
-			inRussian: 'ctrl+[Slash]',
-			changesInRussian: 0,
-			inEnglish: 'ctrl+/',
-			changesInEnglish: 1,
+			inRussian: { switched: false, label: 'ctrl+[Slash]' },
+			inEnglish: { switched: true, label: 'ctrl+/' },
+			inEnglishAgain: { switched: false, label: 'ctrl+/' },
+			changes: 1,
 			layout: info(0, 'us,ru'),
 		});
 	});

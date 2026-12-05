@@ -83,11 +83,12 @@ export class KeyboardLayoutService extends Disposable implements IKeyboardLayout
 		return this._keyboardMapper;
 	}
 
-	public validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): void {
-		if (keyboardEvent instanceof StandardKeyboardEvent) {
-			const { code, key, isComposing } = keyboardEvent.browserEvent;
-			this._nativeKeyboardLayoutService.validateKeyPress({ code, key, altGraphKey: keyboardEvent.altGraphKey, isComposing });
+	public validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): boolean {
+		if (!(keyboardEvent instanceof StandardKeyboardEvent)) {
+			return false;
 		}
+		const { code, key, isComposing } = keyboardEvent.browserEvent;
+		return this._nativeKeyboardLayoutService.validateKeyPress({ code, key, altGraphKey: keyboardEvent.altGraphKey, isComposing });
 	}
 }
 

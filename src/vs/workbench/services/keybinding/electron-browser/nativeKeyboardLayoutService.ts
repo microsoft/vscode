@@ -22,11 +22,10 @@ export interface INativeKeyboardLayoutService {
 	getRawKeyboardMapping(): IKeyboardMapping | null;
 	getCurrentKeyboardLayout(): IKeyboardLayoutInfo | null;
 	/**
-	 * Switches to the layout that produced the key press when the current one can't have produced it, and fires
-	 * `onDidChangeKeyboardLayout` before returning, so that the key press resolves with that layout. Only on Linux,
-	 * where the main process provides every layout of the keymap.
+	 * Switches to the layout that produced the key press when the current one can't have produced it, and returns
+	 * whether it switched. Only on Linux, where the main process provides every layout of the keymap.
 	 */
-	validateKeyPress(keyPress: IKeyPress): void;
+	validateKeyPress(keyPress: IKeyPress): boolean;
 	/**
 	 * Tells the main process the default value of the `keyboard.waylandKeymap` setting, which experiments assign.
 	 * It applies at the next start, unless the user's settings have a value.
@@ -94,16 +93,18 @@ export class NativeKeyboardLayoutService extends Disposable implements INativeKe
 		return this._keyboardLayoutInfo;
 	}
 
-	public validateKeyPress(keyPress: IKeyPress): void {
+	public validateKeyPress(keyPress: IKeyPress): boolean {
 		if (!this._keyboardLayouts || !this._keyboardMapping) {
-			return;
+			return false;
 		}
 		const layout = findKeyboardLayoutOfKeyPress(this._keyboardMapping as ILinuxKeyboardMapping, this._keyboardLayouts, keyPress);
-		if (layout) {
-			this._keyboardMapping = layout.keyboardMapping;
-			this._keyboardLayoutInfo = layout.keyboardLayoutInfo;
-			this._onDidChangeKeyboardLayout.fire();
+		if (!layout) {
+			return false;
 		}
+		this._keyboardMapping = layout.keyboardMapping;
+		this._keyboardLayoutInfo = layout.keyboardLayoutInfo;
+		this._onDidChangeKeyboardLayout.fire();
+		return true;
 	}
 
 	public setWaylandKeymapDefault(enabled: boolean): void {
