@@ -5028,17 +5028,10 @@ suite('WorkspacePicker - Path validation', () => {
 			removeRecentlyOpened: async folders => { removed.push(...folders.map(folder => folder.toString())); },
 		});
 		const recentWorkspacesService = await createResolvedRecentWorkspacesService(disposables, storage, providersService, workspacesService);
-		const dialogs: string[] = [];
-		const warnings: string[] = [];
-		const notifications = new class extends TestNotificationService {
-			override warn(message: Parameters<TestNotificationService['warn']>[0]) {
-				warnings.push(String(message));
-				return super.warn(message);
-			}
-		}();
+		const dialogs: { message: string; detail?: string }[] = [];
 		const trustRequests: string[] = [];
 		const picker = createTestPicker(
-			disposables, providersService, storage, notifications, DispatchingWorkspacePicker, {}, workspacesService, recentWorkspacesService,
+			disposables, providersService, storage, undefined, DispatchingWorkspacePicker, {}, workspacesService, recentWorkspacesService,
 			{ restoreFromSessions: false, canSelectWorkspace: async folder => { trustRequests.push(folder.toString()); return true; } },
 			upcastPartial<IFileService>({
 				onDidChangeFileSystemProviderRegistrations: Event.None,
@@ -5047,7 +5040,7 @@ suite('WorkspacePicker - Path validation', () => {
 				...statFolders(folder => extUri.isEqual(folder, lockedFolder) ? createFileSystemProviderError('permission denied', FileSystemProviderErrorCode.NoPermissions) : undefined),
 			}),
 			undefined,
-			upcastPartial<IDialogService>({ info: async message => { dialogs.push(message); } }),
+			upcastPartial<IDialogService>({ info: async (message, detail) => { dialogs.push({ message, detail }); } }),
 		) as DispatchingWorkspacePicker;
 		picker.setSelectedWorkspace(existingFolder);
 
@@ -5064,7 +5057,6 @@ suite('WorkspacePicker - Path validation', () => {
 			recents: recentWorkspacesService.getRecentWorkspaces().map(recent => recent.workspace.uri.toString()).sort(),
 			removed,
 			dialogs,
-			warnings,
 			trustRequests,
 		}, {
 			selected: false,
@@ -5073,8 +5065,10 @@ suite('WorkspacePicker - Path validation', () => {
 			selectedBeforeSend: lockedFolder.toString(),
 			recents: [existingFolder, lockedFolder].map(uri => uri.toString()).sort(),
 			removed: [],
-			dialogs: [],
-			warnings: [`Could not access '${lockedFolder.fsPath}': permission denied`, `Could not access '${lockedFolder.fsPath}': permission denied`],
+			dialogs: [
+				{ message: 'Could not access the path', detail: `Could not access '${lockedFolder.fsPath}': permission denied` },
+				{ message: 'Could not access the path', detail: `Could not access '${lockedFolder.fsPath}': permission denied` },
+			],
 			trustRequests: [],
 		});
 	});

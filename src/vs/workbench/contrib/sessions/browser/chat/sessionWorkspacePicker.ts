@@ -2059,7 +2059,10 @@ export class WorkspacePicker extends Disposable {
 				return false;
 			}
 			if (error && toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
-				this.notificationService.warn(localize('workspacePicker.pathNotAccessible', "Could not access '{0}': {1}", folderUri.fsPath, toErrorMessage(error)));
+				await this.dialogService.info(
+					localize('pathNotAccessibleTitle', "Could not access the path"),
+					localize('pathNotAccessibleDetail', "Could not access '{0}': {1}", folderUri.fsPath, toErrorMessage(error)),
+				);
 				return false;
 			}
 			if (error) {
