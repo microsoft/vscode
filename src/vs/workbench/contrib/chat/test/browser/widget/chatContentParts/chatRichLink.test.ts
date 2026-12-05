@@ -5,12 +5,48 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
+import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { ChatRichLink } from '../../../../browser/widget/chatContentParts/chatRichLink.js';
 
 suite('ChatRichLink', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('distinguishes working session colors from attention and pending checks', () => {
+		const container = mainWindow.document.createElement('div');
+		mainWindow.document.body.appendChild(container);
+		store.add(toDisposable(() => container.remove()));
+		container.style.setProperty('--vscode-textLink-foreground', '#123456');
+		container.style.setProperty('--vscode-editorWarning-foreground', '#abcdef');
+		const anchor = mainWindow.document.createElement('a');
+		container.appendChild(anchor);
+		const link = store.add(ChatRichLink.mount(anchor, mainWindow.document.createElement('span')));
+		const states = (['session', 'chat'] as const).map(kind => {
+			const colors = (['pending', 'warning', 'pending'] as const).map(status => {
+				link.update({ kind, status: { kind: status, label: status } });
+				return mainWindow.getComputedStyle(anchor.querySelector('.chat-rich-link-primary-status')!).color;
+			});
+			return { kind, colors };
+		});
+		link.update({ kind: 'pullRequest', status: { kind: 'open', label: 'Open' }, secondaryStatus: { kind: 'pending', label: 'Checks pending' } });
+		const pendingChecksColor = mainWindow.getComputedStyle(anchor.querySelector('.chat-rich-link-secondary-status')!).color;
+		container.style.setProperty('--vscode-textLink-foreground', '#654321');
+		link.update({ kind: 'session', status: { kind: 'pending', label: 'Working' } });
+
+		assert.deepStrictEqual({
+			states,
+			pendingChecksColor,
+			customizedSpinnerColor: mainWindow.getComputedStyle(anchor.querySelector('.monaco-pixel-spinner')!).color,
+		}, {
+			states: [
+				{ kind: 'session', colors: ['rgb(18, 52, 86)', 'rgb(171, 205, 239)', 'rgb(18, 52, 86)'] },
+				{ kind: 'chat', colors: ['rgb(18, 52, 86)', 'rgb(171, 205, 239)', 'rgb(18, 52, 86)'] },
+			],
+			pendingChecksColor: 'rgb(171, 205, 239)',
+			customizedSpinnerColor: 'rgb(101, 67, 33)',
+		});
+	});
 
 	test('renders semantic icons for session and chat pills', () => {
 		const sessionAnchor = mainWindow.document.createElement('a');
