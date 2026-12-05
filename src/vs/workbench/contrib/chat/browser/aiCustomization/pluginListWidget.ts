@@ -45,7 +45,7 @@ import { formatDisplayName, truncateToFirstLine } from './aiCustomizationListWid
 import { MiddleEllipsisPathLabel } from './aiCustomizationListWidgetUtils.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { CustomizationGroupHeaderRenderer, getCustomizationGroupAriaLabel, ICustomizationGroupHeaderEntry, CUSTOMIZATION_GROUP_HEADER_HEIGHT, CUSTOMIZATION_GROUP_HEADER_HEIGHT_WITH_SEPARATOR } from './customizationGroupHeaderRenderer.js';
-import { getCustomizationDisabledLabel, ICustomizationHarnessService, isPluginCustomizationItem, type ICustomizationItem, type ICustomizationItemAction, type ICustomizationOrganizationControl } from '../../common/customizationHarnessService.js';
+import { getCustomizationDisabledLabel, ICustomizationHarnessService, isPluginCustomizationItem, isSyncedFromClientCustomizationItem, type ICustomizationItem, type ICustomizationItemAction, type ICustomizationOrganizationControl } from '../../common/customizationHarnessService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
@@ -444,7 +444,9 @@ export class PluginRemoteItemRenderer implements IListRenderer<IPluginRemoteItem
 		}
 
 		templateData.container.classList.toggle('disabled', element.item.enabled === false);
-		templateData.metadata.textContent = localize('sessionPluginMetadata', "Agent host");
+		templateData.metadata.textContent = isSyncedFromClientCustomizationItem(element.item)
+			? localize('clientPluginMetadata', "VS Code")
+			: localize('sessionPluginMetadata', "Agent host");
 		renderRemotePluginStatusIcon(templateData.statusIcon, element.item, this._hoverService, templateData.disposables);
 		DOM.clearNode(templateData.actions);
 		this._renderActions(element.item, templateData.actions, templateData.disposables);
@@ -834,9 +836,13 @@ function getRemotePluginAriaLabel(item: ICustomizationItem): string {
 	const description = getRemotePluginDescription(item);
 	const nameAndDescription = description ? localize('pluginItemAriaLabel', "{0}. {1}", name, truncateToFirstLine(description)) : name;
 	const statusDescription = getRemotePluginStatusDescription(item);
-	const label = statusDescription
-		? localize('pluginSessionItemAriaLabelWithStatus', "{0}. Agent host. Status: {1}", nameAndDescription, statusDescription)
-		: localize('pluginSessionItemAriaLabel', "{0}. Agent host", nameAndDescription);
+	const label = isSyncedFromClientCustomizationItem(item)
+		? statusDescription
+			? localize('pluginClientItemAriaLabelWithStatus', "{0}. VS Code. Status: {1}", nameAndDescription, statusDescription)
+			: localize('pluginClientItemAriaLabel', "{0}. VS Code", nameAndDescription)
+		: statusDescription
+			? localize('pluginSessionItemAriaLabelWithStatus', "{0}. Agent host. Status: {1}", nameAndDescription, statusDescription)
+			: localize('pluginSessionItemAriaLabel', "{0}. Agent host", nameAndDescription);
 	const reason = item.actions?.find(action => action.checked !== undefined && action.enabled === false)?.tooltip;
 	const enablementLabel = reason ? localize('pluginEnablementUnavailableAria', "{0}. {1}", label, reason) : label;
 	return withTeamProvidedPluginAriaLabel(withOrganizationManagedAriaLabel(enablementLabel, item.organizationControl), isRemotePluginTeamProvided(item));

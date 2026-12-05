@@ -33,6 +33,7 @@ import { IAgentHostModelRouterStatusService } from '../agentSessions/agentHost/a
 import { AgentHostSessionHandler } from '../agentSessions/agentHost/agentHostSessionHandler.js';
 import { AgentHostDownloadProgress } from '../agentSessions/agentHost/agentHostDownloadProgress.js';
 import { IAgentHostActiveClientService } from '../agentSessions/agentHost/agentHostActiveClientService.js';
+import { IAgentHostClientCustomizationsService } from '../agentSessions/agentHost/agentHostClientCustomizationsService.js';
 import { IAgentHostSessionWorkingDirectoryResolver, RequestedWorkingDirectory } from '../agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { AgentCustomizationItemProvider } from '../agentSessions/agentHost/agentCustomizationItemProvider.js';
 import { AgentHostCustomizationMarketplaceInstallProvider } from '../agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
@@ -183,6 +184,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		@IAgentHostTerminalService private readonly _agentHostTerminalService: IAgentHostTerminalService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@IAgentHostActiveClientService private readonly _activeClientService: IAgentHostActiveClientService,
+		@IAgentHostClientCustomizationsService private readonly _clientCustomizations: IAgentHostClientCustomizationsService,
 		@IRemoteAgentHostConnectionCustomizationService private readonly _connectionCustomizations: IRemoteAgentHostConnectionCustomizationService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
@@ -534,6 +536,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			// Only the Copilot runtime runs the hooks declared in custom agent files.
 			itemProvider.setListsCustomAgentHooks(agent.provider === 'copilotcli');
 			itemProvider.setDraftCustomizations(ambientScope.customizations);
+			itemProvider.setClientPluginEnablement(pluginUri => this._clientCustomizations.getPluginEnablement(pluginUri));
 
 			const harnessDescriptor = createRemoteAgentHarnessDescriptor(
 				sessionType,

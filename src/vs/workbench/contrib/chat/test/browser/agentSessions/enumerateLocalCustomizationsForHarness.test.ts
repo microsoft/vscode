@@ -334,4 +334,26 @@ suite('enumerateLocalCustomizationsForHarness', () => {
 			workspace: [pluginEnablement.readWorkspaceEnabled(pluginKey), mcpEnablement.readWorkspaceEnabled('server')],
 		}, { changes: 2, workspace: [false, false] });
 	});
+
+	test('changes the global decision of a forwarded plugin only', async () => {
+		const pluginEnablement = store.add(new EnablementModel('test.pluginEnablement', store.add(new InMemoryStorageService())));
+		const forwarded = upcastPartial<IAgentPlugin>({ uri: URI.file('/plugins/a'), discovery: 'configured' });
+		const managed = upcastPartial<IAgentPlugin>({ uri: URI.file('/plugins/managed'), discovery: 'configured', policyEnablement: constObservable(true) });
+		const runtimeOwned = upcastPartial<IAgentPlugin>({ uri: URI.file('/plugins/runtime'), discovery: 'harness' });
+		const service = createClientCustomizationsService(makeLocalCustomizationSources(new Map()), {
+			agentPluginService: upcastPartial<IAgentPluginService>({ plugins: constObservable([forwarded, managed, runtimeOwned]), enablementModel: pluginEnablement }),
+		});
+		const key = forwarded.uri.toString();
+		pluginEnablement.setEnabled(key, ContributionEnablementState.DisabledWorkspace);
+
+		await service.getPluginEnablement(forwarded.uri)!.setEnabled(false);
+
+		assert.deepStrictEqual({
+			global: pluginEnablement.readProfileEnabled(key),
+			workspace: pluginEnablement.readWorkspaceEnabled(key),
+			managed: service.getPluginEnablement(managed.uri)?.organizationRequiredEnabled,
+			runtimeOwned: service.getPluginEnablement(runtimeOwned.uri),
+			unknown: service.getPluginEnablement(URI.file('/plugins/unknown')),
+		}, { global: false, workspace: false, managed: true, runtimeOwned: undefined, unknown: undefined });
+	});
 });
