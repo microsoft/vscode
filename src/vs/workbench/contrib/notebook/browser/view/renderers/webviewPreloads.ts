@@ -1447,7 +1447,7 @@ async function webviewPreloads(ctx: PreloadContext) {
 		return offset + getSelectionOffsetRelativeTo(parentElement, currentNode.parentNode);
 	}
 
-	const find = (query: string, options: { wholeWord?: boolean; caseSensitive?: boolean; includeMarkup: boolean; includeOutput: boolean; shouldGetSearchPreviewInfo: boolean; ownerID: string; findIds: string[] }) => {
+	const find = ({ query, options, requestId }: webviewMessages.IFindMessage) => {
 		let find = true;
 		let matches: IFindMatch[] = [];
 
@@ -1585,6 +1585,7 @@ async function webviewPreloads(ctx: PreloadContext) {
 		document.designMode = 'Off';
 
 		postNotebookMessage('didFind', {
+			requestId,
 			matches: matches.map((match, index) => ({
 				type: match.type,
 				id: match.id,
@@ -1865,7 +1866,7 @@ async function webviewPreloads(ctx: PreloadContext) {
 			}
 			case 'find': {
 				_highlighter.removeHighlights(event.data.options.ownerID);
-				find(event.data.query, event.data.options);
+				find(event.data);
 				break;
 			}
 			case 'findHighlightCurrent': {
