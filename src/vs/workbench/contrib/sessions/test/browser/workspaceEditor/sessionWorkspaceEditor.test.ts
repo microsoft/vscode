@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Dimension } from '../../../../../../base/browser/dom.js';
+import { addDisposableListener, Dimension } from '../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
@@ -475,6 +475,44 @@ suite('SessionWorkspaceEditor', () => {
 				checked: 'Custom Color, #0dbc79',
 				customHidden: false,
 			},
+		});
+	});
+
+	test('theme changes refresh custom ANSI labels and hovers without replacing controls or committing a native color preview', async () => {
+		const { container, instantiationService, hover, calls, typeName, save } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, undefined, true);
+		const theme = instantiationService.get(IThemeService) as TestThemeService;
+		const input = container.querySelector<HTMLInputElement>('.session-workspace-editor-color-input')!;
+		disposables.add(addDisposableListener(input, 'click', event => event.preventDefault()));
+		openColors(container);
+		const custom = container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')!;
+		const palette = container.querySelector<HTMLElement>('.session-workspace-editor-custom-palette')!;
+		const snapshot = () => ({
+			label: custom.getAttribute('aria-label'),
+			hover: hover(custom),
+			picker: input.value,
+			checked: custom.getAttribute('aria-checked'),
+			focused: mainWindow.document.activeElement === custom,
+		});
+		palette.click();
+		const before = snapshot();
+		theme.setTheme(new TestColorTheme({ 'terminal.ansiGreen': '#123456' }));
+		palette.click();
+		const changed = snapshot();
+		input.value = '#abcdef';
+		input.dispatchEvent(new Event('input'));
+		theme.setTheme(new TestColorTheme({ 'terminal.ansiGreen': '#654321' }));
+		const preview = snapshot();
+		const controlsKept = container.querySelector('.session-workspace-editor-swatch.custom') === custom
+			&& container.querySelector('.session-workspace-editor-color-input') === input;
+		typeName('Agents Team');
+		await save();
+
+		assert.deepStrictEqual({ before, changed, preview, controlsKept, calls }, {
+			before: { label: 'Custom Color, #0dbc79', hover: 'Custom Color, #0dbc79', picker: '#0dbc79', checked: 'true', focused: true },
+			changed: { label: 'Custom Color, #123456', hover: 'Custom Color, #123456', picker: '#123456', checked: 'true', focused: true },
+			preview: { label: 'Custom Color, #abcdef', hover: 'Custom Color, #abcdef', picker: '#abcdef', checked: 'true', focused: true },
+			controlsKept: true,
+			calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Agents Team"}'],
 		});
 	});
 

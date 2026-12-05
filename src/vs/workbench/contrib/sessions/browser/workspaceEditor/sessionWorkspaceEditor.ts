@@ -559,7 +559,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			footer.insertBefore(submit.element, cancel.element);
 		}
 
-		this._register(this.themeService.onDidColorThemeChange(() => this.renderIconButton()));
+		this._register(this.themeService.onDidColorThemeChange(() => this.updateColors()));
 		this.renderIconButton();
 		this.renderFolders();
 		this.renderMissing();
