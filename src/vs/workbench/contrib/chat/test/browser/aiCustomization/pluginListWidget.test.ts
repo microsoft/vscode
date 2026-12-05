@@ -14,13 +14,13 @@ import { constObservable } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { PluginFormat } from '../../../../../../platform/agentPlugins/common/pluginParsers.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { CustomizationEnablementKind } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { getHarnessPluginEnablementActions, getInstalledPluginMetadata, getRemotePluginDisabledLabel, harnessPluginMatchesQuery, harnessPluginToItem, IHarnessPluginItem, isCurrentPluginMarketplaceRequest, partitionHarnessPluginItemsByScope, PluginInstalledItemRenderer, PluginListWidget, PluginMarketplaceSnapshotModel, PluginRemoteItemRenderer, shouldLoadPluginMarketplaceSnapshot, shouldShowLegacyPluginMarketplace, shouldShowPluginTree } from '../../../browser/aiCustomization/pluginListWidget.js';
-import { AgentPluginItemKind, IInstalledPluginItem } from '../../../browser/agentPluginEditor/agentPluginItems.js';
-import { IAgentPlugin } from '../../../common/plugins/agentPluginService.js';
+import { getHarnessPluginMetadata, getRemotePluginDisabledLabel, harnessPluginMatchesQuery, harnessPluginToItem, IHarnessPluginItem, isCurrentPluginMarketplaceRequest, partitionHarnessPluginItemsByScope, PluginInstalledItemRenderer, PluginListWidget, PluginMarketplaceSnapshotModel, PluginRemoteItemRenderer, shouldLoadPluginMarketplaceSnapshot, shouldShowLegacyPluginMarketplace, shouldShowPluginTree } from '../../../browser/aiCustomization/pluginListWidget.js';
+import { getHarnessPluginEnablementActions, PluginDetailInput } from '../../../browser/aiCustomization/customizationHarnessPlugins.js';
+import { AgentPluginItemKind, IMarketplacePluginItem } from '../../../browser/agentPluginEditor/agentPluginItems.js';
 import { ICustomizationEnablement } from '../../../common/customizationHarness/customizationHarnessTypes.js';
 import { ICustomizationPlugin, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
 import { IWorkspaceContextService, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
@@ -31,6 +31,9 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { testIWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
+import { IPluginInstallService } from '../../../common/plugins/pluginInstallService.js';
+import { IMarketplacePlugin, MarketplaceType, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
+import { parseMarketplaceReference } from '../../../common/plugins/marketplaceReference.js';
 
 suite('pluginListWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -84,10 +87,11 @@ suite('pluginListWidget', () => {
 		});
 	});
 
-	test('a harness plugin menu uninstalls through the harness, and explains a plugin the organization requires', async () => {
+	test('a harness plugin menu opens a local plugin\'s folder, uninstalls through the harness, and explains a plugin the organization requires', async () => {
 		const uninstalled: string[] = [];
 		const widget = Object.assign(Object.create(PluginListWidget.prototype), {
 			harnessService,
+			instantiationService: store.add(new TestInstantiationService()),
 			pluginOperations: constObservable(new class extends mock<ICustomizationPluginOperations>() {
 				override readonly enablementScopes = ['global'] as const;
 				override async uninstall(id: string) { uninstalled.push(id); }
@@ -98,15 +102,18 @@ suite('pluginListWidget', () => {
 		});
 		const removable = createHarnessItem('removable');
 		const required = createHarnessItem('required', { removable: false, enablement: { lockedReason: 'Managed', organizationRequiredEnabled: true } });
+		const onAgentHost = createHarnessItem('on-agent-host', { contentUri: URI.from({ scheme: 'vscode-agent-host', authority: 'host', path: '/plugins/on-agent-host' }) });
 		const describe = (item: IHarnessPluginItem) => (widget.getInstalledPluginActions(item, store.add(new DisposableStore())) as Action[])
 			.filter(action => action.label).map(action => `${action.label}${action.enabled ? '' : ` (disabled: ${action.tooltip})`}`);
-		const menus = { removable: describe(removable), required: describe(required) };
+		const menus = { removable: describe(removable), required: describe(required), onAgentHost: describe(onAgentHost) };
 		await (widget.getInstalledPluginActions(removable, store.add(new DisposableStore())) as Action[]).find(action => action.label === 'Uninstall')!.run();
 
 		assert.deepStrictEqual({ menus, uninstalled }, {
 			menus: {
-				removable: ['Disable Globally', 'Uninstall'],
-				required: ['Disable Globally (disabled: Managed by your organization. It is always enabled and can\'t be disabled.)', 'Uninstall (disabled: This plugin is managed by your organization.)'],
+				removable: ['Disable Globally', 'Open Plugin Folder', 'Open README', 'Uninstall'],
+				required: ['Disable Globally (disabled: Managed by your organization. It is always enabled and can\'t be disabled.)', 'Open Plugin Folder', 'Open README', 'Uninstall (disabled: This plugin is managed by your organization.)'],
+				// Only a plugin whose content is on this machine has a folder to open.
+				onAgentHost: ['Disable Globally', 'Uninstall'],
 			},
 			uninstalled: [removable.plugin.id],
 		});
@@ -132,7 +139,6 @@ suite('pluginListWidget', () => {
 					],
 				}),
 			},
-			agentPluginService: { plugins: constObservable([]) },
 			labelService: new class extends mock<ILabelService>() {
 				override getUriLabel(uri: URI): string { return uri.path; }
 			}(),
@@ -142,22 +148,54 @@ suite('pluginListWidget', () => {
 		});
 		await widget.filterPlugins();
 		const { host, client } = widget.getSessionPluginEntries();
-		const discovered = (name: string): IInstalledPluginItem => ({
-			kind: AgentPluginItemKind.Installed, name, description: '',
-			plugin: new class extends mock<IAgentPlugin>() { override readonly uri = URI.file(`/plugins/${name}`); }(),
-		});
 
 		assert.deepStrictEqual({
 			installed: widget.installedItems.map((item: IHarnessPluginItem) => item.name),
 			host: host.map((item: ICustomizationItem) => item.name),
 			client: client.map((item: ICustomizationItem) => item.name),
 			itemCount: widget.itemCount,
-			// The detail page of a plugin the client discovered states what the harness reports about it.
-			detail: ['alpha', 'beta', 'unknown'].map(name => ({ enabled: widget.isInstalledPluginEnabled(discovered(name), undefined), team: widget.isInstalledPluginTeamProvided(discovered(name), undefined) })),
 		}, {
 			installed: ['alpha', 'beta'], host: ['host-only'], client: ['from-vscode'], itemCount: 4,
-			detail: [{ enabled: false, team: true }, { enabled: true, team: false }, { enabled: false, team: false }],
 		});
+	});
+
+	test('opens the detail page of every installed plugin with the harness\'s plugin and operations', () => {
+		const onAgentHost = createHarnessItem('on-agent-host', { contentUri: URI.from({ scheme: 'vscode-agent-host', authority: 'host', path: '/plugins/on-agent-host' }) });
+		const operations = new class extends mock<ICustomizationPluginOperations>() {
+			override readonly plugins = constObservable({ resolved: true, items: [onAgentHost.plugin] });
+		}();
+		const opened: PluginDetailInput[] = [];
+		const widget = Object.assign(Object.create(PluginListWidget.prototype), {
+			pluginOperations: constObservable(operations),
+			_onDidSelectPlugin: { fire: (input: PluginDetailInput) => opened.push(input) },
+		});
+
+		widget.openPluginEntry({ type: 'plugin-item', item: onAgentHost });
+		const byUri = widget.getInstalledPluginDetailInput(onAgentHost.plugin.contentUri);
+
+		assert.deepStrictEqual({ opened, byUri, unknown: widget.getInstalledPluginDetailInput(URI.file('/plugins/unknown')) }, {
+			opened: [{ plugin: onAgentHost.plugin, operations }],
+			byUri: { plugin: onAgentHost.plugin, operations },
+			unknown: undefined,
+		});
+	});
+
+	test('available marketplace plugins leave out those the harness reports installed at their install location', () => {
+		const installUri = (name: string) => URI.file(`/home/dev/.vscode/agent-plugins/${name}`);
+		const marketplaceItem = (name: string): IMarketplacePluginItem => ({
+			kind: AgentPluginItemKind.Marketplace, name, description: '', source: name, sourceDescriptor: { kind: PluginSourceKind.RelativePath, path: name },
+			marketplace: 'owner/repo', marketplaceReference: parseMarketplaceReference('owner/repo')!, marketplaceType: MarketplaceType.Copilot,
+		});
+		const widget = Object.assign(Object.create(PluginListWidget.prototype), {
+			pluginOperations: constObservable(new class extends mock<ICustomizationPluginOperations>() {
+				override readonly plugins = constObservable({ resolved: true, items: [createHarnessItem('installed', { contentUri: installUri('installed') }).plugin] });
+			}()),
+			pluginInstallService: new class extends mock<IPluginInstallService>() {
+				override getPluginInstallUri(plugin: IMarketplacePlugin) { return installUri(plugin.name); }
+			}(),
+		});
+
+		assert.deepStrictEqual(widget.getUninstalledMarketplaceItems([marketplaceItem('installed'), marketplaceItem('available')]).map((item: IMarketplacePluginItem) => item.name), ['available']);
 	});
 
 	test('installed rows show the harness\'s activation, organization, and team state', () => {
@@ -735,29 +773,19 @@ suite('pluginListWidget', () => {
 		});
 	});
 
-	test('installed metadata contains contribution counts without enablement copy', () => {
-		const plugin = new class extends mock<IAgentPlugin>() {
-			override readonly uri = URI.file('/plugins/example');
-			override readonly format = PluginFormat.Copilot;
-			override readonly label = 'Example';
-			override readonly hooks = constObservable([]);
-			override readonly commands = constObservable([{ uri: URI.file('/plugins/example/commands/test.md'), name: 'test' }]);
-			override readonly skills = constObservable([
-				{ uri: URI.file('/plugins/example/skills/one/SKILL.md'), name: 'one' },
-				{ uri: URI.file('/plugins/example/skills/two/SKILL.md'), name: 'two' },
-			]);
-			override readonly agents = constObservable([]);
-			override readonly instructions = constObservable([]);
-			override readonly mcpServerDefinitions = constObservable([]);
-		}();
-		const item: IInstalledPluginItem = {
-			kind: AgentPluginItemKind.Installed,
-			name: plugin.label,
-			description: 'Example plugin',
-			plugin,
-		};
+	test('installed metadata summarizes what the harness reports the plugin contains', () => {
+		const plugin = (contents?: ICustomizationPlugin['contents']): ICustomizationPlugin => ({ ...createHarnessItem('example').plugin, contents });
+		const none = { agents: [], skills: [], commands: [], instructions: [], hooks: [], mcpServers: [], automations: [] };
 
-		assert.strictEqual(getInstalledPluginMetadata(item), '2 skills • 1 command');
+		assert.deepStrictEqual([
+			getHarnessPluginMetadata(plugin({ ...none, commands: [{ name: 'test' }], skills: [{ name: 'one' }, { name: 'two' }] })),
+			getHarnessPluginMetadata(plugin({ ...none, hooks: [{ name: 'sessionStart', commandCount: 3 }], mcpServers: [{ name: 'server' }] })),
+			// Automations run outside of chat, so the summary leaves them out.
+			getHarnessPluginMetadata(plugin({ ...none, automations: [{ name: 'nightly' }], agents: [{ name: 'reviewer' }] })),
+			getHarnessPluginMetadata(plugin(none)),
+			// Unknown until the harness has read the plugin's content.
+			getHarnessPluginMetadata(plugin(undefined)),
+		], ['2 skills • 1 command', '1 MCP server • 1 hook', '1 agent', '', '']);
 	});
 
 	test('shows installed plugin locations in place of marketplace descriptions', () => {
@@ -771,8 +799,8 @@ suite('pluginListWidget', () => {
 			enablement: { effective: true, global: true }, removable: true, ...(description ? { description } : {}),
 		});
 		const items = [
-			harnessPluginToItem(createPlugin(URI.file('/home/dev/.copilot/installed-plugins/local/example')), [], labelService),
-			harnessPluginToItem(createPlugin(URI.file('/home/dev/.vscode/agent-plugins/github.com/example/figma'), 'Design system workflows\nSecond line'), [], labelService),
+			harnessPluginToItem(createPlugin(URI.file('/home/dev/.copilot/installed-plugins/local/example')), labelService),
+			harnessPluginToItem(createPlugin(URI.file('/home/dev/.vscode/agent-plugins/github.com/example/figma'), 'Design system workflows\nSecond line'), labelService),
 		];
 
 		assert.deepStrictEqual(items.map(item => ({
