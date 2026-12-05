@@ -158,6 +158,7 @@ export class ModelPickerWidget extends Disposable {
 	private _shownSupportUrl: string | undefined;
 	/** While the open picker shows Add Models: closes it when whether models can be added changes. */
 	private readonly _addModelsAvailabilityListener = this._register(new MutableDisposable());
+	private readonly _modelRoutersAvailabilityListener = this._register(new MutableDisposable());
 	/** The on-device rows of this picker, bound to the chat's Agent Host connection, with their refresh listener. */
 	private readonly _localModels = this._register(new MutableDisposable<DisposableStore>());
 	private _localModelsController: ModelPickerLocalModels | undefined;
@@ -711,10 +712,14 @@ export class ModelPickerWidget extends Disposable {
 		return file => { this._commandService.executeCommand(MANAGE_CHAT_COMMAND_ID, undefined, SessionType.AgentHostCopilot, MODEL_ROUTERS_EDITOR_ID, file); };
 	}
 
-	/** Whether a chat of the session type is on a remote agent host that this window registers the user's routers with, while this machine's Copilot agent offers models to route to. */
+	/**
+	 * Whether a chat of the session type is on a remote agent host that this window registers the user's routers with,
+	 * while this machine's Copilot agent offers models to route to. In a remote editor window the window's own Copilot
+	 * agent, whose routers that editor lists, runs on the remote machine: not where the registered routers are.
+	 */
 	private _listsRegisteredModelRouters(sessionType: string | undefined): boolean {
 		const authority = getRemoteCopilotAgentHostAuthority(sessionType, undefined);
-		return authority !== undefined && this._modelRouterStatusService.registersWith(authority)
+		return authority !== undefined && !this._environmentService.remoteAuthority && this._modelRouterStatusService.registersWith(authority)
 			&& this._languageModelsService.getLanguageModelIds().some(id => this._languageModelsService.lookupLanguageModel(id)?.targetChatSessionType === SessionType.AgentHostCopilot);
 	}
 
@@ -746,6 +751,7 @@ export class ModelPickerWidget extends Disposable {
 		this._tabbedPickerHideListener.value = picker.onDidHide(({ finishedComparison }) => {
 			this._tabbedPickerHideListener.clear();
 			this._addModelsAvailabilityListener.clear();
+			this._modelRoutersAvailabilityListener.clear();
 			telemetrySession.close(whenModelConfigValuesSaved(context.configurationAccess));
 			this._nameButton?.setAttribute('aria-expanded', 'false');
 			this._configButton?.setAttribute('aria-expanded', 'false');
@@ -768,11 +774,19 @@ export class ModelPickerWidget extends Disposable {
 				picker.hide();
 			}
 		}) : undefined;
+		// Likewise whether a chat on a remote agent host offers to write and change routers: the host starts or stops taking them.
+		const offersModelRouters = !!this._getOpenModelRouters();
+		this._modelRoutersAvailabilityListener.value = getRemoteCopilotAgentHostAuthority(this._delegate.getSessionType?.(), undefined) !== undefined ? this._modelRouterStatusService.onDidChange(() => {
+			if (picker.isVisible && !!this._getOpenModelRouters() !== offersModelRouters) {
+				picker.hide();
+			}
+		}) : undefined;
 		picker.show(anchor, context, detailsModelId, focusConfiguration, this._contextViewLayer, options);
 		if (!picker.isVisible) {
 			// Nothing to show, e.g. every model was filtered out, so the open ends here.
 			this._tabbedPickerHideListener.clear();
 			this._addModelsAvailabilityListener.clear();
+			this._modelRoutersAvailabilityListener.clear();
 			telemetrySession.close();
 			this._nameButton?.setAttribute('aria-expanded', 'false');
 			this._configButton?.setAttribute('aria-expanded', 'false');

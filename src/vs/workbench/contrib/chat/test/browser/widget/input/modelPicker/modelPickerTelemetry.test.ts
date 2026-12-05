@@ -335,7 +335,8 @@ suite('ModelPickerTelemetry', () => {
 		instantiationService.stub(IAgentHostModelSourceStatusService, modelSourceStatus);
 		const modelRouterStatus = store.add(new AgentHostModelRouterStatusService());
 		instantiationService.stub(IAgentHostModelRouterStatusService, modelRouterStatus);
-		instantiationService.stub(IWorkbenchEnvironmentService, {});
+		const environment: { remoteAuthority?: string } = {};
+		instantiationService.stub(IWorkbenchEnvironmentService, environment);
 
 		const picker = store.add(instantiationService.createInstance(ModelPickerWidget, {
 			currentModel: constObservable(selectedModel),
@@ -364,6 +365,8 @@ suite('ModelPickerTelemetry', () => {
 			get tabBarActionIds() { return tabBarActionIds; },
 			get tabLabels() { return tabLabels; },
 			commands,
+			/** The window is an editor window on a remote machine, or is not one. */
+			setRemoteAuthority: (remoteAuthority: string | undefined) => { environment.remoteAuthority = remoteAuthority; },
 			/** The agent hosts, by connection authority, that this window registers the user's model routers with. */
 			setRegistersModelRouters: (...authorities: string[]) => modelRouterStatus.setRegistered(new Set(authorities), new Map()),
 			get addModelsDisabledReason() { return addModelsDisabledReason; },
@@ -911,14 +914,23 @@ suite('ModelPickerTelemetry', () => {
 			result.setRegistersModelRouters('other-host');
 			const whileAnotherHostIs = offers();
 			result.setRegistersModelRouters('host');
+			// The window's own Copilot agent, whose routers that editor lists, is on another machine.
+			result.setRemoteAuthority('ssh-remote+box');
+			const inRemoteEditorWindow = offers();
+			result.setRemoteAuthority(undefined);
 			const whileRegistered = offers();
 			result.selectTab('Routers');
 			result.welcome()?.runAction();
+			// The host stops taking routers while the picker is open, which then offers what is no longer so.
+			result.reopen();
+			result.setRegistersModelRouters();
 
-			assert.deepStrictEqual({ whileNotRegistered, whileAnotherHostIs, whileRegistered, commands: result.commands }, {
+			assert.deepStrictEqual({ whileNotRegistered, whileAnotherHostIs, inRemoteEditorWindow, whileRegistered, openOnceNotRegistered: result.visible, commands: result.commands }, {
 				whileNotRegistered: false,
 				whileAnotherHostIs: false,
+				inRemoteEditorWindow: false,
 				whileRegistered: true,
+				openOnceNotRegistered: false,
 				commands: [[MANAGE_CHAT_COMMAND_ID, undefined, SessionType.AgentHostCopilot, MODEL_ROUTERS_EDITOR_ID, undefined]],
 			});
 		});
