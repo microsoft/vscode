@@ -5,6 +5,7 @@
 
 import { DeferredPromise, disposableTimeout } from '../../../base/common/async.js';
 import type { CancellationToken } from '../../../base/common/cancellation.js';
+import type { IAgentDecisionsRequest, IAgentDecisionsResult } from '../common/agentDecisions.js';
 import { Emitter, Event, Relay } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals } from '../../../base/common/objects.js';
@@ -601,6 +602,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 
 	answerShellAuthentication(chat: URI, requestId: string, answer: string | undefined): Promise<boolean> {
 		return this._requireClient().answerShellAuthentication(chat, requestId, answer);
+	}
+
+	askDecisions(request: IAgentDecisionsRequest, token: CancellationToken): Promise<IAgentDecisionsResult> {
+		return this._requireClient().askDecisions(request, token);
 	}
 
 	readonly sandboxCertificateInstallationSupported = constObservable(true);

@@ -97,6 +97,7 @@ import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessio
 import { ICustomViewService, type ICustomViewDescriptor } from '../../../../../workbench/contrib/sessions/browser/customView.js';
 import { IPinnedCanvas, IPinnedCanvasService, PINNED_CANVAS_PAGE_ID, PinnedCanvasSessionCanToggleListingContext, PinnedCanvasSessionInSessionsListContext, PinnedCanvasState } from '../../../../../workbench/contrib/sessions/browser/pinnedCanvases.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
+import { ISessionInboxDecision, ISessionInboxDecisionsService } from '../../../../../workbench/contrib/sessions/common/sessionInboxDecisions.js';
 import { ISessionGroup, ISessionGroupsChangeEvent, ISessionGroupsService, SessionGroupsService, SessionGroupTree } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../../workbench/services/sessions/browser/sessionSectionOrderService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -404,6 +405,29 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual({ pullRequest: renderStatus(true), idle: renderStatus(false) }, {
 				pullRequest: 'codicon codicon-git-pull-request',
 				idle: undefined,
+			});
+		});
+
+		test('a finished session that a decision model finds needs the user shows the input icon in its inline status', () => {
+			const renderStatus = (compact: boolean) => {
+				const fixture = buildTestSession({ id: `decided-needs-you-${compact}`, title: 'Parent', workspace: 'project', mainChatIsRead: true });
+				const harness = createListHarness(disposables, [fixture.session]);
+				harness.instantiationService.stub(ISessionsListModelService, 'getStatusIcon', SessionsListModelService.prototype.getStatusIcon);
+				harness.instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
+					override readonly decisions = constObservable(new Map<string, ISessionInboxDecision>([[fixture.session.sessionId, { needsYou: true }]]));
+					override readonly hasPriorities = constObservable(undefined);
+					override readonly prioritiesHintDismissed = constObservable(false);
+				});
+				const container = harness.createContainer(400, 500);
+				const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+					enableNestedStatus: true, grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created, compact: () => compact, onSessionOpen: () => { },
+				}));
+				list.layout(500, 400);
+				return list.getItemRow({ session: fixture.session.resource })?.querySelector('.session-inline-status.visible .codicon')?.className;
+			};
+			assert.deepStrictEqual({ default: renderStatus(false), compact: renderStatus(true) }, {
+				default: 'codicon codicon-report-question',
+				compact: 'codicon codicon-report-question',
 			});
 		});
 

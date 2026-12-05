@@ -220,6 +220,22 @@ suite('Copilot account resource authentication', () => {
 		});
 	});
 
+	test('the Microsoft sign-in delivered again while two services are offered keeps the offer and starts no second login', async () => {
+		const f = fixture();
+		await f.authenticate();
+		const offered = () => f.context.getProtectedResources().map(resource => resource.resource_name);
+		const before = { kind: f.context.state.get().kind, offered: offered(), logins: f.state.created };
+		const again = await f.authenticate();
+		const after = { kind: f.context.state.get().kind, offered: offered(), logins: f.state.created, released: f.state.disconnected };
+		const selection = await f.authenticate(f.credential('m365'));
+		assert.deepStrictEqual({ before, again, after, selection, selected: f.state.selected }, {
+			before: { kind: 'choiceRequired', offered: [undefined, 'Microsoft 365 Copilot', 'GitHub Copilot'], logins: 1 },
+			again: { authenticated: true },
+			after: { kind: 'choiceRequired', offered: [undefined, 'Microsoft 365 Copilot', 'GitHub Copilot'], logins: 1, released: 0 },
+			selection: { authenticated: true }, selected: 'opaque-m365',
+		});
+	});
+
 	test('a target is not accepted before discovery or for a different Microsoft identity', async () => {
 		const f = fixture();
 		await assert.rejects(f.authenticate(f.credential('m365')));

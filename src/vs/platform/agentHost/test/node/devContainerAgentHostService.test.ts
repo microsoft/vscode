@@ -2231,7 +2231,7 @@ suite('Dev Container Agent Host Main Service', () => {
 			sandboxPrepared: service.sandboxConfigurationPrepared,
 			sandboxSupported: result.sandboxSupported,
 			sharesClientNetwork: result.sharesClientNetwork,
-			sandboxNotice: output.some(text => text.includes('Terminal sandboxing is not supported in WSL containers')),
+			sandboxNotice: output.some(text => text.includes('Sandboxing is not supported in WSL containers')),
 		}, {
 			// The Dev Containers CLI runs WSLc, see `_spawnDevContainer`.
 			cliDockerPaths: ['read-configuration C:\\WSL\\wslc.exe', 'up C:\\WSL\\wslc.exe'],

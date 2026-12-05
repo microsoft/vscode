@@ -361,6 +361,10 @@ export interface ISessionRowConfig {
 	readonly showMetadataWhileActive?: (session: ISession) => boolean;
 	readonly getCompletedStatusMessage?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	readonly getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
+	/** Why a decision model marked the session, such as why Inbox Mode lists it earlier, read in its hover and accessible label only. */
+	readonly getInboxReason?: (session: ISession, reader: IReader | undefined) => string | undefined;
+	/** Whether a decision model found that the finished session's last message needs the user, so its icon asks for input. */
+	readonly isDecidedNeedsYou?: (session: ISession, reader: IReader | undefined) => boolean;
 	/** While searching, the field a session or standalone chat matched in that neither its row nor its section headers show. */
 	readonly getSearchHint?: (element: ISession | ISessionChatItem, shownTexts: readonly string[]) => ISessionSearchHint | undefined;
 	readonly scheduledSessionResources?: IObservable<ReadonlySet<string>>;
@@ -1667,6 +1671,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				if (triage && DOM.isHTMLElement(hover.content)) {
 					DOM.append(hover.content, $('div', undefined, triage));
 				}
+				const inboxReason = this.rowConfig.getInboxReason?.(element, undefined);
+				if (inboxReason && DOM.isHTMLElement(hover.content)) {
+					DOM.append(hover.content, $('.session-summary-hover-section', undefined, inboxReason));
+				}
 				const presentedHover = withSessionsListHoverPresentation(hover);
 				if (!this.rowConfig.nestedStatus) {
 					return {
@@ -1855,6 +1863,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				|| element.mainChat.read(reader).status.read(reader) !== SessionStatus.Completed
 				|| !getSessionRowIsRead(element, reader, this.rowConfig.deriveStatusFromMainChat)
 				|| element.isArchived.read(reader)
+				|| !!this.rowConfig.isDecidedNeedsYou?.(element, reader)
 				|| !!getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element));
 		});
 		template.elementDisposables.add(autorun(reader => {
@@ -1873,8 +1882,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.supportsDeleteContext.set(capabilities.supportsDelete === true);
 			const completedStateIcon = getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element));
 
-			// The status icon widget snaps on row recycling and cross-fades real state changes.
-			template.statusIcon.setStatus(sessionStatus, isRead, isArchived, completedStateIcon, element.resource);
+			// The status icon widget snaps on row recycling and cross-fades real state changes. A session that likely needs the
+			// user shows the input icon, though it waits for no input request.
+			const iconStatus = sessionStatus === SessionStatus.Completed && this.rowConfig.isDecidedNeedsYou?.(element, reader) ? SessionStatus.NeedsInput : sessionStatus;
+			template.statusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
 			const inline = usesInlineStatus.read(reader);
 			template.container.classList.toggle('nested-status-inline', inline);
 			template.inlineStatusContainer.classList.toggle('visible', inlineStatusVisible.read(reader));
@@ -1883,7 +1894,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				if (aggregate !== undefined && aggregate !== NestedStatusCategory.Idle) {
 					renderNestedCategoryIcon(template.inlineStatusIcon, aggregate, element.resource);
 				} else {
-					template.inlineStatusIcon.setStatus(sessionStatus, isRead, isArchived, completedStateIcon, element.resource);
+					template.inlineStatusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
 				}
 				if (this.rowConfig.compact()) {
 					template.inlineStatusContainer.classList.add('session-status-edge');
@@ -3572,6 +3583,7 @@ export class SessionShowMoreRenderer implements ITreeRenderer<SessionListItem, F
 interface ISessionPlaceholderTemplate {
 	readonly container: HTMLElement;
 	readonly label: HTMLElement;
+	readonly actions: ActionBar;
 	readonly hover: MutableDisposable<IDisposable>;
 }
 
@@ -3583,15 +3595,15 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 		private readonly hoverService: IHoverService,
 		/** How many groups deep the custom group whose rows include a placeholder row is nested; the row steps in by that many levels. */
 		private readonly getGroupDepth: (element: ISessionPlaceholder) => number = () => 0,
+		/** Runs a placeholder's dismiss command. */
+		private readonly runCommand: (id: string) => void = () => { },
 	) { }
 
 	renderTemplate(container: HTMLElement): ISessionPlaceholderTemplate {
 		container.classList.add('session-placeholder');
-		return {
-			container,
-			label: DOM.append(container, $('span.session-placeholder-label')),
-			hover: new MutableDisposable(),
-		};
+		const label = DOM.append(container, $('span.session-placeholder-label'));
+		const actions = new ActionBar(DOM.append(container, $('.session-placeholder-actions')), { hoverDelegate: getDefaultHoverDelegate('element') });
+		return { container, label, actions, hover: new MutableDisposable() };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionPlaceholderTemplate): void {
@@ -3601,13 +3613,25 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 		}
 		setSessionGroupDepth(template.container, this.getGroupDepth(element));
 		template.label.textContent = element.label;
+		template.container.classList.toggle('actionable', element.command !== undefined);
 		template.hover.value = element.hover
-			? this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), template.container, element.hover)
+			? this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), template.label, element.hover)
 			: undefined;
+		template.actions.clear();
+		const dismiss = element.dismissCommand;
+		if (dismiss) {
+			template.actions.push(toAction({
+				id: dismiss.id,
+				label: dismiss.label,
+				class: ThemeIcon.asClassName(Codicon.close),
+				run: () => this.runCommand(dismiss.id),
+			}), { icon: true, label: false });
+		}
 	}
 
 	disposeTemplate(template: ISessionPlaceholderTemplate): void {
 		template.hover.dispose();
+		template.actions.dispose();
 	}
 }
 
@@ -3843,6 +3867,10 @@ export class SessionsAccessibilityProvider {
 			const triage = this.rowConfig.getTriageDescription?.(element, reader);
 			if (triage) {
 				label = localize('sessionItemTriageAria', "{0}, {1}", label, triage);
+			}
+			const inboxReason = this.rowConfig.getInboxReason?.(element, reader);
+			if (inboxReason) {
+				label = localize('sessionItemInboxReasonAria', "{0}, {1}", label, inboxReason);
 			}
 			const eligible = isExternalApplicationBadgeEligible(element, reader);
 			if (eligible) {

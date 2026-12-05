@@ -31,6 +31,8 @@ import { CustomizationMigrationType, ICustomizationMigrationHint, ICustomization
 import { ChatCustomizationsTelemetry } from '../../../browser/aiCustomization/chatCustomizationsTelemetry.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ITelemetryData, ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryServiceShape } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IOpenerService, OpenOptions } from '../../../../../../platform/opener/common/opener.js';
@@ -222,6 +224,36 @@ suite('Chat customizations hover', () => {
 			migration: { badge: true, label: 'Customizations (Migrations Available)' },
 			sectionBadge: { badge: true, label: 'Customizations, Some skills need review.' },
 		});
+	});
+
+	test('explains unavailable customizations without changing consumers that do not supply a reason', () => {
+		const instantiationService = workbenchInstantiationService({}, store);
+		const contextKeyService = store.add(new ContextKeyService(new TestConfigurationService()));
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		const targetAvailable = contextKeyService.createKey<boolean>('test.customizationTargetAvailable', false);
+		const reason = 'Choose a workspace or a chat before managing customizations.';
+		const states = [false, true, false].map(available => {
+			targetAvailable.set(available);
+			const action = instantiationService.createInstance(MenuItemAction, {
+				id: 'test.customizations', title: 'Customizations', precondition: ContextKeyExpr.has('test.customizationTargetAvailable'),
+			}, undefined, undefined, undefined, undefined);
+			return [reason, undefined].map(disabledReason => {
+				const item = store.add(instantiationService.createInstance(ChatCustomizationsActionViewItem, action, { disabledReason }, createHover().hover, 'chatInput', constObservable(false), false, undefined));
+				const container = mainWindow.document.createElement('li');
+				item.render(container);
+				const label = container.querySelector('.action-label')!;
+				return { disabled: label.getAttribute('aria-disabled'), label: label.getAttribute('aria-label') };
+			});
+		});
+		const disabled = [
+			{ disabled: 'true', label: `Customizations. ${reason}` },
+			{ disabled: 'true', label: 'Customizations' },
+		];
+		assert.deepStrictEqual(states, [
+			disabled,
+			[{ disabled: null, label: 'Customizations' }, { disabled: null, label: 'Customizations' }],
+			disabled,
+		]);
 	});
 
 	test('waits for discovery and links every count to its session-scoped page', async () => {

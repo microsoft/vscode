@@ -423,7 +423,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		try {
 			this._logService.info(`${LOG_PREFIX} Starting Dev Container for ${config.name} with ${engine}`);
 			if (config.sandboxEnabled && !sandboxEnabled) {
-				this._reportOutput(config.connectionId, localize('devContainerAgentHost.wslcSandboxUnsupported', "Terminal sandboxing is not supported in WSL containers.\n"));
+				this._reportOutput(config.connectionId, localize('devContainerAgentHost.wslcSandboxUnsupported', "Sandboxing is not supported in WSL containers.\n"));
 			}
 			let upResult: IDevContainerUpResult;
 			let workspaceSelector: string | readonly string[];

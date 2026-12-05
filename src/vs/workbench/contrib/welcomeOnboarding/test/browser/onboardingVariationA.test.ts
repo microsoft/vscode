@@ -12,18 +12,24 @@ import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { AgentHostCopilotM365EnabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IExtensionGalleryService, IExtensionManagementService } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
+import { INotification, INotificationService } from '../../../../../platform/notification/common/notification.js';
+import product from '../../../../../platform/product/common/product.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 import { IWorkbenchThemeService } from '../../../../services/themes/common/workbenchThemeService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { OnboardingVariationA } from '../../browser/onboardingVariationA.js';
 import { IChatMicrosoftSignInProbeService } from '../../../chat/browser/chatSetup/chatSetupMicrosoftProbe.js';
-import { ChatSetupStrategy } from '../../../chat/browser/chatSetup/chatSetup.js';
+import { ChatSetupStrategy, IChatSetupResult } from '../../../chat/browser/chatSetup/chatSetup.js';
 import { gitHubEnterpriseUrisSetting } from '../../../../services/accounts/common/githubEnterprise.js';
 
 suite('OnboardingVariationA', () => {
@@ -43,6 +49,25 @@ suite('OnboardingVariationA', () => {
 		instantiationService.stub(IConfigurationService, configuration);
 		instantiationService.stub(IWorkspaceTrustManagementService, { isWorkspaceTrusted: () => trusted });
 		instantiationService.stub(IChatMicrosoftSignInProbeService, microsoftSignIn);
+		const logged: string[] = [];
+		instantiationService.stub(ITelemetryService, {
+			...NullTelemetryService,
+			publicLog2: (name: string, data?: object) => {
+				const event: Partial<Record<'action' | 'argument' | 'installResult' | 'provider', string>> = { ...data };
+				if (name === 'welcomeOnboarding.actionExecuted') {
+					logged.push(`action ${event.action}${event.argument ? ` ${event.argument}` : ''}`);
+				} else if (name === 'commandCenter.chatInstall') {
+					logged.push(`install ${event.installResult} ${event.provider}`);
+				}
+			},
+		});
+		const notifications: INotification['message'][] = [];
+		instantiationService.stub(INotificationService, new class extends TestNotificationService {
+			override notify(notification: INotification) {
+				notifications.push(notification.message);
+				return super.notify(notification);
+			}
+		}());
 		const commandInvoked = new DeferredPromise<void>();
 		const executeCommand = sinon.stub().callsFake(async () => {
 			await commandInvoked.complete();
@@ -51,7 +76,41 @@ suite('OnboardingVariationA', () => {
 		instantiationService.stub(ICommandService, { executeCommand });
 		const onboarding = store.add(instantiationService.createInstance(OnboardingVariationA));
 		onboarding.show();
-		return { container, executeCommand, commandInvoked: commandInvoked.p };
+		return { onboarding, container, executeCommand, commandInvoked: commandInvoked.p, logged, notifications };
+	}
+
+	const signInButtons = ['Continue with GitHub, emphasized, focused', 'Continue with Google', 'Continue with Apple', 'Continue with Microsoft', 'Continue with GitHub Enterprise'];
+	const twoCopilotServices: IChatSetupResult = { success: undefined, dialogSkipped: false, copilotServices: [{ service: 'github', label: 'GitHub Copilot' }, { service: 'm365', label: 'Microsoft 365 Copilot' }] };
+
+	/** The welcome dialog where the agent host signs a Microsoft account in to Copilot; the setup command answers with the given results in turn. */
+	function createMicrosoftOnboarding(...results: (IChatSetupResult | Promise<IChatSetupResult>)[]) {
+		const f = createOnboarding(new TestConfigurationService({ [AgentHostCopilotM365EnabledSettingId]: true }), undefined, true, { _serviceBrand: undefined, offerMicrosoftSignIn: constObservable(true), notifySignInShown() { } });
+		results.forEach((result, call) => f.executeCommand.onCall(call).returns(Promise.resolve(result)));
+		const button = (label: string) => Array.from(f.container.querySelectorAll<HTMLButtonElement>('button')).find(candidate => (candidate.getAttribute('aria-label') ?? candidate.textContent) === label && candidate.style.display !== 'none');
+		const click = async (label: string) => {
+			const target = button(label);
+			assert.ok(target, label);
+			target.click();
+			await timeout(0);
+		};
+		/** The sign-in step: what stands in place of its row of sign-in buttons, and what is around it. */
+		const signInStep = () => {
+			const row = f.container.querySelector('.onboarding-a-signin-actions');
+			const describe = (element: Element) => [
+				`${element.getAttribute('role') ? `[${element.getAttribute('role')}] ` : ''}${element.getAttribute('aria-label') ?? element.textContent}`,
+				...(element.classList.contains('primary') ? ['emphasized'] : []),
+				...(element === mainWindow.document.activeElement ? ['focused'] : []),
+			].join(', ');
+			return {
+				step: f.container.querySelector('.onboarding-a-body')?.getAttribute('aria-label'),
+				title: f.container.querySelector('.onboarding-a-signin-title')?.textContent,
+				subtitle: f.container.querySelector('.onboarding-a-signin-subtitle')?.textContent,
+				row: Array.from(row?.children ?? []).filter(element => (element as HTMLElement).style.display !== 'none').map(describe),
+				rowName: row?.getAttribute('role') ? `[${row.getAttribute('role')}] ${mainWindow.document.getElementById(row.getAttribute('aria-labelledby') ?? '')?.textContent}` : undefined,
+				back: !!button('Back'),
+			};
+		};
+		return { ...f, click, signInStep };
 	}
 
 	function clickEnterpriseSignIn(container: HTMLElement): void {
@@ -76,6 +135,167 @@ suite('OnboardingVariationA', () => {
 			githubOffered: true,
 			stillOnSignIn: true,
 		});
+	});
+
+	test('Microsoft setup by the agent host shows the waiting line in place of the sign-in buttons and asks setup to return the Copilot services', async () => {
+		const pending = new DeferredPromise<IChatSetupResult>();
+		const f = createMicrosoftOnboarding(pending.p);
+		await f.click('Continue with Microsoft');
+		assert.deepStrictEqual({ commands: f.executeCommand.getCalls().map(call => call.args), ...f.signInStep() }, {
+			commands: [['workbench.action.chat.triggerSetup', undefined, { disableChatViewReveal: true, setupStrategy: ChatSetupStrategy.SetupWithMicrosoftProvider, returnResult: true, returnCopilotServices: true }]],
+			step: 'Step 1 of 2: Sign In', title: 'Welcome to VS Code', subtitle: 'Sign in to use GitHub Copilot.',
+			row: ['[status] Waiting for Microsoft sign-in to complete..., focused'], rowName: undefined, back: false,
+		});
+		await pending.complete({ success: undefined, dialogSkipped: false });
+	});
+
+	test('an account offered two Copilot services chooses in the sign-in step, and setup is started again with the choice', async () => {
+		const second = new DeferredPromise<IChatSetupResult>();
+		const f = createMicrosoftOnboarding(twoCopilotServices, second.p);
+		await f.click('Continue with Microsoft');
+		const choice = { ...f.signInStep(), marks: Array.from(f.container.querySelectorAll('.onboarding-a-signin-actions .onboarding-a-provider-mark')).map(mark => mark.classList.item(1)) };
+		await f.click('Microsoft 365 Copilot');
+		const waiting = f.signInStep().row;
+		await second.complete({ success: true, dialogSkipped: false });
+		await timeout(0);
+		assert.deepStrictEqual({ choice, waiting, then: f.signInStep().step, secondStart: f.executeCommand.getCalls().map(call => call.args)[1], logged: f.logged }, {
+			choice: {
+				step: 'Step 1 of 2: Sign In', title: 'Welcome to VS Code', subtitle: 'Your Microsoft account can use more than one Copilot service.',
+				row: ['GitHub Copilot, emphasized, focused', 'Microsoft 365 Copilot'], rowName: '[group] Your Microsoft account can use more than one Copilot service.', back: true,
+				marks: ['github', 'microsoft'],
+			},
+			waiting: ['[status] Waiting for Microsoft sign-in to complete..., focused'],
+			then: 'Step 2 of 2: Make It Yours',
+			secondStart: ['workbench.action.chat.triggerSetup', undefined, { disableChatViewReveal: true, setupStrategy: ChatSetupStrategy.SetupWithMicrosoftProvider, returnResult: true, copilotService: 'm365' }],
+			logged: ['action signIn microsoft', 'action chooseCopilotService m365', 'install installed microsoft'],
+		});
+	});
+
+	for (const leave of ['Back', 'Escape'] as const) {
+		test(`${leave} at the Copilot service choice returns to the sign-in buttons and keeps the welcome dialog open`, async () => {
+			const f = createMicrosoftOnboarding(twoCopilotServices);
+			await f.click('Continue with Microsoft');
+			const pressEscape = () => mainWindow.document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+			if (leave === 'Back') {
+				await f.click('Back');
+			} else {
+				pressEscape();
+			}
+			const after = { ...f.signInStep(), open: !f.container.querySelector('.onboarding-a-overlay.exiting'), setupCalls: f.executeCommand.callCount, logged: [...f.logged] };
+			pressEscape();
+			assert.deepStrictEqual({ after, closedByEscapeAtTheSignInButtons: !!f.container.querySelector('.onboarding-a-overlay.exiting') }, {
+				after: {
+					step: 'Step 1 of 2: Sign In', title: 'Welcome to VS Code', subtitle: 'Sign in to use GitHub Copilot.', row: signInButtons, rowName: undefined, back: false,
+					open: true, setupCalls: 1, logged: ['action signIn microsoft', 'action cancelCopilotServiceChoice'],
+				},
+				closedByEscapeAtTheSignInButtons: true,
+			});
+		});
+	}
+
+	test('an account offered one Copilot service goes on to the next step without a choice', async () => {
+		const f = createMicrosoftOnboarding({ success: true, dialogSkipped: false });
+		await f.click('Continue with Microsoft');
+		assert.deepStrictEqual({ step: f.signInStep().step, setupCalls: f.executeCommand.callCount, logged: f.logged }, {
+			step: 'Step 2 of 2: Make It Yours', setupCalls: 1, logged: ['action signIn microsoft', 'install installed microsoft'],
+		});
+	});
+
+	for (const failingStart of [1, 2]) {
+		test(`a Microsoft setup that fails in its ${failingStart === 1 ? 'first' : 'second'} start, which setup has already reported, returns to the sign-in buttons and shows nothing more`, async () => {
+			const failed: IChatSetupResult = { success: false, dialogSkipped: false, errorAlreadyHandled: true, error: new Error('Copilot setup could not be completed.') };
+			const f = createMicrosoftOnboarding(...(failingStart === 1 ? [failed] : [twoCopilotServices, failed]));
+			await f.click('Continue with Microsoft');
+			if (failingStart === 2) {
+				await f.click('GitHub Copilot');
+			}
+			assert.deepStrictEqual({ ...f.signInStep(), setupCalls: f.executeCommand.callCount, notifications: f.notifications }, {
+				step: 'Step 1 of 2: Sign In', title: 'Welcome to VS Code', subtitle: 'Sign in to use GitHub Copilot.', row: signInButtons, rowName: undefined, back: false,
+				setupCalls: failingStart, notifications: [],
+			});
+		});
+	}
+
+	for (const left of ['closing the welcome dialog', 'continuing without signing in'] as const) {
+		test(`Copilot services that arrive after ${left} are not asked about`, async () => {
+			const pending = new DeferredPromise<IChatSetupResult>();
+			const f = createMicrosoftOnboarding(pending.p);
+			await f.click('Continue with Microsoft');
+			if (left === 'closing the welcome dialog') {
+				await f.click('Close');
+				f.container.querySelector('.onboarding-a-overlay.exiting')?.dispatchEvent(new mainWindow.Event('transitionend'));
+			} else {
+				await f.click('Continue without Signing In');
+			}
+			await pending.complete(twoCopilotServices);
+			await timeout(0);
+			const arrived = { open: !!f.container.querySelector('.onboarding-a-overlay'), step: f.signInStep().step };
+			// Back on the sign-in step: by its Back button, or by showing the welcome dialog again.
+			if (arrived.open) {
+				await f.click('Back');
+			} else {
+				f.onboarding.show();
+			}
+			assert.deepStrictEqual({ arrived, backOnTheSignInStep: f.signInStep().row, setupCalls: f.executeCommand.callCount }, {
+				arrived: left === 'closing the welcome dialog' ? { open: false, step: undefined } : { open: true, step: 'Step 2 of 2: Make It Yours' },
+				backOnTheSignInStep: signInButtons, setupCalls: 1,
+			});
+		});
+	}
+
+	for (const [arriving, result] of [['Copilot services', twoCopilotServices], ['a setup without success', { success: undefined, dialogSkipped: false }]] as const) {
+		test(`${arriving} arriving after the sign-in step was left and shown again leave it as it is, also its GitHub Enterprise form`, async () => {
+			const pending = new DeferredPromise<IChatSetupResult>();
+			const f = createMicrosoftOnboarding(pending.p);
+			await f.click('Continue with Microsoft');
+			await f.click('Continue without Signing In');
+			await f.click('Back');
+			f.container.querySelector<HTMLElement>('[aria-label="Continue with Google"]')?.focus();
+			const shownAgain = f.signInStep().row;
+			await f.click('Continue with GitHub Enterprise');
+			const input = f.container.querySelector<HTMLInputElement>('.onboarding-a-signin-ghe-input input');
+			assert.ok(input);
+			input.value = 'octocat';
+			input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+			await pending.complete(result);
+			await timeout(0);
+			const form = f.container.querySelector<HTMLInputElement>('.onboarding-a-signin-ghe-input input');
+			assert.deepStrictEqual({ shownAgain, sameForm: form === input, typed: form?.value, focused: form === mainWindow.document.activeElement, subtitle: f.signInStep().subtitle, setupCalls: f.executeCommand.callCount }, {
+				shownAgain: ['Continue with GitHub, emphasized', 'Continue with Google, focused', 'Continue with Apple', 'Continue with Microsoft', 'Continue with GitHub Enterprise'],
+				sameForm: true, typed: 'octocat', focused: true, subtitle: 'Sign in to use GitHub Copilot.', setupCalls: 1,
+			});
+		});
+	}
+
+	for (const [ending, result, expected] of [
+		['the Copilot services', twoCopilotServices, { step: 'Step 1 of 2: Sign In', row: ['GitHub Copilot, emphasized, focused', 'Microsoft 365 Copilot'], logged: ['action signIn microsoft', 'action continueWithoutSignIn', 'action back', 'action signIn microsoft'] }],
+		['success', { success: true, dialogSkipped: false }, { step: 'Step 2 of 2: Make It Yours', row: [], logged: ['action signIn microsoft', 'action continueWithoutSignIn', 'action back', 'action signIn microsoft', 'install installed microsoft'] }],
+	] as const) {
+		test(`a setup started a second time while the first is still running is applied once when it ends with ${ending}`, async () => {
+			// Setup runs one at a time: a second start gets the result of the one that is running.
+			const pending = new DeferredPromise<IChatSetupResult>();
+			const f = createMicrosoftOnboarding(pending.p, pending.p);
+			await f.click('Continue with Microsoft');
+			await f.click('Continue without Signing In');
+			await f.click('Back');
+			await f.click('Continue with Microsoft');
+			await pending.complete(result);
+			await timeout(0);
+			const step = f.signInStep();
+			assert.deepStrictEqual({ step: step.step, row: step.row ?? [], logged: f.logged }, expected);
+		});
+	}
+
+	test('the waiting line of an enterprise sign-in takes the focus and is a status', async () => {
+		const pending = new DeferredPromise<boolean>();
+		const { container, executeCommand } = createOnboarding(new TestConfigurationService({ [gitHubEnterpriseUrisSetting]: ['https://a.ghe.com'] }));
+		executeCommand.onCall(0).returns(pending.p);
+		clickEnterpriseSignIn(container);
+		const waiting = container.querySelector('.onboarding-a-signin-ghe-progress');
+		assert.deepStrictEqual({ text: waiting?.textContent, role: waiting?.getAttribute('role'), focused: waiting === mainWindow.document.activeElement }, {
+			text: `Waiting for ${product.defaultChatAgent?.provider.enterprise.name} sign-in to complete...`, role: 'status', focused: true,
+		});
+		await pending.complete(false);
 	});
 
 	test('Microsoft availability updates leave provider controls and dialog focus intact', () => {
