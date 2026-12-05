@@ -2505,7 +2505,7 @@ suite('authenticateProtectedResources', () => {
 
 	for (const requirement of [
 		{ resource: 'https://graph.microsoft.com', scopes_supported: ['User.Read'] },
-		{ resource: 'https://df.loki.delve.office.com/api/v1/llmapi', scopes_supported: ['42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default'] },
+		{ resource: 'https://loki.delve.office.com/api/v1/llmapi', scopes_supported: ['42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default'] },
 		{ resource: 'https://resource.example/api', scopes_supported: [] },
 	]) {
 		test(`acquires advertised scopes for an enumerated default account without host metadata: ${requirement.resource}`, async () => {
