@@ -7,8 +7,9 @@ import 'mocha';
 import * as assert from 'assert';
 import * as os from 'os';
 import * as path from 'path';
-import { workspace, extensions, Uri, commands } from 'vscode';
+import { workspace, extensions, Uri, commands, Range } from 'vscode';
 import { findPullRequestTemplates, pickPullRequestTemplate } from '../pushErrorHandler.js';
+import { notebookCellRangeString, rangeString } from '../links.js';
 
 suite('github smoke test', function () {
 	const cwd = workspace.workspaceFolders![0].uri;
@@ -76,5 +77,21 @@ suite('github smoke test', function () {
 		await commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
 
 		assert.ok(await pick === undefined);
+	});
+
+	test('link line ranges end at the last selected line', () => {
+		const selections = [
+			new Range(9, 0, 9, 5),
+			new Range(9, 0, 10, 0), // triple-clicked line
+			new Range(9, 2, 12, 0), // ends at the start of the next line
+			new Range(9, 0, 12, 3),
+		];
+
+		assert.deepStrictEqual(selections.map(range => [rangeString(range), notebookCellRangeString(0, range)]), [
+			['#L10', '#C1:L10'],
+			['#L10', '#C1:L10'],
+			['#L10-L12', '#C1:L10-L12'],
+			['#L10-L13', '#C1:L10-L13'],
+		]);
 	});
 });
