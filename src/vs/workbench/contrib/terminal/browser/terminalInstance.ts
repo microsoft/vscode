@@ -135,6 +135,7 @@ const agentCliTitlePatterns: ReadonlyMap<GeneralShellType, RegExp> = new Map([
 	// [GeneralShellType.Codex, /\bcodex\b/i], // codex does not report osc title.
 	[GeneralShellType.CommandCode, /command\s*code/i],
 	[GeneralShellType.Copilot, /\bcopilot\b/i],
+	[GeneralShellType.Fx, /\bfx\s+(?:v\d+\.\d+|\/)/i],
 	[GeneralShellType.Gemini, /\bgemini\b/i],
 ]);
 
@@ -2798,6 +2799,7 @@ export class TerminalLabelComputer extends Disposable {
 		GeneralShellType.Codex,
 		GeneralShellType.CommandCode,
 		GeneralShellType.Copilot,
+		GeneralShellType.Fx,
 		GeneralShellType.Gemini,
 	]);
 
