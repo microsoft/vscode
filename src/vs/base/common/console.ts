@@ -3,8 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { URI } from './uri.js';
-
 export interface IRemoteConsoleLog {
 	type: string;
 	severity: string;
@@ -13,12 +11,6 @@ export interface IRemoteConsoleLog {
 
 export interface IStackArgument {
 	__$stack: string;
-}
-
-export interface IStackFrame {
-	uri: URI;
-	line: number;
-	column: number;
 }
 
 export function isRemoteConsoleLog(obj: unknown): obj is IRemoteConsoleLog {
@@ -48,42 +40,6 @@ export function parse(entry: IRemoteConsoleLog): { args: any[]; stack?: string }
 	}
 
 	return { args, stack };
-}
-
-export function getFirstFrame(entry: IRemoteConsoleLog): IStackFrame | undefined;
-export function getFirstFrame(stack: string | undefined): IStackFrame | undefined;
-export function getFirstFrame(arg0: IRemoteConsoleLog | string | undefined): IStackFrame | undefined {
-	if (typeof arg0 !== 'string') {
-		return getFirstFrame(parse(arg0!).stack);
-	}
-
-	// Parse a source information out of the stack if we have one. Format can be:
-	// at vscode.commands.registerCommand (/Users/someone/Desktop/test-ts/out/src/extension.js:18:17)
-	// or
-	// at /Users/someone/Desktop/test-ts/out/src/extension.js:18:17
-	// or
-	// at c:\Users\someone\Desktop\end-js\extension.js:19:17
-	// or
-	// at e.$executeContributedCommand(c:\Users\someone\Desktop\end-js\extension.js:19:17)
-	const stack = arg0;
-	if (stack) {
-		const topFrame = findFirstFrame(stack);
-
-		// at [^\/]* => line starts with "at" followed by any character except '/' (to not capture unix paths too late)
-		// (?:(?:[a-zA-Z]+:)|(?:[\/])|(?:\\\\) => windows drive letter OR unix root OR unc root
-		// (?:.+) => simple pattern for the path, only works because of the line/col pattern after
-		// :(?:\d+):(?:\d+) => :line:column data
-		const matches = /at [^\/]*((?:(?:[a-zA-Z]+:)|(?:[\/])|(?:\\\\))(?:.+)):(\d+):(\d+)/.exec(topFrame || '');
-		if (matches && matches.length === 4) {
-			return {
-				uri: URI.file(matches[1]),
-				line: Number(matches[2]),
-				column: Number(matches[3])
-			};
-		}
-	}
-
-	return undefined;
 }
 
 function findFirstFrame(stack: string | undefined): string | undefined {

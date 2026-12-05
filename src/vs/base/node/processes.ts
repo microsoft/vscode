@@ -9,17 +9,10 @@ import { getCaseInsensitive } from '../common/objects.js';
 import * as path from '../common/path.js';
 import * as Platform from '../common/platform.js';
 import * as processCommon from '../common/process.js';
-import { CommandOptions, ForkOptions, Source, SuccessData, TerminateResponse, TerminateResponseCode } from '../common/processes.js';
 import * as Types from '../common/types.js';
 import * as pfs from './pfs.js';
 import { FileAccess } from '../common/network.js';
 import Stream from 'stream';
-export { Source, TerminateResponseCode, type CommandOptions, type ForkOptions, type SuccessData, type TerminateResponse };
-
-export type ValueCallback<T> = (value: T | Promise<T>) => void;
-export type ErrorCallback = (error?: any) => void;
-export type ProgressCallback<T> = (progress: T) => void;
-
 
 export function getWindowsShell(env = processCommon.env): string {
 	return env['comspec'] || 'cmd.exe';

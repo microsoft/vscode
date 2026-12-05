@@ -1609,24 +1609,6 @@ $.SVG = function <T extends SVGElement>(description: string, attrs?: { [key: str
 	return _$(Namespace.SVG, description, attrs, ...children);
 };
 
-export function join(nodes: Node[], separator: Node | string): Node[] {
-	const result: Node[] = [];
-
-	nodes.forEach((node, index) => {
-		if (index > 0) {
-			if (separator instanceof Node) {
-				result.push(separator.cloneNode());
-			} else {
-				result.push(document.createTextNode(separator));
-			}
-		}
-
-		result.push(node);
-	});
-
-	return result;
-}
-
 export function setVisibility(visible: boolean, ...elements: HTMLElement[]): void {
 	if (visible) {
 		show(...elements);
@@ -1647,35 +1629,6 @@ export function hide(...elements: HTMLElement[]): void {
 		element.style.display = 'none';
 		element.setAttribute('aria-hidden', 'true');
 	}
-}
-
-function findParentWithAttribute(node: Node | null, attribute: string): HTMLElement | null {
-	while (node && node.nodeType === node.ELEMENT_NODE) {
-		if (isHTMLElement(node) && node.hasAttribute(attribute)) {
-			return node;
-		}
-
-		node = node.parentNode;
-	}
-
-	return null;
-}
-
-export function removeTabIndexAndUpdateFocus(node: HTMLElement): void {
-	if (!node || !node.hasAttribute('tabIndex')) {
-		return;
-	}
-
-	// If we are the currently focused element and tabIndex is removed,
-	// standard DOM behavior is to move focus to the <body> element. We
-	// typically never want that, rather put focus to the closest element
-	// in the hierarchy of the parent DOM nodes.
-	if (node.ownerDocument.activeElement === node) {
-		const parentFocusable = findParentWithAttribute(node.parentElement, 'tabIndex');
-		parentFocusable?.focus();
-	}
-
-	node.removeAttribute('tabindex');
 }
 
 export function finalHandler<T extends Event>(fn: (event: T) => unknown): (event: T) => unknown {

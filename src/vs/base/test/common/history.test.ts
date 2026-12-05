@@ -21,12 +21,10 @@ suite('History Navigator', () => {
 
 		assert.strictEqual(testObject.current(), null);
 		assert.strictEqual(testObject.isNowhere(), true);
-		assert.strictEqual(testObject.isFirst(), false);
 		assert.strictEqual(testObject.isLast(), false);
 		assert.strictEqual(testObject.next(), null);
 		assert.strictEqual(testObject.previous(), '4');
 		assert.strictEqual(testObject.isNowhere(), false);
-		assert.strictEqual(testObject.isFirst(), false);
 		assert.strictEqual(testObject.isLast(), true);
 	});
 
@@ -35,7 +33,6 @@ suite('History Navigator', () => {
 
 		assert.strictEqual(testObject.first(), '1');
 		assert.strictEqual(testObject.last(), '4');
-		assert.strictEqual(testObject.isFirst(), false);
 		assert.strictEqual(testObject.isLast(), true);
 	});
 
@@ -43,7 +40,6 @@ suite('History Navigator', () => {
 		const testObject = new HistoryNavigator(new Set(['1', '2', '3', '4']), 3);
 
 		assert.strictEqual('2', testObject.first());
-		assert.strictEqual(testObject.isFirst(), true);
 		assert.strictEqual(testObject.isLast(), false);
 	});
 
@@ -83,10 +79,9 @@ suite('History Navigator', () => {
 
 		testObject.first();
 
-		assert.strictEqual(testObject.isFirst(), true);
 		assert.strictEqual(testObject.current(), '2');
 		assert.strictEqual(testObject.previous(), null);
-		assert.strictEqual(testObject.isFirst(), true);
+		assert.strictEqual(testObject.current(), '2');
 	});
 
 	test('add reduces the input to limit', () => {
@@ -131,7 +126,7 @@ suite('History Navigator', () => {
 		testObject.first();
 
 		assert.deepStrictEqual(testObject.previous(), null);
-		assert.strictEqual(testObject.isFirst(), true);
+		assert.strictEqual(testObject.current(), '1');
 	});
 
 	test('previous returns object if the current position is not the first one', () => {
