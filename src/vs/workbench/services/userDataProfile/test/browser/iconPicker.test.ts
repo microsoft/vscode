@@ -143,6 +143,8 @@ suite('Shared IconPicker', () => {
 			const result = harness.picker.pickIcons();
 			const reset = harness.reset();
 			reset.focus();
+			// The test window may lack OS focus, where focus() fires no focus event; the action bar needs one to know which action Enter and Space run
+			reset.dispatchEvent(new mainWindow.FocusEvent('focus'));
 			reset.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key, keyCode, bubbles: true }));
 			reset.dispatchEvent(new mainWindow.KeyboardEvent('keyup', { key, keyCode, bubbles: true }));
 			assert.strictEqual(await result, key === 'Escape' ? undefined : null);
