@@ -96,7 +96,7 @@ suite('MissionControlSessionPublisher', () => {
 		};
 	}
 
-	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration'] as const) {
+	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'fork from reserved session'] as const) {
 		test(`coordinates the SDK export and the existing environment mirror: ${scenario}`, async () => {
 			const sdkId = 'c0fb9a4a-3f2a-4a43-995f-7492133be4e1';
 			const resource = URI.parse(`ahp-session:/${sdkId}`);
@@ -139,9 +139,15 @@ suite('MissionControlSessionPublisher', () => {
 				);
 				const requests: { mode?: string }[] = [];
 				const exportStopped = new DeferredPromise<void>();
-				const disable = sinon.spy(() => exportStopped.complete());
 				const workspaceRead = new DeferredPromise<void>();
 				let claim: string | undefined;
+				const disable = sinon.spy(() => {
+					if (scenario === 'sync disabled during confirmation') {
+						claim = sdkId;
+					}
+					return exportStopped.complete();
+				});
+				const delayedClaim = ['delayed claim', 'sync disabled during confirmation', 'sync disabled before claim is known'].includes(scenario);
 				const rpc = new class extends mock<CopilotSession['rpc']>() {
 					override metadata = new class extends mock<CopilotSession['rpc']['metadata']>() {
 						override snapshot = async () => {
@@ -161,7 +167,7 @@ suite('MissionControlSessionPublisher', () => {
 							if (scenario === 'lost enable response' || (scenario === 'restart after lost enable response' && requests.length === 1)) {
 								throw new Error('SDK connection lost');
 							}
-							if (scenario !== 'delayed claim') {
+							if (!delayedClaim) {
 								claim = scenario === 'claim mismatch' ? 'different-id' : sdkId;
 							}
 							return { started: true, remoteSteerable: false };
@@ -179,8 +185,18 @@ suite('MissionControlSessionPublisher', () => {
 						};
 					}();
 				}();
-				const f = fixture({ resource: key, prepare: (uri, token) => sync.prepareForPublication(uri, token) });
 				assert.ok(await sync.reserve(resource));
+				if (scenario === 'fork from reserved session') {
+					const fork = 'ahp-session:/e0946483-b638-4255-b53b-5032962d16fb';
+					// The fixture reads the same metadata for the fork as a copied database would.
+					const f = fixture({ resource: fork, prepare: uri => sync.prepareForPublication(uri, CancellationToken.Cancelled) });
+					f.publisher.enqueue(envelope(), fork);
+					await f.publisher.registerSession(fork);
+					clock.runAll();
+					assert.deepStrictEqual(f.frames().map(frame => frame.session_id), [fork]);
+					return;
+				}
+				const f = fixture({ resource: key, prepare: (uri, token) => sync.prepareForPublication(uri, token) });
 				if (scenario === 'sync first') {
 					f.setEnabled(false);
 					f.publisher.enqueue(envelope(), key);
@@ -198,6 +214,17 @@ suite('MissionControlSessionPublisher', () => {
 					assert.deepStrictEqual(f.events, []);
 					claim = sdkId;
 					await clock.tickAsync(250);
+				}
+				if (scenario === 'sync disabled during confirmation' || scenario === 'sync disabled before claim is known') {
+					await workspaceRead.p;
+					settings[CopilotCliConfigKey.SessionSyncEnabled] = false;
+					settingsChanged.fire();
+					await exportStopped.p;
+					if (scenario === 'sync disabled before claim is known') {
+						await clock.tickAsync(0);
+						assert.deepStrictEqual(f.frames(), []);
+						return;
+					}
 				}
 				if (scenario === 'restart after lost enable response') {
 					await workspaceRead.p;
@@ -226,7 +253,7 @@ suite('MissionControlSessionPublisher', () => {
 				clock.runAll();
 				assert.deepStrictEqual({ requests, disabled: disable.callCount, mirrored: f.frames().map(frame => frame.session_id) }, {
 					requests: scenario === 'excluded repository' ? [] : Array.from({ length: scenario === 'restart after lost enable response' ? 2 : 1 }, () => ({ mode: 'export' })),
-					disabled: ['claim mismatch', 'sync disabled after registration'].includes(scenario) ? 1 : 0,
+					disabled: ['claim mismatch', 'sync disabled after registration', 'sync disabled during confirmation'].includes(scenario) ? 1 : 0,
 					mirrored: scenario === 'claim mismatch' ? [] : [key],
 				});
 			}

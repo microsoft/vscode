@@ -5,7 +5,7 @@
 
 import type { CopilotSession } from '@microsoft/copilot-sdk';
 import { DeferredPromise, raceCancellationError, raceTimeout, Sequencer, timeout } from '../../../../base/common/async.js';
-import { type CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { cancelOnDispose, type CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import type { Event } from '../../../../base/common/event.js';
 import { match } from '../../../../base/common/glob.js';
@@ -21,7 +21,11 @@ import { CopilotCliConfigKey, copilotCliConfigSchema } from '../../common/copilo
 import type { ISessionDataService } from '../../common/sessionDataService.js';
 import type { IAgentConfigurationService } from '../agentConfigurationService.js';
 
-const syncStateKey = 'copilot.historySync';
+// Forks can copy metadata, but they must not inherit the source session's export gate.
+function syncStateKey(resource: URI): string {
+	return `copilot.historySync.${AgentSession.id(resource)}`;
+}
+
 const registrationTimeoutMs = 10_000;
 const registrationPollIntervalMs = 250;
 // Persist the attempt before calling the SDK: a restart must not mirror an unverified registration.
@@ -91,7 +95,8 @@ export class CopilotSessionSync {
 			return;
 		}
 		const lifetime = wrapperLifetime.add(new DisposableStore());
-		const confirmation = new CancellationTokenSource();
+		const lifetimeToken = cancelOnDispose(lifetime);
+		const confirmation = new CancellationTokenSource(lifetimeToken);
 		lifetime.add(toDisposable(() => confirmation.dispose(true)));
 		let repositories: readonly string[] = [];
 		let stopped = false;
@@ -110,7 +115,28 @@ export class CopilotSessionSync {
 		const stop = () => {
 			stopped = true;
 			confirmation.cancel();
-			return queue.queue(activation.disable);
+			return queue.queue(async () => {
+				await activation.disable();
+				if (lifetimeToken.isCancellationRequested) {
+					return;
+				}
+				try {
+					if (await this._readState(resource) === 'registering') {
+						const registration = await raceTimeout(raceCancellationError(this._readRegistration(sdk), lifetimeToken), registrationTimeoutMs);
+						if (lifetimeToken.isCancellationRequested) {
+							return;
+						}
+						const ready = await this._recordRegistration(resource, registration);
+						if (ready !== undefined) {
+							this._finishPublicationWait(resource, ready);
+						}
+					}
+				} catch (error) {
+					if (!isCancellationError(error)) {
+						this._log.warn('[Copilot session sync] Could not reconcile the prior history registration after stopping export', error);
+					}
+				}
+			});
 		};
 		const start = () => {
 			if (!pending || confirmation.token.isCancellationRequested) {
@@ -122,7 +148,7 @@ export class CopilotSessionSync {
 			});
 		};
 		const onConsentChanged = () => {
-			if (!isCurrentOwner() || !this._isEnabled() || (repositories.length > 0 && !this._canExport(repositories))) {
+			if (!stopped && (!isCurrentOwner() || !this._isEnabled() || (repositories.length > 0 && !this._canExport(repositories)))) {
 				void stop().catch(error => this._log.error('[Copilot session sync] Failed to stop SDK history export', error));
 			}
 		};
@@ -213,9 +239,7 @@ export class CopilotSessionSync {
 			}
 		} finally {
 			if (ready !== undefined) {
-				for (const waiter of this._waiters.get(resource.toString()) ?? []) {
-					void waiter.complete(ready);
-				}
+				this._finishPublicationWait(resource, ready);
 			}
 		}
 		return ready;
@@ -233,19 +257,19 @@ export class CopilotSessionSync {
 		const clock = StopWatch.create();
 		while (!token.isCancellationRequested && clock.elapsed() < registrationTimeoutMs) {
 			const registration = await raceTimeout(raceCancellationError(this._readRegistration(sdk), token), registrationTimeoutMs - clock.elapsed());
-			if (registration === 'verified') {
-				await this._writeState(resource, 'verified');
-				return true;
+			if (token.isCancellationRequested) {
+				return undefined;
 			}
-			if (registration === 'mismatch') {
-				this._log.warn('[Copilot session sync] SDK history export did not claim the shared session UUID');
-				await this._writeState(resource, 'blocked');
+			const ready = await this._recordRegistration(resource, registration);
+			if (ready === false) {
 				try {
 					await activation.disable();
 				} catch (error) {
 					this._log.error('[Copilot session sync] Failed to stop SDK history export after an ID mismatch', error);
 				}
-				return false;
+			}
+			if (ready !== undefined) {
+				return ready;
 			}
 			await timeout(registrationPollIntervalMs, token);
 		}
@@ -253,6 +277,26 @@ export class CopilotSessionSync {
 			this._log.warn('[Copilot session sync] History registration is still unconfirmed; deferring environment publication');
 		}
 		return undefined;
+	}
+
+	private async _recordRegistration(resource: URI, registration: Registration | undefined): Promise<boolean | undefined> {
+		if (registration === 'verified') {
+			await this._writeState(resource, 'verified');
+			return true;
+		}
+		if (registration === 'mismatch') {
+			this._log.warn('[Copilot session sync] SDK history export did not claim the shared session UUID');
+			await this._writeState(resource, 'blocked');
+			return false;
+		}
+		// Stopping export does not prove that the server never created a record.
+		return undefined;
+	}
+
+	private _finishPublicationWait(resource: URI, ready: boolean): void {
+		for (const waiter of this._waiters.get(resource.toString()) ?? []) {
+			void waiter.complete(ready);
+		}
 	}
 
 	private _hasSharedIdentity(resource: URI): boolean {
@@ -273,7 +317,7 @@ export class CopilotSessionSync {
 	private async _readState(resource: URI): Promise<SyncState | undefined> {
 		const database = await this._data.tryOpenDatabase(resource);
 		try {
-			const value = await database?.object.getMetadata(syncStateKey);
+			const value = await database?.object.getMetadata(syncStateKey(resource));
 			switch (value) {
 				case undefined:
 				case 'reserved':
@@ -293,7 +337,7 @@ export class CopilotSessionSync {
 	private async _writeState(resource: URI, state: SyncState): Promise<void> {
 		const database = this._data.openDatabase(resource);
 		try {
-			await database.object.setMetadata(syncStateKey, state);
+			await database.object.setMetadata(syncStateKey(resource), state);
 		} finally {
 			database.dispose();
 		}
