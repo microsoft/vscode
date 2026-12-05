@@ -309,8 +309,8 @@ importers:
         specifier: ^3.1.0
         version: 3.1.0
       vscode-textmate:
-        specifier: ^9.4.0
-        version: 9.4.0
+        specifier: ^9.4.1
+        version: 9.4.1
       ws:
         specifier: ^8.19.0
         version: 8.21.0
@@ -384,8 +384,8 @@ importers:
         specifier: 1.7.0
         version: 1.7.0
       vscode-textmate:
-        specifier: ^9.4.0
-        version: 9.4.0
+        specifier: ^9.4.1
+        version: 9.4.1
 
 packages:
 
@@ -974,8 +974,8 @@ packages:
     resolution: {integrity: sha512-pqtN65VC1jRLawfluX4Y80MMG0DHJydWhe5ZwMHewZD6sys4LbU6lHwFAHxeuaVE6Y6+xZOtAw+9hvq7/0ejkg==}
     engines: {node: '>=8'}
 
-  vscode-textmate@9.4.0:
-    resolution: {integrity: sha512-Atz4eCs8R2fpF9hHVa6MwkmEL7YGvjlQBwCQuMxRuWArrO3O+Y/cTUYrA4UIM3bj4iR5IEHjN7anPeuszwu5MA==}
+  vscode-textmate@9.4.1:
+    resolution: {integrity: sha512-E783VjU3LhOf9CPCZno+lL/zLtLJzFCBaCXobHiOW1Z6PdWeW0RQy3StXtuEUWyklSbXj2e623EOe7utDmQGOg==}
 
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
@@ -1560,7 +1560,7 @@ snapshots:
 
   vscode-regexpp@3.1.0: {}
 
-  vscode-textmate@9.4.0: {}
+  vscode-textmate@9.4.1: {}
 
   wrappy@1.0.2: {}
 
