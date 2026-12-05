@@ -3016,24 +3016,26 @@ export class CopilotAgent extends Disposable implements IAgent {
 		};
 	}
 
-	async getRemoteControlManagedSettings(): Promise<Record<string, unknown> | undefined> {
-		const result = await (await this._ensureClient()).rpc.managedSettings.read();
-		if (result.errorMessage) {
-			throw new Error('Unable to safely read device-managed settings');
+	async getRemoteControlManagedSettings(gitHubToken: string): Promise<Record<string, unknown> | undefined> {
+		const client = await this._ensureClient();
+		const result = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, gitHubToken);
+		// The runtime reports policy it could not determine, such as a required refresh that failed, as fail-closed.
+		if (result.resolved.failClosed) {
+			throw new Error('Unable to establish managed remote-control policy');
 		}
-		const settings = result.settingsJson;
-		if (settings === undefined) {
+		const settings = result.resolved.settings;
+		if (settings === undefined || settings === null) {
 			return undefined;
 		}
-		if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-			throw new Error('Invalid device-managed settings document');
+		if (typeof settings !== 'object' || Array.isArray(settings)) {
+			throw new Error('Invalid managed settings document');
 		}
 		const remoteControl = settings['remoteControl'];
 		if (remoteControl === undefined) {
 			return undefined;
 		}
 		if (!remoteControl || typeof remoteControl !== 'object' || Array.isArray(remoteControl)) {
-			throw new Error('Invalid device remote-control policy');
+			throw new Error('Invalid managed remote-control policy');
 		}
 		return remoteControl;
 	}
