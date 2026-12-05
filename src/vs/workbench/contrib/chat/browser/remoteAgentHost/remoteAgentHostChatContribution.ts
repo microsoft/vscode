@@ -8,15 +8,15 @@ import { CancellationError, isCancellationError, onUnexpectedError } from '../..
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../base/common/objects.js';
-import { constObservable, ISettableObservable, observableFromEvent } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, ISettableObservable, observableFromEvent } from '../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
-import * as nls from '../../../../../nls.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority, normalizeRemoteAgentHostAddress } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostProtocolClient } from '../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
 import { IAgentHostAdvertisedAuthenticationResolver } from '../../../../../platform/agentHost/common/agentHostAdvertisedAuthentication.js';
 import { type AgentProvider, type AuthenticateParams, type AuthenticateResult } from '../../../../../platform/agentHost/common/agent.js';
 import { type IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
+import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement } from '../../../../../platform/agentHost/common/meta/agentHostCustomizationManagementMeta.js';
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, getEntryAddress, getWorkspaceRemoteAgentHostAddresses } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { type ProtectedResourceMetadata } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { type AgentInfo, type RootState } from '../../../../../platform/agentHost/common/state/sessionState.js';
@@ -34,6 +34,8 @@ import { AgentHostDownloadProgress } from '../agentSessions/agentHost/agentHostD
 import { IAgentHostActiveClientService } from '../agentSessions/agentHost/agentHostActiveClientService.js';
 import { IAgentHostSessionWorkingDirectoryResolver, RequestedWorkingDirectory } from '../agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { AgentCustomizationItemProvider } from '../agentSessions/agentHost/agentCustomizationItemProvider.js';
+import { AgentHostCustomizationMarketplaceInstallProvider } from '../agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
+import { AgentHostCustomizationHarness } from '../agentSessions/agentHost/agentHostCustomizationHarness.js';
 import { AgentHostSessionListController } from '../agentSessions/agentHost/agentHostSessionListController.js';
 import { AgentHostSessionListStore } from '../agentSessions/agentHost/agentHostSessionListStore.js';
 import { MovedChatEditorRetargeter } from '../agentSessions/agentHost/agentHostChatMoveEditors.js';
@@ -496,40 +498,57 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		// The management UI remains ambient while individual sessions use their working-directory scopes.
 		const ambientScope = agentStore.add(this._activeClientService.acquireScope(sessionType, []));
 
-		const itemProvider = agentStore.add(this._instantiationService.createInstance(AgentCustomizationItemProvider,
-			connection,
-			(customization, clientId) => {
-				if (clientId !== undefined) {
-					// Customization came from the client; we don't allow actions on these since they're read-only reflections of client state.
-					return undefined;
-				}
-				return [{
-					id: 'remoteAgentHost.removeConfiguredPlugin',
-					label: nls.localize('remoteAgentHost.removeConfiguredPlugin', "Remove from Remote Host"),
-					icon: Codicon.trash,
-					run: () => pluginController.removeConfiguredPlugin(customization),
-				}];
-			},
-			syncedUri => this._activeClientService.getOrigin(syncedUri)
-		));
-		itemProvider.setDraftCustomAgents(ambientScope.customAgents);
-		// Only the Copilot runtime runs the hooks declared in custom agent files.
-		itemProvider.setListsCustomAgentHooks(agent.provider === 'copilotcli');
-		itemProvider.setDraftCustomizations(ambientScope.customizations);
 		const modelCatalogueStatus = observableFromEvent(this, connection.rootState.onDidChange, () =>
 			readAgentModelCatalogStatus(connection.rootState.value, agent.provider));
 
-		const harnessDescriptor = createRemoteAgentHarnessDescriptor(
-			sessionType,
-			displayName,
-			pluginController,
-			itemProvider,
-			syncProvider,
-			agent.provider === 'copilotcli' ? Target.GitHubCopilot : undefined,
-			modelCatalogueStatus,
-			agentLabel,
-		);
-		agentStore.add(this._customizationHarnessService.registerExternalHarness(harnessDescriptor));
+		agentStore.add(autorun(reader => {
+			const initialized = connection.initializeResult.read(reader);
+			const hasPlugins = agent.provider === 'copilotcli' && supportsAgentHostPluginManagement(initialized);
+			const hasCatalog = agent.provider === 'copilotcli' && supportsAgentHostCatalogManagement(initialized);
+			const management = hasPlugins || hasCatalog
+				? reader.store.add(this._instantiationService.createInstance(AgentHostCustomizationMarketplaceInstallProvider,
+					agent.provider,
+					() => this._resolveAuthenticationInteractively(address, connection, agent.protectedResources ?? []),
+					{
+						connection,
+						connectionAuthority: sanitized,
+						onDidChange: Event.map(connection.rootState.onDidChange, () => undefined),
+					},
+					undefined,
+				))
+				: undefined;
+			const pluginManagement = hasPlugins ? management : undefined;
+			const operations = reader.store.add(this._instantiationService.createInstance(AgentHostCustomizationHarness, sessionType, {
+				management,
+				// The harness is registered again when the connection's handshake changes.
+				capabilities: constObservable({ pluginManagement: hasPlugins, catalogManagement: hasCatalog }),
+				mcpConfigurationLabel: displayName,
+			}));
+			const itemProvider = reader.store.add(this._instantiationService.createInstance(AgentCustomizationItemProvider,
+				connection,
+				(customization, clientId, sessionResource) => pluginController.getItemActions(customization, clientId, sessionResource, pluginManagement),
+				syncedUri => this._activeClientService.getOrigin(syncedUri)
+			));
+			itemProvider.setDraftCustomAgents(ambientScope.customAgents);
+			// Only the Copilot runtime runs the hooks declared in custom agent files.
+			itemProvider.setListsCustomAgentHooks(agent.provider === 'copilotcli');
+			itemProvider.setDraftCustomizations(ambientScope.customizations);
+
+			const harnessDescriptor = createRemoteAgentHarnessDescriptor(
+				sessionType,
+				displayName,
+				pluginController,
+				itemProvider,
+				syncProvider,
+				agent.provider === 'copilotcli' ? Target.GitHubCopilot : undefined,
+				modelCatalogueStatus,
+				agentLabel,
+				pluginManagement,
+				hasCatalog ? management : undefined,
+				operations,
+			);
+			reader.store.add(this._customizationHarnessService.registerExternalHarness(harnessDescriptor));
+		}));
 
 		// Session handler (unified)
 		const sessionHandler = agentStore.add(this._instantiationService.createInstance(

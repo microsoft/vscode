@@ -193,25 +193,18 @@ export interface ISessionShowMore {
 	readonly remainingCount: number;
 }
 
-/**
- * The {@link ISessionShowMore.stateId} of the row at the end of the list that switches an Agents-mode window between its
- * own workspace, whose name is its {@link ISessionShowMore.sectionLabel}, and all workspaces.
- */
-export const OTHER_WORKSPACES_SHOW_MORE_ID = 'sessions.otherWorkspaces';
-
-/** The label of the row that switches an Agents-mode window between its own workspace and all workspaces. */
-export function getOtherWorkspacesShowMoreLabel(element: ISessionShowMore): string {
-	return element.mode === 'less'
-		? localize('showOnlyWorkspace', "Show Only {0}", element.sectionLabel)
-		: localize('showAllWorkspaces', "Show All Workspaces");
-}
-
-/** Synthetic muted row shown when a section is empty. */
+/** Synthetic muted row shown when a section is empty, or a hint that invites an action. */
 export interface ISessionPlaceholder {
 	readonly placeholder: true;
 	readonly sectionId: string;
+	/** Tells it apart from another placeholder in the same section, such as the section's empty state. */
+	readonly id?: string;
 	readonly label: string;
 	readonly hover?: string;
+	/** Runs when the row is activated, which styles the row as an action. */
+	readonly command?: string;
+	/** Hides the row, offered as a button on it. */
+	readonly dismissCommand?: { readonly id: string; readonly label: string };
 }
 
 export class SessionChatItem {

@@ -114,9 +114,12 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
 	) {
 		// Each recomputation returns a new object, so any change of a read observable fires the event.
+		// Plugins and MCP servers are published with their global decision, which a workspace override
+		// hides from their effective enablement, so the global decision is read as well.
 		const pluginsAndMcpServers = derived(reader => {
 			for (const plugin of this._agentPluginService.plugins.read(reader)) {
 				plugin.enablement.read(reader);
+				this._agentPluginService.enablementModel.readProfileEnabled(plugin.uri.toString(), reader);
 				plugin.hooks.read(reader);
 				plugin.commands.read(reader);
 				plugin.skills.read(reader);
@@ -126,6 +129,7 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 			}
 			for (const server of this._mcpService.servers.read(reader)) {
 				server.enablement.read(reader);
+				this._mcpService.enablementModel.readProfileEnabled(server.definition.id, reader);
 				server.readDefinitions().read(reader);
 			}
 			return {};

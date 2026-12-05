@@ -5,7 +5,7 @@
 
 import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../log/common/log.js';
-import type { IAgentModelInfo, IAgentTurnModelResolution } from '../../common/agent.js';
+import { AgentModelSourceUnavailableError, type IAgentModelInfo, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { ContextSizeConfigKey } from '../../common/agentModelConfiguration.js';
 import { isPresentationOnlyToolCall } from '../../common/meta/agentToolCallMeta.js';
 import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
@@ -13,7 +13,8 @@ import { modelContextSizes, modelContextSizeTokens, modelDefaultContextSize, mod
 import { describeModelRouterModel, describeModelRouterSituation, modelRouterSituationFor, type IModelRouterSituation } from '../../common/modelRouterSituation.js';
 import { isReasoningEffortLevel, ReasoningEffortConfigKey, reasoningEffortLevels } from '../../common/reasoningEffort.js';
 import { ResponsePartKind, ToolCallStatus, type IModelRoutedInfo, type ModelSelection, type Turn } from '../../common/state/sessionState.js';
-import { firstModelRouterError, type IModelRouterFile } from './copilotModelRouterCatalog.js';
+import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
+import { firstModelRouterError } from './copilotModelRouterCatalog.js';
 import { describeModelRouterDecision } from './copilotModelRouterDecision.js';
 
 // ---- The decision picker -------------------------------------------------------
@@ -181,7 +182,7 @@ export function decideModelRouterSwitch({ currentModel, pick }: IModelRouterSwit
 
 export interface IModelRouterRouteRequest {
 	readonly chat: string;
-	/** The model id the turn selected, `model-router:<name>`. */
+	/** The model id the turn selected, `model-router:<key>`. */
 	readonly modelId: string;
 	/** The router file it selects, if one was found. */
 	readonly file: IModelRouterFile | undefined;
@@ -198,6 +199,12 @@ const keepCurrent: IAgentTurnModelResolution = { selection: undefined, notices: 
 interface IRouteContext {
 	readonly request: IModelRouterRouteRequest;
 	readonly router: IModelRouter;
+	/**
+	 * What turns record the router by: the key in its model id. Two routers can have the same
+	 * name, one in the host's folders and one a client registered, and a pick by one of them is
+	 * not the other's to keep.
+	 */
+	readonly routerKey: string;
 	readonly routes: readonly IResolvedModelRoute[];
 	readonly candidates: readonly IModelRouterCandidate[];
 	readonly situation: readonly string[] | undefined;
@@ -206,7 +213,7 @@ interface IRouteContext {
 }
 
 /**
- * Resolves a `model-router:<name>` selection to one of the router's models for a main-agent turn.
+ * Resolves a `model-router:<key>` selection to one of the router's models for a main-agent turn.
  *
  * The chat's current model comes from its own turns rather than router state, so a pick
  * survives a host restart and a forked chat inherits it.
@@ -216,8 +223,9 @@ export class CopilotModelRouter {
 	constructor(@ILogService private readonly _logService: ILogService) { }
 
 	async resolve(request: IModelRouterRouteRequest): Promise<IAgentTurnModelResolution> {
-		const name = modelRouterNameFromModelId(request.modelId) ?? request.modelId;
+		const routerKey = modelRouterNameFromModelId(request.modelId) ?? request.modelId;
 		const file = request.file;
+		const name = file?.name ?? routerKey;
 		if (!file?.router) {
 			return {
 				...keepCurrent,
@@ -229,12 +237,16 @@ export class CopilotModelRouter {
 		const router = file.router;
 		const { routes } = resolveModelRouter(router, request.models);
 		if (routes.length === 0) {
+			// A turn that selected a registered model source's model never runs on another model, and a registered router is one.
+			if (file.modelSourceId !== undefined) {
+				throw new AgentModelSourceUnavailableError(localize('modelRouter.sourceNoModels', "None of the models in the model router {0} are available on this agent host. Choose another model.", modelRouterLabel(router)));
+			}
 			return { ...keepCurrent, notices: [localize('modelRouter.noModels', "None of the models in the model router {0} are available, so this chat kept its current model.", modelRouterLabel(router))] };
 		}
 		const last = lastSelectionOf(request.previousTurns);
 		const situation = describeModelRouterSituation(modelRouterSituationFor(router, request.situation));
 		const context: IRouteContext = {
-			request, router, routes,
+			request, router, routerKey, routes,
 			candidates: routes.map(route => {
 				const facts = describeModelRouterModel(route.model);
 				return { id: routeKey(route), name: route.model.name, when: route.route.when, examples: route.route.examples, ...(facts ? { facts } : {}) };
@@ -243,7 +255,7 @@ export class CopilotModelRouter {
 			keepLongContext: isOnLongContext(request.previousTurns),
 		};
 		// Only this router's own pick is a model to keep: picking a router, or another one, asks for a fresh route.
-		const current = last?.router === router.name ? currentRouteOf(routes, last) : undefined;
+		const current = last?.router === routerKey ? currentRouteOf(routes, last) : undefined;
 		return current
 			? this._routeFollowUp(context, current, keptEffort(current, last?.effort))
 			: this._routeFresh(context, last?.model);
@@ -297,7 +309,7 @@ export class CopilotModelRouter {
 
 	/** Moves the chat when its message clearly fits another route, and otherwise keeps its model. */
 	private async _routeFollowUp(context: IRouteContext, current: IResolvedModelRoute, currentEffort: string | undefined): Promise<IAgentTurnModelResolution> {
-		const { request, router, routes } = context;
+		const { request, router, routerKey, routes } = context;
 		const stay = decision(context, current, { kept: true }, [], router.effort === 'off' ? undefined : current.effort ?? currentEffort);
 		// "Continue" alone keeps the model, but not when it brings a new attachment a route can go by.
 		const continues = CONTINUATION.test(request.text) && !request.situation?.attachments?.length;
@@ -319,7 +331,7 @@ export class CopilotModelRouter {
 				currentModel: routeKey(current),
 				currentEffort,
 				recentTurns: previousTurns.slice(-RECENT_TURNS).map(turn => {
-					const route = routeOfTurn(turn, router, routes);
+					const route = routeOfTurn(turn, routerKey, routes);
 					return { prompt: turn.message.text, response: finalResponseText(turn), ...(route ? { route } : {}) };
 				}),
 				turns: previousTurns.length,
@@ -377,16 +389,16 @@ interface IAskedDecision {
 }
 
 /** The asked decision for the chat to show, when the picker reported the call it made. */
-function decisionsOf({ router }: IRouteContext, route: IResolvedModelRoute, routed: IModelRoutedInfo | undefined, asked: IAskedDecision): Pick<IAgentTurnModelResolution, 'decisions'> {
+function decisionsOf({ router, routerKey }: IRouteContext, route: IResolvedModelRoute, routed: IModelRoutedInfo | undefined, asked: IAskedDecision): Pick<IAgentTurnModelResolution, 'decisions'> {
 	const call = asked.pick?.call ?? (asked.error instanceof ModelRouterPickerError ? asked.error.call : undefined);
 	if (!call || !routed) {
 		return {};
 	}
-	return { decisions: [describeModelRouterDecision({ router: router.name, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), routed, routeEffort: route.effort, note: asked.note })] };
+	return { decisions: [describeModelRouterDecision({ router: routerKey, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), routed, routeEffort: route.effort, note: asked.note })] };
 }
 
 function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Partial<IModelRoutedInfo>, notices: readonly string[], effort?: string, asked?: IAskedDecision): IAgentTurnModelResolution {
-	const { router, keepLongContext } = context;
+	const { router, routerKey, keepLongContext } = context;
 	const contextSizes = modelContextSizes(route.model);
 	const largest = contextSizes.length > 1 ? contextSizes[contextSizes.length - 1] : undefined;
 	// With no size from the router the model runs on its own default, which for some models is the larger window.
@@ -401,8 +413,9 @@ function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Pa
 	};
 	const selection: ModelSelection = Object.keys(config).length ? { id: route.model.id, config } : { id: route.model.id };
 	const routedInfo: IModelRoutedInfo = {
-		router: router.name,
-		...(router.displayName ? { routerLabel: router.displayName } : {}),
+		router: routerKey,
+		// A registered router's key is not its name, so its name is the label when it has no display name.
+		...(modelRouterLabel(router) !== routerKey ? { routerLabel: modelRouterLabel(router) } : {}),
 		chosenModel: route.model.id,
 		...(route.route.name ? { routeName: route.route.name } : {}),
 		...(!route.route.name && route.reference !== route.model.id ? { routeReference: route.reference } : {}),
@@ -474,9 +487,9 @@ function finalResponseText(turn: Turn): string {
 }
 
 /** The route an earlier turn ran on, when this router picked it and still has that route. */
-function routeOfTurn(turn: Turn, router: IModelRouter, routes: readonly IResolvedModelRoute[]): string | undefined {
+function routeOfTurn(turn: Turn, routerKey: string, routes: readonly IResolvedModelRoute[]): string | undefined {
 	const routed = readUsageInfoMeta(turn.usage).modelRouted;
-	if (routed?.router !== router.name) {
+	if (routed?.router !== routerKey) {
 		return undefined;
 	}
 	const route = currentRouteOf(routes, { model: routed.chosenModel, effort: routed.effort, ...(routed.routeName ? { routeName: routed.routeName } : {}), ...(routed.routeReference ? { routeReference: routed.routeReference } : {}) });

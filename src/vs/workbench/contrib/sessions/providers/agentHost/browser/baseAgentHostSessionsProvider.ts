@@ -72,7 +72,7 @@ import { readSessionSandboxPolicy, type ISessionSandboxPolicy } from '../../../.
 import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ResolveSessionConfigResult, type SessionConfigPropertySchema, type SessionConfigSchema, type SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, MessageKind, ModelSelection, type PluginCustomization, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, type ProtectedResourceMetadata, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { SessionOriginKind, type SessionOrigin } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, isChatAction, isSessionAction, NotificationType, type SessionSummaryChanges } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -115,6 +115,7 @@ import { linkKey } from '../../../common/sessionLinks.js';
 import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionRepositoryKind, SessionStatus, SessionTypeAuthRequirement, toSessionId, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
 import { dedupeLinks, partitionSessionArtifacts, type IRecordedGitHubReference } from './agentHostSessionArtifacts.js';
 import { AgentHostArtifactIntegrations, mapArtifactModelChats } from './agentHostArtifactIntegrations.js';
+import { AgentHostOperationSignIn } from './agentHostOperationSignIn.js';
 import { GitHubPullRequestArtifactWorkspaceConfiguration } from './githubPullRequestArtifactWorkspaceConfiguration.js';
 import { gitHubPullRequestMarkReadyIgnoredChecksSetting } from '../../../../../../platform/agentHost/common/githubPullRequestArtifact.js';
 import { IArtifactModel } from '../../../../../../platform/artifactIntegrations/common/artifactIntegration.js';
@@ -979,6 +980,8 @@ export interface IAgentHostAdapterOptions {
 	readonly externalSessionState?: (resource: URI, store: DisposableStore) => IObservable<boolean>;
 	/** Uses the session title for the main conversation instead of the host's default chat label. */
 	readonly useSessionTitleForDefaultChat?: boolean;
+	/** The web page of the session with the given resource, where it can be followed and steered; see {@link ISession.webUrl}. */
+	readonly webUrl?: (resource: URI) => URI | undefined;
 	/** Identifies provider placeholders that must not replace an existing display title. */
 	readonly isSessionTitlePlaceholder?: (title: string, session: URI) => boolean;
 	/**
@@ -986,6 +989,11 @@ export interface IAgentHostAdapterOptions {
 	 * session, once any confirmation it requires was accepted and before it runs.
 	 */
 	readonly onDidInvokeChangesetOperation?: (operationId: string, metadata: Record<string, unknown> | undefined) => void;
+	/**
+	 * Asks the user to sign in to protected resources the host requires for an operation they started, such as
+	 * repository access to create a pull request, and hands the credentials to the host.
+	 */
+	readonly signIn?: (resources: readonly ProtectedResourceMetadata[]) => Promise<void>;
 }
 
 /**
@@ -1469,6 +1477,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	readonly isAutomation = derived(this, reader => this._origin.read(reader)?.kind === SessionOriginKind.Automation);
 	readonly isScheduledChat = derived(this, reader => isAgentHostScheduledChatOrigin(this._origin.read(reader)));
 	readonly isExternal: IObservable<boolean>;
+	readonly webUrl: IObservable<URI | undefined> | undefined;
 	readonly remoteConnectionStatus: IObservable<SessionRemoteConnectionStatus> | undefined;
 	readonly createdBySession: IObservable<ISessionCreationReference | undefined>;
 	/** See {@link ISession.worktreePending}. */
@@ -1755,6 +1764,8 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		});
 		this.isExternal = _options.externalSessionState?.(this.resource, this._store)
 			?? derived(this, reader => readSessionExternal(this._metaObs.read(reader)));
+		const webUrl = _options.webUrl?.(this.resource);
+		this.webUrl = webUrl && constObservable(webUrl);
 		this._legacyInitiator = getLegacySessionInitiator(this.harness, this.isExternal.get());
 		this.application = derivedOpts<ISessionApplication>({ owner: this, equalsFn: structuralEquals }, reader => {
 			const initiator = readSessionInitiator({ _meta: this._metaObs.read(reader) }) ?? this._legacyInitiator;
@@ -5152,6 +5163,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	private readonly _chatConfigIdleTimers = this._register(new DisposableMap<string, IDisposable>());
 	/** Backend chats active in a visible session, whose config subscriptions are held without an idle timer. */
 	private readonly _pinnedChatConfigs = new Set<string>();
+	/** Followers of the draft agent of each shown chat, keyed by client chat and backend chat; see {@link _syncDraftAgentFollowers}. */
+	private readonly _draftAgentFollowers = this._register(new DisposableMap<string, IDisposable>());
+	private _draftAgentFollowersConnection: IAgentConnection | undefined;
 	private readonly _chatConfigReferences = new CounterSet<string>();
 	private readonly _sessionConfigLeases = this._register(new DisposableStore());
 	private readonly _runningSessionConfigResolveSeq = new Map<string, number>();
@@ -5282,6 +5296,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 */
 	private readonly _sessionRefreshRetry = this._register(new MutableDisposable());
 	private readonly _artifactIntegrations = this._register(new MutableDisposable<AgentHostArtifactIntegrations>());
+	private _operationSignIn: AgentHostOperationSignIn | undefined;
 
 	/** Current backoff delay (ms) for the session-refresh retry. */
 	private _sessionRefreshRetryDelay = BaseAgentHostSessionsProvider.SESSION_REFRESH_RETRY_MIN_MS;
@@ -5353,6 +5368,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			this._onDidChangeChatCatalogs.read(reader);
 			this._syncActiveChatConfigPins(reader, readShownSessions(this._sessionHostService, reader));
 		}));
+		// A shown chat's picker follows the agent of its draft, which another client or the host can change.
+		this._register(autorun(reader => this._syncDraftAgentFollowers(reader, readShownSessions(this._sessionHostService, reader))));
 		this._register(this._onDidChangeSessionsImmediately(() => {
 			if (this.connection?.connectionAvailable) {
 				this._getArtifactIntegrations().setConnection(this.connection);
@@ -5533,6 +5550,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			connectionStatus: this.remoteConnectionStatus,
 			// Operations only run on the changesets of the adapter created below.
 			onDidInvokeChangesetOperation: (operationId, metadata) => this._onDidInvokeChangesetOperation.fire({ session: adapter, operationId, metadata }),
+			signIn: resources => this._signInForOperation(resources),
 			...this._adapterOptions(provider),
 		} satisfies IAgentHostAdapterOptions;
 
@@ -6441,6 +6459,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				connectionStatus: this.remoteConnectionStatus,
 				// Operations only run on the changesets of the draft created here.
 				onDidInvokeChangesetOperation: (operationId, metadata) => this._onDidInvokeChangesetOperation.fire({ session: newSession.session, operationId, metadata }),
+				signIn: resources => this._signInForOperation(resources),
 				...this._adapterOptions(sessionType.id),
 			} satisfies IAgentHostAdapterOptions);
 		} catch (err) {
@@ -9370,6 +9389,17 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return this._artifactIntegrations.value;
 	}
 
+	/** Asks the user to sign in to resources the host requires for an operation they started, such as creating a pull request. */
+	private async _signInForOperation(resources: readonly ProtectedResourceMetadata[]): Promise<void> {
+		const connection = this.connection;
+		if (!connection) {
+			throw new Error(localize('agentHost.operationSignInUnavailable', "Cannot sign in because the agent host is not connected."));
+		}
+		const provider: IAgentHostSessionsProvider = this;
+		this._operationSignIn ??= this._instantiationService.createInstance(AgentHostOperationSignIn, provider.remoteAddress);
+		await this._operationSignIn.signIn(connection, resources, () => this.connection === connection);
+	}
+
 	/** Every artifact's workspace reads its origin, so a session update parses the recorded artifacts once for all of them. */
 	private _getRecordedArtifactOrigin(meta: SessionMeta | undefined, artifactId: string): string | undefined {
 		if (!meta) {
@@ -10480,6 +10510,90 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	}
 
 	/**
+	 * Keeps the picker selection of each shown chat in step with its `ChatState.draft.agent`, which
+	 * another client or the host can change. Only shown chats are followed: their composers already
+	 * subscribe the chat, so following them fetches no transcript of its own.
+	 */
+	private _syncDraftAgentFollowers(reader: IReader, visible: readonly IShownSession[]): void {
+		// A shown chat's backend chat can become known only when its session state arrives.
+		this._backendSessionsChanged.read(reader);
+		const connection = this.connection;
+		if (connection !== this._draftAgentFollowersConnection) {
+			this._draftAgentFollowers.clearAndDisposeAll();
+			this._draftAgentFollowersConnection = connection;
+		}
+		const followed = new Map<string, { readonly sessionId: string; readonly chatResource: URI; readonly backendChat: URI }>();
+		for (const { session, chat } of connection ? visible : []) {
+			if (session.providerId !== this.id) {
+				continue;
+			}
+			// Without a chat, the shown chat is the session's default chat, which its resource addresses.
+			const chatResource = chat?.resource ?? session.resource;
+			const backendChat = this.getBackendChatResource(chatResource);
+			// Only chats the session's catalog lists, so a chat the host does not know (yet) is never subscribed.
+			if (backendChat && this._lastSessionStates.get(session.sessionId)?.chats.some(summary => summary.resource === backendChat.toString())) {
+				followed.set(`${chatResource.toString()}\n${backendChat.toString()}`, { sessionId: session.sessionId, chatResource, backendChat });
+			}
+		}
+		for (const key of [...this._draftAgentFollowers.keys()]) {
+			if (!followed.has(key)) {
+				this._draftAgentFollowers.deleteAndDispose(key);
+			}
+		}
+		for (const [key, { sessionId, chatResource, backendChat }] of followed) {
+			if (connection && !this._draftAgentFollowers.has(key)) {
+				this._draftAgentFollowers.set(key, this._followDraftAgent(connection, sessionId, chatResource, backendChat));
+			}
+		}
+	}
+
+	/**
+	 * Applies each change of the chat's draft agent to its picker selection. A draft that is
+	 * cleared (on send) or keeps its agent carries no new selection, so a selection made in this
+	 * window is not reverted while its own draft sync is pending. A running chat that is shown
+	 * again also takes the agent its draft got while it was hidden; a new session's draft does
+	 * not, as its picker holds the selection until the first send.
+	 */
+	private _followDraftAgent(connection: IAgentConnection, sessionId: string, chatResource: URI, backendChat: URI): IDisposable {
+		const store = new DisposableStore();
+		const chat = store.add(connection.getSubscription(StateComponents.Chat, backendChat, 'BaseAgentHostSessionsProvider.draftAgentFollower')).object;
+		const apply = (draft: Message) => {
+			const agentUri = draft.agent && connection.resourceUris.fromAgentHost(URI.parse(draft.agent.uri)).toString();
+			const agent = agentUri ? { uri: agentUri, name: '' } : undefined;
+			const newSession = this._getNewSession(sessionId);
+			if (newSession) {
+				if (newSession.getSelectedAgent()?.uri !== agentUri) {
+					this.setAgent(sessionId, agent);
+				}
+				return;
+			}
+			const rawId = this._sessionKeyFromChatId(sessionId);
+			const cached = rawId ? this._sessionCache.get(rawId) : undefined;
+			if (cached && cached.getChatMode(chatResource)?.id !== agentUri) {
+				cached.setChatAgent(chatResource, agent);
+				this._onDidChangeSessions.fire({ added: [], removed: [], changed: [cached] });
+			}
+		};
+		let lastDraft = chat.value instanceof Error ? undefined : chat.value?.draft;
+		if (lastDraft && !this._getNewSession(sessionId)) {
+			apply(lastDraft);
+		}
+		store.add(chat.onDidChange(state => {
+			const draft = state.draft;
+			if (!draft || draft === lastDraft) {
+				return;
+			}
+			const previous = lastDraft;
+			lastDraft = draft;
+			if (previous && previous.agent?.uri === draft.agent?.uri) {
+				return;
+			}
+			apply(draft);
+		}));
+		return store;
+	}
+
+	/**
 	 * Bump the idle-release timer for `sessionId` and lazily create the
 	 * underlying subscription if needed. Called from query paths
 	 * ({@link getSessionByResource}, {@link getSessionConfig}) that depend on
@@ -11529,11 +11643,25 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._chatConfigSubscriptions.clearAndDisposeAll();
 		this._failedChatConfigs.clear();
 		this._onDidChangeChatConfigSubscriptions.trigger(undefined);
+		// Draft agent followers subscribe chats of this connection; they follow again once the new connection's session states arrive.
+		this._draftAgentFollowers.clearAndDisposeAll();
+		this._draftAgentFollowersConnection = connection;
+		store.add(toDisposable(() => {
+			this._draftAgentFollowers.clearAndDisposeAll();
+			this._draftAgentFollowersConnection = undefined;
+		}));
 		for (const sessionId of this._sessionChatDetailsReferences.activeSessionIds) {
 			this._sessionStateErrorRetries.delete(sessionId);
 			this._sessionStateIdleTimers.deleteAndDispose(sessionId);
 			this._sessionStateSubscriptions.deleteAndDispose(sessionId);
 			this._ensureSessionStateSubscription(sessionId, this._hydrationRequestedSessions.has(sessionId));
+		}
+
+		// The host looks for local clones of a repository among these, such as for checking out a pull request.
+		if (connection.registerRecentFoldersProvider) {
+			store.add(connection.registerRecentFoldersProvider(() => this.recentWorkspacesService.getWorkspaceCatalog(true)
+				.filter(recent => recent.providerId === this.id)
+				.flatMap(recent => recent.workspace.folders.map(folder => folder.root))));
 		}
 
 		store.add(connection.onDidNotification(n => {

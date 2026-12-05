@@ -661,9 +661,10 @@ suite('SessionsListFilters', () => {
 		const undo = filters.capture();
 		filters.reset();
 		filters.setInboxScopeFixed(true);
-		filters.setInboxWorkspace(folder);
+		// As the window scope controller fixes it
+		filters.pickInboxWorkspace(folder);
 		undo();
-		assert.deepStrictEqual(filters.inboxScope, { workspace: folder });
+		assert.deepStrictEqual(filters.inboxScope.workspace, folder);
 	});
 
 	test('undoing a reset captured while the pick was fixed brings back the user\'s pick, also once no longer fixed', () => {

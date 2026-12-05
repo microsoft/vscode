@@ -7,12 +7,13 @@ import { getPendingSessionAriaLabel, isPendingSessionItem, PendingSessionRendere
 import '../media/sessionsList.css';
 import '../media/disclosure.css';
 import { ISessionSearchHint } from './sessionsListSearch.js';
-import { CANVASES_SECTION_ID, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, IsSessionPinnedContext, SessionItemStatusContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemIsArchivedContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionItemCanImportContext, SessionSectionTypeContext, SessionSectionHasGitHubRepositoryContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, ISessionSection, ISessionGroupItem, ISessionShowMore, OTHER_WORKSPACES_SHOW_MORE_ID, getOtherWorkspacesShowMoreLabel, ISessionPlaceholder, ISessionChatItem, SessionGroupConnectorPosition, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem } from './sessionsListCommon.js';
+import { CANVASES_SECTION_ID, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, IsSessionPinnedContext, SessionItemStatusContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemIsArchivedContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionItemCanImportContext, SessionSectionTypeContext, SessionSectionHasGitHubRepositoryContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionGroupConnectorPosition, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem } from './sessionsListCommon.js';
 import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, EXTERNAL_SESSIONS_SECTION_ID, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, getSessionRowApproval, QUICK_CHATS_SECTION_ID, isQuickChatSession } from './sessionsListHelpers.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { $ } from '../../../../../base/browser/dom.js';
 import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.js';
 import { Gesture } from '../../../../../base/browser/touch.js';
+import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { IListRenderer, IListVirtualDelegate } from '../../../../../base/browser/ui/list/list.js';
 import { ITreeNode, ITreeRenderer } from '../../../../../base/browser/ui/tree/tree.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -66,12 +67,13 @@ import { IVoicePlaybackService } from '../../../chat/common/voicePlaybackService
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
-import { Action, ActionRunner, IAction, Separator } from '../../../../../base/common/actions.js';
+import { Action, ActionRunner, IAction, Separator, toAction } from '../../../../../base/common/actions.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { createSessionActionViewItemProvider, getSessionArchiveActionViewItemOptions, SessionArchiveActionViewItem } from '../sessionActionViewItem.js';
 import { HoverStyle, IDelayedHoverOptions } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
-import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
+import { IHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegate.js';
+import { createInstantHoverDelegate, getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ISessionGroup, ISessionGroupAppearance } from '../sessionGroupsService.js';
 import { IInputOptions, InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
@@ -310,6 +312,7 @@ export const DEFAULT_APPROVAL_ROW_MAX_LINES = 3;
 export interface ISessionRowConfig {
 	readonly grouping: () => SessionsGrouping;
 	readonly isPinned: (session: ISession) => boolean;
+	readonly highPrioritySessionIds?: IObservable<ReadonlySet<string> | undefined>;
 	readonly compact: () => boolean;
 	readonly useCompactQuickChatRows: boolean;
 	/** Whether status presentation derives from the main chat instead of the aggregate session. */
@@ -337,6 +340,10 @@ export interface ISessionRowConfig {
 	readonly showMetadataWhileActive?: (session: ISession) => boolean;
 	readonly getCompletedStatusMessage?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	readonly getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
+	/** Why a decision model marked the session, such as why Inbox Mode lists it earlier, read in its hover and accessible label only. */
+	readonly getInboxReason?: (session: ISession, reader: IReader | undefined) => string | undefined;
+	/** Whether a decision model found that the finished session's last message needs the user, so its icon asks for input. */
+	readonly isDecidedNeedsYou?: (session: ISession, reader: IReader | undefined) => boolean;
 	/** While searching, the field a session or standalone chat matched in that neither its row nor its section headers show. */
 	readonly getSearchHint?: (element: ISession | ISessionChatItem, shownTexts: readonly string[]) => ISessionSearchHint | undefined;
 	readonly scheduledSessionResources?: IObservable<ReadonlySet<string>>;
@@ -1252,7 +1259,7 @@ export interface ISessionItemTemplate {
 	readonly statusIcon: SessionStatusIcon;
 	readonly title: HighlightedLabel;
 	readonly titleRow: HTMLElement;
-	readonly titleContainer: HTMLElement;
+	readonly hoverDelegate: IHoverDelegate;
 	readonly externalApplicationBadge: HTMLElement;
 	readonly externalApplicationBadgeLabel: HTMLElement;
 	/** While searching, the search hint of a row without a details row. */
@@ -1328,6 +1335,7 @@ export interface ISessionItemRendererOptions {
 	readonly inlineRename: boolean;
 	readonly contextViewService?: IContextViewService;
 	readonly handleToolbarAction?: (action: IAction, session: ISession) => boolean | Promise<boolean>;
+	readonly removeHighPriority?: (session: ISession) => void;
 	readonly onDidDoubleClickRename?: (session: ISession) => void;
 	readonly onDidFinishRename?: () => void;
 	readonly onDidRequestRename?: (session: ISession) => void;
@@ -1476,6 +1484,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		const supportsMultipleChatsContext = SessionSupportsMultipleChatsContext.bindTo(contextKeyService);
 		const supportsDeleteContext = SessionSupportsDeleteContext.bindTo(contextKeyService);
 		const scopedInstantiationService = disposables.add(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, contextKeyService])));
+		const hoverDelegate = disposables.add(createInstantHoverDelegate());
 		let titleToolbar: MenuWorkbenchToolBar | undefined;
 		if (this.options.toolbarMenuId) {
 			const actionRunner = disposables.add(new SessionItemActionRunner(this.options.getMultiSelectedSessions, this.options.handleToolbarAction));
@@ -1486,6 +1495,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				menuOptions: { shouldForwardArgs: true },
 				actionRunner,
 				telemetrySource: this.options.toolbarTelemetrySource,
+				hoverDelegate,
 				actionViewItemProvider: (action, options) => {
 					if (action.id !== ARCHIVE_SESSION_COMMAND_ID || !(action instanceof MenuItemAction)) {
 						return actionViewItemProvider(action, options);
@@ -1514,7 +1524,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			}));
 		}
 
-		return { container, statusIcon, title, titleRow, titleContainer, externalApplicationBadge, externalApplicationBadgeLabel, titleSearchHint, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
+		return { container, statusIcon, title, titleRow, hoverDelegate, externalApplicationBadge, externalApplicationBadgeLabel, titleSearchHint, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionItemTemplate): void {
@@ -1607,6 +1617,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				const triage = this.rowConfig.getTriageDescription?.(element, undefined);
 				if (triage && DOM.isHTMLElement(hover.content)) {
 					DOM.append(hover.content, $('div', undefined, triage));
+				}
+				const inboxReason = this.rowConfig.getInboxReason?.(element, undefined);
+				if (inboxReason && DOM.isHTMLElement(hover.content)) {
+					DOM.append(hover.content, $('.session-summary-hover-section', undefined, inboxReason));
 				}
 				const presentedHover = withSessionsListHoverPresentation(hover);
 				return {
@@ -1731,8 +1745,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.supportsDeleteContext.set(capabilities.supportsDelete === true);
 			const completedStateIcon = getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element));
 
-			// The status icon widget snaps on row recycling and cross-fades real state changes.
-			template.statusIcon.setStatus(sessionStatus, isRead, isArchived, completedStateIcon, element.resource);
+			// The status icon widget snaps on row recycling and cross-fades real state changes. A session that likely needs the
+			// user shows the input icon, though it waits for no input request.
+			const iconStatus = sessionStatus === SessionStatus.Completed && this.rowConfig.isDecidedNeedsYou?.(element, reader) ? SessionStatus.NeedsInput : sessionStatus;
+			template.statusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
 			template.container.classList.toggle('in-progress', sessionStatus === SessionStatus.InProgress);
 			template.container.classList.toggle('needs-input', sessionStatus === SessionStatus.NeedsInput);
 			template.container.classList.toggle('unread', !isRead && !isArchived);
@@ -1764,6 +1780,31 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			const titleText = comparisonAttemptLabel ?? element.title.read(reader);
 			template.title.set(titleText, matches);
 		}));
+		const removeHighPriority = this.options.removeHighPriority;
+		const isHighPriority = this.rowConfig.highPrioritySessionIds?.map(ids => !!ids?.has(element.sessionId));
+		if (removeHighPriority && isHighPriority) {
+			template.elementDisposables.add(autorun(reader => {
+				if (!isHighPriority.read(reader)) {
+					return;
+				}
+				const container = DOM.append(template.titleRow, $('.session-high-priority'));
+				reader.store.add(toDisposable(() => container.remove()));
+				const bar = reader.store.add(new ActionBar(container, { hoverDelegate: template.hoverDelegate }));
+				bar.push(toAction({
+					id: 'sessionsViewPane.removeHighPriority',
+					label: localize('removeInboxHighPriority', "Remove High Priority"),
+					class: ThemeIcon.asClassName(Codicon.flag),
+					run: () => {
+						this.options.focusSession?.(element);
+						removeHighPriority(element);
+					},
+				}), { icon: true, label: false });
+				reader.store.add(Gesture.ignoreTarget(container));
+				for (const type of ['pointerdown', 'pointerup', 'click', 'dblclick'] as const) {
+					reader.store.add(DOM.addDisposableListener(container, type, e => e.stopPropagation()));
+				}
+			}));
+		}
 		template.elementDisposables.add(autorun(reader => {
 			const eligible = isExternalApplicationBadgeEligible(element, reader);
 			if (!eligible) {
@@ -3099,9 +3140,6 @@ export class SessionGroupRenderer implements ITreeRenderer<SessionListItem, Fuzz
 //#region Show More Renderer
 
 function getSessionShowMoreLabel(element: ISessionShowMore): string {
-	if (element.stateId === OTHER_WORKSPACES_SHOW_MORE_ID) {
-		return getOtherWorkspacesShowMoreLabel(element);
-	}
 	if (element.mode === 'less') {
 		return element.kind === 'folders'
 			? localize('showLessWorkspacesCompact', "Show fewer workspaces")
@@ -3160,6 +3198,7 @@ export class SessionShowMoreRenderer implements ITreeRenderer<SessionListItem, F
 interface ISessionPlaceholderTemplate {
 	readonly container: HTMLElement;
 	readonly label: HTMLElement;
+	readonly actions: ActionBar;
 	readonly hover: MutableDisposable<IDisposable>;
 }
 
@@ -3171,15 +3210,15 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 		private readonly hoverService: IHoverService,
 		/** How many groups deep the custom group whose rows include a placeholder row is nested; the row steps in by that many levels. */
 		private readonly getGroupDepth: (element: ISessionPlaceholder) => number = () => 0,
+		/** Runs a placeholder's dismiss command. */
+		private readonly runCommand: (id: string) => void = () => { },
 	) { }
 
 	renderTemplate(container: HTMLElement): ISessionPlaceholderTemplate {
 		container.classList.add('session-placeholder');
-		return {
-			container,
-			label: DOM.append(container, $('span.session-placeholder-label')),
-			hover: new MutableDisposable(),
-		};
+		const label = DOM.append(container, $('span.session-placeholder-label'));
+		const actions = new ActionBar(DOM.append(container, $('.session-placeholder-actions')), { hoverDelegate: getDefaultHoverDelegate('element') });
+		return { container, label, actions, hover: new MutableDisposable() };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionPlaceholderTemplate): void {
@@ -3189,13 +3228,25 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 		}
 		setSessionGroupDepth(template.container, this.getGroupDepth(element));
 		template.label.textContent = element.label;
+		template.container.classList.toggle('actionable', element.command !== undefined);
 		template.hover.value = element.hover
-			? this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), template.container, element.hover)
+			? this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), template.label, element.hover)
 			: undefined;
+		template.actions.clear();
+		const dismiss = element.dismissCommand;
+		if (dismiss) {
+			template.actions.push(toAction({
+				id: dismiss.id,
+				label: dismiss.label,
+				class: ThemeIcon.asClassName(Codicon.close),
+				run: () => this.runCommand(dismiss.id),
+			}), { icon: true, label: false });
+		}
 	}
 
 	disposeTemplate(template: ISessionPlaceholderTemplate): void {
 		template.hover.dispose();
+		template.actions.dispose();
 	}
 }
 
@@ -3338,9 +3389,6 @@ export class SessionsAccessibilityProvider {
 			return this.getSectionAriaLabel(element.label, element.summarySessions ?? element.sessions);
 		}
 		if (isSessionShowMore(element)) {
-			if (element.stateId === OTHER_WORKSPACES_SHOW_MORE_ID) {
-				return getOtherWorkspacesShowMoreLabel(element);
-			}
 			if (element.mode === 'less') {
 				return element.kind === 'folders'
 					? localize('showLessWorkspacesAria', "Show fewer workspaces")
@@ -3383,6 +3431,9 @@ export class SessionsAccessibilityProvider {
 				label = updatedAt ? localize('sessionItemAria', "{0}, updated {1}", title, fromNow(updatedAt, true)) : title;
 			}
 			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
+			if (this.rowConfig.highPrioritySessionIds?.read(reader)?.has(element.sessionId)) {
+				label = localize('sessionItemHighPriorityAria', "{0}, high priority", label);
+			}
 			if (this.rowConfig.scheduledRequests
 				? this.rowConfig.scheduledRequests.read(reader).get(getComparisonKey(mainChat.resource))?.length
 				: this.rowConfig.scheduledSessionResources?.read(reader).has(element.resource.toString())) {
@@ -3406,6 +3457,10 @@ export class SessionsAccessibilityProvider {
 			const triage = this.rowConfig.getTriageDescription?.(element, reader);
 			if (triage) {
 				label = localize('sessionItemTriageAria', "{0}, {1}", label, triage);
+			}
+			const inboxReason = this.rowConfig.getInboxReason?.(element, reader);
+			if (inboxReason) {
+				label = localize('sessionItemInboxReasonAria', "{0}, {1}", label, inboxReason);
 			}
 			const eligible = isExternalApplicationBadgeEligible(element, reader);
 			if (eligible) {

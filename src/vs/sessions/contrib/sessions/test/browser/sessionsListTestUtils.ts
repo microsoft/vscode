@@ -26,6 +26,7 @@ import { workbenchInstantiationService } from '../../../../../workbench/test/bro
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
 import { ISessionAttentionService } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
+import { ISessionInboxDecisionsService } from '../../../../../workbench/contrib/sessions/common/sessionInboxDecisions.js';
 import { IDeletedSessionGroups, ISessionGroup, ISessionGroupAppearance, ISessionGroupPlacement, ISessionGroupsChangeEvent, ISessionGroupsService, SessionGroupTree } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
@@ -389,6 +390,7 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 	});
 	instantiationService.stub(ISessionsListModelService, new class extends mock<ISessionsListModelService>() {
 		override readonly onDidChange = onDidChangeListModel.event;
+		override readonly highPrioritySessionIds = constObservable(new Set<string>());
 		override readonly pinnedSectionIds = pinnedSectionIds;
 		override pinSection(sectionId: string): void {
 			if (!pinnedSectionIds.get().includes(sectionId)) {
@@ -603,6 +605,11 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 	instantiationService.stub(ISessionAttentionService, new class extends mock<ISessionAttentionService>() {
 		override readonly sessionAttention = constObservable(new Map());
 		override acquireSessionAttention() { return toDisposable(() => { }); }
+	});
+	instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
+		override readonly decisions = constObservable(new Map());
+		override readonly hasPriorities = constObservable(undefined);
+		override readonly prioritiesHintDismissed = constObservable(false);
 	});
 	instantiationService.stub(ISessionsWindowUsageService, new class extends mock<ISessionsWindowUsageService>() {
 		override readonly hadPriorWindowOpen = true;

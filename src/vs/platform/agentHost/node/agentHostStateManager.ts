@@ -609,6 +609,17 @@ export class AgentHostStateManager extends Disposable {
 		return count;
 	}
 
+	/** The chats that currently have an active turn, with their owning sessions. */
+	getChatsWithActiveTurn(): { readonly session: string; readonly chat: string }[] {
+		const result: { readonly session: string; readonly chat: string }[] = [];
+		for (const [session, chats] of this._sessionsWithActiveTurn) {
+			for (const chat of chats) {
+				result.push({ session, chat });
+			}
+		}
+		return result;
+	}
+
 	/** The tool calls running in active turns. */
 	getRunningToolCalls(): ToolCallState[] {
 		const toolCalls: ToolCallState[] = [];
@@ -1286,6 +1297,14 @@ export class AgentHostStateManager extends Disposable {
 	/** Whether the cached changeset has produced a complete file list, including an empty one. */
 	hasCompletedChangesetResult(changeset: URI): boolean {
 		return this._changesets.hasCompletedResult(changeset);
+	}
+
+	/**
+	 * Forgets that the cached changeset has produced a complete file list, so it reports `Computing` rather than
+	 * `Recomputing` until its next `Ready`. Its files stay for clients to show meanwhile.
+	 */
+	forgetCompletedChangesetResult(changeset: URI): void {
+		this._changesets.forgetCompletedResult(changeset);
 	}
 
 	/** Reconsiders changeset state retention after subscribers or computes release their pins. */
