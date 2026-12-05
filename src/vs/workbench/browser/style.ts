@@ -5,6 +5,7 @@
 
 import './media/style.css';
 import { registerThemingParticipant } from '../../platform/theme/common/themeService.js';
+import { isDark } from '../../platform/theme/common/theme.js';
 import { WORKBENCH_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND } from '../common/theme.js';
 import { isWeb, isIOS } from '../../base/common/platform.js';
 import { createMetaElement } from '../../base/browser/dom.js';
@@ -24,8 +25,11 @@ registerThemingParticipant((theme, collector) => {
 		collector.addRule(`.monaco-workbench ::selection { background-color: ${windowSelectionBackground}; }`);
 	}
 
-	// Update <meta name="theme-color" content=""> based on selected theme
 	if (isWeb) {
+		// Match native controls and scrollbars to the selected workbench theme.
+		collector.addRule(`:root { color-scheme: only ${isDark(theme.type) ? 'dark' : 'light'}; }`);
+
+		// Update <meta name="theme-color" content=""> based on the selected theme.
 		const titleBackground = theme.getColor(TITLE_BAR_ACTIVE_BACKGROUND);
 		if (titleBackground) {
 			const metaElementId = 'monaco-workbench-meta-theme-color';
