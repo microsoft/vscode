@@ -33,7 +33,7 @@ import { EditorMarkdownCodeBlockRenderer } from '../../../../../editor/browser/w
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
-import { IMenu, IMenuChangeEvent, IMenuService, MenuId, MenuItemAction, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { IMenu, IMenuChangeEvent, IMenuCreateOptions, IMenuService, MenuId, MenuItemAction, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { IAction, Separator, SubmenuAction } from '../../../../../base/common/actions.js';
@@ -973,10 +973,14 @@ suite('Sessions - SessionsList', () => {
 				canvas: constObservable(undefined),
 			});
 			// Compares rows by their structure, attributes and text, not by the order in which their classes, styles and attributes were
-			// set, nor by the IDs of their list and of their templates' context key scopes
+			// set, nor by the IDs of their list and of their templates' context key scopes. Nor by a status icon that fades out after its
+			// row showed another icon: it goes away when its fade ends, and which icon it is depends on what the row's template showed.
 			const serialize = (node: Node): string => {
 				if (!(node instanceof Element)) {
 					return node.nodeType === Node.TEXT_NODE ? node.textContent ?? '' : '';
+				}
+				if (node.getAttribute('data-icon-fading-out') === '1') {
+					return '';
 				}
 				const attributes = [...node.attributes].flatMap(attribute => {
 					const value = attribute.name === 'data-keybinding-context' ? undefined
@@ -1029,7 +1033,14 @@ suite('Sessions - SessionsList', () => {
 					ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 					instantiationService.stub(IContextKeyService, contextKeyService);
 					(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_CANVASES_SECTION_SETTING, true);
-					instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
+					// A toolbar shows the actions of its menu only once the menu's debounced change event fires, so a row that renders into a
+					// template that showed another row shows that row's actions until then. Without the debounce, the rows of both lists
+					// settle within a task, whenever each renders.
+					instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(class extends MenuService {
+						override createMenu(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuCreateOptions): IMenu {
+							return super.createMenu(id, contextKeyService, { ...options, eventDebounceDelay: 0 });
+						}
+					})));
 					instantiationService.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
 						override readonly activeCustomView = constObservable(undefined);
 					});
@@ -1058,8 +1069,10 @@ suite('Sessions - SessionsList', () => {
 				const [a, b, c, d, e] = built;
 				const compare = async () => {
 					full.list.update();
-					// A toolbar shows the actions of its menu once the menu's debounced change event fires
-					await timeout(60);
+					// The same frames that the other list rendered in after the change, then a task for the menus of the rows' toolbars
+					await nextFrame();
+					await nextFrame();
+					await timeout(0);
 					steps++;
 					const actual = [...rows(kept.navigationContainer), ...rows(kept.listContainer)];
 					const expected = [...rows(full.navigationContainer), ...rows(full.listContainer)];
