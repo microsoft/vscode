@@ -4,160 +4,355 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
+import { type IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { withSessionPolicyHelperDiagnosticsRevision, type IPolicyHelperDiagnostic } from '../../../../../../platform/agentHost/common/meta/agentPolicyHelperDiagnosticsMeta.js';
-import { withSessionPolicyHelperFailure, type ISessionPolicyHelperFailure } from '../../../../../../platform/agentHost/common/meta/agentPolicyHelperFailureMeta.js';
 import { type IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
+import { withSessionPolicyHelperRevision, type IPolicyHelperState } from '../../../../../../platform/agentHost/common/meta/agentPolicyHelperMeta.js';
 import { type IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { createSessionState, SessionStatus, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { getSingletonServiceDescriptors } from '../../../../../../platform/instantiation/common/extensions.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { AgentHostPolicyHelperNotification } from '../../../browser/agentSessions/agentHost/agentHostPolicyHelperNotification.js';
 import { PolicyHelperNoticeEnabledSettingId } from '../../../browser/copilotPolicyHelperConfiguration.js';
-import { ChatInputNotificationSeverity, type IChatInputNotification, type IChatInputNotificationService } from '../../../browser/widget/input/chatInputNotificationService.js';
+import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatInputNotificationService } from '../../../browser/widget/input/chatInputNotificationService.js';
 
 suite('AgentHostPolicyHelperNotification', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const sessionResource = URI.parse('vscode-chat-session://agent-host-copilotcli/session-1');
-	const warning: ISessionPolicyHelperFailure = { level: 'warning', failureMode: 'ignore', previousPolicyRetained: true, helpUrl: 'https://docs.github.com/policy-helper' };
-	const error: ISessionPolicyHelperFailure = { level: 'error', failureMode: 'failClosed', previousPolicyRetained: false };
-
 	const backendSession = URI.parse('ahp-session://copilotcli/session-1');
 
-	function setup(enabled: boolean, initial: ISessionPolicyHelperFailure | undefined, diagnosticsRevision?: string, agentHostService = new TestAgentHostService()) {
-		const notificationService = new TestNotificationService();
-		const configurationService = new TestConfigurationService({ [PolicyHelperNoticeEnabledSettingId]: enabled });
-		const contribution = store.add(new AgentHostPolicyHelperNotification(notificationService, configurationService, agentHostService as unknown as IAgentHostService));
-		const subscription = store.add(new TestSessionSubscription(createState(initial, diagnosticsRevision)));
-		store.add(contribution.trackSession(sessionResource, backendSession, subscription));
-		return { notificationService, configurationService, subscription, agentHostService };
+	function createNotificationService(): IChatInputNotificationService {
+		const descriptor = getSingletonServiceDescriptors().find(([id]) => id === IChatInputNotificationService)?.[1];
+		assert.ok(descriptor);
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(ILogService, new NullLogService());
+		const service = instantiationService.createInstance(descriptor);
+		return store.add(service as IChatInputNotificationService & IDisposable);
 	}
 
-	function snapshot(notificationService: TestNotificationService) {
-		return [...notificationService.notifications.values()].map(notification => ({
-			severity: notification.severity,
-			message: notification.message,
-			description: typeof notification.description === 'string' ? notification.description : notification.description?.value,
-			actions: notification.actions.map(action => action.label),
-			dismissible: notification.dismissible,
-			sessionResources: notification.sessionResources?.map(resource => resource.toString()),
-		}));
+	function setup(enabled: boolean | undefined, revision?: string, agentHostService = new TestAgentHostService()) {
+		const notificationService = createNotificationService();
+		const configurationService = new TestConfigurationService(enabled === undefined ? {} : { [PolicyHelperNoticeEnabledSettingId]: enabled });
+		const telemetryService = new TestExperimentTriggerTelemetryService();
+		const contribution = store.add(new AgentHostPolicyHelperNotification(notificationService, configurationService, agentHostService as unknown as IAgentHostService, telemetryService));
+		const subscription = store.add(new TestSessionSubscription(createState(revision)));
+		const tracking = store.add(contribution.trackSession(sessionResource, backendSession, subscription));
+		return { notificationService, configurationService, telemetryService, contribution, subscription, tracking, agentHostService };
 	}
 
-	test('shows a warning for an ignored failure', () => {
-		const { notificationService } = setup(true, warning);
-		assert.deepStrictEqual(snapshot(notificationService), [{
-			severity: ChatInputNotificationSeverity.Warning,
-			message: 'Warning',
-			description: 'Managed policy could not be refreshed. Continuing with the current setup.',
-			actions: ['Learn More'],
-			dismissible: false,
-			sessionResources: [sessionResource.toString()],
-		}]);
-	});
-
-	test('shows an error for a fail-closed failure', () => {
-		const { notificationService } = setup(true, error);
-		assert.deepStrictEqual(snapshot(notificationService), [{
-			severity: ChatInputNotificationSeverity.Error,
-			message: 'Managed policy could not be determined',
-			description: 'Customization is locked until the policy helper succeeds.',
-			actions: [],
-			dismissible: false,
-			sessionResources: [sessionResource.toString()],
-		}]);
-	});
-
-	test('clears the notice when the next state has no failure', () => {
-		const { notificationService, subscription } = setup(true, error);
-		subscription.setValue(createState(undefined));
-		assert.deepStrictEqual(snapshot(notificationService), []);
-	});
-
-	test('follows the feature flag', () => {
-		const { notificationService, configurationService } = setup(false, warning);
-		const hidden = snapshot(notificationService).length;
-		configurationService.setUserConfiguration(PolicyHelperNoticeEnabledSettingId, true);
+	function setEnabled(configurationService: TestConfigurationService, enabled: boolean): void {
+		configurationService.setUserConfiguration(PolicyHelperNoticeEnabledSettingId, enabled);
 		configurationService.onDidChangeConfigurationEmitter.fire({
 			source: ConfigurationTarget.USER,
 			affectedKeys: new Set([PolicyHelperNoticeEnabledSettingId]),
 			change: { keys: [PolicyHelperNoticeEnabledSettingId], overrides: [] },
 			affectsConfiguration: key => key === PolicyHelperNoticeEnabledSettingId,
 		});
-		assert.deepStrictEqual({ hidden, shown: snapshot(notificationService).length }, { hidden: 0, shown: 1 });
-	});
+	}
 
-	test('shows a warning diagnostic with its remediation and link', async () => {
+	function snapshot(notificationService: IChatInputNotificationService) {
+		const active = notificationService.getActiveNotification();
+		if (!active) {
+			return undefined;
+		}
+		return {
+			severity: active.severity,
+			message: active.message,
+			ariaMessage: active.ariaMessage,
+			description: typeof active.description === 'string' ? active.description : active.description?.value,
+			actions: active.actions.map(action => ({
+				label: action.label,
+				ariaLabel: action.ariaLabel,
+				tooltip: action.tooltip,
+				keepOpen: action.keepOpen,
+				primary: action.primary,
+				outlined: action.outlined,
+				commandId: action.kind === ChatInputNotificationActionKind.Command ? action.commandId : undefined,
+				commandArgs: action.kind === ChatInputNotificationActionKind.Command ? action.commandArgs : undefined,
+			})),
+			dismissible: active.dismissible,
+			autoDismissOnMessage: active.autoDismissOnMessage,
+			sessionResources: active.sessionResources?.map(resource => resource.toString()),
+		};
+	}
+
+	test('shows a warning for an ignored failure by default and preserves percent-encoded HTTPS URLs', async () => {
+		const encodedUrl = 'https://docs.github.com/managed/a%2Fb?context=a%26b%3Dc';
 		const agentHostService = new TestAgentHostService();
-		agentHostService.result = [{ code: 'proxy', severity: 'warning', message: 'Proxy is not set.', remediation: 'Ask IT to set it.', helpLink: { url: 'https://contoso.com/proxy', label: 'Proxy Docs' } }];
-		const { notificationService } = setup(true, undefined, 'rev-1', agentHostService);
+		agentHostService.result = { failure: { level: 'warning', helpUrl: encodedUrl }, diagnostics: [] };
+		const { notificationService } = setup(undefined, 'rev-1', agentHostService);
 		await agentHostService.settled();
-		assert.deepStrictEqual({ calls: agentHostService.calls, notices: snapshot(notificationService) }, {
-			calls: [['copilotcli', backendSession.toString()]],
-			notices: [{
-				severity: ChatInputNotificationSeverity.Warning,
-				message: 'Proxy is not set.',
-				description: 'Ask IT to set it.',
-				actions: ['Proxy Docs'],
-				dismissible: false,
-				sessionResources: [sessionResource.toString()],
+		assert.deepStrictEqual(snapshot(notificationService), {
+			severity: ChatInputNotificationSeverity.Warning,
+			message: 'Warning',
+			ariaMessage: undefined,
+			description: 'Managed policy could not be refreshed. Continuing with the current setup.',
+			actions: [{
+				label: 'Learn More',
+				ariaLabel: undefined,
+				tooltip: encodedUrl,
+				keepOpen: true,
+				primary: undefined,
+				outlined: undefined,
+				commandId: 'vscode.open',
+				commandArgs: [encodedUrl],
 			}],
-		});
-	});
-
-	test('shows info diagnostics as one notice and drops unsafe links', async () => {
-		const agentHostService = new TestAgentHostService();
-		agentHostService.result = [
-			{ code: 'a', severity: 'info', message: 'First.', helpLink: { url: 'http://contoso.com/a' } },
-			{ code: 'b', severity: 'info', message: 'Second.', remediation: 'Do this.', helpLink: { url: 'https://contoso.com/b' } },
-		];
-		const { notificationService } = setup(true, undefined, 'rev-1', agentHostService);
-		await agentHostService.settled();
-		assert.deepStrictEqual(snapshot(notificationService), [{
-			severity: ChatInputNotificationSeverity.Info,
-			message: 'Managed policy reported 2 messages',
-			description: 'First.\nSecond. Do this.',
-			actions: ['Learn More'],
 			dismissible: false,
+			autoDismissOnMessage: false,
 			sessionResources: [sessionResource.toString()],
-		}]);
-	});
-
-	test('keeps the failure and diagnostics notices separate, and clears diagnostics when the marker goes away', async () => {
-		const agentHostService = new TestAgentHostService();
-		agentHostService.result = [{ code: 'a', severity: 'warning', message: 'Check proxy.' }];
-		const { notificationService, subscription } = setup(true, error, 'rev-1', agentHostService);
-		await agentHostService.settled();
-		const both = snapshot(notificationService).map(notice => notice.severity);
-		subscription.setValue(createState(undefined, undefined));
-		assert.deepStrictEqual({ both, after: snapshot(notificationService) }, {
-			both: [ChatInputNotificationSeverity.Error, ChatInputNotificationSeverity.Warning],
-			after: [],
 		});
 	});
 
-	test('ignores a fetch that a newer marker replaced', async () => {
+	test('shows an error for a fail-closed failure and clears when the revision disappears', async () => {
 		const agentHostService = new TestAgentHostService();
-		agentHostService.result = [{ code: 'old', severity: 'warning', message: 'Old.' }];
-		const { notificationService, subscription } = setup(true, undefined, 'rev-1', agentHostService);
-		agentHostService.result = [{ code: 'new', severity: 'info', message: 'New.' }];
-		subscription.setValue(createState(undefined, 'rev-2'));
+		agentHostService.result = { failure: { level: 'error' }, diagnostics: [] };
+		const { notificationService, subscription } = setup(true, 'rev-1', agentHostService);
 		await agentHostService.settled();
-		assert.deepStrictEqual(snapshot(notificationService).map(notice => notice.message), ['New.']);
+		const shown = snapshot(notificationService);
+		subscription.setValue(createState(undefined));
+		assert.deepStrictEqual({ shown, cleared: snapshot(notificationService) }, {
+			shown: {
+				severity: ChatInputNotificationSeverity.Error,
+				message: 'Managed policy could not be determined',
+				ariaMessage: undefined,
+				description: 'Customization is locked until managed policy can be confirmed.',
+				actions: [],
+				dismissible: false,
+				autoDismissOnMessage: false,
+				sessionResources: [sessionResource.toString()],
+			},
+			cleared: undefined,
+		});
+	});
+
+	test('defers IPC while disabled, logs experiment trigger in both arms, and clears on disable', async () => {
+		const agentHostService = new TestAgentHostService();
+		agentHostService.result = { failure: { level: 'warning' }, diagnostics: [] };
+		const { notificationService, configurationService, telemetryService } = setup(false, 'rev-1', agentHostService);
+		await agentHostService.settled();
+		const whileDisabled = {
+			calls: agentHostService.calls.length,
+			notice: snapshot(notificationService),
+			triggers: telemetryService.triggers,
+		};
+
+		setEnabled(configurationService, true);
+		await agentHostService.settled();
+		const afterEnable = {
+			calls: agentHostService.calls.length,
+			severity: snapshot(notificationService)?.severity,
+		};
+
+		setEnabled(configurationService, false);
+		assert.deepStrictEqual({ whileDisabled, afterEnable, afterDisable: snapshot(notificationService) }, {
+			whileDisabled: { calls: 0, notice: undefined, triggers: [`config.${PolicyHelperNoticeEnabledSettingId}`] },
+			afterEnable: { calls: 1, severity: ChatInputNotificationSeverity.Warning },
+			afterDisable: undefined,
+		});
+	});
+
+	test('escapes codicons in diagnostic labels, formats multiple diagnostics with middle dots, and disambiguates capped links', async () => {
+		const agentHostService = new TestAgentHostService();
+		agentHostService.result = {
+			diagnostics: [
+				{ code: 'a', severity: 'info', message: 'First.', helpLink: { url: 'http://contoso.com/a', label: 'Unsafe' } },
+				{ code: 'b', severity: 'warning', message: 'Second.', remediation: 'Do this.', helpLink: { url: 'https://contoso.com/b', label: '$(shield) Docs' } },
+				{ code: 'c', severity: 'info', message: 'Third.', helpLink: { url: 'https://contoso.com/c' } },
+				{ code: 'd', severity: 'info', message: 'Fourth.', helpLink: { url: 'https://contoso.com/c' } },
+				{ code: 'e', severity: 'info', message: 'Fifth.', helpLink: { url: 'https://contoso.com/e' } },
+				{ code: 'f', severity: 'info', message: 'Sixth.', helpLink: { url: 'https://example.org/f' } },
+			],
+		};
+		const { notificationService } = setup(true, 'rev-1', agentHostService);
+		await agentHostService.settled();
+		assert.deepStrictEqual(snapshot(notificationService), {
+			severity: ChatInputNotificationSeverity.Warning,
+			message: 'Managed policy reported 6 messages',
+			ariaMessage: undefined,
+			description: 'First. \u00b7 Second. Do this. \u00b7 Third. \u00b7 Fourth. \u00b7 Fifth. \u00b7 Sixth.',
+			actions: [
+				{
+					label: '\\$(shield) Docs',
+					ariaLabel: '$(shield) Docs',
+					tooltip: 'https://contoso.com/b',
+					keepOpen: true,
+					primary: false,
+					outlined: true,
+					commandId: 'vscode.open',
+					commandArgs: ['https://contoso.com/b'],
+				},
+				{
+					label: 'Learn More (contoso.com) (1)',
+					ariaLabel: undefined,
+					tooltip: 'https://contoso.com/c',
+					keepOpen: true,
+					primary: false,
+					outlined: true,
+					commandId: 'vscode.open',
+					commandArgs: ['https://contoso.com/c'],
+				},
+				{
+					label: 'Learn More (contoso.com) (2)',
+					ariaLabel: undefined,
+					tooltip: 'https://contoso.com/e',
+					keepOpen: true,
+					primary: false,
+					outlined: true,
+					commandId: 'vscode.open',
+					commandArgs: ['https://contoso.com/e'],
+				},
+			],
+			dismissible: false,
+			autoDismissOnMessage: false,
+			sessionResources: [sessionResource.toString()],
+		});
+	});
+
+	test('combines failure and diagnostics in one notice without shadowing and does not re-insert on unrelated state changes', async () => {
+		const agentHostService = new TestAgentHostService();
+		agentHostService.result = {
+			failure: { level: 'warning', helpUrl: 'https://contoso.com/fail' },
+			diagnostics: [{ code: 'a', severity: 'warning', message: 'Check proxy.', helpLink: { url: 'https://contoso.com/proxy', label: 'Proxy Docs' } }],
+		};
+		const { notificationService, subscription } = setup(true, 'rev-1', agentHostService);
+		await agentHostService.settled();
+		const combined = snapshot(notificationService);
+
+		// A newer sibling warning notice stays on top across unrelated session state updates with the same revision.
+		notificationService.setNotification({
+			id: 'sibling.warning',
+			severity: ChatInputNotificationSeverity.Warning,
+			message: 'Sandbox warning',
+			description: undefined,
+			actions: [],
+			dismissible: true,
+			autoDismissOnMessage: false,
+			sessionResources: [sessionResource],
+		});
+		subscription.setValue(createState('rev-1', 'Updated title'));
+		await agentHostService.settled();
+
+		assert.deepStrictEqual({
+			combinedMessage: combined?.message,
+			combinedDescription: combined?.description,
+			combinedActions: combined?.actions.map(action => action.label),
+			activeAfterUnrelatedUpdate: notificationService.getActiveNotification()?.id,
+			fetchCount: agentHostService.calls.length,
+		}, {
+			combinedMessage: 'Warning',
+			combinedDescription: 'Managed policy could not be refreshed. Continuing with the current setup. \u00b7 Check proxy.',
+			combinedActions: ['Learn More', 'Proxy Docs'],
+			activeAfterUnrelatedUpdate: 'sibling.warning',
+			fetchCount: 1,
+		});
+	});
+
+	test('ignores stale fetches, retries transient IPC rejections, clears on onDidError, and handles tracker replacement cleanly', async () => {
+		const firstFetch = new DeferredPromise<IPolicyHelperState | undefined>();
+		const agentHostService = new TestAgentHostService();
+		agentHostService.nextPromise = firstFetch.p;
+		const { notificationService, contribution, subscription, tracking } = setup(true, 'rev-1', agentHostService);
+
+		// Supersede rev-1 with rev-2 before rev-1 resolves.
+		agentHostService.result = { diagnostics: [{ code: 'new', severity: 'info', message: 'New.' }] };
+		subscription.setValue(createState('rev-2'));
+		firstFetch.complete({ diagnostics: [{ code: 'old', severity: 'warning', message: 'Old.' }] });
+		await agentHostService.settled();
+		const afterSupersede = snapshot(notificationService)?.message;
+
+		// A replacement tracker with no revision clears the prior notice; disposing it restores the active notice.
+		const duplicateSub = store.add(new TestSessionSubscription(createState(undefined)));
+		const duplicateTracking = contribution.trackSession(sessionResource, backendSession, duplicateSub);
+		const whileEmptyReplacementActive = snapshot(notificationService);
+		duplicateTracking.dispose();
+		const afterDuplicateDispose = snapshot(notificationService)?.message;
+
+		// Disposing an older superseded tracker does not re-fetch or displace a newer sibling warning.
+		const replacementSub = store.add(new TestSessionSubscription(createState('rev-2')));
+		const replacementTracking = store.add(contribution.trackSession(sessionResource, backendSession, replacementSub));
+		await agentHostService.settled();
+		const fetchCountBeforeOlderDispose = agentHostService.calls.length;
+		tracking.dispose();
+		await agentHostService.settled();
+		const fetchCountAfterOlderDispose = agentHostService.calls.length;
+
+		// Transient IPC rejection clears without caching empty state, so the next snapshot with the same revision retries.
+		agentHostService.shouldReject = true;
+		replacementSub.setValue(createState('rev-3'));
+		await agentHostService.settled();
+		const afterReject = snapshot(notificationService);
+
+		agentHostService.shouldReject = false;
+		agentHostService.result = { failure: { level: 'error' }, diagnostics: [] };
+		replacementSub.setValue(createState('rev-3', 'Reconnected'));
+		await agentHostService.settled();
+		const afterRetry = snapshot(notificationService)?.severity;
+
+		// Subscription onDidError clears an actively rendered notice.
+		replacementSub.setError(new Error('disconnected'));
+		const afterError = snapshot(notificationService);
+
+		// Subscription onDidError while a fetch is pending prevents the late fetch from rendering.
+		const pendingFetch = new DeferredPromise<IPolicyHelperState | undefined>();
+		agentHostService.nextPromise = pendingFetch.p;
+		replacementSub.setValue(createState('rev-4'));
+		replacementSub.setError(new Error('disconnected again'));
+		pendingFetch.complete({ failure: { level: 'error' }, diagnostics: [] });
+		await agentHostService.settled();
+		replacementTracking.dispose();
+
+		assert.deepStrictEqual({
+			afterSupersede,
+			whileEmptyReplacementActive,
+			afterDuplicateDispose,
+			noDuplicateFetchOnOlderDispose: fetchCountAfterOlderDispose === fetchCountBeforeOlderDispose,
+			afterReject,
+			afterRetry,
+			afterError,
+			afterPendingError: snapshot(notificationService),
+		}, {
+			afterSupersede: 'New.',
+			whileEmptyReplacementActive: undefined,
+			afterDuplicateDispose: 'New.',
+			noDuplicateFetchOnOlderDispose: true,
+			afterReject: undefined,
+			afterRetry: ChatInputNotificationSeverity.Error,
+			afterError: undefined,
+			afterPendingError: undefined,
+		});
 	});
 });
 
 class TestAgentHostService {
-	result: readonly IPolicyHelperDiagnostic[] | undefined;
+	result: IPolicyHelperState | undefined;
+	nextPromise: Promise<IPolicyHelperState | undefined> | undefined;
+	shouldReject = false;
 	readonly calls: [string, string][] = [];
 	private readonly _pending: Promise<unknown>[] = [];
-	getPolicyHelperDiagnostics(provider: string, session: URI): Promise<readonly IPolicyHelperDiagnostic[] | undefined> {
+	getPolicyHelperState(provider: string, session: URI): Promise<IPolicyHelperState | undefined> {
 		this.calls.push([provider, session.toString()]);
+		if (this.nextPromise) {
+			const pending = this.nextPromise;
+			this.nextPromise = undefined;
+			this._pending.push(pending.catch(() => undefined));
+			return pending;
+		}
+		const reject = this.shouldReject;
 		const result = this.result;
-		const promise = Promise.resolve().then(() => result);
-		this._pending.push(promise);
+		const promise = Promise.resolve().then(() => {
+			if (reject) {
+				throw new Error('ipc failed');
+			}
+			return result;
+		});
+		this._pending.push(promise.catch(() => undefined));
 		return promise;
 	}
 	async settled(): Promise<void> {
@@ -166,55 +361,41 @@ class TestAgentHostService {
 	}
 }
 
-class TestNotificationService implements IChatInputNotificationService {
-	declare readonly _serviceBrand: undefined;
-	readonly onDidChange = Event.None;
-	readonly onDidDismiss = Event.None;
-	readonly notifications = new Map<string, IChatInputNotification>();
-	setNotification(notification: IChatInputNotification): void {
-		this.notifications.set(notification.id, notification);
-	}
-	deleteNotification(id: string): void {
-		this.notifications.delete(id);
-	}
-	dismissNotification(): void { }
-	getActiveNotification(): IChatInputNotification | undefined {
-		return this.notifications.values().next().value;
-	}
-	refresh(): void { }
-	handleMessageSent(): void { }
-	announceRendered(): void { }
-}
-
 class TestSessionSubscription implements IAgentSubscription<SessionState> {
 	private readonly _onDidChange = new Emitter<SessionState>();
+	private readonly _onDidError = new Emitter<Error>();
 	readonly onDidChange = this._onDidChange.event;
-	readonly onDidError = Event.None;
+	readonly onDidError = this._onDidError.event;
 	readonly onWillApplyAction = Event.None;
 	readonly onDidApplyAction = Event.None;
-	private _value: SessionState;
-	get value(): SessionState { return this._value; }
-	get verifiedValue(): SessionState { return this._value; }
+	private _value: SessionState | Error;
+	get value(): SessionState { return this._value as SessionState; }
+	get verifiedValue(): SessionState { return this._value as SessionState; }
 	constructor(value: SessionState) { this._value = value; }
 	setValue(value: SessionState): void {
 		this._value = value;
 		this._onDidChange.fire(value);
 	}
+	setError(error: Error): void {
+		this._value = error;
+		this._onDidError.fire(error);
+	}
 	dispose(): void {
 		this._onDidChange.dispose();
+		this._onDidError.dispose();
 	}
 }
 
-function createState(failure: ISessionPolicyHelperFailure | undefined, diagnosticsRevision?: string): SessionState {
+function createState(revision?: string, title = 'Session'): SessionState {
 	return {
 		...createSessionState({
 			resource: 'ahp-session://copilotcli/session-1',
 			provider: 'copilotcli',
-			title: 'Session',
+			title,
 			status: SessionStatus.Idle,
 			createdAt: new Date().toISOString(),
 			modifiedAt: new Date().toISOString(),
 		}),
-		_meta: withSessionPolicyHelperDiagnosticsRevision(withSessionPolicyHelperFailure(undefined, failure), diagnosticsRevision),
+		_meta: withSessionPolicyHelperRevision(undefined, revision),
 	};
 }

@@ -13,7 +13,7 @@ import { IAgentHostInspectInfo, IAgentHostManagedSettingsDiagnostics, IAgentHost
 import { sealMissionControlCredential } from './missionControl/missionControlAuthentication.js';
 import { MissionControlEnvironment } from './missionControl/missionControlEnvironment.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
-import type { IPolicyHelperDiagnostic } from '../common/meta/agentPolicyHelperDiagnosticsMeta.js';
+import type { IPolicyHelperState } from '../common/meta/agentPolicyHelperMeta.js';
 import { IAgentHostMacAccessibilityTrustService } from './agentHostMacAccessibilityTrustService.js';
 import { IAgentHostSystemWakeService } from './agentHostSystemWakeService.js';
 import { flushAgentHostTelemetry } from './agentHostTelemetryService.js';
@@ -193,8 +193,8 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		return this._agentService.listPluginInstallations(provider, session, chat);
 	}
 
-	async getPolicyHelperDiagnostics(provider: AgentProvider, session: URI): Promise<readonly IPolicyHelperDiagnostic[]> {
-		return await this._agentService.getPolicyHelperDiagnostics?.(provider, session) ?? [];
+	async getPolicyHelperState(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined> {
+		return await this._agentService.getPolicyHelperState?.(provider, session);
 	}
 
 	setPluginEnabled(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void> {

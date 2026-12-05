@@ -7,14 +7,15 @@ import { localize } from '../../../../nls.js';
 import { AgentHostCopilotPolicyHelperSettingId, CopilotCliConfigKey, normalizeCopilotPolicyHelperConfig } from '../../../../platform/agentHost/common/copilotCliConfig.js';
 import { AgentHostConfigurationSyncScope, ConfigurationScope, IConfigurationPropertySchema } from '../../../../platform/configuration/common/configurationRegistry.js';
 
-/** Shows Policy Helper failures of local Copilot sessions above the chat input. */
+/** Shows Policy Helper failures and diagnostics of local Copilot sessions above the chat input. */
 export const PolicyHelperNoticeEnabledSettingId = 'chat.agentHost.copilot.policyHelperNotice.enabled';
 
 export const copilotPolicyHelperConfigurationProperties: Record<string, IConfigurationPropertySchema> = {
 	[PolicyHelperNoticeEnabledSettingId]: {
 		type: 'boolean',
-		markdownDescription: localize('chat.agentHost.copilot.policyHelperNotice.enabled', "Controls whether a notice above the chat input shows when the Copilot policy helper fails for a session."),
-		default: false,
+		markdownDescription: localize('chat.agentHost.copilot.policyHelperNotice.enabled', "Controls whether a notice above the chat input shows when managed policy reports failures or diagnostics for a session."),
+		default: true,
+		scope: ConfigurationScope.APPLICATION,
 		tags: ['experimental'],
 		experiment: { mode: 'auto' },
 	},

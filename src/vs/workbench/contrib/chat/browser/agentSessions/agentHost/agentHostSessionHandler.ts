@@ -1014,7 +1014,8 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 		this._promptCacheTracking.clear();
 		this._promptCacheTracking.value = sessionSubscription ? this._promptCacheNotification?.trackSession(this.sessionResource, sessionSubscription) : undefined;
 		this._policyHelperTracking.clear();
-		this._policyHelperTracking.value = sessionSubscription ? this._policyHelperNotification?.trackSession(this.sessionResource, this._backendSession, sessionSubscription) : undefined;
+		const isDefaultChat = !this.sessionResource.fragment && !new URLSearchParams(this.sessionResource.query).has(CHAT_SUBAGENT_RESOURCE_QUERY_PARAM);
+		this._policyHelperTracking.value = sessionSubscription && isDefaultChat ? this._policyHelperNotification?.trackSession(this.sessionResource, this._backendSession, sessionSubscription) : undefined;
 		this._sandboxNotification.clear();
 		if (sessionSubscription) {
 			this._sandboxNotification.value = this._instantiationService.createInstance(AgentHostSandboxNotification, this.sessionResource, sessionSubscription);

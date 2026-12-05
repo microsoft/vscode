@@ -34,7 +34,7 @@ import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.
 import type { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import type { IAgentHostGitHubEnvironmentRegistration, IAgentHostMcpAuthenticationRequest } from './agentHostExtensionProtocol.js';
 import type { IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
-import type { IPolicyHelperDiagnostic } from './meta/agentPolicyHelperDiagnosticsMeta.js';
+import type { IPolicyHelperState } from './meta/agentPolicyHelperMeta.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from './agentHostSavedChat.js';
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
@@ -974,8 +974,8 @@ export interface IAgentHostManagementService {
 	refreshCopilotConnectorSessions(forceConnectorName?: string): Promise<void>;
 	/** Local-only bridge for provider-owned persisted plugin inventory. */
 	listPluginInstallations(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
-	/** Local-only bridge for helper-authored Policy Helper diagnostics, which never enter protocol state. */
-	getPolicyHelperDiagnostics(provider: AgentProvider, session: URI): Promise<readonly IPolicyHelperDiagnostic[]>;
+	/** Local-only bridge for Policy Helper failure and diagnostics, which stay off protocol state. */
+	getPolicyHelperState(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
 	/** Local-only bridge for provider-owned plugin uninstall transactions. */
 	uninstallPlugin(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void>;
 	setPluginEnabled(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
@@ -1119,7 +1119,7 @@ export interface IAgentService {
 	reconcileDetachedWorktrees?(scope: string, activeHandles: readonly string[]): Promise<void>;
 	refreshCopilotConnectorSessions?(forceConnectorName?: string): Promise<void>;
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
-	getPolicyHelperDiagnostics?(provider: AgentProvider, session: URI): Promise<readonly IPolicyHelperDiagnostic[]>;
+	getPolicyHelperState?(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
 	uninstallPlugin?(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void>;
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
 	listAgentExtensions?(session?: URI, chat?: URI): Promise<IAgentExtensionInventory>;
@@ -1767,8 +1767,8 @@ export interface IAgentHostService extends IAgentConnection {
 
 	/** Uninstall a plugin through its local Agent Host provider. */
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
-	/** Fetch the Policy Helper diagnostics of a local session. Helper text stays off protocol state. */
-	getPolicyHelperDiagnostics?(provider: AgentProvider, session: URI): Promise<readonly IPolicyHelperDiagnostic[]>;
+	/** Fetch the Policy Helper failure and diagnostics of a local session. Helper text and URLs stay off protocol state. */
+	getPolicyHelperState?(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
 	uninstallPlugin?(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void>;
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
 	/** Install a plugin through its local Agent Host provider. */
