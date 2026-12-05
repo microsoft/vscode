@@ -506,6 +506,27 @@ suite('ExtensionsViews Tests', () => {
 		});
 	});
 
+	test('Test installed query excluding categories', async () => {
+		const localUncategorized = aLocalExtension('uncategorized-extension');
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [localEnabledTheme, localEnabledLanguage, localRandom, localDisabledTheme, localDisabledLanguage, builtInTheme, builtInBasic, localUncategorized]);
+		const names = async (query: string) => {
+			const result = await testableView.show(query);
+			return Array.from({ length: result.length }, (_, i) => result.get(i).name);
+		};
+
+		assert.deepStrictEqual({
+			excludeThemes: await names('@installed category:-themes'),
+			excludeNone: await names('@installed category:-none'),
+			includeAndExcludeNone: await names('@installed category:none category:-none'),
+			includeRandomExcludeThemes: await names('@installed category:random category:-themes'),
+		}, {
+			excludeThemes: [localRandom.manifest.name, localEnabledLanguage.manifest.name, localDisabledLanguage.manifest.name, localUncategorized.manifest.name],
+			excludeNone: [localEnabledTheme.manifest.name, localRandom.manifest.name, localEnabledLanguage.manifest.name, localDisabledTheme.manifest.name, localDisabledLanguage.manifest.name],
+			includeAndExcludeNone: [],
+			includeRandomExcludeThemes: [localRandom.manifest.name],
+		});
+	});
+
 	test('Test local query with sorting order', async () => {
 		await testableView.show('@recentlyUpdated').then(result => {
 			assert.strictEqual(result.length, 1, 'Unexpected number of results for @recentlyUpdated');
