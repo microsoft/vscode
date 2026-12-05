@@ -617,7 +617,7 @@ Getting the host into that configuration needs a feature that genuinely reaches 
 | Flag / condition | Effect |
 |---|---|
 | `enabled` | Skips the whole suite if the SDK isn't present. |
-| `supportsSubagents` | Gates subagent routing, custom-agent execution, and restoration scenarios. |
+| `supportsSubagents` | Gates the subagent routing and reopen scenarios. The custom-agent and retained-subagent scenarios in `suites/subagentSuite.ts` also require `provider === 'copilotcli'`; see [Expected capability skips](./KNOWN_ISSUES.md#expected-capability-skips). |
 | `supportsWorktreeIsolation` | Gates the worktree test. |
 | `planModeStyle` | Gates the plan-mode test and selects its provider contract: `session-state` for a plan document or `input-request` for an interactive planning question. |
 | `fileOperationStrategy` | Selects native file-tool prompts or pinned portable shell commands for shared file-operation scenarios. |
@@ -634,7 +634,7 @@ File-operation capability and coverage are separate concerns. A provider with no
 The Codex suite intentionally skips scenarios for unsupported capabilities and known limitations:
 
 - freeform and multi-select questions, because `request_user_input` requires non-empty, mutually exclusive options;
-- native streaming file creation and the two subagent scenarios, because Codex advertises neither capability;
+- native streaming file creation and the two subagent routing and reopen scenarios, because Codex advertises neither capability, and the seven custom-agent and retained-subagent scenarios, which run only for Copilot;
 - client-plugin discovery, because plugin synchronization can race the first turn and leave it incomplete;
 - the three live workspace-agent watcher scenarios, because Codex discovers workspace customizations initially but does not watch them;
 - mid-turn abort, which is record-only for every provider;
