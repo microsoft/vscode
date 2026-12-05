@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IDragAndDropData } from '../../dnd.js';
-import { Dimension, EventHelper, getActiveElement, getShadowRoot, getWindow, isActiveElement, isEditableElement, isHTMLElement, isHTMLInputElement, isMouseEvent, isSVGElement } from '../../dom.js';
+import { Dimension, EventHelper, getActiveElement, getWindow, isActiveElement, isHTMLElement, isMouseEvent, isSVGElement } from '../../dom.js';
 import { createStyleSheet } from '../../domStylesheets.js';
 import { asCssValueWithDefault } from '../../cssValue.js';
 import { DomEmitter } from '../../event.js';
@@ -305,6 +305,16 @@ export function isButton(e: HTMLElement): boolean {
 	return isButton(e.parentElement);
 }
 
+/** Whether the event originated in a row control that handles its own keyboard or pointer input. */
+export function isListControl(target: EventTarget | null): boolean {
+	if (!isHTMLElement(target) && !isSVGElement(target)) {
+		return false;
+	}
+	return (isHTMLElement(target) && (target.isContentEditable || !!target.editContext))
+		|| !!target.closest('a[href], area[href], button, input, textarea, select, details > summary:first-of-type, audio[controls], video[controls]')
+		|| !!target.closest('label')?.control;
+}
+
 class KeyboardController<T> implements IDisposable {
 
 	private readonly disposables = new DisposableStore();
@@ -315,7 +325,7 @@ class KeyboardController<T> implements IDisposable {
 	private get onKeyDown(): Event<StandardKeyboardEvent> {
 		return Event.chain(
 			this.disposables.add(new DomEmitter(this.view.domNode, 'keydown')).event, $ =>
-			$.filter(e => !isEditableElement(e.target as HTMLElement))
+			$.filter(e => !isListControl(e.composedPath()[0] ?? e.target))
 				.map(e => new StandardKeyboardEvent(e))
 		);
 	}
@@ -355,9 +365,6 @@ class KeyboardController<T> implements IDisposable {
 	}
 
 	private onEnter(e: StandardKeyboardEvent): void {
-		if (e.target.closest('a[href], area[href], button, select, summary')) {
-			return; // Leave activation of native row controls to the browser.
-		}
 		e.preventDefault();
 		e.stopPropagation();
 		this.list.setSelection(this.list.getFocus(), e.browserEvent);
@@ -504,7 +511,7 @@ class TypeNavigationController<T> implements IDisposable {
 		let typing = false;
 
 		const onChar = Event.chain(this.enabledDisposables.add(new DomEmitter(this.view.domNode, 'keydown')).event, $ =>
-			$.filter(e => !isEditableElement(e.target as HTMLElement))
+			$.filter(e => !isListControl(e.composedPath()[0] ?? e.target))
 				.filter(() => this.mode === TypeNavigationMode.Automatic || this.triggered)
 				.map(event => new StandardKeyboardEvent(event))
 				.filter(e => typing || this.keyboardNavigationEventFilter(e))
@@ -617,21 +624,15 @@ class DOMFocusController<T> implements IDisposable {
 		private list: List<T>,
 		private view: IListView<T>
 	) {
-		const onKeyDown = Event.chain(this.disposables.add(new DomEmitter(view.domNode, 'keydown')).event, $ => $
-			.filter(e => !isEditableElement(e.target as HTMLElement))
+		const onTab = Event.chain(this.disposables.add(new DomEmitter(view.domNode, 'keydown')).event, $ => $
+			.filter(e => e.target === view.domNode && !e.defaultPrevented)
 			.map(e => new StandardKeyboardEvent(e))
+			.filter(e => e.equals(KeyCode.Tab))
 		);
-
-		const onTab = Event.chain(onKeyDown, $ => $.filter(e => e.keyCode === KeyCode.Tab && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey));
-
 		onTab(this.onTab, this, this.disposables);
 	}
 
 	private onTab(e: StandardKeyboardEvent): void {
-		if (e.target !== this.view.domNode) {
-			return;
-		}
-
 		const focus = this.list.getFocus();
 
 		if (focus.length === 0) {
@@ -644,51 +645,24 @@ class DOMFocusController<T> implements IDisposable {
 			return;
 		}
 
-		// eslint-disable-next-line no-restricted-syntax -- inspect focus candidates in the focused row
-		const focusCandidates = focusedDomElement.querySelectorAll('[tabindex], a[href], area[href], button, input, select, textarea, iframe, summary, audio[controls], video[controls], [contenteditable]');
-		const activeElement = getActiveElement();
-		for (const candidate of focusCandidates) {
-			if (!isHTMLElement(candidate) && !isSVGElement(candidate)) {
-				continue;
+		// Start the browser's default Tab action at the focused row. A zero-index starting
+		// point keeps positive tab stops before it, including those inside the row.
+		const previousTabIndex = focusedDomElement.getAttribute('tabindex');
+		focusedDomElement.tabIndex = 0;
+		focusedDomElement.focus({ preventScroll: true });
+		getWindow(focusedDomElement).setTimeout(() => {
+			// A later keybinding may have canceled Tab or moved focus itself.
+			if (e.browserEvent.defaultPrevented && isActiveElement(focusedDomElement)) {
+				this.view.domNode.focus({ preventScroll: true });
 			}
-
-			// Positive tab stops precede the zero-index list root. Redirecting back to one can trap Tab.
-			if (candidate.hasAttribute('tabindex') && candidate.tabIndex !== 0) {
-				continue;
+			if (previousTabIndex !== '0' && focusedDomElement.getAttribute('tabindex') === '0') {
+				if (previousTabIndex === null) {
+					focusedDomElement.removeAttribute('tabindex');
+				} else {
+					focusedDomElement.setAttribute('tabindex', previousTabIndex);
+				}
 			}
-
-			if (isHTMLInputElement(candidate) && candidate.type === 'radio' && this.hasTabbableCheckedRadioPeer(candidate)) {
-				continue;
-			}
-
-			// The browser rejects focus on hidden, disabled, and inert controls.
-			candidate.focus();
-			if (getActiveElement() === activeElement) {
-				continue;
-			}
-
-			e.preventDefault();
-			e.stopPropagation();
-			return;
-		}
-	}
-
-	private hasTabbableCheckedRadioPeer(radio: HTMLInputElement): boolean {
-		if (radio.checked || !radio.name) {
-			return false;
-		}
-
-		// A radio group shares its name, form owner, and DOM tree.
-		const root = getShadowRoot(radio) ?? radio.ownerDocument;
-		// eslint-disable-next-line no-restricted-syntax -- a checked peer can be outside the focused row
-		const checkedRadios = root.querySelectorAll<HTMLInputElement>('input[type="radio"]:checked');
-		return Array.from(checkedRadios).some(checked => checked.name === radio.name
-			&& checked.form === radio.form
-			&& checked.tabIndex >= 0
-			&& !checked.matches(':disabled')
-			&& !checked.closest('[inert]')
-			&& checked.checkVisibility({ visibilityProperty: true })
-			&& getWindow(checked).getComputedStyle(checked).getPropertyValue('interactivity') !== 'inert');
+		}, 0);
 	}
 
 	dispose() {
@@ -771,7 +745,7 @@ export class MouseController<T> implements IDisposable {
 	}
 
 	protected onMouseDown(e: IListMouseEvent<T> | IListTouchEvent<T>): void {
-		if (isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (isListControl(e.browserEvent.composedPath()[0] ?? e.browserEvent.target) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
@@ -781,7 +755,7 @@ export class MouseController<T> implements IDisposable {
 	}
 
 	protected onContextMenu(e: IListContextMenuEvent<T>): void {
-		if (isEditableElement(e.browserEvent.target as HTMLElement) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (isListControl(e.browserEvent.composedPath()[0] ?? e.browserEvent.target) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
@@ -794,7 +768,7 @@ export class MouseController<T> implements IDisposable {
 			return;
 		}
 
-		if (isEditableElement(e.browserEvent.target as HTMLElement) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (isListControl(e.browserEvent.composedPath()[0] ?? e.browserEvent.target) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
@@ -831,7 +805,7 @@ export class MouseController<T> implements IDisposable {
 	}
 
 	protected onDoubleClick(e: IListMouseEvent<T>): void {
-		if (isEditableElement(e.browserEvent.target as HTMLElement) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (isListControl(e.browserEvent.composedPath()[0] ?? e.browserEvent.target) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
