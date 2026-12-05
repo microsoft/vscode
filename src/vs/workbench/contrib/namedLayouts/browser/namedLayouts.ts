@@ -7,8 +7,9 @@ import { Event } from '../../../../base/common/event.js';
 import { localize } from '../../../../nls.js';
 import { ContextKeyExpr, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { LayoutSettings } from '../../../services/layout/browser/layoutService.js';
 
-export const NAMED_LAYOUTS_ENABLED_SETTING = 'workbench.namedLayouts.enabled';
+export const NAMED_LAYOUTS_ENABLED_SETTING: string = LayoutSettings.NAMED_LAYOUTS;
 
 export const NamedLayoutsEnabledContext = ContextKeyExpr.equals(`config.${NAMED_LAYOUTS_ENABLED_SETTING}`, true);
 
