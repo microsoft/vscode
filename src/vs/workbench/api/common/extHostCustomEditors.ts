@@ -203,6 +203,7 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 				supportsNavigation: !!provider.resolveCustomTextEditorNavigation,
 				supportsInlineDiff: isProposedApiEnabled(extension, 'customEditorDiffs') && isCustomTextEditorProviderWithInlineDiffCapability(provider),
 				supportsSideBySideDiff: isProposedApiEnabled(extension, 'customEditorDiffs') && isCustomTextEditorProviderWithSideBySideDiffCapability(provider),
+				supportsDiffNavigation: isProposedApiEnabled(extension, 'customEditorDiffs') && typeof provider.navigateCustomTextEditorDiffChange === 'function',
 			}, shouldSerializeBuffersForPostMessage(extension));
 		} else {
 			disposables.add(this._editorProviders.addCustomProvider(viewType, extension, provider));
@@ -400,6 +401,19 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		const entry = this._navigation.get(handle);
 		entry?.states.delete(stateId);
 		entry?.pendingStates.delete(stateId);
+	}
+
+	async $navigateCustomEditorDiffChange(handle: extHostProtocol.WebviewHandle, viewType: string, direction: 'next' | 'previous', token: CancellationToken): Promise<void> {
+		const entry = this._editorProviders.get(viewType);
+		const panel = this._extHostWebviewPanels.getWebviewPanel(handle);
+		if (!entry || entry.type !== CustomEditorType.Text || !panel || typeof entry.provider.navigateCustomTextEditorDiffChange !== 'function') {
+			return;
+		}
+
+		const apiDirection = direction === 'next'
+			? extHostTypes.CustomEditorDiffChangeDirection.Next
+			: extHostTypes.CustomEditorDiffChangeDirection.Previous;
+		await entry.provider.navigateCustomTextEditorDiffChange(panel, apiDirection, token);
 	}
 
 	async $resolveCustomEditorInlineDiff(

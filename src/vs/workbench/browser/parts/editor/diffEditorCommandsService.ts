@@ -38,6 +38,16 @@ function isDiffEditorViewModeOwner(pane: IEditorPane | undefined): pane is IEdit
 	return !!pane && typeof (pane as Partial<IDiffEditorViewModeOwner>).setDiffEditorViewMode === 'function' && typeof (pane as Partial<IDiffEditorViewModeOwner>).toggleDiffEditorRenderSideBySide === 'function';
 }
 
+/** An editor input that can navigate to a diff change. */
+export interface IDiffEditorChangeNavigator {
+	navigateToChange(next: boolean): Promise<void>;
+}
+
+/** Checks whether an input can navigate to a diff change. */
+export function isDiffEditorChangeNavigator(input: unknown): input is IDiffEditorChangeNavigator {
+	return !!input && typeof (input as Partial<IDiffEditorChangeNavigator>).navigateToChange === 'function';
+}
+
 export const IDiffEditorCommandsService = createDecorator<IDiffEditorCommandsService>('diffEditorCommandsService');
 
 /** Which side of the active diff editor to focus. */
@@ -160,11 +170,76 @@ export class DiffEditorCommandsService implements IDiffEditorCommandsService {
 	}
 
 	navigateInDiffEditor(args: unknown[], next: boolean): void {
-		const activeTextDiffEditor = this.getActiveTextDiffEditor(args);
+		const resource = args[0] instanceof URI ? args[0] : undefined;
+		if (resource) {
+			const navigateInPane = (pane: IEditorPane | undefined): boolean => {
+				if (pane instanceof TextDiffEditor && pane.input instanceof DiffEditorInput && isEqual(pane.input.primary.resource, resource)) {
+					pane.getControl()?.goToDiff(next ? 'next' : 'previous');
+					return true;
+				}
 
-		if (activeTextDiffEditor) {
-			activeTextDiffEditor.getControl()?.goToDiff(next ? 'next' : 'previous');
+				const input = pane?.input;
+				if (input instanceof DiffEditorInput) {
+					const modified = input.modified;
+					if (isDiffEditorChangeNavigator(modified) && modified.resource && isEqual(modified.resource, resource)) {
+						void modified.navigateToChange(next);
+						return true;
+					}
+				}
+
+				return false;
+			};
+
+			const context = args.find(isEditorCommandsContext);
+			if (context) {
+				const contextPane = this.editorService.visibleEditorPanes.find(candidate => candidate.group.id === context.groupId);
+				if (navigateInPane(contextPane)) {
+					return;
+				}
+			}
+
+			const panes: (IEditorPane | undefined)[] = [this.editorService.activeEditorPane, ...this.editorService.visibleEditorPanes];
+
+			for (const pane of panes) {
+				if (pane instanceof TextDiffEditor && pane.input instanceof DiffEditorInput && isEqual(pane.input.primary.resource, resource)) {
+					pane.getControl()?.goToDiff(next ? 'next' : 'previous');
+					return;
+				}
+			}
+
+			for (const pane of panes) {
+				const input = pane?.input;
+				if (!(input instanceof DiffEditorInput)) {
+					continue;
+				}
+
+				const modified = input.modified;
+				if (isDiffEditorChangeNavigator(modified) && modified.resource && isEqual(modified.resource, resource)) {
+					void modified.navigateToChange(next);
+					return;
+				}
+			}
+
+			return;
 		}
+
+		const context = args.find(isEditorCommandsContext);
+		const targetPane: IEditorPane | undefined = context
+			? this.editorService.visibleEditorPanes.find(candidate => candidate.group.id === context.groupId)
+			: this.editorService.activeEditorPane;
+
+		if (targetPane instanceof TextDiffEditor) {
+			targetPane.getControl()?.goToDiff(next ? 'next' : 'previous');
+			return;
+		}
+
+		const targetEditor = context ? targetPane?.input : this.editorService.activeEditor;
+		if (targetEditor instanceof DiffEditorInput && isDiffEditorChangeNavigator(targetEditor.modified)) {
+			void targetEditor.modified.navigateToChange(next);
+			return;
+		}
+
+		this.getActiveTextDiffEditor(args)?.getControl()?.goToDiff(next ? 'next' : 'previous');
 	}
 
 	focusInDiffEditor(args: unknown[], mode: FocusTextDiffEditorMode): void {
