@@ -17,8 +17,8 @@ export interface ReadUnifiedConfigOptions<Scope = UnifiedConfigurationScope> {
 }
 
 /**
- * Gets a configuration value from the most specific configured scope,
- * preferring the unified `js/ts` setting when both are set at that scope.
+ * Reads the most specific configured value, preferring `js/ts` on a tie.
+ * If neither key is configured, keeps the language-specific setting's default.
  */
 export function readUnifiedConfig<T>(
 	subSectionName: string,
@@ -26,47 +26,36 @@ export function readUnifiedConfig<T>(
 	options: ReadUnifiedConfigOptions
 ): T {
 	const unifiedConfig = vscode.workspace.getConfiguration(unifiedConfigSection, options.scope);
-	const unifiedInspect = unifiedConfig.inspect<T>(subSectionName);
 	const languageConfig = vscode.workspace.getConfiguration(options.fallbackSection, options.scope);
-	const languageSubSectionName = options.fallbackSubSectionNameOverride ?? subSectionName;
-	const languageInspect = languageConfig.inspect<T>(languageSubSectionName);
-
-	for (const scope of [
-		'workspaceFolderLanguageValue',
-		'workspaceFolderValue',
-		'workspaceLanguageValue',
-		'workspaceValue',
-		'globalLanguageValue',
-		'globalValue',
-	] as const) {
-		if (unifiedInspect?.[scope] !== undefined) {
-			return unifiedConfig.get<T>(subSectionName, defaultValue);
-		}
-		if (languageInspect?.[scope] !== undefined) {
-			return languageConfig.get<T>(languageSubSectionName, defaultValue);
-		}
+	const languageKey = options.fallbackSubSectionNameOverride ?? subSectionName;
+	const unifiedPriority = getScopePriority(unifiedConfig.inspect(subSectionName));
+	if (unifiedPriority >= 0 && unifiedPriority >= getScopePriority(languageConfig.inspect(languageKey))) {
+		return unifiedConfig.get<T>(subSectionName, defaultValue);
 	}
 
-	return languageConfig.get<T>(languageSubSectionName, defaultValue);
+	return languageConfig.get<T>(languageKey, defaultValue);
+}
+
+// WorkspaceConfiguration.get applies language overrides after all non-language scopes.
+const configurationScopes = [
+	'globalValue',
+	'workspaceValue',
+	'workspaceFolderValue',
+	'defaultLanguageValue',
+	'globalLanguageValue',
+	'workspaceLanguageValue',
+	'workspaceFolderLanguageValue',
+] as const;
+
+function getScopePriority(inspect: ReturnType<vscode.WorkspaceConfiguration['inspect']>): number {
+	return configurationScopes.findLastIndex(scope => inspect?.[scope] !== undefined);
 }
 
 /**
  * Checks if an inspected configuration value has any user-defined values set.
  */
 function hasModifiedValue(inspect: ReturnType<vscode.WorkspaceConfiguration['inspect']>): boolean {
-	if (!inspect) {
-		return false;
-	}
-
-	return (
-		typeof inspect.globalValue !== 'undefined'
-		|| typeof inspect.workspaceValue !== 'undefined'
-		|| typeof inspect.workspaceFolderValue !== 'undefined'
-		|| typeof inspect.globalLanguageValue !== 'undefined'
-		|| typeof inspect.workspaceLanguageValue !== 'undefined'
-		|| typeof inspect.workspaceFolderLanguageValue !== 'undefined'
-		|| ((inspect.languageIds?.length ?? 0) > 0)
-	);
+	return getScopePriority(inspect) >= 0 || (inspect?.languageIds?.length ?? 0) > 0;
 }
 
 /**
