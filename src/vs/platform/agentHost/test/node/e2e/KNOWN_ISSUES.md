@@ -780,21 +780,6 @@ A client can request arbitrary file bytes from the Agent Host in base64 so binar
     --grep "per-turn changeset reports a file created"
   ```
 
-### `create_session` resolves a Claude model to the Copilot provider
-
-- Test: `server tool: create_session materializes a selected-model child session and starts its prompt`.
-- Scope: Claude.
-- Expected: passing a model advertised by the calling agent creates a child session for that model's provider.
-- Observed: Claude creates the child session with provider `copilotcli`. The selected model id is present in more than one provider's global model list, and the session tool does not carry a provider-qualified model selection.
-- Gate: `supportsProviderModelSessionCreation` in `serverToolsSuite.ts`.
-- Reproduce:
-
-  ```bash
-  AGENT_HOST_REPLAY_RECORD=1 ./scripts/test-integration.sh --run \
-    src/vs/platform/agentHost/test/node/e2e/providers/claudeAgentHostE2E.integrationTest.ts \
-    --grep "server tool: create_session materializes"
-  ```
-
 ### Claude current-session creation turns do not complete
 
 - Tests:
