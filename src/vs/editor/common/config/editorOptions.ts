@@ -6543,7 +6543,7 @@ export const EditorOptions = {
 	fastScrollSensitivity: register(new EditorFloatOption(
 		EditorOption.fastScrollSensitivity, 'fastScrollSensitivity',
 		5, x => (x <= 0 ? 5 : x),
-		{ markdownDescription: nls.localize('fastScrollSensitivity', "Scrolling speed multiplier when pressing `Alt`.") }
+		{ markdownDescription: nls.localize('fastScrollSensitivityModifier', "Scrolling speed multiplier when pressing `{0}`.", platform.isMacintosh ? 'Option' : 'Alt') }
 	)),
 	find: register(new EditorFind()),
 	fixedOverflowWidgets: register(new EditorBooleanOption(
