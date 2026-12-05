@@ -12,6 +12,9 @@ import { timeout } from '../../../../common/async.js';
 import { toDisposable } from '../../../../common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
+// Provided by the Playwright browser unit test runner.
+declare const __pressTabInTests: (() => Promise<void>) | undefined;
+
 suite('ListWidget', function () {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -102,17 +105,35 @@ suite('ListWidget', function () {
 		assert.strictEqual(document.activeElement, unchecked);
 	});
 
-	test('Tab honors positive tab order within the focused row', () => {
+	test('Tab from the list skips positive tab stops and falls back to native navigation', () => {
 		const ordinary = $('button', {}, 'Ordinary');
-		const later = $('button', { tabindex: 3 }, 'Later');
-		const first = $('button', { tabindex: 1 }, 'First');
-		const samePriority = $('button', { tabindex: 1 }, 'Same priority');
-		const list = createListWithRowControls(ordinary, later, first, samePriority);
-		tabFromList(list);
-		assert.strictEqual(document.activeElement, first);
-		first.setAttribute('disabled', '');
-		tabFromList(list);
-		assert.strictEqual(document.activeElement, samePriority);
+		const positive = $('button', { tabindex: 1 }, 'Positive');
+		const list = createListWithRowControls(positive, ordinary);
+
+		assert.strictEqual(tabFromList(list).defaultPrevented, true);
+		assert.strictEqual(document.activeElement, ordinary);
+
+		ordinary.remove();
+		assert.strictEqual(tabFromList(list).defaultPrevented, false);
+	});
+
+	test('successive native Tab presses move through and out of the list', async function () {
+		if (typeof __pressTabInTests !== 'function') {
+			return this.skip();
+		}
+
+		const ordinary = $('button', {}, 'Ordinary');
+		const positive = $('button', { tabindex: 1 }, 'Positive');
+		const later = $('input', { 'aria-label': 'Later' });
+		const list = createListWithRowControls(ordinary, positive, later);
+		const outside = $('input', { 'aria-label': 'After the list' });
+		list.getHTMLElement().after(outside);
+		list.domFocus();
+
+		for (const expected of [ordinary, later, outside]) {
+			await __pressTabInTests();
+			assert.strictEqual(document.activeElement, expected);
+		}
 	});
 
 	test('Enter on native row controls is left to the browser', () => {

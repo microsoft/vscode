@@ -261,6 +261,7 @@ async function runTestsInBrowser(testModules, browserType, browserChannel) {
 	});
 
 	const emitter = new events.EventEmitter();
+	await page.exposeFunction('__pressTabInTests', () => page.keyboard.press('Tab'));
 	await page.exposeFunction('mocha_report', (type, data1, data2) => {
 		emitter.emit(type, data1, data2);
 	});

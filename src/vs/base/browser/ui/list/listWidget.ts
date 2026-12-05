@@ -645,14 +645,15 @@ class DOMFocusController<T> implements IDisposable {
 		}
 
 		// eslint-disable-next-line no-restricted-syntax -- inspect focus candidates in the focused row
-		const focusCandidates = Array.from(focusedDomElement.querySelectorAll('[tabindex], a[href], area[href], button, input, select, textarea, iframe, summary, audio[controls], video[controls], [contenteditable]'))
-			.filter(candidate => isHTMLElement(candidate) || isSVGElement(candidate));
-		const tabOrder = (element: HTMLElement | SVGElement) => element.tabIndex > 0 ? element.tabIndex : Number.MAX_SAFE_INTEGER;
-		// Positive tabindex comes first; equal priorities keep DOM order.
-		focusCandidates.sort((a, b) => tabOrder(a) - tabOrder(b));
+		const focusCandidates = focusedDomElement.querySelectorAll('[tabindex], a[href], area[href], button, input, select, textarea, iframe, summary, audio[controls], video[controls], [contenteditable]');
 		const activeElement = getActiveElement();
 		for (const candidate of focusCandidates) {
-			if (candidate.hasAttribute('tabindex') && candidate.tabIndex < 0) {
+			if (!isHTMLElement(candidate) && !isSVGElement(candidate)) {
+				continue;
+			}
+
+			// Positive tab stops precede the zero-index list root. Redirecting back to one can trap Tab.
+			if (candidate.hasAttribute('tabindex') && candidate.tabIndex !== 0) {
 				continue;
 			}
 
