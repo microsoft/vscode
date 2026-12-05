@@ -349,7 +349,7 @@ suite('resolveCustomizationRefs - built-in skills', () => {
 	});
 
 
-	test('retains SDK plugin forwarding for cloud and other providers', async () => {
+	test('does not forward Copilot runtime plugins to other harnesses or cloud sessions', async () => {
 		const plugin = makePlugin(URI.file('/sdk/plugin'), { mcpServers: 1, copilotCliInstallation: { name: 'sdk', marketplace: 'example' } });
 		const results = [];
 		const targets = [
@@ -366,7 +366,7 @@ suite('resolveCustomizationRefs - built-in skills', () => {
 			);
 			results.push(refs.filter(ref => ref.uri === plugin.uri.toString()).map(ref => ref.uri));
 		}
-		assert.deepStrictEqual(results, targets.map(() => [plugin.uri.toString()]));
+		assert.deepStrictEqual(results, targets.map(() => []));
 	});
 
 	test('contributes image guidance only to remote Copilot sessions even without user customizations', async () => {
@@ -587,7 +587,7 @@ suite('resolveCustomizationRefs - built-in skills', () => {
 		assert.deepStrictEqual(refs, []);
 	});
 
-	test('keeps native agent picker metadata without re-forwarding Copilot-owned plugin content', async () => {
+	test('shows agents of Copilot runtime plugins only in Copilot sessions, without forwarding the plugins', async () => {
 		const pluginUri = URI.file('/plugins/native');
 		const plugin: IAgentPlugin = {
 			...makePlugin(pluginUri, { agents: 1, mcpServers: 1, enablement: ContributionEnablementState.EnabledProfile }),
@@ -611,30 +611,8 @@ suite('resolveCustomizationRefs - built-in skills', () => {
 			{ sessionType: SessionType.CopilotCLI, plugins: [], agents: ['agent-0'] },
 			{ sessionType: SessionType.AgentHostCopilot, plugins: [], agents: ['agent-0'] },
 			{ sessionType: 'remote-sandbox-copilot', plugins: [], agents: ['agent-0'] },
-			{ sessionType: 'remote-sandbox-claude', plugins: ['Plugin'], agents: ['agent-0'] },
+			{ sessionType: 'remote-sandbox-claude', plugins: [], agents: [] },
 		]);
-	});
-
-	test('preserves disabled runtime activation when forwarding native plugins to another provider', async () => {
-		const pluginUri = URI.file('/plugins/native-disabled');
-		const plugin: IAgentPlugin = {
-			...makePlugin(pluginUri, { agents: 1, mcpServers: 1, enablement: ContributionEnablementState.DisabledProfile }),
-			copilotCliInstallation: { name: 'native-disabled', marketplace: 'marketplace' },
-			discovery: 'harness',
-		};
-		const sources = makeLocalCustomizationSources(new Map());
-		const plugins = makeAgentPluginService([plugin], new Map([[pluginUri.toString(), true]]));
-		const refs = await resolveCustomizationRefs(
-			makeFileService(), sources, new FakeSyncProvider(), plugins, makeMcpService(),
-			makeConfigurationResolverService(), toBundlers(new FakeBundler()), 'remote-sandbox-claude', undefined,
-		);
-		const agents = await resolveLocalCustomAgents(
-			makeFileService(), sources, new FakeSyncProvider(), plugins, 'remote-sandbox-claude', undefined,
-		);
-		assert.deepStrictEqual({
-			enablement: refs.filter(ref => ref.uri === pluginUri.toString()).map(ref => ref.enablement),
-			agents,
-		}, { enablement: [globalEnablement(false)], agents: [] });
 	});
 
 	test('includes plugins that only contribute MCP servers', async () => {

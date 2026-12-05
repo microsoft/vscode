@@ -33697,7 +33697,7 @@ Use the attached image as context.
 			return created;
 		}
 
-		async function createMcpRoutingSession(connected = false, routingEnabled = true, serverEnabled = true, telemetryService?: ITelemetryService, serverName = 'docs') {
+		async function createMcpRoutingSession(connected = false, routingEnabled?: boolean, serverEnabled = true, telemetryService?: ITelemetryService, serverName = 'docs') {
 			const configuration = {
 				type: McpServerType.REMOTE,
 				url: 'https://docs.example.com/mcp',
@@ -33734,7 +33734,7 @@ Use the attached image as context.
 					}),
 				}),
 				rootValues: {
-					...(routingEnabled ? { [AgentHostMcpToolRoutingEnabledConfigKey]: true } : {}),
+					...(routingEnabled === undefined ? {} : { [AgentHostMcpToolRoutingEnabledConfigKey]: routingEnabled }),
 				},
 				configureMockSession: mock => {
 					mock.mcpListResult = { servers: [{ name: serverName, status: connected ? serverEnabled ? 'connected' : 'disabled' : 'stopped' }] };
@@ -33822,7 +33822,7 @@ Use the attached image as context.
 			});
 		});
 
-		test('cached MCP tools add a routing proxy that performs live discovery without executing cached tools', async () => {
+		test('cached MCP tools add a routing proxy by default that performs live discovery without executing cached tools', async () => {
 			const { session, runtime, mockSession, signals, storageService, configuration } = await createMcpRoutingSession();
 			const cache = new CopilotMcpToolRoutingCache(storageService, new NullLogService());
 			cache.store({ serverName: 'docs', configuration }, [{ name: 'stale_search', description: 'Search old documentation' }]);
@@ -35214,7 +35214,7 @@ Use the attached image as context.
 			});
 		});
 
-		test('cached MCP routing proxy is disabled by default', async () => {
+		test('cached MCP routing proxy is disabled when routing is off', async () => {
 			const { runtime, storageService, configuration } = await createMcpRoutingSession(false, false);
 			const cache = new CopilotMcpToolRoutingCache(storageService, new NullLogService());
 			cache.store({ serverName: 'docs', configuration }, [{ name: 'stale_search', description: 'Search old documentation' }]);

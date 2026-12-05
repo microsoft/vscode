@@ -50,8 +50,7 @@ export class IconPicker extends Disposable {
 			const grid = disposables.add(this.instantiationService.createInstance(WorkbenchIconSelectBox, {
 				icons: getPickableIcons(),
 				inputBoxStyles: defaultInputBoxStyles,
-				showIconInfo: true,
-				showResetButton: true,
+				showResetAction: true,
 			}));
 			picker.title = title;
 			picker.widget = grid.domNode;
