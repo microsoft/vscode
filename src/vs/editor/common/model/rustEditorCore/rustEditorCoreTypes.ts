@@ -24,6 +24,50 @@ export interface RustEditorCore {
 	createViewModelLines?<T extends RustInjectedText>(textBuffer: RustTextBuffer, settings: RustViewLinesSettings, versionId: number, lineBreaks: readonly (RustViewLineBreaks<T> | null)[]): RustViewModelLines<T>;
 	/** An empty tree-sitter token store over a document of `valueLength` code units; absent from builds without it. */
 	createTreeSitterTokenStore?(valueLength: number): RustTreeSitterTokenStore;
+	/** A view's vertical layout (`LinesLayout`); absent from builds without it. */
+	createLinesLayout?(lineCount: number, defaultLineHeight: number, paddingTop: number, paddingBottom: number, customLineHeights: readonly RustCustomLineHeight[]): RustLinesLayout;
+}
+
+export interface RustCustomLineHeight {
+	readonly decorationId: number;
+	readonly startLineNumber: number;
+	readonly endLineNumber: number;
+	readonly lineHeight: number;
+}
+
+/** `LinesLayout` with numeric whitespace and decoration ids; whitespace changes apply on `commitWhitespaceChanges`. */
+export interface RustLinesLayout {
+	/** The letter VS Code's whitespace ids of this layout start with. */
+	readonly whitespaceIdPrefix: string;
+	/** Changes exactly when `getCustomLineHeights` does. */
+	readonly customLineHeightsGeneration: number;
+	setDefaultLineHeight(lineHeight: number): void;
+	setPadding(paddingTop: number, paddingBottom: number): void;
+	onFlushed(lineCount: number, customLineHeights: readonly RustCustomLineHeight[]): void;
+	insertOrChangeCustomLineHeight(decorationId: number, startLineNumber: number, endLineNumber: number, lineHeight: number): void;
+	removeCustomLineHeight(decorationId: number): void;
+	insertWhitespace(afterLineNumber: number, ordinal: number, heightInPx: number, minWidth: number): number;
+	changeOneWhitespace(id: number, newAfterLineNumber: number, newHeight: number): void;
+	removeWhitespace(id: number): void;
+	commitWhitespaceChanges(): void;
+	onLinesDeleted(fromLineNumber: number, toLineNumber: number): void;
+	onLinesInserted(fromLineNumber: number, toLineNumber: number): void;
+	getLinesTotalHeight(): number;
+	getWhitespaceAccumulatedHeightBeforeLineNumber(lineNumber: number): number;
+	getVerticalOffsetForLineNumber(lineNumber: number, includeViewZones?: boolean): number;
+	getVerticalOffsetAfterLineNumber(lineNumber: number, includeViewZones?: boolean): number;
+	getLineHeightForLineNumber(lineNumber: number): number;
+	getCustomLineHeights(): { lineNumber: number; height: number }[];
+	getWhitespaceMinWidth(): number;
+	isAfterLines(verticalOffset: number): boolean;
+	isInTopPadding(verticalOffset: number): boolean;
+	isInBottomPadding(verticalOffset: number): boolean;
+	getLineNumberAtOrAfterVerticalOffset(verticalOffset: number): number;
+	getLinesViewportData(verticalOffset1: number, verticalOffset2: number): { readonly bigNumbersDelta: number; readonly startLineNumber: number; readonly endLineNumber: number; readonly relativeVerticalOffset: number[]; readonly centeredLineNumber: number; readonly completelyVisibleStartLineNumber: number; readonly completelyVisibleEndLineNumber: number; readonly lineHeight: number };
+	getWhitespaceAtVerticalOffset(verticalOffset: number): { readonly id: number; readonly afterLineNumber: number; readonly verticalOffset: number; readonly height: number } | null;
+	getWhitespaceViewportData(verticalOffset1: number, verticalOffset2: number): { readonly id: number; readonly afterLineNumber: number; readonly verticalOffset: number; readonly height: number }[];
+	getWhitespaces(): { readonly id: number; readonly afterLineNumber: number; readonly ordinal: number; readonly height: number; readonly minWidth: number }[];
+	dispose(): void;
 }
 
 /** What indent guides read of a model besides its text. */

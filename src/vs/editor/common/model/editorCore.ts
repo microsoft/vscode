@@ -17,6 +17,8 @@ import { DecorationsTrees, IDecorationsTrees } from './decorationsTrees.js';
 import { PieceTreeTextBuffer } from './pieceTreeTextBuffer/pieceTreeTextBuffer.js';
 import { PieceTreeTextBufferBuilder } from './pieceTreeTextBuffer/pieceTreeTextBufferBuilder.js';
 import { ITokenStore, TokenStore } from './tokens/treeSitter/tokenStore.js';
+import { CustomLineHeightData } from '../viewLayout/lineHeights.js';
+import { ILinesLayout, LinesLayout } from '../viewLayout/linesLayout.js';
 
 /**
  * The data structures behind text models and view models: VS Code's own, or the
@@ -35,6 +37,8 @@ export interface IEditorCore {
 	createViewModelLines?(editorId: number, model: ITextModel, domLineBreaksComputerFactory: ILineBreaksComputerFactory, monospaceLineBreaksComputerFactory: ILineBreaksComputerFactory, fontInfo: FontInfo, tabSize: number, wrappingStrategy: 'simple' | 'advanced', wrappingColumn: number, wrappingIndent: WrappingIndent, wordBreak: 'normal' | 'keepAll', wrapOnEscapedLineFeeds: boolean, useTwoCellFullwidthCharacters: boolean): IViewModelLines;
 	/** Tree-sitter tokens of `textModel`; without it, VS Code's own store holds them. */
 	createTreeSitterTokenStore?(textModel: ITextModel): ITokenStore;
+	/** A view's vertical layout; without it, VS Code's own lays out the lines. */
+	createLinesLayout?(lineCount: number, defaultLineHeight: number, paddingTop: number, paddingBottom: number, customLineHeightData: CustomLineHeightData[]): ILinesLayout;
 }
 
 export const typeScriptEditorCore: IEditorCore = {
@@ -53,6 +57,15 @@ export const typeScriptEditorCore: IEditorCore = {
  */
 export function createTreeSitterTokenStore(textModel: ITextModel): ITokenStore {
 	return getEditorCore().createTreeSitterTokenStore?.(textModel) ?? new TokenStore(textModel);
+}
+
+/**
+ * A view's vertical layout from the active core. A layout keeps its core when the core changes: it holds no
+ * text, and its whitespace ids are its own.
+ */
+export function createLinesLayout(lineCount: number, defaultLineHeight: number, paddingTop: number, paddingBottom: number, customLineHeightData: CustomLineHeightData[]): ILinesLayout {
+	return getEditorCore().createLinesLayout?.(lineCount, defaultLineHeight, paddingTop, paddingBottom, customLineHeightData)
+		?? new LinesLayout(lineCount, defaultLineHeight, paddingTop, paddingBottom, customLineHeightData);
 }
 
 /**

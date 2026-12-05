@@ -27,10 +27,12 @@ import { loadRustEditorCore } from '../../../common/model/rustEditorCore/rustEdi
 import { RustTextBuffer } from '../../../common/model/rustEditorCore/rustTextBuffer.js';
 import { TextModel } from '../../../common/model/textModel.js';
 import { ITokenStore, LeafNode, ListNode, TokenQuality, TokenStore, TokenUpdate } from '../../../common/model/tokens/treeSitter/tokenStore.js';
+import { CustomLineHeightData } from '../../../common/viewLayout/lineHeights.js';
+import { ILinesLayout, LinesLayout } from '../../../common/viewLayout/linesLayout.js';
 import { HorizontalGuidesState } from '../../../common/textModelGuides.js';
 import { IViewLineTokens, TokenArray, TokenInfo } from '../../../common/tokens/lineTokens.js';
 import { SparseMultilineTokens } from '../../../common/tokens/sparseMultilineTokens.js';
-import { ViewLineData } from '../../../common/viewModel.js';
+import { IViewWhitespaceViewportData, ViewLineData } from '../../../common/viewModel.js';
 import { InlineDecoration } from '../../../common/viewModel/inlineDecorations.js';
 import { MonospaceLineBreaksComputerFactory } from '../../../common/viewModel/monospaceLineBreaksComputer.js';
 import { ViewModel } from '../../../common/viewModel/viewModelImpl.js';
@@ -658,6 +660,108 @@ suite('Rust editor core', () => {
 				copy.dispose();
 			} finally {
 				stores.forEach(store => store.dispose());
+			}
+		}
+	});
+
+	test('lines layouts match VS Code\'s through random view zones, line heights and line changes', () => {
+		for (let seed = 1; seed <= 40; seed++) {
+			const random = createRandom(seed);
+			let lineCount = 1 + random.int(40);
+			const lineHeights = () => Array.from({ length: random.int(4) }, () => {
+				const start = 1 + random.int(lineCount);
+				return new CustomLineHeightData(`d${random.int(6)}`, start, Math.min(lineCount, start + random.int(3)), 10 + random.int(30));
+			});
+			const initialHeights = lineHeights();
+			const expected = new LinesLayout(lineCount, 19, 3, 7, initialHeights);
+			const actual = core!.createLinesLayout!(lineCount, 19, 3, 7, initialHeights);
+			// Each layout's whitespace ids, in the order they were given.
+			const ids: [string, string][] = [];
+			const toExpectedId = new Map<string, string>();
+			const whitespaces = (layout: ILinesLayout, mapIds: boolean) => layout.getWhitespaces().map(w => ({ id: mapIds ? toExpectedId.get(w.id) : w.id, afterLineNumber: w.afterLineNumber, height: w.height }));
+			const viewport = (data: IViewWhitespaceViewportData | null, mapIds: boolean) => data && { ...data, id: mapIds ? toExpectedId.get(data.id) : data.id };
+			try {
+				for (let step = 0; step < 80; step++) {
+					const at = `seed ${seed}, step ${step}`;
+					switch (random.int(7)) {
+						case 0: {
+							const afterLineNumber = random.int(lineCount + 1), ordinal = random.int(3), height = random.int(50), minWidth = random.int(200);
+							let pair: [string, string] = ['', ''];
+							for (const [i, layout] of [expected, actual].entries()) {
+								layout.changeWhitespace(accessor => pair[i] = accessor.insertWhitespace(afterLineNumber, ordinal, height, minWidth));
+							}
+							ids.push(pair);
+							toExpectedId.set(pair[1], pair[0]);
+							pair = ['', ''];
+							break;
+						}
+						case 1: {
+							if (ids.length) {
+								const index = random.int(ids.length), afterLineNumber = random.int(lineCount + 1), height = random.int(50), remove = random.chance(0.4);
+								for (const [i, layout] of [expected, actual].entries()) {
+									layout.changeWhitespace(accessor => remove ? accessor.removeWhitespace(ids[index][i]) : accessor.changeOneWhitespace(ids[index][i], afterLineNumber, height));
+								}
+							}
+							break;
+						}
+						case 2: {
+							const decorationId = `d${random.int(6)}`, start = 1 + random.int(lineCount), end = Math.min(lineCount, start + random.int(3)), height = 10 + random.int(30), remove = random.chance(0.3);
+							for (const layout of [expected, actual]) {
+								layout.changeLineHeights(accessor => remove ? accessor.removeCustomLineHeight(decorationId) : accessor.insertOrChangeCustomLineHeight(decorationId, start, end, height));
+							}
+							break;
+						}
+						case 3: {
+							const from = 1 + random.int(lineCount + 1), count = 1 + random.int(5);
+							lineCount += count;
+							[expected, actual].forEach(layout => layout.onLinesInserted(from, from + count - 1));
+							break;
+						}
+						case 4: {
+							if (lineCount > 1) {
+								const from = 1 + random.int(lineCount), to = Math.min(lineCount, from + random.int(4));
+								lineCount -= to - from + 1;
+								[expected, actual].forEach(layout => layout.onLinesDeleted(from, to));
+							}
+							break;
+						}
+						case 5: {
+							const lineHeight = 12 + random.int(20), top = random.int(20), bottom = random.int(20);
+							[expected, actual].forEach(layout => { layout.setDefaultLineHeight(lineHeight); layout.setPadding(top, bottom); });
+							break;
+						}
+						default: {
+							if (random.chance(0.2)) {
+								lineCount = 1 + random.int(40);
+								const heights = lineHeights();
+								[expected, actual].forEach(layout => layout.onFlushed(lineCount, heights));
+							}
+						}
+					}
+					const totalHeight = expected.getLinesTotalHeight();
+					assert.strictEqual(actual.getLinesTotalHeight(), totalHeight, at);
+					assert.deepStrictEqual(whitespaces(actual, true), whitespaces(expected, false), at);
+					assert.deepStrictEqual(actual.getCustomLineHeights(), expected.getCustomLineHeights(), at);
+					assert.strictEqual(actual.getWhitespaceMinWidth(), expected.getWhitespaceMinWidth(), at);
+					const top = random.int(totalHeight + 30) - 10;
+					const bottom = top + random.int(200);
+					assert.deepStrictEqual(actual.getLinesViewportData(top, bottom), expected.getLinesViewportData(top, bottom), at);
+					assert.deepStrictEqual(actual.getWhitespaceViewportData(top, bottom).map(w => viewport(w, true)), expected.getWhitespaceViewportData(top, bottom).map(w => viewport(w, false)), at);
+					assert.deepStrictEqual(viewport(actual.getWhitespaceAtVerticalOffset(top), true), viewport(expected.getWhitespaceAtVerticalOffset(top), false), at);
+					assert.strictEqual(actual.getLineNumberAtOrAfterVerticalOffset(top), expected.getLineNumberAtOrAfterVerticalOffset(top), at);
+					assert.deepStrictEqual([actual.isAfterLines(top), actual.isInTopPadding(top), actual.isInBottomPadding(top)], [expected.isAfterLines(top), expected.isInTopPadding(top), expected.isInBottomPadding(top)], at);
+					const lineNumber = 1 + random.int(lineCount);
+					const includeViewZones = random.chance(0.5);
+					assert.deepStrictEqual(
+						[actual.getVerticalOffsetForLineNumber(lineNumber, includeViewZones), actual.getVerticalOffsetAfterLineNumber(lineNumber, includeViewZones), actual.getLineHeightForLineNumber(lineNumber), actual.getWhitespaceAccumulatedHeightBeforeLineNumber(lineNumber)],
+						[expected.getVerticalOffsetForLineNumber(lineNumber, includeViewZones), expected.getVerticalOffsetAfterLineNumber(lineNumber, includeViewZones), expected.getLineHeightForLineNumber(lineNumber), expected.getWhitespaceAccumulatedHeightBeforeLineNumber(lineNumber)],
+						at,
+					);
+				}
+				// The same array until the heights change, as VS Code's.
+				assert.strictEqual(actual.getCustomLineHeights(), actual.getCustomLineHeights());
+			} finally {
+				actual.dispose?.();
 			}
 		}
 	});
