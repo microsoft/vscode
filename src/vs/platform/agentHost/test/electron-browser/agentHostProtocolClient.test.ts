@@ -90,6 +90,8 @@ const SYNC_LOCAL_SETTING = 'test.agentHostProtocolClient.syncLocal';
 const SYNC_LOCAL_CONFIG_KEY = 'testSyncLocal';
 const SYNC_AMBIENT_SETTING = 'test.agentHostProtocolClient.syncAmbient';
 const SYNC_AMBIENT_CONFIG_KEY = 'testSyncAmbient';
+const SYNC_CONFIGURED_ONLY_SETTING = 'test.agentHostProtocolClient.syncConfiguredOnly';
+const SYNC_CONFIGURED_ONLY_CONFIG_KEY = 'testSyncConfiguredOnly';
 
 const syncTestConfigurationNode = {
 	id: 'testAgentHostProtocolClientSync',
@@ -116,6 +118,11 @@ const syncTestConfigurationNode = {
 			type: 'boolean' as const,
 			default: true,
 			agentHost: { key: SYNC_AMBIENT_CONFIG_KEY, scope: AgentHostConfigurationSyncScope.Ambient },
+		},
+		[SYNC_CONFIGURED_ONLY_SETTING]: {
+			type: 'boolean' as const,
+			default: false,
+			agentHost: { key: SYNC_CONFIGURED_ONLY_CONFIG_KEY, configuredOnly: true },
 		},
 	},
 };
@@ -4103,6 +4110,25 @@ suite('AgentHostProtocolClient', () => {
 		await connectClient(client, transport);
 
 		assert.deepStrictEqual(getDynamicAutoTiersUpdates(transport.sentMessages), [true]);
+	});
+
+	test('leaves a `configuredOnly` setting this window does not set out of the connect patch, and clears one it removes', async () => {
+		const configurationService = new TestConfigurationService();
+		const { client, transport } = createClient(undefined, undefined, undefined, undefined, configurationService);
+		const sent = () => findOptionalRootConfigValue(transport.sentMessages, SYNC_CONFIGURED_ONLY_CONFIG_KEY);
+		await connectClient(client, transport);
+		// Another window on the same host may have set it, as Next Action Prediction's opt-in: connecting without it keeps it.
+		const onConnect = sent();
+
+		const changes: RootConfigValue[] = [];
+		for (const value of [true, undefined]) {
+			transport.sentMessages.length = 0;
+			await configurationService.setUserConfiguration(SYNC_CONFIGURED_ONLY_SETTING, value);
+			fireConfigurationChange(configurationService, SYNC_CONFIGURED_ONLY_SETTING);
+			changes.push(sent());
+		}
+
+		assert.deepStrictEqual({ onConnect, changes }, { onConnect: undefined, changes: [{ value: true }, {}] });
 	});
 
 	test('ignores configuration changes from layers excluded by global mirroring', async () => {

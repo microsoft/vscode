@@ -74,8 +74,9 @@ export interface IAgentHostConfigurationSync {
 	readonly scope?: AgentHostConfigurationSyncScope;
 
 	/**
-	 * Mirrors a non-null value explicitly set in a global layer as `{ value }`; null or unset sends `{}`.
-	 * {@link transform} maps the value inside; {@link derivedKeys} get the object.
+	 * Mirrors a non-null value explicitly set in a global layer as `{ value }`, and a change to null or unset as `{}`.
+	 * On connect an unset value isn't sent, so a window that doesn't set it never clears the value another window on
+	 * the same host set. {@link transform} maps the value inside. {@link derivedKeys} get the object.
 	 */
 	readonly configuredOnly?: boolean;
 }

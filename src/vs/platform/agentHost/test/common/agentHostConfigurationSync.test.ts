@@ -247,16 +247,19 @@ suite('AgentHostConfigurationSync', () => {
 		});
 	});
 
-	test('mirrors only a value set in a global layer, as an object, and an empty one in its place', () => {
-		const resolve = (inspected: IConfigurationValue<unknown>) =>
-			resolveAgentHostConfigurationSyncPatch(createConfigurationService({ [CONFIGURED_ONLY_SETTING]: inspected }), AgentHostConfigurationSyncTarget.Local).configuredOnlyValue;
+	test('mirrors only a value set in a global layer, as an object, and leaves an unset one out of the connect patch', () => {
+		const resolve = (inspected: IConfigurationValue<unknown>) => {
+			const patch = resolveAgentHostConfigurationSyncPatch(createConfigurationService({ [CONFIGURED_ONLY_SETTING]: inspected }), AgentHostConfigurationSyncTarget.Local);
+			return Object.hasOwn(patch, 'configuredOnlyValue') ? patch.configuredOnlyValue : 'absent';
+		};
 
 		assert.deepStrictEqual([
 			resolve({ defaultValue: 20, userValue: 30 }),
 			resolve({ defaultValue: 20, applicationValue: 10, workspaceValue: 40 }),
-			// Neither the default nor a workspace value is the user's global choice: an empty object clears the host's.
+			// Neither the default nor a workspace value is the user's global choice. Another window on the host may have
+			// set one, so a window that connects without it keeps the host's.
 			resolve({ defaultValue: 20, workspaceValue: 40 }),
-		], [{ value: 60 }, { value: 20 }, {}]);
+		], [{ value: 60 }, { value: 20 }, 'absent']);
 	});
 
 	test('writes derived keys alongside the mirrored key', () => {

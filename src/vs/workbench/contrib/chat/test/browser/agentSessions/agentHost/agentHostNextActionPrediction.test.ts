@@ -60,14 +60,14 @@ suite('AgentHostNextActionPrediction', () => {
 		}, { visible: undefined, type: 'boolean', default: false, scope: ConfigurationScope.APPLICATION, included: false, tags: ['experimental', 'advanced'] });
 	});
 
-	test('mirrors explicit enablement to the agent host', () => {
+	test('mirrors explicit enablement to the agent host, and leaves an unset one to the other windows on connect', () => {
 		const patch = (values: Record<string, IConfigurationValue<unknown>>) => resolveAgentHostConfigurationSyncPatch({ inspect: <T>(key: string) => (values[key] ?? {}) as IConfigurationValue<T>, getConfigurationData: () => null } as IConfigurationService, AgentHostConfigurationSyncTarget.Local);
 		const unset = patch({});
 		assert.deepStrictEqual(
-			[unset[AgentHostNextActionPredictionEnabledConfigKey], unset[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey], unset[AgentHostNextActionPredictionHarnessApplySteersConfigKey]],
-			[{}, {}, {}]);
+			[AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey].map(key => Object.hasOwn(unset, key)),
+			[false, false, false]);
 		const enabled = [true, false, null].map(userValue => patch({ [NextActionPredictionEnabledSettingId]: { value: userValue, userValue } })[AgentHostNextActionPredictionEnabledConfigKey]);
-		assert.deepStrictEqual(enabled, [{ value: true }, { value: false }, {}]);
+		assert.deepStrictEqual(enabled, [{ value: true }, { value: false }, undefined]);
 	});
 
 	suite('snapshot → nap-seams shapes', () => {

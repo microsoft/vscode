@@ -10,6 +10,7 @@ import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as Conf
 import { Registry } from '../../registry/common/platform.js';
 import { AgentHostResourceIdentity, LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from './agentHostResourceService.js';
 import { AgentMergeSettingId } from './agentMerge.js';
+import type { IAgentHostConfiguredValue } from './agentHostSchema.js';
 
 function getRegistry(): IConfigurationRegistry {
 	return Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
@@ -200,8 +201,10 @@ export function resolveAgentHostConfigurationSyncPatch(configurationService: ICo
 		const value = resolveAgentHostConfigurationSyncValue(configurationService, entry);
 		// A setting with no value in any global layer and no registered default has
 		// nothing to mirror; leave the key absent so a previously stored host value
-		// is preserved rather than clobbered with `undefined`.
-		if (value !== undefined) {
+		// is preserved rather than clobbered with `undefined`. The same goes for a
+		// `configuredOnly` setting this window doesn't set, since another window on
+		// the same host may have set it. A change in this window still clears it.
+		if (value !== undefined && !(entry.sync.configuredOnly && (value as IAgentHostConfiguredValue<unknown>).value === undefined)) {
 			addAgentHostConfigurationSyncValue(patch, entry, value);
 		}
 	}
