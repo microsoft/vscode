@@ -31149,6 +31149,54 @@ suite('CopilotAgent', () => {
 				model: { id: COPILOT_HYDRA_FUSION_MODEL_ID },
 			});
 		});
+
+		test('a follow-up on the model restored with the history after a restart keeps its configuration', async () => {
+			const sessionId = 'restored-model-configuration';
+			const session = AgentSession.uri('copilotcli', sessionId);
+			const chat = defaultChatUri(session);
+			const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/restored-model-configuration-`);
+			const selected: ModelSelection = { id: 'model-a', config: { thinkingLevel: 'high' } };
+			const changed: ModelSelection = { id: 'model-a', config: { thinkingLevel: 'low' } };
+			const sessionDataService = disposables.add(new TestSessionDataService());
+			const database = disposables.add(sessionDataService.openDatabase(session)).object;
+			await database.setMetadata('copilot.model', JSON.stringify(selected));
+			const runtime = new MockCopilotSession(sessionId);
+			runtime.historyEvents.push(...toSessionEvents([
+				{ type: 'session.start', data: { selectedModel: 'model-a' } },
+				{ type: 'user.message', data: { content: 'First' } },
+				{ type: 'session.model_change', data: { newModel: 'model-b' } },
+				{ type: 'user.message', data: { content: 'Second' } },
+				{ type: 'session.model_change', data: { newModel: 'model-a' } },
+				{ type: 'user.message', data: { content: 'Third' } },
+			]));
+			const client = new TestCopilotClient([sdkSession(sessionId, workingDirectory)], [{ id: 'model-a', name: 'Model A' }]);
+			client.resumeSession = async () => runtime as unknown as CopilotSession;
+			const agent = createTestAgent(disposables, { copilotClient: client, useRealResumePath: true, sessionDataService });
+			afterTest(async () => {
+				await fs.rm(workingDirectory, { recursive: true, force: true });
+				await disposeAgent(agent);
+			});
+			await agent.authenticate('https://api.github.com', 'token');
+			await waitForState(agent.models, models => models.length > 0);
+			const context = exactChatContext(session, chat, session);
+			await agent.materializeChat(chat, context, JSON.stringify({ sdkSessionId: sessionId }));
+			const readModels = async () => (await agent.chats.getMessages(chat, context)).map(turn => turn.message.model);
+
+			const restored = await readModels();
+			await agent.chats.changeModel(chat, restored.at(-1)!, context);
+			const stored = JSON.parse(await database.getMetadata('copilot.model') ?? 'null');
+			await agent.chats.changeModel(chat, changed, context);
+			// A rewritten history is read again, now with the changed configuration.
+			runtime.emit({ id: 'compaction', timestamp: '2025-01-01T00:00:00.000Z', parentId: null, type: 'session.compaction_complete', data: { success: true } } as SessionEventPayload<'session.compaction_complete'>);
+			const reread = await readModels();
+
+			assert.deepStrictEqual({ restored, stored, efforts: runtime.setModelCalls.map(([, options]) => options?.reasoningEffort), reread }, {
+				restored: [selected, { id: 'model-b' }, selected],
+				stored: selected,
+				efforts: ['high', 'low'],
+				reread: [changed, { id: 'model-b' }, changed],
+			});
+		});
 	});
 
 	// The chat-addressed surface ({@link IAgent.chats}) is a thin adapter over

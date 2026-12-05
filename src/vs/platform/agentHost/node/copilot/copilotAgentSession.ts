@@ -8846,9 +8846,7 @@ export class CopilotAgentSession extends Disposable {
 				workingDirectory: this._workingDirectory,
 				clientToolNames: this._clientToolNames,
 				resolveSkill: (name, origin) => this._mcpCustomizations.skillForInvocation(name, origin),
-				model: this._launchPlan.kind === 'create'
-					? this._launchPlan.model
-					: this._launchPlan.fallback.model,
+				model: this._requestedModel,
 				...(this._detectInterruptedTurnOnRestore ? {
 					interruptedTurnError: {
 						errorType: 'executionInterrupted',
