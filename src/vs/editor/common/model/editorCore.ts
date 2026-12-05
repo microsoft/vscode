@@ -6,7 +6,7 @@
 import { onUnexpectedError } from '../../../base/common/errors.js';
 import { IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { ILanguageIdCodec } from '../languages.js';
-import { ITextBuffer, ITextBufferBuilder } from '../model.js';
+import { DefaultEndOfLine, ITextBuffer, ITextBufferBuilder } from '../model.js';
 import { ILineBreaksComputerFactory } from '../modelLineProjectionData.js';
 import { ContiguousTokensStore, IContiguousTokensStore } from '../tokens/contiguousTokensStore.js';
 import { ISparseTokensStore, SparseTokensStore } from '../tokens/sparseTokensStore.js';
@@ -76,4 +76,26 @@ export function registerEditorCoreUser(user: IEditorCoreUser): IDisposable {
 
 export function createTextBufferBuilder(): ITextBufferBuilder {
 	return activeEditorCore.createTextBufferBuilder();
+}
+
+/**
+ * A buffer of `core` holding exactly `textBuffer`'s text, BOM and EOL.
+ */
+export function convertTextBuffer(textBuffer: ITextBuffer, core: IEditorCore, defaultEOL: DefaultEndOfLine): { textBuffer: ITextBuffer; disposable: IDisposable } {
+	const builder = core.createTextBufferBuilder();
+	const snapshot = textBuffer.createSnapshot(true);
+	let chunk: string | null;
+	while ((chunk = snapshot.read()) !== null) {
+		builder.acceptChunk(chunk);
+	}
+	const result = builder.finish().create(defaultEOL);
+	const eol = textBuffer.getEOL();
+	if (result.textBuffer.getEOL() !== eol) {
+		// Text without line breaks takes the default EOL instead.
+		result.textBuffer.setEOL(eol as '\r\n' | '\n');
+	}
+	if (!textBuffer.mightContainUnusualLineTerminators()) {
+		result.textBuffer.resetMightContainUnusualLineTerminators();
+	}
+	return result;
 }

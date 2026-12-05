@@ -11,6 +11,7 @@ import { LineRange } from '../../core/ranges/lineRange.js';
 import { StandardTokenType } from '../../encodedTokenAttributes.js';
 import { ILanguageIdCodec } from '../../languages.js';
 import { IAttachedView } from '../../model.js';
+import { IEditorCore } from '../editorCore.js';
 import { TextModel } from '../textModel.js';
 import { IModelContentChangedEvent, IModelTokensChangedEvent, IModelFontTokensChangedEvent } from '../../textModelEvents.js';
 import { BackgroundTokenizationState } from '../../tokenizationTextModelPart.js';
@@ -161,6 +162,9 @@ export abstract class AbstractSyntaxTokenBackend extends Disposable {
 	}
 
 	public abstract todo_resetTokenization(fireTokenChangeEvent?: boolean): void;
+
+	/** Move the backend's token stores to `core`'s data structures, keeping their tokens. */
+	public switchEditorCore(_core: IEditorCore): void { }
 
 	public abstract handleDidChangeAttached(): void;
 

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as arrays from '../../../base/common/arrays.js';
+import { IDisposable } from '../../../base/common/lifecycle.js';
 import { Position } from '../core/position.js';
 import { IRange } from '../core/range.js';
 import { ContiguousTokensEditing, EMPTY_LINE_TOKENS, toUint32Array } from './contiguousTokensEditing.js';
@@ -16,7 +17,7 @@ import { ContiguousMultilineTokens } from './contiguousMultilineTokens.js';
 /**
  * A text model's syntax tokens: one packed token array per line.
  */
-export interface IContiguousTokensStore {
+export interface IContiguousTokensStore extends IDisposable {
 	readonly hasTokens: boolean;
 	flush(): void;
 	getTokens(topLevelLanguageId: string, lineIndex: number, lineText: string): LineTokens;
@@ -24,6 +25,8 @@ export interface IContiguousTokensStore {
 	setTokens(topLevelLanguageId: string, lineIndex: number, lineTextLength: number, tokens: Uint32Array | ArrayBuffer | null, checkEquality: boolean): boolean;
 	acceptEdit(range: IRange, eolCount: number, firstLineLength: number): void;
 	setMultilineTokens(tokens: ContiguousMultilineTokens[], textModel: ITextModel): { changes: { fromLineNumber: number; toLineNumber: number }[] };
+	/** The tokens set for a line, or `null` when it has none. */
+	getRawLineTokens(lineIndex: number): Uint32Array | ArrayBuffer | null;
 }
 
 /**
@@ -45,8 +48,14 @@ export class ContiguousTokensStore implements IContiguousTokensStore {
 		this._len = 0;
 	}
 
+	public dispose(): void { }
+
 	get hasTokens(): boolean {
 		return this._lineTokens.length > 0;
+	}
+
+	public getRawLineTokens(lineIndex: number): Uint32Array | ArrayBuffer | null {
+		return lineIndex < this._len ? (this._lineTokens[lineIndex] ?? null) : null;
 	}
 
 	public getTokens(topLevelLanguageId: string, lineIndex: number, lineText: string): LineTokens {

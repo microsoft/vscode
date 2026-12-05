@@ -6,6 +6,7 @@
 import { CharCode } from '../../../../base/common/charCode.js';
 import { BugIndicatingError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
+import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { countEOL } from '../../core/misc/eolCounter.js';
 import { IPosition, Position } from '../../core/position.js';
 import { Range } from '../../core/range.js';
@@ -24,14 +25,14 @@ import { ITokenizationTextModelPart } from '../../tokenizationTextModelPart.js';
 import { LineTokens } from '../../tokens/lineTokens.js';
 import { SparseMultilineTokens } from '../../tokens/sparseMultilineTokens.js';
 import { ISparseTokensStore } from '../../tokens/sparseTokensStore.js';
-import { getEditorCore } from '../editorCore.js';
+import { getEditorCore, IEditorCore } from '../editorCore.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { TokenizerSyntaxTokenBackend } from './tokenizerSyntaxTokenBackend.js';
 import { ITreeSitterLibraryService } from '../../services/treeSitter/treeSitterLibraryService.js';
 import { derived, IObservable, ISettableObservable, observableValue } from '../../../../base/common/observable.js';
 
 export class TokenizationTextModelPart extends TextModelPart implements ITokenizationTextModelPart {
-	private readonly _semanticTokens: ISparseTokensStore;
+	private _semanticTokens: ISparseTokensStore;
 
 	private readonly _onDidChangeLanguage: Emitter<IModelLanguageChangedEvent>;
 	public readonly onDidChangeLanguage: Event<IModelLanguageChangedEvent>;
@@ -108,6 +109,7 @@ export class TokenizationTextModelPart extends TextModelPart implements ITokeniz
 		});
 
 		this._semanticTokens = getEditorCore().createSparseTokensStore(this._languageService.languageIdCodec);
+		this._register(toDisposable(() => this._semanticTokens.dispose()));
 		this._onDidChangeLanguage = this._register(new Emitter<IModelLanguageChangedEvent>());
 		this.onDidChangeLanguage = this._onDidChangeLanguage.event;
 		this._onDidChangeLanguageConfiguration = this._register(new Emitter<IModelLanguageConfigurationChangedEvent>());
@@ -154,6 +156,15 @@ export class TokenizationTextModelPart extends TextModelPart implements ITokeniz
 
 	public handleDidChangeAttached(): void {
 		this.tokens.get().handleDidChangeAttached();
+	}
+
+	/** Move the syntax and semantic token stores to `core`'s data structures, keeping their tokens. */
+	public switchEditorCore(core: IEditorCore): void {
+		const semanticTokens = core.createSparseTokensStore(this._languageService.languageIdCodec);
+		semanticTokens.set(this._semanticTokens.getPieces(), this._semanticTokens.isComplete());
+		this._semanticTokens.dispose();
+		this._semanticTokens = semanticTokens;
+		this.tokens.get().switchEditorCore(core);
 	}
 
 	/**

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IDisposable } from '../../../base/common/lifecycle.js';
 import { Range } from '../core/range.js';
 import * as model from '../model.js';
 import { IntervalNode, IntervalTree, recomputeMaxEnd } from './intervalTree.js';
@@ -29,7 +30,7 @@ export interface IDecorationsTreesHost {
  * A text model's decorations, kept in three interval trees: decorations shown in the overview
  * ruler, those that are not, and those with injected text.
  */
-export interface IDecorationsTrees {
+export interface IDecorationsTrees extends IDisposable {
 	ensureAllNodesHaveRanges(host: IDecorationsTreesHost): void;
 	getAllInInterval(host: IDecorationsTreesHost, start: number, end: number, filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, onlyMarginDecorations: boolean): model.IModelDecoration[];
 	getInjectedTextInInterval(host: IDecorationsTreesHost, start: number, end: number, filterOwnerId: number): model.IModelDecoration[];
@@ -72,6 +73,8 @@ export class DecorationsTrees implements IDecorationsTrees {
 		this._decorationsTree1 = new IntervalTree();
 		this._injectedTextDecorationsTree = new IntervalTree();
 	}
+
+	public dispose(): void { }
 
 	public ensureAllNodesHaveRanges(host: IDecorationsTreesHost): void {
 		this.getAll(host, 0, false, false, false, false);

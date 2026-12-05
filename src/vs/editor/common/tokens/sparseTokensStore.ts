@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as arrays from '../../../base/common/arrays.js';
+import { IDisposable } from '../../../base/common/lifecycle.js';
 import { IRange, Range } from '../core/range.js';
 import { LineTokens } from './lineTokens.js';
 import { SparseMultilineTokens } from './sparseMultilineTokens.js';
@@ -14,7 +15,7 @@ import { ITextModel } from '../model.js';
 /**
  * A text model's semantic tokens, layered over its syntax tokens.
  */
-export interface ISparseTokensStore {
+export interface ISparseTokensStore extends IDisposable {
 	flush(): void;
 	isEmpty(): boolean;
 	set(pieces: SparseMultilineTokens[] | null, isComplete: boolean, textModel?: ITextModel): void;
@@ -22,6 +23,8 @@ export interface ISparseTokensStore {
 	isComplete(): boolean;
 	addSparseTokens(lineNumber: number, aTokens: LineTokens): LineTokens;
 	acceptEdit(range: IRange, eolCount: number, firstLineLength: number, lastLineLength: number, firstCharCode: number): void;
+	/** The stored pieces, which the store no longer uses once another store takes them. */
+	getPieces(): SparseMultilineTokens[];
 }
 
 /**
@@ -44,8 +47,14 @@ export class SparseTokensStore implements ISparseTokensStore {
 		this._isComplete = false;
 	}
 
+	public dispose(): void { }
+
 	public isEmpty(): boolean {
 		return (this._pieces.length === 0);
+	}
+
+	public getPieces(): SparseMultilineTokens[] {
+		return this._pieces;
 	}
 
 	public set(pieces: SparseMultilineTokens[] | null, isComplete: boolean, textModel: ITextModel | undefined = undefined): void {

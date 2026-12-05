@@ -5,7 +5,7 @@
 
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { MutableDisposable, DisposableMap } from '../../../../base/common/lifecycle.js';
+import { MutableDisposable, DisposableMap, toDisposable } from '../../../../base/common/lifecycle.js';
 import { countEOL } from '../../core/misc/eolCounter.js';
 import { Position } from '../../core/position.js';
 import { LineRange } from '../../core/ranges/lineRange.js';
@@ -17,7 +17,7 @@ import { BackgroundTokenizationState } from '../../tokenizationTextModelPart.js'
 import { ContiguousMultilineTokens } from '../../tokens/contiguousMultilineTokens.js';
 import { ContiguousMultilineTokensBuilder } from '../../tokens/contiguousMultilineTokensBuilder.js';
 import { ContiguousTokensStore, IContiguousTokensStore } from '../../tokens/contiguousTokensStore.js';
-import { getEditorCore } from '../editorCore.js';
+import { getEditorCore, IEditorCore } from '../editorCore.js';
 import { LineTokens } from '../../tokens/lineTokens.js';
 import { TextModel } from '../textModel.js';
 import { TokenizerWithStateStoreAndTextModel, DefaultBackgroundTokenizer, TrackingTokenizationStateStore } from '../textModelTokens.js';
@@ -71,6 +71,21 @@ export class TokenizerSyntaxTokenBackend extends AbstractSyntaxTokenBackend {
 				this._attachedViewStates.deleteAndDispose(view);
 			}
 		}));
+
+		this._register(toDisposable(() => this._tokens.dispose()));
+	}
+
+	public override switchEditorCore(core: IEditorCore): void {
+		const tokens = core.createContiguousTokensStore(this._languageIdCodec);
+		const languageId = this._textModel.getLanguageId();
+		for (let lineIndex = 0, lineCount = this._textModel.getLineCount(); lineIndex < lineCount; lineIndex++) {
+			const lineTokens = this._tokens.getRawLineTokens(lineIndex);
+			if (lineTokens) {
+				tokens.setTokens(languageId, lineIndex, this._textModel.getLineLength(lineIndex + 1), lineTokens, false);
+			}
+		}
+		this._tokens.dispose();
+		this._tokens = tokens;
 	}
 
 	public todo_resetTokenization(fireTokenChangeEvent: boolean = true): void {

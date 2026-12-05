@@ -49,7 +49,7 @@ import { guessIndentation } from './indentationGuesser.js';
 import { IDecorationsTrees, IDecorationsTreesHost, isNodeInjectedText, isOptionsInjectedText } from './decorationsTrees.js';
 import { IntervalNode } from './intervalTree.js';
 import { PieceTreeTextBuffer } from './pieceTreeTextBuffer/pieceTreeTextBuffer.js';
-import { createTextBufferBuilder, getEditorCore } from './editorCore.js';
+import { convertTextBuffer, createTextBufferBuilder, getEditorCore, IEditorCore, registerEditorCoreUser } from './editorCore.js';
 import { SearchParams, TextModelSearch } from './textModelSearch.js';
 import { AttachedViews } from './tokens/abstractSyntaxTokenBackend.js';
 import { TokenizationFontDecorationProvider } from './tokens/tokenizationFontDecorationsProvider.js';
@@ -410,6 +410,8 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 			this._bracketPairs.handleLanguageConfigurationServiceChange(e);
 			this._tokenizationTextModelPart.handleLanguageConfigurationServiceChange(e);
 		}));
+
+		this._register(registerEditorCoreUser(this));
 	}
 
 	public override dispose(): void {
@@ -419,6 +421,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		this._isDisposed = true;
 		super.dispose();
 		this._bufferDisposable.dispose();
+		this._decorationsTree.dispose();
 		this.__isDisposing = false;
 		// Manually release reference to previous text buffer to avoid large leaks
 		// in case someone leaks a TextModel reference
@@ -463,6 +466,36 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 	public getTextBuffer(): model.ITextBuffer {
 		this._assertNotDisposed();
 		return this._buffer;
+	}
+
+	/**
+	 * Move the buffer, decorations, tokens and view models to `core`'s data structures, keeping their content.
+	 */
+	public switchEditorCore(core: IEditorCore): void {
+		if (this._isDisposed) {
+			return;
+		}
+		if (!core.isOwnTextBuffer(this._buffer)) {
+			const { textBuffer, disposable } = convertTextBuffer(this._buffer, core, this._options.defaultEOL);
+			this._bufferDisposable.dispose();
+			this._buffer = textBuffer;
+			this._bufferDisposable = disposable;
+		}
+
+		this._decorationsTree.ensureAllNodesHaveRanges(this);
+		const versionId = this.getVersionId();
+		const oldDecorationsTree = this._decorationsTree;
+		this._decorationsTree = core.createDecorationsTrees();
+		for (const node of oldDecorationsTree.collectNodesPostOrder()) {
+			node.reset(versionId, node.cachedAbsoluteStart, node.cachedAbsoluteEnd, node.range!);
+			this._decorationsTree.insert(node);
+		}
+		oldDecorationsTree.dispose();
+
+		this._tokenizationTextModelPart.switchEditorCore(core);
+		for (const viewModel of this._viewModels) {
+			viewModel.switchEditorCore?.(core);
+		}
 	}
 
 	private _emitContentChangedEvent(rawChange: ModelRawContentChangedEvent, change: IModelContentChangedEvent, resultingSelection: Selection[] | null = null): void {
@@ -526,6 +559,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 
 		// Destroy all my decorations
 		this._decorations = Object.create(null);
+		this._decorationsTree.dispose();
 		this._decorationsTree = getEditorCore().createDecorationsTrees();
 
 		// Destroy my edit history and settings
