@@ -47,7 +47,6 @@ import { AgentHostMcpServerMigrationProvider } from './agentHostMcpServerMigrati
 import { AgentHostCustomizationMarketplaceInstallProvider } from './agentHostCustomizationMarketplaceInstallProvider.js';
 import { AgentHostCustomizationHarness } from './agentHostCustomizationHarness.js';
 import { supportsAgentHostCatalogManagement, supportsAgentHostPluginManagement } from '../../../../../../platform/agentHost/common/meta/agentHostCustomizationManagementMeta.js';
-import { getDiscoveredCopilotCliPlugins, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
 import { isComputerUseSetupPlatform } from './computerUseSetup.js';
 import { AgentHostDownloadProgress } from './agentHostDownloadProgress.js';
 import { autoAuthenticateMcpServer, authenticateAgentProtectedResourcesWithToken, authenticateProtectedResources, authenticateProtectedResourcesWithToken, AgentHostAuthenticationRecovery, AgentHostAuthTokenCache, resolveAuthenticationInteractively, revokeAuthenticationForRemovedSessions } from './agentHostAuth.js';
@@ -196,7 +195,6 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IChatViewSessionsListService chatViewSessionsListService: IChatViewSessionsListService,
 		@IContextKeyService contextKeyService: IContextKeyService,
-		@IAgentPluginService private readonly _agentPluginService: IAgentPluginService,
 	) {
 		super();
 		this._authRecovery = this._instantiationService.createInstance(AgentHostAuthenticationRecovery);
@@ -432,8 +430,6 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 				agent.provider,
 				() => this._resolveMarketplaceAuthenticationInteractively(this._protectedResourcesService.getProtectedResources(agent.provider) ?? []),
 				undefined,
-				// This host's runtime plugins are also discovered by the client, which reads their installed content.
-				getDiscoveredCopilotCliPlugins(this._agentPluginService),
 			))
 			: undefined;
 		const marketplaceManagementProvider = marketplaceInstallProvider
