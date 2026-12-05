@@ -6,17 +6,21 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import * as DOM from '../../../../../base/browser/dom.js';
-import { Event } from '../../../../../base/common/event.js';
+import { runWhenGlobalIdle } from '../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { FoldingModel, updateFoldingStateAtIndex } from '../../browser/viewModel/foldingModel.js';
-import { expandCellRangesWithHiddenCells, INotebookEditor } from '../../browser/notebookBrowser.js';
-import { CellKind, NotebookSetting } from '../../common/notebookCommon.js';
+import { expandCellRangesWithHiddenCells, INotebookEditor, RenderOutputType } from '../../browser/notebookBrowser.js';
+import { CellEditType, CellKind, INotebookRendererInfo, IOutputDto, NotebookSetting } from '../../common/notebookCommon.js';
 import { createNotebookCellList, setupInstantiationService, TestNotebookExecutionStateService, withTestNotebook } from './testNotebookEditor.js';
 import { ListViewInfoAccessor } from '../../browser/view/notebookCellList.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { IEditorProgressService } from '../../../../../platform/progress/common/progress.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
@@ -38,6 +42,12 @@ import { INotebookExecutionStateService } from '../../common/notebookExecutionSt
 import { INotebookKernelService } from '../../common/notebookKernelService.js';
 import { INotebookLoggingService } from '../../common/notebookLoggingService.js';
 import { INotebookRendererMessagingService } from '../../common/notebookRendererMessagingService.js';
+import { IBulkEditService } from '../../../../../editor/browser/services/bulkEditService.js';
+import { IInlineChatSessionService } from '../../../inlineChat/browser/inlineChatSessionService.js';
+import { IWebviewElement, IWebviewService, WebviewMessageReceivedEvent } from '../../../webview/browser/webview.js';
+import { FromWebviewMessage, ICreationRequestMessage, IReturnOutputItemMessage, ToWebviewMessage } from '../../browser/view/renderers/webviewMessages.js';
+import { CodeCellViewModel } from '../../browser/viewModel/codeCellViewModel.js';
+import { NotebookTextModel } from '../../common/model/notebookTextModel.js';
 
 suite('NotebookEditor layout styles', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -184,6 +194,379 @@ suite('NotebookEditor layout styles', () => {
 		]);
 	});
 });
+
+suite('NotebookEditor pending output ownership', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	const primaryMime = 'text/html';
+	const siblingMime = 'application/x-notebook-sibling';
+	const renderer = new class extends mock<INotebookRendererInfo>() {
+		override readonly id = 'test-renderer';
+	};
+
+	teardown(() => sinon.restore());
+
+	function output(outputId: string): IOutputDto {
+		return {
+			outputId,
+			outputs: [
+				{ mime: primaryMime, data: VSBuffer.fromString('<b>output</b>') },
+				{ mime: siblingMime, data: VSBuffer.fromString(`${outputId} sibling`) },
+			],
+		};
+	}
+
+	async function createFixture() {
+		const configurationService = new TestConfigurationService({ editor: { fontFamily: 'monospace', fontSize: 14 } });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
+		instantiationService.stub(IContextKeyService, disposables.add(instantiationService.createInstance(ContextKeyService)));
+		instantiationService.stub(ISizeService, {
+			_serviceBrand: undefined,
+			onDidChangeSizes: Event.None,
+			getSize: () => undefined,
+		});
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() { });
+		instantiationService.stub(IEditorProgressService, new class extends mock<IEditorProgressService>() { });
+		instantiationService.stub(INotebookExecutionService, new class extends mock<INotebookExecutionService>() { });
+		instantiationService.stub(INotebookExecutionStateService, new TestNotebookExecutionStateService());
+		instantiationService.stub(INotebookLoggingService, new NullLogService());
+		instantiationService.stub(INotebookEditorService, new class extends mock<INotebookEditorService>() {
+			override addNotebookEditor(): void { }
+			override removeNotebookEditor(): void { }
+		});
+		instantiationService.stub(INotebookService, new class extends mock<INotebookService>() {
+			override readonly onDidChangeOutputRenderers = Event.None;
+			override getRenderers() { return []; }
+			override getStaticPreloads() { return []; }
+			override getNotebookProviderResourceRoots() { return []; }
+		});
+		instantiationService.stub(INotebookKernelService, new class extends mock<INotebookKernelService>() {
+			override readonly onDidAddKernel = Event.None;
+			override readonly onDidChangeSelectedNotebooks = Event.None;
+			override readonly onDidChangeSourceActions = Event.None;
+			override getMatchingKernel() { return { selected: undefined, all: [], suggestions: [], hidden: [] }; }
+			override getSelectedOrSuggestedKernel() { return undefined; }
+			override getSourceActions() { return []; }
+		});
+		instantiationService.stub(IBulkEditService, new class extends mock<IBulkEditService>() { });
+		instantiationService.stub(IInlineChatSessionService, new class extends mock<IInlineChatSessionService>() {
+			override readonly onWillStartSession = Event.None;
+		});
+		instantiationService.stub(IOpenerService, new class extends mock<IOpenerService>() { });
+
+		const prepared = disposables.add(new Emitter<void>());
+		instantiationService.stub(INotebookRendererMessagingService, new class extends mock<INotebookRendererMessagingService>() {
+			override prepare(): void { prepared.fire(); }
+			override getScoped() { return { postMessage() { }, dispose() { } }; }
+		});
+		const webview = disposables.add(new RecordingNotebookWebview());
+		instantiationService.stub(IWebviewService, new class extends mock<IWebviewService>() {
+			override createWebviewElement(): IWebviewElement { return webview; }
+		});
+
+		const model = disposables.add(instantiationService.createInstance(NotebookTextModel, 'notebook', URI.parse('test:///notebook'), [
+			{ source: '# Heading', language: 'markdown', mime: undefined, cellKind: CellKind.Markup, outputs: [] },
+			{ source: 'target', language: 'plaintext', mime: undefined, cellKind: CellKind.Code, outputs: [output('target-output')] },
+			{ source: '# Next', language: 'markdown', mime: undefined, cellKind: CellKind.Markup, outputs: [] },
+			{ source: 'control', language: 'plaintext', mime: undefined, cellKind: CellKind.Code, outputs: [output('control-output')] },
+		], {}, { transientCellMetadata: {}, transientDocumentMetadata: {}, cellContentMetadata: {}, transientOutputs: false }));
+		const widget = disposables.add(instantiationService.createInstance(NotebookEditorWidget, {
+			...getDefaultNotebookCreationOptions(),
+			contributions: [],
+			cellEditorContributions: [],
+		}, DOM.Dimension.None));
+		await widget.setModel(model, undefined);
+		assert.strictEqual(widget.getInnerWebview(), webview);
+		return { widget, model, webview, prepared };
+	}
+
+	function codeCell(widget: NotebookEditorWidget, handle: number): CodeCellViewModel {
+		const cell = widget.getCellByHandle(handle);
+		assert.ok(cell instanceof CodeCellViewModel);
+		return cell;
+	}
+
+	async function scheduleOutput(widget: NotebookEditorWidget, prepared: Emitter<void>, cell: CodeCellViewModel): Promise<void> {
+		const preparation = Event.toPromise(prepared.event);
+		void widget.createOutput(cell, {
+			type: RenderOutputType.Extension,
+			source: cell.outputsViewModels[0],
+			mimeType: primaryMime,
+			renderer,
+		}, 0, true);
+		await preparation;
+	}
+
+	function nextOutputCreation(webview: RecordingNotebookWebview, cell: CodeCellViewModel, outputId: string): Promise<ICreationRequestMessage> {
+		const store = disposables.add(new DisposableStore());
+		return Event.toPromise(Event.filter<ICreationRequestMessage, ToWebviewMessage>(
+			webview.onDidPostMessage,
+			(message): message is ICreationRequestMessage =>
+				message.type === 'html' && message.cellId === cell.id && message.outputId === outputId,
+			store,
+		), store);
+	}
+
+	async function sendOutput(widget: NotebookEditorWidget, webview: RecordingNotebookWebview, prepared: Emitter<void>, cell: CodeCellViewModel): Promise<ICreationRequestMessage> {
+		const creation = nextOutputCreation(webview, cell, cell.outputsViewModels[0].model.outputId);
+		await scheduleOutput(widget, prepared, cell);
+		return creation;
+	}
+
+	function readOutput(webview: RecordingNotebookWebview, outputId: string, requestId: number): Promise<IReturnOutputItemMessage> {
+		const store = disposables.add(new DisposableStore());
+		const response = Event.toPromise(Event.filter<IReturnOutputItemMessage, ToWebviewMessage>(
+			webview.onDidPostMessage,
+			(message): message is IReturnOutputItemMessage =>
+				message.type === 'returnOutputItem' && message.requestId === requestId,
+			store,
+		), store);
+		webview.receive({ __vscode_notebook_message: true, type: 'getOutputItem', requestId, outputId, mime: siblingMime });
+		return response;
+	}
+
+	function responseData(response: IReturnOutputItemMessage) {
+		return {
+			requestId: response.requestId,
+			mime: response.output?.mime,
+			bytes: response.output && [...response.output.valueBytes],
+		};
+	}
+
+	function clearCount(webview: RecordingNotebookWebview, outputId: string): number {
+		return webview.messages.filter(message => message.type === 'clearOutput' && message.outputId === outputId).length;
+	}
+
+	function acknowledgements(webview: RecordingNotebookWebview, outputId: string) {
+		return webview.messages.flatMap(message => message.type === 'ack-dimension'
+			? message.updates.filter(update => update.outputId === outputId)
+			: []);
+	}
+
+	function nextFrame(widget: NotebookEditorWidget): Promise<void> {
+		return new Promise(resolve => {
+			disposables.add(DOM.scheduleAtNextAnimationFrame(DOM.getWindow(widget.getDomNode()), resolve, -100));
+		});
+	}
+
+	function idleOpportunity(): Promise<void> {
+		return new Promise(resolve => {
+			disposables.add(runWhenGlobalIdle(() => resolve()));
+		});
+	}
+
+	function foldHeading(widget: NotebookEditorWidget): void {
+		const viewModel = widget.getViewModel();
+		assert.ok(viewModel);
+		const folding = disposables.add(new FoldingModel());
+		folding.attachViewModel(viewModel);
+		updateFoldingStateAtIndex(folding, 0, true);
+		viewModel.updateFoldingRanges(folding.regions);
+		assert.deepStrictEqual(viewModel.getHiddenRanges(), [{ start: 1, end: 1 }]);
+		widget.setHiddenAreas(viewModel.getHiddenRanges());
+		assert.strictEqual(widget.getViewIndexByModelIndex(1), -1);
+	}
+
+	test('discards a stale queued output before editor handoff', async () => {
+		const { widget, model, webview, prepared } = await createFixture();
+		const cell = codeCell(widget, model.cells[1].handle);
+		const source = cell.outputsViewModels[0];
+		const replacementBytes = VSBuffer.fromString('B selected bytes');
+		const replacement: IOutputDto = {
+			outputId: 'replacement-output',
+			outputs: [
+				{ mime: primaryMime, data: VSBuffer.fromString('B old selection') },
+				{ mime: siblingMime, data: replacementBytes },
+			],
+		};
+		let didPrepare = false;
+		disposables.add(prepared.event(() => { didPrepare = true; }));
+		const firstMessage = webview.messages.length;
+		const nextCreation = nextOutputCreation(webview, cell, replacement.outputId);
+
+		void widget.createOutput(cell, { type: RenderOutputType.Extension, source, mimeType: primaryMime, renderer }, 0, true);
+		assert.ok(model.applyEdits([{ editType: CellEditType.Output, index: 1, outputs: [replacement] }], true, undefined, () => undefined, undefined, false));
+		assert.strictEqual(cell.outputsViewModels[0], source);
+		assert.strictEqual(source.model.outputId, replacement.outputId);
+		assert.strictEqual(didPrepare, false);
+		void widget.createOutput(cell, { type: RenderOutputType.Extension, source, mimeType: siblingMime, renderer }, 0, true);
+		const creation = await nextCreation;
+
+		assert.deepStrictEqual(
+			webview.messages.slice(firstMessage).flatMap(message => message.type === 'html' && message.cellId === cell.id ? [message.outputId] : []),
+			[replacement.outputId]
+		);
+		assert.ok(creation.content.type === RenderOutputType.Extension);
+		assert.deepStrictEqual(
+			{ mime: creation.content.output.mime, bytes: [...creation.content.output.valueBytes] },
+			{ mime: siblingMime, bytes: [...replacementBytes.buffer] }
+		);
+		assert.strictEqual(clearCount(webview, replacement.outputId), 0);
+	});
+
+	test('clears a sent pending output when its visible cell is deleted', async () => {
+		const { widget, model, webview, prepared } = await createFixture();
+		const cell = codeCell(widget, model.cells[1].handle);
+		assert.strictEqual(widget.getViewIndexByModelIndex(1), 1);
+		const creation = await sendOutput(widget, webview, prepared, cell);
+		assert.strictEqual(creation.createOnIdle, true);
+
+		model.applyEdits([{ editType: CellEditType.Replace, index: 1, count: 1, cells: [] }], true, undefined, () => undefined, undefined, false);
+		await nextFrame(widget);
+		const clearsBeforeRead = clearCount(webview, creation.outputId);
+		const response = await readOutput(webview, creation.outputId, 1);
+		assert.deepStrictEqual({
+			owner: widget.getCellByHandle(cell.handle),
+			clearsBeforeRead,
+			response: responseData(response),
+		}, {
+			owner: undefined,
+			clearsBeforeRead: 1,
+			response: { requestId: 1, mime: undefined, bytes: undefined },
+		});
+	});
+
+	test('retires a sent pending output when its folded cell is deleted', async () => {
+		const { widget, model, webview, prepared } = await createFixture();
+		const cell = codeCell(widget, model.cells[1].handle);
+		const creation = await sendOutput(widget, webview, prepared, cell);
+		assert.strictEqual(creation.createOnIdle, true);
+		foldHeading(widget);
+		assert.strictEqual(widget.getCellByHandle(cell.handle), cell);
+		assert.strictEqual(model.cells[1], cell.model);
+		const foldedResponse = await readOutput(webview, creation.outputId, 2);
+		assert.deepStrictEqual({
+			response: responseData(foldedResponse),
+			clears: clearCount(webview, creation.outputId),
+			height: cell.layoutInfo.outputTotalHeight,
+			acknowledgements: acknowledgements(webview, creation.outputId),
+		}, {
+			response: { requestId: 2, mime: siblingMime, bytes: [...VSBuffer.fromString('target-output sibling').buffer] },
+			clears: 0,
+			height: 0,
+			acknowledgements: [],
+		});
+
+		model.applyEdits([{ editType: CellEditType.Replace, index: 0, count: 2, cells: [] }], true, undefined, () => undefined, undefined, false);
+		await nextFrame(widget);
+		const clearsBeforeReadOrHeight = clearCount(webview, creation.outputId);
+		const lateResponse = await readOutput(webview, creation.outputId, 3);
+		const heightBeforeLateInit = cell.layoutInfo.outputTotalHeight;
+		webview.receive({
+			__vscode_notebook_message: true,
+			type: 'dimension',
+			updates: [{ id: creation.outputId, height: 73, init: true, isOutput: true }],
+		});
+		await nextFrame(widget);
+		assert.deepStrictEqual({
+			owner: widget.getCellByHandle(cell.handle),
+			clearsBeforeReadOrHeight,
+			response: responseData(lateResponse),
+			heightBeforeLateInit,
+			heightAfterLateInit: cell.layoutInfo.outputTotalHeight,
+			acknowledgements: acknowledgements(webview, creation.outputId),
+		}, {
+			owner: undefined,
+			clearsBeforeReadOrHeight: 1,
+			response: { requestId: 3, mime: undefined, bytes: undefined },
+			heightBeforeLateInit: 0,
+			heightAfterLateInit: 0,
+			acknowledgements: [],
+		});
+	});
+
+	test('cancels an unsent idle output when its folded cell is deleted', async () => {
+		const { widget, model, webview, prepared } = await createFixture();
+		const cell = codeCell(widget, model.cells[1].handle);
+		const controlHandle = model.cells[3].handle;
+		const outputId = cell.outputsViewModels[0].model.outputId;
+		assert.strictEqual(widget.getViewIndexByModelIndex(1), 1);
+		await scheduleOutput(widget, prepared, cell);
+		assert.strictEqual(webview.messages.some(message => message.type === 'html' && message.outputId === outputId), false);
+		foldHeading(widget);
+		assert.strictEqual(widget.getCellByHandle(cell.handle), cell);
+		model.applyEdits([{ editType: CellEditType.Replace, index: 0, count: 2, cells: [] }], true, undefined, () => undefined, undefined, false);
+
+		widget.setHiddenAreas([]);
+		const control = codeCell(widget, controlHandle);
+		assert.strictEqual(widget.getViewIndexByModelIndex(1), 1);
+		const controlCreation = await sendOutput(widget, webview, prepared, control);
+		await nextFrame(widget);
+		await idleOpportunity();
+		assert.deepStrictEqual({
+			owner: widget.getCellByHandle(cell.handle),
+			control: { outputId: controlCreation.outputId, createOnIdle: controlCreation.createOnIdle },
+			creations: webview.messages.filter(message => message.type === 'html' && message.outputId === outputId).length,
+			clears: clearCount(webview, outputId),
+		}, {
+			owner: undefined,
+			control: { outputId: 'control-output', createOnIdle: true },
+			creations: 0,
+			clears: 0,
+		});
+	});
+
+	test('keeps the new pending owner when a cell moves with the same output ID', async () => {
+		const { widget, model, webview, prepared } = await createFixture();
+		const original = codeCell(widget, model.cells[1].handle);
+		const originalCreation = await sendOutput(widget, webview, prepared, original);
+		model.applyEdits([{ editType: CellEditType.Move, index: 1, length: 1, newIdx: 3 }], true, undefined, () => undefined, undefined, false);
+
+		const moved = codeCell(widget, original.handle);
+		assert.notStrictEqual(moved, original);
+		const movedCreation = await sendOutput(widget, webview, prepared, moved);
+		const newCreationIndex = webview.messages.indexOf(movedCreation);
+		await nextFrame(widget);
+		await idleOpportunity();
+		const response = await readOutput(webview, movedCreation.outputId, 4);
+		assert.deepStrictEqual({
+			originalId: originalCreation.outputId,
+			movedId: movedCreation.outputId,
+			clearsBeforeNewOffer: webview.messages.slice(0, newCreationIndex).filter(message => message.type === 'clearOutput' && message.outputId === movedCreation.outputId).length,
+			clearsAfterNewOffer: webview.messages.slice(newCreationIndex + 1).filter(message => message.type === 'clearOutput' && message.outputId === movedCreation.outputId).length,
+			response: responseData(response),
+		}, {
+			originalId: 'target-output',
+			movedId: 'target-output',
+			clearsBeforeNewOffer: 1,
+			clearsAfterNewOffer: 0,
+			response: { requestId: 4, mime: siblingMime, bytes: [...VSBuffer.fromString('target-output sibling').buffer] },
+		});
+	});
+});
+
+class RecordingNotebookWebview extends mock<IWebviewElement>() {
+	private readonly disposables = new DisposableStore();
+	private readonly messageEmitter = this.disposables.add(new Emitter<WebviewMessageReceivedEvent>());
+	private readonly postMessageEmitter = this.disposables.add(new Emitter<ToWebviewMessage>());
+	readonly messages: ToWebviewMessage[] = [];
+
+	override readonly onMessage = this.messageEmitter.event;
+	override readonly onFatalError = Event.None;
+	override readonly onDidFocus = Event.None;
+	override readonly onDidBlur = Event.None;
+	readonly onDidPostMessage = this.postMessageEmitter.event;
+
+	override setHtml(): void { }
+	override setContextKeyService(): void { }
+	override mountTo(parent: HTMLElement): void {
+		parent.appendChild(document.createElement('div'));
+		queueMicrotask(() => this.receive({ __vscode_notebook_message: true, type: 'initialized' }));
+	}
+	override postMessage(message: ToWebviewMessage): Promise<boolean> {
+		this.messages.push(message);
+		this.postMessageEmitter.fire(message);
+		if (message.type === 'initializeMarkup') {
+			queueMicrotask(() => this.receive({ __vscode_notebook_message: true, type: 'initializedMarkup', requestId: message.requestId }));
+		}
+		return Promise.resolve(true);
+	}
+	receive(message: FromWebviewMessage): void {
+		this.messageEmitter.fire({ message });
+	}
+	override dispose(): void {
+		this.disposables.dispose();
+	}
+}
 
 suite('NotebookEditor focus', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
