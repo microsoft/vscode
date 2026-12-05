@@ -143,6 +143,11 @@ export class LineTokens implements IViewLineTokens {
 		return this._text;
 	}
 
+	/** The packed `[endOffset, metadata]` pairs; callers must not modify them. */
+	public getRawTokens(): Uint32Array {
+		return this._tokens;
+	}
+
 	public getCount(): number {
 		return this._tokensCount;
 	}

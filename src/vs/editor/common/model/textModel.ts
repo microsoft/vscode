@@ -49,7 +49,7 @@ import { guessIndentation } from './indentationGuesser.js';
 import { IDecorationsTrees, IDecorationsTreesHost, isNodeInjectedText, isOptionsInjectedText } from './decorationsTrees.js';
 import { IntervalNode } from './intervalTree.js';
 import { PieceTreeTextBuffer } from './pieceTreeTextBuffer/pieceTreeTextBuffer.js';
-import { convertTextBuffer, createTextBufferBuilder, getEditorCore, IEditorCore, registerEditorCoreUser } from './editorCore.js';
+import { convertTextBuffer, createTextBufferBuilder, getEditorCore, IEditorCore, registerEditorCoreUser, typeScriptEditorCore } from './editorCore.js';
 import { SearchParams, TextModelSearch } from './textModelSearch.js';
 import { AttachedViews } from './tokens/abstractSyntaxTokenBackend.js';
 import { TokenizationFontDecorationProvider } from './tokens/tokenizationFontDecorationsProvider.js';
@@ -429,6 +429,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		emptyDisposedTextBuffer.dispose();
 		this._buffer = emptyDisposedTextBuffer;
 		this._bufferDisposable = Disposable.None;
+		this._decorationsTree = typeScriptEditorCore.createDecorationsTrees();
 	}
 
 	_hasListeners(): boolean {

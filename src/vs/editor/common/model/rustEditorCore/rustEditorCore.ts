@@ -7,6 +7,8 @@ import { resolveAmdNodeModulePath } from '../../../../amdX.js';
 import { IEditorCore, typeScriptEditorCore } from '../editorCore.js';
 import { RustDecorationsTrees } from './rustDecorationsTrees.js';
 import { RustEditorCore, RustEditorCoreModule } from './rustEditorCoreTypes.js';
+import { RustMonospaceLineBreaksComputerFactory } from './rustLineBreaks.js';
+import { RustContiguousTokensStore, RustSparseTokensStore } from './rustTokensStores.js';
 
 /**
  * The editor core backed by the Rust/WASM data structures of `@vscode/editor-view`, using VS
@@ -17,6 +19,9 @@ export function createRustEditorCore(core: RustEditorCore): IEditorCore {
 		...typeScriptEditorCore,
 		id: 'rust',
 		createDecorationsTrees: () => new RustDecorationsTrees(core.createDecorationsTrees()),
+		createContiguousTokensStore: languageIdCodec => new RustContiguousTokensStore(core.createContiguousTokensStore(), languageIdCodec),
+		createSparseTokensStore: languageIdCodec => new RustSparseTokensStore(core.createSparseTokensStore(), languageIdCodec),
+		createMonospaceLineBreaksComputerFactory: (breakBeforeChars, breakAfterChars) => new RustMonospaceLineBreaksComputerFactory(core.createMonospaceLineBreaks(breakBeforeChars, breakAfterChars)),
 	};
 }
 

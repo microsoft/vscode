@@ -22,7 +22,7 @@ import { ILanguageSelection } from '../languages/language.js';
 import { PLAINTEXT_LANGUAGE_ID } from '../languages/modesRegistry.js';
 import { DefaultEndOfLine, EndOfLinePreference, EndOfLineSequence, ITextBuffer, ITextBufferFactory, ITextModel, ITextModelCreationOptions } from '../model.js';
 import { isEditStackElement } from '../model/editStack.js';
-import { getEditorCore, setEditorCore, typeScriptEditorCore } from '../model/editorCore.js';
+import { setEditorCore, typeScriptEditorCore } from '../model/editorCore.js';
 import { loadRustEditorCore } from '../model/rustEditorCore/rustEditorCore.js';
 import { TextModel, createTextBuffer } from '../model/textModel.js';
 import { EditSources, TextModelEditSource } from '../textModelEditSource.js';
@@ -134,12 +134,14 @@ export class ModelService extends Disposable implements IModelService {
 	}
 
 	private _editorCoreRequest = 0;
+	private _switchedToRustEditorCore = false;
 
 	/** Move all text models to the editor core the setting asks for, once it has loaded. */
 	private async _updateEditorCore(): Promise<void> {
 		const request = ++this._editorCoreRequest;
 		if (this._configurationService.getValue<string>(EDITOR_CORE_SETTING) !== 'rust') {
-			if (getEditorCore().id === 'rust') {
+			if (this._switchedToRustEditorCore) {
+				this._switchedToRustEditorCore = false;
 				setEditorCore(typeScriptEditorCore);
 			}
 			return;
@@ -147,6 +149,7 @@ export class ModelService extends Disposable implements IModelService {
 		try {
 			const core = await loadRustEditorCore();
 			if (request === this._editorCoreRequest && !this._store.isDisposed) {
+				this._switchedToRustEditorCore = true;
 				setEditorCore(core);
 			}
 		} catch (err) {

@@ -60,9 +60,15 @@ function state(model: TextModel, ids: string[]) {
 suite('Editor Core switching', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	let previousCore: IEditorCore;
+
+	setup(() => {
+		previousCore = getEditorCore();
+		setEditorCore(typeScriptEditorCore);
+	});
 
 	teardown(() => {
-		setEditorCore(typeScriptEditorCore);
+		setEditorCore(previousCore);
 	});
 
 	test('keeps text, EOL, BOM, version, decorations and undo', () => {

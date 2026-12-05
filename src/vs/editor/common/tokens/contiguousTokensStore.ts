@@ -266,7 +266,7 @@ export class ContiguousTokensStore implements IContiguousTokensStore {
 	}
 }
 
-function getDefaultMetadata(topLevelLanguageId: LanguageId): number {
+export function getDefaultMetadata(topLevelLanguageId: LanguageId): number {
 	return (
 		(topLevelLanguageId << MetadataConsts.LANGUAGEID_OFFSET)
 		| (StandardTokenType.Other << MetadataConsts.TOKEN_TYPE_OFFSET)
