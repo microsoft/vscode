@@ -147,8 +147,8 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 		reflectsWorkspace: true,
 		attachesContext: false,
 	}]);
-	if (pick) {
-		await picker.pickSessionWorkspace();
+	if (pick && !await picker.pickSessionWorkspace()) {
+		throw new Error('The picker refused the Product workspace');
 	}
 	if (open) {
 		picker.showPicker();
