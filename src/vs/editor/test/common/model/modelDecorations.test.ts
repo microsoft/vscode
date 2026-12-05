@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { EditOperation, ISingleEditOperation } from '../../../common/core/editOperation.js';
 import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
-import { EndOfLineSequence, IModelDeltaDecoration, TrackedRangeStickiness } from '../../../common/model.js';
+import { EndOfLineSequence, IModelDeltaDecoration, OverviewRulerLane, TrackedRangeStickiness } from '../../../common/model.js';
 import { TextModel } from '../../../common/model/textModel.js';
 import { createTextModel } from '../testTextModel.js';
 
@@ -966,6 +966,20 @@ suite('deltaDecorations', () => {
 		const actual = model.getDecorationRange(id);
 		assert.deepStrictEqual(actual, new Range(1, 1, 1, 1));
 
+		model.dispose();
+	});
+
+	test('a decoration moved to the overview ruler by new options keeps its place after edits', () => {
+		const model = createTextModel(['a', 'b', 'c', 'd', 'e'].join('\n'));
+		const ids = model.deltaDecorations([], [2, 3, 4, 5].map(lineNumber => ({ range: new Range(lineNumber, 1, lineNumber, 2), options: { description: 'test' } })));
+		model.applyEdits([{ range: new Range(1, 1, 1, 1), text: 'xx\n', forceMoveMarkers: false }]);
+
+		for (const id of [...ids].reverse()) {
+			model.changeDecorations(accessor => accessor.changeDecorationOptions(id, { description: 'test', overviewRuler: { color: 'red', position: OverviewRulerLane.Center } }));
+		}
+		model.applyEdits([{ range: new Range(1, 3, 1, 3), text: '!', forceMoveMarkers: false }]);
+
+		assert.deepStrictEqual(ids.map(id => model.getDecorationRange(id)?.toString()), ['[3,1 -> 3,2]', '[4,1 -> 4,2]', '[5,1 -> 5,2]', '[6,1 -> 6,2]']);
 		model.dispose();
 	});
 });
