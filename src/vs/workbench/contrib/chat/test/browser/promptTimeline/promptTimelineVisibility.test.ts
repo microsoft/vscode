@@ -48,24 +48,20 @@ suite('PromptTimeline visibility', () => {
 		});
 	});
 
-	test('rail style: the Agents window shows the chosen style, other windows show the gutter unless off', () => {
+	test('rail style: enabled transcript hosts show the configured style', () => {
 		const transcript = widget(ChatAgentLocation.Chat, false);
 		const config = (display: PromptTimelineRailStyle) => new TestConfigurationService({ [PROMPT_TIMELINE_DISPLAY_SETTING]: display });
 
 		assert.deepStrictEqual({
-			sessionsRuler: getPromptTimelineRailStyle(transcript, config('ruler'), true),
-			sessionsOff: getPromptTimelineRailStyle(transcript, config('off'), true),
-			editorGutter: getPromptTimelineRailStyle(transcript, config('gutter'), false),
-			editorRuler: getPromptTimelineRailStyle(transcript, config('ruler'), false),
-			editorOff: getPromptTimelineRailStyle(transcript, config('off'), false),
-			inputOnTop: getPromptTimelineRailStyle(widget(ChatAgentLocation.Chat, true), config('gutter'), false),
-			otherLocation: getPromptTimelineRailStyle(widget(ChatAgentLocation.EditorInline, false), config('gutter'), true),
+			ruler: getPromptTimelineRailStyle(transcript, config('ruler')),
+			gutter: getPromptTimelineRailStyle(transcript, config('gutter')),
+			off: getPromptTimelineRailStyle(transcript, config('off')),
+			inputOnTop: getPromptTimelineRailStyle(widget(ChatAgentLocation.Chat, true), config('gutter')),
+			otherLocation: getPromptTimelineRailStyle(widget(ChatAgentLocation.EditorInline, false), config('gutter')),
 		}, {
-			sessionsRuler: 'ruler',
-			sessionsOff: 'off',
-			editorGutter: 'gutter',
-			editorRuler: 'gutter',
-			editorOff: 'off',
+			ruler: 'ruler',
+			gutter: 'gutter',
+			off: 'off',
 			inputOnTop: 'off',
 			otherLocation: 'off',
 		});

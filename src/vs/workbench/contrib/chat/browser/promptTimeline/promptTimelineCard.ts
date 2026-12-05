@@ -75,8 +75,6 @@ export class PromptTimelineCard extends Disposable {
 				this._onDidReview.fire(tick);
 				this.hide();
 			}));
-		} else {
-			append(head, $('div.prompt-timeline-card-no-edits')).textContent = localize('promptTimeline.noEdits', "no edits");
 		}
 
 		if (files.length > 0) {
