@@ -774,13 +774,16 @@ export class ModelPickerWidget extends Disposable {
 				picker.hide();
 			}
 		}) : undefined;
-		// Likewise whether a chat on a remote agent host offers to write and change routers: the host starts or stops taking them.
+		// Likewise whether a chat on a remote agent host offers to write and change routers: the host starts or stops
+		// taking them, and this machine's Copilot agent starts or stops offering models to route to.
 		const offersModelRouters = !!this._getOpenModelRouters();
-		this._modelRoutersAvailabilityListener.value = getRemoteCopilotAgentHostAuthority(this._delegate.getSessionType?.(), undefined) !== undefined ? this._modelRouterStatusService.onDidChange(() => {
-			if (picker.isVisible && !!this._getOpenModelRouters() !== offersModelRouters) {
-				picker.hide();
-			}
-		}) : undefined;
+		this._modelRoutersAvailabilityListener.value = getRemoteCopilotAgentHostAuthority(this._delegate.getSessionType?.(), undefined) !== undefined
+			? Event.any<unknown>(this._modelRouterStatusService.onDidChange, this._languageModelsService.onDidChangeLanguageModels)(() => {
+				if (picker.isVisible && !!this._getOpenModelRouters() !== offersModelRouters) {
+					picker.hide();
+				}
+			})
+			: undefined;
 		picker.show(anchor, context, detailsModelId, focusConfiguration, this._contextViewLayer, options);
 		if (!picker.isVisible) {
 			// Nothing to show, e.g. every model was filtered out, so the open ends here.

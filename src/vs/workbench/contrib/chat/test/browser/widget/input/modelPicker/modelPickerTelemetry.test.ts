@@ -255,6 +255,7 @@ suite('ModelPickerTelemetry', () => {
 			dispose: () => { },
 		});
 		const commands: unknown[][] = [];
+		const languageModelsChange = store.add(new Emitter<string>());
 		instantiationService.stub(ICommandService, { executeCommand: async (...args: unknown[]) => { commands.push(args); } });
 		instantiationService.stub(IOpenerService, {
 			open: async (resource: URI | string, options?: OpenOptions) => {
@@ -301,6 +302,7 @@ suite('ModelPickerTelemetry', () => {
 			},
 		});
 		instantiationService.stub(ILanguageModelsService, new class extends NullLanguageModelsService {
+			override readonly onDidChangeLanguageModels = languageModelsChange.event;
 			override getLanguageModelIds() { return models.map(model => model.identifier); }
 			override lookupLanguageModel(id: string) { return models.find(model => model.identifier === id)?.metadata; }
 			override getModelsControlManifest() { return controlManifest; }
@@ -365,6 +367,8 @@ suite('ModelPickerTelemetry', () => {
 			get tabBarActionIds() { return tabBarActionIds; },
 			get tabLabels() { return tabLabels; },
 			commands,
+			/** The models, which a test changes in the list it gave, changed. */
+			fireLanguageModelsChange: () => languageModelsChange.fire('copilot'),
 			/** The window is an editor window on a remote machine, or is not one. */
 			setRemoteAuthority: (remoteAuthority: string | undefined) => { environment.remoteAuthority = remoteAuthority; },
 			/** The agent hosts, by connection authority, that this window registers the user's model routers with. */
@@ -903,7 +907,8 @@ suite('ModelPickerTelemetry', () => {
 
 		test('a Copilot chat on a remote agent host offers to write a model router once this window registers the user\'s routers with that host, in the editor of this machine\'s routers', () => {
 			const localCopilotModel = createModel('local', { targetChatSessionType: SessionType.AgentHostCopilot });
-			const result = createPicker(undefined, undefined, [model, localCopilotModel], undefined, undefined, undefined, undefined, undefined, undefined, 'remote-host-copilotcli');
+			const models = [model, localCopilotModel];
+			const result = createPicker(undefined, undefined, models, undefined, undefined, undefined, undefined, undefined, undefined, 'remote-host-copilotcli');
 			result.configurationService.setUserConfiguration(ModelRouterEnabledSettingId, true);
 			const offers = () => {
 				result.hide();
@@ -921,15 +926,21 @@ suite('ModelPickerTelemetry', () => {
 			const whileRegistered = offers();
 			result.selectTab('Routers');
 			result.welcome()?.runAction();
-			// The host stops taking routers while the picker is open, which then offers what is no longer so.
+			// What an open picker offers stops being so: this machine's Copilot agent no longer offers models, or the host stops taking routers.
+			result.reopen();
+			models.pop();
+			result.fireLanguageModelsChange();
+			const openOnceNoLocalModels = result.visible;
+			models.push(localCopilotModel);
 			result.reopen();
 			result.setRegistersModelRouters();
 
-			assert.deepStrictEqual({ whileNotRegistered, whileAnotherHostIs, inRemoteEditorWindow, whileRegistered, openOnceNotRegistered: result.visible, commands: result.commands }, {
+			assert.deepStrictEqual({ whileNotRegistered, whileAnotherHostIs, inRemoteEditorWindow, whileRegistered, openOnceNoLocalModels, openOnceNotRegistered: result.visible, commands: result.commands }, {
 				whileNotRegistered: false,
 				whileAnotherHostIs: false,
 				inRemoteEditorWindow: false,
 				whileRegistered: true,
+				openOnceNoLocalModels: false,
 				openOnceNotRegistered: false,
 				commands: [[MANAGE_CHAT_COMMAND_ID, undefined, SessionType.AgentHostCopilot, MODEL_ROUTERS_EDITOR_ID, undefined]],
 			});
