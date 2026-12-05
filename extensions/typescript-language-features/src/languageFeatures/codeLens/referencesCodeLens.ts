@@ -19,12 +19,14 @@ import { ReferencesCodeLens, TypeScriptBaseCodeLensProvider, getSymbolRange } fr
 const Config = Object.freeze({
 	enabled: 'referencesCodeLens.enabled',
 	showOnAllFunctions: 'referencesCodeLens.showOnAllFunctions',
+	showOnExportedObjectProperties: 'referencesCodeLens.showOnExportedObjectProperties',
 });
 
 export class TypeScriptReferencesCodeLensProvider extends TypeScriptBaseCodeLensProvider {
 
 	private readonly _enabled: ResourceUnifiedConfigValue<boolean>;
 	private readonly _showOnAllFunctions: ResourceUnifiedConfigValue<boolean>;
+	private readonly _showOnExportedObjectProperties: ResourceUnifiedConfigValue<boolean>;
 
 	public constructor(
 		client: ITypeScriptServiceClient,
@@ -37,6 +39,8 @@ export class TypeScriptReferencesCodeLensProvider extends TypeScriptBaseCodeLens
 
 		this._showOnAllFunctions = this._register(new ResourceUnifiedConfigValue<boolean>(Config.showOnAllFunctions, false));
 		this._register(this._showOnAllFunctions.onDidChange(() => this.changeEmitter.fire()));
+		this._showOnExportedObjectProperties = this._register(new ResourceUnifiedConfigValue<boolean>(Config.showOnExportedObjectProperties, false));
+		this._register(this._showOnExportedObjectProperties.onDidChange(() => this.changeEmitter.fire()));
 	}
 
 	override async provideCodeLenses(document: vscode.TextDocument, token: vscode.CancellationToken): Promise<ReferencesCodeLens[]> {
@@ -84,7 +88,8 @@ export class TypeScriptReferencesCodeLensProvider extends TypeScriptBaseCodeLens
 	protected extractSymbol(
 		document: vscode.TextDocument,
 		item: Proto.NavigationTree,
-		parent: Proto.NavigationTree | undefined
+		parent: Proto.NavigationTree | undefined,
+		depth: number
 	): vscode.Range | undefined {
 		if (parent?.kind === PConst.Kind.enum) {
 			return getSymbolRange(document, item);
@@ -132,12 +137,18 @@ export class TypeScriptReferencesCodeLensProvider extends TypeScriptBaseCodeLens
 					return undefined;
 				}
 
-				// Only show if parent is a class type object (not a literal)
 				switch (parent?.kind) {
 					case PConst.Kind.class:
 					case PConst.Kind.interface:
 					case PConst.Kind.type:
 						return getSymbolRange(document, item);
+					case PConst.Kind.const:
+					case PConst.Kind.let:
+					case PConst.Kind.variable:
+						if (depth === 1 && /\bexport\b/.test(parent.kindModifiers) && this._showOnExportedObjectProperties.getValue(document)) {
+							return getSymbolRange(document, item);
+						}
+						break;
 				}
 				break;
 		}

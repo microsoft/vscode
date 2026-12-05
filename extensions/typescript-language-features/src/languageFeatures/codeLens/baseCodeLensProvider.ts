@@ -56,28 +56,30 @@ export abstract class TypeScriptBaseCodeLensProvider extends Disposable implemen
 		}
 
 		const referenceableSpans: vscode.Range[] = [];
-		response.body?.childItems?.forEach(item => this.walkNavTree(document, item, undefined, referenceableSpans));
+		response.body?.childItems?.forEach(item => this.walkNavTree(document, item, undefined, 0, referenceableSpans));
 		return referenceableSpans.map(span => new ReferencesCodeLens(document.uri, filepath, span));
 	}
 
 	protected abstract extractSymbol(
 		document: vscode.TextDocument,
 		item: Proto.NavigationTree,
-		parent: Proto.NavigationTree | undefined
+		parent: Proto.NavigationTree | undefined,
+		depth: number
 	): vscode.Range | undefined;
 
 	private walkNavTree(
 		document: vscode.TextDocument,
 		item: Proto.NavigationTree,
 		parent: Proto.NavigationTree | undefined,
+		depth: number,
 		results: vscode.Range[]
 	): void {
-		const range = this.extractSymbol(document, item, parent);
+		const range = this.extractSymbol(document, item, parent, depth);
 		if (range) {
 			results.push(range);
 		}
 
-		item.childItems?.forEach(child => this.walkNavTree(document, child, item, results));
+		item.childItems?.forEach(child => this.walkNavTree(document, child, item, depth + 1, results));
 	}
 }
 
