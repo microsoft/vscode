@@ -122,7 +122,9 @@ Customization services fall into three categories. A service belongs to the harn
 
 Copilot features that are not VS Code's own customizations, such as connectors, agent extensions, and the Copilot global MCP configuration, belong to the Copilot Agent Host harness.
 
-Shared code and Agent Host harness code do not use Local-only services. When an Agent Host component needs data the client discovers itself, for example because the local host shares the client's file system, the code that registers the harness passes it in through a harness-neutral type in `vs/workbench/contrib/chat/common/`, such as `ICopilotCliPluginContent`. The shared harness contracts depend on neither Local nor Agent Host modules.
+Shared code and Agent Host harness code do not use Local-only services. When an Agent Host component needs data the client discovers itself, the code that registers the harness passes it in through a harness-neutral type in `vs/workbench/contrib/chat/common/`. The shared harness contracts depend on neither Local nor Agent Host modules.
+
+Plugins that a harness's runtime installed, such as those of the Copilot runtime, belong to that harness. The Local plugin service also lists them, but they are never forwarded to another harness's sessions.
 
 `local/code-no-restricted-path-imports` in `eslint.config.js` enforces these rules for `agentSessions/agentHost/`, `remoteAgentHost/`, and `common/customizationHarness/`. Its `ignores` list the files that still violate them; remove an entry when its file is fixed.
 
