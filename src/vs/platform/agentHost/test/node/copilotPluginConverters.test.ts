@@ -330,31 +330,31 @@ suite('copilotPluginConverters', () => {
 			}]);
 		});
 
-		test('forwards additional SDK frontmatter properties', async () => {
-			const agentUri = URI.from({ scheme: Schemas.inMemory, path: '/agents/handoffs.md' });
+		test('forwards additional frontmatter properties without passing normalized aliases', async () => {
+			const agentUri = URI.from({ scheme: Schemas.inMemory, path: '/agents/additional-properties.md' });
 			await fileService.writeFile(agentUri, VSBuffer.fromString([
 				'---',
-				'name: handoffs',
-				'argument-hint: "An issue number"',
-				'user-invocable: false',
-				'handoffs:',
-				'  - label: Open issue',
-				'    agent: agent',
-				'    prompt: "Open issue 42"',
-				'    send: false',
+				'name: additional-properties',
+				'max-tool-turns: 12',
+				'model-policy: required',
+				'future-sdk-option: true',
+				'infer: true',
+				'disableModelInvocation: true',
+				'reasoningEffort: extreme',
 				'---',
 				'Body.',
 			].join('\n')));
 
-			const [agent] = await toSdkCustomAgents([{ uri: agentUri, name: 'handoffs' }], fileService);
+			const [agent] = await toSdkCustomAgents([{ uri: agentUri, name: 'additional-properties' }], fileService);
 
 			assert.deepStrictEqual(agent, {
 				name: getSdkCustomAgentName(agentUri),
-				displayName: 'handoffs',
-				description: 'handoffs',
-				argumentHint: 'An issue number',
-				userInvocable: false,
-				handoffs: [{ label: 'Open issue', agent: 'agent', prompt: 'Open issue 42', send: false }],
+				displayName: 'additional-properties',
+				description: 'additional-properties',
+				maxToolTurns: 12,
+				modelPolicy: 'required',
+				futureSdkOption: true,
+				infer: true,
 				tools: null,
 				prompt: 'Body.',
 			});
@@ -481,6 +481,28 @@ suite('copilotPluginConverters', () => {
 				{ name: getSdkCustomAgentName(scalarUri), displayName: 'local-model', description: 'local-model', tools: null, prompt: 'Body.' },
 				{ name: getSdkCustomAgentName(arrayUri), displayName: 'local-models', description: 'local-models', tools: null, prompt: 'Body.' },
 			]);
+		});
+
+		test('preserves authored models when available model ids are not provided', async () => {
+			const agentUri = URI.from({ scheme: Schemas.inMemory, path: '/agents/selected-model.md' });
+			await fileService.writeFile(agentUri, VSBuffer.fromString([
+				'---',
+				'name: selected-model',
+				'model: vscode-local-model',
+				'---',
+				'Body.',
+			].join('\n')));
+
+			const [agent] = await toSdkCustomAgents([{ uri: agentUri, name: 'selected-model' }], fileService);
+
+			assert.deepStrictEqual(agent, {
+				name: getSdkCustomAgentName(agentUri),
+				displayName: 'selected-model',
+				description: 'selected-model',
+				model: 'vscode-local-model',
+				tools: null,
+				prompt: 'Body.',
+			});
 		});
 
 		test('preserves agent-specific frontmatter hooks without merging between agents', async () => {

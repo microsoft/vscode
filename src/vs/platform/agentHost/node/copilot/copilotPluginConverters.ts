@@ -121,7 +121,6 @@ type CustomAgentReasoningEffort = (typeof customAgentReasoningEfforts)[number];
 
 /** Runtime custom-agent fields not yet declared by the SDK. */
 interface ICopilotCustomAgentConfig extends CustomAgentConfig {
-	readonly [key: string]: unknown;
 	readonly disableModelInvocation?: true;
 }
 
@@ -187,31 +186,34 @@ function getCustomAgentHooks(md: MarkdownNode): CustomAgentConfig['hooks'] {
 	return hooks.length > 0 ? Object.fromEntries(hooks) : undefined;
 }
 
-const customAgentFrontmatterFields = new Set([
+const customAgentConfigFields = new Set([
 	'name',
+	'displayName',
 	'description',
 	'prompt',
 	'tools',
 	'model',
-	'reasoning-effort',
+	'reasoningEffort',
 	'skills',
 	'hooks',
 	'infer',
-	'disable-model-invocation',
+	'disableModelInvocation',
 ]);
 
-/** Preserves SDK-supported frontmatter fields not normalized by the host. */
+/** Forwards frontmatter fields that the host does not explicitly normalize. */
 function getAdditionalCustomAgentConfig(md: MarkdownNode): Record<string, unknown> {
 	if (md.header?.type !== 'map') {
 		return {};
 	}
 
-	return Object.fromEntries(md.header.properties
-		.filter(property => !customAgentFrontmatterFields.has(property.key.value))
-		.map(property => [
-			property.key.value.replace(/-([a-z])/g, (_match, character: string) => character.toUpperCase()),
-			yamlNodeToValue(property.value),
-		]));
+	const config: [string, unknown][] = [];
+	for (const property of md.header.properties) {
+		const key = property.key.value.replace(/-([a-z])/g, (_match, character: string) => character.toUpperCase());
+		if (!customAgentConfigFields.has(key)) {
+			config.push([key, yamlNodeToValue(property.value)]);
+		}
+	}
+	return Object.fromEntries(config);
 }
 
 /** Whether a custom agent file declares hooks in its frontmatter. */
