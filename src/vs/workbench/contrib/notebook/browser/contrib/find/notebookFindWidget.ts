@@ -244,28 +244,33 @@ class NotebookFindWidget extends SimpleFindReplaceWidget implements INotebookEdi
 		}
 	}
 
-	protected replaceAll() {
+	protected async replaceAll() {
 		if (!this._notebookEditor.hasModel()) {
 			return;
 		}
 
-		this._progressBar.infinite().show(PROGRESS_BAR_DELAY);
-
 		const replacePattern = this.replacePattern;
+		const preserveCase = this._state.preserveCase;
+		const cellFindMatches = await this._findModel.getMatchesForReplaceAll();
+		if (!cellFindMatches.length || cellFindMatches.some(match => match.webviewMatches.length > 0) || !this._notebookEditor.hasModel()) {
+			return;
+		}
 
-		const cellFindMatches = this._findModel.findMatches;
+		this._progressBar.infinite().show(PROGRESS_BAR_DELAY);
 		const replaceStrings: string[] = [];
 		cellFindMatches.forEach(cellFindMatch => {
 			cellFindMatch.contentMatches.forEach(match => {
 				const matches = match.matches;
-				replaceStrings.push(replacePattern.buildReplaceString(matches, this._state.preserveCase));
+				replaceStrings.push(replacePattern.buildReplaceString(matches, preserveCase));
 			});
 		});
 
 		const viewModel = this._notebookEditor.getViewModel();
-		viewModel.replaceAll(this._findModel.findMatches, replaceStrings).then(() => {
+		try {
+			await viewModel.replaceAll(cellFindMatches, replaceStrings);
+		} finally {
 			this._progressBar.stop();
-		});
+		}
 	}
 
 	protected findFirst(): void { }

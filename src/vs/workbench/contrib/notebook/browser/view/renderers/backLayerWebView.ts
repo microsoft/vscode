@@ -10,8 +10,9 @@ import { WorkbenchActionExecutedClassification, WorkbenchActionExecutedEvent } f
 import { coalesce } from '../../../../../../base/common/arrays.js';
 import { DeferredPromise, runWhenGlobalIdle } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { IDisposable } from '../../../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { getExtensionForMimeType, isTextStreamMime } from '../../../../../../base/common/mime.js';
 import { FileAccess, Schemas, matchesScheme, matchesSomeScheme } from '../../../../../../base/common/network.js';
 import { equals } from '../../../../../../base/common/objects.js';
@@ -57,7 +58,7 @@ import { IEditorGroup, IEditorGroupsService } from '../../../../../services/edit
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
-import { FromWebviewMessage, IAckOutputHeight, IClickedDataUrlMessage, ICodeBlockHighlightRequest, IContentWidgetTopRequest, IControllerPreload, ICreationContent, ICreationRequestMessage, IFindMatch, IMarkupCellInitialization, RendererMetadata, StaticPreloadMetadata, ToWebviewMessage } from './webviewMessages.js';
+import { FromWebviewMessage, IAckOutputHeight, IClickedDataUrlMessage, ICodeBlockHighlightRequest, IContentWidgetTopRequest, IControllerPreload, ICreationContent, ICreationRequestMessage, IFindMatch, IFindMessage, IMarkupCellInitialization, RendererMetadata, StaticPreloadMetadata, ToWebviewMessage } from './webviewMessages.js';
 import { getOutputText, getOutputStreamText, TEXT_BASED_MIMETYPES } from '../../viewModel/cellOutputTextHelper.js';
 
 const LINE_COLUMN_REGEX = /:([\d]+)(?::([\d]+))?$/;
@@ -1831,32 +1832,37 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 		});
 	}
 
-	async find(query: string, options: { wholeWord?: boolean; caseSensitive?: boolean; includeMarkup: boolean; includeOutput: boolean; shouldGetSearchPreviewInfo: boolean; ownerID: string; findIds: string[] }): Promise<IFindMatch[]> {
+	async find(query: string, options: IFindMessage['options'], token: CancellationToken): Promise<IFindMatch[] | undefined> {
+		const webview = this.webview;
+		if (!webview || this._disposed || token.isCancellationRequested) {
+			return undefined;
+		}
 		if (query === '') {
-			this._sendMessageToWebview({
-				type: 'findStop',
-				ownerID: options.ownerID
-			});
+			this.findStop(options.ownerID);
 			return [];
 		}
 
-		const p = new Promise<IFindMatch[]>(resolve => {
-			const sub = this.webview?.onMessage(e => {
-				if (e.message.type === 'didFind') {
-					resolve(e.message.matches);
-					sub?.dispose();
+		const requestId = UUID.generateUuid();
+		const result = new DeferredPromise<IFindMatch[] | undefined>();
+		const listeners = new DisposableStore();
+		try {
+			const cancel = () => result.complete(undefined);
+			listeners.add(token.onCancellationRequested(cancel));
+			listeners.add(webview.onDidDispose(cancel));
+			listeners.add(webview.onMessage(({ message }) => {
+				if (message.type === 'didFind' && message.requestId === requestId) {
+					result.complete(message.matches);
 				}
-			});
-		});
-
-		this._sendMessageToWebview({
-			type: 'find',
-			query: query,
-			options
-		});
-
-		const ret = await p;
-		return ret;
+			}));
+			webview.postMessage({ type: 'find', query, options, requestId } satisfies IFindMessage).then(sent => {
+				if (!sent) {
+					cancel();
+				}
+			}, error => result.error(error));
+			return await result.p;
+		} finally {
+			listeners.dispose();
+		}
 	}
 
 	findStop(ownerID: string) {

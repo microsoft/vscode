@@ -399,6 +399,7 @@ export interface ITokenizedStylesChangedMessage {
 
 export interface IFindMessage {
 	readonly type: 'find';
+	readonly requestId: string;
 	readonly query: string;
 	readonly options: { wholeWord?: boolean; caseSensitive?: boolean; includeMarkup: boolean; includeOutput: boolean; shouldGetSearchPreviewInfo: boolean; ownerID: string; findIds: string[] };
 }
@@ -439,6 +440,7 @@ export interface IFindMatch {
 
 export interface IDidFindMessage extends BaseToWebviewMessage {
 	readonly type: 'didFind';
+	readonly requestId: string;
 	readonly matches: IFindMatch[];
 }
 
