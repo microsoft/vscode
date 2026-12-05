@@ -15,10 +15,7 @@ import { IAgentHostProviderService } from '../../agentHostProviderService.js';
 /** A queued message whose take was reported, until it leaves the queue or its chat is evicted. */
 const QueuedTake = createChatMementoKey<boolean, [messageId: string]>('nextActionPrediction.queuedTake', () => false);
 
-/**
- * The words a client typed into an answer box, as 0.6.7 read an answer's text (nap-seams `agentHostTranscriptSource.ts`
- * `answersOf`): a text or number answer, or the free-form words beside its options. A pick is a selection, not text.
- */
+/** The words typed into an answer box; a pick is a selection, not text. */
 export function answerText(answer: ChatInputAnswer | undefined): string {
 	if (!answer) {
 		return '';

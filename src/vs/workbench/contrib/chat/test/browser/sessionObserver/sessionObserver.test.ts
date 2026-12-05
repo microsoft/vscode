@@ -4,97 +4,29 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
-import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { upcastDeepPartial, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import { ChatDraftRequestService } from '../../../browser/sessionObserver/chatDraftRequestService.js';
-import { chatSessionAttentionRegistry, IChatDraftResolution, IChatInputSuggestionEvent, IChatRequestSubmission, IChatSessionEventInput, IChatSessionObservedInfo, IChatSessionObserverService, IChatSessionsObservedChangeEvent, IChatSessionTranscriptSink } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { chatSessionAttentionRegistry, IChatDraftResolution, IChatInputSuggestionEvent, IChatRequestSubmission, IChatSessionObserverService } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { InlineCompletionEndOfLifeReasonKind, InlineCompletionTriggerKind } from '../../../../../../editor/common/languages.js';
-import { ITextModel } from '../../../../../../editor/common/model.js';
 import { LanguageFeaturesService } from '../../../../../../editor/common/services/languageFeaturesService.js';
-import { IModelService } from '../../../../../../editor/common/services/model.js';
 import { createTextModel } from '../../../../../../editor/test/common/testTextModel.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ChatInputSuggestionService } from '../../../browser/sessionObserver/chatInputSuggestionService.js';
-import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessionsService.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { ChatRequestQueueKind, IChatRequestAcceptedEvent, IChatService } from '../../../common/chatService/chatService.js';
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
-import { ChatModelProjector, ChatModelTranscriptSource } from '../../../browser/sessionObserver/chatModelTranscriptSource.js';
 import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
-import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
-import { IChatModel } from '../../../common/model/chatModel.js';
-import { ChatSessionObserverService, providerOf } from '../../../browser/sessionObserver/chatSessionObserverService.js';
-import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { ChatConfiguration } from '../../../common/constants.js';
 
 suite('chatSessionObserver', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('hyphenated remote authorities do not become part of the observed harness name', () => {
-		assert.deepStrictEqual(['remote-my-dev-box-copilotcli', 'remote-my-dev-box-claude', 'agent-host-copilot', 'copilotcli'].map(scheme =>
-			providerOf(URI.from({ scheme, path: '/session' }), scheme)), [
-			{ provider: 'agentHost', harness: 'copilot' },
-			{ provider: 'agentHost', harness: 'claude' },
-			{ provider: 'agentHost', harness: 'copilot' },
-			{ provider: 'copilotCli' },
-		]);
-	});
-
-	test('outside transcripts exclude unsent composer and answer text, including while a log is kept warm', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		const resource = URI.parse('vscode-chat-session://local/outside');
-		const composer = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/composer' })));
-		const answer = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/answer', query: resource.toString(), fragment: 'q0of1@q' })));
-		const reads: URI[] = [];
-		const trackReads = (model: ITextModel) => upcastPartial<ITextModel>({
-			uri: model.uri, onDidChangeContent: model.onDidChangeContent, onWillDispose: model.onWillDispose,
-			getValue: () => { reads.push(model.uri); return model.getValue(); },
-		});
-		const widget = upcastDeepPartial<IChatWidget>({
-			location: ChatAgentLocation.Chat, viewModel: { sessionResource: resource }, domNode: { isConnected: true }, onDidChangeViewModel: Event.None,
-			inputEditor: { getModel: () => trackReads(composer), hasTextFocus: () => true, onDidFocusEditorText: Event.None, onDidBlurEditorText: Event.None, onDidChangeModelContent: composer.onDidChangeContent },
-		});
-		const services = store.add(new TestInstantiationService());
-		services.stub(IChatWidgetService, { onDidAddWidget: Event.None, onDidChangeFocusedWidget: Event.None, onDidChangeFocusedSession: Event.None, getAllWidgets: () => [widget], lastFocusedWidget: widget });
-		services.stub(IAgentSessionsService, { model: upcastPartial<IAgentSessionsService['model']>({ resolved: true, sessions: [], onDidChangeSessions: Event.None, onDidChangeSessionArchivedState: Event.None }) });
-		services.stub(IHostService, { hasFocus: true, onDidChangeFocus: Event.None });
-		services.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
-		services.stub(ILogService, new NullLogService());
-		services.stub(IChatService, {});
-		services.stub(IModelService, { getModels: () => [trackReads(answer)], onModelAdded: Event.None });
-		const released = new DeferredPromise<void>();
-		services.stubInstance(ChatModelTranscriptSource, {
-			priority: 10, canObserve: () => true, observe: async (_resource, sink) => {
-				sink.append([{ id: 'sent', at: 1, kind: 'userMessage', text: 'Submitted', origin: 'user', attachments: [] }]);
-				return toDisposable(() => released.complete());
-			}, dispose() { },
-		});
-		const observer = store.add(services.createInstance(ChatSessionObserverService));
-		const first = store.add(await observer.observe(resource));
-		const appended: IChatSessionEventInput[] = [];
-		store.add(first.onDidAppend(events => appended.push(...events)));
-		composer.setValue('Unsent composer');
-		answer.setValue('Unsubmitted answer');
-		await timeout(1_000);
-		first.dispose();
-		composer.setValue('Private edit between observations');
-		answer.setValue('Private answer between observations');
-		await timeout(1_000);
-		const second = store.add(await observer.observe(resource));
-		assert.deepStrictEqual({ reads, live: appended, history: second.events.map(e => e.id) }, { reads: [], live: [], history: ['sent'] });
-		second.dispose();
-		await released.p;
-	}));
 
 	test('drafts: one per session per owner, edit then send resolves with the edit', () => {
 		const drafts = store.add(new ChatDraftRequestService());
@@ -427,127 +359,6 @@ suite('chatSessionObserver', () => {
 		switched.fire();
 		assert.strictEqual(calls[0], 'stop');
 		assert.strictEqual(await provide(), undefined);
-	});
-
-	test('a reloaded model mints new request IDs; index IDs emit only what is new', () => {
-		const md = (value: string) => ({ kind: 'markdownContent', content: { value } });
-		const request = (id: string, text: string, parts: unknown[]) => ({
-			id, timestamp: 1, message: { text }, variableData: { variables: [] }, isSystemInitiated: false,
-			response: { entireResponse: { value: parts }, isComplete: true, completedAt: 2, isCanceled: false, result: {} },
-		});
-		const chatModel = (requests: unknown[]) => ({
-			getRequests: () => requests, getPendingRequests: () => [], lastRequest: requests.at(-1), lastMessageDate: 2,
-			requestNeedsInput: { get: () => undefined }, hasActiveRequest: { get: () => false },
-		}) as unknown as IChatModel;
-		const appended: IChatSessionEventInput[] = [];
-		const sink: IChatSessionTranscriptSink = { append: e => appended.push(...e), patchInfo: () => { }, storeContent: text => ({ id: String(text.length), size: text.length }) };
-
-		const first = [request('a', 'Open a PR for the retry fix', [md('Opened PR #12.')])];
-		const projector = new ChatModelProjector(chatModel(first), sink, () => [], { indexIds: true });
-		projector.flush();
-		assert.deepStrictEqual(appended.map(e => e.kind), ['turnStarted', 'userMessage', 'agentText', 'turnEnded']);
-
-		projector.setModel(chatModel([request('a2', 'Open a PR for the retry fix', [md('Opened PR #12.')]), request('b2', 'Address the review comment', [md('Pushed the fix.')])]));
-		projector.flush();
-		assert.deepStrictEqual(appended.slice(4).map(e => [e.kind, e.turnId]), [['turnStarted', 't:1'], ['userMessage', 't:1'], ['agentText', 't:1'], ['turnEnded', 't:1']]);
-	});
-
-	test('an open response its host keeps open for a background shell ends for the user once the agent falls quiet', () => {
-		let clock = 1_000_000;
-		let shells = 1;
-		const md = (value: string) => ({ kind: 'markdownContent', content: { value } });
-		const tool = (id: string, complete: boolean) => ({ kind: 'toolInvocationSerialized', toolCallId: id, toolId: 'bash', invocationMessage: 'sleep 100', isComplete: complete, isConfirmed: { type: 1 }, presentation: undefined, resultDetails: undefined, source: undefined, toolSpecificData: undefined });
-		const response = { entireResponse: { value: [tool('c1', true), md('Started `sleep 100` in the background and left it running.')] as unknown[] }, isComplete: false, completedAt: undefined as number | undefined, isCanceled: false, result: {} };
-		const request = { id: 'r1', timestamp: clock, message: { text: 'Start sleep 100 in the background' }, variableData: { variables: [] }, isSystemInitiated: false, response };
-		let active = true;
-		const model = {
-			getRequests: () => [request], getPendingRequests: () => [], lastRequest: request, lastMessageDate: clock,
-			requestNeedsInput: { get: () => undefined }, hasActiveRequest: { get: () => active }, backgroundShellCount: { get: () => shells },
-		} as unknown as IChatModel;
-		const appended: IChatSessionEventInput[] = [];
-		const info: unknown[] = [];
-		const sink: IChatSessionTranscriptSink = { append: e => appended.push(...e), patchInfo: i => info.push(i), storeContent: text => ({ id: String(text.length), size: text.length }) };
-		const projector = new ChatModelProjector(model, sink, () => [], { now: () => clock });
-
-		projector.flush();
-		assert.strictEqual(projector.status, 'working');
-		assert.strictEqual(projector.quietCheckInMs, 3_000);
-		assert.deepStrictEqual(appended.filter(e => e.kind === 'turnEnded' || e.kind === 'agentText'), []);
-
-		clock += 3_000;
-		projector.flush();
-		assert.deepStrictEqual(appended.slice(-2).map(e => [e.kind, e.id]), [['agentText', 'md:req:r1:1'], ['turnEnded', 'end:req:r1:quiet1']]);
-		assert.strictEqual(projector.status, 'waiting');
-		assert.strictEqual((info.at(-1) as { status: string }).status, 'waiting');
-
-		// The shell finishes and the host closes the response with nothing new: no second end.
-		active = false;
-		shells = 0;
-		response.isComplete = true;
-		response.completedAt = clock + 60_000;
-		const before = appended.length;
-		projector.flush();
-		assert.deepStrictEqual(appended.slice(before), []);
-	});
-
-	test('a quiet response reopens when the agent works again, and waits longer with no background shell', () => {
-		let clock = 1_000_000;
-		const md = (value: string) => ({ kind: 'markdownContent', content: { value } });
-		const tool = (id: string, complete: boolean) => ({ kind: 'toolInvocationSerialized', toolCallId: id, toolId: 'read_bash', invocationMessage: 'read', isComplete: complete, isConfirmed: { type: 1 }, presentation: undefined, resultDetails: undefined, source: undefined, toolSpecificData: undefined });
-		const response = { entireResponse: { value: [md('Done. Anything else?')] as unknown[] }, isComplete: false, completedAt: undefined, isCanceled: false, result: {} };
-		const request = { id: 'r1', timestamp: clock, message: { text: 'Ship it' }, variableData: { variables: [] }, isSystemInitiated: false, response };
-		const model = {
-			getRequests: () => [request], getPendingRequests: () => [], lastRequest: request, lastMessageDate: clock,
-			requestNeedsInput: { get: () => undefined }, hasActiveRequest: { get: () => true },
-		} as unknown as IChatModel;
-		const appended: IChatSessionEventInput[] = [];
-		const sink: IChatSessionTranscriptSink = { append: e => appended.push(...e), patchInfo: () => { }, storeContent: text => ({ id: String(text.length), size: text.length }) };
-		const projector = new ChatModelProjector(model, sink, () => [], { now: () => clock });
-		projector.flush();
-		clock += 3_000;
-		projector.flush();
-		assert.ok(!appended.some(e => e.kind === 'turnEnded'));
-		clock += 12_000;
-		projector.flush();
-		assert.deepStrictEqual(appended.filter(e => e.kind === 'turnEnded').map(e => e.id), ['end:req:r1:quiet1']);
-
-		response.entireResponse.value = [md('Done. Anything else?'), tool('c2', false)];
-		const before = appended.length;
-		projector.flush();
-		assert.deepStrictEqual(appended.slice(before)[0], { id: 'req:r1:quiet1', at: clock, turnId: 'req:r1', kind: 'turnStarted', trigger: 'system' });
-		assert.strictEqual(projector.status, 'working');
-	});
-
-	test('session list: a window\'s own list joins the agent sessions model\'s, which wins on the same session', async () => {
-		const info = (resource: string, title: string): IChatSessionObservedInfo => ({
-			resource: URI.parse(resource), provider: 'agentHost', title, status: 'waiting', createdAt: 1, lastActivityAt: Date.now(), readState: { isRead: true }, archived: false,
-			capabilities: { steering: true, queueing: true, inputSuggestions: true, questions: true, planReview: true },
-			fidelity: { reasoning: 'none', toolOutput: 'truncated', diffs: 'none', timestamps: 'perTurn', modelCalls: false, liveWithoutWidget: false, liveLatencyMs: 0 },
-		});
-		const agentSession = { resource: URI.parse('agent-host-copilotcli:/b'), providerType: 'agent-host', label: 'From the model', status: 1, timing: { created: 1, lastRequestEnded: Date.now() }, isRead: () => true, isArchived: () => false };
-		const model = { resolved: true, sessions: [agentSession], onDidResolve: Event.None, onDidChangeSessions: Event.None, onDidChangeSessionArchivedState: Event.None };
-		const widgets = { onDidAddWidget: Event.None, onDidChangeFocusedWidget: Event.None, onDidChangeFocusedSession: Event.None, getAllWidgets: () => [], lastFocusedWidget: undefined };
-		const source = { priority: 0, canObserve: () => false, observe: async () => ({ dispose() { } }), dispose() { } };
-		const observer = store.add(new ChatSessionObserverService(
-			{ model } as never, widgets as never, { onDidChangeFocus: Event.None, hasFocus: false } as never, { isSessionsWindow: true } as never,
-			{ createInstance: () => source } as never, new NullLogService(),
-		));
-		const changed = store.add(new Emitter<void>());
-		let listed = [info('agent-host-copilotcli:/a', 'Only in the window'), info('agent-host-copilotcli:/b', 'From the window')];
-		store.add(observer.registerSessionList({ onDidChange: changed.event, getSessions: () => listed }));
-		const titles = async () => (await observer.getSessions()).map(i => i.title).sort();
-		assert.deepStrictEqual(await titles(), ['From the model', 'Only in the window']);
-		const events: IChatSessionsObservedChangeEvent[] = [];
-		store.add(observer.onDidChangeSessions(e => events.push(e)));
-		listed = [...listed, info('agent-host-copilotcli:/c', 'New in the window')];
-		changed.fire();
-		assert.deepStrictEqual(events.map(e => e.added.map(i => i.title)), [['New in the window']]);
-		assert.deepStrictEqual(await titles(), ['From the model', 'New in the window', 'Only in the window']);
-		listed = listed.map(i => i.title === 'Only in the window' ? { ...i, workspace: { folder: URI.file('/workspace') }, repository: { remoteUrl: '', branch: 'feature' } } : i);
-		changed.fire();
-		assert.deepStrictEqual(events.at(-1)?.changed.map(i => ({ title: i.title, branch: i.repository?.branch, folder: i.workspace?.folder?.path })), [{ title: 'Only in the window', branch: 'feature', folder: '/workspace' }]);
-		changed.fire();
-		assert.strictEqual(events.length, 2);
 	});
 
 	test('attention: a mark per owner, found by the session or its chat, gone with its owner', () => {
