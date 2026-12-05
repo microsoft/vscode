@@ -764,37 +764,33 @@
 	border-color: var(--vscode-textBlockQuote-border);
 }
 
-/* The Copy button of a response quote, styled like the toolbar of a code block */
+/* The Copy button of a response quote sits inside its top-right corner, level with the first line, so it fits a quote of one line */
 .interactive-item-container .value .rendered-markdown blockquote.chat-markdown-quote-copyable {
 	position: relative;
 }
 
 .interactive-item-container .value .rendered-markdown .chat-markdown-quote-toolbar {
 	position: absolute;
-	top: -15px;
-	right: 10px;
-	z-index: 100;
-	height: 26px;
-	line-height: 26px;
-	background-color: var(--vscode-interactive-result-editor-background-color, var(--vscode-editor-background));
-	border: 1px solid var(--vscode-chat-requestBorder);
-	border-radius: var(--vscode-cornerRadius-medium);
+	top: 0;
+	right: 4px;
+	z-index: 1;
+	/* Covers the end of the first line rather than showing it through the icon */
+	background-color: inherit;
+	border-radius: var(--vscode-cornerRadius-small);
 	opacity: 0;
 	pointer-events: none;
 
-	/* Not a Markdown list, so it must not be indented like one */
+	/* Not a Markdown list, so it must not be indented or spaced like one */
 	.actions-container {
 		padding-inline-start: 0;
 	}
 
 	.action-item {
-		height: 24px;
-		width: 24px;
-		margin: 1px 2px;
+		margin: 0;
 	}
 
-	.action-item .codicon {
-		margin: 1px;
+	.action-label {
+		padding: 2px;
 	}
 }
 

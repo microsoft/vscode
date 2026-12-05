@@ -2562,6 +2562,10 @@ const QUOTED_REPLY: IFixtureMessage[] = [
 					'> 1. **Which agent makes the edits?** Is it Copilot Chat or the `Autobots` extension?',
 					'> 2. **What does "out of sync" look like?** A screenshot or the exact message would help a lot.',
 					'',
+					'Or, shorter:',
+					'',
+					'> Could you share the exact error message?',
+					'',
 					'Should I post it?',
 				].join('\n')
 			},
@@ -2570,14 +2574,16 @@ const QUOTED_REPLY: IFixtureMessage[] = [
 ];
 
 async function renderQuoteCopyButton(context: ComponentFixtureContext, state: 'hovered' | 'keyboard-focus'): Promise<void> {
-	await renderChatWidget(context, { messages: QUOTED_REPLY, height: 320, inputVisible: false });
-	const quote = context.container.querySelector<HTMLElement>('.chat-markdown-quote-copyable');
-	const button = quote?.querySelector<HTMLElement>('.chat-markdown-quote-toolbar .action-label');
-	if (!quote || !button) {
-		throw new Error('Missing quote Copy button');
+	await renderChatWidget(context, { messages: QUOTED_REPLY, height: 360, inputVisible: false });
+	const quotes = Array.from(context.container.querySelectorAll<HTMLElement>('.chat-markdown-quote-copyable'));
+	const button = quotes[0]?.querySelector<HTMLElement>('.chat-markdown-quote-toolbar .action-label');
+	if (quotes.length !== 2 || !button) {
+		throw new Error('Missing quote Copy buttons');
 	}
 	if (state === 'hovered') {
-		quote.classList.add('hovered');
+		for (const quote of quotes) {
+			quote.classList.add('hovered');
+		}
 		return;
 	}
 	context.focus(button);
@@ -3188,12 +3194,12 @@ export default defineThemedFixtureGroup({ path: 'chat/widget/' }, {
 	MultiTurn: defineComponentFixture({ render: ctx => renderChatWidget(ctx, { messages: MULTI_TURN }) }),
 	QuoteCopyButton: defineThemedFixtureGroup({
 		Hovered: defineComponentFixture({
-			expectedVisualDescriptions: ['A copy icon button in a small bordered pill sits across the top-right edge of a quoted draft reply in a chat response.'],
+			expectedVisualDescriptions: ['A copy icon button sits inside the top-right corner of each quote in a chat response, level with its first line, including in a quote of one line.'],
 			render: ctx => renderQuoteCopyButton(ctx, 'hovered'),
 		}),
 		KeyboardFocus: defineComponentFixture({
 			additionalThemes: ['darkHighContrast', 'lightHighContrast'],
-			expectedVisualDescriptions: ['The copy icon button at the top-right edge of a quoted draft reply shows a visible keyboard focus ring.'],
+			expectedVisualDescriptions: ['The copy icon button inside the top-right corner of a quoted draft reply shows a visible keyboard focus ring.'],
 			render: ctx => renderQuoteCopyButton(ctx, 'keyboard-focus'),
 		}),
 	}),
