@@ -204,12 +204,14 @@ suite('SessionWorkspaceEditor', () => {
 			input.dispatchEvent(new Event('input'));
 		};
 		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
+		/** Chooses Add Folder, the action at the end of the Folders label's line. */
+		const addFolder = () => container.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')!.click();
 		/** Saves what the user changed, as Save does, and waits for it. */
 		const save = async () => {
 			button('Save').click();
 			await widget.flush();
 		};
-		return { container, widget, calls, errors, notices, state, typeName, button, save, setWorkspace, removeWorkspace, removeGroup: (id: string) => groups.delete(id), dialogs, instantiationService, hover, hoverGroup };
+		return { container, widget, calls, errors, notices, state, typeName, button, addFolder, save, setWorkspace, removeWorkspace, removeGroup: (id: string) => groups.delete(id), dialogs, instantiationService, hover, hoverGroup };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -239,13 +241,13 @@ suite('SessionWorkspaceEditor', () => {
 	});
 
 	test('a new workspace is created only on Create, which is disabled, and says why to screen readers, until the workspace has a name and a folder', async () => {
-		const { container, widget, calls, state, typeName, button } = createWidget({ kind: 'new' }, [vscode]);
+		const { container, widget, calls, state, typeName, button, addFolder } = createWidget({ kind: 'new' }, [vscode]);
 		let closes = 0;
 		disposables.add(widget.onDidRequestClose(() => closes++));
 		const view = () => ({ ...state(), create: button('Create').classList.contains('disabled') ? 'disabled' : 'enabled', reason: container.querySelector('.session-workspace-editor-submit-reason')?.textContent });
 
 		const initial = view();
-		button('Add Folder...').click();
+		addFolder();
 		await widget.flush();
 		const withFolder = view();
 		typeName('Agents');
@@ -309,9 +311,9 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({ workspace: await run({ kind: 'new' }), group: await run({ kind: 'newGroup' }) }, { workspace: nothing, group: nothing });
 	});
 
-	test('Add Folder... asks for folders with a Select button that shows no mnemonic marker', async () => {
-		const { widget, button, dialogs } = createWidget({ kind: 'new' }, [vscode]);
-		button('Add Folder...').click();
+	test('Add Folder asks for folders with a Select button that shows no mnemonic marker', async () => {
+		const { widget, addFolder, dialogs } = createWidget({ kind: 'new' }, [vscode]);
+		addFolder();
 		await widget.flush();
 
 		// As the simple file dialog shows the label; the system's dialog takes the label with its mnemonic
@@ -321,8 +323,8 @@ suite('SessionWorkspaceEditor', () => {
 	test('adding folders tells screen readers which were added and which the workspace already has', async () => {
 		const announced = trackAnnouncements();
 		const add = async (folders: URI[]) => {
-			const { widget, button } = createWidget({ kind: 'edit', workspace: agents }, folders);
-			button('Add Folder...').click();
+			const { widget, addFolder } = createWidget({ kind: 'edit', workspace: agents }, folders);
+			addFolder();
 			await timeout(0);
 			await widget.flush();
 			return announced();
@@ -340,11 +342,11 @@ suite('SessionWorkspaceEditor', () => {
 	});
 
 	test('an existing workspace saves the changes the user made only on Save, a custom color once picked; removing its last folder disables Save, as it disables Create', async () => {
-		const { container, widget, calls, state, save, button } = createWidget({ kind: 'edit', workspace: agents }, [vscode]);
+		const { container, widget, calls, state, save, button, addFolder } = createWidget({ kind: 'edit', workspace: agents }, [vscode]);
 		let closes = 0;
 		disposables.add(widget.onDidRequestClose(() => closes++));
 		const initial = state();
-		const action = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-folder-actions .action-label')).find(candidate => candidate.textContent === label || candidate.getAttribute('aria-label') === label)!;
+		const action = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-folder-actions .action-label')).find(candidate => candidate.getAttribute('aria-label') === label)!;
 		const submit = () => ({ save: `${button('Save').textContent}${button('Save').classList.contains('disabled') ? ' (disabled)' : ''}`, reason: container.querySelector('.session-workspace-editor-submit-reason')?.textContent });
 
 		action('Set as Default').click();
@@ -368,7 +370,7 @@ suite('SessionWorkspaceEditor', () => {
 		const noFolder = { ...state(), ...submit() };
 		await save();
 		const closesWithoutFolder = closes;
-		button('Add Folder...').click();
+		addFolder();
 		await timeout(0);
 		await widget.flush();
 		const callsBeforeSave = [...calls];
@@ -446,7 +448,7 @@ suite('SessionWorkspaceEditor', () => {
 
 	test('while Save writes, the fields, their actions and the buttons are disabled, with the keyboard on Save, so that what the user tries meanwhile changes nothing; Save writes once, and closes the editor', async () => {
 		const saved = new DeferredPromise<void>();
-		const { container, widget, calls, dialogs, state, button } = createWidget({ kind: 'edit', workspace: agents }, [URI.file('/work/extra')], undefined, undefined, saved.p);
+		const { container, widget, calls, dialogs, state, addFolder } = createWidget({ kind: 'edit', workspace: agents }, [URI.file('/work/extra')], undefined, undefined, saved.p);
 		let closes = 0;
 		disposables.add(widget.onDidRequestClose(() => closes++));
 		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
@@ -458,6 +460,7 @@ suite('SessionWorkspaceEditor', () => {
 			icon: isDisabled(iconButton),
 			color: isDisabled(colorButton),
 			folderActions: Array.from(container.querySelectorAll('.session-workspace-editor-folder-actions .action-label'), action => isDisabled(action)),
+			addFolder: isDisabled(container.querySelector('.session-workspace-editor-add-folder .action-label')!),
 			// Sorted, as Windows puts Save first
 			buttons: Array.from(container.querySelectorAll<HTMLElement>('.monaco-button'), candidate => `${candidate.textContent}${isDisabled(candidate) ? ' (disabled)' : ''}`).sort(),
 		});
@@ -471,15 +474,15 @@ suite('SessionWorkspaceEditor', () => {
 		// What the user tries while Save writes
 		colorButton.click();
 		const colorsOpen = colorButton.getAttribute('aria-expanded');
-		button('Add Folder...').click();
+		addFolder();
 		Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-folder-actions .action-label')).at(-1)!.click();
 		await timeout(0);
 		saved.complete();
 		await widget.flush();
 
 		assert.deepStrictEqual({ before, whileSaving, colorsOpen, dialogs: dialogs.length, folders: state().folders, calls, closes }, {
-			before: { name: false, icon: false, color: false, folderActions: [false, false, false], buttons: ['Add Folder...', 'Cancel', 'Recreate File', 'Remove Workspace...', 'Save'] },
-			whileSaving: { name: true, icon: true, color: true, folderActions: [true, true, true], buttons: ['Add Folder... (disabled)', 'Cancel (disabled)', 'Recreate File (disabled)', 'Remove Workspace... (disabled)', 'Saving... (disabled)'], focus: 'Saving...' },
+			before: { name: false, icon: false, color: false, folderActions: [false, false, false], addFolder: false, buttons: ['Cancel', 'Recreate File', 'Remove Workspace...', 'Save'] },
+			whileSaving: { name: true, icon: true, color: true, folderActions: [true, true, true], addFolder: true, buttons: ['Cancel (disabled)', 'Recreate File (disabled)', 'Remove Workspace... (disabled)', 'Saving... (disabled)'], focus: 'Saving...' },
 			colorsOpen: 'false',
 			dialogs: 0,
 			folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`],
@@ -555,9 +558,9 @@ suite('SessionWorkspaceEditor', () => {
 
 	test('a new workspace\'s name follows its default folder until the user names it, and a previewed custom color is saved only once picked, and a preset picked meanwhile ends the preview', async () => {
 		const created = createWidget({ kind: 'new' }, [vscode, docs]);
-		created.button('Add Folder...').click();
+		created.addFolder();
 		await created.widget.flush();
-		const action = (container: HTMLElement, label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-folder-actions .action-label')).find(candidate => candidate.textContent === label)!;
+		const action = (container: HTMLElement, label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-folder-actions .action-label')).find(candidate => candidate.getAttribute('aria-label') === label)!;
 		action(created.container, 'Set as Default').click();
 		await created.widget.flush();
 		const nameInput = created.container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
@@ -607,10 +610,10 @@ suite('SessionWorkspaceEditor', () => {
 	test('while Create runs, Cancel is disabled and Create shows its progress; the editor closes once created, and stays open when creating fails', async () => {
 		const run = async (succeed: boolean) => {
 			const created = new DeferredPromise<void>();
-			const { container, widget, calls, typeName, button } = createWidget({ kind: 'new' }, [vscode], created.p);
+			const { container, widget, calls, typeName, button, addFolder } = createWidget({ kind: 'new' }, [vscode], created.p);
 			let closes = 0;
 			disposables.add(widget.onDidRequestClose(() => closes++));
-			button('Add Folder...').click();
+			addFolder();
 			await widget.flush();
 			typeName('Agents');
 			button('Create').click();
@@ -793,7 +796,7 @@ suite('SessionWorkspaceEditor', () => {
 				hoversShareGroup: hoverGroup(iconButton) !== undefined && hoverGroup(iconButton) === hoverGroup(colorButton),
 				rows: Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-row'))
 					.filter(row => !row.hidden)
-					.map(row => [row.querySelector('.session-workspace-editor-label')?.textContent, ...Array.from(row.querySelectorAll('.session-workspace-editor-description'), description => description.textContent)]),
+					.map(row => row.querySelector('.session-workspace-editor-label')?.textContent),
 				enterOpensPicker: await opensPicker(13),
 				spaceOpensPicker: await opensPicker(32),
 			};
@@ -808,7 +811,7 @@ suite('SessionWorkspaceEditor', () => {
 				icon: { role: 'button', tabindex: '0', hasPopup: 'listbox', label: 'Workspace Icon: folder', hover: 'Change Icon' },
 				color: { role: 'button', tabindex: '0', hasPopup: 'dialog', label: 'Workspace Color: Green', hover: 'Change Color' },
 				hoversShareGroup: true,
-				rows: [['Name*'], ['Folders*', 'Sessions of this workspace work in its folders, starting in its default folder.']],
+				rows: ['Name*', 'Folders*'],
 				enterOpensPicker: true,
 				spaceOpensPicker: true,
 			},
@@ -818,7 +821,7 @@ suite('SessionWorkspaceEditor', () => {
 				color: { role: 'button', tabindex: '0', hasPopup: 'dialog', label: 'Group Color: Magenta', hover: 'Change Color' },
 				hoversShareGroup: true,
 				// A group has no folders
-				rows: [['Name*']],
+				rows: ['Name*'],
 				enterOpensPicker: true,
 				spaceOpensPicker: true,
 			},
@@ -935,7 +938,7 @@ suite('SessionWorkspaceEditor', () => {
 			};
 			// A new workspace or group gets what an existing one has: a folder, which names the workspace, or a name
 			if (target.kind === 'new') {
-				Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === 'Add Folder...')!.click();
+				container.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')!.click();
 				await timeout(0);
 			} else if (target.kind === 'newGroup') {
 				typeName('Release');
@@ -1028,7 +1031,7 @@ suite('SessionWorkspaceEditor', () => {
 			let created: string | undefined;
 			if (target.kind === 'new' || target.kind === 'newGroup') {
 				if (target.kind === 'new') {
-					button('Add Folder...').click();
+					container.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')!.click();
 					await timeout(0);
 				}
 				typeName('Platform');
