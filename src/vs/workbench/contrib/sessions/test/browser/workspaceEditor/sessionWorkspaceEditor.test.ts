@@ -735,7 +735,7 @@ suite('SessionWorkspaceEditor', () => {
 			const picker = mainWindow.document.querySelector<HTMLElement>('.icon-select-box')!;
 			const choice = icon
 				? picker.querySelector<HTMLElement>(`.icon-container[aria-label="${icon}"]`)
-				: Array.from(picker.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === 'Reset to default');
+				: picker.querySelector<HTMLElement>('[aria-label="Reset to Default"]');
 			choice!.click();
 			await timeout(0);
 			await widget.flush();
@@ -771,13 +771,13 @@ suite('SessionWorkspaceEditor', () => {
 			});
 			const key = (element: HTMLElement, keyCode: number) => element.dispatchEvent(new KeyboardEvent('keydown', { keyCode, bubbles: true, cancelable: true }));
 			const picker = () => mainWindow.document.querySelector<HTMLElement>('.icon-select-box');
-			/** Whether the key on the icon button opens the picker, which Escape on its Reset button then closes. */
+			/** Whether the key on the icon button opens the picker, which Escape on its Reset to Default action then closes. */
 			const opensPicker = async (keyCode: number) => {
 				const openBefore = !!picker();
 				key(iconButton, keyCode);
 				await timeout(0);
 				const opened = picker();
-				const reset = Array.from(opened?.querySelectorAll<HTMLElement>('.monaco-button') ?? []).find(candidate => candidate.textContent === 'Reset to default');
+				const reset = opened?.querySelector<HTMLElement>('[aria-label="Reset to Default"]');
 				if (reset) {
 					key(reset, 27);
 					await timeout(0);
