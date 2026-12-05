@@ -227,6 +227,56 @@ suite('ListWidget', function () {
 		assert.strictEqual(document.activeElement, element.querySelectorAll('button')[3]);
 	});
 
+	test('Shift+Tab on the first row action moves focus back to the list', function () {
+		const element = document.createElement('div');
+		element.style.height = '20px';
+		element.style.width = '200px';
+		document.body.appendChild(element);
+		store.add(toDisposable(() => element.remove()));
+
+		const delegate: IListVirtualDelegate<number> = {
+			getHeight() { return 20; },
+			getTemplateId() { return 'template'; }
+		};
+
+		const renderer: IListRenderer<number, void> = {
+			templateId: 'template',
+			renderTemplate(container) {
+				const firstAction = document.createElement('button');
+				firstAction.tabIndex = 0;
+				const secondAction = document.createElement('button');
+				secondAction.tabIndex = 0;
+				container.append(firstAction, secondAction);
+			},
+			renderElement() { },
+			disposeTemplate() { }
+		};
+
+		const listWidget = store.add(new List<number>('test', element, delegate, [renderer]));
+		listWidget.layout(20);
+		listWidget.splice(0, 0, [0]);
+		listWidget.setFocus([0]);
+		listWidget.domFocus();
+		listWidget.getHTMLElement().dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
+
+		const [firstAction, secondAction] = element.querySelectorAll('button');
+		assert.strictEqual(document.activeElement, firstAction);
+
+		// from the second action, Shift+Tab is left to the browser
+		secondAction.focus();
+		const fromSecondAction = new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, shiftKey: true, bubbles: true, cancelable: true });
+		secondAction.dispatchEvent(fromSecondAction);
+		assert.strictEqual(fromSecondAction.defaultPrevented, false);
+		assert.strictEqual(document.activeElement, secondAction);
+
+		// from the first action, it returns to the list
+		firstAction.focus();
+		const fromFirstAction = new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, shiftKey: true, bubbles: true, cancelable: true });
+		firstAction.dispatchEvent(fromFirstAction);
+		assert.strictEqual(fromFirstAction.defaultPrevented, true);
+		assert.strictEqual(document.activeElement, listWidget.getHTMLElement());
+	});
+
 	test('styles a .hovered row like a pointer-hovered row', function () {
 		const styleElement = document.createElement('style');
 		new DefaultStyleController(styleElement, 'test-list').style({
