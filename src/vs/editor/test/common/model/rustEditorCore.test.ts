@@ -7,9 +7,10 @@ import assert from 'assert';
 import { env } from '../../../../base/common/process.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { Range } from '../../../common/core/range.js';
-import { EndOfLineSequence, IModelDecorationOptions, IModelDeltaDecoration, TrackedRangeStickiness } from '../../../common/model.js';
+import { EndOfLinePreference, EndOfLineSequence, IIdentifiedSingleEditOperation, IModelDecorationOptions, IModelDeltaDecoration, TrackedRangeStickiness } from '../../../common/model.js';
 import { getEditorCore, IEditorCore, setEditorCore, typeScriptEditorCore } from '../../../common/model/editorCore.js';
 import { loadRustEditorCore } from '../../../common/model/rustEditorCore/rustEditorCore.js';
+import { RustTextBuffer } from '../../../common/model/rustEditorCore/rustTextBuffer.js';
 import { TextModel } from '../../../common/model/textModel.js';
 import { createTextModel } from '../testTextModel.js';
 
@@ -38,7 +39,7 @@ function createRandom(seed: number) {
 
 type Random = ReturnType<typeof createRandom>;
 
-const TEXTS = ['', 'a', 'xy', '\n', '\r\n', 'hello\nworld', '\t', '😀', 'é\n\n'];
+const TEXTS = ['', 'a', 'xy', ' ', '\t', '\n', '\r\n', '\r', 'hello\nworld', '😀', '\uD83D', 'é\n\n', 'abc abc'];
 
 function randomRange(random: Random, model: TextModel): Range {
 	const lineCount = model.getLineCount();
@@ -49,6 +50,18 @@ function randomRange(random: Random, model: TextModel): Range {
 		? startColumn + random.int(model.getLineMaxColumn(endLine) - startColumn + 1)
 		: 1 + random.int(model.getLineMaxColumn(endLine));
 	return new Range(startLine, startColumn, endLine, endColumn);
+}
+
+/** Non-overlapping ranges, in random order. */
+function randomEdits(random: Random, model: TextModel): IIdentifiedSingleEditOperation[] {
+	const edits: IIdentifiedSingleEditOperation[] = [];
+	for (let i = 1 + random.int(4); i > 0; i--) {
+		const range = randomRange(random, model);
+		if (edits.every(edit => !Range.areIntersectingOrTouching(edit.range, range))) {
+			edits.push({ range, text: random.pick(TEXTS), forceMoveMarkers: random.chance(0.2) });
+		}
+	}
+	return edits;
 }
 
 function randomOptions(random: Random): IModelDecorationOptions {
@@ -65,13 +78,28 @@ function randomOptions(random: Random): IModelDecorationOptions {
 	};
 }
 
-function snapshot(model: TextModel) {
-	const full = model.getFullModelRange();
-	const describe = (decorations: { id: string; range: Range }[]) => decorations.map(d => `${d.id}${d.range}`).sort();
+/** Everything observable about a model, with decoration ids replaced by their creation index. */
+function observe(model: TextModel, ids: string[], random: Random) {
+	const index = new Map(ids.map((id, i) => [id, i]));
+	const describe = (decorations: { id: string; range: Range }[]) => decorations.map(d => `${index.get(d.id)}${d.range}`).sort();
+	const lineCount = model.getLineCount();
+	const range = randomRange(random, model);
+	const offset = random.int(model.getValueLength() + 1);
+	const line = 1 + random.int(lineCount);
 	return {
-		value: model.getValue(),
+		value: model.getValue(undefined, true),
+		eol: model.getEOL(),
+		lines: model.getLinesContent(),
+		length: model.getValueLength(),
+		inRange: [model.getValueInRange(range, EndOfLinePreference.LF), model.getValueInRange(range, EndOfLinePreference.CRLF), model.getValueLengthInRange(range), model.getCharacterCountInRange(range)],
+		positions: [model.getPositionAt(offset).toString(), model.getOffsetAt(range.getStartPosition())],
+		line: [model.getLineFirstNonWhitespaceColumn(line), model.getLineLastNonWhitespaceColumn(line), model.getLineMaxColumn(line)],
+		find: [
+			model.findMatches('a', false, false, true, null, true).map(m => m.range.toString()),
+			model.findMatches('b+c', true, false, false, null, true).map(m => m.range.toString()),
+		],
 		all: describe(model.getAllDecorations()),
-		inRange: describe(model.getDecorationsInRange(new Range(1, 1, Math.max(1, full.endLineNumber >> 1), 1))),
+		inRangeDecorations: describe(model.getDecorationsInRange(new Range(1, 1, Math.max(1, lineCount >> 1), 1))),
 		ownerOne: describe(model.getAllDecorations(1, true)),
 		overviewRuler: describe(model.getOverviewRulerDecorations()),
 		margin: describe(model.getAllMarginDecorations()),
@@ -98,70 +126,66 @@ suite('Rust editor core', () => {
 			this.skip();
 		}
 		assert.strictEqual(getEditorCore().id, 'rust');
+		const model = createTextModel('text');
+		assert.ok(model.getTextBuffer() instanceof RustTextBuffer);
+		model.dispose();
 	});
 
-	test('decorations match VS Code\'s through random edits', () => {
-		for (let seed = 1; seed <= 60; seed++) {
+	test('models match VS Code\'s through random edits', () => {
+		for (let seed = 1; seed <= 80; seed++) {
 			const random = createRandom(seed);
 			const text = Array.from({ length: 1 + random.int(8) }, () => random.pick(TEXTS)).join('');
-			const control = createTextModel(text);
-			const model = createTextModel(text);
-			model.switchEditorCore(core!);
-
+			const models = [createTextModel(text), createTextModel(text)];
+			models[0].switchEditorCore(typeScriptEditorCore);
+			models[1].switchEditorCore(core!);
 			const ids: string[][] = [[], []];
 			const log: string[] = [];
-			for (let step = 0; step < 80; step++) {
-				const action = random.int(6);
+			const both = (action: (model: TextModel, ids: string[], i: number) => void) => models.forEach((model, i) => action(model, ids[i], i));
+
+			for (let step = 0; step < 60; step++) {
+				const action = random.int(8);
 				log.push(`${step}: action ${action}`);
-				const state = `seed ${seed}, step ${step}\n${log.slice(-6).join('\n')}`;
 				if (action === 0) {
-					const decorations: IModelDeltaDecoration[] = Array.from({ length: 1 + random.int(4) }, () => ({ range: randomRange(random, control), options: randomOptions(random) }));
+					const decorations: IModelDeltaDecoration[] = Array.from({ length: 1 + random.int(4) }, () => ({ range: randomRange(random, models[0]), options: randomOptions(random) }));
 					const ownerId = random.int(3);
-					const removed = ids[0].filter(() => random.chance(0.3));
-					const removedIndices = removed.map(id => ids[0].indexOf(id));
-					const added0 = control.deltaDecorations(removed, decorations, ownerId);
-					const added1 = model.deltaDecorations(removedIndices.map(i => ids[1][i]), decorations, ownerId);
-					ids[0] = ids[0].filter(id => !removed.includes(id)).concat(added0);
-					ids[1] = ids[1].filter((_, i) => !removedIndices.includes(i)).concat(added1);
-				} else if (action === 1 || action === 2) {
-					const range = randomRange(random, control);
-					const edit = { range, text: random.pick(TEXTS), forceMoveMarkers: random.chance(0.2) };
-					control.applyEdits([edit]);
-					model.applyEdits([edit]);
+					const removed = ids[0].map((_, i) => i).filter(() => random.chance(0.3));
+					both((model, modelIds, i) => {
+						const added = model.deltaDecorations(removed.map(r => modelIds[r]), decorations, ownerId);
+						ids[i] = modelIds.map((id, r) => removed.includes(r) ? '' : id).concat(added);
+					});
+				} else if (action <= 2) {
+					const edits = randomEdits(random, models[0]);
+					let rejected = false;
+					try {
+						models[0].applyEdits(edits);
+					} catch {
+						// Validation can move random ranges onto each other (off surrogate pairs).
+						rejected = true;
+					}
+					if (!rejected) {
+						models[1].applyEdits(edits);
+					}
 				} else if (action === 3 && ids[0].length) {
 					const i = random.int(ids[0].length);
 					const options = randomOptions(random);
-					control.changeDecorations(accessor => accessor.changeDecorationOptions(ids[0][i], options));
-					model.changeDecorations(accessor => accessor.changeDecorationOptions(ids[1][i], options));
+					both((model, modelIds) => model.changeDecorations(accessor => accessor.changeDecorationOptions(modelIds[i], options)));
 				} else if (action === 4 && ids[0].length) {
 					const i = random.int(ids[0].length);
-					const range = randomRange(random, control);
-					control.changeDecorations(accessor => accessor.changeDecoration(ids[0][i], range));
-					model.changeDecorations(accessor => accessor.changeDecoration(ids[1][i], range));
-				} else if (action === 5 && random.chance(0.3)) {
+					const range = randomRange(random, models[0]);
+					both((model, modelIds) => model.changeDecorations(accessor => accessor.changeDecoration(modelIds[i], range)));
+				} else if (action === 5) {
 					const eol = random.pick([EndOfLineSequence.LF, EndOfLineSequence.CRLF]);
-					control.setEOL(eol);
-					model.setEOL(eol);
+					both(model => model.setEOL(eol));
+				} else if (action === 6) {
+					both(model => model.undo());
+				} else {
+					both(model => model.redo());
 				}
-				const expected = snapshot(control);
-				const actual = snapshot(model);
-				// Decoration ids differ between the models; compare by position in creation order.
-				const rename = (values: string[]) => values.map(v => {
-					const id = v.substring(0, v.indexOf('['));
-					return `${ids[1].indexOf(id)}${v.substring(id.length)}`;
-				}).sort();
-				const renameControl = (values: string[]) => values.map(v => {
-					const id = v.substring(0, v.indexOf('['));
-					return `${ids[0].indexOf(id)}${v.substring(id.length)}`;
-				}).sort();
-				assert.deepStrictEqual(
-					{ ...actual, all: rename(actual.all), inRange: rename(actual.inRange), ownerOne: rename(actual.ownerOne), overviewRuler: rename(actual.overviewRuler), margin: rename(actual.margin), injected: rename(actual.injected) },
-					{ ...expected, all: renameControl(expected.all), inRange: renameControl(expected.inRange), ownerOne: renameControl(expected.ownerOne), overviewRuler: renameControl(expected.overviewRuler), margin: renameControl(expected.margin), injected: renameControl(expected.injected) },
-					state
-				);
+				const seedOf = random.int(1 << 30);
+				const [expected, actual] = models.map((model, i) => observe(model, ids[i], createRandom(seedOf)));
+				assert.deepStrictEqual(actual, expected, `seed ${seed}, step ${step}\n${log.slice(-6).join('\n')}`);
 			}
-			control.dispose();
-			model.dispose();
+			models.forEach(model => model.dispose());
 		}
 	});
 });

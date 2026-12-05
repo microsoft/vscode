@@ -13,8 +13,9 @@ export interface RustEditorCoreModule {
 }
 
 export interface RustEditorCore {
-	/** 1: decorations trees, token stores and monospace line breaks. */
+	/** 1: text buffers, decorations trees, token stores and monospace line breaks. */
 	readonly version: number;
+	createTextBufferBuilder(): RustTextBufferBuilder;
 	createDecorationsTrees(): RustDecorationsTrees;
 	createContiguousTokensStore(): RustContiguousTokensStore;
 	createSparseTokensStore(): RustSparseTokensStore;
@@ -84,6 +85,58 @@ export interface RustLineBreaksResult {
 
 export interface RustMonospaceLineBreaks {
 	compute(options: RustLineBreaksOptions, requests: readonly RustLineBreaksRequest[]): (RustLineBreaksResult | null)[];
+	dispose(): void;
+}
+
+export interface RustTextRange {
+	readonly startLineNumber: number;
+	readonly startColumn: number;
+	readonly endLineNumber: number;
+	readonly endColumn: number;
+}
+
+export interface RustTextBufferBuilder {
+	acceptChunk(chunk: string): void;
+	finish(normalizeEOL?: boolean): RustTextBufferFactory;
+}
+
+export interface RustTextBufferFactory {
+	/** `defaultEOL`: 1 for `\n`, 2 for `\r\n`, used when the text has no line breaks. */
+	create(defaultEOL: 1 | 2): RustTextBuffer;
+	getFirstLineText(limit: number): string;
+}
+
+/** A piece tree; `eol` arguments are 0 (as the text has them), 1 (`\n`) or 2 (`\r\n`). */
+export interface RustTextBuffer {
+	equals(other: RustTextBuffer): boolean;
+	mightContainRTL(): boolean;
+	mightContainUnusualLineTerminators(): boolean;
+	resetMightContainUnusualLineTerminators(): void;
+	mightContainNonBasicASCII(): boolean;
+	getBOM(): string;
+	getEOL(): 1 | 2;
+	setEOL(eol: 1 | 2): void;
+	getOffsetAt(lineNumber: number, column: number): number;
+	getPositionAt(offset: number): { readonly lineNumber: number; readonly column: number };
+	getRangeAt(offset: number, length: number): RustTextRange;
+	getValueInRange(range: RustTextRange, eol: 0 | 1 | 2): string;
+	getValueLengthInRange(range: RustTextRange, eol: 0 | 1 | 2): number;
+	getCharacterCountInRange(range: RustTextRange, eol: 0 | 1 | 2): number;
+	getLength(): number;
+	getLineCount(): number;
+	getLinesContent(startLineNumber?: number, endLineNumber?: number): string[];
+	getLineContent(lineNumber: number): string;
+	getCharCode(offset: number): number;
+	getLineLength(lineNumber: number): number;
+	getLineFirstNonWhitespaceColumn(lineNumber: number): number;
+	getLineLastNonWhitespaceColumn(lineNumber: number): number;
+	getNearestChunk(offset: number): string;
+	createSnapshot(preserveBOM: boolean): { read(): string | null };
+	applyEdits(edits: readonly { readonly range: RustTextRange; readonly text: string | null; readonly forceMoveMarkers: boolean; readonly isAutoWhitespaceEdit: boolean; readonly isTracked: boolean }[], recordTrimAutoWhitespace: boolean, computeUndoEdits: boolean): {
+		readonly reverseEdits: readonly { readonly index: number; readonly range: RustTextRange; readonly text: string; readonly oldPosition: number; readonly newPosition: number; readonly newText: string }[] | null;
+		readonly changes: readonly { readonly range: RustTextRange; readonly rangeOffset: number; readonly rangeLength: number; readonly text: string; readonly forceMoveMarkers: boolean }[];
+		readonly trimAutoWhitespaceLineNumbers: number[] | null;
+	};
 	dispose(): void;
 }
 

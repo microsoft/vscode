@@ -8,6 +8,7 @@ import { IEditorCore, typeScriptEditorCore } from '../editorCore.js';
 import { RustDecorationsTrees } from './rustDecorationsTrees.js';
 import { RustEditorCore, RustEditorCoreModule } from './rustEditorCoreTypes.js';
 import { RustMonospaceLineBreaksComputerFactory } from './rustLineBreaks.js';
+import { RustTextBuffer, RustTextBufferBuilder } from './rustTextBuffer.js';
 import { RustContiguousTokensStore, RustSparseTokensStore } from './rustTokensStores.js';
 
 /**
@@ -18,6 +19,8 @@ export function createRustEditorCore(core: RustEditorCore): IEditorCore {
 	return {
 		...typeScriptEditorCore,
 		id: 'rust',
+		createTextBufferBuilder: () => new RustTextBufferBuilder(core.createTextBufferBuilder()),
+		isOwnTextBuffer: textBuffer => textBuffer instanceof RustTextBuffer,
 		createDecorationsTrees: () => new RustDecorationsTrees(core.createDecorationsTrees()),
 		createContiguousTokensStore: languageIdCodec => new RustContiguousTokensStore(core.createContiguousTokensStore(), languageIdCodec),
 		createSparseTokensStore: languageIdCodec => new RustSparseTokensStore(core.createSparseTokensStore(), languageIdCodec),
