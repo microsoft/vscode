@@ -8,7 +8,8 @@ import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { Position } from '../../core/position.js';
 import { Range } from '../../core/range.js';
 import { TextChange } from '../../core/textChange.js';
-import { ApplyEditsResult, DefaultEndOfLine, EndOfLinePreference, FindMatch, IInternalModelContentChange, ITextBuffer, ITextBufferBuilder, ITextBufferFactory, ITextSnapshot, IValidEditOperation, SearchData, ValidAnnotatedEditOperation } from '../../model.js';
+import { ApplyEditsResult, DefaultEndOfLine, EndOfLinePreference, FindMatch, IIndentGuidesOptions, IInternalModelContentChange, ITextBuffer, ITextBufferBuilder, ITextBufferFactory, ITextSnapshot, IValidEditOperation, SearchData, ValidAnnotatedEditOperation } from '../../model.js';
+import { IActiveIndentGuideInfo } from '../../textModelGuides.js';
 import { textBuffersEqual } from '../textBufferEquality.js';
 import { findMatchesLineByLine } from '../textModelSearch.js';
 import { RustTextBuffer as RustBuffer, RustTextBufferBuilder as RustBuilder, RustTextBufferFactory as RustFactory, RustTextRange } from './rustEditorCoreTypes.js';
@@ -60,6 +61,14 @@ export class RustTextBuffer extends Disposable implements ITextBuffer {
 
 	public guessIndentation(defaultTabSize: number, defaultInsertSpaces: boolean): { tabSize: number; insertSpaces: boolean } | undefined {
 		return this.buffer.guessIndentation?.(defaultTabSize, defaultInsertSpaces);
+	}
+
+	public getLinesIndentGuides(startLineNumber: number, endLineNumber: number, options: IIndentGuidesOptions): number[] | undefined {
+		return this.buffer.getLinesIndentGuides && Array.from(this.buffer.getLinesIndentGuides(startLineNumber, endLineNumber, options));
+	}
+
+	public getActiveIndentGuide(lineNumber: number, minLineNumber: number, maxLineNumber: number, options: IIndentGuidesOptions): IActiveIndentGuideInfo | undefined {
+		return this.buffer.getActiveIndentGuide?.(lineNumber, minLineNumber, maxLineNumber, options);
 	}
 
 	public mightContainUnusualLineTerminators(): boolean {

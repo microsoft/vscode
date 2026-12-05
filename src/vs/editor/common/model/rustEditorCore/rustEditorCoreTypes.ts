@@ -26,6 +26,13 @@ export interface RustEditorCore {
 	createTreeSitterTokenStore?(valueLength: number): RustTreeSitterTokenStore;
 }
 
+/** What indent guides read of a model besides its text. */
+export interface RustIndentGuidesOptions {
+	readonly tabSize: number;
+	readonly indentSize: number;
+	readonly offSide: boolean;
+}
+
 /** A document's tree-sitter tokens by offset (`TokenStore`); where VS Code's reads its model's value length, it takes it. */
 export interface RustTreeSitterTokenStore {
 	/** `{ length, height, token?, tokenQuality?, children? }` per node, read out for tests. */
@@ -149,6 +156,10 @@ export interface RustTextBuffer {
 	equals(other: RustTextBuffer): boolean;
 	/** Absent in older packages. */
 	guessIndentation?(defaultTabSize: number, defaultInsertSpaces: boolean): { tabSize: number; insertSpaces: boolean };
+	/** `GuidesTextModelPart.getLinesIndentGuides` over the buffer; absent in older packages. */
+	getLinesIndentGuides?(startLineNumber: number, endLineNumber: number, options: RustIndentGuidesOptions): Uint32Array;
+	/** `GuidesTextModelPart.getActiveIndentGuide` over the buffer; absent in older packages. */
+	getActiveIndentGuide?(lineNumber: number, minLineNumber: number, maxLineNumber: number, options: RustIndentGuidesOptions): { startLineNumber: number; endLineNumber: number; indent: number };
 	mightContainRTL(): boolean;
 	mightContainUnusualLineTerminators(): boolean;
 	resetMightContainUnusualLineTerminators(): void;

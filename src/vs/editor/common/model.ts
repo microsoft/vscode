@@ -21,7 +21,7 @@ import { ILanguageSelection } from './languages/language.js';
 import { IBracketPairsTextModelPart } from './textModelBracketPairs.js';
 import { IModelContentChangedEvent, IModelDecorationsChangedEvent, IModelLanguageChangedEvent, IModelLanguageConfigurationChangedEvent, IModelOptionsChangedEvent, IModelTokensChangedEvent, LineInjectedText, ModelFontChangedEvent, ModelLineHeightChangedEvent } from './textModelEvents.js';
 import { IModelContentChange } from './model/mirrorTextModel.js';
-import { IGuidesTextModelPart } from './textModelGuides.js';
+import { IActiveIndentGuideInfo, IGuidesTextModelPart } from './textModelGuides.js';
 import { ITokenizationTextModelPart } from './tokenizationTextModelPart.js';
 import { UndoRedoGroup } from '../../platform/undoRedo/common/undoRedo.js';
 import { TokenArray } from './tokens/lineTokens.js';
@@ -1605,6 +1605,24 @@ export interface ITextBuffer extends IReadonlyTextBuffer, IDisposable {
 	 * its line getters can; `undefined` to read them through those.
 	 */
 	guessIndentation?(defaultTabSize: number, defaultInsertSpaces: boolean): { tabSize: number; insertSpaces: boolean } | undefined;
+	/**
+	 * `IGuidesTextModelPart.getLinesIndentGuides` of a model of this buffer, computed by a buffer that reads
+	 * its own lines faster than its line getters can; `undefined` to read them through those.
+	 */
+	getLinesIndentGuides?(startLineNumber: number, endLineNumber: number, options: IIndentGuidesOptions): number[] | undefined;
+	/** `IGuidesTextModelPart.getActiveIndentGuide`, like {@link getLinesIndentGuides}. */
+	getActiveIndentGuide?(lineNumber: number, minLineNumber: number, maxLineNumber: number, options: IIndentGuidesOptions): IActiveIndentGuideInfo | undefined;
+}
+
+/**
+ * What indent guides read of a model besides its text: its options' tab and indent sizes, and whether its
+ * language's folding rules are `offSide`.
+ * @internal
+ */
+export interface IIndentGuidesOptions {
+	readonly tabSize: number;
+	readonly indentSize: number;
+	readonly offSide: boolean;
 }
 
 /**

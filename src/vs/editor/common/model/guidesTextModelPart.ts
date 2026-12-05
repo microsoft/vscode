@@ -55,6 +55,15 @@ export class GuidesTextModelPart extends TextModelPart implements IGuidesTextMod
 		).foldingRules;
 		const offSide = Boolean(foldingRules && foldingRules.offSide);
 
+		const fromBuffer = this.textModel.getTextBuffer().getActiveIndentGuide?.(lineNumber, minLineNumber, maxLineNumber, {
+			tabSize: this.textModel.getOptions().tabSize,
+			indentSize: this.textModel.getOptions().indentSize,
+			offSide,
+		});
+		if (fromBuffer) {
+			return fromBuffer;
+		}
+
 		let up_aboveContentLineIndex =
 			-2; /* -2 is a marker for not having computed it */
 		let up_aboveContentLineIndent = -1;
@@ -487,6 +496,15 @@ export class GuidesTextModelPart extends TextModelPart implements IGuidesTextMod
 			this.textModel.getLanguageId()
 		).foldingRules;
 		const offSide = Boolean(foldingRules && foldingRules.offSide);
+
+		const fromBuffer = this.textModel.getTextBuffer().getLinesIndentGuides?.(startLineNumber, endLineNumber, {
+			tabSize: options.tabSize,
+			indentSize: options.indentSize,
+			offSide,
+		});
+		if (fromBuffer) {
+			return fromBuffer;
+		}
 
 		const result: number[] = new Array<number>(
 			endLineNumber - startLineNumber + 1
