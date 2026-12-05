@@ -205,8 +205,10 @@ async function sharedExamples(root: string, value: unknown, file: string): Promi
 		if (fence) {
 			continue;
 		}
-		if (!fence && !comment && /^ {0,3}<a\s+(?:id|name)=/i.test(line)) {
-			throw new Error(`${file}: remove the HTML anchor '${line.trim()}'; link to the heading's generated ID instead`);
+		// Anchors may also trail heading text; inline code spans and comments are literal.
+		const anchor = !comment && !/^(?: {4}|\t)/.test(line) && /<a\s+(?:id|name)=[^>]*>(?:\s*<\/a>)?/i.exec(line.replace(/(`+).*?\1|<!--.*?-->/g, ''));
+		if (anchor) {
+			throw new Error(`${file}: remove the HTML anchor '${anchor[0]}'; link to the heading's generated ID instead`);
 		}
 		const marker = !fence && !comment && /^ {0,3}<!--\s*design-example:\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*-->\s*$/.exec(line);
 		if (marker) {

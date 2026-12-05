@@ -158,7 +158,9 @@ test('allows shared fixture examples in each topic kind and checks their Markdow
 		}
 		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n<a id="example-usage"></a>\n## Usage');
 		await assert.rejects(discoverDesignSpecs(root), /remove the HTML anchor '<a id="example-usage"><\/a>'/);
-		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n```html\n<a id="example-usage"></a>\n```\n\n    <a id="code"></a>');
+		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n## Usage <a name="usage"></a>');
+		await assert.rejects(discoverDesignSpecs(root), /remove the HTML anchor '<a name="usage"><\/a>'/);
+		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n```html\n<a id="example-usage"></a>\n```\n\n    <a id="code"></a>\n\nAvoid `<a id="usage">` anchors.');
 		assert.ok((await discoverDesignSpecs(root)).some(spec => spec.path === file));
 		await writeSpec(root, file, { title: 'Example', kind, examples: { actions: '../outside' } }, '# Example');
 		await assert.rejects(discoverDesignSpecs(root), /must map kebab-case IDs to fixture groups/);
