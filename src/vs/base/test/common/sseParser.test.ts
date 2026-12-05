@@ -158,6 +158,28 @@ suite('SSEParser', () => {
 		assert.strictEqual(receivedEvents.length, 0);
 	});
 
+	test('updates lastEventId on blank line even without data and clears on empty id', () => {
+		parser.feed(toUint8Array('id: 42\n'));
+		assert.strictEqual(parser.getLastEventId(), undefined);
+
+		parser.feed(toUint8Array('\n'));
+		assert.strictEqual(receivedEvents.length, 0);
+		assert.strictEqual(parser.getLastEventId(), '42');
+
+		parser.feed(toUint8Array('id\n\n'));
+		assert.strictEqual(receivedEvents.length, 0);
+		assert.strictEqual(parser.getLastEventId(), '');
+	});
+
+	test('preserves pending id from an id-only block for the next data event', () => {
+		parser.feed(toUint8Array('id: 42\ndata: first\n\nid\n\ndata: second\n\n'));
+
+		assert.strictEqual(receivedEvents.length, 2);
+		assert.strictEqual(receivedEvents[0].id, '42');
+		assert.strictEqual(receivedEvents[1].id, '');
+		assert.strictEqual(parser.getLastEventId(), '');
+	});
+
 	test('supports chunked data', () => {
 		parser.feed(toUint8Array('event: cus'));
 		parser.feed(toUint8Array('tom\nda'));
