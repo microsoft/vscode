@@ -7,11 +7,14 @@ import { ChildProcess, execFile, fork } from 'child_process';
 import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'fs/promises';
 import { DeferredPromise, Promises, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { getErrorCode } from '../../../../base/common/errors.js';
+import { Event } from '../../../../base/common/event.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { createRequire } from 'module';
 import { appendFileSync, mkdirSync } from 'fs';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { userInfo } from 'os';
+import { StringDecoder } from 'string_decoder';
 import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { WebSocket } from 'ws';
@@ -1092,6 +1095,33 @@ export async function startServer(options?: { readonly quiet?: boolean; readonly
 	});
 }
 
+/** Characters of each output stream kept to explain a server that did not become ready. */
+const SERVER_STARTUP_OUTPUT_LIMIT = 8_192;
+
+/** Keeps the end of a starting server's stdout and stderr until disposed, to explain a failed startup. */
+export class ServerStartupOutput extends Disposable {
+	private readonly _streams: { readonly name: string; text: string; length: number }[] = [];
+
+	constructor(server: ChildProcess, maxLength: number) {
+		super();
+		for (const [name, stream] of [['stdout', server.stdout!], ['stderr', server.stderr!]] as const) {
+			const decoder = new StringDecoder('utf8');
+			const output = { name, text: '', length: 0 };
+			this._streams.push(output);
+			this._register(Event.fromNodeEventEmitter<Buffer>(stream, 'data')(data => {
+				const text = decoder.write(data);
+				output.length += text.length;
+				output.text = (output.text + text).slice(-maxLength);
+			}));
+		}
+		this._register(toDisposable(() => { this._streams.length = 0; }));
+	}
+
+	describe(): string {
+		return this._streams.map(({ name, text, length }) => `--- ${name}: last ${text.length} of ${length} characters ---\n${text}`).join('\n');
+	}
+}
+
 /**
  * Start the agent host server with the Copilot SDK agent with either a real or mocked LLM.
  * The server is started with logging enabled so the CopilotAgent is registered.
@@ -1135,7 +1165,8 @@ export async function startRealServer(options: { readonly homeDir: string; reado
 	}
 	// The agent host talks to the proxy (when replaying) or directly to the mock.
 	const capiUrl = capiReplayProxy?.url ?? mockLlmServer?.url;
-	return new Promise((resolve, reject) => {
+	const startup = new DisposableStore();
+	return new Promise<IServerHandle>((resolve, reject) => {
 		const serverPath = fileURLToPath(new URL('../../node/agentHostServerMain.js', import.meta.url));
 		const args = ['--port', '0', '--without-connection-token', '--shutdown-timeout', String(SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS)];
 		if (options.claudeSdkRoot) {
@@ -1219,10 +1250,11 @@ export async function startRealServer(options: { readonly homeDir: string; reado
 			void closeMockServer();
 		});
 
+		const startupOutput = startup.add(new ServerStartupOutput(child, SERVER_STARTUP_OUTPUT_LIMIT));
 		const timer = setTimeout(() => {
 			child.kill();
 			void closeMockServer();
-			reject(new Error('Real server startup timed out'));
+			reject(new Error(`Real server startup timed out\n${startupOutput.describe()}`));
 		}, 30_000);
 
 		child.stdout!.on('data', (data: Buffer) => {
@@ -1252,7 +1284,7 @@ export async function startRealServer(options: { readonly homeDir: string; reado
 			void closeMockServer();
 			reject(new Error(`Real server exited prematurely with code ${code}`));
 		});
-	});
+	}).finally(() => startup.dispose());
 }
 
 // ---- Helpers ----------------------------------------------------------------

@@ -29,7 +29,6 @@
     "@types/ncp": "2.0.1",
     "@types/node": "24.x",
     "nodemon": "^3.1.9",
-    "npm-run-all2": "^8.0.4",
-    "playwright-core": "1.61.0-alpha-2026-06-04"
+    "npm-run-all2": "^8.0.4"
   }
 }

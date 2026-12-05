@@ -47,7 +47,7 @@ if [ "${VSCODE_SNAP_BUILD_CONTAINER:-}" != true ]; then
       ;;
     core24)
       if [ "$VSCODE_ARCH" = x64 ]; then
-        SNAPCRAFT_IMAGE="vscodehub.azurecr.io/vscode-linux-build-agent:snapcraft-x64@sha256:a6f7a226c224c732e590707c03b838d4e55bc38fd6d30dee774bdf151aa334e2"
+        SNAPCRAFT_IMAGE="vscodehub.azurecr.io/vscode-linux-build-agent:snapcraft-x64@sha256:70c056520b8d03d484c0d04e789af83006fb6843a6cd7de4f5de068619343491"
       else
         SNAPCRAFT_IMAGE="ghcr.io/canonical/snapcraft:9_core24@sha256:cbbfaf9a1efb900d089fd0aa9d1dd158ee82439986c24c221a3d7c21c80e792b"
       fi

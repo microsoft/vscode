@@ -304,7 +304,7 @@ const modelRouterExample = [
 	'description: Opus for building, Haiku for quick work, Sol for figuring out why.   # required; shown in the model picker',
 	'effort: auto               # optional: auto (default), off, or a fixed level',
 	'switching: false           # optional: false (default) or true',
-	'routes:                    # 2 to 10 routes, or 1 that has guidance; the first is used when the router can\'t tell',
+	'routes:                    # 1 to 10 routes; the first is used when the router can\'t tell',
 	'  - model: [opus, sonnet]  # a model family, with a fallback',
 	'    when: Building or changing things over many steps, such as a feature or prototype, multi-file changes, a rebase with conflicts, a PR review, or a doc that needs research, including when the message also asks to find the cause first.',
 	'    examples:              # optional, up to 10',
@@ -413,7 +413,7 @@ ${modelRouterNamedRoutesExample}
 - \`name\` (optional) is what the chat shows for the route: lowercase letters, digits and single hyphens, each used once. Routes with a name may use the same model, for example the same model at two effort levels.
 - \`guidance\` on a route (optional, at most 4000 characters) is given to the chat's main agent, not to the decision model. Write it as instructions for that kind of work: the steps to take, and the skills and custom agents to use, by name. The agent already has the user's skills and custom agents, so naming one is enough; a custom agent runs on the model its own file names, else the chat's.
 - A chat has the guidance of the route it is on. With \`switching: false\` that is the route of its first routed message. With \`switching: true\`, a chat that moves to another route gets that route's guidance in place of the earlier one. A router chosen in a chat that already has messages brings the guidance of the route it picks.
-- One route is enough when it has \`guidance\`. Nothing is decided for a router with one route, so the route needs no \`when\`, and the router does not choose an effort either: give the route an \`effort\` when the user wants one.
+- One route is enough, with \`guidance\` or without. Nothing is decided for a router with one route, so the route needs no \`when\`, and the router does not choose an effort either: give the route an \`effort\` when the user wants one.
 - The router's own \`guidance\`, at the top of the file, is different: it is for the routing decision.
 
 ## YAML rules

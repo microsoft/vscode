@@ -3,41 +3,38 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { createCommandUri, IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { timeout } from '../../../../../base/common/async.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
-import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { runOnChange } from '../../../../../base/common/observable.js';
-import { isWeb } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService, LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { AgentSession } from '../../../../../platform/agentHost/common/agent.js';
 import { getAgentHostSessionResource } from '../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { AgentHostOpenOnWebAndMobileSettingId, IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, environmentSessionTaskWebUrl, getCloudSandboxTaskId, ICloudSandboxApiService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
-import { GitHubEnvironmentsAvailableContext, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsAvailableContext, GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { Action2, ISubmenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IsWebContext } from '../../../../../platform/contextkey/common/contextkeys.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
-import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
+import { IRemoteTunnelService } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ActiveEditorContext, IsPhoneLayoutContext, RemoteNameContext, ResourceContextKey } from '../../../../common/contextkeys.js';
-import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { isMarshalledAgentSessionContext } from '../../../chat/browser/agentSessions/agentSessionsModel.js';
 import { ContinueOnPhoneDialog } from '../../../chat/browser/continueOnPhone/continueOnPhoneDialog.js';
-import { ChatInputNotificationSeverity, IChatInputNotification, IChatInputNotificationService } from '../../../chat/browser/widget/input/chatInputNotificationService.js';
+import { registerPersistentChatResponseFooterCommand } from '../../../chat/browser/widget/chatResponseFooterActions.js';
 import { ChatEditorInput } from '../../../chat/browser/widgetHosts/editor/chatEditorInput.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { isResponseVM } from '../../../chat/common/model/chatViewModel.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
-import { getAgentsWebSessionLink } from '../../common/agentsWebLink.js';
+import { getAgentsWebLink, type AgentsWebLinkTarget } from '../../common/agentsWebLink.js';
 import { SessionHasWebUrlContext, SessionIsCreatedContext, SessionItemIsMultiSelectionContext, SessionProviderIdContext } from '../../common/contextkeys.js';
 import { SHARE_THIS_COMPUTER_COMMAND_ID } from '../../common/sessionCommands.js';
 import { Menus, SessionHeaderMenus } from '../menus.js';
@@ -45,7 +42,6 @@ import { ISessionsService } from '../sessionsService.js';
 
 export const OPEN_SESSION_ON_WEB_COMMAND_ID = 'sessions.openOnWeb';
 export const OPEN_SESSION_ON_MOBILE_COMMAND_ID = 'sessions.openOnMobile';
-const OPEN_ON_NOTIFICATION_ID = 'cloudSession.openOnWebAndMobile';
 
 const OpenOnEnabledContext = ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.has(`config.${AgentHostOpenOnWebAndMobileSettingId}`));
 
@@ -69,7 +65,7 @@ export type IOpenOnTarget = {
 	/** The session's GitHub task page, which GitHub Mobile opens in the app. */
 	readonly webUrl: URI;
 } | {
-	/** A session of this computer's agent host, continued through this computer shared as a GitHub environment. */
+	/** A session of this computer's agent host, continued through this computer shared as a GitHub environment or a dev tunnel. */
 	readonly kind: 'local';
 	/** The session's resource, such as `agent-host-copilotcli:/<id>`. */
 	readonly sessionResource: URI;
@@ -94,7 +90,8 @@ function isSession(thing: unknown): thing is ISession {
 
 /**
  * The session a Continue on action targets, from what its menu passes: the sessions of a sessions list row or a session
- * header, the item of the Agent Sessions list, the resource of a chat editor, or the resource a chat link names.
+ * header, the item of the Agent Sessions list, the response whose toolbar shows it, the resource of a chat editor, or
+ * the resource a chat link names.
  */
 export function resolveOpenOnTarget(arg: unknown): IOpenOnTarget | undefined {
 	if (Array.isArray(arg)) {
@@ -102,6 +99,9 @@ export function resolveOpenOnTarget(arg: unknown): IOpenOnTarget | undefined {
 	}
 	if (isMarshalledAgentSessionContext(arg)) {
 		return arg.sessions.length <= 1 ? fromResource(arg.session.resource) : undefined;
+	}
+	if (isResponseVM(arg)) {
+		return fromResource(arg.sessionResource);
 	}
 	if (isSession(arg)) {
 		const webUrl = arg.webUrl?.get();
@@ -128,57 +128,89 @@ function resolveTarget(accessor: ServicesAccessor, arg: unknown): IOpenOnTarget 
 	return resolveOpenOnTarget(arg ?? accessor.get(ISessionsService).activePane.get()?.session.get());
 }
 
-/** How the sessions of this computer's agent host can be continued elsewhere. */
-type LocalSessionsState = 'unavailable' | 'notShared' | 'shared';
-
-function getLocalSessionsState(availabilityService: IMissionControlAvailabilityService, sharingService: IMissionControlSharingService, configurationService: IConfigurationService, workbenchEnvironmentService: IWorkbenchEnvironmentService): LocalSessionsState {
-	// Matches LocalSessionsContext.
-	if (isWeb || workbenchEnvironmentService.remoteAuthority || availabilityService.available.get() !== true
-		|| configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) !== true || configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId) !== true) {
-		return 'unavailable';
-	}
-	return sharingService.state.get() === 'enabled' ? 'shared' : 'notShared';
-}
-
 /**
- * The GitHub environment of this computer, after asking to share it as one if it isn't yet, or `undefined` if it isn't
- * shared. `justShared` tells whether its sessions may not have reached GitHub yet.
+ * Returns what gets the GitHub environment of this computer, after asking to share it as one if it isn't yet, or
+ * `undefined` if it isn't shared. `justShared` tells whether its sessions may not have reached GitHub yet.
  */
-async function getSharedEnvironment(accessor: ServicesAccessor): Promise<{ readonly environmentId: string; readonly justShared: boolean } | undefined> {
+function sharedEnvironmentResolver(accessor: ServicesAccessor): () => Promise<{ readonly environmentId: string; readonly justShared: boolean } | undefined> {
 	const agentHostService = accessor.get(IAgentHostService);
 	const sharingService = accessor.get(IMissionControlSharingService);
 	const commandService = accessor.get(ICommandService);
-	const justShared = sharingService.state.get() !== 'enabled';
-	if (justShared && !await commandService.executeCommand<boolean>(SHARE_THIS_COMPUTER_COMMAND_ID)) {
+	return async () => {
+		const justShared = sharingService.state.get() !== 'enabled';
+		if (justShared && !await commandService.executeCommand<boolean>(SHARE_THIS_COMPUTER_COMMAND_ID)) {
+			return undefined;
+		}
+		// The agent host knows its current registration, also right after sharing, when inventories may still name a previous one.
+		for (let attempt = 0; attempt < 20 && sharingService.state.get() === 'enabled'; attempt++) {
+			const environmentId = await agentHostService.getMissionControlEnvironmentId?.();
+			if (environmentId) {
+				return { environmentId, justShared };
+			}
+			await timeout(500);
+		}
+		return undefined;
+	};
+}
+
+/**
+ * The Agents web link to a session of this computer's agent host: through this computer's GitHub environment or, while
+ * this computer is shared through a dev tunnel instead, through that tunnel. Asks to share this computer as a GitHub
+ * environment if it is shared neither way.
+ */
+export async function getLocalSessionWebLink(accessor: ServicesAccessor, sessionResource: URI): Promise<AgentsWebLinkTarget | undefined> {
+	const identity = accessor.get(IAgentHostConnectionsService).resolveSessionResourceIdentity(sessionResource);
+	if (identity?.connectionAuthority !== AMBIENT_AGENT_HOST_AUTHORITY) {
 		return undefined;
 	}
-	// The agent host knows its current registration, also right after sharing, when inventories may still name a previous one.
-	for (let attempt = 0; attempt < 20 && sharingService.state.get() === 'enabled'; attempt++) {
-		const environmentId = await agentHostService.getMissionControlEnvironmentId?.();
-		if (environmentId) {
-			return { environmentId, justShared };
+	const sessionId = AgentSession.id(identity.backendSession);
+	const sharingService = accessor.get(IMissionControlSharingService);
+	const remoteTunnelService = accessor.get(IRemoteTunnelService);
+	const getSharedEnvironment = sharedEnvironmentResolver(accessor);
+	if (sharingService.state.get() === 'disabled') {
+		const tunnelStatus = await remoteTunnelService.getTunnelStatus();
+		if (tunnelStatus.type === 'connected') {
+			// Tunnels can share a name; older hosts don't tell their tunnel's ID.
+			return { kind: 'tunnel', tunnel: tunnelStatus.info.tunnelId ?? tunnelStatus.info.tunnelName, sessionId };
 		}
-		await timeout(500);
 	}
-	return undefined;
+	const environment = await getSharedEnvironment();
+	return environment && { kind: 'env', environmentId: environment.environmentId, sessionId };
 }
 
 // The sessions list disables single-session actions for a multi-selection; its key is set only for its rows.
 const singleSessionPrecondition = SessionItemIsMultiSelectionContext.negate();
+
+/** A cloud task or, while this computer can be shared, a session of its agent host: the Agent Sessions list's item, or a chat's session. */
+const ContinuableChatSessionTypeContext = ContextKeyExpr.or(
+	ChatContextKeys.agentSessionType.isEqualTo(CLOUD_SANDBOX_TASK_SCHEME),
+	ContextKeyExpr.and(ContextKeyExpr.regex(ChatContextKeys.agentSessionType.key, LocalAgentHostSchemePattern), LocalSessionsContext),
+);
+/** The last complete response with a toolbar of a chat that can be continued elsewhere, also when scheduled or pending messages follow it. */
+const LastContinuableResponseContext = ContextKeyExpr.and(OpenOnEnabledContext, ChatContextKeys.isResponse, ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastCompleteResponseId.key), ContinuableChatSessionTypeContext);
 
 registerAction2(class OpenSessionOnWebAction extends Action2 {
 	constructor() {
 		super({
 			id: OPEN_SESSION_ON_WEB_COMMAND_ID,
 			title: localize2('openSessionOnWeb', "Web"),
+			// A response's toolbar shows the icon, with the tooltip as its hover and ARIA label.
+			icon: Codicon.globe,
+			tooltip: localize2('openSessionOnWeb.tooltip', "Continue on Web"),
 			precondition: singleSessionPrecondition,
-			menu: {
+			menu: [{
 				id: Menus.SessionOpenOn,
 				group: 'navigation',
 				order: 1,
 				// The web app already shows the session.
 				when: IsWebContext.negate(),
-			},
+			}, {
+				// After the thumbs.
+				id: MenuId.ChatMessageFooter,
+				group: 'navigation',
+				order: 5,
+				when: ContextKeyExpr.and(IsWebContext.negate(), LastContinuableResponseContext),
+			}],
 		});
 	}
 
@@ -189,13 +221,11 @@ registerAction2(class OpenSessionOnWebAction extends Action2 {
 		}
 		const openerService = accessor.get(IOpenerService);
 		const quality = accessor.get(IProductService).quality;
-		if (target.kind === 'cloud') {
-			await openerService.open(getAgentsWebSessionLink(target.sessionResource, quality), { openExternal: true });
-			return;
-		}
-		const environment = await getSharedEnvironment(accessor);
-		if (environment) {
-			await openerService.open(getAgentsWebSessionLink(target.sessionResource, quality, environment.environmentId), { openExternal: true });
+		const link = target.kind === 'cloud'
+			? { kind: 'cloud' as const, taskId: getCloudSandboxTaskId(target.sessionResource) }
+			: await getLocalSessionWebLink(accessor, target.sessionResource);
+		if (link) {
+			await openerService.open(getAgentsWebLink(link, quality), { openExternal: true });
 		}
 	}
 });
@@ -205,14 +235,21 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 		super({
 			id: OPEN_SESSION_ON_MOBILE_COMMAND_ID,
 			title: localize2('openSessionOnMobile', "Mobile"),
+			icon: Codicon.deviceMobile,
+			tooltip: localize2('openSessionOnMobile.tooltip', "Continue on Mobile"),
 			precondition: singleSessionPrecondition,
-			menu: {
+			menu: [{
 				id: Menus.SessionOpenOn,
 				group: 'navigation',
 				order: 2,
 				// A phone continues the session where it is.
 				when: IsPhoneLayoutContext.negate(),
-			},
+			}, {
+				id: MenuId.ChatMessageFooter,
+				group: 'navigation',
+				order: 6,
+				when: ContextKeyExpr.and(IsPhoneLayoutContext.negate(), LastContinuableResponseContext),
+			}],
 		});
 	}
 
@@ -230,7 +267,8 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 			const apiService = accessor.get(ICloudSandboxApiService);
 			const notificationService = accessor.get(INotificationService);
 			const identity = connectionsService.resolveSessionResourceIdentity(target.sessionResource);
-			const environment = identity?.connectionAuthority === AMBIENT_AGENT_HOST_AUTHORITY ? await getSharedEnvironment(accessor) : undefined;
+			const getSharedEnvironment = sharedEnvironmentResolver(accessor);
+			const environment = identity?.connectionAuthority === AMBIENT_AGENT_HOST_AUTHORITY ? await getSharedEnvironment() : undefined;
 			if (!identity || !environment) {
 				return;
 			}
@@ -262,6 +300,10 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 	}
 });
 
+// Keep the toolbar of the last response visible while it offers Web or Mobile.
+registerPersistentChatResponseFooterCommand(OPEN_SESSION_ON_WEB_COMMAND_ID);
+registerPersistentChatResponseFooterCommand(OPEN_SESSION_ON_MOBILE_COMMAND_ID);
+
 const continueOnTitle = localize2('continueOn', "Continue on");
 const LocalSessionItemContext = ContextKeyExpr.and(SessionProviderIdContext.isEqualTo(LOCAL_AGENT_HOST_PROVIDER_ID), LocalSessionsContext);
 MenuRegistry.appendMenuItems([
@@ -277,12 +319,7 @@ MenuRegistry.appendMenuItems([
 	{
 		id: MenuId.AgentSessionsContext,
 		// Like Rename, hidden for a multi-selection of the Agent Sessions list.
-		item: {
-			submenu: Menus.SessionOpenOn, title: continueOnTitle, group: 'navigation', order: 4, when: ContextKeyExpr.and(OpenOnEnabledContext, ChatContextKeys.hasMultipleAgentSessionsSelected.negate(), ContextKeyExpr.or(
-				ChatContextKeys.agentSessionType.isEqualTo(CLOUD_SANDBOX_TASK_SCHEME),
-				ContextKeyExpr.and(ContextKeyExpr.regex(ChatContextKeys.agentSessionType.key, LocalAgentHostSchemePattern), LocalSessionsContext),
-			))
-		},
+		item: { submenu: Menus.SessionOpenOn, title: continueOnTitle, group: 'navigation', order: 4, when: ContextKeyExpr.and(OpenOnEnabledContext, ChatContextKeys.hasMultipleAgentSessionsSelected.negate(), ContinuableChatSessionTypeContext) },
 	},
 	{
 		id: MenuId.EditorTitle,
@@ -294,92 +331,3 @@ MenuRegistry.appendMenuItems([
 		},
 	},
 ]);
-
-export interface IOpenOnNotificationOptions {
-	/** Whether Continue on is enabled. */
-	readonly isEnabled: () => boolean;
-	/** How the sessions of this computer's agent host can be continued elsewhere. */
-	readonly localSessions: () => LocalSessionsState;
-	/** Whether to offer the web, which a web page already is. */
-	readonly offerWeb?: boolean;
-}
-
-/**
- * The line in the transcript of a cloud session or a session of this computer, under its first request, with links that
- * continue the session on the web and in GitHub Mobile. Before them, it offers to share this computer if it has to be.
- */
-export function createOpenOnNotification({ isEnabled, localSessions, offerWeb = !isWeb }: IOpenOnNotificationOptions): IChatInputNotification {
-	return {
-		id: OPEN_ON_NOTIFICATION_ID,
-		placement: 'transcript',
-		telemetryId: OPEN_ON_NOTIFICATION_ID,
-		severity: ChatInputNotificationSeverity.Info,
-		plain: true,
-		message: offerWeb
-			? localize('openOnNotification.webAndMobile', "Also available on web and mobile.")
-			: localize('openOnNotification.mobile', "Also available on mobile."),
-		description: undefined,
-		actions: [],
-		when: context => {
-			const target = context.sessionResource && fromResource(context.sessionResource);
-			return isEnabled() && !!target && (target.kind === 'cloud' || localSessions() !== 'unavailable');
-		},
-		resolveBody: context => {
-			const target = fromResource(context.sessionResource!)!;
-			return target.kind === 'local' && localSessions() === 'notShared'
-				? { description: getShareDescription(target.sessionResource), actions: [] }
-				: { description: getOpenOnDescription(target.sessionResource, offerWeb), actions: [] };
-		},
-		dismissible: false,
-		autoDismissOnMessage: false,
-	};
-}
-
-function getOpenOnDescription(sessionResource: URI, offerWeb: boolean): IMarkdownString {
-	const mobile = createCommandUri(OPEN_SESSION_ON_MOBILE_COMMAND_ID, sessionResource.toString()).toString();
-	const value = offerWeb
-		? localize({ key: 'openOnNotification.webAndMobileLinks', comment: ['{Locked="]({0})"}', '{Locked="]({1})"}'] }, "Also available on [web]({0}) and [mobile]({1}).", createCommandUri(OPEN_SESSION_ON_WEB_COMMAND_ID, sessionResource.toString()).toString(), mobile)
-		: localize({ key: 'openOnNotification.mobileLink', comment: ['{Locked="]({0})"}'] }, "Also available on [mobile]({0}).", mobile);
-	return new MarkdownString(value, { isTrusted: { enabledCommands: [OPEN_SESSION_ON_WEB_COMMAND_ID, OPEN_SESSION_ON_MOBILE_COMMAND_ID] } });
-}
-
-function getShareDescription(sessionResource: URI): IMarkdownString {
-	const value = localize({ key: 'openOnNotification.shareLinks', comment: ['{Locked="]({0})"}', '{Locked="]({1})"}', '{Locked="]({2})"}'] },
-		"[Share this computer]({0}) to also continue on [web]({1}) and [mobile]({2}).",
-		createCommandUri(SHARE_THIS_COMPUTER_COMMAND_ID).toString(),
-		createCommandUri(OPEN_SESSION_ON_WEB_COMMAND_ID, sessionResource.toString()).toString(),
-		createCommandUri(OPEN_SESSION_ON_MOBILE_COMMAND_ID, sessionResource.toString()).toString());
-	return new MarkdownString(value, { isTrusted: { enabledCommands: [SHARE_THIS_COMPUTER_COMMAND_ID, OPEN_SESSION_ON_WEB_COMMAND_ID, OPEN_SESSION_ON_MOBILE_COMMAND_ID] } });
-}
-
-class OpenOnNotificationContribution extends Disposable implements IWorkbenchContribution {
-
-	static readonly ID = 'workbench.contrib.openOnNotification';
-
-	constructor(
-		@IChatInputNotificationService notificationService: IChatInputNotificationService,
-		@IConfigurationService configurationService: IConfigurationService,
-		@IMissionControlAvailabilityService availabilityService: IMissionControlAvailabilityService,
-		@IMissionControlSharingService sharingService: IMissionControlSharingService,
-		@IWorkbenchEnvironmentService workbenchEnvironmentService: IWorkbenchEnvironmentService,
-	) {
-		super();
-		notificationService.setNotification(createOpenOnNotification({
-			isEnabled: () => configurationService.getValue<boolean>(AgentHostOpenOnWebAndMobileSettingId) === true,
-			localSessions: () => getLocalSessionsState(availabilityService, sharingService, configurationService, workbenchEnvironmentService),
-		}));
-		this._register(toDisposable(() => notificationService.deleteNotification(OPEN_ON_NOTIFICATION_ID)));
-		this._register(configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(AgentHostOpenOnWebAndMobileSettingId) || e.affectsConfiguration(GitHubEnvironmentsEnabledSettingId) || e.affectsConfiguration(RemoteAgentHostsEnabledSettingId)) {
-				notificationService.refresh();
-			}
-		}));
-		// Only this computer's agent host can be shared, from a desktop window that isn't connected to a remote.
-		if (!isWeb && !workbenchEnvironmentService.remoteAuthority) {
-			this._register(runOnChange(sharingService.state, () => notificationService.refresh()));
-			this._register(runOnChange(availabilityService.available, () => notificationService.refresh()));
-		}
-	}
-}
-
-registerWorkbenchContribution2(OpenOnNotificationContribution.ID, OpenOnNotificationContribution, WorkbenchPhase.AfterRestored);

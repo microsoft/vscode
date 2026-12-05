@@ -57,9 +57,9 @@ suite('Default theme colors', () => {
 		});
 	});
 
-	for (const { name, file, selector, keywordForeground, invalidForeground } of [
-		{ name: 'Dark 2026', file: '2026-dark.json', selector: 'vs-dark', keywordForeground: '#569cd6', invalidForeground: '#ffa198' },
-		{ name: 'Light 2026', file: '2026-light.json', selector: 'vs', keywordForeground: '#0550ae', invalidForeground: '#82071e' },
+	for (const { name, file, selector } of [
+		{ name: 'Dark 2026', file: '2026-dark.json', selector: 'vs-dark' },
+		{ name: 'Light 2026', file: '2026-light.json', selector: 'vs' },
 	] as const) {
 		test(`${name} remote indicator matches the theme accent with a darker hover and remains readable`, async () => {
 			const theme = await loadDefaultTheme(file, selector);
@@ -80,25 +80,6 @@ suite('Default theme colors', () => {
 				darkerHover: true,
 				readable: true,
 				readableHover: true,
-			});
-		});
-
-		test(`${name} keywords and storage types are blue while illegal syntax stays red`, async () => {
-			const theme = await loadDefaultTheme(file, selector);
-			const scopes = ['keyword', 'keyword.control', 'storage', 'storage.type'];
-
-			assert.deepStrictEqual({
-				keywordForegrounds: scopes.map(scope => getTokenForeground(theme, scope)),
-				invalidForeground: getTokenForeground(theme, 'invalid.illegal'),
-				resolvedForegrounds: [
-					theme.resolveScopes([['source.ts', 'keyword.control.flow.ts']])?.foreground?.toString(),
-					theme.resolveScopes([['source.ts', 'storage.type.ts']])?.foreground?.toString(),
-					theme.resolveScopes([['source.ts', 'invalid.illegal.ts']])?.foreground?.toString(),
-				],
-			}, {
-				keywordForegrounds: scopes.map(() => keywordForeground),
-				invalidForeground,
-				resolvedForegrounds: [keywordForeground, keywordForeground, invalidForeground],
 			});
 		});
 

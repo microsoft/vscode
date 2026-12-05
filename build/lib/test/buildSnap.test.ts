@@ -440,7 +440,7 @@ printf '%s\\n' "$@" > "$TEST_DOCKER_ARGS"
 				const image = base === 'core22'
 					? 'ghcr.io/canonical/snapcraft:9_core22@sha256:0eaca5095427dd9e13a1a31d1da4bd89e33568df00dfdd765b8164f1a8bc4500'
 					: arch === 'x64'
-						? 'vscodehub.azurecr.io/vscode-linux-build-agent:snapcraft-x64@sha256:a6f7a226c224c732e590707c03b838d4e55bc38fd6d30dee774bdf151aa334e2'
+						? 'vscodehub.azurecr.io/vscode-linux-build-agent:snapcraft-x64@sha256:70c056520b8d03d484c0d04e789af83006fb6843a6cd7de4f5de068619343491'
 						: 'ghcr.io/canonical/snapcraft:9_core24@sha256:cbbfaf9a1efb900d089fd0aa9d1dd158ee82439986c24c221a3d7c21c80e792b';
 				assert.deepStrictEqual({
 					platform: args.includes(`--platform\nlinux/${snapArch}\n`),

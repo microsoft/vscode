@@ -17,7 +17,9 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
+import { IConfirmation, IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
+import { FileSystemProviderCapabilities, IFileDeleteOptions } from '../../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
@@ -66,16 +68,32 @@ suite('ModelRoutersWidget', () => {
 		['other-agent', model('model-router:elsewhere', 'Elsewhere', { targetChatSessionType: 'agent-host-claude', modelRouterRoutes: [] })],
 	]);
 
-	function createWidget(hasUnsavedChanges = false, hasListedModels = true) {
+	/** Files that can be moved to a trash, as the ones on disk can. */
+	class TrashFileSystemProvider extends InMemoryFileSystemProvider {
+		readonly deletions: IFileDeleteOptions[] = [];
+		override get capabilities() { return super.capabilities | FileSystemProviderCapabilities.Trash; }
+		override async delete(resource: URI, options: IFileDeleteOptions) {
+			this.deletions.push(options);
+			return super.delete(resource, options);
+		}
+	}
+
+	function createWidget(hasUnsavedChanges = false, hasListedModels = true, provider = new InMemoryFileSystemProvider()) {
 		const container = DOM.append(mainWindow.document.body, DOM.$('div'));
 		container.style.width = '900px';
 		container.style.height = '600px';
 		store.add({ dispose: () => container.remove() });
 		const fileService = store.add(new FileService(new NullLogService()));
-		store.add(fileService.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
+		store.add(fileService.registerProvider(Schemas.file, store.add(provider)));
 		const instantiationService = workbenchInstantiationService({ fileService: () => fileService }, store);
 		const onDidListModels = store.add(new Emitter<string>());
 		const laterModels = new Map<string, ILanguageModelChatMetadata>();
+		const unlisted = new Set<string>();
+		/** The agent no longer lists a model, as when a router's file is deleted. */
+		const unlistModel = (key: string) => {
+			unlisted.add(key);
+			onDidListModels.fire(harnessId);
+		};
 		/** The agent lists its models, with `another` that it did not have before. */
 		const listModels = (another?: ILanguageModelChatMetadata) => {
 			hasListedModels = true;
@@ -86,7 +104,7 @@ suite('ModelRoutersWidget', () => {
 		};
 		instantiationService.stub(ILanguageModelsService, new class extends mock<ILanguageModelsService>() {
 			override readonly onDidChangeLanguageModels = onDidListModels.event;
-			override getLanguageModelIds() { return hasListedModels ? [...models.keys(), ...laterModels.keys()] : []; }
+			override getLanguageModelIds() { return hasListedModels ? [...models.keys(), ...laterModels.keys()].filter(key => !unlisted.has(key)) : []; }
 			override lookupLanguageModel(id: string) { return models.get(id) ?? laterModels.get(id); }
 		}());
 		instantiationService.stub(ITextFileService, new class extends mock<ITextFileService>() {
@@ -97,10 +115,23 @@ suite('ModelRoutersWidget', () => {
 			override error(message: string) { onDidError.fire(message); }
 		}());
 		const onDidShowMenu = store.add(new Emitter<string[]>());
+		/** The action the next menu is left with, as a click on it does. */
+		let chosen: string | undefined;
+		let chosenRun: Promise<unknown> = Promise.resolve();
 		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
 			override showContextMenu(delegate: IContextMenuDelegate) {
 				onDidShowMenu.fire(delegate.getActions().filter(action => action.id !== Separator.ID).map(action => action.label));
+				chosenRun = Promise.resolve(delegate.getActions().find(action => action.label === chosen)?.run());
+				chosen = undefined;
 				delegate.onHide?.(false);
+			}
+		}());
+		const onDidConfirm = store.add(new Emitter<IConfirmation>());
+		let confirmed = false;
+		instantiationService.stub(IDialogService, new class extends mock<IDialogService>() {
+			override async confirm(confirmation: IConfirmation) {
+				onDidConfirm.fire(confirmation);
+				return { confirmed };
 			}
 		}());
 		const widget = store.add(instantiationService.createInstance(ModelRoutersWidget, { beforeNavigate: async () => true, openFile: async () => { } }));
@@ -134,7 +165,7 @@ suite('ModelRoutersWidget', () => {
 			});
 			observer.observe(container, { childList: true, subtree: true, characterData: true });
 		});
-		return { widget, container, fileService, rows, search, button, type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, contextKeyService: instantiationService.get(IContextKeyService) };
+		return { widget, container, fileService, rows, search, button, type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, choose: (label: string) => chosen = label, chosenDone: () => chosenRun, unlistModel, nextConfirmation: (answer: boolean) => { confirmed = answer; return Event.toPromise(onDidConfirm.event); }, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
 
 	test('lists this agent\'s routers with their routes, and finds them by a spaced or dashed query', () => {
@@ -232,6 +263,62 @@ suite('ModelRoutersWidget', () => {
 				'      Then run the tests.',
 				'  - model: claude-haiku',
 				'    when: Quick questions.',
+				'',
+			].join('\n'),
+		});
+	});
+
+	test('a route\'s model changes what its effort and context offer without drawing the route again', () => {
+		const { container, button } = createWidget();
+		button('Add Router').click();
+		const route = container.querySelector('.model-router-form-route')!;
+		const guidance = route.querySelector('[aria-label="Guidance for route 1"]')!;
+		const [modelSelect, ...settings] = route.querySelectorAll('select');
+		const choose = (select: HTMLSelectElement, index: number) => {
+			select.selectedIndex = index;
+			select.dispatchEvent(new UIEvent('change'));
+		};
+		const offered = () => settings.map(select => ({ options: [...select.options].map(option => option.textContent), chosen: select.selectedOptions[0]?.textContent, disabled: select.disabled }));
+		choose(settings[0], 2);
+		const opus = offered();
+		choose(modelSelect, 1);
+		const haiku = offered();
+		choose(modelSelect, 0);
+		assert.deepStrictEqual({ opus, haiku, opusAgain: offered(), kept: [route, guidance, modelSelect, ...settings].every(element => element.isConnected) }, {
+			opus: [{ options: ['Default', 'Low', 'High'], chosen: 'High', disabled: false }, { options: ['Default', 'Long (1M)'], chosen: 'Default', disabled: false }],
+			haiku: [{ options: ['Default'], chosen: 'Default', disabled: true }, { options: ['Default'], chosen: 'Default', disabled: true }],
+			opusAgain: [{ options: ['Default', 'Low', 'High'], chosen: 'Default', disabled: false }, { options: ['Default', 'Long (1M)'], chosen: 'Default', disabled: false }],
+			kept: true,
+		});
+	});
+
+	test('the form writes a router with one route, which is all a router needs, and says why its only route can\'t be removed', async () => {
+		const { container, fileService, button, type } = createWidget();
+		button('Add Router').click();
+		const removeActions = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-route-actions .action-label')];
+		const whileTwoRoutes = removeActions().map(action => action.getAttribute('aria-label'));
+		removeActions()[1].click();
+		const onlyRoute = removeActions().map(action => [action.getAttribute('aria-disabled'), action.getAttribute('aria-label')]);
+		removeActions()[0].click();
+		type('Router name', 'Solo');
+		type('Router description', 'Opus for everything.');
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		button('Create').click();
+		await written;
+		assert.deepStrictEqual({
+			whileTwoRoutes,
+			onlyRoute,
+			content: (await fileService.readFile(URI.file('/.agents/model-routers/solo.model-router.yaml'))).value.toString(),
+		}, {
+			whileTwoRoutes: ['Remove Route 1', 'Remove Route 2'],
+			onlyRoute: [['true', 'Route 1 can\'t be removed: a router needs at least one route']],
+			// Nothing is routed, so the route says neither when to use it nor how.
+			content: [
+				'version: 1',
+				'display-name: Solo',
+				'description: Opus for everything.',
+				'routes:',
+				'  - model: claude-opus',
 				'',
 			].join('\n'),
 		});
@@ -443,9 +530,76 @@ suite('ModelRoutersWidget', () => {
 		const broken = await menu();
 		await fileService.writeFile(file, VSBuffer.fromString('version: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n'));
 		assert.deepStrictEqual({ broken, readable: await menu() }, {
-			broken: ['Open File', 'Edit with AI...', 'Fix with AI'],
-			readable: ['Edit...', 'Open File', 'Edit with AI...', 'Fix with AI'],
+			broken: ['Open File', 'Edit with AI...', 'Fix with AI', 'Delete'],
+			readable: ['Edit...', 'Open File', 'Edit with AI...', 'Fix with AI', 'Delete'],
 		});
+	});
+
+	test('Delete on a router\'s menu deletes its file once the user agrees', async () => {
+		const { container, fileService, choose, chosenDone, nextConfirmation } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		await fileService.writeFile(file, VSBuffer.fromString('version: 1\ndescription: d\nroutes:\n  - model: a\n'));
+		const ask = (answer: boolean) => {
+			const asked = nextConfirmation(answer);
+			choose('Delete');
+			container.querySelector<HTMLElement>('[aria-label="More Actions for Daily Driver"]')!.click();
+			return asked;
+		};
+		const { message, detail, primaryButton, type } = await ask(false);
+		// The action that was cancelled is over before the file is looked at, and before it is asked for again.
+		await chosenDone();
+		const kept = await fileService.exists(file);
+		await ask(true);
+		await chosenDone();
+		assert.deepStrictEqual({ message, detail, primaryButton, type, kept, exists: await fileService.exists(file) }, {
+			message: 'Are you sure you want to delete \'Daily Driver\'?',
+			detail: 'This action cannot be undone.',
+			primaryButton: 'Delete',
+			type: 'warning',
+			kept: true,
+			exists: false,
+		});
+	});
+
+	test('a deleted router\'s file goes to the trash where there is one', async () => {
+		const provider = new TrashFileSystemProvider();
+		const { container, fileService, choose, chosenDone, nextConfirmation } = createWidget(false, true, provider);
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		await fileService.writeFile(file, VSBuffer.fromString('version: 1\ndescription: d\nroutes:\n  - model: a\n'));
+		const asked = nextConfirmation(true);
+		choose('Delete');
+		container.querySelector<HTMLElement>('[aria-label="More Actions for Daily Driver"]')!.click();
+		await asked;
+		await chosenDone();
+		assert.deepStrictEqual({ useTrash: provider.deletions.map(options => options.useTrash), exists: await fileService.exists(file) }, {
+			useTrash: [true],
+			exists: false,
+		});
+	});
+
+	test('a router whose file can\'t be deleted keeps it, and the user is told why', async () => {
+		const { container, fileService, choose, chosenDone, nextConfirmation, nextError } = createWidget(true);
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		await fileService.writeFile(file, VSBuffer.fromString('version: 1\ndescription: d\nroutes:\n  - model: a\n'));
+		const refused = nextError();
+		const asked = nextConfirmation(true);
+		choose('Delete');
+		container.querySelector<HTMLElement>('[aria-label="More Actions for Daily Driver"]')!.click();
+		await asked;
+		await chosenDone();
+		assert.deepStrictEqual({ error: await refused, exists: await fileService.exists(file) }, {
+			error: 'Daily Driver could not be deleted. daily-driver.model-router.yaml has unsaved changes in an editor. Save or revert them first.',
+			exists: true,
+		});
+	});
+
+	test('the search takes the focus when the last router it lists goes, as its row can\'t keep it', () => {
+		const { container, search, rows, unlistModel } = createWidget();
+		search('daily');
+		container.querySelector<HTMLElement>('[aria-label="More Actions for Daily Driver"]')!.focus();
+		const focusedRow = container.querySelector('.model-routers-widget .monaco-list')!.contains(mainWindow.document.activeElement);
+		unlistModel('daily');
+		assert.deepStrictEqual({ focusedRow, rows: rows(), focused: mainWindow.document.activeElement === container.querySelector('.model-routers-search-container input') }, { focusedRow: true, rows: [], focused: true });
 	});
 
 	test('a router the agent warns about opens in the form when its file reads as a router, and its only route needs no when', async () => {
