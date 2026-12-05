@@ -64,11 +64,15 @@ export interface IDialogOptions {
 	readonly renderBody?: (container: HTMLElement) => void;
 	readonly renderFooter?: (container: HTMLElement) => void;
 	readonly icon?: ThemeIcon;
+	/** Renders an icon of the owner's, such as an app's image, in place of {@link icon} and the {@link type}'s codicon. */
+	readonly renderIcon?: (container: HTMLElement) => void;
 	readonly buttonOptions?: Array<undefined | { sublabel?: string; styleButton?: (button: IButton) => void }>;
 	readonly primaryButtonDropdown?: IButtonWithDropdownOptions;
 	readonly disableCloseAction?: boolean;
 	readonly disableCloseButton?: boolean;
 	readonly disableDefaultAction?: boolean;
+	/** Closes the dialog, like Escape, when the user presses the mouse outside of it. */
+	readonly closeOnClickOutside?: boolean;
 	/**
 	 * Temporary escape hatch for dialogs that embed widgets whose popups mount
 	 * at window root (outside the dialog DOM). Needed because the focus trap
@@ -159,7 +163,7 @@ export class Dialog extends Disposable {
 			const customFooter = this.footerContainer.appendChild($('#monaco-dialog-footer.dialog-footer'));
 			this.options.renderFooter(customFooter);
 
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			for (const el of this.footerContainer.querySelectorAll('a')) {
 				el.tabIndex = 0;
 				this.footerActionToFocus ??= el;
@@ -183,6 +187,10 @@ export class Dialog extends Disposable {
 		const messageRowElement = this.element.appendChild($('.dialog-message-row'));
 		this.iconElement = messageRowElement.appendChild($('#monaco-dialog-icon.dialog-icon'));
 		this.iconElement.setAttribute('aria-label', this.getIconAriaLabel());
+		if (this.options.renderIcon) {
+			this.iconElement.classList.add('custom-icon');
+			this.options.renderIcon(this.iconElement);
+		}
 		this.messageContainer = messageRowElement.appendChild($('.dialog-message-container'));
 
 		const hasDetail = !!this.options.detail || !!this.options.detailElement;
@@ -207,7 +215,7 @@ export class Dialog extends Disposable {
 		}
 
 		if (this.options.renderBody || this.options.detailElement) {
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			for (const el of this.messageContainer.querySelectorAll('a')) {
 				el.tabIndex = 0;
 			}
@@ -410,13 +418,16 @@ export class Dialog extends Disposable {
 				const isArrowNavigation = evt.equals(KeyCode.RightArrow) || evt.equals(KeyCode.LeftArrow);
 				const isEditableTarget = isHTMLElement(e.target) && (isEditableElement(e.target) || e.target.isContentEditable);
 				if (evt.equals(KeyCode.Tab) || evt.equals(KeyMod.Shift | KeyCode.Tab) || isArrowNavigation && !isEditableTarget) {
+					if (isHTMLElement(e.target) && this.options.isExternalFocusAllowed?.(e.target)) {
+						return;
+					}
 
 					// Build a list of focusable elements in their visual order
 					const focusableElements: { focus: () => void }[] = [];
 					let focusedIndex = -1;
 
 					if (this.messageContainer) {
-						// eslint-disable-next-line no-restricted-syntax
+						// eslint-disable-next-line eslint-js/no-restricted-syntax
 						const links = this.messageContainer.querySelectorAll('a');
 						for (const link of links) {
 							focusableElements.push(link);
@@ -461,7 +472,7 @@ export class Dialog extends Disposable {
 					}
 
 					if (this.footerContainer) {
-						// eslint-disable-next-line no-restricted-syntax
+						// eslint-disable-next-line eslint-js/no-restricted-syntax
 						const links = this.footerContainer.querySelectorAll('a');
 						for (const link of links) {
 							focusableElements.push(link);
@@ -469,6 +480,12 @@ export class Dialog extends Disposable {
 								focusedIndex = focusableElements.length - 1;
 							}
 						}
+					}
+
+					if (focusableElements.length === 0) {
+						// Nothing to move focus to, so it stays inside the dialog
+						EventHelper.stop(e, true);
+						return;
 					}
 
 					// Focus next element (with wrapping)
@@ -502,6 +519,11 @@ export class Dialog extends Disposable {
 			}, true));
 
 			this._register(addDisposableListener(window, 'keyup', e => {
+				// Preserve native activation, such as Space on checkboxes, in permitted popups.
+				if (isHTMLElement(e.target) && this.options.isExternalFocusAllowed?.(e.target)) {
+					return;
+				}
+
 				EventHelper.stop(e, true);
 				const evt = new StandardKeyboardEvent(e);
 
@@ -509,6 +531,17 @@ export class Dialog extends Disposable {
 					close();
 				}
 			}, true));
+
+			// On mouse down rather than click, so that selecting text in the dialog doesn't close it when the mouse is released outside
+			const modalElement = this.modalElement;
+			if (this.options.closeOnClickOutside && !this.options.disableCloseAction && modalElement) {
+				this._register(addDisposableListener(modalElement, EventType.MOUSE_DOWN, e => {
+					if (e.target === modalElement) {
+						EventHelper.stop(e, true);
+						close();
+					}
+				}));
+			}
 
 			// Detect focus out
 			this._register(addDisposableListener(this.element, 'focusout', e => {
@@ -533,7 +566,9 @@ export class Dialog extends Disposable {
 
 			this.iconElement.classList.remove(...ThemeIcon.asClassNameArray(Codicon.dialogError), ...ThemeIcon.asClassNameArray(Codicon.dialogWarning), ...ThemeIcon.asClassNameArray(Codicon.dialogInfo), ...ThemeIcon.asClassNameArray(Codicon.loading), spinModifierClassName);
 
-			if (this.options.icon) {
+			if (this.options.renderIcon) {
+				// The owner rendered the icon.
+			} else if (this.options.icon) {
 				this.iconElement.classList.add(...ThemeIcon.asClassNameArray(this.options.icon));
 			} else {
 				switch (this.options.type) {
@@ -616,7 +651,7 @@ export class Dialog extends Disposable {
 		this.element.style.border = border;
 
 		if (linkFgColor) {
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			for (const el of [...this.messageContainer.getElementsByTagName('a'), ...this.footerContainer?.getElementsByTagName('a') ?? []]) {
 				if (el.classList.contains('monaco-button')) {
 					continue;

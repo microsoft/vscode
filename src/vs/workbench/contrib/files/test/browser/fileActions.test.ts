@@ -4,8 +4,98 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Event } from '../../../../../base/common/event.js';
+import { joinPath } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { incrementFileName } from '../../browser/fileActions.js';
+import { IBulkEditService } from '../../../../../editor/browser/services/bulkEditService.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
+import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { FileOperationError, FileOperationResult, IFileService } from '../../../../../platform/files/common/files.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { NullFilesConfigurationService } from '../../../../test/common/workbenchTestServices.js';
+import { ExplorerService } from '../../browser/explorerService.js';
+import { cutFileHandler, incrementFileName, NEW_FILE_COMMAND_ID, pasteFileHandler } from '../../browser/fileActions.js';
+import { IExplorerService, IExplorerView } from '../../browser/files.js';
+import { ExplorerItem } from '../../common/explorerModel.js';
+
+suite('Files - Paste', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('cut reports an existing destination without claiming the source was deleted (#206471)', async () => {
+		const configurationService = new TestConfigurationService({ explorer: { incrementalNaming: 'simple' } });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
+		const fileService = instantiationService.get(IFileService);
+		const clipboardService = new TestClipboardService();
+		instantiationService.stub(IClipboardService, clipboardService);
+		const notification = instantiationService.spy(INotificationService, 'error');
+
+		const source = new ExplorerItem(URI.file('/workspace/some-file'), fileService, configurationService, NullFilesConfigurationService, undefined, false);
+		const destination = new ExplorerItem(URI.file('/workspace/some-folder'), fileService, configurationService, NullFilesConfigurationService, undefined, true);
+		const error = new FileOperationError('The target already exists at the destination.', FileOperationResult.FILE_MOVE_CONFLICT);
+		let context = [source];
+		instantiationService.stub(IExplorerService, {
+			getContext: () => context,
+			getEditable: () => undefined,
+			setToCopy: async items => {
+				await clipboardService.writeResources(items.map(item => item.resource));
+			},
+			applyBulkEdit: async () => { throw error; }
+		});
+
+		await instantiationService.invokeFunction(cutFileHandler);
+		context = [destination];
+		await instantiationService.invokeFunction(pasteFileHandler);
+
+		assert.deepStrictEqual(notification.args, [[error.message]]);
+	});
+});
+
+suite('Files - New File', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a second New File while naming a new file replaces it in the same folder', async () => {
+		const configurationService = new TestConfigurationService({ explorer: { autoReveal: false } });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
+		instantiationService.stub(IHostService, { onDidChangeFocus: Event.None });
+		instantiationService.stub(IBulkEditService, {});
+		instantiationService.stub(IViewsService, { isViewVisible: () => true, openView: async <T>() => ({}) as T });
+		const explorerService = disposables.add(instantiationService.createInstance(ExplorerService));
+		instantiationService.stub(IExplorerService, explorerService);
+		let focus: ExplorerItem[] = [];
+		explorerService.registerView(new class extends mock<IExplorerView>() {
+			override async setEditable(): Promise<void> { }
+			override async refresh(): Promise<void> { }
+			override getContext(): ExplorerItem[] {
+				return focus;
+			}
+		});
+		const root = explorerService.roots[0];
+		const folder = new ExplorerItem(joinPath(root.resource, 'src'), instantiationService.get(IFileService), configurationService, NullFilesConfigurationService, root, true);
+		root.addChild(folder);
+		const newFile = () => instantiationService.invokeFunction(CommandsRegistry.getCommand(NEW_FILE_COMMAND_ID)!.handler);
+
+		focus = [folder];
+		await newFile();
+		const first = explorerService.getEditable()?.stat;
+		// The tree focuses the placeholder while its name is typed
+		focus = [first!];
+		await newFile();
+		const second = explorerService.getEditable()?.stat;
+
+		assert.deepStrictEqual({ replaced: first !== second, parent: second?.parent?.name, children: [...folder.children.values()].map(child => child === second ? 'second' : child.name) }, {
+			replaced: true,
+			parent: 'src',
+			children: ['second'],
+		});
+	});
+});
 
 suite('Files - Increment file name simple', () => {
 

@@ -15,7 +15,7 @@ import { IOpenerService } from '../../../../../../platform/opener/common/opener.
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { getCleanPromptName, getSkillFolderName } from '../../../common/promptSyntax/config/promptFileLocations.js';
-import { PromptsType, INSTRUCTIONS_DOCUMENTATION_URL, AGENT_DOCUMENTATION_URL, PROMPT_DOCUMENTATION_URL, SKILL_DOCUMENTATION_URL, HOOK_DOCUMENTATION_URL } from '../../../common/promptSyntax/promptTypes.js';
+import { getDocumentationUrl, PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { NEW_PROMPT_COMMAND_ID, NEW_INSTRUCTIONS_COMMAND_ID, NEW_AGENT_COMMAND_ID, NEW_SKILL_COMMAND_ID } from '../newPromptFileActions.js';
 import { GENERATE_AGENT_INSTRUCTIONS_COMMAND_ID, GENERATE_ON_DEMAND_INSTRUCTIONS_COMMAND_ID, GENERATE_PROMPT_COMMAND_ID, GENERATE_SKILL_COMMAND_ID, GENERATE_AGENT_COMMAND_ID } from '../../actions/chatActions.js';
 import { IKeyMods, IQuickInputButton, IQuickInputService, IQuickPick, IQuickPickItem, IQuickPickItemButtonEvent, IQuickPickSeparator } from '../../../../../../platform/quickinput/common/quickInput.js';
@@ -74,35 +74,36 @@ export interface ISelectPromptResult {
  */
 function newHelpButton(type: PromptsType): IQuickInputButton & { helpURI: URI } {
 	const iconClass = ThemeIcon.asClassName(Codicon.question);
+	const helpURI = URI.parse(getDocumentationUrl(type));
 	switch (type) {
 		case PromptsType.prompt:
 			return {
 				tooltip: localize('help.prompt', "Show help on prompt files"),
-				helpURI: URI.parse(PROMPT_DOCUMENTATION_URL),
+				helpURI,
 				iconClass
 			};
 		case PromptsType.instructions:
 			return {
 				tooltip: localize('help.instructions', "Show help on instruction files"),
-				helpURI: URI.parse(INSTRUCTIONS_DOCUMENTATION_URL),
+				helpURI,
 				iconClass
 			};
 		case PromptsType.agent:
 			return {
 				tooltip: localize('help.agent', "Show help on custom agent files"),
-				helpURI: URI.parse(AGENT_DOCUMENTATION_URL),
+				helpURI,
 				iconClass
 			};
 		case PromptsType.skill:
 			return {
 				tooltip: localize('help.skill', "Show help on skill files"),
-				helpURI: URI.parse(SKILL_DOCUMENTATION_URL),
+				helpURI,
 				iconClass
 			};
 		case PromptsType.hook:
 			return {
 				tooltip: localize('help.hook', "Show help on hook files"),
-				helpURI: URI.parse(HOOK_DOCUMENTATION_URL),
+				helpURI,
 				iconClass
 			};
 	}
@@ -710,94 +711,6 @@ export class PromptFilePickers {
 		}
 
 		throw new Error(`Unknown button '${JSON.stringify(button)}'.`);
-	}
-
-	// --- Enablement Configuration -------------------------------------------------------
-
-	/**
-	 * Shows a multi-select (checkbox) quick pick to configure which prompt files of the given
-	 * type are enabled. Currently only used for agent prompt files.
-	 */
-	async managePromptFiles(type: PromptsType, placeholder: string): Promise<boolean> {
-		const cts = new CancellationTokenSource();
-		const quickPick: IPromptQuickPick = this._quickInputService.createQuickPick<IPromptPickerQuickPickItem>({ useSeparators: true });
-		quickPick.placeholder = placeholder;
-		quickPick.canSelectMany = true;
-		quickPick.matchOnDescription = true;
-		quickPick.sortByLabel = false;
-		quickPick.busy = true;
-
-		const options: ISelectOptions = {
-			placeholder: '',
-			type,
-			optionNew: true,
-			optionEdit: true,
-			optionDelete: true,
-			optionRename: true,
-			optionCopy: true,
-			optionVisibility: false,
-			optionRun: false
-		};
-
-		try {
-			const items = await this._createPromptPickItems(options, cts.token);
-			quickPick.items = items;
-		} finally {
-			quickPick.busy = false;
-		}
-
-		return new Promise<boolean>(resolve => {
-			const disposables = new DisposableStore();
-			disposables.add(quickPick);
-			disposables.add(cts);
-
-			let isClosed = false;
-			let isResolved = false;
-
-			const refreshItems = async () => {
-				const active = quickPick.activeItems;
-				const newItems = await this._createPromptPickItems(options, CancellationToken.None);
-				quickPick.items = newItems;
-				quickPick.activeItems = active;
-			};
-
-			disposables.add(quickPick.onDidAccept(async () => {
-				const clickedItem = quickPick.activeItems;
-				if (clickedItem.length === 1 && clickedItem[0].commandId) {
-					const commandId = clickedItem[0].commandId;
-					await this.keepQuickPickOpen(quickPick, async () => {
-						await this._commandService.executeCommand(commandId);
-					});
-					if (!isClosed) {
-						await refreshItems();
-					}
-					return;
-				}
-				isResolved = true;
-				resolve(true);
-				quickPick.hide();
-			}));
-
-			disposables.add(quickPick.onDidTriggerItemButton(async e => {
-				const shouldRefresh = await this._handleButtonClick(quickPick, e, options);
-				if (!isClosed && shouldRefresh) {
-					await refreshItems();
-				}
-			}));
-
-			disposables.add(quickPick.onDidHide(() => {
-				if (!quickPick.ignoreFocusOut) {
-					disposables.dispose();
-					isClosed = true;
-					if (!isResolved) {
-						resolve(false);
-						isResolved = true;
-					}
-				}
-			}));
-
-			quickPick.show();
-		});
 	}
 
 }

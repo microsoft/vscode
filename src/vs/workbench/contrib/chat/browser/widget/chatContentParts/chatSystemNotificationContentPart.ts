@@ -9,18 +9,24 @@ import { Button, IButtonStyles } from '../../../../../../base/browser/ui/button/
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { IMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
+import { autorun } from '../../../../../../base/common/observable.js';
+import { equals } from '../../../../../../base/common/objects.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize } from '../../../../../../nls.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IMarkdownRenderer } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IChatSystemNotificationPart } from '../../../common/chatService/chatService.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
 import { getCompactCodicon } from '../../chatIcons.js';
+import { getModelProviderLogo } from '../input/modelPicker/modelProviderIcons.js';
 import './media/chatSystemNotificationContentPart.css';
 import { ChatCollapsibleContentPart } from './chatCollapsibleContentPart.js';
 import { IChatContentPart } from './chatContentParts.js';
+import { insertModelProviderLogoBeforeName, observeModelLogosEnabled } from './chatModelProviderLogo.js';
 import { ChatProgressSubPart } from './chatProgressContentPart.js';
+import { renderSubagentChatLinks } from './chatSubagentOpenChat.js';
 
 const transparentButtonStyles: IButtonStyles = {
 	buttonBackground: undefined,
@@ -38,17 +44,26 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 	readonly domNode: HTMLElement;
 	readonly inlineTimingContainer: HTMLElement | undefined;
 
+	/** Whether the notification stays out of the completed-steps disclosure. */
+	get keepVisible(): boolean {
+		return !!this.notification.alwaysVisible;
+	}
+
 	constructor(
 		private readonly notification: IChatSystemNotificationPart,
 		renderer: IMarkdownRenderer,
+		private readonly parentSessionResource: string | undefined = undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IHoverService private readonly hoverService: IHoverService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 
 		let notificationNode: HTMLElement;
 		if (notification.presentation === 'workspaceTransition') {
 			notificationNode = this._renderWorkspaceTransition(notification);
+		} else if (notification.presentation === 'workflow') {
+			notificationNode = this._renderWorkflow(notification, renderer);
 		} else if (notification.collapsible) {
 			const firstLineBreak = notification.content.value.indexOf('\n');
 			const detailsValue = firstLineBreak === -1 ? '' : notification.content.value.slice(firstLineBreak).trim();
@@ -69,6 +84,22 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 			this.domNode = notificationNode;
 			this.inlineTimingContainer = undefined;
 		}
+	}
+
+	private _renderWorkflow(notification: IChatSystemNotificationPart, renderer: IMarkdownRenderer): HTMLElement {
+		const firstLineBreak = notification.content.value.indexOf('\n');
+		const title = firstLineBreak === -1 ? notification.content.value : notification.content.value.slice(0, firstLineBreak);
+		const body = firstLineBreak === -1 ? '' : notification.content.value.slice(firstLineBreak).trim();
+		const owner = dom.$('.chat-system-notification-workflow');
+		const renderedTitle = this._register(renderer.render({ ...notification.content, value: title }));
+		renderedTitle.element.classList.add('chat-system-notification-workflow-title');
+		owner.appendChild(renderedTitle.element);
+		if (body) {
+			const renderedBody = this._register(renderer.render({ ...notification.content, value: body }));
+			renderedBody.element.classList.add('chat-system-notification-workflow-body');
+			owner.appendChild(renderedBody.element);
+		}
+		return owner;
 	}
 
 	private _renderWorkspaceTransition(notification: IChatSystemNotificationPart): HTMLElement {
@@ -92,7 +123,27 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 
 	private _renderNotification(notification: IChatSystemNotificationPart, renderer: IMarkdownRenderer, instantiationService: IInstantiationService): HTMLElement {
 		const rendered = this._register(renderer.render(notification.content));
+		if (this.parentSessionResource) {
+			this._register(renderSubagentChatLinks(rendered.element, this.parentSessionResource, instantiationService));
+		}
+		if (notification.model) {
+			this._renderModelLogo(notification.model, rendered.element);
+		}
 		return this._register(instantiationService.createInstance(ChatProgressSubPart, rendered.element, notification.icon ?? Codicon.check, undefined)).domNode;
+	}
+
+	/** Leads the name of the model the notification names with the logo of the model's provider. */
+	private _renderModelLogo(model: NonNullable<IChatSystemNotificationPart['model']>, rendered: HTMLElement): void {
+		const logo = getModelProviderLogo(model.name, model.id, undefined);
+		if (!logo) {
+			return;
+		}
+		const logosEnabled = observeModelLogosEnabled(this.configurationService);
+		this._register(autorun(reader => {
+			if (logosEnabled.read(reader)) {
+				reader.store.add(insertModelProviderLogoBeforeName(rendered, model.name, logo));
+			}
+		}));
 	}
 
 	private _renderCollapsibleNotification(notification: IChatSystemNotificationPart, renderer: IMarkdownRenderer, firstLineBreak: number, detailsValue: string): HTMLElement {
@@ -145,6 +196,7 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 			&& !!other.renderInlineTiming === !!this.notification.renderInlineTiming
 			&& other.presentation === this.notification.presentation
 			&& other.workspaceName === this.notification.workspaceName
-			&& other.accessibilityLabel === this.notification.accessibilityLabel;
+			&& other.accessibilityLabel === this.notification.accessibilityLabel
+			&& equals(other.model, this.notification.model);
 	}
 }

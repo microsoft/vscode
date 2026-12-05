@@ -6,17 +6,19 @@
 import * as vscode from 'vscode';
 import TelemetryReporter from '@vscode/extension-telemetry';
 import { Keychain } from './common/keychain';
-import { GitHubServer, IGitHubServer } from './githubServer';
+import { GitHubServer, IGitHubServer, IGitHubToken } from './githubServer';
 import { EntraTokenExchangeError, EntraTokenExchangeFailure, IEntraRenewedToken } from './entraTokenExchange';
 import { PromiseAdapter, arrayEquals, promiseFromEvent } from './common/utils';
 import { ExperimentationTelemetry } from './common/experimentationService';
 import { Log } from './common/logger';
-import { AccountLinks, IAccountLink } from './common/accountLinks';
+import { AccountLinks, gitHubAccountsNamedBy, IAccountLink } from './common/accountLinks';
+import { SecretStorageMemento } from './common/secretStorageMemento';
 import { IGitHubUserInfo } from './common/gitHubAccount';
 import { MICROSOFT_PROVIDER_ID, MicrosoftAuthentication } from './common/microsoftAuthentication';
 import { crypto } from './node/crypto';
 import { TIMED_OUT_ERROR, USER_CANCELLATION_ERROR } from './common/errors';
 import { GitHubSignInProvider, isSignInProvider } from './flows';
+import { getEnterpriseUriKey } from './common/enterpriseStorage';
 
 // `vscode` doesn't publicly export `UriComponents`, so derive the exact shape from `Uri.from`.
 type UriComponents = Parameters<typeof vscode.Uri.from>[0];
@@ -33,6 +35,7 @@ interface SessionData {
 	};
 	scopes: string[];
 	accessToken: string;
+	authorizationServer?: UriComponents;
 }
 
 /** A session held only for the life of this process, and how long its token lasts. */
@@ -40,6 +43,21 @@ interface ITransientSession {
 	readonly session: vscode.AuthenticationSession;
 	/** Absolute time, in ms since the epoch, after which the token stops working. */
 	readonly expiresAt: number;
+}
+
+const TOKEN_RENEWAL_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * A session option only the workbench can set: VS Code strips every `_workbench` option from
+ * extension requests before they reach a provider. Its value, `{ subjectTokens: string[] }`, carries
+ * Microsoft Entra access tokens for the GitHub audience, and asks whether GitHub links any of those
+ * identities to a GitHub account. The workbench uses it to decide whether to offer "Continue with
+ * Microsoft". Must match `ENTRA_EXCHANGE_PROBE_OPTION` in `chatSetupMicrosoftProbe.ts`.
+ */
+const WORKBENCH_ENTRA_EXCHANGE_PROBE = '_workbenchEntraExchangeProbe';
+
+interface IWorkbenchProbeOptions {
+	readonly [WORKBENCH_ENTRA_EXCHANGE_PROBE]?: unknown;
 }
 
 export enum AuthProviderType {
@@ -94,14 +112,15 @@ export class UriEventHandler extends vscode.EventEmitter<vscode.Uri> implements 
 		this.fire(uri);
 	}
 
-	public async waitForCode(logger: Log, scopes: string, nonce: string, token: vscode.CancellationToken) {
-		const existingNonces = this._pendingNonces.get(scopes) || [];
-		this._pendingNonces.set(scopes, [...existingNonces, nonce]);
+	public async waitForCode(logger: Log, scopes: string, nonce: string, token: vscode.CancellationToken, baseUri: vscode.Uri) {
+		const scopeKey = `${baseUri.toString()} ${scopes}`;
+		const existingNonces = this._pendingNonces.get(scopeKey) || [];
+		this._pendingNonces.set(scopeKey, [...existingNonces, nonce]);
 
-		let codeExchangePromise = this._codeExchangePromises.get(scopes);
+		let codeExchangePromise = this._codeExchangePromises.get(scopeKey);
 		if (!codeExchangePromise) {
-			codeExchangePromise = promiseFromEvent(this.event, this.handleEvent(logger, scopes));
-			this._codeExchangePromises.set(scopes, codeExchangePromise);
+			codeExchangePromise = promiseFromEvent(this.event, this.handleEvent(logger, scopeKey));
+			this._codeExchangePromises.set(scopeKey, codeExchangePromise);
 		}
 
 		try {
@@ -111,9 +130,9 @@ export class UriEventHandler extends vscode.EventEmitter<vscode.Uri> implements 
 				promiseFromEvent<void, string>(token.onCancellationRequested, (_, __, reject) => { reject(USER_CANCELLATION_ERROR); }).promise
 			]);
 		} finally {
-			this._pendingNonces.delete(scopes);
+			this._pendingNonces.delete(scopeKey);
 			codeExchangePromise?.cancel.fire();
-			this._codeExchangePromises.delete(scopes);
+			this._codeExchangePromises.delete(scopeKey);
 		}
 	}
 
@@ -150,7 +169,8 @@ function generateSessionId(): string {
 	return crypto.getRandomValues(new Uint32Array(2)).reduce((prev, curr) => prev += curr.toString(16), '');
 }
 
-export class GitHubAuthenticationProvider implements vscode.AuthenticationProvider, vscode.Disposable {
+/** Holds authentication sessions and token flows for one GitHub instance. */
+export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscode.Disposable {
 	private readonly _sessionChangeEmitter = new vscode.EventEmitter<vscode.AuthenticationProviderAuthenticationSessionsChangeEvent>();
 	private readonly _logger: Log;
 	private readonly _githubServer: IGitHubServer;
@@ -158,6 +178,7 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 	private readonly _telemetryReporter: ExperimentationTelemetry;
 	private readonly _keychain: Keychain;
 	private readonly _accountLinks: AccountLinks;
+	private readonly _accountLabelSuffix: string | undefined;
 	private readonly _accountsSeen = new Set<string>();
 	private readonly _disposable: vscode.Disposable | undefined;
 
@@ -197,22 +218,25 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 	constructor(
 		private readonly context: vscode.ExtensionContext,
 		uriHandler: UriEventHandler,
-		ghesUri?: vscode.Uri
+		ghesUri?: vscode.Uri,
+		storageKey?: string
 	) {
 		const { aiKey } = context.extension.packageJSON as { name: string; version: string; aiKey: string };
 		this._telemetryReporter = new ExperimentationTelemetry(context, new TelemetryReporter(aiKey));
 
 		const type = ghesUri ? AuthProviderType.githubEnterprise : AuthProviderType.github;
+		this._accountLabelSuffix = ghesUri ? ` - ${ghesUri.authority}${ghesUri.path.replace(/\/+$/, '')}` : undefined;
 
-		this._logger = new Log(type);
+		this._logger = new Log(type, ghesUri);
 
-		const serviceId = type === AuthProviderType.github
+		const serviceId = storageKey ?? (type === AuthProviderType.github
 			? `${type}.auth`
-			: `${ghesUri?.authority}${ghesUri?.path}.ghes.auth`;
+			: `${ghesUri?.authority}${ghesUri?.path}.ghes.auth`);
 
 		this._keychain = new Keychain(this.context, serviceId, this._logger);
 
-		this._accountLinks = new AccountLinks(this.context.globalState, `${serviceId}.microsoftAccountLinks`, this._logger);
+		const memento = new SecretStorageMemento(this.context.secrets, `${serviceId}.microsoftAccountLinks/`, this._logger);
+		this._accountLinks = new AccountLinks(memento, this._logger);
 
 		this._microsoft = new MicrosoftAuthentication();
 
@@ -232,21 +256,16 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 			return sessions;
 		});
 
-		const supportedAuthorizationServers = ghesUri
-			? [vscode.Uri.joinPath(ghesUri, '/login/oauth')]
-			: [vscode.Uri.parse('https://github.com/login/oauth')];
 		this._disposable = vscode.Disposable.from(
 			this._telemetryReporter,
-			vscode.authentication.registerAuthenticationProvider(
-				type,
-				this._githubServer.friendlyName,
-				this,
-				{
-					supportsMultipleAccounts: true,
-					supportedAuthorizationServers
+			this._sessionChangeEmitter,
+			this._logger,
+			memento,
+			this.context.secrets.onDidChange(async e => {
+				if (e.key === serviceId) {
+					await this.checkForUpdates();
 				}
-			),
-			this.context.secrets.onDidChange(() => this.checkForUpdates()),
+			}),
 			// The two sides of the Microsoft account list moving. Signing in makes a restore that was
 			// impossible a moment ago possible, so whatever we gave up on is worth another try.
 			// Signing out leaves sessions that cannot renew, so they go.
@@ -267,30 +286,111 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 
 	/** Every session held only by this process, whether or not its token is still any good. */
 	private get transientSessions(): vscode.AuthenticationSession[] {
-		return [...this._transientSessions.values()].map(held => held.session);
+		const now = Date.now();
+		return [...this._transientSessions.values()].map(held => ({
+			...held.session,
+			expiresAfter: held.expiresAt > now ? held.expiresAt - now : undefined
+		}));
 	}
 
 	get onDidChangeSessions() {
 		return this._sessionChangeEmitter.event;
 	}
 
+	/** Returns locally held sessions without restoring or renewing tokens. */
+	async getCachedSessions(): Promise<readonly vscode.AuthenticationSession[]> {
+		return [...await this._persistedSessionsPromise, ...this.transientSessions];
+	}
+
+	private accountName(label: string): string {
+		const suffix = this._accountLabelSuffix;
+		return suffix && label.endsWith(suffix) ? label.slice(0, -suffix.length) : label;
+	}
+
+	private accountLabel(name: string): string {
+		return `${name}${this._accountLabelSuffix ?? ''}`;
+	}
+
+	/**
+	 * `options.account` names a GitHub account, or a Microsoft account standing for every GitHub account
+	 * linked through it; a GitHub account of that label comes first.
+	 */
 	async getSessions(scopes: string[] | undefined, options?: vscode.AuthenticationProviderSessionOptions): Promise<vscode.AuthenticationSession[]> {
+		const probe = (options as IWorkbenchProbeOptions | undefined)?.[WORKBENCH_ENTRA_EXCHANGE_PROBE];
+		if (probe !== undefined) {
+			return await this.probeMicrosoftLink(probe);
+		}
+
 		// For GitHub scope list, order doesn't matter so we immediately sort the scopes
 		const sortedScopes = scopes?.sort() || [];
 		const describedScopes = sortedScopes.length ? sortedScopes.join(',') : 'all scopes';
 		this._logger.info(`Getting sessions for ${describedScopes}...`);
 
+		const links = await this._accountLinks.linkedAccounts();
+		this.evictUnlinked(links);
+
 		// Narrowed to what the caller asked for before anything looks at the clock, so that we only
-		// ever renew or evict a session somebody actually wants.
-		const candidates = [...await this._persistedSessionsPromise, ...this.transientSessions];
+		// ever renew a session, or drop one that cannot be renewed, when somebody actually wants it.
+		const persisted = await this._persistedSessionsPromise;
+		const candidates = [...persisted, ...this.transientSessions];
+		const requested = this.requestedGitHubAccounts(options?.account, candidates, links);
+		const matchesServer = (session: vscode.AuthenticationSession) => !options?.authorizationServer
+			|| !!session.authorizationServer && getEnterpriseUriKey(session.authorizationServer) === getEnterpriseUriKey(options.authorizationServer);
 		const wanted = candidates.filter(session =>
-			(!options?.account || session.account.label === options.account.label)
+			matchesServer(session)
+			&& (!requested || requested.has(this.accountName(session.account.label)))
 			&& (!sortedScopes.length || arrayEquals([...session.scopes].sort(), sortedScopes)));
 
 		const finalSessions = await this.stillGood(wanted);
-		const restored = await this.restore(sortedScopes, options?.account, finalSessions);
-		this._logger.info(`Got ${finalSessions.length + restored.length} sessions for ${describedScopes}...`);
-		return [...finalSessions, ...restored];
+		const restored = await this.restore(links, sortedScopes, requested, finalSessions);
+		const answer = [...finalSessions, ...restored.filter(matchesServer)];
+
+		// The links are read again as the last thing awaited before the answer, so that a session whose
+		// link another window removed meanwhile is not answered. Only what is still held is.
+		this.evictUnlinked(await this._accountLinks.linkedAccounts());
+		const held = new Set([...persisted.map(session => session.id), ...this._transientSessions.keys()]);
+		const answered = answer.filter(session => held.has(session.id));
+		this._logger.info(`Got ${answered.length} sessions for ${describedScopes}...`);
+		return answered;
+	}
+
+	/** The GitHub accounts a request is narrowed to, or `undefined` when it names no account. */
+	private requestedGitHubAccounts(
+		account: vscode.AuthenticationSessionAccountInformation | undefined,
+		candidates: readonly vscode.AuthenticationSession[],
+		links: readonly IAccountLink[] | undefined
+	): ReadonlySet<string> | undefined {
+		return account && gitHubAccountsNamedBy(this.accountName(account.label), candidates.map(session => this.accountName(session.account.label)), links);
+	}
+
+	/**
+	 * Answers a `getSessions` call from the workbench that set {@link WORKBENCH_ENTRA_EXCHANGE_PROBE}.
+	 *
+	 * Tries each Microsoft token in turn and stops at the first one GitHub links to an account, so
+	 * that as few GitHub tokens as possible are minted. The returned session only describes that
+	 * account: it has no access token, and it is never persisted, published or announced through
+	 * {@link onDidChangeSessions}.
+	 */
+	private async probeMicrosoftLink(probe: unknown): Promise<vscode.AuthenticationSession[]> {
+		const subjectTokens = (probe as { subjectTokens?: unknown } | null)?.subjectTokens;
+		if (!Array.isArray(subjectTokens) || !subjectTokens.every(token => typeof token === 'string' && token)) {
+			throw new Error('The Microsoft link probe requires a list of subject tokens.');
+		}
+		this._logger.info(`Checking whether any of ${subjectTokens.length} Microsoft identities is linked to a GitHub account...`);
+		for (const subjectToken of subjectTokens) {
+			const account = await this._githubServer.probeMicrosoftLink(subjectToken);
+			if (account) {
+				return [{
+					id: account.id,
+					// Deliberately empty. This session only says which account is linked; it is not a
+					// sign-in, and the token minted to find out never leaves this extension.
+					accessToken: '',
+					account: { id: account.id, label: account.accountName },
+					scopes: []
+				}];
+			}
+		}
+		return [];
 	}
 
 	/**
@@ -304,18 +404,21 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 	 * Nothing about scopes is remembered, because nothing needs to be: the exchange mints whatever
 	 * it is asked for. So a restore asks for exactly what this caller wants, and a caller that wants
 	 * no scopes in particular gets a session labelled with whatever GitHub grants.
+	 *
+	 * Only the links of the requested GitHub accounts are restored, or every link when none is requested.
 	 */
 	private async restore(
+		links: readonly IAccountLink[] | undefined,
 		scopes: readonly string[],
-		account: vscode.AuthenticationSessionAccountInformation | undefined,
+		requested: ReadonlySet<string> | undefined,
 		already: readonly vscode.AuthenticationSession[]
 	): Promise<vscode.AuthenticationSession[]> {
 		// A row whose account already answered this request needs nothing minting for it. The check
 		// is per account rather than across all of them, so one account having a session does not
 		// keep a second linked account signed out.
-		const missing = this._accountLinks.linkedAccounts().filter(link =>
-			(!account || link.gitHubAccountLabel === account.label)
-			&& !already.some(session => session.account.label === link.gitHubAccountLabel)
+		const missing = (links ?? []).filter(link =>
+			(!requested || requested.has(link.gitHubAccountLabel))
+			&& !already.some(session => this.accountName(session.account.label) === link.gitHubAccountLabel)
 			&& !this._restoresTried.has(this.restoreKey(link, scopes)));
 		if (!missing.length) {
 			return [];
@@ -330,9 +433,9 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 		return restored;
 	}
 
-	/** Identifies one restore: an account, and what is being minted for it. */
+	/** Identifies one restore: a link, and the scopes minted. */
 	private restoreKey(link: IAccountLink, scopes: readonly string[]): string {
-		return `${link.gitHubAccountLabel}\n${scopes.join(' ')}`;
+		return `${link.gitHubAccountLabel}\n${link.gitHubAccountId}\n${link.microsoftAccountLabel}\n${scopes.join(' ')}`;
 	}
 
 	/**
@@ -360,7 +463,7 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 			return undefined;
 		}
 
-		let renewed: IEntraRenewedToken;
+		let renewed: IEntraRenewedToken & IGitHubToken;
 		try {
 			renewed = await this._githubServer.renewWithMicrosoft({
 				// No scopes means the caller did not care which, so neither do we.
@@ -379,9 +482,9 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 				// Only this one failure. It is the single case where GitHub positively named a
 				// different account; everything else that lands here, from an unmapped identity to a
 				// `GET /user` that could not be reached, says nothing about who the row points at.
-				// The row is global state shared by every window, so acting on an ambiguous failure
-				// would sign the user out everywhere with no way back.
-				await this._accountLinks.unlinkGitHubAccount(link.gitHubAccountLabel);
+				// The link is shared by every window of the application, so acting on an ambiguous
+				// failure would sign the user out everywhere with no way back.
+				await this._accountLinks.unlink(link);
 			}
 			return undefined;
 		}
@@ -393,12 +496,14 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 			return undefined;
 		}
 
-		if (!await this.microsoftAccountStillSignedIn(generation, microsoftAccount.label, `the restored session for ${link.gitHubAccountLabel}`)) {
+		// Not marked as tried: the person confirming the account again is enough to mint it.
+		if (!await this.mayPublish(generation, link.gitHubAccountLabel, microsoftAccount.label, `the restored session for ${link.gitHubAccountLabel}`)) {
 			return undefined;
 		}
 
-		const session = this.sessionFor(renewed.account, renewed.token, [...renewed.scopes]);
-		this._transientSessions.set(session.id, { session, expiresAt: Date.now() + renewed.expiresIn * 1000 });
+		// Named by the link's login even when GitHub now names that id otherwise: a link is looked up
+		// by its login, and the person's next confirmation records the new login.
+		const session = this.storeTransientSession(this.sessionFor({ ...renewed.account, accountName: link.gitHubAccountLabel }, renewed, [...renewed.scopes]), renewed.expiresAfter);
 		this.afterSessionLoad(session);
 		return session;
 	}
@@ -422,7 +527,7 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 		for (const session of wanted) {
 			// No transient entry means a persisted session, and nothing persisted carries an expiry.
 			const held = this._transientSessions.get(session.id);
-			if (!held || held.expiresAt > now) {
+			if (!held || held.expiresAt > now + TOKEN_RENEWAL_WINDOW_MS) {
 				usable.push(session);
 			} else {
 				stale.push(session);
@@ -437,8 +542,26 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 		}
 
 		const renewed = await Promise.all(stale.map(session => this.renew(session)));
-		this.evict(stale.filter((_, index) => !renewed[index]), 'their token ran out and could not be renewed');
-		return [...usable, ...renewed.filter(<T>(session?: T): session is T => Boolean(session))];
+		const expired: vscode.AuthenticationSession[] = [];
+		const retained: vscode.AuthenticationSession[] = [];
+		for (let index = 0; index < stale.length; index++) {
+			if (renewed[index]) {
+				continue;
+			}
+
+			const held = this._transientSessions.get(stale[index].id);
+			const remainingLifetime = held ? held.expiresAt - Date.now() : 0;
+			if (held && remainingLifetime > 0) {
+				retained.push({
+					...held.session,
+					expiresAfter: remainingLifetime
+				});
+			} else {
+				expired.push(stale[index]);
+			}
+		}
+		this.evict(expired, 'their token ran out and could not be renewed');
+		return [...usable, ...retained, ...renewed.filter(<T>(session?: T): session is T => Boolean(session))];
 	}
 
 	/**
@@ -460,6 +583,20 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 	}
 
 	/**
+	 * Drops every session held only in memory that no link names by login and id, whether or not a
+	 * request asks for it. Nothing is dropped when the links cannot be read.
+	 */
+	private evictUnlinked(links: readonly IAccountLink[] | undefined): void {
+		if (!links) {
+			return;
+		}
+		this.evict(
+			this.transientSessions.filter(session => !links.some(link =>
+				link.gitHubAccountLabel === this.accountName(session.account.label) && link.gitHubAccountId === session.account.id)),
+			'their account link is gone');
+	}
+
+	/**
 	 * Drops every session whose Microsoft account the user is no longer signed in to. The token
 	 * still works until it runs out, but nothing can renew it, and leaving it published shows a
 	 * GitHub account in the account menu that the user has just signed out of the only way in to.
@@ -472,13 +609,17 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 	 */
 	private async evictUnreachable(): Promise<void> {
 		const reachable = new Set((await this._microsoft.getAccounts()).map(account => account.label));
-		const rows = new Map(this._accountLinks.linkedAccounts().map(link => [link.gitHubAccountLabel, link]));
+		const linked = await this._accountLinks.linkedAccounts();
+		if (!linked) {
+			return;
+		}
+		const links = new Map(linked.map(link => [link.gitHubAccountLabel, link]));
 		this.evict(
 			this.transientSessions.filter(session => {
-				const microsoftAccountLabel = rows.get(session.account.label)?.microsoftAccountLabel;
+				const microsoftAccountLabel = links.get(this.accountName(session.account.label))?.microsoftAccountLabel;
 				return !microsoftAccountLabel || !reachable.has(microsoftAccountLabel);
 			}),
-			'their Microsoft account is no longer signed in');
+			'their account link or Microsoft account is gone');
 	}
 
 	/**
@@ -513,7 +654,7 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 			return undefined;
 		}
 
-		let renewed: IEntraRenewedToken;
+		let renewed: IEntraRenewedToken & IGitHubToken;
 		try {
 			renewed = await this._githubServer.renewWithMicrosoft({
 				scopes: session.scopes,
@@ -525,17 +666,25 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 			return undefined;
 		}
 
-		if (!await this.microsoftAccountStillSignedIn(generation, microsoftAccount.label, `the renewal of session ${session.id}`)) {
+		if (!await this.mayPublish(generation, this.accountName(session.account.label), microsoftAccount.label, `the renewal of session ${session.id}`)) {
 			return undefined;
 		}
 
 		// The same session with a new token, so it keeps its id and is reported as changed rather
 		// than as one session going away and another arriving.
-		const next: vscode.AuthenticationSession = { ...session, accessToken: renewed.token };
-		this._transientSessions.set(next.id, { session: next, expiresAt: Date.now() + renewed.expiresIn * 1000 });
+		const next = this.storeTransientSession({ ...session, accessToken: renewed.token, authorizationServer: renewed.authorizationServer }, renewed.expiresAfter);
 		this._logger.info(`Renewed session ${session.id}.`);
 		this._sessionChangeEmitter.fire({ added: [], removed: [], changed: [next] });
 		return next;
+	}
+
+	/**
+	 * Whether a session just exchanged may be announced: its link still names its Microsoft account,
+	 * and that account is still signed in.
+	 */
+	private async mayPublish(generation: number, gitHubAccountLabel: string, microsoftAccountLabel: string, what: string): Promise<boolean> {
+		return await this.linkStillHolds(gitHubAccountLabel, microsoftAccountLabel, what)
+			&& await this.microsoftAccountStillSignedIn(generation, microsoftAccountLabel, what);
 	}
 
 	/**
@@ -561,6 +710,15 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 			return true;
 		}
 		this._logger.info(`Discarding ${what}: its Microsoft account was signed out of while it was in flight.`);
+		return false;
+	}
+
+	/** Whether that GitHub account's link still names that Microsoft account. */
+	private async linkStillHolds(gitHubAccountLabel: string, microsoftAccountLabel: string, what: string): Promise<boolean> {
+		if (await this._accountLinks.microsoftAccountFor(gitHubAccountLabel) === microsoftAccountLabel) {
+			return true;
+		}
+		this._logger.info(`Discarding ${what}: its account link was removed while it was in flight.`);
 		return false;
 	}
 
@@ -677,16 +835,19 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 			return {
 				id: session.id,
 				account: {
-					label: session.account
+					label: this.accountLabel(session.account
 						? session.account.label ?? session.account.displayName ?? '<unknown>'
-						: (userInfo?.accountName ?? '<unknown>'),
+						: (userInfo?.accountName ?? '<unknown>')),
 					id: accountId,
 					icon,
 				},
 				// we set this to session.scopes to maintain the original order of the scopes requested
 				// by the extension that called getSession()
 				scopes: session.scopes,
-				accessToken: session.accessToken
+				accessToken: session.accessToken,
+				authorizationServer: session.authorizationServer
+					? vscode.Uri.from(session.authorizationServer)
+					: vscode.Uri.joinPath(this._githubServer.getFallbackBaseUri(), '/login/oauth')
 			};
 		});
 
@@ -707,7 +868,10 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 	private async storeSessions(sessions: vscode.AuthenticationSession[]): Promise<void> {
 		this._logger.info(`Storing ${sessions.length} sessions...`);
 		this._persistedSessionsPromise = Promise.resolve(sessions);
-		await this._keychain.setToken(JSON.stringify(sessions));
+		await this._keychain.setToken(JSON.stringify(sessions.map(session => ({
+			...session,
+			account: { ...session.account, label: this.accountName(session.account.label) }
+		}))));
 		this._logger.info(`Stored ${sessions.length} sessions!`);
 	}
 
@@ -731,7 +895,7 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 			if (options && !isGitHubAuthenticationProviderOptions(options)) {
 				throw new Error('Invalid options');
 			}
-			const loginWith = options?.account?.label;
+			const loginWith = options?.account && this.accountName(options.account.label);
 			const signInProvider = options?.provider;
 			this._logger.info(`Logging in with${signInProvider ? ` ${signInProvider}, ` : ''} '${loginWith ? loginWith : 'any'}' account...`);
 
@@ -739,7 +903,7 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 				// Microsoft never reaches a GitHub authorize URL: we broker it ourselves by
 				// exchanging an Entra token for a GitHub one, and the result is only ever kept for
 				// the lifetime of this process.
-				const session = await this.createMicrosoftSession(scopes, loginWith);
+				const session = await this.createMicrosoftSession(scopes, loginWith, options?.authorizationServer);
 				this._logger.info('Login success!');
 				return session;
 			}
@@ -747,7 +911,7 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 			const sessions = await this._persistedSessionsPromise;
 			const scopeString = sortedScopes.join(' ');
 			const token = await this._githubServer.login(scopeString, signInProvider, options?.extraAuthorizeParameters, loginWith);
-			const session = await this.tokenToSession(token, scopes);
+			const session = await this.tokenToSession(token, scopes, options?.authorizationServer);
 			this.afterSessionLoad(session);
 
 			const sessionIndex = sessions.findIndex(s => s.account.id === session.account.id && arrayEquals([...s.scopes].sort(), sortedScopes));
@@ -780,7 +944,7 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 			*/
 			this._telemetryReporter?.sendTelemetryEvent('loginFailed');
 
-			vscode.window.showErrorMessage(vscode.l10n.t('Sign in failed: {0}', `${e}`));
+			vscode.window.showErrorMessage(vscode.l10n.t('Sign in failed: {0}', `${e}`), { notificationId: 'githubAuthentication.signIn.failed' });
 			this._logger.error(e);
 			throw e;
 		}
@@ -789,23 +953,24 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 	/**
 	 * Exchanges a Microsoft Entra sign in for a GitHub token and publishes it as a session that
 	 * lives for the lifetime of this process only. The token is never written to the Keychain.
+	 * `accountLabel` names the Microsoft account to sign in with, or a GitHub account linked through it.
 	 */
-	private async createMicrosoftSession(scopes: string[], gitHubAccountLabel: string | undefined): Promise<vscode.AuthenticationSession> {
-		const exchanged = await this._githubServer.loginWithMicrosoft(scopes, {
-			microsoftAccount: await this.rememberedMicrosoftAccount(gitHubAccountLabel)
-		});
-		const session = this.sessionFor(exchanged.account, exchanged.token, scopes);
+	private async createMicrosoftSession(scopes: string[], accountLabel: string | undefined, authorizationServer?: vscode.Uri): Promise<vscode.AuthenticationSession> {
+		const linked = await this.rememberedMicrosoftAccount(accountLabel);
+		const named = linked || !accountLabel ? undefined : (await this._microsoft.getAccounts()).find(account => account.label === accountLabel);
+		const exchanged = await this._githubServer.loginWithMicrosoft(scopes, { microsoftAccount: linked ?? named, keepMicrosoftAccount: !!named });
+		this.checkAuthorizationServer(exchanged, authorizationServer);
+		const session = this.storeTransientSession(this.sessionFor(exchanged.account, exchanged, scopes), exchanged.expiresAfter);
 		this.afterSessionLoad(session);
-
-		this._transientSessions.set(session.id, {
-			session,
-			// The exchange reports what GitHub said the token is good for; when that runs out is
-			// this side's question, since it is the side that has to hold the session until then.
-			expiresAt: Date.now() + exchanged.expiresIn * 1000
-		});
 
 		this._sessionChangeEmitter.fire({ added: [session], removed: [], changed: [] });
 		return session;
+	}
+
+	private storeTransientSession(session: vscode.AuthenticationSession, expiresAfter: number): vscode.AuthenticationSession {
+		const result = { ...session, expiresAfter };
+		this._transientSessions.set(result.id, { session: result, expiresAt: Date.now() + expiresAfter });
+		return result;
 	}
 
 	/**
@@ -817,16 +982,17 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 	 * findable by the wrong lookup or by none. The Entra token, and the fact that a session came
 	 * from Microsoft at all, are never encoded here.
 	 */
-	private sessionFor(account: IGitHubUserInfo, accessToken: string, scopes: string[]): vscode.AuthenticationSession {
+	private sessionFor(account: IGitHubUserInfo, token: IGitHubToken, scopes: string[]): vscode.AuthenticationSession {
 		return {
 			id: generateSessionId(),
-			accessToken,
+			accessToken: token.token,
 			account: {
-				label: account.accountName,
+				label: this.accountLabel(account.accountName),
 				id: account.id,
 				icon: account.avatarUrl ? vscode.Uri.parse(account.avatarUrl) : undefined
 			},
-			scopes
+			scopes,
+			authorizationServer: token.authorizationServer
 		};
 	}
 
@@ -846,7 +1012,7 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 		if (!gitHubAccountLabel) {
 			return undefined;
 		}
-		const microsoftAccountLabel = this._accountLinks.microsoftAccountFor(gitHubAccountLabel);
+		const microsoftAccountLabel = await this._accountLinks.microsoftAccountFor(this.accountName(gitHubAccountLabel));
 		if (!microsoftAccountLabel) {
 			return undefined;
 		}
@@ -862,19 +1028,22 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 	 */
 	private async forgetAccountLinkIfSignedOut(account: vscode.AuthenticationSessionAccountInformation): Promise<void> {
 		const remaining = [...await this._persistedSessionsPromise, ...this.transientSessions];
-		if (!remaining.some(session => session.account.label === account.label)) {
-			await this._accountLinks.unlinkGitHubAccount(account.label);
+		const name = this.accountName(account.label);
+		if (!remaining.some(session => this.accountName(session.account.label) === name)) {
+			await this._accountLinks.unlinkGitHubAccount(name);
 		}
 	}
 
-	private async tokenToSession(token: string, scopes: string[]): Promise<vscode.AuthenticationSession> {
-		const userInfo = await this._githubServer.getUserInfo(token);
-		return {
-			id: generateSessionId(),
-			accessToken: token,
-			account: { label: userInfo.accountName, id: userInfo.id, icon: userInfo.avatarUrl ? vscode.Uri.parse(userInfo.avatarUrl) : undefined },
-			scopes
-		};
+	private checkAuthorizationServer(token: IGitHubToken, authorizationServer: vscode.Uri | undefined): void {
+		if (authorizationServer && getEnterpriseUriKey(token.authorizationServer) !== getEnterpriseUriKey(authorizationServer)) {
+			throw new Error(vscode.l10n.t('The GitHub session does not belong to the requested authorization server.'));
+		}
+	}
+
+	private async tokenToSession(token: IGitHubToken, scopes: string[], authorizationServer?: vscode.Uri): Promise<vscode.AuthenticationSession> {
+		this.checkAuthorizationServer(token, authorizationServer);
+		const userInfo = await this._githubServer.getUserInfo(token.token);
+		return this.sessionFor(userInfo, token, scopes);
 	}
 
 	public async removeSession(id: string) {
@@ -916,7 +1085,7 @@ export class GitHubAuthenticationProvider implements vscode.AuthenticationProvid
 			*/
 			this._telemetryReporter?.sendTelemetryEvent('logoutFailed');
 
-			vscode.window.showErrorMessage(vscode.l10n.t('Sign out failed: {0}', `${e}`));
+			vscode.window.showErrorMessage(vscode.l10n.t('Sign out failed: {0}', `${e}`), { notificationId: 'githubAuthentication.signOut.failed' });
 			this._logger.error(e);
 			throw e;
 		}

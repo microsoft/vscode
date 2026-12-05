@@ -217,6 +217,71 @@ suite('Encoding', () => {
 		assert.strictEqual(mimes.encoding, 'shiftjis');
 	});
 
+	suite('autoGuessEncoding (candidate fallback)', () => {
+		const cp950Bytes = Buffer.from('a440afeba4a4a4e50a', 'hex');
+
+		for (const { name, bytes, candidates, expected } of [
+			{ name: 'short CP950', bytes: cp950Bytes, candidates: ['cp950'], expected: 'cp950' },
+			{ name: 'UTF-8 and CP950', bytes: cp950Bytes, candidates: ['utf8', 'cp950'], expected: 'cp950' },
+			{ name: 'normalized candidates', bytes: cp950Bytes, candidates: ['utf-8', 'CP950'], expected: 'cp950' },
+			{ name: 'duplicate candidates', bytes: cp950Bytes, candidates: ['cp950', 'cp950'], expected: 'cp950' },
+			{ name: 'only one lossless candidate', bytes: cp950Bytes, candidates: ['shiftjis', 'cp950', 'eucjp'], expected: 'cp950' },
+			{ name: 'mostly ASCII', bytes: Buffer.concat([cp950Bytes, Buffer.from('echo hello world\n'.repeat(300))]), candidates: ['cp950'], expected: 'cp950' },
+			{ name: 'valid UTF-8', bytes: Buffer.from('一般中文\n'), candidates: ['cp950'], expected: null },
+			{ name: 'ASCII', bytes: Buffer.from('echo hello world\n'), candidates: ['cp950'], expected: null },
+			{ name: 'empty', bytes: Buffer.alloc(0), candidates: ['cp950'], expected: null },
+			{ name: 'partial UTF-8 character', bytes: Buffer.from('e4b8', 'hex'), candidates: ['cp950'], expected: null },
+			{ name: 'invalid CP950', bytes: Buffer.from('ffff', 'hex'), candidates: ['cp950'], expected: null },
+			{ name: 'incomplete CP950', bytes: cp950Bytes.subarray(0, 7), candidates: ['cp950'], expected: null },
+			{ name: 'ambiguous candidates', bytes: Buffer.from('a4a4', 'hex'), candidates: ['cp950', 'eucjp'], expected: null },
+			{ name: 'candidates that decode the same', bytes: Buffer.from('d6d0cec40a', 'hex'), candidates: ['gbk', 'gb18030'], expected: 'gbk' },
+			{ name: 'no candidates', bytes: cp950Bytes, candidates: [], expected: 'windows1252' },
+			{ name: 'unsupported candidates', bytes: cp950Bytes, candidates: ['unsupported'], expected: 'windows1252' },
+			{ name: 'BOM takes precedence', bytes: Buffer.from('efbbbf41', 'hex'), candidates: ['cp950'], expected: 'utf8bom' },
+		]) {
+			test(name, async () => {
+				const buffer = VSBuffer.wrap(bytes);
+
+				assert.deepStrictEqual(await encoding.detectEncodingFromBuffer({ buffer, bytesRead: buffer.byteLength }, true, candidates), {
+					encoding: expected,
+					seemsBinary: false
+				});
+			});
+		}
+
+		test('disabled guessing', () => {
+			const buffer = VSBuffer.wrap(cp950Bytes);
+
+			assert.deepStrictEqual(encoding.detectEncodingFromBuffer({ buffer, bytesRead: buffer.byteLength }, false, ['cp950']), {
+				encoding: null,
+				seemsBinary: false
+			});
+		});
+	});
+
+	suite('autoGuessEncoding (GB)', () => {
+		const gbkBytes = Buffer.from('d6d0bbaac8cbc3f1b9b2bacdb9fa0a', 'hex'); // 中华人民共和国
+		const gb18030Bytes = Buffer.from('d6d0bbaac8cbc3f1b9b2bacdb9fa9839b3360a', 'hex'); // 中华人民共和国𫠆
+		const rareGb18030Bytes = Buffer.from('9839b33682339c398139f531823591390a', 'hex'); // 𫠆䒐㐾鿀
+
+		for (const { name, bytes, candidates, expected } of [
+			{ name: 'no candidates', bytes: gb18030Bytes, candidates: [], expected: 'gb18030' },
+			{ name: 'GB18030 candidate', bytes: rareGb18030Bytes, candidates: ['utf8', 'gb18030'], expected: 'gb18030' },
+			{ name: 'first lossless candidate (GBK)', bytes: gbkBytes, candidates: ['gbk', 'gb18030'], expected: 'gbk' },
+			{ name: 'first lossless candidate (GB18030)', bytes: gb18030Bytes, candidates: ['gb2312', 'gbk', 'gb18030'], expected: 'gb18030' },
+			{ name: 'first lossless candidate (incomplete GB18030)', bytes: gb18030Bytes.subarray(0, 17), candidates: ['gb2312', 'gbk', 'gb18030'], expected: 'gb18030' },
+		]) {
+			test(name, async () => {
+				const buffer = VSBuffer.wrap(bytes);
+
+				assert.deepStrictEqual(await encoding.detectEncodingFromBuffer({ buffer, bytesRead: buffer.byteLength }, true, candidates), {
+					encoding: expected,
+					seemsBinary: false
+				});
+			});
+		}
+	});
+
 	async function readAndDecodeFromDisk(path: string, fileEncoding: string | null) {
 		return new Promise<string>((resolve, reject) => {
 			fs.readFile(path, (err, data) => {
@@ -315,6 +380,37 @@ suite('Encoding', () => {
 		const expected = await readAndDecodeFromDisk(path, detected.encoding);
 		const actual = await readAllAsString(stream);
 		assert.strictEqual(actual, expected);
+	});
+
+	for (const { name, padding } of [
+		{ name: 'short CP950', padding: '' },
+		{ name: 'mostly ASCII', padding: 'echo hello world\n'.repeat(300) }
+	]) {
+		test(`toDecodeStream - candidate fallback (${name})`, async () => {
+			const source = newTestReadableStream([Buffer.concat([
+				Buffer.from('a440afeba4a4a4e50a', 'hex'),
+				Buffer.from(padding)
+			])]);
+			const { detected, stream } = await encoding.toDecodeStream(source, { acceptTextOnly: true, guessEncoding: true, candidateGuessEncodings: ['utf8', 'cp950'], overwriteEncoding: async detected => detected || encoding.UTF8 });
+
+			assert.deepStrictEqual({ detected, content: await readAllAsString(stream) }, {
+				detected: { encoding: 'cp950', seemsBinary: false },
+				content: `一般中文\n${padding}`
+			});
+		});
+	}
+
+	test('toDecodeStream - candidate fallback preserves a split UTF-8 character', async () => {
+		const source = newTestReadableStream([
+			Buffer.from('e4b8', 'hex'),
+			Buffer.from('ad', 'hex')
+		]);
+		const { detected, stream } = await encoding.toDecodeStream(source, { acceptTextOnly: true, minBytesRequiredForDetection: 2, guessEncoding: true, candidateGuessEncodings: ['cp950'], overwriteEncoding: async detected => detected || encoding.UTF8 });
+
+		assert.deepStrictEqual({ detected, content: await readAllAsString(stream) }, {
+			detected: { encoding: 'utf8', seemsBinary: false },
+			content: '中'
+		});
 	});
 
 	test('toDecodeStream - decodes buffer entirely', async function () {
@@ -462,6 +558,16 @@ suite('Encoding', () => {
 			assert.strictEqual(iconv.encodingExists(enc), true, enc);
 		}
 	});
+
+	// Renderers keep a global AMD `define` because they load scripts asynchronously, node.js does not need it
+	if (typeof document === 'undefined') {
+		test('loading the encoding libraries leaves no global AMD define behind in node.js', async function () {
+			// With a global AMD `define`, UMD packages that are imported later register with it instead of exporting
+			await importAMDNodeModule<typeof import('@vscode/iconv-lite-umd')>('@vscode/iconv-lite-umd', 'lib/iconv-lite-umd.js');
+			await importAMDNodeModule<typeof import('jschardet')>('jschardet', 'dist/jschardet.min.js');
+			assert.strictEqual((globalThis as { define?: unknown }).define, undefined);
+		});
+	}
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 });

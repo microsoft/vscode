@@ -995,6 +995,23 @@ flakySuite('Disk File Service', function () {
 		assert.strictEqual(deleteEvent!.resource.fsPath, folderResource.fsPath);
 	});
 
+	for (const operation of ['move', 'copy'] as const) {
+		for (const targetScheme of [Schemas.file, testSchema]) {
+			for (const directory of [false, true]) {
+				test(`${operation} - missing source preserves existing ${directory ? 'folder' : 'file'} (${targetScheme})`, async () => {
+					const source = URI.file(join(testDir, 'missing'));
+					const target = URI.file(join(testDir, directory ? 'deep' : 'index.html')).with({ scheme: targetScheme });
+					const targetFile = directory ? join(target.fsPath, 'conway.js') : target.fsPath;
+					const contents = readFileSync(targetFile);
+
+					await assert.rejects(service[operation](source, target, true));
+
+					assert.deepStrictEqual(readFileSync(targetFile), contents);
+				});
+			}
+		}
+	}
+
 	test('copy', async () => {
 		await doTestCopy();
 	});
@@ -1565,6 +1582,28 @@ flakySuite('Disk File Service', function () {
 		const contents = await service.readFile(resource, { length });
 
 		assert.strictEqual(contents.value.byteLength, length);
+	}
+
+	test('readFile - length past the end (large) - buffered', async () => {
+		setCapabilities(fileProvider, FileSystemProviderCapabilities.FileOpenReadWriteClose);
+
+		return readLargeFileWithLengthPastTheEnd();
+	});
+
+	test('readFile - length past the end (large) - streamed', async () => {
+		setCapabilities(fileProvider, FileSystemProviderCapabilities.FileReadStream);
+
+		return readLargeFileWithLengthPastTheEnd();
+	});
+
+	async function readLargeFileWithLengthPastTheEnd() {
+		const resource = URI.file(join(testDir, 'lorem.txt'));
+		const { size } = await service.stat(resource);
+
+		// Reads fewer bytes than requested, but more than half of them
+		const contents = await service.readFile(resource, { position: size - 3000, length: 4000 });
+
+		assert.strictEqual(contents.value.byteLength, 3000);
 	}
 
 	test('readFile - FILE_IS_DIRECTORY', async () => {

@@ -5,6 +5,7 @@
 
 import './media/remoteViewlet.css';
 import * as nls from '../../../../nls.js';
+import { NotificationTelemetryId } from '../../../../platform/notification/common/notificationTelemetry.js';
 import * as dom from '../../../../base/browser/dom.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
@@ -666,6 +667,8 @@ Registry.as<IViewContainersRegistry>(Extensions.ViewContainersRegistry).register
 
 export class RemoteMarkers implements IWorkbenchContribution {
 
+	static readonly ID = 'workbench.contrib.remoteMarkers';
+
 	constructor(
 		@IRemoteAgentService remoteAgentService: IRemoteAgentService,
 		@ITimerService timerService: ITimerService,
@@ -702,7 +705,7 @@ class VisibleProgress {
 		const promise = new Promise<void>((resolve) => this._currentProgressPromiseResolve = resolve);
 
 		progressService.withProgress(
-			{ location: location, buttons: buttons },
+			{ location: location, buttons: buttons, telemetry: NotificationTelemetryId.RemoteReconnect },
 			(progress) => { if (!this._isDisposed) { this._currentProgress = progress; } return promise; },
 			(choice) => onDidCancel(choice, this._lastReport)
 		);
@@ -784,6 +787,8 @@ class ReconnectionTimer implements IDisposable {
 const DISCONNECT_PROMPT_TIME = 40 * 1000; // 40 seconds
 
 export class RemoteAgentConnectionStatusListener extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.remoteAgentConnectionStatusListener';
 
 	private _reloadWindowShown: boolean = false;
 
