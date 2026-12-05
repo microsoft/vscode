@@ -9,6 +9,7 @@ import '../media/disclosure.css';
 import { SessionGroupAppearancePicker } from './sessionGroupAppearancePicker.js';
 import { findSearchWords, getSessionSearchHint, ISessionSearchDocument, ISessionSearchField, ISessionSearchHint, ISessionSearchMatch, ISessionsListSearchResults, matchSessionSearch, SessionsListFindController, SessionsListSearchQuery, SessionsListSearchTelemetry, SessionSearchFieldKind, toSearchFilterData } from './sessionsListSearch.js';
 import { ISessionRowIndent, SessionRowIndent, SessionsListIndentGuides } from './sessionsListIndentGuides.js';
+import { SessionsListRowDiff } from './sessionsListRowDiff.js';
 import { CANVASES_SECTION_ID, SessionItemContextMenuId, SessionItemOrganizeMenuGroup, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_CANVASES_SECTION_SETTING, IsSessionPinnedContext, SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemHasUnreadNestedSessionsContext, SessionChatItemCanRenameContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemHasMoveDestinationContext, SessionItemHasMoveDestinationContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionChatItemCanMoveUpContext, SessionChatItemCanMoveDownContext, SessionsListFocusedChatItemContext, SessionItemInGroupContext, SessionItemInExternalSectionContext, SessionItemCanImportContext, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasRootFolderContext, SessionSectionHasSessionsContext, SessionSectionWorkspaceKindContext, SessionSectionWorkspaceIsLocalContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem, SessionsListSearchOpenContext } from './sessionsListCommon.js';
 import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, getListedSessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
 import { buildSessionsListModel, computeInboxPlacements, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, filterSessionsForList, getComparisonSessions, getComparisonSortEntry, getSessionListItemId, IHeaderAliases, IPrecomputedInboxFilter, ISessionsListModelInput, ISessionsListRenderSnapshot, ISessionsListSearchContext, SHOW_MORE_FOLDERS_LABEL, sortingToMode } from './sessionsListModel.js';
@@ -574,6 +575,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private sessions: ISession[] = [];
 	private readonly pendingListUpdate = this._register(new MutableDisposable());
 	private refreshPending = false;
+	/** Whether the scheduled update only follows changes of session data; see {@link updateList}. */
+	private scheduledUpdateKeepsRows = false;
+	private readonly rowDiff: SessionsListRowDiff;
 	private readonly sessionChatsObserver = this._register(new MutableDisposable());
 	/** Whether side chats show in the side pane, which the list then does not list below their sessions. */
 	private readonly _hideSideChats: IObservable<boolean>;
@@ -962,7 +966,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				if (this.options.sorting() === SessionsSorting.Updated) {
 					this.nestedSessionOrderUpdate.value = DOM.scheduleAtNextAnimationFrame(DOM.getWindow(this.listContainer), () => {
 						if (this.visible) {
-							this.update();
+							this.updateList(true);
 						} else {
 							this.changedWhileHidden = true;
 						}
@@ -1260,17 +1264,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 					}
 				},
 				overrideStyles: this.options.overrideStyles,
-				twistieAdditionalCssClass: element => {
-					if (!isSessionItem(element) || this.getRenderedSessionListChats(element).length === 0 && !this._renderSnapshot.comparisonParentSessionIds.has(element.sessionId)) {
-						return 'force-no-twistie';
-					}
-					if (this.getComparisonAttemptLabel(element) !== undefined) {
-						return 'session-comparison-attempt-twistie';
-					}
-					return this._renderSnapshot.comparisonParticipantConnectorPositions.has(element.sessionId) ? 'session-comparison-twistie' : 'session-chat-twistie';
-				},
+				twistieAdditionalCssClass: element => this.getTwistieClass(element),
 			}
 		));
+		this.rowDiff = new SessionsListRowDiff(this.tree, getSessionListItemId, (element, siblings) => this.getRowState(element, siblings));
 		// Collapsing a row, or diffing children, changes the row below a row without rendering it again.
 		treeDisposables.add(this.tree.onDidChangeModel(() => indentGuides.refresh()));
 		treeDisposables.add(this.tree.onDidChangeCollapseState(() => indentGuides.refresh()));
@@ -1606,7 +1603,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				if (e.added.length || e.removed.length) {
 					this.refresh();
 				} else {
-					this.scheduleListUpdate(true);
+					this.scheduleListUpdate(true, true);
 				}
 			} else {
 				this.changedWhileHidden = true;
@@ -1767,19 +1764,24 @@ export class SessionsList extends Disposable implements ISessionsList {
 		});
 	}
 
-	private scheduleListUpdate(refresh = false): void {
+	/**
+	 * @param keepRows whether only changes of session data, which rows observe themselves, call for the update, so that it
+	 * can keep the rows that would render as they are; see {@link updateList}
+	 */
+	private scheduleListUpdate(refresh = false, keepRows = false): void {
 		this.refreshPending ||= refresh;
+		this.scheduledUpdateKeepsRows = (!this.pendingListUpdate.value || this.scheduledUpdateKeepsRows) && keepRows;
 		if (!this.pendingListUpdate.value) {
 			this.pendingListUpdate.value = DOM.scheduleAtNextAnimationFrame(DOM.getWindow(this.listContainer), () => {
 				this.pendingListUpdate.clear();
-				if (this.visible) {
-					if (this.refreshPending) {
-						this.refresh();
-					} else {
-						this.update();
-					}
-				} else {
+				if (!this.visible) {
 					this.changedWhileHidden = true;
+				} else if (this.scheduledUpdateKeepsRows) {
+					this.updateList(true);
+				} else if (this.refreshPending) {
+					this.refresh();
+				} else {
+					this.update();
 				}
 			});
 		}
@@ -1807,7 +1809,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			if (initialized && this.visible) {
 				this.sessionChatsUpdate.value = DOM.scheduleAtNextAnimationFrame(DOM.getWindow(this.listContainer), () => {
 					if (this.visible) {
-						this.update();
+						this.updateList(true);
 					} else {
 						this.changedWhileHidden = true;
 					}
@@ -1841,6 +1843,19 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	update(expandAll?: boolean): void {
+		this.updateList(false);
+	}
+
+	/**
+	 * Builds the tree again and sets it.
+	 *
+	 * @param keepRows whether only changes of session data call for the update. Rows observe session data themselves, so
+	 * such an update renders again only the rows whose element, or state that they show but do not observe, changed;
+	 * any other update renders every row again.
+	 */
+	private updateList(keepRows: boolean): void {
+		// This update also does the work of a scheduled one, which may have to render every row again
+		keepRows &&= !this.pendingListUpdate.value || this.scheduledUpdateKeepsRows;
 		this.pendingListUpdate.clear();
 		if (this.refreshPending) {
 			this.refreshPending = false;
@@ -2001,10 +2016,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 		const result = buildSessionsListModel(modelInput, precomputedInbox);
 
-		this.applyModelResult(result, inbox, separateGroupsAndWorkspaces);
+		// A search filters and expands rows, which the tree applies only to the rows it renders again
+		this.applyModelResult(result, inbox, separateGroupsAndWorkspaces, keepRows && !this.hasFindPattern && !expandForSearch && collapseStateToRestore === undefined);
 	}
 
-	private applyModelResult(result: ReturnType<typeof buildSessionsListModel>, inbox: boolean, separateGroupsAndWorkspaces: boolean): void {
+	private applyModelResult(result: ReturnType<typeof buildSessionsListModel>, inbox: boolean, separateGroupsAndWorkspaces: boolean, keepRows: boolean): void {
 		if (result.filterTrace && canLog(this.logService.getLevel(), LogLevel.Trace)) {
 			this.logFilteredSessions(result.filterTrace.unfiltered, result.filterTrace.filtered);
 		}
@@ -2031,13 +2047,23 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const inboxLayoutChanged = this.listContainer.classList.contains('inbox-layout') !== inbox;
 		this.listContainer.classList.toggle('inbox-layout', inbox);
 		this.listContainer.classList.toggle('separate-groups-and-workspaces', separateGroupsAndWorkspaces);
-		this.tree.getHTMLElement().setAttribute('aria-label', inbox ? localize('inboxHeader', "Inbox") : localize('sessionsList', "Sessions"));
+		const treeAriaLabel = inbox ? localize('inboxHeader', "Inbox") : localize('sessionsList', "Sessions");
+		if (this.tree.getHTMLElement().getAttribute('aria-label') !== treeAriaLabel) {
+			this.tree.getHTMLElement().setAttribute('aria-label', treeAriaLabel);
+		}
 
 		const keyboardPosition = this.captureKeyboardPosition();
 		const visibleSelection = inbox ? this.tree.getSelection().filter((item): item is SessionListItem => !!item && this.isTreeItemVisible(item)) : [];
-		this.tree.setChildren(null, result.children);
+		const prepared = keepRows && !inboxLayoutChanged ? this.rowDiff.prepare(result.children) : undefined;
+		const children = prepared ?? result.children;
+		if (prepared) {
+			this.tree.setChildren(null, prepared, { diffIdentityProvider: this.rowDiff.identityProvider, diffDepth: Infinity });
+		} else {
+			this.rowDiff.reset();
+			this.tree.setChildren(null, children);
+		}
 		// A header that keeps its identity keeps its height, so measure the headers again when the gaps move
-		for (const child of result.children) {
+		for (const child of children) {
 			if (isSessionSection(child.element) && (previousSpacedHeaderIds.has(child.element.id) !== this._renderSnapshot.spacedHeaderIds.has(child.element.id) || previousMutedHeaderIds.has(child.element.id) !== this._renderSnapshot.mutedHeaderIds.has(child.element.id)) && this.tree.hasElement(child.element)) {
 				this.tree.updateElementHeight(child.element, this._delegate.getHeight(child.element));
 				this.tree.rerender(child.element);
@@ -2072,7 +2098,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	private updateStickyShowMore(): void {
 		if (this.isInboxLayout()) {
-			this.stickyShowMoreContainer.hidden = true;
+			if (!this.stickyShowMoreContainer.hidden) {
+				this.stickyShowMoreContainer.hidden = true;
+			}
 			this.stickyShowMoreItem = undefined;
 			return;
 		}
@@ -2099,7 +2127,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this.tree.domFocus();
 		}
 		this.stickyShowMoreItem = item;
-		this.stickyShowMoreContainer.hidden = !item;
+		if (this.stickyShowMoreContainer.hidden !== !item) {
+			this.stickyShowMoreContainer.hidden = !item;
+		}
 		if (item) {
 			this.showMoreRenderer.renderElement(this.tree.getNode(item), 0, this.stickyShowMoreLabel);
 			this.stickyShowMoreContainer.style.lineHeight = `${rowHeight}px`;
@@ -5347,6 +5377,42 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const session = isSessionChatItem(element) ? element.standalone ? undefined : element.session : element;
 		const isComparison = session !== undefined && this._renderSnapshot.comparisonParticipantConnectorPositions.has(session.sessionId);
 		return { depth: this.getRowGroupDepth(element), indent: isComparison ? SessionRowIndent.Comparison : SessionRowIndent.Item };
+	}
+
+	private getTwistieClass(element: SessionListItem): string {
+		if (!isSessionItem(element) || this.getRenderedSessionListChats(element).length === 0 && !this._renderSnapshot.comparisonParentSessionIds.has(element.sessionId)) {
+			return 'force-no-twistie';
+		}
+		if (this.getComparisonAttemptLabel(element) !== undefined) {
+			return 'session-comparison-attempt-twistie';
+		}
+		return this._renderSnapshot.comparisonParticipantConnectorPositions.has(element.sessionId) ? 'session-comparison-twistie' : 'session-chat-twistie';
+	}
+
+	/**
+	 * What the row of `element` shows of state that it does not observe, such as its placement, given how many rows are
+	 * under its parent. An update that only follows changes of session data renders the row again when this changes;
+	 * see {@link SessionsListRowDiff}. Add any such state that a renderer reads when it renders a row.
+	 */
+	private getRowState(element: SessionListItem, siblings: number): string {
+		const indent = this.getRowIndent(element);
+		// The count of rows under the parent is each row's `aria-setsize`
+		const state: unknown[] = [siblings, this._delegate.getHeight(element), this.getTwistieClass(element), indent.depth, indent.indent];
+		if (isSessionSection(element)) {
+			state.push(this._renderSnapshot.spacedHeaderIds.has(element.id), this._renderSnapshot.mutedHeaderIds.has(element.id));
+		} else if (isSessionChatItem(element)) {
+			state.push(element.standalone ? undefined : this._renderSnapshot.comparisonParticipantConnectorPositions.get(element.session.sessionId), this.getComparisonAttemptLabel(element.session, element.chat));
+		} else if (isSessionItem(element)) {
+			state.push(
+				this.isSessionPinned(element),
+				this.isRenderedInCustomGroup(element),
+				this.isRenderedInExternalSection(element),
+				this.getEnvironmentBadgeLabel(element),
+				this.getComparisonAttemptLabel(element),
+				this._renderSnapshot.comparisonParticipantConnectorPositions.get(element.sessionId),
+			);
+		}
+		return JSON.stringify(state);
 	}
 
 	/**

@@ -281,6 +281,18 @@ suite('IndexTreeModel', () => {
 		disposable.dispose();
 	});
 
+	test('numbers the visible children after splices in the middle and at the end', () => withSmartSplice(options => {
+		const model = new IndexTreeModel<number>('test', -1, { filter: { filter: element => element === 1 ? TreeVisibility.Hidden : TreeVisibility.Visible } });
+
+		model.splice([0], 0, [{ element: 0 }, { element: 1 }, { element: 2 }, { element: 3 }], options);
+		// Before a hidden child, at the end, and over a hidden and a visible child
+		model.splice([1], 0, [{ element: 10 }], options);
+		model.splice([5], 0, [{ element: 20 }], options);
+		model.splice([2], 2, [{ element: 21 }], options);
+
+		assert.deepStrictEqual(model.getNode().children.filter(child => child.visible).map(child => [child.element, child.visibleChildIndex]), [[0, 0], [10, 1], [21, 2], [3, 3], [20, 4]]);
+	}));
+
 	test('hidden delete', () => withSmartSplice(options => {
 		const list: ITreeNode<number>[] = [];
 		const model = new IndexTreeModel<number>('test', -1);

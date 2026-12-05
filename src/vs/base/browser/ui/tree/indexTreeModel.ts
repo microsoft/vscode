@@ -238,20 +238,6 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 		const nodesToInsertIterator = Iterable.map(toInsert, el => this.createTreeNode(el, parentNode, parentNode.visible ? TreeVisibility.Visible : TreeVisibility.Hidden, revealed, treeListElementsToInsert, onDidCreateNode));
 
 		const lastIndex = location[location.length - 1];
-
-		// figure out what's the visible child start index right before the
-		// splice point
-		let visibleChildStartIndex = 0;
-
-		for (let i = lastIndex; i >= 0 && i < parentNode.children.length; i--) {
-			const child = parentNode.children[i];
-
-			if (child.visible) {
-				visibleChildStartIndex = child.visibleChildIndex;
-				break;
-			}
-		}
-
 		const nodesToInsert: IIndexTreeNode<T, TFilterData>[] = [];
 		let insertedVisibleChildrenCount = 0;
 		let renderNodeCount = 0;
@@ -261,7 +247,7 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 			renderNodeCount += child.renderNodeCount;
 
 			if (child.visible) {
-				child.visibleChildIndex = visibleChildStartIndex + insertedVisibleChildrenCount++;
+				insertedVisibleChildrenCount++;
 			}
 		}
 
@@ -284,14 +270,23 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 			}
 		}
 
-		// and adjust for all visible children after the splice point
-		if (deletedVisibleChildrenCount !== 0) {
-			for (let i = lastIndex + nodesToInsert.length; i < parentNode.children.length; i++) {
-				const child = parentNode.children[i];
+		// number the visible children from the splice point on, after the last visible child before it
+		let visibleChildIndex = 0;
 
-				if (child.visible) {
-					child.visibleChildIndex -= deletedVisibleChildrenCount;
-				}
+		for (let i = lastIndex - 1; i >= 0; i--) {
+			const child = parentNode.children[i];
+
+			if (child.visible) {
+				visibleChildIndex = child.visibleChildIndex + 1;
+				break;
+			}
+		}
+
+		for (let i = lastIndex; i < parentNode.children.length; i++) {
+			const child = parentNode.children[i];
+
+			if (child.visible) {
+				child.visibleChildIndex = visibleChildIndex++;
 			}
 		}
 

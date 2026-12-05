@@ -7,7 +7,7 @@ import { IGitHubService } from '../../../../../workbench/contrib/sessions/browse
 import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
 import assert from 'assert';
 import sinon from 'sinon';
-import { $, addDisposableListener, append, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, isHTMLElement, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
 import { DeferredPromise, retry, timeout } from '../../../../../base/common/async.js';
 import { IDelayedHoverOptions, isManagedHoverTooltipMarkdownString } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
@@ -900,6 +900,112 @@ suite('Sessions - SessionsList', () => {
 				});
 			});
 		}
+
+		test('a change of session data renders again only the rows it changes, in both sidebar layouts', async () => {
+			const pin = upcastPartial<IPinnedCanvas>({
+				id: 'plan',
+				title: constObservable('Canvas plan'),
+				chatTitle: constObservable('Fix login bug'),
+				state: constObservable(PinnedCanvasState.Live),
+				canvas: constObservable(undefined),
+			});
+			const label = (row: Element | null | undefined) => row?.querySelector('.session-title, .session-section-label')?.textContent;
+			const rows = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')]
+				.sort((first, second) => Number(first.dataset.index) - Number(second.dataset.index))
+				.map(row => `${label(row)} ${row.getAttribute('aria-posinset')}/${row.getAttribute('aria-setsize')}`);
+			const results = [];
+			for (const separateNavigation of [false, true]) {
+				const title = observableValue('title', 'Session 0');
+				const built = ['app', 'app', 'docs', 'web'].map((workspace, index) => createTestSession(`Session ${index}`, {
+					workspaceLabel: workspace,
+					workspaceResource: URI.parse(`test-workspace://${workspace}`),
+					createdAt: new Date(Date.now() - index * 60_000),
+				}));
+				const sessions = built.map(({ session }, index) => index === 0 ? { ...session, title } : session);
+				const changes = disposables.add(new Emitter<ISessionsChangeEvent>());
+				const harness = createListHarness(disposables, sessions, instantiationService => {
+					instantiationService.stub(ISessionsManagementService, new class extends TestSessionsManagementService {
+						override readonly onDidChangeSessions = changes.event;
+					}(sessions));
+					const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+					ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+					instantiationService.stub(IContextKeyService, contextKeyService);
+					(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_CANVASES_SECTION_SETTING, true);
+					instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
+					instantiationService.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
+						override readonly activeCustomView = constObservable(undefined);
+					});
+				});
+				const container = harness.createContainer(300, 800);
+				const navigationContainer = mainWindow.document.createElement('div');
+				const listContainer = mainWindow.document.createElement('div');
+				container.append(navigationContainer, listContainer);
+				const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, listContainer, {
+					grouping: () => SessionsGrouping.Workspace,
+					sorting: () => SessionsSorting.Created,
+					showNavigationShortcuts: () => separateNavigation,
+					navigationContainer,
+					pinnedCanvases: upcastPartial<IPinnedCanvasService>({ enabled: constObservable(true), entries: constObservable([pin]), selected: constObservable(undefined) }),
+					onSessionOpen: () => { },
+				}));
+				list.layout(800, 300);
+				const changed = async (session: ISession) => {
+					changes.fire({ added: [], removed: [], changed: [session] });
+					await nextFrame();
+				};
+				// The tree diffs the rows below a header from the second update that keeps rows on
+				await changed(sessions[0]);
+				await changed(sessions[0]);
+				const records: MutationRecord[] = [];
+				const observer = new MutationObserver(mutations => records.push(...mutations));
+				observer.observe(container, { subtree: true, childList: true, attributes: true, characterData: true });
+				title.set('Renamed', undefined);
+				await changed(sessions[0]);
+				records.push(...observer.takeRecords());
+				observer.disconnect();
+				const writtenRows = [...new Set(records.map(record => label((isHTMLElement(record.target) ? record.target : record.target.parentElement)?.closest('.monaco-list-row'))))];
+
+				// The headers that stay keep their rows, which tell the count of headers again
+				built[3].isArchived.set(true, undefined);
+				await changed(sessions[3]);
+				const archived = { navigation: rows(navigationContainer), tree: rows(listContainer) };
+
+				// A row that moves to another section, past a section that stays, stays focused and selected
+				list.setExcludeArchived(false);
+				await changed(sessions[0]);
+				await changed(sessions[0]);
+				list.setFocusedItem({ session: sessions[1].resource });
+				list.setSelectedItems([{ session: sessions[1].resource }]);
+				built[1].isArchived.set(true, undefined);
+				await changed(sessions[1]);
+				list.setItemCollapsed({ section: 'archived' }, false);
+				const moved = {
+					tree: rows(listContainer),
+					focused: [...listContainer.querySelectorAll('.monaco-list-row.focused')].map(label),
+					selected: [...listContainer.querySelectorAll('.monaco-list-row.selected')].map(label),
+				};
+				results.push({ separateNavigation, writtenRows, archived, moved });
+			}
+
+			const moved = { focused: ['Session 1'], selected: ['Session 1'] };
+			assert.deepStrictEqual(results, [{
+				separateNavigation: false,
+				writtenRows: ['Renamed'],
+				archived: {
+					navigation: [],
+					tree: ['Canvases 1/3', 'Canvas plan 1/1', 'app 2/3', 'Renamed 1/2', 'Session 1 2/2', 'docs 3/3', 'Session 2 1/1'],
+				},
+				moved: { ...moved, tree: ['Canvases 1/4', 'Canvas plan 1/1', 'app 2/4', 'Renamed 1/1', 'docs 3/4', 'Session 2 1/1', 'Archived 4/4', 'Session 1 1/2', 'Session 3 2/2'] },
+			}, {
+				separateNavigation: true,
+				writtenRows: ['Renamed'],
+				archived: {
+					navigation: ['New Session 1/4', 'Canvases 2/4', 'Canvas plan 3/4', 'Customizations 4/4'],
+					tree: ['app 1/2', 'Renamed 1/2', 'Session 1 2/2', 'docs 2/2', 'Session 2 1/1'],
+				},
+				moved: { ...moved, tree: ['app 1/3', 'Renamed 1/1', 'docs 2/3', 'Session 2 1/1', 'Archived 3/3', 'Session 1 1/2', 'Session 3 2/2'] },
+			}]);
+		});
 	});
 
 	test('uses the large radius token for list hovers even when pointer styles load later', () => {
