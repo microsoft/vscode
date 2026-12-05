@@ -9,21 +9,21 @@
 /** @experimental */
 export interface NextActionPredictionOptions {
 	/**
-	 * Turns suggestions on or off where policy allows them; unset, the NEXT_ACTION_PREDICTION flag decides (on for staff by default).
+	 * Turns suggestions on where policy and the rollout allow them; defaults to false.
 	 */
-	enabled?: boolean | null;
+	enabled?: boolean;
 	/**
 	 * The user's consent to read their Work IQ mail, chats and meetings; defaults to false.
 	 */
-	workIq?: boolean | null;
+	workIq?: boolean;
 	/**
 	 * In autopilot mode, answer the agent's `ask_user` questions with the suggested reply; defaults to false.
 	 */
-	answerQuestions?: boolean | null;
+	answerQuestions?: boolean;
 	/**
 	 * In autopilot mode, apply suggested steers to the running turn; defaults to false.
 	 */
-	applySteers?: boolean | null;
+	applySteers?: boolean;
 }
 
 /** @experimental */

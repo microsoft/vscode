@@ -114,13 +114,12 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true, [AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: false }), { enabled: false, applySteers: true, answerQuestions: false });
 	});
 
-	test('a settings change writes each changed option with its value, false included, null for a reset, and nothing else', () => {
+	test('a settings change writes each changed option with its value, false included, false for a reset, and nothing else', () => {
 		// The runtime merges the patch: an absent field keeps its value, so turning one off must say so.
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true }, { enabled: false }), { enabled: false });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: false }, { enabled: true, workIq: false, applySteers: false }), { applySteers: false });
-		// A removed optional setting is null, which clears it to the runtime's default.
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true }), { workIq: null });
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, applySteers: true }, {}), { enabled: null, applySteers: null });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true }), { workIq: false });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, applySteers: true }, {}), { enabled: false, applySteers: false });
 		// Nothing applied yet: the whole object, an empty one included, since its presence asks for Next Action Prediction.
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, { enabled: true, answerQuestions: true }), { enabled: true, answerQuestions: true });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, {}), {});
@@ -131,7 +130,7 @@ suite('CopilotNextActionPrediction', () => {
 		const session = new FakeSession();
 		const { bridge, published } = createBridge(session, { shareClientData: false });
 		bridge.start();
-		const patches = [{}, { enabled: false, workIq: true, answerQuestions: true, applySteers: true }, { enabled: null }];
+		const patches = [{}, { enabled: false, workIq: true, answerQuestions: true, applySteers: true }, { enabled: false }];
 		for (const options of patches) {
 			await bridge.updateOptions(options);
 			bridge.updatePresence('w', sharingPresence);
@@ -233,7 +232,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual({ length: session.inputs.at(-1)?.length, text: session.inputs.at(-1)?.text }, { length: 6, text: 'typing' });
 		const write = new DeferredPromise<{ success: boolean }>();
 		session.updateResult = write.p;
-		const updating = bridge.updateOptions({ enabled: null });
+		const updating = bridge.updateOptions({ enabled: false });
 		bridge.setShareClientData(false);
 		assert.deepStrictEqual({ length: session.inputs.at(-1)?.length, text: session.inputs.at(-1)?.text }, { length: 0, text: undefined });
 		const count = session.inputs.length;

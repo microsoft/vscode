@@ -20043,7 +20043,7 @@ Use the attached image as context.
 			await timeout(0);
 			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: {}, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: {} });
 			await timeout(0);
-			assert.deepStrictEqual(updates, [{ enabled: true, applySteers: true }, { enabled: false }, { enabled: true }, { enabled: false, applySteers: null }]);
+			assert.deepStrictEqual(updates, [{ enabled: true, applySteers: true }, { enabled: false }, { enabled: true }, { enabled: false, applySteers: false }]);
 		});
 
 		test('does not flip turns for subagent user messages', async () => {
