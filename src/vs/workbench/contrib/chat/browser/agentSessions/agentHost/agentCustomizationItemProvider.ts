@@ -47,6 +47,7 @@ import { getChatSessionType } from '../../../common/model/chatUri.js';
 import { ChatModeKind } from '../../../common/constants.js';
 import { localize } from '../../../../../../nls.js';
 import { getAgentHostPluginEnablementActions } from '../../agentPluginActions.js';
+import { type IClientPluginEnablement } from './agentHostClientCustomizationsService.js';
 import { CUSTOM_AGENT_HOOK_ITEM_KEY_PREFIX, type ICustomizationHookItem, type ICustomizationSkillItem } from '../../aiCustomization/aiCustomizationItemSource.js';
 import { getMcpCustomizationSource } from './mcpCustomizationSource.js';
 
@@ -77,6 +78,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 	/** The client's workspace folders, set when this provider lists the local hook files that its agent host won't run. */
 	private _hooksNotRunningWorkspaceFolders: (() => readonly URI[]) | undefined;
 	private _draftCustomizations: IObservable<readonly ClientPluginCustomization[]> | undefined;
+	private _getClientPluginEnablement: ((pluginUri: URI) => IClientPluginEnablement | undefined) | undefined;
 
 	constructor(
 		private readonly _connection: Pick<IAgentConnection, 'clientId' | 'resourceUris'>,
@@ -133,6 +135,15 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 		}));
 	}
 
+	/**
+	 * Offers a global switch for the plugins this client forwards. The client owns their global enablement and sends
+	 * it with every update, so the host's own enablement actions don't apply to them.
+	 */
+	setClientPluginEnablement(getEnablement: (pluginUri: URI) => IClientPluginEnablement | undefined): void {
+		this._getClientPluginEnablement = getEnablement;
+		this._onDidChange.fire();
+	}
+
 	private toRemoteUri(customizationUri: string): URI {
 		return getAgentHostCustomizationUri(URI.parse(customizationUri), this._connection)!;
 	}
@@ -152,6 +163,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 	private toItem(sessionResource: URI, customization: PluginCustomization, source: AICustomizationSource, uri: URI): ICustomizationItem {
 		const clientId = customization.clientId; // set if the configuration came from the client
 		const runtime = readRuntimePluginEnablement(customization);
+		const clientEnablement = this.getClientPluginEnablement(customization);
 		return {
 			itemKey: customizationItemKey(customization, clientId),
 			uri: uri,
@@ -169,16 +181,28 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 			disabledReason: getCustomizationDisabledReason(customization),
 			// A plugin the runtime installed states what the organization requires with its activation.
 			organizationControl: readCustomizationOrganizationMeta(customization)
-				?? (runtime?.managedDesiredEnabled !== undefined ? { requiredEnabled: runtime.managedDesiredEnabled } : undefined),
+				?? (runtime?.managedDesiredEnabled !== undefined ? { requiredEnabled: runtime.managedDesiredEnabled } : undefined)
+				?? (clientEnablement?.organizationRequiredEnabled !== undefined ? { requiredEnabled: clientEnablement.organizationRequiredEnabled } : undefined),
 			...(readCustomizationTeamProvided(customization) ? { teamProvided: true } : {}),
 			extensionId: undefined,
 			pluginUri: uri,
 			userInvocable: undefined,
 			actions: [
-				...(clientId === undefined ? getAgentHostPluginEnablementActions(this._customAgentsService, undefined, sessionResource, customization, this._customAgentsService.getWorkingDirectories(sessionResource).length > 0) : []),
+				...(clientId === undefined
+					? getAgentHostPluginEnablementActions(this._customAgentsService, undefined, sessionResource, customization, this._customAgentsService.getWorkingDirectories(sessionResource).length > 0)
+					: clientEnablement ? [createClientPluginEnablementAction(customization, clientEnablement)] : []),
 				...(this._getItemActions?.(customization, clientId, sessionResource) ?? []),
 			],
 		};
+	}
+
+	/** Control over the global enablement of a plugin that this client forwards; foreign clients' plugins have none. */
+	private getClientPluginEnablement(customization: PluginCustomization): IClientPluginEnablement | undefined {
+		if (!this._getClientPluginEnablement || customization.clientId !== this._connection.clientId) {
+			return undefined;
+		}
+		const pluginUri = getAgentHostCustomizationUri(URI.parse(customization.uri), this._connection, customization);
+		return pluginUri && this._getClientPluginEnablement(pluginUri);
 	}
 
 	private toDirectoryItems(customization: DirectoryCustomization, source: AICustomizationSource, scope: AICustomizationScope | undefined, isRemote: boolean, workingDirectories: readonly string[]): ICustomizationItem[] {
@@ -934,6 +958,18 @@ function toStatusMessage(load: CustomizationLoadState | undefined): string | und
 
 function customizationKey(customization: Customization): string {
 	return customization.id;
+}
+
+/** The switch of a plugin that this client forwards: it changes the client's global decision for the plugin. */
+function createClientPluginEnablementAction(customization: PluginCustomization, enablement: IClientPluginEnablement): ICustomizationItemAction {
+	const checked = isCustomizationEnabled(customization);
+	return {
+		id: `agentPlugin.client.${checked ? 'disable' : 'enable'}.global`,
+		label: checked ? localize('clientPluginDisableGlobal', "Disable Globally") : localize('clientPluginEnableGlobal', "Enable Globally"),
+		checked,
+		scope: 'global',
+		run: () => enablement.setEnabled(!checked),
+	};
 }
 
 function customizationItemKey(customization: Customization, clientId: string | undefined): string {

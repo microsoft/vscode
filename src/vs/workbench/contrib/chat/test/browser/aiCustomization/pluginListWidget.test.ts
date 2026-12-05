@@ -639,6 +639,7 @@ suite('pluginListWidget', () => {
 			}),
 			widget.getPluginEntryAriaLabel({ type: 'remote-item', item: { ...item, teamProvided: true } }),
 			widget.getPluginEntryAriaLabel({ type: 'remote-item', item: { ...item, teamProvided: true, organizationControl: {} } }),
+			widget.getPluginEntryAriaLabel({ type: 'remote-item', item: { ...item, delivery: 'syncedFromClient' } }),
 		], [
 			'host-plugin. Agent host',
 			'host-plugin. Agent host. Status: Loaded',
@@ -647,6 +648,7 @@ suite('pluginListWidget', () => {
 			'host-plugin. Agent host. Status: Loading. Plugin enablement is unavailable until this chat\'s session is ready.',
 			'host-plugin. Agent host. Assigned by your GitHub Team. You can still enable or disable it.',
 			'host-plugin. Agent host. Managed by your organization.',
+			'host-plugin. VS Code',
 		]);
 	});
 

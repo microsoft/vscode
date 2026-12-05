@@ -1269,6 +1269,47 @@ suite('AgentCustomizationItemProvider', () => {
 		});
 	});
 
+	test('offers a global switch only for the plugins this client forwards', async () => {
+		const fileService = createInMemoryFileService(disposables, Schemas.file);
+		class TestCustomizationService extends NullAgentHostCustomizationService {
+			override getCustomizations(): readonly Customization[] {
+				return [
+					{ type: CustomizationType.Plugin, id: 'own', uri: URI.file('/plugins/own').toString(), name: 'Own', clientId: 'vscode', enablement: [{ kind: CustomizationEnablementKind.Global, enabled: false }], children: [] },
+					{ type: CustomizationType.Plugin, id: 'managed', uri: URI.file('/plugins/managed').toString(), name: 'Managed', clientId: 'vscode', children: [] },
+					{ type: CustomizationType.Plugin, id: 'foreign', uri: URI.file('/plugins/foreign').toString(), name: 'Foreign', clientId: 'other-window', children: [] },
+				];
+			}
+		}
+		const provider = disposables.add(new AgentCustomizationItemProvider(
+			{ clientId: 'vscode', resourceUris: createAgentHostResourceUriMapper('local') }, undefined, undefined, fileService,
+			new NullLogService(), new TestCustomizationService(), ...makeSources(), labelService,
+		));
+		const changes: string[] = [];
+		provider.setClientPluginEnablement(pluginUri => ({
+			...(pluginUri.path === '/plugins/managed' ? { organizationRequiredEnabled: true } : {}),
+			setEnabled: async enabled => { changes.push(`${pluginUri.path}=${enabled}`); },
+		}));
+
+		const items = (await provider.provideChatSessionCustomizations(URI.parse('agent-host-copilot:/session'), CancellationToken.None)).filter(item => item.type === 'plugin');
+		await items.find(item => item.name === 'Own')!.actions![0].run();
+
+		assert.deepStrictEqual({
+			items: items.map(item => ({
+				name: item.name,
+				organizationControl: item.organizationControl,
+				actions: item.actions?.map(action => ({ id: action.id, checked: action.checked, scope: action.scope })),
+			})),
+			changes,
+		}, {
+			items: [
+				{ name: 'Own', organizationControl: undefined, actions: [{ id: 'agentPlugin.client.enable.global', checked: false, scope: 'global' }] },
+				{ name: 'Managed', organizationControl: { requiredEnabled: true }, actions: [{ id: 'agentPlugin.client.disable.global', checked: true, scope: 'global' }] },
+				{ name: 'Foreign', organizationControl: undefined, actions: [] },
+			],
+			changes: ['/plugins/own=true'],
+		});
+	});
+
 	test('shows host plugin status without scanning when published children are absent', async () => {
 		const fileService = createInMemoryFileService(disposables, Schemas.file);
 		const pluginUri = URI.file('/plugins/sample');
