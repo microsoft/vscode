@@ -56,7 +56,38 @@ const TerminalDictationAvailable = ContextKeyExpr.or(
  */
 export const MoveTerminalEditorToPanelWhen = ContextKeyExpr.and(ResourceContextKey.Scheme.isEqualTo(Schemas.vscodeTerminal), LayoutModeContext.negate());
 
+export function registerTerminalTabActionsMenu() {
+	return MenuRegistry.appendMenuItems([
+		{
+			id: MenuId.TerminalTabActions,
+			item: {
+				command: { id: TerminalCommandId.SplitActiveTab, title: terminalStrings.split.short, icon: Codicon.splitHorizontal },
+				group: 'navigation',
+				order: 1
+			}
+		},
+		{
+			id: MenuId.TerminalTabActions,
+			item: {
+				command: { id: TerminalCommandId.Rename, title: terminalStrings.rename.value, icon: Codicon.edit },
+				group: 'navigation',
+				order: 2,
+				isHiddenByDefault: true
+			}
+		},
+		{
+			id: MenuId.TerminalTabActions,
+			item: {
+				command: { id: TerminalCommandId.KillActiveTab, title: terminalStrings.kill.short, icon: Codicon.trashcan },
+				group: 'navigation',
+				order: 3
+			}
+		}
+	]);
+}
+
 export function setupTerminalMenus(): void {
+	registerTerminalTabActionsMenu();
 	MenuRegistry.appendMenuItems(
 		[
 			{
