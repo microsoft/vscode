@@ -6,20 +6,29 @@
 import assert from 'assert';
 import * as cp from 'child_process';
 import { EventEmitter } from 'events';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as zlib from 'zlib';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { newWriteableBufferStream, VSBuffer } from '../../../../base/common/buffer.js';
-import type { IRequestContext } from '../../../../base/parts/request/common/request.js';
+import * as path from '../../../../base/common/path.js';
+import type { IRequestContext, IRequestOptions } from '../../../../base/parts/request/common/request.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
+import type { INativeEnvironmentService } from '../../../environment/common/environment.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IProductService } from '../../../product/common/productService.js';
 import type { IRequestService } from '../../../request/common/request.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import type { IWSLConnectProgress, IWSLConnectResult } from '../../common/wslRemoteAgentHost.js';
+import { type IWSLCacheKey, type WSLDownloadProgressCallback } from '../../node/wslDownloadCache.js';
 import { WSLRemoteAgentHostMainService } from '../../node/wslRemoteAgentHostService.js';
 import type { IRunWslCommandResult, IWSLDistroProbe } from '../../node/wslRemoteAgentHostHelpers.js';
 import type WebSocket from 'ws';
+
+const VALID_GZIP_BYTES = zlib.gzipSync(Buffer.from('vscode-wsl-archive-payload'));
+const TEST_COMMIT = 'a'.repeat(40);
 
 class MockWSLChild extends EventEmitter {
 	readonly stdout = new EventEmitter();
@@ -63,7 +72,13 @@ class TestableWSLRemoteAgentHostMainService extends WSLRemoteAgentHostMainServic
 	readonly webSocketUrls: string[] = [];
 	readonly cliDownloads: string[] = [];
 	readonly cliInstalls: { distro: string; archive: string }[] = [];
+	readonly serverDownloads: string[] = [];
+	readonly serverInstalls: { distro: string; commit: string; archive: string }[] = [];
+	useRealCache = false;
+	latestServerCommit: string | undefined = TEST_COMMIT;
+	failServerInstallError: Error | undefined;
 	private nextWebSocket: DeferredPromise<MockWebSocket> | undefined;
+	private readonly _spawnWaiters: DeferredPromise<MockWSLChild>[] = [];
 
 	private readonly _probe = new DeferredPromise<IWSLDistroProbe>();
 	readonly terminations: string[] = [];
@@ -74,9 +89,21 @@ class TestableWSLRemoteAgentHostMainService extends WSLRemoteAgentHostMainServic
 		return this.terminationResult.p;
 	}
 
-	/** Completes the distro probe; by default the installed CLI runs on glibc x64. */
+	/** Completes the distro probe; by default the installed CLI and server run on glibc x64. */
 	resolvePlatform(probe: Partial<IWSLDistroProbe> = {}): void {
-		this._probe.complete({ unameS: 'Linux', unameM: 'x86_64', libc: '', cliRunnable: true, missingLibraries: [], hasApk: false, ...probe });
+		this._probe.complete({
+			unameS: 'Linux',
+			unameM: 'x86_64',
+			libc: '',
+			cliRunnable: true,
+			missingLibraries: [],
+			hasApk: false,
+			hasFlock: true,
+			hasMuslLoaderOnGnu: false,
+			hasCustomUpdateUrl: false,
+			installedServers: [`Insiders-${TEST_COMMIT}`],
+			...probe,
+		});
 	}
 
 	deferNextWebSocket(): DeferredPromise<MockWebSocket> {
@@ -85,9 +112,16 @@ class TestableWSLRemoteAgentHostMainService extends WSLRemoteAgentHostMainServic
 		return deferred;
 	}
 
+	waitForNextChild(): Promise<MockWSLChild> {
+		const waiter = new DeferredPromise<MockWSLChild>();
+		this._spawnWaiters.push(waiter);
+		return waiter.p;
+	}
+
 	protected override _spawnAgentHost(_distro: string, _script: string): cp.ChildProcess {
 		const child = new MockWSLChild();
 		this.children.push(child);
+		this._spawnWaiters.shift()?.complete(child);
 		return child as unknown as cp.ChildProcess;
 	}
 
@@ -95,18 +129,59 @@ class TestableWSLRemoteAgentHostMainService extends WSLRemoteAgentHostMainServic
 		return this._probe.p;
 	}
 
-	protected override async _downloadCLI(url: string): Promise<VSBuffer> {
+	protected override async _downloadCLIArchive(
+		cacheKey: IWSLCacheKey | undefined,
+		url: string,
+		onDownloadStart: () => void,
+	): Promise<{ readonly filePath: string; readonly fromCache: boolean }> {
+		if (this.useRealCache) {
+			return super._downloadCLIArchive(cacheKey, url, onDownloadStart);
+		}
+		onDownloadStart();
 		this.cliDownloads.push(url);
-		return VSBuffer.fromString(`archive from ${url}`);
+		return { filePath: `archive from ${url}`, fromCache: false };
 	}
 
 	/** Downloads through the request service instead of the stub above. */
-	downloadCLIWithRequestService(url: string): Promise<VSBuffer> {
-		return super._downloadCLI(url);
+	downloadCLIWithRequestService(url: string, options?: { inactivityTimeoutMs?: number; overallTimeoutMs?: number; retryDelayMs?: number }): Promise<string> {
+		return this._downloadCache.downloadToTempFile('cli', url, {
+			callSite: 'wslRemoteAgentHost.downloadCLI',
+			...options,
+		});
 	}
 
-	protected override async _installCLI(distro: string, archive: VSBuffer): Promise<void> {
-		this.cliInstalls.push({ distro, archive: archive.toString() });
+	protected override async _installCLI(distro: string, archivePath: string): Promise<void> {
+		this.cliInstalls.push({ distro, archive: archivePath });
+	}
+
+	protected override async _resolveLatestServerCommit(serverArtifact: string): Promise<string | undefined> {
+		if (this.useRealCache) {
+			return super._resolveLatestServerCommit(serverArtifact);
+		}
+		return this.latestServerCommit;
+	}
+
+	protected override async _downloadServerArchive(
+		cacheKey: IWSLCacheKey,
+		url: string,
+		onDownloadStart: () => void,
+		onProgress: WSLDownloadProgressCallback,
+	): Promise<{ readonly filePath: string; readonly fromCache: boolean }> {
+		if (this.useRealCache) {
+			return super._downloadServerArchive(cacheKey, url, onDownloadStart, onProgress);
+		}
+		onDownloadStart();
+		this.serverDownloads.push(url);
+		onProgress(50, 100);
+		onProgress(100, 100);
+		return { filePath: `server from ${url}`, fromCache: false };
+	}
+
+	protected override async _installServer(distro: string, commit: string, archivePath: string): Promise<void> {
+		if (this.failServerInstallError) {
+			throw this.failServerInstallError;
+		}
+		this.serverInstalls.push({ distro, commit, archive: archivePath });
 	}
 
 	protected override async _openWebSocket(url: string): Promise<WebSocket> {
@@ -119,18 +194,26 @@ class TestableWSLRemoteAgentHostMainService extends WSLRemoteAgentHostMainServic
 	}
 }
 
-function createService(requestService: IRequestService = new class extends mock<IRequestService>() { }()): TestableWSLRemoteAgentHostMainService {
+function createService(
+	requestService: IRequestService = new class extends mock<IRequestService>() { }(),
+	userDataPath = path.join(os.tmpdir(), 'vscode-wsl-test-userdata'),
+): TestableWSLRemoteAgentHostMainService {
 	const productService: Pick<IProductService, '_serviceBrand' | 'quality' | 'serverDataFolderName' | 'commit'> = {
 		_serviceBrand: undefined,
 		quality: 'insider',
 		serverDataFolderName: '.vscode-server',
-		commit: 'a'.repeat(40),
+		commit: TEST_COMMIT,
+	};
+	const environmentService: Pick<INativeEnvironmentService, '_serviceBrand' | 'userDataPath'> = {
+		_serviceBrand: undefined,
+		userDataPath,
 	};
 	return new TestableWSLRemoteAgentHostMainService(
 		new NullLogService(),
 		productService as IProductService,
 		NullTelemetryService,
 		requestService,
+		environmentService as INativeEnvironmentService,
 	);
 }
 
@@ -253,19 +336,179 @@ suite('WSL Remote Agent Host Service', () => {
 		});
 	});
 
-	test('closes the CLI download response when its body stalls after the headers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		let responseDestroyed = false;
-		const response = { statusCode: 200, headers: {}, destroy: () => { responseDestroyed = true; } };
-		const service = disposables.add(createService(new class extends mock<IRequestService>() {
-			override async request(): Promise<IRequestContext> {
-				return { res: response, stream: newWriteableBufferStream() };
-			}
-		}()));
-		const rejected = assert.rejects(service.downloadCLIWithRequestService('https://update.code.visualstudio.com/latest/cli-alpine-x64/insider'), /timed out after 300s/);
-		await timeout(5 * 60_000);
-		await rejected;
-		assert.strictEqual(responseDestroyed, true);
-	}));
+	test('closes the CLI download response when its body stalls after the headers', async () => {
+		const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-wsl-stall-test-'));
+		try {
+			let responseDestroyed = 0;
+			const service = disposables.add(createService(new class extends mock<IRequestService>() {
+				override async request(): Promise<IRequestContext> {
+					return {
+						res: { statusCode: 200, headers: {}, destroy: () => { responseDestroyed++; } } as IRequestContext['res'],
+						stream: newWriteableBufferStream(),
+					};
+				}
+			}(), tempDir));
+			await assert.rejects(
+				service.downloadCLIWithRequestService('https://update.code.visualstudio.com/latest/cli-alpine-x64/insider', {
+					inactivityTimeoutMs: 50,
+					overallTimeoutMs: 5_000,
+					retryDelayMs: 10,
+				}),
+				/timed out after 0\.05s without data/,
+			);
+			assert.strictEqual(responseDestroyed, 2);
+		} finally {
+			await fs.promises.rm(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test('caches CLI and server archives on the host and reuses them across multiple WSL distributions', async () => {
+		const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-wsl-cache-reuse-test-'));
+		try {
+			const requestedUrls: string[] = [];
+			const requestService = new class extends mock<IRequestService>() {
+				override async request(options: IRequestOptions): Promise<IRequestContext> {
+					const url = options.url ?? '';
+					requestedUrls.push(url);
+					const stream = newWriteableBufferStream();
+					if (url.includes('/api/latest/')) {
+						const body = Buffer.from(JSON.stringify({ version: TEST_COMMIT, name: '1.150.0-insider' }));
+						stream.end(VSBuffer.wrap(body));
+						return { res: { statusCode: 200, headers: { 'content-length': String(body.length) } }, stream };
+					}
+					stream.end(VSBuffer.wrap(VALID_GZIP_BYTES));
+					return { res: { statusCode: 200, headers: { 'content-length': String(VALID_GZIP_BYTES.length) } }, stream };
+				}
+			}();
+
+			const service = disposables.add(createService(requestService, tempDir));
+			service.useRealCache = true;
+			const progress: IWSLConnectProgress[] = [];
+			disposables.add(service.onDidReportConnectProgress(update => progress.push(update)));
+
+			service.resolvePlatform({ cliRunnable: false, installedServers: [] });
+
+			const firstChildPromise = service.waitForNextChild();
+			const first = service.connect({ distro: 'Ubuntu', name: 'Ubuntu' });
+			(await firstChildPromise).emitStdout('ws://127.0.0.1:3000?tkn=first\n');
+			await first;
+
+			const secondChildPromise = service.waitForNextChild();
+			const second = service.connect({ distro: 'Debian', name: 'Debian' });
+			(await secondChildPromise).emitStdout('ws://127.0.0.1:3001?tkn=second\n');
+			await second;
+
+			const archiveRequests = requestedUrls.filter(url => url.includes('/commit:'));
+			const latestRequests = requestedUrls.filter(url => url.includes('/api/latest/'));
+			const debianDownloads = progress.filter(update => update.connectionKey === 'wsl:Debian' && update.message.startsWith('Downloading '));
+
+			assert.deepStrictEqual({
+				archiveRequests,
+				latestRequestCount: latestRequests.length,
+				cliInstallDistros: service.cliInstalls.map(i => i.distro),
+				sameCliArchivePath: service.cliInstalls[0]?.archive === service.cliInstalls[1]?.archive,
+				serverInstallDistros: service.serverInstalls.map(i => i.distro),
+				sameServerArchivePath: service.serverInstalls[0]?.archive === service.serverInstalls[1]?.archive,
+				debianDownloads,
+			}, {
+				archiveRequests: [
+					`https://update.code.visualstudio.com/commit:${TEST_COMMIT}/cli-linux-x64/insider`,
+					`https://update.code.visualstudio.com/commit:${TEST_COMMIT}/server-linux-x64/insider`,
+				],
+				latestRequestCount: 1,
+				cliInstallDistros: ['Ubuntu', 'Debian'],
+				sameCliArchivePath: true,
+				serverInstallDistros: ['Ubuntu', 'Debian'],
+				sameServerArchivePath: true,
+				debianDownloads: [],
+			});
+		} finally {
+			await fs.promises.rm(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test('falls back to CLI bootstrap and preserves valid cached archive on install error, but evicts corrupt archives', async () => {
+		const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-wsl-evict-test-'));
+		try {
+			const requestService = new class extends mock<IRequestService>() {
+				override async request(options: IRequestOptions): Promise<IRequestContext> {
+					const url = options.url ?? '';
+					const stream = newWriteableBufferStream();
+					if (url.includes('/api/latest/')) {
+						const body = Buffer.from(JSON.stringify({ version: TEST_COMMIT }));
+						stream.end(VSBuffer.wrap(body));
+						return { res: { statusCode: 200, headers: { 'content-length': String(body.length) } }, stream };
+					}
+					stream.end(VSBuffer.wrap(VALID_GZIP_BYTES));
+					return { res: { statusCode: 200, headers: { 'content-length': String(VALID_GZIP_BYTES.length) } }, stream };
+				}
+			}();
+
+			const service = disposables.add(createService(requestService, tempDir));
+			service.useRealCache = true;
+			service.resolvePlatform({ installedServers: [] });
+			const expectedCacheFile = path.join(tempDir, 'agent-host', 'wsl-cache', 'servers', `server-linux-x64-insider-${TEST_COMMIT}.tar.gz`);
+
+			// When the cached file is valid gzip, an install failure (e.g. ENOSPC in WSL) preserves the cache.
+			service.failServerInstallError = new Error('wsl disk full');
+			const firstChild = service.waitForNextChild();
+			const first = service.connect({ distro: 'Ubuntu', name: 'Ubuntu' });
+			(await firstChild).emitStdout('ws://127.0.0.1:3000?tkn=first\n');
+			await first;
+			const keptWhenValid = fs.existsSync(expectedCacheFile);
+
+			// Corrupt the cached file on disk (valid gzip header but truncated stream); install failure evicts it.
+			await fs.promises.writeFile(expectedCacheFile, VALID_GZIP_BYTES.subarray(0, 10));
+			const secondChild = service.waitForNextChild();
+			const second = service.connect({ distro: 'Debian', name: 'Debian' });
+			(await secondChild).emitStdout('ws://127.0.0.1:3001?tkn=second\n');
+			await second;
+			const keptWhenCorrupt = fs.existsSync(expectedCacheFile);
+
+			assert.deepStrictEqual(
+				{ keptWhenValid, keptWhenCorrupt },
+				{ keptWhenValid: true, keptWhenCorrupt: false },
+			);
+		} finally {
+			await fs.promises.rm(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	for (const [label, probeOverride] of [
+		['flock is unavailable', { hasFlock: false }],
+		['GNU distro also has a musl loader', { hasMuslLoaderOnGnu: true }],
+		['distro configures a custom VSCODE_CLI_UPDATE_URL', { hasCustomUpdateUrl: true }],
+	] as const) {
+		test(`skips host server pre-install when ${label}`, async () => {
+			const service = disposables.add(createService());
+			const childPromise = service.waitForNextChild();
+			const connect = service.connect({ distro: 'Ubuntu', name: 'Ubuntu' });
+			service.resolvePlatform({ installedServers: [], ...probeOverride });
+			(await childPromise).emitStdout('ws://127.0.0.1:3000?tkn=token\n');
+			await connect;
+
+			assert.deepStrictEqual(
+				{ serverDownloads: service.serverDownloads, serverInstalls: service.serverInstalls },
+				{ serverDownloads: [], serverInstalls: [] },
+			);
+		});
+	}
+
+	test('does not downgrade an already-installed newer server when latest lookup fails', async () => {
+		const service = disposables.add(createService());
+		service.latestServerCommit = undefined;
+		const newerServerFolder = `Insiders-${'b'.repeat(40)}`;
+		const childPromise = service.waitForNextChild();
+		const connect = service.connect({ distro: 'Ubuntu', name: 'Ubuntu' });
+		service.resolvePlatform({ installedServers: [newerServerFolder] });
+		(await childPromise).emitStdout('ws://127.0.0.1:3000?tkn=token\n');
+		await connect;
+
+		assert.deepStrictEqual(
+			{ serverDownloads: service.serverDownloads, serverInstalls: service.serverInstalls },
+			{ serverDownloads: [], serverInstalls: [] },
+		);
+	});
 
 	for (const exitTiming of ['before session creation', 'during relay acquisition', 'after relay acquisition'] as const) {
 		test(`keeps the detached host session when the launcher exits successfully ${exitTiming}`, async () => {
