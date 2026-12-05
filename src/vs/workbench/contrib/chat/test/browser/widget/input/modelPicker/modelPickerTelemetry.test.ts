@@ -18,6 +18,7 @@ import { upcastPartial } from '../../../../../../../../base/test/common/mock.js'
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
 import { ActionListItemKind, IActionListItem, IActionListOptions } from '../../../../../../../../platform/actionWidget/browser/actionList.js';
 import { ITabbedActionListDetailsOptions, TabbedActionListWidget } from '../../../../../../../../platform/actionWidget/browser/tabbedActionListWidget.js';
+import { ModelRouterEnabledSettingId } from '../../../../../../../../platform/agentHost/common/modelRouterConfig.js';
 import { ICommandService } from '../../../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -35,10 +36,15 @@ import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from 
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../../../services/environment/common/environmentService.js';
 import { TestChatEntitlementService, TestWorkspaceTrustManagementService } from '../../../../../../../test/common/workbenchTestServices.js';
+import { AgentHostModelRouterStatusService, IAgentHostModelRouterStatusService } from '../../../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService } from '../../../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { IModelConfigurationAccess, withoutFusionEffortLevel } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
 import { ModelPickerTelemetrySession } from '../../../../../browser/widget/input/modelPicker/modelPickerTelemetry.js';
 import { ModelPickerWidget } from '../../../../../browser/widget/input/modelPicker/modelPickerWidget.js';
+// Registers the registry of editor panes, which the picker asks whether this window has an editor for model routers.
+import '../../../../../../../browser/editor.js';
+import { SessionType } from '../../../../../common/chatSessionsService.js';
+import { MANAGE_CHAT_COMMAND_ID, MODEL_ROUTERS_EDITOR_ID } from '../../../../../common/constants.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelPinTelemetryContext, IModelsControlManifest } from '../../../../../common/languageModels.js';
 import { NullLanguageModelsService } from '../../../../common/languageModels.js';
 
@@ -106,6 +112,7 @@ suite('ModelPickerTelemetry', () => {
 		let trustRequests = 0;
 		let renderWelcome: () => HTMLElement | undefined = () => assert.fail('Tabbed picker has not opened');
 		let tabBarActionIds: string[] = [];
+		let tabLabels: (string | undefined)[] = [];
 		let addModelsDisabledReason: string | undefined;
 		let listLabels: (string | undefined)[] = [];
 		const configurationAccess: IModelConfigurationAccess = {
@@ -199,6 +206,7 @@ suite('ModelPickerTelemetry', () => {
 				contextViewLayer = options.contextViewLayer;
 				let activeTab = options.initialTab;
 				tabBarActionIds = options.tabBarActions?.map(action => action.id) ?? [];
+				tabLabels = options.tabs.map(tab => tab.label);
 				addModelsDisabledReason = options.tabBarActions?.find(action => action.id === 'addProvider')?.disabledReason;
 				renderWelcome = () => {
 					const body = dom.$('div');
@@ -246,7 +254,8 @@ suite('ModelPickerTelemetry', () => {
 			hide: () => hideTabbedPicker(),
 			dispose: () => { },
 		});
-		instantiationService.stub(ICommandService, {});
+		const commands: unknown[][] = [];
+		instantiationService.stub(ICommandService, { executeCommand: async (...args: unknown[]) => { commands.push(args); } });
 		instantiationService.stub(IOpenerService, {
 			open: async (resource: URI | string, options?: OpenOptions) => {
 				openedLinks.push(resource.toString());
@@ -293,6 +302,7 @@ suite('ModelPickerTelemetry', () => {
 		});
 		instantiationService.stub(ILanguageModelsService, new class extends NullLanguageModelsService {
 			override getLanguageModelIds() { return models.map(model => model.identifier); }
+			override lookupLanguageModel(id: string) { return models.find(model => model.identifier === id)?.metadata; }
 			override getModelsControlManifest() { return controlManifest; }
 			override getPinnedModelIds() { return [...pinnedModelIds]; }
 			// The real service reports pin changes; record what the picker passes it instead.
@@ -323,6 +333,8 @@ suite('ModelPickerTelemetry', () => {
 		instantiationService.stub(IConfigurationService, configurationService);
 		const modelSourceStatus = store.add(new AgentHostModelSourceStatusService());
 		instantiationService.stub(IAgentHostModelSourceStatusService, modelSourceStatus);
+		const modelRouterStatus = store.add(new AgentHostModelRouterStatusService());
+		instantiationService.stub(IAgentHostModelRouterStatusService, modelRouterStatus);
 		instantiationService.stub(IWorkbenchEnvironmentService, {});
 
 		const picker = store.add(instantiationService.createInstance(ModelPickerWidget, {
@@ -350,6 +362,10 @@ suite('ModelPickerTelemetry', () => {
 			get tabbedShows() { return tabbedShows; },
 			get trustRequests() { return trustRequests; },
 			get tabBarActionIds() { return tabBarActionIds; },
+			get tabLabels() { return tabLabels; },
+			commands,
+			/** The agent hosts, by connection authority, that this window registers the user's model routers with. */
+			setRegistersModelRouters: (...authorities: string[]) => modelRouterStatus.setRegistered(new Set(authorities), new Map()),
 			get addModelsDisabledReason() { return addModelsDisabledReason; },
 			/** The agent hosts, by connection authority, that would call BYOK models directly. */
 			setServable: (...authorities: string[]) => modelSourceStatus.setServedModels(new Set(), new Set(), new Set(authorities)),
@@ -880,6 +896,31 @@ suite('ModelPickerTelemetry', () => {
 			managedSupportUrl = 'https://example.com/other-help';
 			result.fireManagedSettingsChange();
 			assert.deepStrictEqual({ afterUnrelatedChange, afterUrlChange: result.visible }, { afterUnrelatedChange: true, afterUrlChange: false });
+		});
+
+		test('a Copilot chat on a remote agent host offers to write a model router once this window registers the user\'s routers with that host, in the editor of this machine\'s routers', () => {
+			const localCopilotModel = createModel('local', { targetChatSessionType: SessionType.AgentHostCopilot });
+			const result = createPicker(undefined, undefined, [model, localCopilotModel], undefined, undefined, undefined, undefined, undefined, undefined, 'remote-host-copilotcli');
+			result.configurationService.setUserConfiguration(ModelRouterEnabledSettingId, true);
+			const offers = () => {
+				result.hide();
+				result.reopen();
+				return result.tabLabels.includes('Routers');
+			};
+			const whileNotRegistered = offers();
+			result.setRegistersModelRouters('other-host');
+			const whileAnotherHostIs = offers();
+			result.setRegistersModelRouters('host');
+			const whileRegistered = offers();
+			result.selectTab('Routers');
+			result.welcome()?.runAction();
+
+			assert.deepStrictEqual({ whileNotRegistered, whileAnotherHostIs, whileRegistered, commands: result.commands }, {
+				whileNotRegistered: false,
+				whileAnotherHostIs: false,
+				whileRegistered: true,
+				commands: [[MANAGE_CHAT_COMMAND_ID, undefined, SessionType.AgentHostCopilot, MODEL_ROUTERS_EDITOR_ID, undefined]],
+			});
 		});
 
 		test('closes when models can now be added, so reopening enables Add Models', () => {
