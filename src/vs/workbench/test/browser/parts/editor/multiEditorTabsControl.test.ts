@@ -559,7 +559,11 @@ suite('MultiEditorTabsControl', () => {
 				tabs.scrollLeft = 0;
 				tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
 				const resting = readClipping(direction, zoom);
-				tabs.scrollLeft = direction === 'rtl' ? -90 : 90;
+				const boundary = direction === 'rtl' ? add.getBoundingClientRect().right + 8 * zoom : add.getBoundingClientRect().left - 8 * zoom;
+				const activeBounds = tabs.querySelector<HTMLElement>('.tab.active')!.getBoundingClientRect();
+				const overlap = direction === 'rtl' ? boundary - activeBounds.left : activeBounds.right - boundary;
+				const scrollAmount = Math.min(90, Math.max(0, overlap / (2 * zoom)));
+				tabs.scrollLeft = direction === 'rtl' ? -scrollAmount : scrollAmount;
 				tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
 				results.push({ direction, zoom, resting, scrolled: readClipping(direction, zoom) });
 			}
@@ -812,7 +816,7 @@ suite('MultiEditorTabsControl', () => {
 			control.updateOptions(previousOptions, partOptions);
 			root.dir = direction;
 			root.classList.toggle('modern-ui-connected-editor-tabs', connected);
-			for (const width of [320, 900, 320, 1500]) {
+			for (const width of [320, 380, 320, 440]) {
 				await layoutConnectedGroup(group, width);
 				const terminal = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab')).at(-1)!;
 				const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
@@ -853,7 +857,7 @@ suite('MultiEditorTabsControl', () => {
 		for (const { connected, direction } of [false, true].flatMap(connected => ['ltr', 'rtl'].map(direction => ({ connected, direction })))) {
 			root.dir = direction;
 			root.classList.toggle('modern-ui-connected-editor-tabs', connected);
-			for (const width of [300, 600, 300]) {
+			for (const width of [300, 420, 300]) {
 				await layoutConnectedGroup(group, width);
 				const terminal = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab')).at(-1)!;
 				const close = terminal.querySelector<HTMLElement>('.action-label')!;
@@ -1107,7 +1111,7 @@ suite('MultiEditorTabsControl', () => {
 					await layoutConnectedGroup(group, 240);
 					const narrow = widths();
 					const narrowMatchesMode = tabSizing === 'fit'
-						? narrow.every((width, index) => Math.abs(width - wide[index]) < 1 / 32) && fullNames()
+						? narrow.every((width, index) => width <= wide[index] + 1 / 32) && !fullNames() && tabs[0].parentElement!.scrollWidth > tabs[0].parentElement!.clientWidth
 						: narrow.every((width, index) => width <= wide[index] + 1 / 32) && narrow.some((width, index) => width < wide[index] - 1) && !fullNames();
 					await layoutConnectedGroup(group, 1200);
 					results.push({
@@ -1119,6 +1123,282 @@ suite('MultiEditorTabsControl', () => {
 			}
 		}
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, wideNamesComplete: true, narrowMatchesMode: true, ignoresFixedBounds: true, restored: true })));
+	});
+
+	test('fit tabs preserve ordinary and preview widths', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		const baselineStyle = mainWindow.document.createElement('style');
+		baselineStyle.textContent = `
+			.test-original-fit.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit {
+				width: 120px;
+				min-width: fit-content;
+				max-width: none;
+			}
+			.test-original-fit.monaco-workbench:not(.modern-ui-tabs) .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit .monaco-icon-label {
+				min-width: auto;
+			}
+			.test-original-fit.monaco-workbench:not(.modern-ui-tabs) .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit .monaco-icon-label-container {
+				overflow-x: visible;
+			}
+		`;
+		root.appendChild(baselineStyle);
+		const [, normalEditor] = openNamedEditors(['short.ts', 'a-normal-filename-with-details.ts']);
+		const results = [];
+		for (const preview of [false, true]) {
+			if (preview) {
+				model.unpin(normalEditor);
+				control.pinEditor(normalEditor);
+			}
+			for (const style of ['legacy', 'pill', 'connected'] as const) {
+				root.classList.toggle('modern-ui-tabs', style !== 'legacy');
+				root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+				for (const tabActionReserveSpace of [false, true]) {
+					const oldOptions = partOptions;
+					partOptions = { ...partOptions, tabSizing: 'fit', tabActionReserveSpace, wrapTabs: false, editorActionsLocation: 'hidden' };
+					control.updateOptions(oldOptions, partOptions);
+					await layoutConnectedGroup(group, 1200);
+					const tabs = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+					const currentWidths = tabs.map(tab => tab.getBoundingClientRect().width);
+					root.classList.add('test-original-fit');
+					await layoutConnectedGroup(group, 1200);
+					const originalWidths = tabs.map(tab => tab.getBoundingClientRect().width);
+					root.classList.remove('test-original-fit');
+					results.push({ style, preview, tabActionReserveSpace, unchanged: currentWidths.every((width, index) => Math.abs(width - originalWidths[index]) < 1 / 32) });
+				}
+			}
+		}
+		assert.deepStrictEqual(results.filter(result => !result.unchanged), []);
+	});
+
+	test('fit tabs cap exceptionally long labels while preserving normal widths and scrolling', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		const [, normalEditor] = openNamedEditors(['short.ts', 'a-normal-filename-with-details.ts', longName]);
+		model.unpin(normalEditor);
+		control.pinEditor(normalEditor);
+		const results = [];
+		for (const style of ['legacy', 'pill', 'connected'] as const) {
+			root.classList.toggle('modern-ui-tabs', style !== 'legacy');
+			root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: false, tabActionReserveSpace: false, tabActionLocation: 'right', editorActionsLocation: 'hidden' };
+			control.updateOptions(oldOptions, partOptions);
+			await layoutConnectedGroup(group, 1200);
+			const tabs = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+			const [short, normal, long] = tabs;
+			const normalName = normal.querySelector<HTMLElement>('.monaco-icon-name-container')!;
+			const normalLabel = normal.querySelector<HTMLElement>('.monaco-icon-label-container')!;
+			const normalRange = mainWindow.document.createRange();
+			normalRange.selectNodeContents(normalName);
+			const longNameElement = long.querySelector<HTMLElement>('.monaco-icon-name-container')!;
+			const longLabel = long.querySelector<HTMLElement>('.monaco-icon-label-container')!;
+			const longRange = mainWindow.document.createRange();
+			longRange.selectNodeContents(longNameElement);
+			const action = long.querySelector<HTMLElement>('.tab-actions .action-label')!;
+			action.focus();
+			const longBounds = long.getBoundingClientRect();
+			const actionBounds = action.getBoundingClientRect();
+			const wide = {
+				normalIsPreview: !!normal.querySelector('.monaco-icon-label.italic'),
+				normalFits: normalRange.getBoundingClientRect().width <= normalLabel.getBoundingClientRect().width + 1 / 64,
+				normalIsNarrower: normal.getBoundingClientRect().width < longBounds.width && short.getBoundingClientRect().width < longBounds.width,
+				capped: Math.abs(longBounds.width - 400) < 1 / 32,
+				truncated: longRange.getBoundingClientRect().width > longLabel.getBoundingClientRect().width,
+				ellipsis: mainWindow.getComputedStyle(style === 'legacy' ? longLabel : longNameElement).textOverflow === 'ellipsis',
+				fullAccessibleName: long.getAttribute('aria-label')?.includes(longName) ?? false,
+				actionInBounds: actionBounds.left >= longBounds.left && actionBounds.right <= longBounds.right,
+			};
+			action.blur();
+			await layoutConnectedGroup(group, 240);
+			const narrow = {
+				respectsViewportCap: long.getBoundingClientRect().width <= long.parentElement!.clientWidth + 1 / 32,
+				hasOverflow: long.parentElement!.scrollWidth > long.parentElement!.clientWidth,
+			};
+			results.push({ style, ...wide, ...narrow });
+		}
+		assert.deepStrictEqual(results.filter(result => !result.normalIsPreview || !result.normalFits || !result.normalIsNarrower || !result.capped || !result.truncated || !result.ellipsis || !result.fullAccessibleName || !result.actionInBounds || !result.respectsViewportCap || !result.hasOverflow), []);
+	});
+
+	test('fit tabs reserve sticky tabs, connected terminal space, and Add Tab from their viewport-based maximum', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		root.classList.remove('modern-ui-connected-editor-tabs');
+		control.dispose();
+		reset(container);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: false, pinnedTabSizing: 'compact', editorActionsLocation: 'hidden' };
+		control = createControl({ tabsBarAddTab: MenuId.for('test.pillTabs.stickyAddTab') });
+		control.updateOptions(oldOptions, partOptions);
+		// Mirror the editor group: clicking a tab activates it in the model, then reports the open back to the tabs
+		groupView.openEditor = async editor => {
+			model.openEditor(editor, { active: true });
+			control.openEditor(editor);
+			return undefined;
+		};
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		const [stickyEditor] = openNamedEditors(['pinned.ts', longName, `second-${longName}`, `third-${longName}`]);
+		model.stick(stickyEditor);
+		control.stickEditor(stickyEditor);
+
+		await layoutConnectedGroup(group, 360);
+		const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+		const addTab = container.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
+		const stickyTab = container.querySelector<HTMLElement>('.tab.sticky')!;
+		const longTabs = Array.from(container.querySelectorAll<HTMLElement>('.tab:not(.sticky)'));
+		const activeClose = container.querySelector<HTMLElement>('.tab.active .tab-actions .action-label')!;
+		const results = [];
+		for (const connected of [false, true]) {
+			root.classList.toggle('modern-ui-connected-editor-tabs', connected);
+			await layoutConnectedGroup(group, 200);
+			const terminalTab = longTabs[longTabs.length - 1];
+			// Connected tabs reserve a shoulder on both sides so a revealed tab fits completely
+			const shoulderReserve = connected ? Number.parseFloat(mainWindow.getComputedStyle(terminalTab).marginInlineEnd) || 0 : 0;
+			const availableWidth = tabs.offsetWidth - stickyTab.getBoundingClientRect().width - addTab.offsetWidth - 2 * shoulderReserve;
+			const tabWidths = longTabs.map(tab => tab.getBoundingClientRect().width);
+			const addTabBounds = addTab.getBoundingClientRect();
+			const activeCloseBounds = activeClose.getBoundingClientRect();
+			const terminalTabEndsBeforeAddTab = terminalTab.getBoundingClientRect().right <= addTabBounds.left + 1 / 32;
+
+			// Click a middle tab that is clipped on the right; its right shoulder must clear Add Tab
+			for (const index of [1, 2]) {
+				longTabs[index - 1].dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, bubbles: true, cancelable: true }));
+				await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+			}
+			const revealedFill = longTabs[1].querySelector<HTMLElement>('.tab-fill')!.getBoundingClientRect();
+			const revealedShoulder = connected ? Number.parseFloat(mainWindow.getComputedStyle(longTabs[1].querySelector<HTMLElement>('.tab-fill')!, '::after').width) : 0;
+			results.push({
+				tabWidthsUseAvailableSpace: tabWidths.every(tabWidth => Math.abs(tabWidth - availableWidth) < 1 / 32),
+				longTabsKeepIndependentFitWidths: Math.abs(tabWidths[0] - tabWidths[1]) < 1 / 32,
+				activeCloseVisibleBeforeAddTab: activeCloseBounds.right <= addTabBounds.left + 1 / 32,
+				terminalTabEndsBeforeAddTab,
+				revealedTabShouldersBeforeAddTab: revealedFill.left >= stickyTab.getBoundingClientRect().right - 1 / 32 && revealedFill.right + revealedShoulder <= addTabBounds.left + 1 / 32,
+			});
+			model.openEditor(model.getEditorByIndex(3)!, { active: true });
+			control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+		}
+
+		assert.deepStrictEqual(results, results.map(() => ({
+			tabWidthsUseAvailableSpace: true,
+			longTabsKeepIndependentFitWidths: true,
+			activeCloseVisibleBeforeAddTab: true,
+			terminalTabEndsBeforeAddTab: true,
+			revealedTabShouldersBeforeAddTab: true,
+		})));
+	});
+
+	test('connected fit tabs reveal Close when clicked without Add Tab', async () => {
+		const group = connectedGroup();
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: false, editorActionsLocation: 'hidden' };
+		control.updateOptions(oldOptions, partOptions);
+		groupView.openEditor = async editor => {
+			model.openEditor(editor, { active: true });
+			control.openEditor(editor);
+			return undefined;
+		};
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		openNamedEditors(['short.ts', longName, `second-${longName}`, `third-${longName}`]);
+		const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+		const longTabs = Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).slice(1);
+		const results = [];
+		for (const width of [285, 200, 600, 285.5]) {
+			await layoutConnectedGroup(group, width);
+			for (const index of [0, 1, 2, 1, 0]) {
+				longTabs[index].dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, bubbles: true, cancelable: true }));
+				await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+				const viewportBounds = tabs.getBoundingClientRect();
+				const close = longTabs[index].querySelector<HTMLElement>('.tab-actions .action-label')!;
+				const closeBounds = close.getBoundingClientRect();
+				const hit = mainWindow.document.elementFromPoint((closeBounds.left + closeBounds.right) / 2, (closeBounds.top + closeBounds.bottom) / 2);
+				results.push({
+					active: longTabs[index].classList.contains('active'),
+					closeFullyVisible: closeBounds.left >= viewportBounds.left && closeBounds.right <= viewportBounds.right,
+					closeHitTarget: hit === close || !!hit && close.contains(hit),
+				});
+			}
+		}
+		assert.deepStrictEqual(results, results.map(() => ({
+			active: true,
+			closeFullyVisible: true,
+			closeHitTarget: true,
+		})));
+	});
+
+	test('fit preview tabs truncate long labels without losing their accessible name', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		const longName = `a-long-preview-filename-${'with-more-details-'.repeat(12)}.ts`;
+		const [, previewEditor] = openNamedEditors(['short.ts', longName]);
+		model.unpin(previewEditor);
+		control.pinEditor(previewEditor);
+		const results = [];
+		for (const style of ['legacy', 'pill', 'connected'] as const) {
+			root.classList.toggle('modern-ui-tabs', style !== 'legacy');
+			root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: false, editorActionsLocation: 'hidden' };
+			control.updateOptions(oldOptions, partOptions);
+			await layoutConnectedGroup(group, 1200);
+			const tab = container.querySelectorAll<HTMLElement>('.tabs-container > .tab')[1];
+			const name = tab.querySelector<HTMLElement>('.monaco-icon-name-container')!;
+			const label = tab.querySelector<HTMLElement>('.monaco-icon-label-container')!;
+			const range = mainWindow.document.createRange();
+			range.selectNodeContents(name);
+			results.push({
+				style,
+				preview: !!tab.querySelector('.monaco-icon-label.italic'),
+				capped: Math.abs(tab.getBoundingClientRect().width - 400) < 1 / 32,
+				truncated: range.getBoundingClientRect().width > label.getBoundingClientRect().width,
+				fullAccessibleName: tab.getAttribute('aria-label')?.includes(longName) ?? false,
+			});
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, preview: true, capped: true, truncated: true, fullAccessibleName: true })));
+	});
+
+	test('fit tabs preserve compact and shrink pinned widths', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		const [sticky] = openNamedEditors([`a-pinned-filename-${'with-more-details-'.repeat(12)}.ts`, 'regular.ts']);
+		model.stick(sticky);
+		control.stickEditor(sticky);
+		const results = [];
+		for (const style of ['legacy', 'pill', 'connected'] as const) {
+			root.classList.toggle('modern-ui-tabs', style !== 'legacy');
+			root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+			for (const pinnedTabSizing of ['compact', 'shrink'] as const) {
+				const oldOptions = partOptions;
+				partOptions = { ...partOptions, tabSizing: 'fit', pinnedTabSizing, wrapTabs: false, editorActionsLocation: 'hidden' };
+				control.updateOptions(oldOptions, partOptions);
+				await layoutConnectedGroup(group, 1200);
+				results.push({
+					style, pinnedTabSizing,
+					width: container.querySelector<HTMLElement>('.tab.sticky')!.getBoundingClientRect().width,
+				});
+			}
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, width: result.pinnedTabSizing === 'shrink' ? 80 : result.style === 'legacy' ? 38 : 28 })));
+	});
+
+	test('shrink tabs continue to use available space for exceptionally long labels', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		openNamedEditors(['short.ts', `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`]);
+		const results = [];
+		for (const style of ['legacy', 'pill', 'connected'] as const) {
+			root.classList.toggle('modern-ui-tabs', style !== 'legacy');
+			root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing: 'shrink', wrapTabs: false, editorActionsLocation: 'hidden' };
+			control.updateOptions(oldOptions, partOptions);
+			await layoutConnectedGroup(group, 1600);
+			const long = container.querySelectorAll<HTMLElement>('.tabs-container > .tab')[1];
+			const wide = long.getBoundingClientRect().width;
+			await layoutConnectedGroup(group, 240);
+			results.push({ style, growsBeyondFitCap: wide > 400, shrinksWithSpace: long.getBoundingClientRect().width < wide });
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, growsBeyondFitCap: true, shrinksWithSpace: true })));
 	});
 
 	test('connected shrink tabs preserve icons as the editor width changes', async () => {
@@ -1325,7 +1605,7 @@ suite('MultiEditorTabsControl', () => {
 		partOptions = { ...partOptions, tabSizing: 'fit', tabActionReserveSpace: false, wrapTabs: true, editorActionsLocation: 'hidden' };
 		control.updateOptions(oldOptions, partOptions);
 		const results = [];
-		for (const width of [300, 900, 300]) {
+		for (const width of [300, 380, 300]) {
 			await layoutConnectedGroup(group, width);
 			const tab = container.querySelector<HTMLElement>('.tab')!;
 			const name = tab.querySelector<HTMLElement>('.monaco-icon-name-container')!;
@@ -1339,6 +1619,109 @@ suite('MultiEditorTabsControl', () => {
 			});
 		}
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, wrapped: true, contained: true, trimmed: true, ellipsis: 'ellipsis' })));
+	});
+
+	test('wrapped Legacy Fit rows preserve compact and shrink pinned tab widths', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		root.classList.remove('modern-ui-tabs', 'modern-ui-connected-editor-tabs');
+		const editors = openNamedEditors(['pinned-a.ts', 'pinned-b.ts', 'pinned-c.ts', 'unpinned.ts']);
+		control.dispose();
+		container.replaceChildren();
+		for (const editor of editors.slice(0, 3)) {
+			model.stick(editor);
+		}
+		const results = [];
+		for (const pinnedTabSizing of ['compact', 'shrink'] as const) {
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing: 'fit', pinnedTabSizing, pinnedTabsOnSeparateRow: true, wrapTabs: true, editorActionsLocation: 'hidden' };
+			const multiRowControl = disposables.add(instantiationService.createInstance(MultiRowEditorControl, container, editorPartsView, groupsView, groupView, model, undefined, false, false));
+			multiRowControl.updateOptions(oldOptions, partOptions);
+			multiRowControl.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+			await layoutConnectedGroup(group, pinnedTabSizing === 'compact' ? 110 : 230, multiRowControl);
+			const bar = container.querySelector<HTMLElement>('.tabs-and-actions-container')!;
+			const tabs = Array.from(bar.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+			const stickyClass = pinnedTabSizing === 'compact' ? 'sticky-compact' : 'sticky-shrink';
+			const rowEndTabs = tabs.filter(tab => tab.classList.contains(stickyClass) && tab.classList.contains('last-in-row') && !!tab.nextElementSibling);
+			results.push({
+				pinnedTabSizing,
+				wrapped: bar.classList.contains('wrapping'),
+				rowEndWidths: rowEndTabs.map(tab => tab.getBoundingClientRect().width),
+			});
+			multiRowControl.dispose();
+			container.replaceChildren();
+		}
+		assert.deepStrictEqual(results.map(result => ({
+			pinnedTabSizing: result.pinnedTabSizing,
+			wrapped: result.wrapped,
+			hasRowEndTab: result.rowEndWidths.length > 0,
+			rowEndWidthsWithinLimit: result.rowEndWidths.every(width => width <= (result.pinnedTabSizing === 'compact' ? 38 : 80)),
+		})), [
+			{ pinnedTabSizing: 'compact', wrapped: true, hasRowEndTab: true, rowEndWidthsWithinLimit: true },
+			{ pinnedTabSizing: 'shrink', wrapped: true, hasRowEndTab: true, rowEndWidthsWithinLimit: true },
+		]);
+	});
+
+	test('wrapped Legacy fit tabs grow to fill their row beyond the unwrapped cap', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		root.classList.remove('modern-ui-tabs', 'modern-ui-connected-editor-tabs');
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', tabActionReserveSpace: false, wrapTabs: true, editorActionsLocation: 'hidden' };
+		control.updateOptions(oldOptions, partOptions);
+		const mediumName = 'a-somewhat-longer-medium-length-filename.ts';
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		const results = [];
+		for (const names of [[mediumName, longName], [longName, mediumName]]) {
+			openNamedEditors(['short.ts', ...names]);
+			for (let pass = 0; pass < 2; pass++) {
+				await layoutConnectedGroup(group, 700);
+				const row = container.querySelector<HTMLElement>('.tabs-container')!.getBoundingClientRect();
+				const [first, rowEnd, last] = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab')).map(tab => ({ lastInRow: tab.classList.contains('last-in-row'), bounds: tab.getBoundingClientRect() }));
+				results.push({
+					rowEndIsLastInRow: rowEnd.lastInRow,
+					rowEndGrewPastCap: rowEnd.bounds.width > 400,
+					rowEndFillsRow: Math.abs(rowEnd.bounds.right - row.right) <= 1,
+					sharesFirstRow: rowEnd.bounds.top === first.bounds.top,
+					lastWrapped: last.bounds.top >= rowEnd.bounds.bottom - 1,
+					lastContained: last.bounds.right <= row.right + 1 / 64,
+				});
+			}
+		}
+		assert.deepStrictEqual(results, results.map(() => ({
+			rowEndIsLastInRow: true, rowEndGrewPastCap: true, rowEndFillsRow: true,
+			sharesFirstRow: true, lastWrapped: true, lastContained: true,
+		})));
+	});
+
+	test('wrapped Legacy fit rows reflow on resize and release row-end bases when sizing changes', async () => {
+		const group = connectedGroup();
+		group.closest<HTMLElement>('.monaco-workbench')!.classList.remove('modern-ui-tabs', 'modern-ui-connected-editor-tabs');
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		openNamedEditors(['short.ts', 'a-somewhat-longer-medium-length-filename.ts', longName, `second-${longName}`]);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: true, editorActionsLocation: 'hidden' };
+		control.updateOptions(oldOptions, partOptions);
+		const tabs = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+		const rows = [];
+		for (const width of [700, 1000, 700]) {
+			await layoutConnectedGroup(group, width);
+			const tops = tabs.map(tab => tab.offsetTop);
+			const rowTops = [...new Set(tops)];
+			rows.push(tops.map(top => rowTops.indexOf(top)));
+		}
+		const clearedBases = [];
+		for (const tabSizing of ['shrink', 'fixed'] as const) {
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing };
+			control.updateOptions(oldOptions, partOptions);
+			await layoutConnectedGroup(group, 700);
+			clearedBases.push(tabs.every(tab => !tab.style.flexBasis));
+		}
+		assert.deepStrictEqual({ rows, clearedBases }, {
+			rows: [[0, 0, 1, 2], [0, 0, 0, 1], [0, 0, 1, 2]],
+			clearedBases: [true, true],
+		});
 	});
 
 	test('modern tab labels preserve icons and ellipsis with transient actions across sizing modes', async () => {
@@ -1416,32 +1799,35 @@ suite('MultiEditorTabsControl', () => {
 
 	test('connected fit tabs reallocate filename width to transient actions', async () => {
 		const group = connectedGroup();
-		openNamedEditors(['a-natural-width-label-longer-than-the-short-fit-minimum.ts', 'another-natural-width-label-longer-than-the-short-fit-minimum.ts']);
-		model.openEditor(model.getEditorByIndex(0)!, { active: true });
-		control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
 		const oldOptions = partOptions;
 		partOptions = { ...partOptions, tabSizing: 'fit', tabActionReserveSpace: false };
 		control.updateOptions(oldOptions, partOptions);
-		await layoutConnectedGroup(group, 400);
+		const results = [];
+		for (const [name, capped] of [['natural-width-label.ts', false], [`long-label-${'details-'.repeat(20)}.ts`, true]] as const) {
+			openNamedEditors(['short.ts', name]);
+			model.openEditor(model.getEditorByIndex(0)!, { active: true });
+			control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+			await layoutConnectedGroup(group, 1000);
 
-		const tab = container.querySelectorAll<HTMLElement>('.tab')[1];
-		const label = tab.querySelector<HTMLElement>('.tab-label')!;
-		const action = tab.querySelector<HTMLElement>('.action-label')!;
-		tab.style.removeProperty('--tab-sizing-fit-width');
-		const resting = { tab: tab.getBoundingClientRect().width, label: label.getBoundingClientRect().width };
-		hoverTab(1);
-		action.focus();
-		const focused = { tab: tab.getBoundingClientRect().width, label: label.getBoundingClientRect().width };
-
-		assert.deepStrictEqual({
-			stableTabWidth: Math.abs(focused.tab - resting.tab) < 1 / 32,
-			labelYieldedSpace: focused.label < resting.label,
-			fitWidthMatches: Math.abs(parseFloat(tab.style.getPropertyValue('--tab-sizing-fit-width')) - resting.tab) < 1 / 32,
-		}, {
-			stableTabWidth: true,
-			labelYieldedSpace: true,
-			fitWidthMatches: true,
-		}, JSON.stringify({ resting, focused, cache: tab.style.getPropertyValue('--tab-sizing-fit-width') }));
+			const tab = container.querySelectorAll<HTMLElement>('.tab')[1];
+			const label = tab.querySelector<HTMLElement>('.tab-label')!;
+			const action = tab.querySelector<HTMLElement>('.action-label')!;
+			tab.style.removeProperty('--tab-sizing-fit-width');
+			const resting = { tab: tab.getBoundingClientRect().width, label: label.getBoundingClientRect().width };
+			hoverTab(1);
+			action.focus();
+			const focused = { tab: tab.getBoundingClientRect().width, label: label.getBoundingClientRect().width };
+			const cachedWidth = parseFloat(tab.style.getPropertyValue('--tab-sizing-fit-width'));
+			results.push({
+				capped,
+				cacheExceedsCap: cachedWidth > 400,
+				stableTabWidth: Math.abs(focused.tab - resting.tab) < 1 / 32,
+				labelYieldedSpace: focused.label < resting.label,
+				fitWidthMatches: Math.abs(Math.min(cachedWidth, 400) - resting.tab) < 1 / 32,
+			});
+			action.blur();
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, cacheExceedsCap: result.capped, stableTabWidth: true, labelYieldedSpace: true, fitWidthMatches: true })));
 	});
 
 	function openNamedEditors(names: string[]): TestFileEditorInput[] {
@@ -3658,7 +4044,7 @@ suite('MultiEditorTabsControl', () => {
 		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: true, editorActionsLocation: 'hidden' };
 		control.updateOptions(oldOptions, partOptions);
 		const results = [];
-		for (const width of [500, 240, 350, 240]) {
+		for (const width of [380, 240, 350, 240]) {
 			await layoutConnectedGroup(group, width);
 			const titleBounds = container.getBoundingClientRect();
 			const name = container.querySelector<HTMLElement>('.label-name')!;
