@@ -271,9 +271,11 @@ export class OutputContainer extends Disposable {
 		});
 
 		let prevElement: HTMLElement | undefined = undefined;
-		const outputsToRender = this._nestedCellViewModel.outputsViewModels;
+		// Render from the last output so that new outputs can be inserted before the next one. Reverse
+		// a copy: the view model's outputs must stay in model order for the next splice.
+		const outputsToRender = this._nestedCellViewModel.outputsViewModels.slice().reverse();
 
-		outputsToRender.reverse().forEach(output => {
+		outputsToRender.forEach(output => {
 			if (this._outputEntries.has(output)) {
 				// already exist
 				prevElement = this._outputEntries.get(output)!.domNode;
@@ -317,5 +319,11 @@ export class OutputContainer extends Disposable {
 
 		const renderElement = this._outputEntries.get(currOutput)!;
 		renderElement.render(index, beforeElement);
+	}
+
+	override dispose(): void {
+		this._outputEntries.forEach(outputElement => outputElement.dispose());
+		this._outputEntries.clear();
+		super.dispose();
 	}
 }
