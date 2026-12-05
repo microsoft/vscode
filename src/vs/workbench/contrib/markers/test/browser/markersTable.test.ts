@@ -4,19 +4,24 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $ } from '../../../../../base/browser/dom.js';
+import { $, addDisposableListener } from '../../../../../base/browser/dom.js';
+import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
+import { EventType as TouchEventType } from '../../../../../base/browser/touch.js';
 import { toAction } from '../../../../../base/common/actions.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { testWithNativeKeys } from '../../../../../base/test/browser/nativeKeyboard.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { WorkbenchListFocusContextKey } from '../../../../../platform/list/browser/listService.js';
+import { KeybindingsRegistry } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { IListService, ListService, WorkbenchListFocusContextKey } from '../../../../../platform/list/browser/listService.js';
 import { IMarker, MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { NullOpenerService } from '../../../../../platform/opener/test/common/nullOpenerService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import '../../../../browser/actions/listCommands.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { FilterOptions } from '../../browser/markersFilterOptions.js';
 import { Marker, ResourceMarkers } from '../../browser/markersModel.js';
@@ -30,10 +35,12 @@ suite('MarkersTable', () => {
 	const target = URI.parse('https://learn.microsoft.com/dotnet/fundamentals/code-analysis/style-rules/ide0270');
 	const linkedCode = { value: 'IDE0270', target };
 
-	function createTable(code: IMarker['code'], source?: string, container = $('div')) {
+	function createTable(code: IMarker['code'], source?: string, container = $('div'), withSecondMarker = false) {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IContextKeyService, store.add(instantiationService.createInstance(ContextKeyService)));
-		instantiationService.stub(IOpenerService, { ...NullOpenerService });
+		instantiationService.stub(IListService, store.add(new ListService()));
+		const opened: string[] = [];
+		instantiationService.stub(IOpenerService, { ...NullOpenerService, open: async href => { opened.push(href.toString()); return true; } });
 		const resource = URI.file('/test.cs');
 		const marker = new Marker('marker', {
 			owner: 'test', resource, severity: MarkerSeverity.Warning,
@@ -41,15 +48,19 @@ suite('MarkersTable', () => {
 			startLineNumber: 33, startColumn: 17, endLineNumber: 33, endColumn: 18,
 		});
 		const resourceMarkers = new ResourceMarkers('resource', resource);
-		resourceMarkers.set(resource, [marker]);
+		const markers = [marker];
+		if (withSecondMarker) {
+			markers.push(new Marker('next', { ...marker.marker, startLineNumber: 34, endLineNumber: 34 }));
+		}
+		resourceMarkers.set(resource, markers);
 		const viewModel = store.add(instantiationService.createInstance(MarkersViewModel, false, MarkersViewMode.Table));
-		viewModel.add(marker);
+		markers.forEach(m => viewModel.add(m));
 		const filter = new FilterOptions('', [], true, true, true, instantiationService.get(IUriIdentityService));
 		const accessibilityProvider = instantiationService.createInstance(MarkersWidgetAccessibilityProvider);
 		const table = store.add(instantiationService.createInstance(MarkersTable, container, viewModel, [], filter, { accessibilityProvider }));
 		table.layout(200, 800);
 		table.reset([resourceMarkers]);
-		return { table, quickFixAction: viewModel.getViewModel(marker)!.quickFixAction };
+		return { table, opened, instantiationService, quickFixAction: viewModel.getViewModel(marker)!.quickFixAction };
 	}
 
 	for (const code of ['IDE0270', linkedCode]) {
@@ -99,8 +110,54 @@ suite('MarkersTable', () => {
 		};
 
 		assert.strictEqual(await tabFromTable(), codeLink);
-		assert.strictEqual(table.contextKeyService.contextMatchesRules(WorkbenchListFocusContextKey), false);
+		assert.strictEqual(table.contextKeyService.contextMatchesRules(WorkbenchListFocusContextKey), true);
 		quickFixAction.quickFixes = [toAction({ id: 'fix', label: 'Fix', run: () => { } })];
 		assert.strictEqual(await tabFromTable(), quickFixButton);
+	});
+	test('a tap opens the diagnostic link and a context menu targets its own row', () => {
+		const panel = document.body.appendChild($('.markers-panel'));
+		store.add(toDisposable(() => panel.remove()));
+		const { table, opened } = createTable(linkedCode, undefined, panel.appendChild($('.markers-table-container')), true);
+		table.setMarkerSelection();
+		const link = panel.querySelectorAll('.code a')[1];
+		const rowOpens: (string | undefined)[] = [];
+		store.add(table.onDidOpen(e => rowOpens.push(e.element?.id)));
+		// Gesture dispatches the same non-bubbling tap directly to both registered targets.
+		const tap = Object.assign(new Event(TouchEventType.Tap, { cancelable: true }), { initialTarget: link });
+		link.dispatchEvent(tap);
+		link.closest('.monaco-list-rows')!.dispatchEvent(tap);
+		assert.deepStrictEqual(opened, [target.toString(true)]);
+		assert.deepStrictEqual(rowOpens, []);
+		assert.strictEqual(table.getFocus()[0]?.id, 'marker');
+		assert.strictEqual(table.getSelection()[0]?.id, 'marker');
+
+		link.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+		assert.strictEqual(table.getFocus()[0]?.id, 'next');
+
+		link.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		assert.deepStrictEqual(rowOpens, []);
+		link.closest('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		assert.deepStrictEqual(rowOpens, ['next']);
+	});
+
+	testWithNativeKeys('Down from a focused diagnostic link moves focus to the next problem', async pressKey => {
+		const panel = document.body.appendChild($('.markers-panel'));
+		store.add(toDisposable(() => panel.remove()));
+		const { table, instantiationService } = createTable(linkedCode, undefined, panel.appendChild($('.markers-table-container')), true);
+		// Dispatch the registered workbench binding in the table's scoped context.
+		const bindings = KeybindingsRegistry.getDefaultKeybindings().filter(binding => binding.command === 'list.focusDown');
+		store.add(addDisposableListener(panel, 'keydown', event => {
+			const chord = new StandardKeyboardEvent(event).toKeyCodeChord();
+			if (bindings.some(binding => binding.keybinding?.chords[0].equals(chord) && table.contextKeyService.contextMatchesRules(binding.when ?? undefined))) {
+				instantiationService.invokeFunction(CommandsRegistry.getCommand('list.focusDown')!.handler);
+			}
+		}));
+		table.setMarkerSelection();
+		table.domFocus();
+		await pressKey('Tab');
+		assert.strictEqual(document.activeElement, panel.querySelector('.code a'));
+		await pressKey('ArrowDown');
+		assert.strictEqual(table.getFocus()[0]?.id, 'next');
+		assert.strictEqual(document.activeElement, panel.querySelector('.monaco-list'));
 	});
 });

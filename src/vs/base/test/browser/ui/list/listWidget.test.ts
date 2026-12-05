@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $ } from '../../../../browser/dom.js';
+import { $, addDisposableListener } from '../../../../browser/dom.js';
 import { IListRenderer, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
 import { DefaultStyleController, List, unthemedListStyles } from '../../../../browser/ui/list/listWidget.js';
 import { range } from '../../../../common/arrays.js';
@@ -102,23 +102,30 @@ suite('ListWidget', function () {
 		const unchecked = $('input', { type: 'radio', name: 'options' });
 		const checked = $<HTMLInputElement>('input', { type: 'radio', name: 'options' });
 		checked.checked = true;
-		const list = createListWithRows([$('input', { disabled: true }), $('div', { inert: true }, $('input')), unchecked, checked]);
-		list.domFocus();
-		await pressKey('Tab');
-		assert.strictEqual(document.activeElement, checked);
+		const start = $('input');
+		const disabled = $('input', { disabled: true });
+		const list = createListWithRows([disabled, $('div', { inert: true }, $('input')), unchecked, checked]);
+		list.getHTMLElement().after($('input'));
 
-		const middle = $('input');
-		checked.before(middle);
-		list.domFocus();
-		await pressKey('Tab');
-		assert.strictEqual(document.activeElement, middle);
+		// Native Tab can skip radios entirely, depending on the browser and OS keyboard settings.
+		const checkNativeOrder = async () => {
+			disabled.before(start);
+			start.focus();
+			await pressKey('Tab');
+			const expected = document.activeElement;
+			start.remove();
+			list.domFocus();
+			await pressKey('Tab');
+			assert.strictEqual(document.activeElement, expected);
+		};
 
+		await checkNativeOrder();
+		checked.before($('input'));
+		await checkNativeOrder();
 		const otherForm = $('form');
 		checked.before(otherForm);
 		otherForm.append(checked);
-		list.domFocus();
-		await pressKey('Tab');
-		assert.strictEqual(document.activeElement, unchecked);
+		await checkNativeOrder();
 	});
 
 	testWithNativeKeys('Enter on a button activates it once and leaves the row selection alone', async pressKey => {
@@ -126,6 +133,7 @@ suite('ListWidget', function () {
 		const list = createListWithRows([button]);
 		const events: string[] = [];
 		button.onclick = () => events.push('click');
+		store.add(addDisposableListener(document.body, 'keydown', () => events.push('ancestor keydown')));
 		store.add(list.onPointer(() => events.push('pointer')));
 		button.focus();
 		await pressKey('Enter');
@@ -134,6 +142,15 @@ suite('ListWidget', function () {
 		list.domFocus();
 		await pressKey('Enter');
 		assert.deepStrictEqual(list.getSelection(), [0]);
+	});
+
+	testWithNativeKeys('Down from a button in a later row continues from that row', async pressKey => {
+		const button = $('button');
+		const list = createListWithRows([$('input')], [button], []);
+		button.focus();
+		await pressKey('ArrowDown');
+		assert.deepStrictEqual(list.getFocus(), [2]);
+		assert.strictEqual(document.activeElement, list.getHTMLElement());
 	});
 
 	testWithNativeKeys('editing a row allows typing and Enter without selecting the row', async pressKey => {

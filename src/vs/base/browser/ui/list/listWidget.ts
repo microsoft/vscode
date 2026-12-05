@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IDragAndDropData } from '../../dnd.js';
-import { Dimension, EventHelper, getActiveElement, getWindow, isActiveElement, isHTMLElement, isMouseEvent, isSVGElement } from '../../dom.js';
+import { addDisposableListener, Dimension, EventHelper, getActiveElement, getWindow, isActiveElement, isHTMLElement, isMouseEvent, isSVGElement } from '../../dom.js';
 import { createStyleSheet } from '../../domStylesheets.js';
 import { asCssValueWithDefault } from '../../cssValue.js';
 import { DomEmitter } from '../../event.js';
@@ -310,14 +310,33 @@ export function isButton(e: HTMLElement): boolean {
 	return isButton(e.parentElement);
 }
 
-/** Whether the event originated in a row control that handles its own keyboard or pointer input. */
-export function isListControl(target: EventTarget | null): boolean {
+export function getListControlType(target: EventTarget | null): 'input' | 'action' | undefined {
 	if (!isHTMLElement(target) && !isSVGElement(target)) {
-		return false;
+		return undefined;
 	}
-	return (isHTMLElement(target) && (target.isContentEditable || !!target.editContext))
-		|| !!target.closest('a[href], area[href], button, input, textarea, select, details > summary:first-of-type, audio[controls], video[controls]')
-		|| !!target.closest('label')?.control;
+
+	if ((isHTMLElement(target) && (target.isContentEditable || target.editContext))
+		|| target.closest('textarea, select, audio[controls], video[controls]')) {
+		return 'input';
+	}
+	if (target.closest('a[href], a[role=button], area[href], button, details > summary:first-of-type')) {
+		return 'action';
+	}
+	return target.closest('input') || target.closest('label')?.control ? 'input' : undefined;
+}
+
+export function getListEventControlType(event: UIEvent & { readonly initialTarget?: EventTarget }): ReturnType<typeof getListControlType> {
+	// Gesture events are dispatched on each registered ancestor of the touched element.
+	return getListControlType(event.initialTarget ?? event.composedPath()[0] ?? event.target);
+}
+
+function isControlActivationKey(event: KeyboardEvent): boolean {
+	return !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === 'Enter' || event.key === ' ');
+}
+
+export function isListControlKeyEvent(event: KeyboardEvent): boolean {
+	const control = getListEventControlType(event);
+	return event.defaultPrevented || control === 'input' || (control === 'action' && isControlActivationKey(event));
 }
 
 class KeyboardController<T> implements IDisposable {
@@ -330,7 +349,7 @@ class KeyboardController<T> implements IDisposable {
 	private get onKeyDown(): Event<StandardKeyboardEvent> {
 		return Event.chain(
 			this.disposables.add(new DomEmitter(this.view.domNode, 'keydown')).event, $ =>
-			$.filter(e => !isListControl(e.composedPath()[0] ?? e.target))
+			$.filter(e => !isListControlKeyEvent(e))
 				.map(e => new StandardKeyboardEvent(e))
 		);
 	}
@@ -516,7 +535,7 @@ class TypeNavigationController<T> implements IDisposable {
 		let typing = false;
 
 		const onChar = Event.chain(this.enabledDisposables.add(new DomEmitter(this.view.domNode, 'keydown')).event, $ =>
-			$.filter(e => !isListControl(e.composedPath()[0] ?? e.target))
+			$.filter(e => !isListControlKeyEvent(e))
 				.filter(() => this.mode === TypeNavigationMode.Automatic || this.triggered)
 				.map(event => new StandardKeyboardEvent(event))
 				.filter(e => typing || this.keyboardNavigationEventFilter(e))
@@ -629,6 +648,22 @@ class DOMFocusController<T> implements IDisposable {
 		private list: List<T>,
 		private view: IListView<T>
 	) {
+		this.disposables.add(addDisposableListener(view.domNode, 'focusin', e => {
+			if (getListEventControlType(e) !== 'action' || !isHTMLElement(e.target) || e.target.closest('.monaco-list') !== view.domNode) {
+				return;
+			}
+			const index = view.getItemIndexFromEventTarget(e.target.closest('.monaco-list-row'));
+			if (index !== undefined && list.getFocus()[0] !== index) {
+				list.setFocus([index], e);
+			}
+		}));
+		this.disposables.add(addDisposableListener(view.domNode, 'keydown', e => {
+			// Leave activation to the control before the event reaches workbench keybindings.
+			if (isControlActivationKey(e) && getListEventControlType(e) === 'action') {
+				e.stopPropagation();
+			}
+		}));
+
 		const onTab = Event.chain(this.disposables.add(new DomEmitter(view.domNode, 'keydown')).event, $ => $
 			.filter(e => e.target === view.domNode && !e.defaultPrevented)
 			.map(e => new StandardKeyboardEvent(e))
@@ -750,7 +785,7 @@ export class MouseController<T> implements IDisposable {
 	}
 
 	protected onMouseDown(e: IListMouseEvent<T> | IListTouchEvent<T>): void {
-		if (isListControl(e.browserEvent.composedPath()[0] ?? e.browserEvent.target) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (getListEventControlType(e.browserEvent) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
@@ -760,7 +795,7 @@ export class MouseController<T> implements IDisposable {
 	}
 
 	protected onContextMenu(e: IListContextMenuEvent<T>): void {
-		if (isListControl(e.browserEvent.composedPath()[0] ?? e.browserEvent.target) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (getListEventControlType(e.browserEvent) === 'input' || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
@@ -773,7 +808,7 @@ export class MouseController<T> implements IDisposable {
 			return;
 		}
 
-		if (isListControl(e.browserEvent.composedPath()[0] ?? e.browserEvent.target) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (getListEventControlType(e.browserEvent) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
@@ -810,7 +845,7 @@ export class MouseController<T> implements IDisposable {
 	}
 
 	protected onDoubleClick(e: IListMouseEvent<T>): void {
-		if (isListControl(e.browserEvent.composedPath()[0] ?? e.browserEvent.target) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (getListEventControlType(e.browserEvent) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 

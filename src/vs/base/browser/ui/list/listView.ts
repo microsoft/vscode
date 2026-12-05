@@ -264,6 +264,7 @@ export interface IListView<T> extends ISpliceable<T>, IDisposable {
 	onContextMenu: Event<IListMouseEvent<T>>;
 	onTouchStart: Event<IListTouchEvent<T>>;
 	onTap: Event<IListGestureEvent<T>>;
+	getItemIndexFromEventTarget(target: EventTarget | null): number | undefined;
 	element(index: number): T;
 	domElement(index: number): HTMLElement | null;
 	getElementDomId(index: number): string;
@@ -1606,7 +1607,7 @@ export class ListView<T> implements IListView<T> {
 		return clamp(sector, 0, 3);
 	}
 
-	private getItemIndexFromEventTarget(target: EventTarget | null): number | undefined {
+	getItemIndexFromEventTarget(target: EventTarget | null): number | undefined {
 		const scrollableElement = this.scrollableElement.getDomNode();
 		let element: HTMLElement | SVGElement | null = target as (HTMLElement | SVGElement | null);
 
