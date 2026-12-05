@@ -9,7 +9,7 @@ import { isMacintosh, isWeb } from '../../../../base/common/platform.js';
 import { AccessibleViewProviderId, AccessibleViewType, AccessibleContentProvider } from '../../../../platform/accessibility/browser/accessibleView.js';
 import { getModePickerAccessibilityHelp } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModePickerPresentation.js';
 import { getBackgroundShellsPillAccessibilityHelp } from '../../../../workbench/contrib/chat/browser/sessionBackgroundShellsControl.js';
-import { getAppWindowScreenshotAccessibilityHelp, getChatInputSessionLinkAccessibilityHelp, getChatResponseStatsAccessibilityHelp, getChatThinkingAccessibilityHelp, getChatViewModeAccessibilityHelp, getModelPickerConfigurationAccessibilityHelp, getSideChatsInSidePaneAccessibilityHelp } from '../../../../workbench/contrib/chat/browser/actions/chatAccessibilityHelp.js';
+import { getAppWindowScreenshotAccessibilityHelp, getChatInputSessionLinkAccessibilityHelp, getChatResponseStatsAccessibilityHelp, getChatThinkingAccessibilityHelp, getChatViewModeAccessibilityHelp, getModelPickerConfigurationAccessibilityHelp, getSessionFoldersAccessibilityHelp, getSideChatsInSidePaneAccessibilityHelp } from '../../../../workbench/contrib/chat/browser/actions/chatAccessibilityHelp.js';
 import { isResponseSelectionSupported } from '../../../../workbench/contrib/chat/browser/chat.js';
 import { IAccessibleViewImplementation } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { AccessibilityVerbositySettingId } from '../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
@@ -262,15 +262,15 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 		}
 		content.push(localize('sessionsChat.removeWorkspace', "Use arrow keys to focus a workspace row, then Tab to reach Remove. This hides the workspace without deleting its sessions or files."));
 		if (!isWeb) {
-			content.push(localize('sessionsChat.sessionFolders', "When the harness can work in several folders on this computer, open Add Context{0} in a new session or a running chat and choose Folder... to add folders. Added folders appear as pills near the input; focus a pill and press Delete or Backspace to remove its folder. The first folder is the default folder, where the session runs.", '<keybinding:workbench.action.chat.attachContext>'));
+			content.push(getSessionFoldersAccessibilityHelp());
 		}
 		const contextKeyService = accessor.get(IContextKeyService);
 		if (!isWeb && SessionWorkspacesEnabledContext.getValue(contextKeyService) === true) {
-			content.push(localize('sessionsChat.sessionWorkspaces', "When This Computer is selected, the workspace picker lists your workspaces, named sets of folders, under Workspaces. Choosing one starts the session in its default folder together with its other folders. Press Tab from a workspace to move through Open in Editor Window, Edit Workspace, and Remove Workspace."));
-			content.push(localize('sessionsChat.worktreeForAllFolders', "When a new session has several Git folders, the isolation picker also offers New Worktree for All Folders, which creates a worktree of each Git folder. New Worktree then creates a worktree of the default folder only."));
+			content.push(localize('sessionsChat.sessionWorkspaces', "When This Computer is selected, the workspace picker lists your workspaces, named sets of folders, under Workspaces. Choosing one starts the session in its default folder, with its other folders when the harness can work in several. Press Tab from a workspace to move through its actions, such as Edit Workspace and Remove Workspace."));
+			content.push(localize('sessionsChat.worktreeForAllFolders', "When a new session's folders are in several Git repositories, the isolation picker also offers New Worktree for All Folders, which creates a worktree of each repository. New Worktree then creates a worktree of the default folder only."));
 		}
 		if (contextKeyService.contextMatchesRules(SESSION_WORKSPACE_EDITOR_WHEN)) {
-			content.push(localize('sessionsChat.newWorkspace', "To create a workspace, focus New Session in the Sessions header, press Right Arrow to reach More Actions, and choose New Workspace..., or run New Workspace... from the Command Palette. In the Workspace editor, open accessibility help{0} for its fields.", '<keybinding:editor.action.accessibilityHelp>'));
+			content.push(localize('sessionsChat.newWorkspace', "To create a workspace, run New Workspace... from the Command Palette. When New Session in the Sessions header is a split button, you can also focus it, press Right Arrow to reach More Actions, and choose New Workspace... there. In the Workspace editor, open accessibility help{0} for its fields.", '<keybinding:editor.action.accessibilityHelp>'));
 		}
 		if (isWeb) {
 			content.push(localize('sessionsChat.repositorySelection', "When choosing a GitHub repository in the browser, search or enter a GitHub URL or owner/repository. Use the arrow keys to navigate results, Enter to select, and Escape to cancel. Sign in to GitHub if prompted."));

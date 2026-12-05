@@ -53,11 +53,11 @@ import { ITestSessionWithChat, testGridPane } from '../../../../../workbench/con
 suite('SessionsChatAccessibilityHelp', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function getHelp(configuration = new TestConfigurationService(), screenReaderOptimized = false, hidden = false, workspacesEnabled = false): string {
+	function getHelp(configuration = new TestConfigurationService(), screenReaderOptimized = false, hidden = false, contextKeys: Readonly<Record<string, boolean>> = {}): string {
 		const instantiation = store.add(new TestInstantiationService());
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		instantiation.stub(IConfigurationService, configuration);
-		stubContextKeyService(instantiation, configuration, undefined, undefined, workspacesEnabled);
+		stubContextKeyService(instantiation, configuration, undefined, undefined, contextKeys);
 		instantiation.stub(IChatEntitlementService, { sentiment: { hidden } });
 		instantiation.stub(IAccessibilityService, { isScreenReaderOptimized: () => screenReaderOptimized });
 		instantiation.stub(ISessionsPartService, new class extends mock<ISessionsPartService>() { }());
@@ -316,7 +316,7 @@ suite('SessionsChatAccessibilityHelp', () => {
 		}, { environmentPicker: true, harnessPicker: true });
 	});
 
-	function stubContextKeyService(instantiationService: TestInstantiationService, configuration: TestConfigurationService, promoteNewChatAction = SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, sideChatsInSidePane = false, workspacesEnabled = false): void {
+	function stubContextKeyService(instantiationService: TestInstantiationService, configuration: TestConfigurationService, promoteNewChatAction = SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, sideChatsInSidePane = false, contextKeys: Readonly<Record<string, boolean>> = {}): void {
 		instantiationService.stub(IChatViewFactory, { newSessionInput: worktreeSuggestionInputPresentation, newSessionPresentation: defaultNewSessionPresentation });
 		instantiationService.stub(ITelemetryService, new TestExperimentTriggerTelemetryService());
 		instantiationService.stub(IAccessibilityService, { isScreenReaderOptimized: () => false });
@@ -325,9 +325,10 @@ suite('SessionsChatAccessibilityHelp', () => {
 		const contextKeyService = store.add(new ContextKeyService(configuration));
 		SessionsListPromoteNewChatActionContext.bindTo(contextKeyService).set(promoteNewChatAction);
 		ChatContextKeys.sideChatsInSidePane.bindTo(contextKeyService).set(sideChatsInSidePane);
-		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
-		SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(true);
-		SessionWorkspacesEnabledContext.bindTo(contextKeyService).set(workspacesEnabled);
+		const keys = { [ChatContextKeys.enabled.key]: true, [SessionWorkspaceEditorAvailableContext.key]: true, ...contextKeys };
+		for (const [key, value] of Object.entries(keys)) {
+			contextKeyService.createKey(key, value);
+		}
 		instantiationService.stub(IContextKeyService, contextKeyService);
 	}
 
@@ -480,23 +481,27 @@ suite('SessionsChatAccessibilityHelp', () => {
 		})));
 	});
 
-	test('describes adding folders, and workspaces only while they are enabled', () => {
-		assert.deepStrictEqual([false, true].map(workspacesEnabled => {
-			const help = getHelp(undefined, undefined, undefined, workspacesEnabled);
+	test('describes adding folders, and workspaces only while they are available', () => {
+		const workspaces = { [SessionWorkspacesEnabledContext.key]: true };
+		assert.deepStrictEqual([
+			{},
+			workspaces,
+			{ ...workspaces, [SessionWorkspaceEditorAvailableContext.key]: false },
+			{ ...workspaces, [ChatContextKeys.enabled.key]: false },
+		].map(contextKeys => {
+			const help = getHelp(undefined, undefined, undefined, contextKeys);
 			return {
 				addFolders: help.includes('choose Folder... to add folders'),
-				defaultFolder: help.includes('The first folder is the default folder, where the session runs.'),
 				workspacesGroup: help.includes('the workspace picker lists your workspaces, named sets of folders, under Workspaces'),
 				worktreeForAllFolders: help.includes('the isolation picker also offers New Worktree for All Folders'),
-				newWorkspace: help.includes('choose New Workspace...'),
+				newWorkspace: help.includes('run New Workspace... from the Command Palette'),
 			};
-		}), [false, true].map(workspacesEnabled => ({
-			addFolders: !isWeb,
-			defaultFolder: !isWeb,
-			workspacesGroup: !isWeb && workspacesEnabled,
-			worktreeForAllFolders: !isWeb && workspacesEnabled,
-			newWorkspace: workspacesEnabled,
-		})));
+		}), [
+			{ addFolders: !isWeb, workspacesGroup: false, worktreeForAllFolders: false, newWorkspace: false },
+			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: true },
+			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
+			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
+		]);
 	});
 
 	test('describes controls according to the effective new-session layout', () => {
