@@ -22,9 +22,11 @@ import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../.
 import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey } from '../../../../../../../platform/agentHost/common/agentHostSchema.js';
 import type { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../../../platform/configuration/common/configurationRegistry.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
+import { Registry } from '../../../../../../../platform/registry/common/platform.js';
 import { InMemoryStorageService, type IStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import type { ICodeEditor } from '../../../../../../../editor/browser/editorBrowser.js';
 import type { ICodeEditorService } from '../../../../../../../editor/browser/services/codeEditorService.js';
@@ -44,13 +46,26 @@ function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestio
 suite('AgentHostNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('the agent host receives `enabled` only when the user set it, so the runtime\'s rollout decides when they did not', () => {
-		const patch = (values: Record<string, IConfigurationValue<unknown>>) => resolveAgentHostConfigurationSyncPatch({ inspect: <T>(key: string) => (values[key] ?? {}) as IConfigurationValue<T> } as IConfigurationService, AgentHostConfigurationSyncTarget.Local);
+	test('registers a hidden, advanced, experimental, default-off setting', () => {
+		const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+		const setting = registry.getExcludedConfigurationProperties()[NextActionPredictionEnabledSettingId];
+		assert.deepStrictEqual({
+			visible: registry.getConfigurationProperties()[NextActionPredictionEnabledSettingId],
+			type: setting.type,
+			default: setting.default,
+			scope: setting.scope,
+			included: setting.included,
+			tags: setting.tags,
+		}, { visible: undefined, type: 'boolean', default: false, scope: ConfigurationScope.APPLICATION, included: false, tags: ['experimental', 'advanced'] });
+	});
+
+	test('mirrors explicit enablement to the agent host', () => {
+		const patch = (values: Record<string, IConfigurationValue<unknown>>) => resolveAgentHostConfigurationSyncPatch({ inspect: <T>(key: string) => (values[key] ?? {}) as IConfigurationValue<T>, getConfigurationData: () => null } as IConfigurationService, AgentHostConfigurationSyncTarget.Local);
 		const unset = patch({});
 		assert.deepStrictEqual(
 			[unset[AgentHostNextActionPredictionEnabledConfigKey], unset[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey], unset[AgentHostNextActionPredictionHarnessApplySteersConfigKey]],
 			[{}, {}, {}]);
-		const enabled = [true, false, null].map(userValue => patch({ [NextActionPredictionEnabledSettingId]: { userValue } })[AgentHostNextActionPredictionEnabledConfigKey]);
+		const enabled = [true, false, null].map(userValue => patch({ [NextActionPredictionEnabledSettingId]: { value: userValue, userValue } })[AgentHostNextActionPredictionEnabledConfigKey]);
 		assert.deepStrictEqual(enabled, [{ value: true }, { value: false }, {}]);
 	});
 

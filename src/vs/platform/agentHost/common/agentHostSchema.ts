@@ -576,10 +576,11 @@ export const AgentHostAutoReplyAnswer = 'The user is not available to answer you
  * the suggestions a client shows, the user's consent to Work IQ, and in autopilot the harness answering the agent's
  * questions and applying its steers.
  *
- * The keys of the session's options hold only what the user set ({@link IAgentHostConfiguredValue}), so a session's
- * options carry no client default and the runtime's rollout decides (CLIENTS.md 3.1).
+ * The keys hold what the user set ({@link IAgentHostConfiguredValue}). Enablement defaults to false even before a
+ * client has mirrored its setting; the remaining options follow the runtime's defaults when unset.
  */
 export const AgentHostNextActionPredictionEnabledConfigKey = 'nextActionPredictionEnabled';
+export const AgentHostNextActionPredictionEnabledDefault = false;
 export const AgentHostNextActionPredictionWorkIqConfigKey = 'nextActionPredictionWorkIq';
 export const AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey = 'nextActionPredictionHarnessAnswerQuestions';
 export const AgentHostNextActionPredictionHarnessApplySteersConfigKey = 'nextActionPredictionHarnessApplySteers';
@@ -1078,7 +1079,7 @@ export const platformRootSchema = createSchema({
 	}),
 	[AgentHostNextActionPredictionEnabledConfigKey]: configuredValueProperty<boolean>(
 		localize('agentHost.config.nextActionPredictionEnabled.title', "Next Action Prediction"),
-		localize('agentHost.config.nextActionPredictionEnabled.description', "When explicitly enabled, Copilot sessions request suggestions and may share drafts and other chat sessions from opted-in clients. When unset, suggestions follow the runtime rollout without sharing this additional data."),
+		localize('agentHost.config.nextActionPredictionEnabled.description', "When explicitly enabled, Copilot sessions request suggestions and may share drafts and other chat sessions from opted-in clients. Disabled by default."),
 		{ type: 'boolean' }),
 	[AgentHostNextActionPredictionWorkIqConfigKey]: configuredValueProperty<boolean>(
 		localize('agentHost.config.nextActionPredictionWorkIq.title', "Next Action Prediction: Work IQ"),
@@ -1359,7 +1360,7 @@ export const platformRootSchema = createSchema({
 
 /**
  * Root config keys the connected client re-pushes on every connect and
- * reconnect, and which gate permission prompts or policy restrictions.
+ * reconnect, and which gate permission prompts, data-sharing consent or policy restrictions.
  *
  * These must NOT be restored from `agent-host-config.json` on startup. Their
  * persisted value is a snapshot of one client's settings, so reviving it would
@@ -1377,6 +1378,7 @@ export const clientOwnedApprovalRootConfigKeys: ReadonlySet<string> = new Set([
 	AgentHostAutoReplyEnabledConfigKey,
 	AgentHostWorkspaceTrustConfigKey,
 	AgentHostAssistedApprovalInstructionsConfigKey,
+	AgentHostNextActionPredictionEnabledConfigKey,
 	AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey,
 	AgentHostNextActionPredictionHarnessApplySteersConfigKey,
 ]);

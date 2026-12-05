@@ -308,6 +308,8 @@ export class ConfigurationModel implements IConfigurationModel {
 
 export interface ConfigurationParseOptions {
 	skipUnregistered?: boolean;
+	/** Registered, hidden properties to include when skipping unregistered settings. */
+	includeExcludedProperties?: Pick<ReadonlySet<string>, 'has'>;
 	scopes?: ConfigurationScope[];
 	skipRestricted?: boolean;
 	include?: string[];
@@ -533,7 +535,7 @@ export class ConfigurationModelParser {
 			return false;
 		}
 
-		if (options.skipUnregistered && !propertySchema) {
+		if (options.skipUnregistered && !propertySchema && !(excludedPropertySchema && options.includeExcludedProperties?.has(key))) {
 			return false;
 		}
 

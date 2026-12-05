@@ -14,25 +14,20 @@ import { ChatSessionAttentionService } from './chatSessionAttentionService.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
 import '../agentSessions/agentHost/agentHostNextActionPredictionActions.js';
-import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../../../../platform/agentHost/common/agentHostSchema.js';
+import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionEnabledDefault, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../../../../platform/agentHost/common/agentHostSchema.js';
 
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'chat',
 	properties: {
 		[NextActionPredictionEnabledSettingId]: {
-			type: ['boolean', 'null'],
-			default: null,
+			type: 'boolean',
+			default: AgentHostNextActionPredictionEnabledDefault,
 			disallowConfigurationDefault: true,
-			enum: [null, true, false],
-			enumItemLabels: [
-				localize('chat.nextActionPrediction.followRollout', "Follow rollout"),
-				localize('chat.nextActionPrediction.on', "On"),
-				localize('chat.nextActionPrediction.off', "Off"),
-			],
-			description: localize('chat.nextActionPrediction.enabled', "Suggest the next message or a correction in Copilot agent sessions. On also shares unsent drafts from participating Copilot chats and transcripts of other chats with the Copilot runtime. Follow rollout lets the runtime decide whether to offer suggestions without sharing this additional data."),
+			description: localize('chat.nextActionPrediction.enabled', "Suggest the next message or a correction in Copilot agent sessions. When enabled, also shares unsent drafts from participating Copilot chats and transcripts of other chats with the Copilot runtime."),
 			scope: ConfigurationScope.APPLICATION,
-			tags: ['experimental'],
+			included: false,
+			tags: ['experimental', 'advanced'],
 			agentHost: { key: AgentHostNextActionPredictionEnabledConfigKey, configuredOnly: true },
 		},
 		[NextActionPredictionNotificationsSettingId]: {

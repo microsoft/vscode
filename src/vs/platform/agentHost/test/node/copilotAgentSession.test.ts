@@ -1730,8 +1730,8 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 				await duringLaunch;
 			}
 			const wrapper = new CopilotSessionWrapper(mockSession as unknown as CopilotSession, options?.canvasRuntimeEnabled ?? true, options?.launchByokConfig ?? {}, imageGenerationEnabled, imageGenerationWatermark, undefined, true, true, options?.sessionTelemetryEnabled ?? true, rootValues[AgentHostMcpSkillsEnabledConfigKey] !== false, rootValues[AgentHostMcpConnectorsEnabledConfigKey] === true, logService);
-			// As the launcher's `options.update` leaves it when the runtime takes what the user set (nothing here).
-			wrapper.launchNextActionPrediction = {};
+			// As the launcher leaves it when the runtime takes the default-off option.
+			wrapper.launchNextActionPrediction = { enabled: false };
 			return wrapper;
 		},
 		resolveByokSessionConfig: async () => options?.resolveByokSessionConfig?.() ?? {},
@@ -20018,7 +20018,7 @@ Use the attached image as context.
 			assert.deepStrictEqual(order, ['taken r 4', 'send ', 'taken s undefined', 'send ', 'send ', 'send ']);
 		});
 
-		test('a Next Action Prediction setting the user resets mid-session is cleared with null, and nothing is written at launch', async () => {
+		test('enabling, disabling and resetting Next Action Prediction updates a live session', async () => {
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const updates: unknown[] = [];
 			const { session } = await createAgentSession(disposables, {
@@ -20035,12 +20035,15 @@ Use the attached image as context.
 			});
 			await timeout(0);
 			const configuration = (session as unknown as { _configurationService: IAgentConfigurationService })._configurationService;
-			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: { value: false }, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: { value: true } });
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: { value: true }, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: { value: true } });
 			await timeout(0);
-			// The runtime keeps an option a patch omits, so a reset must say null for the session to follow the rollout again.
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: { value: false } });
+			await timeout(0);
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: { value: true } });
+			await timeout(0);
 			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: {}, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: {} });
 			await timeout(0);
-			assert.deepStrictEqual(updates, [{ enabled: false, applySteers: true }, { enabled: null, applySteers: null }]);
+			assert.deepStrictEqual(updates, [{ enabled: true, applySteers: true }, { enabled: false }, { enabled: true }, { enabled: false, applySteers: null }]);
 		});
 
 		test('does not flip turns for subagent user messages', async () => {

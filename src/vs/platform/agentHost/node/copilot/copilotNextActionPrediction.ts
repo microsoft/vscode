@@ -14,7 +14,7 @@ import type { ILogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } from '../../common/agent.js';
 import { NextActionPredictionMessageSource, withNextActionPredictionSteer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { MessageKind, type Message } from '../../common/state/sessionState.js';
-import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
+import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionEnabledDefault, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
 import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 
 // Next Action Prediction from the Copilot runtime (CLIENTS.md 6.4): the only place in the agent host that calls
@@ -74,11 +74,11 @@ export type NextActionPredictionOptionConfigKey = typeof nextActionPredictionOpt
 
 /**
  * What a Copilot session the user sees asks of Next Action Prediction on create and resume (CLIENTS.md 3.1): the
- * option's presence says VS Code renders it, and it carries only what the user set, no client default: with `enabled`
- * unset, the runtime's rollout decides. `configured` reads a root key mirrored with `configuredOnly`.
+ * option's presence says VS Code renders it. Enablement defaults to false; the other options carry only what the user
+ * set. `configured` reads a root key mirrored with `configuredOnly`.
  */
 export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => IAgentHostConfiguredValue<unknown> | undefined): NextActionPredictionOptions {
-	const options: NextActionPredictionOptions = {};
+	const options: NextActionPredictionOptions = { enabled: AgentHostNextActionPredictionEnabledDefault };
 	for (const { key, option } of nextActionPredictionOptionSettings) {
 		const value = configured(key)?.value;
 		if (typeof value === 'boolean') {
@@ -91,7 +91,7 @@ export function nextActionPredictionOptions(configured: (key: NextActionPredicti
 /**
  * The `options.update` patch for a change of the user's settings: each option whose setting changed since the host
  * last applied them, with its value, false included, since the runtime merges the patch (an absent field keeps its
- * value). A removed setting is `null`, which clears it so the runtime's rollout decides again. Options that didn't
+ * value). A removed optional setting is `null`, which returns it to the runtime's default; enablement resets to false. Options that didn't
  * change aren't written: another client of the session may have set them (CLIENTS.md 3.1). With nothing applied yet,
  * all of them, as launch asks.
  */

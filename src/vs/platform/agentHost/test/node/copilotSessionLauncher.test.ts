@@ -1179,17 +1179,21 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			}
 		});
 
-		test(`${kind} always asks for Next Action Prediction with options.update once open, and sends \`enabled\` only when the user set it`, async () => {
+		test(`${kind} sends default-off and explicitly configured Next Action Prediction options`, async () => {
 			const sent = [];
-			for (const enabled of [{}, { value: false }]) {
+			for (const enabled of [undefined, {}, { value: false }, { value: true }]) {
 				const fixture = setup(kind);
-				fixture.configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: enabled });
+				if (enabled !== undefined) {
+					fixture.configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: enabled });
+				}
 				const wrapper = store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
 				sent.push({ opened: fixture.captured?.execution, updated: fixture.nextActionPrediction, launched: wrapper.launchNextActionPrediction });
 			}
 			assert.deepStrictEqual(sent, [
-				{ opened: undefined, updated: [{}], launched: {} },
 				{ opened: undefined, updated: [{ enabled: false }], launched: { enabled: false } },
+				{ opened: undefined, updated: [{ enabled: false }], launched: { enabled: false } },
+				{ opened: undefined, updated: [{ enabled: false }], launched: { enabled: false } },
+				{ opened: undefined, updated: [{ enabled: true }], launched: { enabled: true } },
 			]);
 		});
 
@@ -4011,7 +4015,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 
 		const wrapper = await launcher.launch(plan, testRuntime);
 		try {
-			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }, { execution: { nextActionPrediction: {} } }]);
+			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }, { execution: { nextActionPrediction: { enabled: false } } }]);
 		} finally {
 			wrapper.dispose();
 			await launcher.disposeByokProxyHandle();
@@ -4078,7 +4082,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 				assert.deepStrictEqual(updates, [
 					{ permissions: { sandbox: { enabled: false } } },
 					{ inference: { verbosity: 'medium' } },
-					{ execution: { nextActionPrediction: {} } },
+					{ execution: { nextActionPrediction: { enabled: false } } },
 				]);
 			} finally {
 				wrapper.dispose();

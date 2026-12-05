@@ -433,7 +433,7 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 	async whenRemoteConfigurationLoaded(): Promise<void> { }
 
 	isSettingAppliedForAllProfiles(key: string): boolean {
-		const scope = this.configurationRegistry.getConfigurationProperties()[key]?.scope;
+		const scope = (this.configurationRegistry.getConfigurationProperties()[key] ?? this.configurationRegistry.getExcludedConfigurationProperties()[key])?.scope;
 		if (scope && APPLICATION_SCOPES.includes(scope)) {
 			return true;
 		}

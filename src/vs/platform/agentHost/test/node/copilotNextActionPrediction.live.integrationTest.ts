@@ -601,7 +601,7 @@ class LiveHost {
 			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: '' });
 		});
 
-		test('a released session\'s telemetry has the reports; resume passes the option with only what the user set, and VS Code shows and reports what the runtime offers once another client turns NAP on', async () => {
+		test('a released session\'s telemetry has the reports; resume defaults to disabled, and VS Code shows and reports what the runtime offers once another client turns NAP on', async () => {
 			await host.agent.chats.releaseChat(a.chat, a.context);
 			// The released session's telemetry reaches the client: the first sent reply's, its interactions under the same action.
 			const submitted = await until('prediction_submitted', () => host.agent.observer.napTelemetry('prediction_submitted')[0], 60_000,
@@ -622,8 +622,8 @@ class LiveHost {
 			await host.send(a.chat, a.context, 'Now say goodbye in one short sentence. Do not use any tools.');
 			const resumed = host.agent.observer.opened.slice(opened).find(o => o.kind === 'resume');
 			assert.ok(resumed, 'The chat resumed its SDK session');
-			// The option is there, so the runtime knows VS Code renders NAP; with `enabled` unset, its rollout decides.
-			assert.deepStrictEqual(await until('the options VS Code asks for', () => resumed.asked[0], 30_000), {});
+			// The reset returns enablement to VS Code's default, not the runtime's rollout.
+			assert.deepStrictEqual(await until('the options VS Code asks for', () => resumed.asked[0], 30_000), { enabled: false });
 
 			// Another client of the session turns NAP on: VS Code shows what the runtime then offers.
 			const before = host.agent.observer.changes(a.sdkSessionId).reduce((best, c) => isAfter(c, best) ? c : best, { epoch: -1, revision: -1 });

@@ -1425,7 +1425,7 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 	private _loadPersistedPlatformRootConfig(parsed: Record<string, unknown>): Record<string, unknown> {
 		const values: Record<string, unknown> = { ...platformRootSchema.validateOrDefault(parsed, {}) };
 		const policyRestricted = values[AgentHostAutoApprovePolicyRestrictedConfigKey] === true;
-		// Approval and policy values are a snapshot of one client's settings and
+		// Approval, consent and policy values are a snapshot of one client's settings and
 		// are re-pushed on every connect, so restoring them could re-grant an
 		// approval that was tightened while the host was stopped.
 		for (const key of clientOwnedApprovalRootConfigKeys) {

@@ -8736,7 +8736,7 @@ export class CopilotAgentSession extends Disposable {
 		this._nextActionPrediction = undefined;
 		this._markedInputRequests.clear();
 		this._autoAnswerDeadlines.clearAndDisposeAll();
-		// What this launch asked for (what the user set, CLIENTS.md 3.1); a setting changed while it launched, or options the
+		// What this launch asked for (CLIENTS.md 3.1); a setting changed while it launched, or options the
 		// runtime didn't take, are applied below.
 		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction;
 		// A published SDK without the contract has no Next Action Prediction: it stays dormant.

@@ -42,6 +42,7 @@ const CONFIGURED_ONLY_SETTING = 'test.agentHostSync.configuredOnly';
 function createConfigurationService(values: Record<string, IConfigurationValue<unknown>>): IConfigurationService {
 	return {
 		inspect: <T>(key: string) => (values[key] ?? {}) as IConfigurationValue<T>,
+		getConfigurationData: () => null,
 	} as IConfigurationService;
 }
 

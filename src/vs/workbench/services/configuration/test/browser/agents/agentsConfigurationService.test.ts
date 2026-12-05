@@ -11,6 +11,7 @@ import { deepClone } from '../../../../../../base/common/objects.js';
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope, IConfigurationNode, IConfigurationPropertySchema } from '../../../../../../platform/configuration/common/configurationRegistry.js';
 import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
+import { getGlobalConfigurationValue, resolveAgentHostConfigurationSyncValue } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -73,7 +74,10 @@ suite('AgentsConfigurationService', () => {
 	let heldReads: { readonly resource: URI; readonly releases: DeferredPromise<void>[]; readonly onDidHold: Emitter<void> } | undefined;
 	let uriIdentityService: UriIdentityService;
 	let userDataProfileService: IUserDataProfileService;
+	let userDataProfilesService: InMemoryUserDataProfilesService;
 	let workspaceConfigResource: URI;
+	const hiddenApplicationSetting = 'sessionsConfigurationService.hiddenApplicationSetting';
+	const hiddenApplicationConfiguration: IConfigurationNode = { properties: { [hiddenApplicationSetting]: { type: 'boolean', default: false, scope: ConfigurationScope.APPLICATION, included: false, agentHost: { key: 'testHiddenAgentsApplicationSetting' } } } };
 	const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
 	const startupProperties = { ...configurationRegistry.getConfigurationProperties() };
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -198,7 +202,9 @@ suite('AgentsConfigurationService', () => {
 				},
 			}
 		});
+		configurationRegistry.registerConfiguration(hiddenApplicationConfiguration);
 	});
+	suiteTeardown(() => configurationRegistry.deregisterConfigurations([hiddenApplicationConfiguration]));
 
 	setup(async () => {
 		fileReadsBarrier = undefined;
@@ -229,7 +235,7 @@ suite('AgentsConfigurationService', () => {
 
 		const environmentService = TestEnvironmentService;
 		uriIdentityService = disposables.add(new UriIdentityService(fileService));
-		const userDataProfilesService = disposables.add(new InMemoryUserDataProfilesService(environmentService, fileService, uriIdentityService, logService));
+		userDataProfilesService = disposables.add(new InMemoryUserDataProfilesService(environmentService, fileService, uriIdentityService, logService));
 		disposables.add(fileService.registerProvider(Schemas.vscodeUserData, disposables.add(new FileUserDataProvider(ROOT.scheme, fileSystemProvider, Schemas.vscodeUserData, userDataProfilesService, uriIdentityService, logService))));
 		userDataProfileService = disposables.add(new UserDataProfileService(await userDataProfilesService.createProfile(AGENTS_WINDOW_PROFILE_ID, 'Agents')));
 
@@ -332,6 +338,39 @@ suite('AgentsConfigurationService', () => {
 		assert.strictEqual(testObject.getValue('sessionsConfigurationService.machineSetting'), 'defaultValue');
 		assert.strictEqual(testObject.getValue('sessionsConfigurationService.applicationSetting'), 'defaultValue');
 	});
+
+	test('loads and observes hidden application settings in an independent Agents profile', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const defaultSettings = userDataProfilesService.defaultProfile.settingsResource;
+		await fileService.writeFile(defaultSettings, VSBuffer.fromString(JSON.stringify({ [hiddenApplicationSetting]: true })));
+		const profile = await userDataProfilesService.createProfile('independent', 'Independent');
+		await fileService.writeFile(profile.settingsResource, VSBuffer.fromString(JSON.stringify({ [hiddenApplicationSetting]: false })));
+		const profileService = disposables.add(new UserDataProfileService(profile));
+		const service = disposables.add(new AgentsConfigurationService(profileService, workspaceService, uriIdentityService, fileService, new NullPolicyService(), logService, nullConfigurationCache, TestEnvironmentService, { agentsMode: true, userDataProfilesService }));
+		await service.initialize();
+		const syncValue = () => resolveAgentHostConfigurationSyncValue(service, { settingId: hiddenApplicationSetting, sync: { key: 'testHiddenAgentsApplicationSetting', configuredOnly: true } });
+
+		assert.deepStrictEqual({
+			effective: service.getValue(hiddenApplicationSetting),
+			application: service.inspect(hiddenApplicationSetting).applicationValue,
+			global: getGlobalConfigurationValue(service, hiddenApplicationSetting),
+			sync: syncValue(),
+			allProfiles: service.isSettingAppliedForAllProfiles(hiddenApplicationSetting),
+		}, { effective: true, application: true, global: true, sync: { value: true }, allProfiles: true });
+
+		await fileService.writeFile(profile.settingsResource, VSBuffer.fromString(JSON.stringify({ [hiddenApplicationSetting]: true })));
+		await service.reloadConfiguration();
+		let changed = Event.toPromise(Event.filter(service.onDidChangeConfiguration, e => e.affectsConfiguration(hiddenApplicationSetting)));
+		await fileService.writeFile(defaultSettings, VSBuffer.fromString(JSON.stringify({ [hiddenApplicationSetting]: false })));
+		await changed;
+		assert.strictEqual(service.inspect(hiddenApplicationSetting).applicationValue, false);
+		assert.deepStrictEqual(syncValue(), { value: false });
+
+		changed = Event.toPromise(Event.filter(service.onDidChangeConfiguration, e => e.affectsConfiguration(hiddenApplicationSetting)));
+		await fileService.writeFile(defaultSettings, VSBuffer.fromString('{}'));
+		await changed;
+		assert.strictEqual(getGlobalConfigurationValue(service, hiddenApplicationSetting), false);
+		assert.deepStrictEqual(syncValue(), {});
+	}));
 
 	test('user settings override defaults', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		await fileService.writeFile(userDataProfileService.currentProfile.settingsResource, VSBuffer.fromString('{ "sessionsConfigurationService.testSetting": "userValue" }'));

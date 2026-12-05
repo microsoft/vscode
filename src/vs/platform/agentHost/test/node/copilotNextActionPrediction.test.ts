@@ -100,24 +100,24 @@ suite('CopilotNextActionPrediction', () => {
 		});
 	});
 
-	test('create and resume always ask, with only what the user set and no default of the client\'s', () => {
+	test('create and resume default to disabled and honor explicit options', () => {
 		const ask = (values: Partial<Record<NextActionPredictionOptionConfigKey, unknown>>) =>
 			nextActionPredictionOptions(key => values[key] !== undefined ? { value: values[key] } : {});
 
-		// Nothing set: the option is there all the same, so the runtime's rollout decides.
-		assert.deepStrictEqual(ask({}), {});
+		assert.deepStrictEqual(ask({}), { enabled: false });
+		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionEnabledConfigKey]: true }), { enabled: true });
 		assert.deepStrictEqual(ask({
 			[AgentHostNextActionPredictionEnabledConfigKey]: false,
 			[AgentHostNextActionPredictionWorkIqConfigKey]: true,
 		}), { enabled: false, workIq: true });
-		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true, [AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: false }), { applySteers: true, answerQuestions: false });
+		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true, [AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: false }), { enabled: false, applySteers: true, answerQuestions: false });
 	});
 
 	test('a settings change writes each changed option with its value, false included, null for a reset, and nothing else', () => {
 		// The runtime merges the patch: an absent field keeps its value, so turning one off must say so.
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true }, { enabled: false }), { enabled: false });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: false }, { enabled: true, workIq: false, applySteers: false }), { applySteers: false });
-		// A removed setting is null, which clears it so the runtime's rollout decides again.
+		// A removed optional setting is null, which clears it to the runtime's default.
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true }), { workIq: null });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, applySteers: true }, {}), { enabled: null, applySteers: null });
 		// Nothing applied yet: the whole object, an empty one included, since its presence asks for Next Action Prediction.
@@ -194,14 +194,14 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(session.inputs.slice(-2).map(i => [i.inputId, i.length]), [['ahp-draft:a', 0], ['ahp-draft:b', 0]]);
 	});
 
-	test('rollout offers can be shown and reported without sharing other sessions', async () => {
+	test('offers enabled by another client can be shown and reported without sharing other sessions', async () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());
 		const session = new FakeSession();
 		const { bridge, changed, published } = createBridge(session, { shareClientData: false });
 		store.add(hub.register(bridge));
 		bridge.start();
-		// Left to the experiment (no `enabled` set here), which turned it on.
+		// Another client enabled suggestions without granting this client data sharing.
 		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestions: [suggestion('r')] });
 		assert.deepStrictEqual(published.at(-1)?.suggestions.map(s => s.id), ['r']);
 		bridge.report({ suggestionId: 'r', action: 'shown' });
