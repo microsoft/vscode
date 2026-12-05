@@ -17,7 +17,8 @@ import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
 import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, TurnState, type IModelRoutedInfo, type ResponsePart, type Turn } from '../../common/state/sessionState.js';
 import { applyPersistedTurnUsage } from '../../node/chatContributions/persistedTurnUsage/persistedTurnUsageContribution.js';
 import { CopilotModelRouter, decideModelRouterSwitch, ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPickCall, type IModelRouterPicker, type IModelRouterPickRequest } from '../../node/copilot/copilotModelRouter.js';
-import { modelRouterFileModelId, type IModelRouterFile } from '../../node/copilot/copilotModelRouterCatalog.js';
+import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
+import { modelRouterFileModelId } from '../../node/copilot/copilotModelRouterCatalog.js';
 
 function model(id: string, efforts?: string[]): IAgentModelInfo {
 	return {

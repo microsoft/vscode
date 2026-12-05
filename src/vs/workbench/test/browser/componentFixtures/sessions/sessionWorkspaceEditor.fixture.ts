@@ -121,7 +121,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'openColors', '#ff8800'),
 	}),
-	// The name cleared: its error under the field, which says that the workspace keeps its saved name
+	// The name cleared: no error, and Save disabled, as Create is for a new workspace without a name
 	EditEmptyName: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'clearName'),

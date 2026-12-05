@@ -4,17 +4,25 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Event } from '../../../../../base/common/event.js';
+import { joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IBulkEditService } from '../../../../../editor/browser/services/bulkEditService.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileOperationError, FileOperationResult, IFileService } from '../../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NullFilesConfigurationService } from '../../../../test/common/workbenchTestServices.js';
-import { cutFileHandler, incrementFileName, pasteFileHandler } from '../../browser/fileActions.js';
-import { IExplorerService } from '../../browser/files.js';
+import { ExplorerService } from '../../browser/explorerService.js';
+import { cutFileHandler, incrementFileName, NEW_FILE_COMMAND_ID, pasteFileHandler } from '../../browser/fileActions.js';
+import { IExplorerService, IExplorerView } from '../../browser/files.js';
 import { ExplorerItem } from '../../common/explorerModel.js';
 
 suite('Files - Paste', () => {
@@ -46,6 +54,46 @@ suite('Files - Paste', () => {
 		await instantiationService.invokeFunction(pasteFileHandler);
 
 		assert.deepStrictEqual(notification.args, [[error.message]]);
+	});
+});
+
+suite('Files - New File', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a second New File while naming a new file replaces it in the same folder', async () => {
+		const configurationService = new TestConfigurationService({ explorer: { autoReveal: false } });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
+		instantiationService.stub(IHostService, { onDidChangeFocus: Event.None });
+		instantiationService.stub(IBulkEditService, {});
+		instantiationService.stub(IViewsService, { isViewVisible: () => true, openView: async <T>() => ({}) as T });
+		const explorerService = disposables.add(instantiationService.createInstance(ExplorerService));
+		instantiationService.stub(IExplorerService, explorerService);
+		let focus: ExplorerItem[] = [];
+		explorerService.registerView(new class extends mock<IExplorerView>() {
+			override async setEditable(): Promise<void> { }
+			override async refresh(): Promise<void> { }
+			override getContext(): ExplorerItem[] {
+				return focus;
+			}
+		});
+		const root = explorerService.roots[0];
+		const folder = new ExplorerItem(joinPath(root.resource, 'src'), instantiationService.get(IFileService), configurationService, NullFilesConfigurationService, root, true);
+		root.addChild(folder);
+		const newFile = () => instantiationService.invokeFunction(CommandsRegistry.getCommand(NEW_FILE_COMMAND_ID)!.handler);
+
+		focus = [folder];
+		await newFile();
+		const first = explorerService.getEditable()?.stat;
+		// The tree focuses the placeholder while its name is typed
+		focus = [first!];
+		await newFile();
+		const second = explorerService.getEditable()?.stat;
+
+		assert.deepStrictEqual({ replaced: first !== second, parent: second?.parent?.name, children: [...folder.children.values()].map(child => child === second ? 'second' : child.name) }, {
+			replaced: true,
+			parent: 'src',
+			children: ['second'],
+		});
 	});
 });
 

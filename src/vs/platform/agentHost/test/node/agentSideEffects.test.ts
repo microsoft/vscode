@@ -4292,7 +4292,7 @@ suite('AgentSideEffects', () => {
 				});
 			});
 
-			test('shows a chat\'s model decisions as the turns of one read-only chat that each routed turn names, and does not tell the agent', async () => {
+			test('shows a chat\'s model decisions as the turns of one read-only chat that each routed turn names with the turn of its decision, and does not tell the agent', async () => {
 				setupSession();
 				const decision = (id: string) => ({ decider: 'daily', label: 'Daily', outcome: 'Picked quick', turn: { id, message: { text: 'hello', origin: { kind: MessageKind.Tool } }, responseParts: [], usage: undefined, state: TurnState.Complete } satisfies Turn });
 				let asked = 0;
@@ -4311,15 +4311,15 @@ suite('AgentSideEffects', () => {
 
 				const chatState = stateManager.getChatState(defaultChatUri);
 				const named = [...chatState?.turns ?? [], ...(chatState?.activeTurn ? [chatState.activeTurn] : [])]
-					.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [readToolCallMeta(part.toolCall).subagentChatUri] : []));
+					.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [readToolCallMeta(part.toolCall)] : []));
 				const chats = stateManager.getSessionState(sessionUri.toString())?.chats.filter(chat => chat.origin?.kind === ChatOriginKind.Tool) ?? [];
 				assert.deepStrictEqual({
 					chats: chats.map(chat => ({ title: chat.title, parent: chat.origin?.kind === ChatOriginKind.Tool ? chat.origin.chat : undefined, interactivity: chat.interactivity, status: chat.status, turns: stateManager.getChatState(chat.resource)?.turns.map(turn => turn.id) })),
-					named: named.map(chat => chat === chats[0]?.resource),
+					named: named.map(meta => [meta.subagentChatUri === chats[0]?.resource, meta['vscode.subagentChatTurnId']]),
 					toldAgent: agent.clientToolCallCompleteCalls,
 				}, {
-					chats: [{ title: 'Daily routing decisions', parent: defaultChatUri, interactivity: ChatInteractivity.ReadOnly, status: SessionStatus.Idle | SessionStatus.IsRead, turns: ['decision-1', 'decision-2'] }],
-					named: [true, true],
+					chats: [{ title: 'Daily routing decisions', parent: defaultChatUri, interactivity: ChatInteractivity.ReadOnly, status: SessionStatus.Idle | SessionStatus.IsRead, turns: ['modelRouterDecision:turn-1:0', 'modelRouterDecision:turn-2:0'] }],
+					named: [[true, 'modelRouterDecision:turn-1:0'], [true, 'modelRouterDecision:turn-2:0']],
 					toldAgent: [],
 				});
 			});
