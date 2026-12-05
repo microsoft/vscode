@@ -14,7 +14,13 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IMenu, IMenuService } from '../../../../../platform/actions/common/actions.js';
+import { IMenu, IMenuCreateOptions, IMenuService, MenuId, MenuRegistry, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { WorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
+import { timeout } from '../../../../../base/common/async.js';
 import { IActionViewItemFactory, IActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
 import { ActionViewItem } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -460,7 +466,7 @@ suite('Workbench - Titlebar Part', () => {
 		});
 	}
 
-	function createTitlebar(configurationService: TestConfigurationService, partCtor: typeof BrowserTitlebarPart = BrowserTitlebarPart) {
+	function createTitlebar(configurationService: TestConfigurationService, partCtor: typeof BrowserTitlebarPart = BrowserTitlebarPart, configure?: (instantiationService: TestInstantiationService) => void) {
 		const root = document.createElement('div');
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IConfigurationService, configurationService);
@@ -479,6 +485,7 @@ suite('Workbench - Titlebar Part', () => {
 			}
 		}());
 		instantiationService.stubInstance(WindowTitle, { dispose() { } });
+		configure?.(instantiationService);
 		const groups = new class extends mock<IEditorGroupsContainer>() {
 			override onDidChangeEditorPartOptions = Event.None;
 			override partOptions = { editorActionsLocation: EditorActionsLocation.DEFAULT, showTabs: EditorTabsMode.MULTIPLE } as IEditorPartOptions;
@@ -545,6 +552,41 @@ suite('Workbench - Titlebar Part', () => {
 			compactDefaultAgain: compactSupported ? none : classic,
 		});
 	});
+
+	test('updates the layout control as its submenus change, so that their dropdowns do not show entries that are gone', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const layoutsMenu = new MenuId('TestLayoutControlSubmenu');
+		store.add(MenuRegistry.appendMenuItem(MenuId.LayoutControlMenu, { submenu: layoutsMenu, title: 'Layouts', group: 'navigation' }));
+		store.add(MenuRegistry.appendMenuItem(layoutsMenu, { command: { id: 'test.layout.default', title: 'Default' }, order: 1 }));
+		const debugEntry = store.add(MenuRegistry.appendMenuItem(layoutsMenu, { command: { id: 'test.layout.debug', title: 'Debug' }, order: 2 }));
+		const { part } = createTitlebar(new TestConfigurationService({ window: { menuBarVisibility: 'hidden' } }), BrowserTitlebarPart, instantiationService => {
+			// The layout control comes from the menu registry, the other menus of the title bar stay as stubbed
+			instantiationService.stub(IContextKeyService, store.add(new ContextKeyService(instantiationService.get(IConfigurationService))));
+			const menuService = store.add(instantiationService.createInstance(MenuService));
+			const otherMenus = instantiationService.get(IMenuService);
+			instantiationService.stub(IMenuService, new class extends TestMenuService {
+				override createMenu(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuCreateOptions): IMenu {
+					return id === MenuId.LayoutControlMenu ? menuService.createMenu(id, contextKeyService, options) : otherMenus.createMenu(id, contextKeyService, options);
+				}
+			}());
+		});
+		const layouts = () => {
+			const toolBar = Reflect.get(part, 'actionToolBar') as WorkbenchToolBar;
+			const actions = Array.from({ length: toolBar.getItemsLength() }, (_, index) => toolBar.getItemAction(index));
+			const layoutControl = actions.find((action): action is SubmenuItemAction => action instanceof SubmenuItemAction && action.item.submenu === layoutsMenu);
+			return layoutControl?.actions.map(action => action.label);
+		};
+		const initial = layouts();
+
+		// Another window deletes the layout Debug and creates the layout Review, while the title bar keeps its menu, which rebuilds and
+		// reports the change, each after a delay
+		debugEntry.dispose();
+		store.add(MenuRegistry.appendMenuItem(layoutsMenu, { command: { id: 'test.layout.review', title: 'Review' }, order: 3 }));
+		await timeout(200);
+		const changed = layouts();
+		part.dispose();
+
+		assert.deepStrictEqual({ initial, changed }, { initial: ['Default', 'Debug'], changed: ['Default', 'Review'] });
+	}));
 
 	test('does not install a custom menu bar when the platform does not support one', () => {
 		class UnsupportedTitlebarPart extends BrowserTitlebarPart {
