@@ -9,7 +9,8 @@ import { Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ManagedSettingValue } from '../../../../../base/common/policy.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { settingKeyToDisplayFormat, parseQuery, IParsedQuery, sanitizeId, SearchResultModel, SearchResultIdx, ISettingsEditorViewState, SettingsTreeSettingElement, SettingsTreeModel } from '../../browser/settingsTreeModels.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { inspectSetting, settingKeyToDisplayFormat, parseQuery, IParsedQuery, sanitizeId, SearchResultModel, SearchResultIdx, ISettingsEditorViewState, SettingsTreeSettingElement, SettingsTreeModel } from '../../browser/settingsTreeModels.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { ConfigurationTarget, IConfigurationOverrides, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
@@ -1301,6 +1302,40 @@ suite('SettingsTree', () => {
 				'no-special-chars',
 				'single_dot',
 			]
+		);
+	});
+
+	test('inspectSetting passes folder resource when inspecting language overrides', () => {
+		const folderUri = URI.file('/workspace/folderA');
+		const configService = new class extends mock<IWorkbenchConfigurationService>() {
+			override inspect<T>(_key: string, overrides?: IConfigurationOverrides): IConfigurationValue<T> {
+				if (overrides?.overrideIdentifier === 'typescript' && overrides.resource?.toString() === folderUri.toString()) {
+					return {
+						defaultValue: 4 as T,
+						workspaceFolderValue: 2 as T,
+						workspaceFolder: { value: 2 as T, override: 2 as T },
+						overrideIdentifiers: ['typescript'],
+					};
+				}
+				return {
+					defaultValue: 4 as T,
+					overrideIdentifiers: ['typescript'],
+				};
+			}
+		}();
+
+		const result = inspectSetting('editor.tabSize', folderUri, 'typescript', configService);
+		assert.deepStrictEqual(
+			{
+				isConfigured: result.isConfigured,
+				targetSelector: result.targetSelector,
+				workspaceFolderValue: result.inspectedLanguageOverrides.get('typescript')?.workspaceFolderValue,
+			},
+			{
+				isConfigured: true,
+				targetSelector: 'workspaceFolderValue',
+				workspaceFolderValue: 2,
+			}
 		);
 	});
 
