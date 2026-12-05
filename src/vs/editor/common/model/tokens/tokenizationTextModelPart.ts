@@ -23,14 +23,15 @@ import { IModelContentChangedEvent, IModelLanguageChangedEvent, IModelLanguageCo
 import { ITokenizationTextModelPart } from '../../tokenizationTextModelPart.js';
 import { LineTokens } from '../../tokens/lineTokens.js';
 import { SparseMultilineTokens } from '../../tokens/sparseMultilineTokens.js';
-import { SparseTokensStore } from '../../tokens/sparseTokensStore.js';
+import { ISparseTokensStore } from '../../tokens/sparseTokensStore.js';
+import { getEditorCore } from '../editorCore.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { TokenizerSyntaxTokenBackend } from './tokenizerSyntaxTokenBackend.js';
 import { ITreeSitterLibraryService } from '../../services/treeSitter/treeSitterLibraryService.js';
 import { derived, IObservable, ISettableObservable, observableValue } from '../../../../base/common/observable.js';
 
 export class TokenizationTextModelPart extends TextModelPart implements ITokenizationTextModelPart {
-	private readonly _semanticTokens: SparseTokensStore;
+	private readonly _semanticTokens: ISparseTokensStore;
 
 	private readonly _onDidChangeLanguage: Emitter<IModelLanguageChangedEvent>;
 	public readonly onDidChangeLanguage: Event<IModelLanguageChangedEvent>;
@@ -106,7 +107,7 @@ export class TokenizationTextModelPart extends TextModelPart implements ITokeniz
 			hadTokens = true;
 		});
 
-		this._semanticTokens = new SparseTokensStore(this._languageService.languageIdCodec);
+		this._semanticTokens = getEditorCore().createSparseTokensStore(this._languageService.languageIdCodec);
 		this._onDidChangeLanguage = this._register(new Emitter<IModelLanguageChangedEvent>());
 		this.onDidChangeLanguage = this._onDidChangeLanguage.event;
 		this._onDidChangeLanguageConfiguration = this._register(new Emitter<IModelLanguageConfigurationChangedEvent>());

@@ -16,7 +16,8 @@ import { FontTokensUpdate, IModelContentChangedEvent } from '../../textModelEven
 import { BackgroundTokenizationState } from '../../tokenizationTextModelPart.js';
 import { ContiguousMultilineTokens } from '../../tokens/contiguousMultilineTokens.js';
 import { ContiguousMultilineTokensBuilder } from '../../tokens/contiguousMultilineTokensBuilder.js';
-import { ContiguousTokensStore } from '../../tokens/contiguousTokensStore.js';
+import { ContiguousTokensStore, IContiguousTokensStore } from '../../tokens/contiguousTokensStore.js';
+import { getEditorCore } from '../editorCore.js';
 import { LineTokens } from '../../tokens/lineTokens.js';
 import { TextModel } from '../textModel.js';
 import { TokenizerWithStateStoreAndTextModel, DefaultBackgroundTokenizer, TrackingTokenizationStateStore } from '../textModelTokens.js';
@@ -32,7 +33,7 @@ export class TokenizerSyntaxTokenBackend extends AbstractSyntaxTokenBackend {
 	private _defaultBackgroundTokenizer: DefaultBackgroundTokenizer | null = null;
 	private readonly _backgroundTokenizer = this._register(new MutableDisposable<IBackgroundTokenizer>());
 
-	private readonly _tokens = new ContiguousTokensStore(this._languageIdCodec);
+	private _tokens: IContiguousTokensStore = getEditorCore().createContiguousTokensStore(this._languageIdCodec);
 	private _debugBackgroundTokens: ContiguousTokensStore | undefined;
 	private _debugBackgroundStates: TrackingTokenizationStateStore<IState> | undefined;
 

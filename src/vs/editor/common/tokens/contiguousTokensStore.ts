@@ -14,9 +14,22 @@ import { ITextModel } from '../model.js';
 import { ContiguousMultilineTokens } from './contiguousMultilineTokens.js';
 
 /**
+ * A text model's syntax tokens: one packed token array per line.
+ */
+export interface IContiguousTokensStore {
+	readonly hasTokens: boolean;
+	flush(): void;
+	getTokens(topLevelLanguageId: string, lineIndex: number, lineText: string): LineTokens;
+	/** Returns whether the line's tokens changed, if `checkEquality` asks so. */
+	setTokens(topLevelLanguageId: string, lineIndex: number, lineTextLength: number, tokens: Uint32Array | ArrayBuffer | null, checkEquality: boolean): boolean;
+	acceptEdit(range: IRange, eolCount: number, firstLineLength: number): void;
+	setMultilineTokens(tokens: ContiguousMultilineTokens[], textModel: ITextModel): { changes: { fromLineNumber: number; toLineNumber: number }[] };
+}
+
+/**
  * Represents contiguous tokens in a text model.
  */
-export class ContiguousTokensStore {
+export class ContiguousTokensStore implements IContiguousTokensStore {
 	private _lineTokens: (Uint32Array | ArrayBuffer | null)[];
 	private _len: number;
 	private readonly _languageIdCodec: ILanguageIdCodec;

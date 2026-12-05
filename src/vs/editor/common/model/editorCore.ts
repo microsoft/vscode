@@ -1,0 +1,79 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { onUnexpectedError } from '../../../base/common/errors.js';
+import { IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { ILanguageIdCodec } from '../languages.js';
+import { ITextBuffer, ITextBufferBuilder } from '../model.js';
+import { ILineBreaksComputerFactory } from '../modelLineProjectionData.js';
+import { ContiguousTokensStore, IContiguousTokensStore } from '../tokens/contiguousTokensStore.js';
+import { ISparseTokensStore, SparseTokensStore } from '../tokens/sparseTokensStore.js';
+import { DecorationsTrees, IDecorationsTrees } from './decorationsTrees.js';
+import { PieceTreeTextBuffer } from './pieceTreeTextBuffer/pieceTreeTextBuffer.js';
+import { PieceTreeTextBufferBuilder } from './pieceTreeTextBuffer/pieceTreeTextBufferBuilder.js';
+
+/**
+ * The data structures behind text models and view models: VS Code's own, or the
+ * Rust/WASM ones of the optional `@vscode/editor-view` package.
+ */
+export interface IEditorCore {
+	readonly id: string;
+	createTextBufferBuilder(): ITextBufferBuilder;
+	isOwnTextBuffer(textBuffer: ITextBuffer): boolean;
+	createDecorationsTrees(): IDecorationsTrees;
+	createContiguousTokensStore(languageIdCodec: ILanguageIdCodec): IContiguousTokensStore;
+	createSparseTokensStore(languageIdCodec: ILanguageIdCodec): ISparseTokensStore;
+	/** Soft wrapping for monospace text breaking around the given characters; without it, VS Code's own wraps. */
+	createMonospaceLineBreaksComputerFactory?(breakBeforeChars: string, breakAfterChars: string): ILineBreaksComputerFactory;
+}
+
+export const typeScriptEditorCore: IEditorCore = {
+	id: 'typescript',
+	createTextBufferBuilder: () => new PieceTreeTextBufferBuilder(),
+	isOwnTextBuffer: textBuffer => textBuffer instanceof PieceTreeTextBuffer,
+	createDecorationsTrees: () => new DecorationsTrees(),
+	createContiguousTokensStore: languageIdCodec => new ContiguousTokensStore(languageIdCodec),
+	createSparseTokensStore: languageIdCodec => new SparseTokensStore(languageIdCodec),
+};
+
+/**
+ * Holds editor core data structures and moves them to another core when the active one changes.
+ */
+export interface IEditorCoreUser {
+	switchEditorCore(core: IEditorCore): void;
+}
+
+let activeEditorCore: IEditorCore = typeScriptEditorCore;
+const editorCoreUsers = new Set<IEditorCoreUser>();
+
+export function getEditorCore(): IEditorCore {
+	return activeEditorCore;
+}
+
+/**
+ * Make `core` the one new data structures come from, and move every registered user's to it.
+ */
+export function setEditorCore(core: IEditorCore): void {
+	if (core === activeEditorCore) {
+		return;
+	}
+	activeEditorCore = core;
+	for (const user of [...editorCoreUsers]) {
+		try {
+			user.switchEditorCore(core);
+		} catch (err) {
+			onUnexpectedError(err);
+		}
+	}
+}
+
+export function registerEditorCoreUser(user: IEditorCoreUser): IDisposable {
+	editorCoreUsers.add(user);
+	return toDisposable(() => editorCoreUsers.delete(user));
+}
+
+export function createTextBufferBuilder(): ITextBufferBuilder {
+	return activeEditorCore.createTextBufferBuilder();
+}

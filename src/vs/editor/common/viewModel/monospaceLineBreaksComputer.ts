@@ -11,6 +11,7 @@ import { FontInfo } from '../config/fontInfo.js';
 import { FixedWidthInjectedTextRange, LineInjectedText } from '../textModelEvents.js';
 import { InjectedTextOptions } from '../model.js';
 import { ILineBreaksComputerFactory, ILineBreaksComputer, ModelLineProjectionData, ILineBreaksComputerContext } from '../modelLineProjectionData.js';
+import { getEditorCore, IEditorCore } from '../model/editorCore.js';
 
 export class MonospaceLineBreaksComputerFactory implements ILineBreaksComputerFactory {
 	public static create(options: IComputedEditorOptions): MonospaceLineBreaksComputerFactory {
@@ -21,12 +22,20 @@ export class MonospaceLineBreaksComputerFactory implements ILineBreaksComputerFa
 	}
 
 	private readonly classifier: WrappingCharacterClassifier;
+	private _coreFactory: { readonly core: IEditorCore; readonly factory: ILineBreaksComputerFactory } | undefined;
 
-	constructor(breakBeforeChars: string, breakAfterChars: string) {
-		this.classifier = new WrappingCharacterClassifier(breakBeforeChars, breakAfterChars);
+	constructor(
+		private readonly _breakBeforeChars: string,
+		private readonly _breakAfterChars: string,
+	) {
+		this.classifier = new WrappingCharacterClassifier(_breakBeforeChars, _breakAfterChars);
 	}
 
 	public createLineBreaksComputer(context: ILineBreaksComputerContext, fontInfo: FontInfo, tabSize: number, wrappingColumn: number, wrappingIndent: WrappingIndent, wordBreak: 'normal' | 'keepAll', wrapOnEscapedLineFeeds: boolean, useTwoCellFullwidthCharacters: boolean): ILineBreaksComputer {
+		const coreFactory = this._getCoreFactory();
+		if (coreFactory) {
+			return coreFactory.createLineBreaksComputer(context, fontInfo, tabSize, wrappingColumn, wrappingIndent, wordBreak, wrapOnEscapedLineFeeds, useTwoCellFullwidthCharacters);
+		}
 		const lineNumbers: number[] = [];
 		const previousBreakingData: (ModelLineProjectionData | null)[] = [];
 		return {
@@ -54,6 +63,18 @@ export class MonospaceLineBreaksComputerFactory implements ILineBreaksComputerFa
 				return result;
 			}
 		};
+	}
+
+	/** The active editor core's own computer for this factory's characters, if it has one. */
+	private _getCoreFactory(): ILineBreaksComputerFactory | undefined {
+		const core = getEditorCore();
+		if (!core.createMonospaceLineBreaksComputerFactory) {
+			return undefined;
+		}
+		if (this._coreFactory?.core !== core) {
+			this._coreFactory = { core, factory: core.createMonospaceLineBreaksComputerFactory(this._breakBeforeChars, this._breakAfterChars) };
+		}
+		return this._coreFactory.factory;
 	}
 }
 

@@ -12,6 +12,7 @@ import { PieceTreeBase, StringBuffer } from './pieceTreeBase.js';
 import { countEOL, StringEOL } from '../../core/misc/eolCounter.js';
 import { TextChange } from '../../core/textChange.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { textBuffersEqual } from '../textBufferEquality.js';
 
 export interface IValidatedEditOperation {
 	sortIndex: number;
@@ -53,7 +54,7 @@ export class PieceTreeTextBuffer extends Disposable implements ITextBuffer {
 	// #region TextBuffer
 	public equals(other: ITextBuffer): boolean {
 		if (!(other instanceof PieceTreeTextBuffer)) {
-			return false;
+			return textBuffersEqual(this, other);
 		}
 		if (this._BOM !== other._BOM) {
 			return false;
