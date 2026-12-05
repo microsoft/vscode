@@ -26,7 +26,7 @@ import { IContextKey, IContextKeyService } from '../../../../../platform/context
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { scrollbarShadow } from '../../../../../platform/theme/common/colorRegistry.js';
-import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { IColorTheme, IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -91,6 +91,19 @@ import { AGENT_SESSIONS_RESPONSE_SELECTION_MENU_SETTING } from '../../common/cha
 const SESSION_CHAT_RESPONSE_INTERNAL_HORIZONTAL_PADDING = 12;
 // 14px icon + 6px padding + 4px gap + breathing room. The percentage label expands over the editor on hover.
 export const EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE = 28;
+
+/** Set on a session chat whose session view background is translucent; `chatView.css` then keeps its transcript rows transparent. */
+export const TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS = 'translucent-session-view-background';
+
+/**
+ * Whether the session view background of the given state is translucent. The session view already paints it behind the
+ * transcript, so painting it again on the transcript rows would change the color, and a translucent color cannot give
+ * the rows the opaque background that subpixel antialiased text needs anyway.
+ */
+export function hasTranslucentSessionViewBackground(theme: IColorTheme, active: boolean): boolean {
+	const background = theme.getColor(active ? activeSessionViewBackground : inactiveSessionViewBackground);
+	return !!background && !background.isOpaque();
+}
 
 /**
  * Returns the total horizontal space the renderer must reserve for Sessions chat items.
@@ -573,6 +586,10 @@ export class ChatView extends AbstractChatView {
 		}));
 		this._widget.setMaximumWidth(AGENTS_CENTERED_CONTENT_MAX_WIDTH);
 		this._widget.render(this._widgetContainer, undefined, this._isActiveObs);
+		const colorTheme = observableFromEvent(this, this.themeService.onDidColorThemeChange, () => this.themeService.getColorTheme());
+		this._register(autorun(reader => {
+			this.element.classList.toggle(TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS, hasTranslucentSessionViewBackground(colorTheme.read(reader), this._isActiveObs.read(reader)));
+		}));
 		const updateExperimentalComposerLayout = () => {
 			const enabled = !isPhoneLayout(this.layoutService);
 			usesExperimentalComposerLayout.set(enabled);
