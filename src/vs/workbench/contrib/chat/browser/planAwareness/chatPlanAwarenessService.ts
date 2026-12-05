@@ -20,15 +20,17 @@ import { createDecorator } from '../../../../../platform/instantiation/common/in
 import { observableConfigValue, observableContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { logSettingKeyExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { ViewContainerLocation, IViewDescriptorService } from '../../../../common/views.js';
 import { ChatEntitlement, getChatPlanName, IChatEntitlementService, isProUser } from '../../../../services/chat/common/chatEntitlementService.js';
+import { IExperimentalSettingsService } from '../../../../services/configuration/common/experimentalSettings.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../services/layout/browser/layoutService.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { convertLegacyChatSessionTiming, IChatDetail, IChatService } from '../../common/chatService/chatService.js';
 import { ChatModeKind } from '../../common/constants.js';
 import { COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../common/languageModels.js';
-import { addRecentChatRequests, canShowPlanNudge, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanFacts, getSeenPlanNudges, IPlanFact, IPlanNudgeState, IPlanSummary, isPlanNudgeBudgetUsed, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowPlanSuggestions } from '../../common/planAwareness/chatPlanAwareness.js';
+import { addRecentChatRequests, canShowPlanNudge, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanFacts, getSeenPlanNudges, IPlanFact, IPlanNudgeState, IPlanSummary, isPlanNudgeBudgetUsed, isPlanSuggestionsTarget, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parsePlanSuggestionKinds, parseRecentChatRequests, PLAN_SUGGESTION_IDS, PLAN_SUGGESTION_KINDS_SETTING_ID, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowPlanSuggestions } from '../../common/planAwareness/chatPlanAwareness.js';
 import { ACTION_ID_NEW_CHAT, CHAT_OPEN_ACTION_ID, IChatViewOpenOptions } from '../actions/chatActions.js';
 import { AgentSessionProviders, AgentSessionTarget } from '../agentSessions/agentSessions.js';
 import { SessionTypeAvailability } from '../agentSessions/sessionTypeAvailability.js';
@@ -47,7 +49,7 @@ export const FOCUS_PLAN_MOMENT_COMMAND_ID = 'workbench.action.chat.planAwareness
 
 
 export namespace ChatPlanAwarenessContextKeys {
-	export const targeted = new RawContextKey<boolean>('chatPlanAwarenessTargeted', false, { type: 'boolean', description: localize('chatPlanAwarenessTargeted', "True when Copilot plan suggestions may show to the user.") });
+	export const searchFallback = new RawContextKey<boolean>('chatPlanAwarenessSearchFallback', false, { type: 'boolean', description: localize('chatPlanAwarenessSearchFallback', "True when Search and Quick Open offer to ask Copilot when they find nothing.") });
 	export const momentVisible = new RawContextKey<boolean>('chatPlanMomentVisible', false, { type: 'boolean', description: localize('chatPlanMomentVisible', "True when a Copilot plan suggestion card is shown.") });
 	export const momentFocused = new RawContextKey<boolean>('chatPlanMomentFocused', false, { type: 'boolean', description: localize('chatPlanMomentFocused', "True when the Copilot plan suggestion card has focus.") });
 }
@@ -117,6 +119,13 @@ export interface IChatPlanAwarenessService {
 	readonly plan: IObservable<IPlanSummary | undefined>;
 
 	/**
+	 * The plan of a user that plan suggestions apply to, whatever the settings
+	 * say: the user is known to have not used Copilot recently. Otherwise `undefined`.
+	 * For experiment triggers, which every arm logs alike.
+	 */
+	readonly targeted: IObservable<IPlanSummary | undefined>;
+
+	/**
 	 * The plan of a user that plan suggestions apply to: suggestions are enabled
 	 * and the user is known to have not used Copilot recently. Otherwise `undefined`.
 	 */
@@ -140,10 +149,11 @@ export interface IChatPlanAwarenessService {
 	readonly developerMode: IObservable<ReadonlySet<PlanNudgeId>>;
 
 	/**
-	 * Whether any suggestion outside of Chat may show: suggestions apply to the user
-	 * and they have not seen enough different ones yet, or developer mode shows one.
+	 * Whether Search and Quick Open offer to ask Copilot when they find nothing:
+	 * suggestions apply to the user, the search fallback is turned on and they have
+	 * not seen enough different suggestions yet, or developer mode shows one.
 	 */
-	readonly active: IObservable<boolean>;
+	readonly searchFallback: IObservable<boolean>;
 
 	/**
 	 * The moment offered by the card, if any.
@@ -151,6 +161,17 @@ export interface IChatPlanAwarenessService {
 	readonly moment: IObservable<IPlanMoment | undefined>;
 
 	isDeveloperMode(id: PlanNudgeId): boolean;
+	/**
+	 * Whether `chat.planAwareness.suggestions` leaves a suggestion turned on.
+	 * Suggestions that it doesn't control are always on.
+	 */
+	isTurnedOn(id: PlanNudgeId, reader?: IReader): boolean;
+	/**
+	 * Logs the experiment trigger of a suggestion whose moment came, for a user
+	 * that suggestions apply to, whatever the settings say, so every experiment arm
+	 * logs it alike.
+	 */
+	logMomentTrigger(id: PlanNudgeId): void;
 	/**
 	 * Whether a suggestion may show now.
 	 * @param reader Re-evaluates when the plan, developer mode or the suggestions
@@ -278,9 +299,11 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 	readonly openedFromSuggestion: IObservable<boolean> = this._openedFromSuggestion;
 	readonly moment: IObservable<IPlanMoment | undefined> = this._moment;
 	readonly developerMode: IObservable<ReadonlySet<PlanNudgeId>>;
-	readonly active: IObservable<boolean>;
+	readonly searchFallback: IObservable<boolean>;
+	private readonly suggestionKinds: IObservable<ReadonlySet<PlanNudgeId>>;
 
 	readonly plan: IObservable<IPlanSummary | undefined>;
+	readonly targeted: IObservable<IPlanSummary | undefined>;
 	readonly summary: IObservable<IPlanSummary | undefined>;
 
 	private readonly momentExpiry = this._register(new MutableDisposable());
@@ -304,6 +327,7 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 		@IProductService private readonly productService: IProductService,
 		@IViewDescriptorService private readonly viewDescriptorService: IViewDescriptorService,
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
+		@IExperimentalSettingsService experimentalSettingsService: IExperimentalSettingsService,
 	) {
 		super();
 
@@ -326,9 +350,13 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 		}));
 
 		this.momentVisibleContext = ChatPlanAwarenessContextKeys.momentVisible.bindTo(contextKeyService);
-		const targetedContext = ChatPlanAwarenessContextKeys.targeted.bindTo(contextKeyService);
+		const searchFallbackContext = ChatPlanAwarenessContextKeys.searchFallback.bindTo(contextKeyService);
 
 		const enabled = observableConfigValue<boolean>(PLAN_SUGGESTIONS_SETTING_ID, false, configurationService);
+		// Experiments assign each key separately, and only the keys that are requested
+		experimentalSettingsService.requestKeys(PLAN_SUGGESTION_KINDS_SETTING_ID, PLAN_SUGGESTION_IDS);
+		const suggestionKindsValue = observableConfigValue<unknown>(PLAN_SUGGESTION_KINDS_SETTING_ID, undefined, configurationService);
+		this.suggestionKinds = derived(this, reader => parsePlanSuggestionKinds(suggestionKindsValue.read(reader)));
 		const developerModeValue = observableConfigValue<unknown>(ChatPlanAwarenessDeveloperModeSettingId, undefined, configurationService);
 		this.developerMode = derived(this, reader => parsePlanNudgeDeveloperMode(developerModeValue.read(reader)));
 		const harnessesChanged = observableSignalFromEvent(this, Event.any<unknown>(
@@ -393,6 +421,11 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 			} satisfies IPlanSummary;
 		});
 
+		this.targeted = derived(this, reader => {
+			const plan = this.plan.read(reader);
+			return plan && isPlanSuggestionsTarget(this._recentChatRequests.read(reader), Date.now()) ? plan : undefined;
+		});
+
 		this.summary = derived(this, reader => {
 			const plan = this.plan.read(reader);
 			return plan && shouldShowPlanSuggestions({
@@ -402,13 +435,14 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 			}, this.telemetryService) ? plan : undefined;
 		});
 
-		this.active = derived(this, reader => {
+		this.searchFallback = derived(this, reader => {
 			if (!this.plan.read(reader)) {
 				return false;
 			}
-			return this.developerMode.read(reader).size > 0 || (!!this.summary.read(reader) && !isPlanNudgeBudgetUsed(this._state.read(reader)));
+			return this.developerMode.read(reader).size > 0
+				|| (!!this.summary.read(reader) && this.isTurnedOn(PlanNudgeId.SearchFallback, reader) && !isPlanNudgeBudgetUsed(this._state.read(reader)));
 		});
-		this._register(autorun(reader => targetedContext.set(this.active.read(reader))));
+		this._register(autorun(reader => searchFallbackContext.set(this.searchFallback.read(reader))));
 
 		// A moment is withdrawn when suggestions stop applying. It reads the summary in every experiment arm, which logs its trigger.
 		this._register(autorun(reader => {
@@ -519,11 +553,22 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 		return this.developerMode.get().has(id);
 	}
 
+	isTurnedOn(id: PlanNudgeId, reader?: IReader): boolean {
+		return !PLAN_SUGGESTION_IDS.includes(id) || this.suggestionKinds.read(reader).has(id);
+	}
+
+	logMomentTrigger(id: PlanNudgeId): void {
+		if (this.targeted.get()) {
+			logSettingKeyExperimentTrigger(this.telemetryService, PLAN_SUGGESTION_KINDS_SETTING_ID, id);
+		}
+	}
+
 	canShow(id: PlanNudgeId, surface: PlanNudgeSurface, reader?: IReader): boolean {
 		if (!this.plan.read(reader)) {
 			return false;
 		}
-		return this.developerMode.read(reader).has(id) || (!!this.summary.read(reader) && canShowPlanNudge(this._state.read(reader), id, surface, Date.now()));
+		return this.developerMode.read(reader).has(id)
+			|| (!!this.summary.read(reader) && this.isTurnedOn(id, reader) && canShowPlanNudge(this._state.read(reader), id, surface, Date.now()));
 	}
 
 	isWithinLimits(id: PlanNudgeId, surface: PlanNudgeSurface): boolean {
@@ -592,7 +637,7 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 		const preview = !!force || this.isDeveloperMode(moment.id);
 		if (!preview) {
 			const limits = moment.urgent ? { ...DEFAULT_PLAN_NUDGE_LIMITS, momentIntervalMs: 0 } : DEFAULT_PLAN_NUDGE_LIMITS;
-			if (!this.summary.get() || !canShowPlanNudge(this._state.get(), moment.id, PlanNudgeSurface.Moment, Date.now(), limits)) {
+			if (!this.summary.get() || !this.isTurnedOn(moment.id) || !canShowPlanNudge(this._state.get(), moment.id, PlanNudgeSurface.Moment, Date.now(), limits)) {
 				return false;
 			}
 		}
