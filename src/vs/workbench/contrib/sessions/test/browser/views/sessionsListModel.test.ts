@@ -19,12 +19,13 @@ import { ISessionGroup, SessionGroupTree } from '../../../browser/sessionGroupsS
 import { isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore, SessionListItem, SessionsGrouping, SessionsSorting } from '../../../browser/views/sessionsListCommon.js';
 import { GROUPS_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
 import { SessionsListFilters } from '../../../browser/views/sessionsListFilters.js';
-import { buildSessionsListModel, computeRenderValidUntil, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, FOUR_DAYS_MS, ISessionsListModelGroups, ISessionsListModelInput, SCOPE_EMPTY_PLACEHOLDER_ID } from '../../../browser/views/sessionsListModel.js';
+import { buildSessionsListModel, computeRenderValidUntil, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, FOUR_DAYS_MS, getSessionListItemId, ISessionsListModelGroups, ISessionsListModelInput, SCOPE_EMPTY_PLACEHOLDER_ID } from '../../../browser/views/sessionsListModel.js';
 import { IInboxSessionAttention, InboxNotificationPriority, InboxTab } from '../../../common/sessionAttentionService.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../common/sessionComparison.js';
 import { InboxPriorityOrder } from '../../../common/sessionConfig.js';
 import { SessionInboxSection } from '../../../common/sessionInbox.js';
 import { IRecentSessionWorkspace } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { EDIT_INBOX_PRIORITIES_COMMAND_ID, HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID } from '../../../common/sessionInboxDecisions.js';
 
 suite('Sessions - SessionsListModel', () => {
 
@@ -208,6 +209,27 @@ suite('Sessions - SessionsListModel', () => {
 			return { other: true };
 		});
 	}
+
+	test('starts Inbox with the priorities hint, which runs its command and can be hidden', () => {
+		const ready = createSession('r1', { status: SessionStatus.NeedsInput, updatedAt: NOW - 500 });
+		const build = (inboxPrioritiesHint: boolean) => buildSessionsListModel(createInput({ grouping: SessionsGrouping.Inbox, sessions: [ready], inboxPrioritiesHint })).children;
+		const hint = [...build(true)[0].children ?? []][0].element;
+		assert.deepStrictEqual({
+			withHint: describeNodes(build(true))[0],
+			withoutHint: describeNodes(build(false))[0],
+			commands: isSessionPlaceholder(hint) ? [hint.command, hint.dismissCommand?.id] : undefined,
+		}, {
+			withHint: { section: SessionInboxSection.ReadyForYou, children: [{ placeholder: SessionInboxSection.ReadyForYou }, { session: 'r1' }] },
+			withoutHint: { section: SessionInboxSection.ReadyForYou, children: [{ session: 'r1' }] },
+			commands: [EDIT_INBOX_PRIORITIES_COMMAND_ID, HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID],
+		});
+	});
+
+	test('the priorities hint in an empty Inbox has its own identity, apart from the empty state', () => {
+		const section = buildSessionsListModel(createInput({ grouping: SessionsGrouping.Inbox, sessions: [], inboxPrioritiesHint: true })).children[0];
+		const ids = [...section.children ?? []].map(child => getSessionListItemId(child.element));
+		assert.deepStrictEqual({ rows: ids.length, unique: new Set(ids).size }, { rows: 2, unique: 2 });
+	});
 
 	test('caps older workspace sections into "+N more" and populates snapshot metadata without DOM', () => {
 		const recentA = createSession('a1', { workspaceLabel: 'Alpha', updatedAt: NOW - 10_000 });

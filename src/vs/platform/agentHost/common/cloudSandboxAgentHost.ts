@@ -24,12 +24,8 @@ import { isRetryableMissionControlError, MissionControlErrorMetadata } from '../
 import { CLOUD_SANDBOX_TASK_SCHEME } from './agentHostSessionType.js';
 export { CLOUD_SANDBOX_TASK_SCHEME } from './agentHostSessionType.js';
 
-/** Configuration key gating the cloud-sandbox connection path. Disabled by default. */
-export const CloudSandboxEnabledSettingId = 'chat.agentHost.cloudSandbox.enabled';
-
 export const CloudSandboxAutoConnectOnOpenSettingId = 'chat.agentHost.cloudSandbox.autoConnectOnOpen';
 
-export const CloudSandboxEarlyPreparationSettingId = 'chat.agentHost.cloudSandbox.earlyPreparation';
 export const CloudSandboxSessionFeedEnabledSettingId = 'chat.agentHost.cloudSandbox.sessionFeed.enabled';
 
 /**
@@ -43,8 +39,7 @@ export const CloudSandboxPortForwardingEnabledSettingId = 'chat.agentHost.cloudS
  * remote-agent-host relay, so it needs that setting too.
  */
 export function isCloudSandboxEnabled(configurationService: IConfigurationService): boolean {
-	return configurationService.getValue<boolean>(CloudSandboxEnabledSettingId) === true
-		&& configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId) === true;
+	return configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId) === true;
 }
 
 /** Prefix for the synthesized display address of a cloud sandbox connection. */
