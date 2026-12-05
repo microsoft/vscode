@@ -82,8 +82,12 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 	private _packageDiffComputerFailed = false;
 
 	constructor(
-		private readonly _foreignModule: unknown | null = null
+		private _foreignModule: unknown | null = null
 	) { }
+
+	public setForeignModule(foreignModule: unknown): void {
+		this._foreignModule = foreignModule;
+	}
 
 	dispose(): void {
 	}
