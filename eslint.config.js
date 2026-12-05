@@ -2548,7 +2548,6 @@ export default [
 		ignores: [
 			// Existing violations; remove entries as they are fixed
 			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentCustomizationItemProvider.ts',
-			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostChatContribution.ts',
 			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostClientCustomizationsService.ts',
 			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.ts',
 			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostMcpServerMigrationProvider.ts',
