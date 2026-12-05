@@ -61,13 +61,15 @@ suite('AgentHostNextActionPrediction', () => {
 	});
 
 	test('mirrors explicit enablement to the agent host, and leaves an unset one to the other windows on connect', () => {
-		const patch = (values: Record<string, IConfigurationValue<unknown>>) => resolveAgentHostConfigurationSyncPatch({ inspect: <T>(key: string) => (values[key] ?? {}) as IConfigurationValue<T>, getConfigurationData: () => null } as IConfigurationService, AgentHostConfigurationSyncTarget.Local);
+		const patch = (values: Record<string, IConfigurationValue<unknown>>) => resolveAgentHostConfigurationSyncPatch({ inspect: <T>(key: string) => (values[key] ?? {}) as IConfigurationValue<T>, getValue: (key: string) => values[key]?.value, getConfigurationData: () => null } as IConfigurationService, AgentHostConfigurationSyncTarget.Local);
+		const keys = [AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey];
 		const unset = patch({});
-		assert.deepStrictEqual(
-			[AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey].map(key => Object.hasOwn(unset, key)),
-			[false, false, false]);
+		assert.deepStrictEqual(keys.map(key => Object.hasOwn(unset, key)), [false, false, false]);
 		const enabled = [true, false, null].map(userValue => patch({ [NextActionPredictionEnabledSettingId]: { value: userValue, userValue } })[AgentHostNextActionPredictionEnabledConfigKey]);
 		assert.deepStrictEqual(enabled, [{ value: true }, { value: false }, undefined]);
+		// With AI features disabled the host sees NAP off: no suggestions, and the harness neither answers nor applies.
+		const aiDisabled = patch({ [ChatAIDisabledSettingId]: { value: true }, [NextActionPredictionEnabledSettingId]: { value: true, userValue: true } });
+		assert.deepStrictEqual(keys.map(key => aiDisabled[key]), [{ value: false }, { value: false }, { value: false }]);
 	});
 
 	suite('snapshot → nap-seams shapes', () => {

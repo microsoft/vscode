@@ -28,7 +28,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			scope: ConfigurationScope.APPLICATION,
 			included: false,
 			tags: ['experimental', 'advanced'],
-			agentHost: { key: AgentHostNextActionPredictionEnabledConfigKey, configuredOnly: true },
+			agentHost: { key: AgentHostNextActionPredictionEnabledConfigKey, configuredOnly: true, offWhenAIFeaturesDisabled: true },
 		},
 		[NextActionPredictionNotificationsSettingId]: {
 			type: 'boolean',
@@ -51,7 +51,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
-			agentHost: { key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, configuredOnly: true },
+			agentHost: { key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, configuredOnly: true, offWhenAIFeaturesDisabled: true },
 		},
 		[NextActionPredictionHarnessApplySteersSettingId]: {
 			type: 'boolean',
@@ -59,7 +59,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
-			agentHost: { key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, configuredOnly: true },
+			agentHost: { key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, configuredOnly: true, offWhenAIFeaturesDisabled: true },
 		},
 	},
 });

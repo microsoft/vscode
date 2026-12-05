@@ -213,7 +213,10 @@ suite('CopilotNextActionPrediction', () => {
 		await hub.reportSessions(CHAT, 'w', listed('allowed'));
 		bridge.setShareClientData(false);
 		await hub.reportSessions(CHAT, 'w', listed('after'));
-		assert.deepStrictEqual({ reports: session.reports.length, sessions: session.sessions }, { reports: 1, sessions: [listed('allowed')] });
+		bridge.setShareClientData(true);
+		bridge.setShareClientData(false);
+		// Revoking sharing has the runtime forget the sessions it was told of, once.
+		assert.deepStrictEqual({ reports: session.reports.length, sessions: session.sessions }, { reports: 1, sessions: [listed('allowed'), { sessions: [] }] });
 	});
 
 	test('revoking sharing clears existing text without waiting for the SDK option write to succeed', async () => {

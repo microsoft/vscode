@@ -228,6 +228,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _presence = new Map<string, IPresenceEntry>();
 	private readonly _inputs = new Map<string, ITrackedInput>();
 	private _lastVersion = 0;
+	/** Whether the runtime holds other sessions from `reportSessions`, which it keeps until it gets a new list. */
+	private _reportedSessions = false;
 
 	private readonly _onDidChange = this._register(new Emitter<IAgentNextActionPredictionChange>());
 	readonly onDidChange: Event<IAgentNextActionPredictionChange> = this._onDidChange.event;
@@ -281,6 +283,11 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (!enabled) {
 			for (const { clientId, box } of this._inputs.values()) {
 				this._sendInput(clientId, box, '', false);
+			}
+			if (this._reportedSessions) {
+				this._reportedSessions = false;
+				void this._session.rpc.nextActionPrediction.reportSessions({ sessions: [] })
+					.catch(error => this._logService.trace('[NAP] reportSessions dropped', error));
 			}
 		}
 		this._publish(undefined);
@@ -594,6 +601,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	/** The user's sessions the runtime doesn't run, which it keeps in memory, replacing the last list (CLIENTS.md 3.19). */
 	async reportSessions(request: IAgentHostNextActionPredictionSessionsRequest): Promise<void> {
 		if (this.served) {
+			this._reportedSessions = request.sessions.length > 0;
 			await this._session.rpc.nextActionPrediction.reportSessions({ sessions: request.sessions });
 		}
 	}

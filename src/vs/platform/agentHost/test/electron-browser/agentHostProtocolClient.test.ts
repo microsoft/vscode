@@ -57,6 +57,7 @@ import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.
 import { chatReducer } from '../../common/state/sessionReducers.js';
 import { AuthenticateTargetKind, ClientProtocolError, ProtocolError, type AhpServerNotification, type JsonRpcNotification, type JsonRpcRequest, type JsonRpcResponse, type ProtocolMessage, type IStateSnapshot, isMcpServerAuthenticateTarget } from '../../common/state/sessionProtocol.js';
 import { hasKey } from '../../../../base/common/types.js';
+import { ChatAIDisabledSettingId } from '../../../chat/common/chatSettings.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createSessionState, CustomizationType, MessageAttachmentKind, MessageKind, PendingMessageKind, readSessionExternal, readSessionWorkspaceless, ROOT_STATE_URI, SessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, TurnState, customizationId, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChatState, type Message, type SessionState } from '../../common/state/sessionState.js';
 import { AgentHostTransportFailureReason, NonReconnectableTransportError, parseProtocolMessage, type IClientTransport, type IProtocolTransport, type ITransportCloseDetails } from '../../common/state/sessionTransport.js';
@@ -92,6 +93,8 @@ const SYNC_AMBIENT_SETTING = 'test.agentHostProtocolClient.syncAmbient';
 const SYNC_AMBIENT_CONFIG_KEY = 'testSyncAmbient';
 const SYNC_CONFIGURED_ONLY_SETTING = 'test.agentHostProtocolClient.syncConfiguredOnly';
 const SYNC_CONFIGURED_ONLY_CONFIG_KEY = 'testSyncConfiguredOnly';
+const SYNC_AI_SETTING = 'test.agentHostProtocolClient.syncAI';
+const SYNC_AI_CONFIG_KEY = 'testSyncAI';
 
 const syncTestConfigurationNode = {
 	id: 'testAgentHostProtocolClientSync',
@@ -123,6 +126,11 @@ const syncTestConfigurationNode = {
 			type: 'boolean' as const,
 			default: false,
 			agentHost: { key: SYNC_CONFIGURED_ONLY_CONFIG_KEY, configuredOnly: true },
+		},
+		[SYNC_AI_SETTING]: {
+			type: 'boolean' as const,
+			default: false,
+			agentHost: { key: SYNC_AI_CONFIG_KEY, configuredOnly: true, offWhenAIFeaturesDisabled: true },
 		},
 	},
 };
@@ -4129,6 +4137,22 @@ suite('AgentHostProtocolClient', () => {
 		}
 
 		assert.deepStrictEqual({ onConnect, changes }, { onConnect: undefined, changes: [{ value: true }, {}] });
+	});
+
+	test('mirrors a setting as off while AI features are disabled, also from the workspace, and as set once they are back', async () => {
+		const configurationService = new TestConfigurationService({ [SYNC_AI_SETTING]: true });
+		const { client, transport } = createClient(undefined, undefined, undefined, undefined, configurationService);
+		await connectClient(client, transport);
+		const sent = [findOptionalRootConfigValue(transport.sentMessages, SYNC_AI_CONFIG_KEY)];
+		for (const disabled of [true, false]) {
+			transport.sentMessages.length = 0;
+			await configurationService.setUserConfiguration(ChatAIDisabledSettingId, disabled);
+			// The Agents window writes `chat.disableAIFeatures` to its workspace.
+			fireConfigurationChange(configurationService, ChatAIDisabledSettingId, ConfigurationTarget.WORKSPACE);
+			sent.push(findOptionalRootConfigValue(transport.sentMessages, SYNC_AI_CONFIG_KEY));
+		}
+
+		assert.deepStrictEqual(sent, [{ value: true }, { value: false }, { value: true }]);
 	});
 
 	test('ignores configuration changes from layers excluded by global mirroring', async () => {

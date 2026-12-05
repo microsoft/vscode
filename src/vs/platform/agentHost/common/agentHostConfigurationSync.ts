@@ -5,6 +5,7 @@
 
 import { Schemas } from '../../../base/common/network.js';
 import { ArtifactIntegrationsSettingId } from '../../artifactIntegrations/common/artifactIntegration.js';
+import { ChatAIDisabledSettingId } from '../../chat/common/chatSettings.js';
 import { getConfigurationValue, IConfigurationService, IConfigurationValue } from '../../configuration/common/configuration.js';
 import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IAgentHostConfigurationSync, IConfigurationPropertySchema, IConfigurationRegistry } from '../../configuration/common/configurationRegistry.js';
 import { Registry } from '../../registry/common/platform.js';
@@ -164,6 +165,9 @@ export function getAgentHostConfigurationSyncEntries(target: AgentHostConfigurat
 export function resolveAgentHostConfigurationSyncValue(configurationService: IConfigurationService, entry: IAgentHostConfigurationSyncEntry): unknown {
 	if (entry.settingId === AgentMergeSettingId.Enabled && getGlobalConfigurationValue(configurationService, ArtifactIntegrationsSettingId) === true) {
 		return false;
+	}
+	if (entry.sync.offWhenAIFeaturesDisabled && configurationService.getValue(ChatAIDisabledSettingId) === true) {
+		return entry.sync.configuredOnly ? { value: false } : false;
 	}
 	if (entry.sync.configuredOnly) {
 		const configured = inspectValue(configurationService, entry.settingId);

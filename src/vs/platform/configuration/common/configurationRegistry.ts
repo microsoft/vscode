@@ -79,6 +79,12 @@ export interface IAgentHostConfigurationSync {
 	 * the same host set. {@link transform} maps the value inside. {@link derivedKeys} get the object.
 	 */
 	readonly configuredOnly?: boolean;
+
+	/**
+	 * Mirrors the boolean setting as off, `false` or with {@link configuredOnly} `{ value: false }`, while
+	 * `chat.disableAIFeatures` is on in the window, from any layer. Mirrored again as set when it turns off.
+	 */
+	readonly offWhenAIFeaturesDisabled?: boolean;
 }
 
 export const enum AgentHostConfigurationSyncScope {
