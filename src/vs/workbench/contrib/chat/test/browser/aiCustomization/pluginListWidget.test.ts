@@ -64,15 +64,17 @@ suite('pluginListWidget', () => {
 		const global = createHarnessItem('global');
 		const override = createHarnessItem('override', { enablement: { effective: false, workspace: false } });
 		const locked = createHarnessItem('locked', { enablement: { lockedReason: 'Managed', organizationRequiredEnabled: true } });
-		const describe = (item: IHarnessPluginItem, hasWorkspace = true) => getHarnessPluginEnablementActions(item.plugin, operations, hasWorkspace)
+		// The harness reports no workspace level when the session or window has no workspace.
+		const withoutWorkspace = createHarnessItem('without-workspace', { enablement: { workspace: undefined } });
+		const describe = (item: IHarnessPluginItem) => getHarnessPluginEnablementActions(item.plugin, operations)
 			.map(action => `${action.label} (${action.scope}${action.checked === undefined ? '' : action.checked ? ', on' : ', off'}${action.enabled ? '' : ', locked'})`);
 		for (const item of [global, override]) {
-			for (const action of getHarnessPluginEnablementActions(item.plugin, operations, true)) {
+			for (const action of getHarnessPluginEnablementActions(item.plugin, operations)) {
 				await action.run();
 			}
 		}
 
-		assert.deepStrictEqual({ global: describe(global), override: describe(override), locked: describe(locked), withoutWorkspace: describe(global, false), calls }, {
+		assert.deepStrictEqual({ global: describe(global), override: describe(override), locked: describe(locked), withoutWorkspace: describe(withoutWorkspace), calls }, {
 			global: ['Disable Globally (global, on)', 'Manage Enablement for This Workspace (workspace)'],
 			override: ['Enable for Workspace (workspace, off)', 'Use Global Enablement (global)'],
 			locked: ['Disable Globally (global, on, locked)', 'Manage Enablement for This Workspace (workspace, locked)'],
@@ -561,7 +563,7 @@ suite('pluginListWidget', () => {
 		const createItem = (name: string, workspace: boolean | null) => createHarnessItem(name, { enablement: { workspace } });
 
 		const renderGroupLabels = (installedItems: readonly IHarnessPluginItem[], remoteItems: readonly ICustomizationItem[] = []): readonly string[] => {
-			type TreeNode = { readonly element: { readonly type: string; readonly label?: string } };
+			type TreeNode = { readonly element: { readonly type: string; readonly label?: string; readonly item?: { readonly name: string } }; readonly children?: readonly TreeNode[] };
 			let renderedChildren: readonly TreeNode[] = [];
 			const widget = Object.assign(Object.create(PluginListWidget.prototype), {
 				list: {
@@ -657,7 +659,7 @@ suite('pluginListWidget', () => {
 		const secondUri = URI.file('/workspace/second');
 		const createItem = (name: string, uri: URI) => createHarnessItem(name, { contentUri: uri, enablement: { workspace: true } });
 
-		type TreeNode = { readonly element: { readonly type: string; readonly label?: string } };
+		type TreeNode = { readonly element: { readonly type: string; readonly label?: string; readonly item?: { readonly name: string } }; readonly children?: readonly TreeNode[] };
 		let renderedChildren: readonly TreeNode[] = [];
 		const folders = [
 			{ uri: firstUri, name: 'First', index: 0, toResource: (path: string) => URI.joinPath(firstUri, path) },
@@ -668,6 +670,8 @@ suite('pluginListWidget', () => {
 			installedItems: [
 				createItem('first', URI.joinPath(firstUri, '.github/plugins/first')),
 				createItem('second', URI.joinPath(secondUri, '.github/plugins/second')),
+				// A plugin the harness reports without a content location belongs to no folder.
+				{ ...createItem('no-location', URI.file('/unused')), plugin: { ...createItem('no-location', URI.file('/unused')).plugin, contentUri: undefined } },
 			],
 			remoteItems: [],
 			pluginOperations: constObservable(undefined),
@@ -689,7 +693,12 @@ suite('pluginListWidget', () => {
 
 		(Reflect.get(PluginListWidget.prototype, 'renderPluginTree') as (this: object) => void).call(widget);
 
-		assert.deepStrictEqual(renderedChildren.map(child => child.element.label), ['Workspace · First', 'Workspace · Second', 'User']);
+		assert.deepStrictEqual(renderedChildren.map(child => [child.element.label, ...(child.children ?? []).map(entry => entry.element.item?.name)]), [
+			['Workspace · First', 'first'],
+			['Workspace · Second', 'second'],
+			['Workspace', 'no-location'],
+			['User'],
+		]);
 	});
 
 	test('reveals, selects, and focuses an installed plugin by URI', async () => {

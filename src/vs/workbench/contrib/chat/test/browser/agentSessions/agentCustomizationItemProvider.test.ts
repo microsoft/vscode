@@ -1269,12 +1269,18 @@ suite('AgentCustomizationItemProvider', () => {
 		});
 	});
 
-	test('offers a global switch only for the plugins this client forwards', async () => {
+	test('offers a switch for the plugins this client forwards that changes the level deciding their activation', async () => {
 		const fileService = createInMemoryFileService(disposables, Schemas.file);
+		const changes: string[] = [];
 		class TestCustomizationService extends NullAgentHostCustomizationService {
+			override setCustomizationEnablement(_session: URI, customizationId: string, _current: unknown, kind: CustomizationEnablementKind, enabled: boolean | null): void {
+				changes.push(`host ${customizationId} ${kind}=${enabled}`);
+			}
 			override getCustomizations(): readonly Customization[] {
 				return [
 					{ type: CustomizationType.Plugin, id: 'own', uri: URI.file('/plugins/own').toString(), name: 'Own', clientId: 'vscode', enablement: [{ kind: CustomizationEnablementKind.Global, enabled: false }], children: [] },
+					// Enabled globally by the client, and disabled for the session by the host.
+					{ type: CustomizationType.Plugin, id: 'overridden', uri: URI.file('/plugins/overridden').toString(), name: 'Overridden', clientId: 'vscode', enablement: [{ kind: CustomizationEnablementKind.Session, enabled: false }, { kind: CustomizationEnablementKind.Global, enabled: true }], children: [] },
 					{ type: CustomizationType.Plugin, id: 'managed', uri: URI.file('/plugins/managed').toString(), name: 'Managed', clientId: 'vscode', children: [] },
 					{ type: CustomizationType.Plugin, id: 'foreign', uri: URI.file('/plugins/foreign').toString(), name: 'Foreign', clientId: 'other-window', children: [] },
 				];
@@ -1284,29 +1290,32 @@ suite('AgentCustomizationItemProvider', () => {
 			{ clientId: 'vscode', resourceUris: createAgentHostResourceUriMapper('local') }, undefined, undefined, fileService,
 			new NullLogService(), new TestCustomizationService(), ...makeSources(), labelService,
 		));
-		const changes: string[] = [];
 		provider.setClientPluginEnablement(pluginUri => ({
 			...(pluginUri.path === '/plugins/managed' ? { organizationRequiredEnabled: true } : {}),
-			setEnabled: async enabled => { changes.push(`${pluginUri.path}=${enabled}`); },
+			setEnabled: async enabled => { changes.push(`client ${pluginUri.path}=${enabled}`); },
 		}));
 
 		const items = (await provider.provideChatSessionCustomizations(URI.parse('agent-host-copilot:/session'), CancellationToken.None)).filter(item => item.type === 'plugin');
 		await items.find(item => item.name === 'Own')!.actions![0].run();
+		await items.find(item => item.name === 'Overridden')!.actions![0].run();
 
 		assert.deepStrictEqual({
 			items: items.map(item => ({
 				name: item.name,
+				enabled: item.enabled,
 				organizationControl: item.organizationControl,
 				actions: item.actions?.map(action => ({ id: action.id, checked: action.checked, scope: action.scope })),
 			})),
 			changes,
 		}, {
 			items: [
-				{ name: 'Own', organizationControl: undefined, actions: [{ id: 'agentPlugin.client.enable.global', checked: false, scope: 'global' }] },
-				{ name: 'Managed', organizationControl: { requiredEnabled: true }, actions: [{ id: 'agentPlugin.client.disable.global', checked: true, scope: 'global' }] },
-				{ name: 'Foreign', organizationControl: undefined, actions: [] },
+				{ name: 'Own', enabled: false, organizationControl: undefined, actions: [{ id: 'agentPlugin.client.enable.global', checked: false, scope: 'global' }] },
+				// The host disables the plugin for the session, so the switch changes the session decision.
+				{ name: 'Overridden', enabled: false, organizationControl: undefined, actions: [{ id: 'agentPlugin.client.enable.session', checked: false, scope: undefined }] },
+				{ name: 'Managed', enabled: true, organizationControl: { requiredEnabled: true }, actions: [{ id: 'agentPlugin.client.disable.global', checked: true, scope: 'global' }] },
+				{ name: 'Foreign', enabled: true, organizationControl: undefined, actions: [] },
 			],
-			changes: ['/plugins/own=true'],
+			changes: ['client /plugins/own=true', 'host overridden session=true'],
 		});
 	});
 

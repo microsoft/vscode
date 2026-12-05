@@ -14,9 +14,10 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { autorun, type IObservable } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { basename, dirname, extUri, extUriBiasedIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
-import { getCustomizationDisabledReason, getSkillCustomizations, isCustomizationEnabled, type CustomizationDisabledReason } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
+import { getCustomizationDisabledReason, getCustomizationEnablementDecision, getSkillCustomizations, isCustomizationEnabled, type CustomizationDisabledReason } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { getMcpSkillNamePrefix, hasReadableCustomizationContent, isAgentBuiltinCustomizationUri } from '../../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
 import { CustomizationLoadStatus, CustomizationType, type AgentCustomization, type ChildCustomization, type ClientPluginCustomization, type Customization, type CustomizationLoadState, type DirectoryCustomization, PluginCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { CustomizationEnablementKind } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
@@ -190,9 +191,28 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 			actions: [
 				...(clientId === undefined
 					? getAgentHostPluginEnablementActions(this._customAgentsService, undefined, sessionResource, customization, this._customAgentsService.getWorkingDirectories(sessionResource).length > 0)
-					: clientEnablement ? [createClientPluginEnablementAction(customization, clientEnablement)] : []),
+					: clientEnablement ? [this.createClientPluginEnablementAction(sessionResource, customization, clientEnablement)] : []),
 				...(this._getItemActions?.(customization, clientId, sessionResource) ?? []),
 			],
+		};
+	}
+
+	/**
+	 * The switch of a plugin that this client forwards. Like other plugin switches, it shows the plugin's activation
+	 * in the session and changes the level that decides it: the client's global decision, which the client owns, or a
+	 * workspace or session decision that the host keeps for the plugin.
+	 */
+	private createClientPluginEnablementAction(sessionResource: URI, customization: PluginCustomization, enablement: IClientPluginEnablement): ICustomizationItemAction {
+		const checked = isCustomizationEnabled(customization);
+		const kind = getCustomizationEnablementDecision(customization)?.kind ?? CustomizationEnablementKind.Global;
+		return {
+			id: `agentPlugin.client.${checked ? 'disable' : 'enable'}.${kind}`,
+			label: getClientPluginEnablementLabel(kind, !checked),
+			checked,
+			...(kind === CustomizationEnablementKind.Workspace ? { scope: 'workspace' as const } : kind === CustomizationEnablementKind.Global ? { scope: 'global' as const } : {}),
+			run: () => kind === CustomizationEnablementKind.Global
+				? enablement.setEnabled(!checked)
+				: this._customAgentsService.setCustomizationEnablement(sessionResource, customization.id, customization.enablement, kind, !checked),
 		};
 	}
 
@@ -960,16 +980,18 @@ function customizationKey(customization: Customization): string {
 	return customization.id;
 }
 
-/** The switch of a plugin that this client forwards: it changes the client's global decision for the plugin. */
-function createClientPluginEnablementAction(customization: PluginCustomization, enablement: IClientPluginEnablement): ICustomizationItemAction {
-	const checked = isCustomizationEnabled(customization);
-	return {
-		id: `agentPlugin.client.${checked ? 'disable' : 'enable'}.global`,
-		label: checked ? localize('clientPluginDisableGlobal', "Disable Globally") : localize('clientPluginEnableGlobal', "Enable Globally"),
-		checked,
-		scope: 'global',
-		run: () => enablement.setEnabled(!checked),
-	};
+/**
+ * The labels of the switch of a plugin that this client forwards, by the level that decides its activation.
+ */
+function getClientPluginEnablementLabel(kind: CustomizationEnablementKind, enable: boolean): string {
+	switch (kind) {
+		case CustomizationEnablementKind.Global:
+			return enable ? localize('clientPluginEnableGlobal', "Enable Globally") : localize('clientPluginDisableGlobal', "Disable Globally");
+		case CustomizationEnablementKind.Workspace:
+			return enable ? localize('clientPluginEnableWorkspace', "Enable for Workspace") : localize('clientPluginDisableWorkspace', "Disable for Workspace");
+		case CustomizationEnablementKind.Session:
+			return enable ? localize('clientPluginEnableSession', "Enable for Session") : localize('clientPluginDisableSession', "Disable for Session");
+	}
 }
 
 function customizationItemKey(customization: Customization, clientId: string | undefined): string {

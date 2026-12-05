@@ -60,7 +60,7 @@ import { getCustomizationContributionSourceLabel } from './customizationContribu
 import { asTreeRenderer, customizationTreeStyles, getCustomizationTreeContentHeight, ICustomizationTreeGroup, isCustomizationTreeEntryVisible } from './customizationTree.js';
 import { CustomizationToggle } from './customizationToggle.js';
 import { affectsCustomizationDiscoveryAvailability, isCustomizationDiscoveryAvailable } from './customizationMarketplaceConfiguration.js';
-import { IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { getAICustomizationWorkspaceGroupForResource, getAICustomizationWorkspaceGroups, isAICustomizationWorkspaceGroupKey } from './aiCustomizationWorkspaceGroups.js';
 import { MANAGE_PLUGIN_MARKETPLACES_COMMAND_ID } from '../actions/chatPluginActions.js';
 import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
@@ -668,12 +668,14 @@ function getHarnessPluginMetadata(item: IHarnessPluginItem): string {
 
 /**
  * The enablement actions of a plugin installed in a harness: a switch for the level that decides its activation
- * and, when the harness has a workspace level, an action that moves that decision between the workspace and global levels.
+ * and, when the harness has a workspace level for the plugin, an action that moves that decision between the
+ * workspace and global levels.
  */
-export function getHarnessPluginEnablementActions(plugin: ICustomizationPlugin, operations: Pick<ICustomizationPluginOperations, 'enablementScopes' | 'setEnabled'>, hasWorkspace: boolean): ICustomizationItemAction[] {
+export function getHarnessPluginEnablementActions(plugin: ICustomizationPlugin, operations: Pick<ICustomizationPluginOperations, 'enablementScopes' | 'setEnabled'>): ICustomizationItemAction[] {
 	const { enablement } = plugin;
 	const enabled = enablement.lockedReason === undefined;
-	const workspaceSupported = hasWorkspace && operations.enablementScopes.includes('workspace') && enablement.workspace !== undefined;
+	// The harness reports no workspace level when the session or window has no workspace.
+	const workspaceSupported = operations.enablementScopes.includes('workspace') && enablement.workspace !== undefined;
 	const workspaceScope = workspaceSupported && typeof enablement.workspace === 'boolean';
 	const checked = enablement.effective;
 	const toggle: ICustomizationItemAction = {
@@ -1627,6 +1629,7 @@ export class PluginListWidget extends Disposable {
 			...partitionedInstalledItems.builtin.map(item => ({ type: 'plugin-item' as const, item })),
 			...hostEntriesFor(AICustomizationScopes.application),
 		];
+		const folderGroupOf = (item: IHarnessPluginItem) => item.plugin.contentUri && getAICustomizationWorkspaceGroupForResource(item.plugin.contentUri, this.workspaceContextService)?.key;
 		const workspaceDefinitions = workspaceGroups.length > 0
 			? workspaceGroups.map(group => ({
 				id: group.key,
@@ -1634,7 +1637,7 @@ export class PluginListWidget extends Disposable {
 				description: localize('workspacePluginsGroupDescription', "Plugins included or excluded specifically for this workspace."),
 				icon: Codicon.folder,
 				children: partitionedInstalledItems.workspace
-					.filter(item => item.plugin.contentUri && getAICustomizationWorkspaceGroupForResource(item.plugin.contentUri, this.workspaceContextService)?.key === group.key)
+					.filter(item => folderGroupOf(item) === group.key)
 					.map(item => ({ type: 'plugin-item' as const, item })),
 			}))
 			: [{
@@ -1644,6 +1647,15 @@ export class PluginListWidget extends Disposable {
 				icon: Codicon.folder,
 				children: [...partitionedInstalledItems.workspace.map(item => ({ type: 'plugin-item' as const, item })), ...workspaceHostEntries],
 			}];
+		// A workspace decision for a plugin whose content location the harness doesn't report belongs to no folder.
+		const workspaceFallbackEntries = workspaceGroups.length > 0
+			? [
+				...partitionedInstalledItems.workspace
+					.filter(item => !workspaceGroups.some(group => group.key === folderGroupOf(item)))
+					.map(item => ({ type: 'plugin-item' as const, item })),
+				...workspaceHostEntries,
+			]
+			: [];
 		const userEntries = [...partitionedInstalledItems.user.map(item => ({ type: 'plugin-item' as const, item })), ...hostEntriesFor(AICustomizationScopes.user)];
 		const clientEntries = clientItems.map(item => ({ type: 'remote-item' as const, item }));
 		const showLegacyMarketplace = shouldShowLegacyPluginMarketplace(this.configurationService);
@@ -1657,7 +1669,7 @@ export class PluginListWidget extends Disposable {
 				label: localize('workspacePluginsGroup', "Workspace"),
 				description: localize('workspacePluginsGroupDescription', "Plugins included or excluded specifically for this workspace."),
 				icon: Codicon.folder,
-				children: workspaceHostEntries,
+				children: workspaceFallbackEntries,
 			}] : []),
 			{
 				id: 'user',
@@ -2310,13 +2322,12 @@ export class PluginListWidget extends Disposable {
 
 	/** The enablement switch and actions of a plugin installed in the harness. */
 	private toHarnessPluginActionsTarget(item: IHarnessPluginItem, operations: ICustomizationPluginOperations): IPluginActionsTarget {
-		const hasWorkspace = this.workspaceContextService.getWorkbenchState() !== WorkbenchState.EMPTY;
 		return {
 			itemKey: `plugin:${item.plugin.id}`,
 			name: item.name,
 			enabled: item.plugin.enablement.effective,
 			organizationControl: getHarnessPluginOrganizationControl(item.plugin),
-			actions: getHarnessPluginEnablementActions(item.plugin, operations, hasWorkspace),
+			actions: getHarnessPluginEnablementActions(item.plugin, operations),
 		};
 	}
 
