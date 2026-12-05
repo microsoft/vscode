@@ -17,24 +17,37 @@ export interface ReadUnifiedConfigOptions<Scope = UnifiedConfigurationScope> {
 }
 
 /**
- * Gets a configuration value, checking the unified `js/ts` setting first,
- * then falling back to the language-specific setting.
+ * Gets a configuration value from the most specific configured scope,
+ * preferring the unified `js/ts` setting when both are set at that scope.
  */
 export function readUnifiedConfig<T>(
 	subSectionName: string,
 	defaultValue: T,
 	options: ReadUnifiedConfigOptions
 ): T {
-	// Check unified setting first
 	const unifiedConfig = vscode.workspace.getConfiguration(unifiedConfigSection, options.scope);
 	const unifiedInspect = unifiedConfig.inspect<T>(subSectionName);
-	if (hasModifiedValue(unifiedInspect)) {
-		return unifiedConfig.get<T>(subSectionName, defaultValue);
+	const languageConfig = vscode.workspace.getConfiguration(options.fallbackSection, options.scope);
+	const languageSubSectionName = options.fallbackSubSectionNameOverride ?? subSectionName;
+	const languageInspect = languageConfig.inspect<T>(languageSubSectionName);
+
+	for (const scope of [
+		'workspaceFolderLanguageValue',
+		'workspaceFolderValue',
+		'workspaceLanguageValue',
+		'workspaceValue',
+		'globalLanguageValue',
+		'globalValue',
+	] as const) {
+		if (unifiedInspect?.[scope] !== undefined) {
+			return unifiedConfig.get<T>(subSectionName, defaultValue);
+		}
+		if (languageInspect?.[scope] !== undefined) {
+			return languageConfig.get<T>(languageSubSectionName, defaultValue);
+		}
 	}
 
-	// Fall back to language-specific setting
-	const languageConfig = vscode.workspace.getConfiguration(options.fallbackSection, options.scope);
-	return languageConfig.get<T>(options.fallbackSubSectionNameOverride ?? subSectionName, defaultValue);
+	return languageConfig.get<T>(languageSubSectionName, defaultValue);
 }
 
 /**
