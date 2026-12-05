@@ -234,6 +234,8 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private current: PluginDetailInput | undefined;
 	/** The latest state the harness reports for {@link current} while it shows an installed plugin. */
 	private installedPlugin: ICustomizationPlugin | undefined;
+	/** What the harness read on demand of the installed plugin's contents, which replaces what its inventory reports. */
+	private installedPluginContentDetails: Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined;
 	private primaryActionButton: Button | undefined;
 	private narrowLayout = false;
 	private readonly readmeRenderGuard = new PluginReadmeRenderGuard();
@@ -352,6 +354,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		this.contributionLoadDisposables.clear();
 		this.current = input;
 		this.installedPlugin = undefined;
+		this.installedPluginContentDetails = undefined;
 		if (!isHarnessPluginDetailInput(input)) {
 			this.inputStateAutorun.clear();
 			this.renderItem();
@@ -385,6 +388,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		this.contributionLoadDisposables.clear();
 		this.current = undefined;
 		this.installedPlugin = undefined;
+		this.installedPluginContentDetails = undefined;
 		this.inputStateAutorun.clear();
 		this.renderItem();
 	}
@@ -426,6 +430,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 			if (plugin.contentUri) {
 				this.appendFact(this.factsEl, localize('pluginDetailLocation', "Location"), this.createLocationValue(plugin.contentUri));
 			}
+			this.loadInstalledPluginContentDetails(item, plugin);
 			this.renderInstalledPluginContributions(plugin);
 		} else {
 			this.nameEl.textContent = item.name;
@@ -787,8 +792,40 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private renderInstalledPluginContributions(plugin: ICustomizationPlugin): void {
 		const disposables = new DisposableStore();
 		this.contributionDisposables.value = disposables;
+		const contents = plugin.contents && this.installedPluginContentDetails ? { ...plugin.contents, ...this.installedPluginContentDetails } : plugin.contents;
 		// Only an active plugin's customizations are listed in their sections, so only those can be opened.
-		this.renderContributionEntries(getPluginContributionEntries(plugin.contents), plugin.enablement.effective, disposables);
+		this.renderContributionEntries(getPluginContributionEntries(contents), plugin.enablement.effective, disposables);
+	}
+
+	/** Lets the harness read what the plugin's contents leave out, such as hook events, while the plugin is shown. */
+	private loadInstalledPluginContentDetails(input: IHarnessPluginDetailInput, plugin: ICustomizationPlugin): void {
+		this.installedPluginContentDetails = undefined;
+		if (!input.operations.resolveContentDetails) {
+			this.contributionLoadDisposables.clear();
+			return;
+		}
+		const loadDisposables = new DisposableStore();
+		this.contributionLoadDisposables.value = loadDisposables;
+		const cts = new CancellationTokenSource();
+		loadDisposables.add({ dispose: () => cts.dispose(true) });
+		void this.resolveInstalledPluginContentDetails(input, plugin.id, cts.token);
+	}
+
+	private async resolveInstalledPluginContentDetails(input: IHarnessPluginDetailInput, pluginId: string, token: CancellationToken): Promise<void> {
+		let details: Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined;
+		try {
+			details = await input.operations.resolveContentDetails?.(pluginId, token);
+		} catch (error) {
+			this.logService.trace(`[EmbeddedAgentPluginDetail] Could not read the content details of the plugin '${pluginId}': ${getErrorMessage(error)}`);
+			return;
+		}
+		if (!details || token.isCancellationRequested || this._store.isDisposed || this.current !== input) {
+			return;
+		}
+		this.installedPluginContentDetails = details;
+		DOM.clearNode(this.contributionsListEl);
+		this.renderInstalledPluginContributions(this.installedPlugin ?? input.plugin);
+		this._onDidChangeContent.fire();
 	}
 
 	private renderMarketplaceContributions(item: IMarketplacePluginItem): void {
@@ -916,7 +953,11 @@ function getPluginContributionEntries(contents: ICustomizationPluginContents | u
 				return {
 					kind: group.kind,
 					label: localize('pluginDetailHooks', "Hooks"),
-					items: group.items.map(hook => ({ name: hook.name, description: localize('pluginDetailHookCommands', "{0} commands", hook.commandCount), uri: hook.uri })),
+					items: group.items.map(hook => ({
+						name: hook.name,
+						...(hook.commandCount !== undefined ? { description: localize('pluginDetailHookCommands', "{0} commands", hook.commandCount) } : {}),
+						uri: hook.uri,
+					})),
 				};
 			case 'automations':
 				return { kind: group.kind, label: localize('pluginDetailAutomations', "Automations"), items: group.items };

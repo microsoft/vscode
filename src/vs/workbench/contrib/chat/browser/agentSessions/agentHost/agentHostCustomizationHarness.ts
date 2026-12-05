@@ -6,13 +6,16 @@
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorMessage } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
+import { structuralEquals } from '../../../../../../base/common/equals.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
+import { ResourceMap } from '../../../../../../base/common/map.js';
+import { derived, IObservable, observableFromEventOpts, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentPluginInstallation, IAgentPluginMarketplace, IAgentPluginMarketplaceRefreshResult, IAgentPluginMarketplaceRemoveResult, IAgentPluginUninstallRequest } from '../../../../../../platform/agentHost/common/agent.js';
 import { getCustomizationScopeEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { CustomizationEnablementKind, McpServerStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { CustomizationType, type ChildCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ICustomizationMarketplaceResource, ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery, ICustomizationMarketplaceSourceRecoveryAction } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -28,7 +31,7 @@ import { CustomizationEnablementScope, ICustomizationEnablement, ICustomizationI
 import { CustomizationInventoryLoader } from '../../../common/customizationHarness/customizationInventoryLoader.js';
 import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplaceRefreshResult, ICustomizationMarketplaceRemoveResult } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { CustomizationMcpServerState, ICustomizationMcpServer, ICustomizationMcpServerInstallTarget, ICustomizationMcpServerOperations } from '../../../common/customizationHarness/customizationMcpServerOperations.js';
-import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
+import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations, toCustomizationPluginContent } from '../../../common/customizationHarness/customizationPluginOperations.js';
 import { IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
 import { getMcpCustomizationSource } from './mcpCustomizationSource.js';
 import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from './agentHostCustomizationService.js';
@@ -256,16 +259,21 @@ class AgentHostPluginOperations extends Disposable implements ICustomizationPlug
 	constructor(
 		private readonly _sessionResource: URI,
 		private readonly _management: IAgentHostCustomizationManagement,
-		@IInstantiationService instantiationService: IInstantiationService,
+		@IAgentHostCustomizationService agentHostCustomizationService: IAgentHostCustomizationService,
+		@IFileService private readonly _fileService: IFileService,
+		@IPathService private readonly _pathService: IPathService,
+		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
 		this._loader = this._register(new CustomizationInventoryLoader(
 			token => _management.listPluginInstallations(_sessionResource, token),
 			_management.onDidChange,
 		));
-		const contents = this._register(instantiationService.createInstance(AgentHostPluginContents));
-		this._register(autorun(reader => contents.update(this._loader.inventory.read(reader).items)));
-		this.plugins = derived(this, reader => toPluginInventory(this._loader.inventory.read(reader), installation => contents.read(installation, reader)));
+		const contents = observeHostPluginContents(this, _sessionResource, agentHostCustomizationService);
+		this.plugins = derived(this, reader => {
+			const pluginContents = contents.read(reader);
+			return toPluginInventory(this._loader.inventory.read(reader), installation => installation.resource && pluginContents.get(installation.resource));
+		});
 	}
 
 	async install(source: CustomizationPluginInstallSource, token: CancellationToken): Promise<void> {
@@ -295,6 +303,21 @@ class AgentHostPluginOperations extends Disposable implements ICustomizationPlug
 		}
 		await this._management.setPluginInstallationEnabled(this._sessionResource, installation, enabled, scope === 'workspace' ? 'repository' : 'global');
 		await this._loader.refresh();
+	}
+
+	// TODO@aeschli Remove once the host publishes hook events and automations (microsoft/agent-host-protocol#753).
+	async resolveContentDetails(pluginId: string, token: CancellationToken): Promise<Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined> {
+		const resource = this._loader.inventory.get().items.find(installation => getPluginId(installation) === pluginId)?.resource;
+		if (!resource) {
+			return undefined;
+		}
+		try {
+			const { hooks, automations } = await readPluginContents(resource, this._fileService, await this._pathService.userHome(), this._logService);
+			return token.isCancellationRequested ? undefined : { hooks, automations };
+		} catch (error) {
+			this._logService.trace(`[AgentHostCustomizationHarness] Could not read the hooks and automations of the plugin at '${resource.toString()}': ${getErrorMessage(error)}`);
+			return undefined;
+		}
 	}
 
 	private findInstallation(pluginId: string): IAgentPluginInstallation {
@@ -354,87 +377,46 @@ export function toPluginInventory(inventory: ICustomizationInventory<IAgentPlugi
 }
 
 /**
- * Reads what the installed plugins contain from their content folders, through the client's file service, once
- * per content revision. A plugin's contents are unknown until they have been read, and stay unknown when its
- * folder can't be read.
+ * What the plugins that the host published for the session contain, by content folder in the client's URI space.
+ * The host parses its installed plugins and publishes their customizations as the plugins' children.
  */
-class AgentHostPluginContents extends Disposable {
-
-	private readonly _contents = observableValue<ReadonlyMap<string, { readonly revision: string; readonly contents: ICustomizationPluginContents }>>(this, new Map());
-	/** The revision last read, or being read, for each content folder. */
-	private readonly _requested = new Map<string, string>();
-	private readonly _cts = new CancellationTokenSource();
-
-	constructor(
-		@IFileService private readonly _fileService: IFileService,
-		@IPathService private readonly _pathService: IPathService,
-		@ILogService private readonly _logService: ILogService,
-	) {
-		super();
-		this._register(toDisposable(() => this._cts.dispose(true)));
-	}
-
-	/** What `installation` contains at its current revision, or `undefined` while unknown. */
-	read(installation: IAgentPluginInstallation, reader: IReader): ICustomizationPluginContents | undefined {
-		if (!installation.resource) {
-			return undefined;
-		}
-		const entry = this._contents.read(reader).get(installation.resource.toString());
-		return entry?.revision === getContentRevision(installation) ? entry.contents : undefined;
-	}
-
-	/** Reads the contents of the installations that haven't been read at their current revision, and forgets uninstalled ones. */
-	update(installations: readonly IAgentPluginInstallation[]): void {
-		const current = new Set<string>();
-		for (const installation of installations) {
-			const resource = installation.resource;
-			if (!resource) {
-				continue;
-			}
-			const key = resource.toString();
-			const revision = getContentRevision(installation);
-			current.add(key);
-			if (this._requested.get(key) !== revision) {
-				this._requested.set(key, revision);
-				void this.readContents(resource, revision);
+function observeHostPluginContents(owner: object, sessionResource: URI, agentHostCustomizationService: IAgentHostCustomizationService): IObservable<ResourceMap<ICustomizationPluginContents>> {
+	// The host republishes all of the session's customizations, also when a plugin's children don't change.
+	const hostPlugins = observableFromEventOpts({ owner, equalsFn: structuralEquals }, agentHostCustomizationService.onDidChangeCustomizations, () =>
+		agentHostCustomizationService.getCustomizations(sessionResource).flatMap(customization =>
+			customization.type === CustomizationType.Plugin && customization.clientId === undefined && customization.children
+				? [{ uri: customization.uri, children: customization.children }]
+				: []));
+	return derived(owner, reader => {
+		const contents = new ResourceMap<ICustomizationPluginContents>();
+		for (const plugin of hostPlugins.read(reader)) {
+			const uri = agentHostCustomizationService.getHostCustomizationUri(sessionResource, plugin.uri);
+			if (uri) {
+				contents.set(uri, toPluginContents(plugin.children, child => agentHostCustomizationService.getHostCustomizationUri(sessionResource, child)));
 			}
 		}
-		for (const key of [...this._requested.keys()]) {
-			if (!current.has(key)) {
-				this._requested.delete(key);
-			}
-		}
-		const contents = this._contents.get();
-		if ([...contents.keys()].some(key => !current.has(key))) {
-			this._contents.set(new Map([...contents].filter(([key]) => current.has(key))), undefined);
-		}
-	}
-
-	private async readContents(resource: URI, revision: string): Promise<void> {
-		const token = this._cts.token;
-		const key = resource.toString();
-		let contents: ICustomizationPluginContents | undefined;
-		try {
-			contents = await readPluginContents(resource, this._fileService, await this._pathService.userHome(), this._logService);
-		} catch (error) {
-			this._logService.trace(`[AgentHostCustomizationHarness] Could not read the contents of the plugin at '${key}': ${getErrorMessage(error)}`);
-		}
-		if (token.isCancellationRequested || this._requested.get(key) !== revision) {
-			return;
-		}
-		const next = new Map(this._contents.get());
-		if (contents) {
-			next.set(key, { revision, contents });
-		} else {
-			next.delete(key);
-		}
-		this._contents.set(next, undefined);
-	}
+		return contents;
+	});
 }
 
-/** Identifies an installation's content, which the host keeps across activation changes. */
-function getContentRevision(installation: IAgentPluginInstallation): string {
-	return installation.contentRevision ?? installation.version ?? '';
+function toPluginContents(children: readonly ChildCustomization[], toClientUri: (uri: string) => URI | undefined): ICustomizationPluginContents {
+	const select = (type: ChildCustomization['type']) => children
+		.filter(child => child.type === type)
+		.map(child => toCustomizationPluginContent({
+			name: child.name,
+			description: child.type === CustomizationType.Hook || child.type === CustomizationType.McpServer ? undefined : child.description,
+			uri: toClientUri(child.uri),
+		}));
+	return {
+		agents: select(CustomizationType.Agent),
+		skills: select(CustomizationType.Skill),
+		commands: select(CustomizationType.Prompt),
+		instructions: select(CustomizationType.Rule),
+		// The host publishes hook files, without their events.
+		hooks: select(CustomizationType.Hook),
+		mcpServers: select(CustomizationType.McpServer),
+		automations: [],
+	};
 }
 
 class AgentHostMcpServerOperations extends Disposable implements ICustomizationMcpServerOperations {

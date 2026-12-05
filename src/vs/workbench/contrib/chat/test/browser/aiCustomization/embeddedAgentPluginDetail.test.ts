@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { $ } from '../../../../../../base/browser/dom.js';
-import { timeout } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { VSBuffer, bufferToStream } from '../../../../../../base/common/buffer.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
@@ -36,7 +36,7 @@ import { TestNotificationService } from '../../../../../../platform/notification
 import { IWorkspaceContextService, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 import { AICustomizationScopes } from '../../../common/aiCustomizationWorkspaceService.js';
 import { ICustomizationEnablement, ICustomizationInventory } from '../../../common/customizationHarness/customizationHarnessTypes.js';
-import { ICustomizationPlugin, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
+import { ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
 import { ICustomizationHarnessOperations } from '../../../common/customizationHarness/customizationHarness.js';
 import { ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
 
@@ -177,16 +177,22 @@ suite('embeddedAgentPluginDetail', () => {
 				skills: [{ name: 'review', uri: skillUri }],
 				commands: [{ name: 'release', description: 'Cuts a release' }],
 				instructions: [],
-				hooks: [{ name: 'sessionStart', commandCount: 2 }],
+				// The harness reports hook files, and reads their events and the automations for the detail page.
+				hooks: [{ name: 'hooks.json' }],
 				mcpServers: [],
-				automations: [{ name: 'Nightly triage', description: 'Triages new issues' }],
+				automations: [],
 			},
 		});
 		const inventory = observableValue<ICustomizationInventory<ICustomizationPlugin>>('plugins', { resolved: true, items: [plugin] });
 		const calls: string[] = [];
+		const contentDetails = new DeferredPromise<Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined>();
 		const operations = new class extends mock<ICustomizationPluginOperations>() {
 			override readonly plugins = inventory;
 			override readonly enablementScopes = ['global'] as const;
+			override resolveContentDetails(pluginId: string) {
+				calls.push(`resolveContentDetails ${pluginId}`);
+				return contentDetails.p;
+			}
 			override async setEnabled(pluginId: string, scope: string, enabled: boolean | null) {
 				calls.push(`setEnabled ${pluginId} ${scope} ${enabled}`);
 				inventory.set({ resolved: true, items: [{ ...plugin, enablement: { effective: false, global: false } }] }, undefined);
@@ -246,6 +252,9 @@ suite('embeddedAgentPluginDetail', () => {
 
 		detail.setInput({ plugin, operations });
 		await timeout(0);
+		const beforeContentDetails = snapshot().contains;
+		await contentDetails.complete({ hooks: [{ name: 'sessionStart', commandCount: 2 }], automations: [{ name: 'Nightly triage', description: 'Triages new issues' }] });
+		await timeout(0);
 		const enabled = snapshot();
 		button('Disable Globally').click();
 		await timeout(0);
@@ -262,7 +271,8 @@ suite('embeddedAgentPluginDetail', () => {
 			{ title: 'Hooks', items: ['sessionStart: 2 commands'] },
 			{ title: 'Automations', items: ['Nightly triage: Triages new issues'] },
 		];
-		assert.deepStrictEqual({ enabled, disabled, calls, uninstalled, unavailable: [unavailableBeforeSessionChange, unavailable], readmeReads }, {
+		assert.deepStrictEqual({ beforeContentDetails, enabled, disabled, calls, uninstalled, unavailable: [unavailableBeforeSessionChange, unavailable], readmeReads }, {
+			beforeContentDetails: [contains[0], contains[1], { title: 'Hooks', items: ['hooks.json'] }],
 			enabled: {
 				name: 'docs', status: [], description: 'Documentation helpers', actions: ['Disable Globally', 'Uninstall'],
 				facts: ['Version: 1.2.0', 'Location: /plugins/docs'], locationActions: 0, contains, links: ['review'], readme: '# Docs',
@@ -271,7 +281,7 @@ suite('embeddedAgentPluginDetail', () => {
 				name: 'docs', status: ['Disabled'], description: 'Documentation helpers', actions: ['Enable Globally', 'Uninstall'],
 				facts: ['Version: 1.2.0', 'Location: /plugins/docs'], locationActions: 0, contains, links: [], readme: '# Docs',
 			},
-			calls: ['setEnabled docs@awesome global false', 'uninstall docs@awesome'],
+			calls: ['resolveContentDetails docs@awesome', 'setEnabled docs@awesome global false', 'uninstall docs@awesome'],
 			uninstalled: 1,
 			unavailable: [0, 1],
 			// Enablement changes keep the README that was read from the plugin's content folder.
