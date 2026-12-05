@@ -314,11 +314,18 @@ export function toPluginInventory(inventory: ICustomizationInventory<IAgentPlugi
 		items: inventory.items.map(installation => {
 			const id = getPluginId(installation);
 			const managed = installation.managedDesiredEnabled !== undefined;
+			// The runtime decides a plugin's activation for the chat once its session is ready.
+			const lockedReason = managed
+				? localize('agentHost.plugin.managed', "This plugin is managed by your organization.")
+				: installation.effectiveEnabled === undefined
+					? localize('agentHost.plugin.sessionNotReady', "Plugin enablement is unavailable until this chat's session is ready.")
+					: undefined;
 			const enablement: ICustomizationEnablement = {
 				effective: installation.effectiveEnabled ?? installation.managedDesiredEnabled ?? installation.repositoryEnabled ?? installation.enabled ?? false,
 				global: installation.enabled ?? false,
 				...(installation.repositoryEnabled !== undefined ? { workspace: installation.repositoryEnabled } : {}),
-				...(managed ? { lockedReason: localize('agentHost.plugin.managed', "This plugin is managed by your organization.") } : {}),
+				...(lockedReason ? { lockedReason } : {}),
+				...(managed ? { organizationRequiredEnabled: installation.managedDesiredEnabled } : {}),
 			};
 			return {
 				id,
