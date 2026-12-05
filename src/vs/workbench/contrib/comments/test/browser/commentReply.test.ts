@@ -16,8 +16,9 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { CodeEditorWidget } from '../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
+import { Position } from '../../../../../editor/common/core/position.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
-import { Comment, CommentInput, CommentThread } from '../../../../../editor/common/languages.js';
+import { Comment, CommentInput, CommentThread, PendingComment } from '../../../../../editor/common/languages.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { createCodeEditorServices, instantiateTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
@@ -39,8 +40,9 @@ suite('CommentReply', () => {
 
 	/**
 	 * Creates a reply whose comment editor has an Upload File action, which runs `runEditorAction`.
+	 * `beforeInitialized` is called with the reply before it is initialized.
 	 */
-	async function createReply(hasExistingComments = true, options?: { focus?: boolean; commentController?: ICommentController; floating?: boolean; fontSize?: number; rendered?: boolean; runEditorAction?: () => Promise<void> }) {
+	async function createReply(hasExistingComments = true, options?: { focus?: boolean; commentController?: ICommentController; floating?: boolean; fontSize?: number; rendered?: boolean; runEditorAction?: () => Promise<void>; pendingComment?: PendingComment; beforeInitialized?: (reply: CommentReply<IRange>) => void }) {
 		const instantiationService = createCodeEditorServices(store);
 		const model = store.add(createTextModel(''));
 		let editor: ICodeEditor;
@@ -54,7 +56,8 @@ suite('CommentReply', () => {
 			editor.setModel(model);
 			editorDomNode = editor.getDomNode()!;
 		} else {
-			editor = store.add(instantiateTestCodeEditor(instantiationService, model, { fontSize: options?.fontSize ?? 14 }));
+			// Like the real comment editor, the editor of a reply that is checked before it is initialized has no model until then.
+			editor = store.add(instantiateTestCodeEditor(instantiationService, options?.beforeInitialized ? null : model, { fontSize: options?.fontSize ?? 14 }));
 			// Like a real editor, the editor reports losing focus when focus leaves its DOM node.
 			editorDomNode = dom.$('div');
 			sinon.stub(editor, 'getDomNode').returns(editorDomNode);
@@ -96,9 +99,10 @@ suite('CommentReply', () => {
 		const reply = store.add(instantiationService.createInstance(
 			CommentReply<IRange>, 'test', container, { getLayoutInfo: () => ({ height: 500 }) },
 			thread, instantiationService, instantiationService.get(IContextKeyService),
-			store.add(instantiationService.createInstance(CommentMenus)), undefined, undefined,
+			store.add(instantiationService.createInstance(CommentMenus)), undefined, options?.pendingComment,
 			{ submitComment: async () => { }, collapse: () => { } }, !!options?.focus, null
 		));
+		options?.beforeInitialized?.(reply);
 		await reply.whenInitialized;
 		if (!options?.rendered) {
 			// The real comment editor is created in the reply's form.
@@ -225,6 +229,14 @@ suite('CommentReply', () => {
 			expanded: container.querySelector('.comment-form-container')!.classList.contains('expand'),
 			value: model.getValue()
 		}, { expanded: true, value: 'Draft reply' });
+	});
+
+	test('reports the comment it is restored with as being written before it is initialized', async () => {
+		const pendingComment: PendingComment = { body: 'A draft\n\nwith more paragraphs', cursor: new Position(3, 21) };
+		let beforeInitialized: PendingComment | undefined;
+		const { reply } = await createReply(false, { pendingComment, beforeInitialized: reply => beforeInitialized = reply.getPendingComment() });
+
+		assert.deepStrictEqual({ beforeInitialized, afterInitialized: reply.getPendingComment() }, { beforeInitialized: pendingComment, afterInitialized: pendingComment });
 	});
 
 	test('keeps an empty reply expanded while focus moves to its actions', async () => {
