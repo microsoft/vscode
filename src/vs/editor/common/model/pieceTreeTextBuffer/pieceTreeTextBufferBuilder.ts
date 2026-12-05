@@ -121,12 +121,14 @@ export class PieceTreeTextBufferBuilder implements ITextBufferBuilder {
 	}
 
 	private _acceptChunk1(chunk: string, allowEmptyStrings: boolean): void {
-		if (!allowEmptyStrings && chunk.length === 0) {
+		if (!allowEmptyStrings && chunk.length === 0 && !this._hasPreviousChar) {
 			// Nothing to do
 			return;
 		}
 
 		if (this._hasPreviousChar) {
+			// A held-back character is used once, even when the rest of the chunk is empty.
+			this._hasPreviousChar = false;
 			this._acceptChunk2(String.fromCharCode(this._previousChar) + chunk);
 		} else {
 			this._acceptChunk2(chunk);
