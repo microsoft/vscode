@@ -20,7 +20,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../base/
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { structuralEquals } from '../../../../../base/common/equals.js';
 import { getErrorMessage, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
-import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, derivedOpts } from '../../../../../base/common/observable.js';
 import { basename, isEqual, isEqualOrParent } from '../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
@@ -76,6 +76,11 @@ const browseCatalogPageSize = 100;
 const maxFilteredCatalogPagesPerLoad = 8;
 /** Bounds how many pages an in-place refresh re-fetches to restore the results the user had loaded. */
 const maxRefreshCatalogPages = 20;
+/** Bounds the unfiltered Copilot Connector pages read to find Connectors linked to search results. */
+const maxLinkedConnectorPages = 5;
+const linkedConnectorPageSize = 100;
+/** Bounds how many search-result Connectors are queried for alternatives the text search omitted. */
+const maxLinkedAlternativeLookups = 5;
 const leadingBrowseItemCount = 4;
 
 type CustomizationMarketplaceBrowseRenderedEvent = {
@@ -176,7 +181,7 @@ interface IInstalledDiscoveryItem {
 	readonly pluginDetail?: IAgentPluginItem;
 	readonly mcpDetail?: IMcpServerDetailInput;
 	readonly linkedConnectionRole?: LinkedConnectionRole;
-	readonly alternativeExpanded?: boolean;
+	readonly alternativeGroup?: IAlternativeGroup;
 }
 
 interface ICatalogDiscoveryItem {
@@ -184,7 +189,7 @@ interface ICatalogDiscoveryItem {
 	readonly id: string;
 	readonly resource: ICustomizationMarketplaceResource;
 	readonly linkedConnectionRole?: LinkedConnectionRole;
-	readonly alternativeExpanded?: boolean;
+	readonly alternativeGroup?: IAlternativeGroup;
 }
 
 type DiscoveryListEntry = (IInstalledDiscoveryItem | ICatalogDiscoveryItem | { readonly kind: 'loading'; readonly id: 'loading' }) & {
@@ -194,6 +199,14 @@ type DiscoveryListEntry = (IInstalledDiscoveryItem | ICatalogDiscoveryItem | { r
 	readonly uninstallBlockedMessage?: string;
 };
 type LinkedConnectionRole = 'connector' | 'alternative';
+
+interface IAlternativeGroup {
+	readonly key: string;
+	readonly count: number;
+	readonly first: boolean;
+	readonly last: boolean;
+	readonly expanded: boolean;
+}
 
 interface IPrioritizedMarketplaceResource {
 	readonly resource: ICustomizationMarketplaceResource;
@@ -228,6 +241,7 @@ type BrowseSectionsLoadOutcome =
 	| { readonly kind: 'error'; readonly error: Error };
 
 interface IDiscoveryRowTemplate {
+	readonly row: HTMLElement;
 	readonly root: HTMLElement;
 	readonly linkedConnectionLabel: HTMLButtonElement;
 	readonly linkedConnectionText: HTMLElement;
@@ -365,6 +379,13 @@ function isCopilotConnectorResource(resource: ICustomizationMarketplaceResource 
 	return resource?.installation?.kind === 'copilotConnector';
 }
 
+/** Returns the normalized identifiers by which alternatives can link to a Copilot Connector. */
+function getCopilotConnectorIds(resource: ICustomizationMarketplaceResource): readonly string[] {
+	return resource.installation?.kind === 'copilotConnector'
+		? [...new Set([resource.installation.name, ...(resource.connectorIds ?? [])].map(normalizedName))]
+		: [];
+}
+
 function isVerifiedCopilotConnector(resource: ICustomizationMarketplaceResource | undefined): boolean {
 	return resource?.sourceId === CustomizationMarketplaceSources.CopilotConnectors.id;
 }
@@ -388,19 +409,28 @@ function renderVerifiedCopilotConnector(
 	disposables.add(hoverService.setupDelayedHover(container, { content: label }));
 }
 
-function getAlternativeDisclosureLabel(): string {
-	return localize('customizationDiscovery.alternative', "1 alternative customization");
+function getAlternativeDisclosureLabel(count: number): string {
+	return count === 1
+		? localize('customizationDiscovery.alternative', "1 alternative customization")
+		: localize('customizationDiscovery.alternatives', "{0} alternative customizations", count);
+}
+
+function getAlternativeDisclosureAriaLabel(count: number, expanded: boolean): string {
+	if (count === 1) {
+		return expanded
+			? localize('customizationDiscovery.hideAlternativeAriaLabel', "Hide 1 alternative customization")
+			: localize('customizationDiscovery.showAlternativeAriaLabel', "Show 1 alternative customization");
+	}
+	return expanded
+		? localize('customizationDiscovery.hideAlternativesAriaLabel', "Hide {0} alternative customizations", count)
+		: localize('customizationDiscovery.showAlternativesAriaLabel', "Show {0} alternative customizations", count);
 }
 
 function prioritizeLinkedCopilotConnectors(resources: readonly ICustomizationMarketplaceResource[]): readonly IPrioritizedMarketplaceResource[] {
 	const connectorsById = new Map<string, ICustomizationMarketplaceResource>();
 	const ambiguousConnectorIds = new Set<string>();
 	for (const resource of resources) {
-		if (resource.installation?.kind !== 'copilotConnector') {
-			continue;
-		}
-		for (const connectorId of new Set([resource.installation.name, ...(resource.connectorIds ?? [])])) {
-			const id = normalizedName(connectorId);
+		for (const id of getCopilotConnectorIds(resource)) {
 			const existing = connectorsById.get(id);
 			if (existing && existing !== resource) {
 				connectorsById.delete(id);
@@ -416,7 +446,7 @@ function prioritizeLinkedCopilotConnectors(resources: readonly ICustomizationMar
 			.sort((left, right) => getMarketplaceResourcePriority(right.resource) - getMarketplaceResourcePriority(left.resource) || left.originalIndex - right.originalIndex)
 			.map(({ resource }) => ({ resource }));
 	}
-	const alternativeByConnectorKey = new Map<string, ICustomizationMarketplaceResource>();
+	const alternativesByConnectorKey = new Map<string, ICustomizationMarketplaceResource[]>();
 	const connectorKeyByAlternativeKey = new Map<string, string>();
 	for (const resource of resources) {
 		if (isCopilotConnectorResource(resource) || !resource.connectorIds?.length) {
@@ -430,10 +460,9 @@ function prioritizeLinkedCopilotConnectors(resources: readonly ICustomizationMar
 			continue;
 		}
 		const connectorKey = getCustomizationMarketplaceResourceKey(linkedConnectors[0]);
-		if (alternativeByConnectorKey.has(connectorKey)) {
-			continue;
-		}
-		alternativeByConnectorKey.set(connectorKey, resource);
+		const alternatives = alternativesByConnectorKey.get(connectorKey) ?? [];
+		alternatives.push(resource);
+		alternativesByConnectorKey.set(connectorKey, alternatives);
 		connectorKeyByAlternativeKey.set(getCustomizationMarketplaceResourceKey(resource), connectorKey);
 	}
 
@@ -444,14 +473,14 @@ function prioritizeLinkedCopilotConnectors(resources: readonly ICustomizationMar
 		if (connectorKeyByAlternativeKey.has(key)) {
 			continue;
 		}
-		const alternative = isCopilotConnectorResource(resource) ? alternativeByConnectorKey.get(key) : undefined;
+		const alternatives = isCopilotConnectorResource(resource) ? alternativesByConnectorKey.get(key) : undefined;
 		groups.push({
 			priority: getMarketplaceResourcePriority(resource),
 			originalIndex,
-			resources: alternative
+			resources: alternatives
 				? [
 					{ resource, linkedConnectionRole: 'connector' },
-					{ resource: alternative, linkedConnectionRole: 'alternative' },
+					...alternatives.map<IPrioritizedMarketplaceResource>(resource => ({ resource, linkedConnectionRole: 'alternative' })),
 				]
 				: [{ resource }],
 		});
@@ -465,11 +494,13 @@ function groupPrioritizedMarketplaceResources(resources: readonly IPrioritizedMa
 	const groups: IPrioritizedMarketplaceResource[][] = [];
 	for (let index = 0; index < resources.length; index++) {
 		const resource = resources[index];
-		if (resource.linkedConnectionRole === 'connector' && resources[index + 1]?.linkedConnectionRole === 'alternative') {
-			groups.push([resource, resources[++index]]);
-		} else {
-			groups.push([resource]);
+		const group = [resource];
+		if (resource.linkedConnectionRole === 'connector') {
+			while (resources[index + 1]?.linkedConnectionRole === 'alternative') {
+				group.push(resources[++index]);
+			}
 		}
+		groups.push(group);
 	}
 	return groups;
 }
@@ -636,8 +667,8 @@ function getCatalogMediaType(types: ReadonlySet<CustomizationDiscoveryType>): Cu
 
 class DiscoveryListDelegate implements IListVirtualDelegate<DiscoveryListEntry> {
 	getHeight(element: DiscoveryListEntry): number {
-		return element.kind !== 'loading' && element.linkedConnectionRole === 'alternative'
-			? element.alternativeExpanded ? linkedAlternativeRowHeight : collapsedLinkedAlternativeRowHeight
+		return element.kind !== 'loading' && element.alternativeGroup?.first
+			? element.alternativeGroup.expanded ? linkedAlternativeRowHeight : collapsedLinkedAlternativeRowHeight
 			: resultRowHeight;
 	}
 
@@ -662,7 +693,7 @@ class DiscoveryResultRenderer implements IListRenderer<DiscoveryListEntry, IDisc
 		private readonly onOpenInstalled: (item: IInstalledDiscoveryItem) => void,
 		private readonly isDirectUninstalling: (item: IInstalledDiscoveryItem) => boolean,
 		private readonly onToggleAlternative: (item: IInstalledDiscoveryItem | ICatalogDiscoveryItem) => void,
-		private readonly onRenderAlternative: (item: IInstalledDiscoveryItem | ICatalogDiscoveryItem, disclosure: HTMLButtonElement) => void,
+		private readonly onRenderAlternative: (key: string, disclosure: HTMLButtonElement) => IDisposable,
 		private readonly themeService: IThemeService,
 	) { }
 
@@ -690,6 +721,7 @@ class DiscoveryResultRenderer implements IListRenderer<DiscoveryListEntry, IDisc
 		const stats = DOM.append(aside, $('.customization-discovery-result-stats'));
 		const actions = DOM.append(aside, $('.customization-discovery-result-actions'));
 		return {
+			row: container,
 			root,
 			linkedConnectionLabel,
 			linkedConnectionText,
@@ -714,9 +746,17 @@ class DiscoveryResultRenderer implements IListRenderer<DiscoveryListEntry, IDisc
 		DOM.clearNode(templateData.stats);
 		DOM.clearNode(templateData.actions);
 		templateData.root.classList.toggle('loading', element.kind === 'loading');
-		templateData.root.classList.toggle('linked-connector', element.kind !== 'loading' && element.linkedConnectionRole === 'connector');
-		templateData.root.classList.toggle('linked-alternative', element.kind !== 'loading' && element.linkedConnectionRole === 'alternative');
-		const collapsedAlternative = element.kind !== 'loading' && element.linkedConnectionRole === 'alternative' && !element.alternativeExpanded;
+		const linkedConnector = element.kind !== 'loading' && element.linkedConnectionRole === 'connector';
+		const linkedAlternative = element.kind !== 'loading' && element.linkedConnectionRole === 'alternative';
+		const alternativeGroup = element.kind === 'loading' ? undefined : element.alternativeGroup;
+		templateData.row.classList.toggle('linked-connector', linkedConnector);
+		templateData.row.classList.toggle('linked-alternative', linkedAlternative);
+		templateData.row.classList.toggle('last-alternative', !!alternativeGroup?.last);
+		templateData.root.classList.toggle('linked-connector', linkedConnector);
+		templateData.root.classList.toggle('linked-alternative', linkedAlternative);
+		templateData.root.classList.toggle('first-alternative', !!alternativeGroup?.first);
+		templateData.root.classList.toggle('last-alternative', !!alternativeGroup?.last);
+		const collapsedAlternative = !!alternativeGroup?.first && !alternativeGroup.expanded;
 		templateData.root.classList.toggle('collapsed-alternative', collapsedAlternative);
 		templateData.root.inert = element.kind === 'loading';
 		templateData.primaryAction.disabled = element.kind === 'loading' || collapsedAlternative;
@@ -764,18 +804,15 @@ class DiscoveryResultRenderer implements IListRenderer<DiscoveryListEntry, IDisc
 
 		templateData.name.textContent = name;
 		renderVerifiedCopilotConnector(templateData.verified, resource, this.hoverService, templateData.elementDisposables);
-		const alternative = element.linkedConnectionRole === 'alternative';
-		templateData.linkedConnectionLabel.hidden = !alternative;
-		if (alternative) {
-			this.onRenderAlternative(element, templateData.linkedConnectionLabel);
-			const expanded = !!element.alternativeExpanded;
-			templateData.linkedConnectionText.textContent = getAlternativeDisclosureLabel();
+		templateData.linkedConnectionLabel.hidden = !alternativeGroup?.first;
+		if (alternativeGroup?.first) {
+			templateData.elementDisposables.add(this.onRenderAlternative(alternativeGroup.key, templateData.linkedConnectionLabel));
+			const { expanded, count } = alternativeGroup;
+			templateData.linkedConnectionText.textContent = getAlternativeDisclosureLabel(count);
 			templateData.linkedConnectionIcon.classList.toggle('codicon-chevron-down-compact', expanded);
 			templateData.linkedConnectionIcon.classList.toggle('codicon-chevron-right-compact', !expanded);
 			templateData.linkedConnectionLabel.setAttribute('aria-expanded', String(expanded));
-			templateData.linkedConnectionLabel.setAttribute('aria-label', expanded
-				? localize('customizationDiscovery.hideAlternativeAriaLabel', "Hide 1 alternative customization")
-				: localize('customizationDiscovery.showAlternativeAriaLabel', "Show 1 alternative customization"));
+			templateData.linkedConnectionLabel.setAttribute('aria-label', getAlternativeDisclosureAriaLabel(count, expanded));
 			templateData.elementDisposables.add(DOM.addDisposableListener(templateData.linkedConnectionLabel, DOM.EventType.CLICK, event => {
 				event.stopPropagation();
 				this.onToggleAlternative(element);
@@ -926,6 +963,7 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 	private readonly searchActionDisposables = this._register(new DisposableStore());
 	private readonly sourceHover = this._register(new MutableDisposable());
 	private readonly request = this._register(new MutableDisposable<CancellationTokenSource>());
+	private readonly linkedSearchRequest = this._register(new MutableDisposable<CancellationTokenSource>());
 	private readonly searchScheduler = this._register(new RunOnceScheduler(() => void this.loadCatalog(false), searchDelay));
 	private readonly continuationScheduler = this._register(new RunOnceScheduler(() => void this.loadCatalog(true), 0));
 	private catalogPage: ICatalogPageState | undefined;
@@ -964,6 +1002,10 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 	private installedItems: readonly IInstalledDiscoveryItem[] = [];
 	private providerPlugins: readonly IInstalledDiscoveryItem[] = [];
 	private catalogItems: readonly ICustomizationMarketplaceResource[] = [];
+	/** Connector group members that text-filtered sources omitted from the current search results. */
+	private linkedSearchItems: readonly ICustomizationMarketplaceResource[] = [];
+	/** Keys of Connectors already queried for alternatives omitted from the current search results. */
+	private readonly linkedAlternativeLookups = new Set<string>();
 	private curatedSections: readonly ICustomizationMarketplaceBrowseSection[] | undefined;
 	private curatedSourceId: string | undefined;
 	private sourceSections: readonly ISourceBrowseSection[] = [];
@@ -1098,7 +1140,14 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			item => this.openInstalledItem(item),
 			item => this.pendingDirectUninstalls.has(item.id),
 			item => this.toggleAlternative(item),
-			(item, disclosure) => this.resultAlternativeActions.set(item.id, disclosure),
+			(key, disclosure) => {
+				this.resultAlternativeActions.set(key, disclosure);
+				return toDisposable(() => {
+					if (this.resultAlternativeActions.get(key) === disclosure) {
+						this.resultAlternativeActions.delete(key);
+					}
+				});
+			},
 			this.themeService,
 		);
 		this.resultList = this._register(this.instantiationService.createInstance(
@@ -1124,7 +1173,7 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			},
 		));
 		this._register(this.resultList.onDidOpen(event => {
-			if (event.element && event.element.kind !== 'loading' && event.element.linkedConnectionRole === 'alternative' && !event.element.alternativeExpanded) {
+			if (event.element && event.element.kind !== 'loading' && event.element.alternativeGroup?.first && !event.element.alternativeGroup.expanded) {
 				this.toggleAlternative(event.element);
 			} else if (event.element?.kind === 'installed') {
 				const resource = event.element.catalogResource;
@@ -1400,6 +1449,7 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 
 	private resetCatalogState(): void {
 		this.refreshDepth = undefined;
+		this.clearLinkedSearchItems();
 		const cached = this.query.isEmpty() ? this.browseCatalogCache.get(this.selectedSourceId ?? '') : undefined;
 		this.catalogPage = cached?.page;
 		if (cached) {
@@ -1504,6 +1554,7 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		this.browseCatalogCache.clear();
 		if (!preserveDisplayedResults) {
 			this.catalogItems = [];
+			this.clearLinkedSearchItems();
 			this.curatedSections = undefined;
 			this.curatedSourceId = undefined;
 			this.sourceSections = [];
@@ -1768,6 +1819,8 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		this.continuationScheduler.cancel();
 		this.request.value?.cancel();
 		this.request.clear();
+		this.linkedSearchRequest.value?.cancel();
+		this.linkedSearchRequest.clear();
 		this.loading = false;
 		this.loadingMore = false;
 		this.catalogLoadProgress = undefined;
@@ -2060,6 +2113,9 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			}
 			this.cacheBrowseCatalog();
 			this.logBrowseRendered();
+			if (!catalogError && !browseRequest) {
+				void this.loadLinkedSearchItems(sequence, !loadingContinuation);
+			}
 		} catch (error) {
 			if (sequence !== this.requestSequence || isCancellationError(error)) {
 				return;
@@ -2207,10 +2263,144 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		}
 	}
 
+	private clearLinkedSearchItems(): void {
+		this.linkedSearchRequest.value?.cancel();
+		this.linkedSearchRequest.clear();
+		this.linkedSearchItems = [];
+		this.linkedAlternativeLookups.clear();
+	}
+
+	/**
+	 * Sources filter search results by text, so they omit a Connector or alternative whose own metadata
+	 * does not match even when another member of its linked group does. Looks those members up without
+	 * the search text so that linked groups stay complete. Grouping still relies on `connectorIds`.
+	 */
+	private async loadLinkedSearchItems(sequence: number, replace: boolean): Promise<void> {
+		const connectorSourceId = CustomizationMarketplaceSources.CopilotConnectors.id;
+		const sourceIds = this.getEnabledCatalogSourceIds();
+		if (!this.query.text || this.selectedSourceId || this.isCanvasOnlyQuery() || !sourceIds.includes(connectorSourceId)) {
+			if (replace && this.linkedSearchItems.length) {
+				this.clearLinkedSearchItems();
+				this.render();
+			}
+			return;
+		}
+		const request = new CancellationTokenSource();
+		this.linkedSearchRequest.value = request;
+		const token = request.token;
+		const previous = replace ? [] : this.linkedSearchItems;
+		const lookups = new Set(replace ? [] : this.linkedAlternativeLookups);
+		const known = new Map([...this.catalogItems, ...previous].map(item => [getCustomizationMarketplaceResourceKey(item), item]));
+		const found: ICustomizationMarketplaceResource[] = [];
+		const add = (item: ICustomizationMarketplaceResource) => {
+			const key = getCustomizationMarketplaceResourceKey(item);
+			if (!known.has(key)) {
+				known.set(key, item);
+				found.push(item);
+			}
+		};
+		const mediaType = getCatalogMediaType(this.query.types);
+		try {
+			const connectorIds = new Set([...known.values()].flatMap(getCopilotConnectorIds));
+			const missingConnectorIds = new Set([...known.values()]
+				.flatMap(item => isCopilotConnectorResource(item) ? [] : (item.connectorIds ?? []).map(normalizedName))
+				.filter(id => !connectorIds.has(id)));
+			let cursor: ICustomizationMarketplaceCursor | undefined;
+			for (let pageCount = 0; missingConnectorIds.size && pageCount < maxLinkedConnectorPages; pageCount++) {
+				const page = await this.marketplaceService.query({ sourceIds: [connectorSourceId], mediaType, pageSize: linkedConnectorPageSize, cursor }, token);
+				for (const connector of page.items) {
+					const ids = getCopilotConnectorIds(connector);
+					if (ids.some(id => missingConnectorIds.has(id))) {
+						add(connector);
+						for (const id of ids) {
+							missingConnectorIds.delete(id);
+						}
+					}
+				}
+				cursor = page.nextCursor;
+				if (!cursor) {
+					break;
+				}
+			}
+			// Only Connectors that the search text did not return need their siblings looked up by name.
+			const alternativeSourceIds = sourceIds.filter(id => id !== connectorSourceId);
+			const catalogKeys = new Set(this.catalogItems.map(item => getCustomizationMarketplaceResourceKey(item)));
+			const connectors = alternativeSourceIds.length
+				? [...known.values()]
+					.filter(item => isCopilotConnectorResource(item)
+						&& !catalogKeys.has(getCustomizationMarketplaceResourceKey(item))
+						&& !lookups.has(getCustomizationMarketplaceResourceKey(item)))
+					.slice(0, Math.max(0, maxLinkedAlternativeLookups - lookups.size))
+				: [];
+			const alternatives = await Promise.all(connectors.map(async connector => {
+				lookups.add(getCustomizationMarketplaceResourceKey(connector));
+				const ids = new Set(getCopilotConnectorIds(connector));
+				try {
+					const page = await this.marketplaceService.query({ query: connector.displayName, mediaType, sourceIds: alternativeSourceIds, pageSize: catalogPageSize }, token);
+					return page.items.filter(item => !isCopilotConnectorResource(item) && item.connectorIds?.some(id => ids.has(normalizedName(id))));
+				} catch (error) {
+					if (isCancellationError(error)) {
+						throw error;
+					}
+					return [];
+				}
+			}));
+			for (const item of alternatives.flat()) {
+				add(item);
+			}
+		} catch (error) {
+			if (isCancellationError(error) || token.isCancellationRequested) {
+				return;
+			}
+		}
+		if (sequence !== this.requestSequence || token.isCancellationRequested) {
+			return;
+		}
+		if (this.linkedSearchRequest.value === request) {
+			this.linkedSearchRequest.clear();
+		}
+		const changed = found.length > 0 || previous.length !== this.linkedSearchItems.length;
+		this.linkedSearchItems = [...previous, ...found];
+		this.linkedAlternativeLookups.clear();
+		for (const key of lookups) {
+			this.linkedAlternativeLookups.add(key);
+		}
+		if (changed) {
+			this.render();
+		}
+	}
+
+	/** Adds linked search members, placing each Connector before the first result linked to it. */
+	private withLinkedSearchItems(resources: readonly ICustomizationMarketplaceResource[]): readonly ICustomizationMarketplaceResource[] {
+		if (this.selectedSourceId || !this.linkedSearchItems.length) {
+			return resources;
+		}
+		const loaded = new Set(resources.map(resource => getCustomizationMarketplaceResourceKey(resource)));
+		const linked = this.linkedSearchItems.filter(item => !loaded.has(getCustomizationMarketplaceResourceKey(item)));
+		const connectors = linked.filter(isCopilotConnectorResource);
+		const placed = new Set<ICustomizationMarketplaceResource>();
+		const result: ICustomizationMarketplaceResource[] = [];
+		for (const resource of resources) {
+			if (!isCopilotConnectorResource(resource) && resource.connectorIds?.length) {
+				const ids = new Set(resource.connectorIds.map(normalizedName));
+				for (const connector of connectors) {
+					if (!placed.has(connector) && getCopilotConnectorIds(connector).some(id => ids.has(id))) {
+						placed.add(connector);
+						result.push(connector);
+					}
+				}
+			}
+			result.push(resource);
+		}
+		result.push(...linked.filter(item => !placed.has(item)));
+		return result;
+	}
+
 	private getSearchMarketplaceResources(): readonly IPrioritizedMarketplaceResource[] {
-		const resources = new Map(this.catalogItems.map(resource => [getCustomizationMarketplaceResourceKey(resource), resource]));
+		const resources = new Map(this.withLinkedSearchItems(this.catalogItems).map(resource => [getCustomizationMarketplaceResourceKey(resource), resource]));
+		const installations = this.installService.installations.get();
 		if (!this.selectedSourceId || this.query.installed) {
-			for (const { resource } of this.installService.installations.get().installations) {
+			for (const { resource } of installations.installations) {
 				const key = getCustomizationMarketplaceResourceKey(resource);
 				if (!resources.has(key)) {
 					resources.set(key, resource);
@@ -2218,14 +2408,32 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			}
 		}
 		const query = this.query.text;
-		const matching = this.deduplicateMarketplaceResources([...resources.values()].filter(resource => {
+		const candidates = [...resources.values()].filter(resource => {
 			const type = getCatalogType(resource);
 			return !!type
 				&& this.matchesMarketplaceResource(resource)
-				&& (!this.selectedSourceId || resource.sourceId === this.selectedSourceId)
-				&& customizationSearchMatchesAny(query, [resource.displayName, resource.description, getTypeLabel(type), this.getMarketplaceSourceLabel(resource.sourceId)]);
-		}));
-		return this.isBlankCanvasBrowse()
+				&& (!this.selectedSourceId || resource.sourceId === this.selectedSourceId);
+		});
+		// Record text matches before deduplication so that a retained alias keeps a match from any of its aliases.
+		const textMatches = new Set<string | IRecordedCustomizationMarketplaceResource>();
+		for (const resource of candidates) {
+			if (customizationSearchMatchesAny(query, [resource.displayName, resource.description, getTypeLabel(getCatalogType(resource)!), this.getMarketplaceSourceLabel(resource.sourceId)])) {
+				textMatches.add(getCustomizationMarketplaceResourceKey(resource));
+				const identity = this.getMarketplaceRecordIdentity(resource, installations);
+				if (identity !== undefined) {
+					textMatches.add(identity);
+				}
+			}
+		}
+		const matchesText = (resource: ICustomizationMarketplaceResource) => {
+			if (textMatches.has(getCustomizationMarketplaceResourceKey(resource))) {
+				return true;
+			}
+			const identity = this.getMarketplaceRecordIdentity(resource, installations);
+			return identity !== undefined && textMatches.has(identity);
+		};
+		const matching = this.deduplicateMarketplaceResources(candidates);
+		const prioritized = this.isBlankCanvasBrowse()
 			? matching
 				.map((resource, originalIndex) => ({ resource, originalIndex }))
 				.sort((first, second) => (second.resource.installCount ?? 0) - (first.resource.installCount ?? 0) || first.originalIndex - second.originalIndex)
@@ -2233,21 +2441,29 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			: this.selectedSourceId
 				? matching.map(resource => ({ resource }))
 				: prioritizeLinkedCopilotConnectors(matching);
+		return groupPrioritizedMarketplaceResources(prioritized)
+			.filter(group => group.some(({ resource }) => matchesText(resource)))
+			.flat();
+	}
+
+	/** Returns the installation identity shared by every alias of an installed resource. */
+	private getMarketplaceRecordIdentity(resource: ICustomizationMarketplaceResource, installations: ICustomizationMarketplaceInstallationSnapshot): string | IRecordedCustomizationMarketplaceResource | undefined {
+		const state = this.getInstallState(resource);
+		if (!hasInstallationTarget(state)) {
+			return undefined;
+		}
+		const record = this.installService.findInstallation(resource) ?? installations.findByTarget(state.target);
+		return record ? getMarketplaceInstallationIdentity(record, installations) : undefined;
 	}
 
 	private deduplicateMarketplaceResources(resources: readonly ICustomizationMarketplaceResource[]): readonly ICustomizationMarketplaceResource[] {
 		const installations = this.installService.installations.get();
 		const seen = new Set<string | IRecordedCustomizationMarketplaceResource>();
 		return resources.filter(resource => {
-			const state = this.getInstallState(resource);
-			if (!hasInstallationTarget(state)) {
+			const identity = this.getMarketplaceRecordIdentity(resource, installations);
+			if (identity === undefined) {
 				return true;
 			}
-			const record = this.installService.findInstallation(resource) ?? installations.findByTarget(state.target);
-			if (!record) {
-				return true;
-			}
-			const identity = getMarketplaceInstallationIdentity(record, installations);
 			if (seen.has(identity)) {
 				return false;
 			}
@@ -2261,7 +2477,10 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		this.resultList.ariaLabel = this.isCanvasOnlyQuery()
 			? localize('customizationDiscovery.canvasResultsLabel', "Canvas extension search results")
 			: localize('customizationDiscovery.resultsLabel', "Customization search results");
-		const resources = this.getSearchMarketplaceResources().map(entry => ({ ...entry, state: this.getInstallState(entry.resource) }));
+		const groups = groupPrioritizedMarketplaceResources(this.getSearchMarketplaceResources()).map(group =>
+			group.map(entry => ({ ...entry, state: this.getInstallState(entry.resource) }))
+				.filter(({ state }) => !this.query.installed || hasInstallationTarget(state))
+		);
 		const installed = [...this.getFilteredInstalledItems()];
 		const marketplaceInstallations = this.installService.installations.get();
 		const installedByMarketplaceRecord = new Map<string | IRecordedCustomizationMarketplaceResource, number[]>();
@@ -2276,56 +2495,80 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		}
 		const consumedInstalledIndices = new Set<number>();
 		const marketplaceEntries: (IInstalledDiscoveryItem | ICatalogDiscoveryItem)[] = [];
-		for (const { resource, linkedConnectionRole, state } of resources) {
-			const type = getCatalogType(resource)!;
-			if (hasInstallationTarget(state)) {
-				const marketplace = this.installService.findInstallation(resource) ?? marketplaceInstallations.findByTarget(state.target);
-				const identity = marketplace ? getMarketplaceInstallationIdentity(marketplace, marketplaceInstallations) : undefined;
-				const matchingInstalledIndices = (identity !== undefined ? installedByMarketplaceRecord.get(identity) : undefined) ?? [];
-				const matchingInstalledIndex = matchingInstalledIndices[0];
-				if (matchingInstalledIndex !== undefined) {
-					for (const index of matchingInstalledIndices) {
-						consumedInstalledIndices.add(index);
+		let marketplaceResultCount = 0;
+		for (const group of groups) {
+			const groupEntries: (IInstalledDiscoveryItem | ICatalogDiscoveryItem)[] = [];
+			for (const { resource, state } of group) {
+				const type = getCatalogType(resource)!;
+				if (hasInstallationTarget(state)) {
+					const marketplace = this.installService.findInstallation(resource) ?? marketplaceInstallations.findByTarget(state.target);
+					const identity = marketplace ? getMarketplaceInstallationIdentity(marketplace, marketplaceInstallations) : undefined;
+					const matchingInstalledIndices = (identity !== undefined ? installedByMarketplaceRecord.get(identity) : undefined) ?? [];
+					const matchingInstalledIndex = matchingInstalledIndices[0];
+					if (matchingInstalledIndex !== undefined) {
+						for (const index of matchingInstalledIndices) {
+							consumedInstalledIndices.add(index);
+						}
+						groupEntries.push({
+							...installed[matchingInstalledIndex],
+							sourceLabel: this.getMarketplaceResourceLabel(resource),
+							catalogResource: resource,
+						});
+					} else {
+						groupEntries.push({
+							kind: 'installed',
+							id: `installed:catalog:${getCustomizationMarketplaceResourceKey(resource)}`,
+							name: resource.displayName,
+							description: resource.description,
+							sourceLabel: this.getMarketplaceResourceLabel(resource),
+							type,
+							section: getSectionForCatalogType(type),
+							catalogResource: resource,
+							uri: state.target.kind === 'skill' || state.target.kind === 'plugin' ? state.target.uri : undefined,
+							mcpServerId: state.target.kind === 'mcp' ? state.target.id : undefined,
+							mcpConnectorName: state.target.kind === 'copilotConnector' ? state.target.name : undefined,
+						});
 					}
-					marketplaceEntries.push({
-						...installed[matchingInstalledIndex],
-						sourceLabel: this.getMarketplaceResourceLabel(resource),
-						catalogResource: resource,
-						linkedConnectionRole,
-						alternativeExpanded: linkedConnectionRole === 'alternative' && this.isAlternativeExpanded(resource),
-					});
 				} else {
-					marketplaceEntries.push({
-						kind: 'installed',
-						id: `installed:catalog:${getCustomizationMarketplaceResourceKey(resource)}`,
-						name: resource.displayName,
-						description: resource.description,
-						sourceLabel: this.getMarketplaceResourceLabel(resource),
-						type,
-						section: getSectionForCatalogType(type),
-						catalogResource: resource,
-						uri: state.target.kind === 'skill' || state.target.kind === 'plugin' ? state.target.uri : undefined,
-						mcpServerId: state.target.kind === 'mcp' ? state.target.id : undefined,
-						mcpConnectorName: state.target.kind === 'copilotConnector' ? state.target.name : undefined,
-						linkedConnectionRole,
-						alternativeExpanded: linkedConnectionRole === 'alternative' && this.isAlternativeExpanded(resource),
+					groupEntries.push({
+						kind: 'available',
+						id: `available:${getCustomizationMarketplaceResourceKey(resource)}`,
+						resource,
 					});
 				}
-			} else if (!this.query.installed) {
-				marketplaceEntries.push({
-					kind: 'available',
-					id: `available:${getCustomizationMarketplaceResourceKey(resource)}`,
-					resource,
-					linkedConnectionRole,
-					alternativeExpanded: linkedConnectionRole === 'alternative' && this.isAlternativeExpanded(resource),
-				});
+			}
+			marketplaceResultCount += groupEntries.length;
+			if (group[0]?.linkedConnectionRole === 'connector' && groupEntries.length > 1) {
+				const connector = group[0].resource;
+				const key = getCustomizationMarketplaceResourceKey(connector);
+				const expanded = this.isAlternativeExpanded(connector);
+				const alternatives = groupEntries.slice(1);
+				marketplaceEntries.push({ ...groupEntries[0], linkedConnectionRole: 'connector' });
+				for (let index = 0; index < alternatives.length; index++) {
+					if (!expanded && index > 0) {
+						break;
+					}
+					marketplaceEntries.push({
+						...alternatives[index],
+						linkedConnectionRole: 'alternative',
+						alternativeGroup: {
+							key,
+							count: alternatives.length,
+							first: index === 0,
+							last: !expanded || index === alternatives.length - 1,
+							expanded,
+						},
+					});
+				}
+			} else {
+				marketplaceEntries.push(...groupEntries);
 			}
 		}
 
 		const unmatchedInstalled = this.selectedSourceId && !this.query.installed
 			? []
 			: installed.filter((_, index) => !consumedInstalledIndices.has(index));
-		const entries: DiscoveryListEntry[] = [...unmatchedInstalled, ...marketplaceEntries].map(entry => {
+		const entries: DiscoveryListEntry[] = [...marketplaceEntries, ...unmatchedInstalled].map(entry => {
 			const resource = entry.kind === 'available' ? entry.resource : entry.catalogResource;
 			return {
 				...entry,
@@ -2334,7 +2577,7 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 				uninstallBlockedMessage: entry.kind === 'installed' ? this.getUninstallBlockedMessage(entry) : undefined,
 			};
 		});
-		const resultCount = entries.length;
+		const resultCount = unmatchedInstalled.length + marketplaceResultCount;
 		if (this.isLoadingMore() && resultCount > 0) {
 			entries.push({ kind: 'loading', id: 'loading' });
 		}
@@ -2528,39 +2771,37 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		}
 		const grid = DOM.append(section, $('.customization-discovery-grid'));
 		for (const group of groupPrioritizedMarketplaceResources(items)) {
-			if (group.length === 2) {
-				this.renderBrowseCardGroup(grid, group[0].resource, group[1].resource);
+			if (group.length > 1) {
+				this.renderBrowseCardGroup(grid, group[0].resource, group.slice(1).map(({ resource }) => resource));
 			} else {
 				this.renderBrowseCard(grid, group[0].resource);
 			}
 		}
 	}
 
-	private renderBrowseCardGroup(parent: HTMLElement, connector: ICustomizationMarketplaceResource, alternative: ICustomizationMarketplaceResource): void {
+	private renderBrowseCardGroup(parent: HTMLElement, connector: ICustomizationMarketplaceResource, alternatives: readonly ICustomizationMarketplaceResource[]): void {
 		const group = DOM.append(parent, $('.customization-discovery-card-group'));
 		this.renderBrowseCard(group, connector);
 		const alternativeContainer = DOM.append(group, $('.customization-discovery-card-alternative'));
-		const alternativeKey = getCustomizationMarketplaceResourceKey(alternative);
-		const expanded = this.isAlternativeExpanded(alternative);
+		const connectorKey = getCustomizationMarketplaceResourceKey(connector);
+		const expanded = this.isAlternativeExpanded(connector);
 		alternativeContainer.classList.toggle('expanded', expanded);
 		const disclosure = DOM.append(alternativeContainer, $<HTMLButtonElement>('button.customization-discovery-card-linked-label'));
 		disclosure.type = 'button';
 		disclosure.setAttribute('aria-expanded', String(expanded));
-		disclosure.setAttribute('aria-label', expanded
-			? localize('customizationDiscovery.hideAlternativeAriaLabel', "Hide 1 alternative customization")
-			: localize('customizationDiscovery.showAlternativeAriaLabel', "Show 1 alternative customization"));
+		disclosure.setAttribute('aria-label', getAlternativeDisclosureAriaLabel(alternatives.length, expanded));
 		const disclosureIcon = DOM.append(disclosure, $('.codicon'));
 		disclosureIcon.classList.add(...ThemeIcon.asClassNameArray(expanded ? Codicon.chevronDownCompact : Codicon.chevronRightCompact));
 		disclosureIcon.setAttribute('aria-hidden', 'true');
-		DOM.append(disclosure, $('span')).textContent = getAlternativeDisclosureLabel();
-		this.browseAlternativeActions.set(alternativeKey, disclosure);
+		DOM.append(disclosure, $('span')).textContent = getAlternativeDisclosureLabel(alternatives.length);
+		this.browseAlternativeActions.set(connectorKey, disclosure);
 		const toggle = () => {
-			const shouldExpand = !this.expandedAlternatives.delete(alternativeKey);
+			const shouldExpand = !this.expandedAlternatives.delete(connectorKey);
 			if (shouldExpand) {
-				this.expandedAlternatives.add(alternativeKey);
+				this.expandedAlternatives.add(connectorKey);
 			}
 			this.renderBrowse();
-			this.browseAlternativeActions.get(alternativeKey)?.focus();
+			this.browseAlternativeActions.get(connectorKey)?.focus();
 		};
 		this.browseDisposables.add(DOM.addDisposableListener(disclosure, DOM.EventType.CLICK, event => {
 			event.stopPropagation();
@@ -2574,7 +2815,9 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			}
 		}));
 		if (expanded) {
-			this.renderBrowseCard(alternativeContainer, alternative);
+			for (const alternative of alternatives) {
+				this.renderBrowseCard(alternativeContainer, alternative);
+			}
 		}
 	}
 
@@ -2938,10 +3181,12 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		if (entry.kind === 'loading') {
 			return localize('customizationDiscovery.loadingMoreAriaLabel', "Loading more customizations");
 		}
+		if (entry.alternativeGroup?.first && !entry.alternativeGroup.expanded) {
+			return entry.alternativeGroup.count === 1
+				? localize('customizationDiscovery.collapsedAlternativeAriaLabel', "1 alternative customization, collapsed")
+				: localize('customizationDiscovery.collapsedAlternativesAriaLabel', "{0} alternative customizations, collapsed", entry.alternativeGroup.count);
+		}
 		if (entry.kind === 'installed') {
-			if (entry.linkedConnectionRole === 'alternative' && !entry.alternativeExpanded) {
-				return localize('customizationDiscovery.collapsedAlternativeAriaLabel', "1 alternative customization, collapsed");
-			}
 			const state = entry.catalogResource ? this.getInstallState(entry.catalogResource) : undefined;
 			const stateLabel = state ? getInstallationStateLabel(state, isCopilotConnectorResource(entry.catalogResource)) : localize('customizationDiscovery.installed', "Installed");
 			const stateDetail = state?.kind === 'error' ? localize('customizationDiscovery.verificationErrorDetail', ", {0}", state.message) : '';
@@ -2949,9 +3194,6 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			const label = localize('customizationDiscovery.installedAriaLabel', "{0}, {1}, {2}{3}{4}{5}. {6}", entry.name, getTypeLabel(entry.type), `${stateLabel}${stateDetail}`, entry.sourceLabel ? localize('customizationDiscovery.sourceAriaLabel', ", source {0}", entry.sourceLabel) : '', verified, entry.disabled ? localize('customizationDiscovery.disabledAriaLabel', ", disabled") : '', entry.description);
 			const uninstallBlockedMessage = this.getUninstallBlockedMessage(entry);
 			return uninstallBlockedMessage ? localize('customizationDiscovery.installedManagedAriaLabel', "{0}. {1}", label, uninstallBlockedMessage) : label;
-		}
-		if (entry.linkedConnectionRole === 'alternative' && !entry.alternativeExpanded) {
-			return localize('customizationDiscovery.collapsedAlternativeAriaLabel', "1 alternative customization, collapsed");
 		}
 		const type = getCatalogType(entry.resource);
 		const state = this.getInstallState(entry.resource);
@@ -2964,20 +3206,21 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 	}
 
 	private toggleAlternative(item: IInstalledDiscoveryItem | ICatalogDiscoveryItem): void {
-		const resource = item.kind === 'installed' ? item.catalogResource : item.resource;
-		if (!resource) {
+		const group = item.alternativeGroup;
+		if (!group?.first) {
 			return;
 		}
-		const key = getCustomizationMarketplaceResourceKey(resource);
+		const key = group.key;
 		const expanded = !this.expandedAlternatives.delete(key);
 		if (expanded) {
 			this.expandedAlternatives.add(key);
 		}
 		this.renderSearchResults(true);
 		for (let index = 0; index < this.resultList.length; index++) {
-			if (this.resultList.element(index).id === item.id) {
+			const entry = this.resultList.element(index);
+			if (entry.kind !== 'loading' && entry.alternativeGroup?.first && entry.alternativeGroup.key === key) {
 				this.resultList.setFocus([index]);
-				this.resultAlternativeActions.get(item.id)?.focus();
+				this.resultAlternativeActions.get(key)?.focus();
 				break;
 			}
 		}
@@ -3078,14 +3321,9 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			: this.query.isEmpty() && !this.selectedSourceId && browsePresentation === undefined
 				? []
 				: this.getSearchMarketplaceResources();
-		const collapsedAlternatives = searchResources.filter(({ resource, linkedConnectionRole }) =>
-			linkedConnectionRole === 'alternative' && !this.isAlternativeExpanded(resource));
-		const visibleSearchResources = searchResources.filter(({ resource, linkedConnectionRole }) =>
-			linkedConnectionRole !== 'alternative' || this.isAlternativeExpanded(resource));
+		const searchGroups = groupPrioritizedMarketplaceResources(searchResources)
+			.map(group => group.filter(({ resource }) => !this.query.installed || hasInstallationTarget(this.getInstallState(resource))));
 		const marketplaceInstallations = this.installService.installations.get();
-		const recorded = visibleSearchResources
-			.map(({ resource, linkedConnectionRole }) => ({ resource, linkedConnectionRole, state: this.getInstallState(resource) }))
-			.filter(entry => hasInstallationTarget(entry.state));
 		const recordedInstallations = new Set(searchResources.flatMap(({ resource }) => {
 			const state = this.getInstallState(resource);
 			if (!hasInstallationTarget(state)) {
@@ -3097,9 +3335,6 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		const installed = this.getFilteredInstalledItems().filter(item => {
 			const marketplace = getInstalledItemMarketplaceRecord(item, marketplaceInstallations);
 			return !marketplace || !recordedInstallations.has(getMarketplaceInstallationIdentity(marketplace, marketplaceInstallations));
-		});
-		const available = visibleSearchResources.filter(({ resource }) => {
-			return this.matchesMarketplaceResource(resource) && !hasInstallationTarget(this.getInstallState(resource));
 		});
 		const sourceSectionIds = new Set(this.sourceSections.map(section => section.id));
 		const teamSectionIds = new Set(this.sourceSections.filter(section => section.teamProvided).map(section => section.id));
@@ -3118,14 +3353,18 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 					return `${item.displayName}\n${[type ? getTypeLabel(type) : item.mediaType, this.getMarketplaceResourceLabel(item), stateLabel].filter(Boolean).join(' · ')}\n${item.description}`;
 				}),
 			].filter(Boolean).join('\n\n'))
-			: [
-				...recorded.map(({ resource, state }) => `${resource.displayName}\n${[getTypeLabel(getCatalogType(resource) ?? 'plugin'), this.getMarketplaceResourceLabel(resource), !this.query.isEmpty() && isVerifiedCopilotConnector(resource) ? localize('customizationDiscovery.verifiedByGitHub', "Verified by GitHub") : undefined, getInstallationStateLabel(state, isCopilotConnectorResource(resource))].filter(Boolean).join(' · ')}\n${resource.description}${state.kind === 'error' ? `\n${state.message}` : state.kind === 'missing' && state.repairUnavailableMessage ? `\n${state.repairUnavailableMessage}` : ''}`),
-				...available.map(({ resource }) => {
+			: searchGroups.flatMap(group => {
+				const linked = group[0]?.linkedConnectionRole === 'connector' && group.length > 1;
+				const visible = linked && !this.isAlternativeExpanded(group[0].resource) ? group.slice(0, 1) : group;
+				return visible.flatMap(({ resource }, index) => {
 					const state = this.getInstallState(resource);
 					const verifiedLabel = !this.query.isEmpty() && isVerifiedCopilotConnector(resource) ? localize('customizationDiscovery.verifiedByGitHub', "Verified by GitHub") : undefined;
-					return `${resource.displayName}\n${[getTypeLabel(getCatalogType(resource) ?? 'plugin'), this.getMarketplaceResourceLabel(resource), verifiedLabel].filter(Boolean).join(' · ')}\n${resource.description}${state.kind === 'unavailable' && state.setupUrl ? `\n${localize('customizationDiscovery.manualSetupAccessible', "Manual setup required. View Setup opens the publisher's instructions.")}` : ''}`;
-				}),
-			];
+					const content = hasInstallationTarget(state)
+						? `${resource.displayName}\n${[getTypeLabel(getCatalogType(resource) ?? 'plugin'), this.getMarketplaceResourceLabel(resource), verifiedLabel, getInstallationStateLabel(state, isCopilotConnectorResource(resource))].filter(Boolean).join(' · ')}\n${resource.description}${state.kind === 'error' ? `\n${state.message}` : state.kind === 'missing' && state.repairUnavailableMessage ? `\n${state.repairUnavailableMessage}` : ''}`
+						: `${resource.displayName}\n${[getTypeLabel(getCatalogType(resource) ?? 'plugin'), this.getMarketplaceResourceLabel(resource), verifiedLabel].filter(Boolean).join(' · ')}\n${resource.description}${state.kind === 'unavailable' && state.setupUrl ? `\n${localize('customizationDiscovery.manualSetupAccessible', "Manual setup required. View Setup opens the publisher's instructions.")}` : ''}`;
+					return linked && index === 0 ? [content, getAlternativeDisclosureLabel(group.length - 1)] : [content];
+				});
+			});
 		return [
 			localize('customizationDiscovery.title', "Browse customizations"),
 			this.query.isEmpty()
@@ -3137,9 +3376,8 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			this.isCatalogPending() ? localize('customizationDiscovery.accessibleLoading', "Loading customizations.") : undefined,
 			this.errorMessage,
 			this.sourceWarnings.getAccessibilityContent(),
-			...collapsedAlternatives.map(() => getAlternativeDisclosureLabel()),
-			...installed.map(item => `${item.name}\n${[getTypeLabel(item.type), item.sourceLabel, localize('customizationDiscovery.installed', "Installed")].filter(Boolean).join(' · ')}\n${item.description}`),
 			...marketplaceContent,
+			...installed.map(item => `${item.name}\n${[getTypeLabel(item.type), item.sourceLabel, localize('customizationDiscovery.installed', "Installed")].filter(Boolean).join(' · ')}\n${item.description}`),
 		].filter(Boolean).join('\n\n');
 	}
 
