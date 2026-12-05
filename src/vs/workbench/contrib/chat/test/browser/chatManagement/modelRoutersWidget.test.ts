@@ -237,12 +237,13 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
-	test('the form writes a router with one route, which is all a router needs, and does not let its only route be removed', async () => {
+	test('the form writes a router with one route, which is all a router needs, and says why its only route can\'t be removed', async () => {
 		const { container, fileService, button, type } = createWidget();
 		button('Add Router').click();
 		const removeActions = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-route-actions .action-label')];
+		const whileTwoRoutes = removeActions().map(action => action.getAttribute('aria-label'));
 		removeActions()[1].click();
-		const onlyRouteCanBeRemoved = removeActions().map(action => action.getAttribute('aria-disabled') !== 'true');
+		const onlyRoute = removeActions().map(action => [action.getAttribute('aria-disabled'), action.getAttribute('aria-label')]);
 		removeActions()[0].click();
 		type('Router name', 'Solo');
 		type('Router description', 'Opus for everything.');
@@ -250,10 +251,12 @@ suite('ModelRoutersWidget', () => {
 		button('Create').click();
 		await written;
 		assert.deepStrictEqual({
-			onlyRouteCanBeRemoved,
+			whileTwoRoutes,
+			onlyRoute,
 			content: (await fileService.readFile(URI.file('/.agents/model-routers/solo.model-router.yaml'))).value.toString(),
 		}, {
-			onlyRouteCanBeRemoved: [false],
+			whileTwoRoutes: ['Remove Route 1', 'Remove Route 2'],
+			onlyRoute: [['true', 'Route 1 can\'t be removed: a router needs at least one route']],
 			// Nothing is routed, so the route says neither when to use it nor how.
 			content: [
 				'version: 1',

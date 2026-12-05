@@ -284,6 +284,10 @@ export class ModelRouterForm extends Disposable {
 			target.focus();
 			target.element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 		}));
+		if (!removeAction.enabled) {
+			// Said in place of the action's name, on hover and to a screen reader.
+			removeAction.tooltip = localize('modelRouterForm.route.remove.onlyRoute', "Route {0} can't be removed: a router needs at least one route", position);
+		}
 		this.routeDisposables.add(new ActionBar(DOM.append(header, $('.model-router-form-route-actions')))).push(removeAction, { icon: true, label: false });
 
 		const settings = DOM.append(card, $('.model-router-form-route-settings'));
