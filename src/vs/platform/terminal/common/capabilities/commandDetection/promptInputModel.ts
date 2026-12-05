@@ -298,7 +298,9 @@ export class PromptInputModel extends Disposable implements IPromptInputModel {
 			line = buffer.getLine(commandStartY);
 			if (line) {
 				commandLine = line.translateToString(true);
-				cursorIndex = absoluteCursorY === commandStartY ? buffer.cursorX : commandLine?.trimEnd().length;
+				if (absoluteCursorY === commandStartY) {
+					cursorIndex = buffer.cursorX;
+				}
 			}
 		}
 		if (line === undefined || commandLine === undefined) {
@@ -312,7 +314,8 @@ export class PromptInputModel extends Disposable implements IPromptInputModel {
 			if (absoluteCursorY === commandStartY) {
 				cursorIndex = Math.min(this._getRelativeCursorIndex(this._commandStartX, buffer, line), commandLine.length);
 			} else {
-				cursorIndex = commandLine.trimEnd().length;
+				// Spaces at a soft wrap are part of the command and count towards the cursor offset.
+				cursorIndex = buffer.getLine(commandStartY + 1)?.isWrapped ? commandLine.length : commandLine.trimEnd().length;
 			}
 		}
 
