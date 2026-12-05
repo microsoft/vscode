@@ -285,6 +285,11 @@ class LocalPluginOperations extends Disposable implements ICustomizationPluginOp
 				throw new Error(localize('localHarness.enablement.globalInheritance', "Global enablement must be enabled or disabled."));
 			}
 			await setAgentPluginGlobalEnablement(plugin, model, enabled);
+			// Enabling a plugin that a colliding plugin blocks selects it instead, as enabling it for the workspace does.
+			const key = plugin.uri.toString();
+			if (enabled && !plugin.setEnabled && model.readWorkspaceEnabled?.(key) === undefined && !isContributionEnabled(model.readEnabled(key))) {
+				await setAgentPluginEnablement(plugin, model, ContributionEnablementState.EnabledProfile);
+			}
 			return;
 		}
 		if (!this.enablementScopes.includes(scope)) {
