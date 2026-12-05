@@ -26,6 +26,7 @@ import { Range } from '../../../../../../../editor/common/core/range.js';
 import { SymbolKind, SymbolTag } from '../../../../../../../editor/common/languages.js';
 import { ILinkPresentation, ILinkPresentationService } from '../../../../../../../platform/dataChannel/common/dataChannel.js';
 import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
+import { IClipboardService } from '../../../../../../../platform/clipboard/common/clipboardService.js';
 import { NullHoverService } from '../../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -866,6 +867,28 @@ suite('ChatMarkdownContentPart', () => {
 		assert.strictEqual(part.codeblocks.length, 0);
 		assert.strictEqual(renderedCodeBlocks.length, 0);
 		assert.ok(part.domNode.textContent?.includes('Hello, world!'));
+	});
+
+	test('adds a Copy button to outermost response quotes that copies their Markdown', async () => {
+		const copied: string[] = [];
+		instantiationService.stub(IClipboardService, upcastPartial<IClipboardService>({ writeText: async text => { copied.push(text); } }));
+		const part = createMarkdownPart('Here is a draft:\n\n> Thanks for the **report**.\n>\n> > Original text\n>\n> - Which agent?\n\n- Reply:\n  > In a list');
+		// A raw HTML quote has no Markdown to copy, which leaves the quotes unmatched with theirs
+		const rawHtmlPart = createMarkdownPart('<blockquote>Raw</blockquote>\n\n> Markdown', undefined, false, true);
+
+		const buttons = Array.from(part.domNode.querySelectorAll<HTMLElement>('.chat-markdown-quote-toolbar .action-label'));
+		buttons.forEach(button => button.click());
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			labels: buttons.map(button => button.getAttribute('aria-label')),
+			copied,
+			rawHtmlButtons: rawHtmlPart.domNode.querySelectorAll('.chat-markdown-quote-toolbar').length,
+		}, {
+			labels: ['Copied', 'Copied'],
+			copied: ['Thanks for the **report**.\n\n> Original text\n\n- Which agent?', 'In a list'],
+			rawHtmlButtons: 0,
+		});
 	});
 
 	suite('Math', () => {

@@ -2548,6 +2548,44 @@ function defineCompletedProgressScenarios(): ReturnType<typeof defineThemedFixtu
 	});
 }
 
+// A response that drafts a reply to post elsewhere, in a quote that has a Copy button
+const QUOTED_REPLY: IFixtureMessage[] = [
+	{
+		user: 'How should I reply to this issue?',
+		assistant: [
+			{
+				kind: 'markdown', text: [
+					'Here is a draft reply; I have not posted it:',
+					'',
+					'> Thanks for the report. To track it down, we need a few details:',
+					'>',
+					'> 1. **Which agent makes the edits?** Is it Copilot Chat or the `Autobots` extension?',
+					'> 2. **What does "out of sync" look like?** A screenshot or the exact message would help a lot.',
+					'',
+					'Should I post it?',
+				].join('\n')
+			},
+		],
+	},
+];
+
+async function renderQuoteCopyButton(context: ComponentFixtureContext, state: 'hovered' | 'keyboard-focus'): Promise<void> {
+	await renderChatWidget(context, { messages: QUOTED_REPLY, height: 320, inputVisible: false });
+	const quote = context.container.querySelector<HTMLElement>('.chat-markdown-quote-copyable');
+	const button = quote?.querySelector<HTMLElement>('.chat-markdown-quote-toolbar .action-label');
+	if (!quote || !button) {
+		throw new Error('Missing quote Copy button');
+	}
+	if (state === 'hovered') {
+		quote.classList.add('hovered');
+		return;
+	}
+	context.focus(button);
+	if (context.overrideFocus && button.ownerDocument.activeElement !== button) {
+		throw new Error('Could not focus the quote Copy button');
+	}
+}
+
 const MULTI_TURN: IFixtureMessage[] = [
 	{
 		user: 'What does this project do?',
@@ -3148,6 +3186,17 @@ export default defineThemedFixtureGroup({ path: 'chat/widget/' }, {
 		}),
 	}),
 	MultiTurn: defineComponentFixture({ render: ctx => renderChatWidget(ctx, { messages: MULTI_TURN }) }),
+	QuoteCopyButton: defineThemedFixtureGroup({
+		Hovered: defineComponentFixture({
+			expectedVisualDescriptions: ['A copy icon button in a small bordered pill sits across the top-right edge of a quoted draft reply in a chat response.'],
+			render: ctx => renderQuoteCopyButton(ctx, 'hovered'),
+		}),
+		KeyboardFocus: defineComponentFixture({
+			additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+			expectedVisualDescriptions: ['The copy icon button at the top-right edge of a quoted draft reply shows a visible keyboard focus ring.'],
+			render: ctx => renderQuoteCopyButton(ctx, 'keyboard-focus'),
+		}),
+	}),
 	LastResponseContentHover: defineComponentFixture({ render: renderLastResponseHover }),
 	ResponseActionKeyboardFocus: defineComponentFixture({ render: ctx => renderKeyboardFocus(ctx, 'response-action') }),
 	RequestTimestampKeyboardFocus: defineComponentFixture({ render: ctx => renderKeyboardFocus(ctx, 'request-timestamp') }),

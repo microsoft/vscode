@@ -747,7 +747,8 @@
 		font-size: inherit;
 	}
 
-	.interactive-result-code-block .codicon {
+	.interactive-result-code-block .codicon,
+	.chat-markdown-quote-toolbar .codicon {
 		font-size: initial;
 	}
 }
@@ -761,6 +762,46 @@
 	border-radius: var(--vscode-cornerRadius-xSmall);
 	background: var(--vscode-textBlockQuote-background);
 	border-color: var(--vscode-textBlockQuote-border);
+}
+
+/* The Copy button of a response quote, styled like the toolbar of a code block */
+.interactive-item-container .value .rendered-markdown blockquote.chat-markdown-quote-copyable {
+	position: relative;
+}
+
+.interactive-item-container .value .rendered-markdown .chat-markdown-quote-toolbar {
+	position: absolute;
+	top: -15px;
+	right: 10px;
+	z-index: 100;
+	height: 26px;
+	line-height: 26px;
+	background-color: var(--vscode-interactive-result-editor-background-color, var(--vscode-editor-background));
+	border: 1px solid var(--vscode-chat-requestBorder);
+	border-radius: var(--vscode-cornerRadius-medium);
+	opacity: 0;
+	pointer-events: none;
+
+	/* Not a Markdown list, so it must not be indented like one */
+	.actions-container {
+		padding-inline-start: 0;
+	}
+
+	.action-item {
+		height: 24px;
+		width: 24px;
+		margin: 1px 2px;
+	}
+
+	.action-item .codicon {
+		margin: 1px;
+	}
+}
+
+.interactive-item-container .value .rendered-markdown .chat-markdown-quote-copyable:is(:hover, .hovered) > .chat-markdown-quote-toolbar,
+.interactive-item-container .value .rendered-markdown .chat-markdown-quote-toolbar:focus-within {
+	opacity: 1;
+	pointer-events: auto;
 }
 
 .interactive-item-container .value .rendered-markdown strong {

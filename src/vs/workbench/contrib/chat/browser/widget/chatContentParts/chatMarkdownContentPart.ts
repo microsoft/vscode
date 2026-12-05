@@ -6,7 +6,9 @@
 import * as dom from '../../../../../../base/browser/dom.js';
 import { allowedMarkdownHtmlAttributes, MarkdownRendererMarkedOptions, type MarkdownRenderOptions } from '../../../../../../base/browser/markdownRenderer.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
+import { createInstantHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
+import { addQuoteCopyButtons } from './chatMarkdownQuoteCopy.js';
 import { wrapTablesWithScrollable } from './chatMarkdownTableScrolling.js';
 import { coalesce } from '../../../../../../base/common/arrays.js';
 import { findLast } from '../../../../../../base/common/arraysFind.js';
@@ -32,6 +34,7 @@ import { EditDeltaInfo } from '../../../../../../editor/common/textModelEditSour
 import { localize } from '../../../../../../nls.js';
 import { getFlatContextMenuActions } from '../../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { IMenuService, MenuId } from '../../../../../../platform/actions/common/actions.js';
+import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { AGENT_HOST_SCHEME } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -153,6 +156,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 	}
 
 	private readonly mathLayoutParticipants = new Set<() => void>();
+	private readonly quoteHoverDelegate = new Lazy(() => this._register(createInstantHoverDelegate()));
 	private readonly renderMarkdown: () => void;
 
 	/** Incremental rendering morpher — only created when the experiment is enabled. */
@@ -176,6 +180,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
 		@IChatImageCarouselService private readonly chatImageCarouselService: IChatImageCarouselService,
 		@IOpenerService private readonly openerService: IOpenerService,
+		@IClipboardService private readonly clipboardService: IClipboardService,
 	) {
 		super();
 
@@ -286,16 +291,22 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 					.catch(e => console.error('Failed to load MarkedKatexSupport extension:', e));
 			}
 
-			// Request code blocks are sized from the row width, so count the blockquotes they are rendered in
+			// Request code blocks are sized from the row width, so count the blockquotes they are rendered in.
+			// Response quotes get a Copy button, so collect the Markdown of those outside other quotes.
 			let blockquoteDepth = 0;
-			if (isRequestVM(element)) {
+			const copyableQuotes: string[] | undefined = isResponseVM(element) && !element.errorDetails?.responseIsFiltered ? [] : undefined;
+			if (isRequestVM(element) || copyableQuotes) {
 				markedExtensions.push({
 					extensions: [{
 						name: 'blockquote',
 						renderer(token) {
+							const quote = token as Tokens.Blockquote;
+							if (!blockquoteDepth) {
+								copyableQuotes?.push(quote.text);
+							}
 							blockquoteDepth++;
 							try {
-								return this.parser.renderer.blockquote(token as Tokens.Blockquote);
+								return this.parser.renderer.blockquote(quote);
 							} finally {
 								blockquoteDepth--;
 							}
@@ -391,7 +402,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 					if (hideToolbar !== undefined) {
 						renderOptions.hideToolbar = hideToolbar;
 					}
-					if (blockquoteDepth) {
+					if (blockquoteDepth && isRequestVM(element)) {
 						renderOptions.reserveWidth = (renderOptions.reserveWidth ?? 0) + blockquoteDepth * BLOCKQUOTE_HORIZONTAL_INSET;
 					}
 					const codeBlockInfo: ICodeBlockData = { languageId, text: codeBlockText, codeBlockIndex: globalIndex, element, parentContextKeyService: contextKeyService, vulns, codemapperUri, renderOptions, chatSessionResource: element.sessionResource };
@@ -556,6 +567,9 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 
 			store.add(markdownDecorationsRenderer.walkTreeAndAnnotateReferenceLinks(this.markdown, result.element, this.rendererOptions.renderInlineAttachment));
 			store.add(this.hookUpImages(result.element, fileImages, element.sessionResource, element.id));
+			if (copyableQuotes?.length) {
+				store.add(addQuoteCopyButtons(this.domNode, copyableQuotes, this.clipboardService, this.quoteHoverDelegate.value));
+			}
 
 			const layoutParticipants = new Lazy(() => {
 				const observer = store.add(new dom.DisposableResizeObserver('ChatMarkdownContentPart.mathLayout', () => this.mathLayoutParticipants.forEach(layout => layout()), undefined, { resizeObserverCtor: this.rendererOptions.resizeObserverCtor }));
