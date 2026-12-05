@@ -1383,6 +1383,26 @@ suite('Glob', () => {
 			});
 		});
 
+		test('version control exception guards follow the glob casing', () => {
+			const named = { '**/.GIT': true, '!.GIT/hooks': true };
+			const unnamed = { '**/.git': true, '!**/hooks': true };
+			function check(expression: glob.IExpression, folder: string, ignoreCase: boolean) {
+				const parsed = glob.parseExcludeExpression(expression, { ignoreCase });
+				return [parsed.couldExceptionMatchBeneath(folder), parsed.isExcepted(`${folder}/hooks/pre-commit`)];
+			}
+			assert.deepStrictEqual({
+				named: check(named, '.git', true),
+				unnamed: check(unnamed, 'src/.GiT', true),
+				caseSensitiveNamed: check(named, '.git', false),
+				caseSensitiveUnnamed: check(unnamed, 'src/.GiT', false),
+			}, {
+				named: [true, true],
+				unnamed: [false, false],
+				caseSensitiveNamed: [false, false],
+				caseSensitiveUnnamed: [true, true],
+			});
+		});
+
 		test('couldExceptionMatchBeneath skips version control folders unless an exception names them', () => {
 			assert.deepStrictEqual({
 				unnamed: beneath({ '**/*': true, '!**/Scripts': true }, ['.git', 'a/.hg/b', 'a']),
