@@ -78,6 +78,8 @@ import { IProductService } from '../../platform/product/common/productService.js
 import { getRemoteAuthority } from '../../platform/remote/common/remoteHosts.js';
 import { SharedProcess } from '../../platform/sharedProcess/electron-main/sharedProcess.js';
 import { ISignService } from '../../platform/sign/common/sign.js';
+import { SPACES_CHANNEL_NAME } from '../../platform/spaces/common/spaces.js';
+import { ISpacesMainService, SpacesMainService } from '../../platform/spaces/electron-main/spacesMainService.js';
 import { IStateService } from '../../platform/state/node/state.js';
 import { StorageDatabaseChannel } from '../../platform/storage/electron-main/storageIpc.js';
 import { ApplicationStorageMainService, IApplicationStorageMainService, IStorageMainService, StorageMainService } from '../../platform/storage/electron-main/storageMainService.js';
@@ -1282,6 +1284,9 @@ export class CodeApplication extends Disposable {
 		// Native Host
 		services.set(INativeHostMainService, new SyncDescriptor(NativeHostMainService, undefined, false /* proxied to other processes */));
 
+		// Spaces
+		services.set(ISpacesMainService, new SyncDescriptor(SpacesMainService, undefined, false /* proxied to other processes */));
+
 		// System-wide (OS global) keybindings
 		services.set(IGlobalKeybindingsMainService, new SyncDescriptor(GlobalKeybindingsMainService, [globalShortcut]));
 
@@ -1480,6 +1485,10 @@ export class CodeApplication extends Disposable {
 
 		const tryoutHandoff = disposables.add(accessor.get(IInstantiationService).createInstance(OnboardingTryoutHandoff));
 		mainProcessElectronServer.registerChannel(ONBOARDING_TRYOUT_CHANNEL, ProxyChannel.fromService(tryoutHandoff, disposables));
+
+		// Spaces
+		const spacesChannel = ProxyChannel.fromService(accessor.get(ISpacesMainService), disposables, { unbufferedEvents: ['onDidChangeSpaces'] });
+		mainProcessElectronServer.registerChannel(SPACES_CHANNEL_NAME, spacesChannel);
 
 		// Web Content Extractor
 		const webContentExtractorChannel = ProxyChannel.fromService(accessor.get(IWebContentExtractorService), disposables);
