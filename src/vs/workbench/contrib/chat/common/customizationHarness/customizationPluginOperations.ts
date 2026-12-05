@@ -45,11 +45,11 @@ export interface ICustomizationPluginContent {
 }
 
 /**
- * A hook event that a plugin handles.
+ * A hook that a plugin contains: an event it handles, or a hook file when the harness doesn't report events.
  */
 export interface ICustomizationPluginHook extends ICustomizationPluginContent {
-	/** How many commands the plugin runs for the event. */
-	readonly commandCount: number;
+	/** How many commands the plugin runs for the event, when the harness reports it. */
+	readonly commandCount?: number;
 }
 
 /**
@@ -103,4 +103,11 @@ export interface ICustomizationPluginOperations {
 	uninstall(pluginId: string): Promise<void>;
 	/** Sets enablement at one level. `null` removes the override so the level inherits; `global` requires a boolean. */
 	setEnabled(pluginId: string, scope: CustomizationEnablementScope, enabled: boolean | null): Promise<void>;
+	/**
+	 * Reads the hooks and automations of a plugin for its detail page, when {@link ICustomizationPlugin.contents}
+	 * leaves out hook events or automations. They replace those of {@link ICustomizationPlugin.contents}. Resolves
+	 * with `undefined` when the plugin's content can't be read.
+	 */
+	// TODO@aeschli Remove once Agent Hosts publish hook events and automations (microsoft/agent-host-protocol#753).
+	resolveContentDetails?(pluginId: string, token: CancellationToken): Promise<Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined>;
 }

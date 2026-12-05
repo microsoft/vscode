@@ -8,12 +8,14 @@ import { VSBuffer } from '../../../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { Schemas } from '../../../../../../../base/common/network.js';
-import { constObservable, observableValue, waitForState } from '../../../../../../../base/common/observable.js';
+import { autorun, constObservable, observableValue, waitForState } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentPluginInstallation, IAgentPluginUninstallRequest } from '../../../../../../../platform/agentHost/common/agent.js';
 import { CustomizationEnablementKind, McpServerStatus } from '../../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { CustomizationType, type ChildCustomization, type Customization, type PluginCustomization } from '../../../../../../../platform/agentHost/common/state/sessionState.js';
+import { agentHostConnectionKinds } from '../../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { ICustomizationMarketplaceResource } from '../../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { IFileService } from '../../../../../../../platform/files/common/files.js';
 import { createInMemoryFileService } from '../../../../../../../platform/files/test/common/inMemoryFileService.js';
@@ -75,27 +77,100 @@ suite('AgentHostCustomizationHarness', () => {
 		});
 	});
 
-	test('reads what each installed plugin contains once per content revision and publishes it with the plugin', async () => {
+	for (const kind of agentHostConnectionKinds) {
+		test(`takes what each installed plugin contains from the plugins the host publishes for the session (${kind.name})`, async () => {
+			const hostUri = (path: string) => URI.file(path).toString();
+			const docsChildren = (skills: readonly string[]): ChildCustomization[] => [
+				{ type: CustomizationType.Agent, id: 'agent', uri: hostUri('/plugins/docs/agents/reviewer.agent.md'), name: 'reviewer', description: 'Reviews changes' },
+				...skills.map((name): ChildCustomization => ({ type: CustomizationType.Skill, id: `skill:${name}`, uri: hostUri(`/plugins/docs/skills/${name}/SKILL.md`), name })),
+				{ type: CustomizationType.Prompt, id: 'prompt', uri: hostUri('/plugins/docs/commands/release.md'), name: 'release' },
+				{ type: CustomizationType.Hook, id: 'hook', uri: hostUri('/plugins/docs/hooks/hooks.json'), name: 'hooks.json' },
+			];
+			let customizations: Customization[] = [
+				{ type: CustomizationType.Plugin, id: 'docs', uri: hostUri('/plugins/docs'), name: 'docs', children: docsChildren(['review']) },
+				// The host hasn't parsed this plugin yet.
+				{ type: CustomizationType.Plugin, id: 'tool', uri: hostUri('/plugins/tool'), name: 'tool' },
+				// A plugin that a client provides isn't one of the host's installations.
+				{ type: CustomizationType.Plugin, id: 'client', uri: hostUri('/plugins/docs'), name: 'docs', clientId: 'vscode', children: [] },
+			];
+			const customizationsChanged = disposables.add(new Emitter<void>());
+			const instantiationService = disposables.add(new TestInstantiationService());
+			instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+				override readonly onDidChangeCustomizations = customizationsChanged.event;
+				override getCustomizations() {
+					return customizations;
+				}
+				override getHostCustomizationUri(_sessionResource: URI, uri: string) {
+					return kind.resourceUris.fromAgentHost(URI.parse(uri));
+				}
+			}());
+			const management = new class extends mock<IAgentHostCustomizationManagement>() {
+				override readonly onDidChange = Event.None;
+				override async listPluginInstallations() {
+					return [
+						{ ...inheritedPlugin, resource: kind.toClient(URI.file('/plugins/docs')) },
+						{ ...directPlugin, resource: kind.toClient(URI.file('/plugins/tool')) },
+						managedPlugin,
+					];
+				}
+			}();
+			const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+				management,
+				capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+				mcpConfigurationLabel: 'Copilot',
+			}));
+			const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+			const plugins = reference.object.plugins.get()!;
+			const observer = autorun(reader => plugins.plugins.read(reader));
+			const describe = (inventory: ICustomizationInventory<ICustomizationPlugin>) => inventory.items.map(plugin => plugin.contents && Object.fromEntries(Object.entries(plugin.contents)
+				.filter(([, items]: [string, readonly ICustomizationPluginContent[]]) => items.length > 0)
+				.map(([contentKind, items]: [string, readonly ICustomizationPluginContent[]]) => [contentKind, items.map(item => `${item.name}${item.description ? ` (${item.description})` : ''} ${item.uri}`)])));
+
+			const initial = await waitForState(plugins.plugins, inventory => inventory.resolved);
+			// The host republishes the session's customizations without changing the plugins.
+			customizations = JSON.parse(JSON.stringify(customizations));
+			customizationsChanged.fire();
+			const unchangedAfterRepublish = plugins.plugins.get() === initial;
+			customizations = [{ ...customizations[0] as PluginCustomization, children: docsChildren(['deploy', 'review']) }, ...customizations.slice(1)];
+			customizationsChanged.fire();
+			const afterContentChange = describe(plugins.plugins.get());
+			observer.dispose();
+			reference.dispose();
+
+			const clientUri = (path: string) => kind.toClient(URI.file(path)).toString();
+			const docs = {
+				agents: [`reviewer (Reviews changes) ${clientUri('/plugins/docs/agents/reviewer.agent.md')}`],
+				skills: [`review ${clientUri('/plugins/docs/skills/review/SKILL.md')}`],
+				commands: [`release ${clientUri('/plugins/docs/commands/release.md')}`],
+				hooks: [`hooks.json ${clientUri('/plugins/docs/hooks/hooks.json')}`],
+			};
+			assert.deepStrictEqual({ initial: describe(initial), unchangedAfterRepublish, afterContentChange }, {
+				initial: [docs, undefined, undefined],
+				unchangedAfterRepublish: true,
+				afterContentChange: [{ ...docs, skills: [`deploy ${clientUri('/plugins/docs/skills/deploy/SKILL.md')}`, ...docs.skills] }, undefined, undefined],
+			});
+		});
+	}
+
+	test('reads the hooks and automations of a plugin for its detail page', async () => {
 		const fileService = createInMemoryFileService(disposables, Schemas.inMemory);
 		const pluginUri = URI.from({ scheme: Schemas.inMemory, path: '/plugins/docs' });
 		const writeFile = (path: string, content: string) => fileService.writeFile(URI.joinPath(pluginUri, path), VSBuffer.fromString(content));
 		await writeFile('.plugin/plugin.json', JSON.stringify({ name: 'docs' }));
-		await writeFile('skills/review/SKILL.md', '---\nname: review\ndescription: Reviews docs\n---');
-		await writeFile('agents/reviewer.agent.md', '---\nname: reviewer\ndescription: Reviews changes\n---');
-		await writeFile('commands/release.md', '# Release');
+		await writeFile('hooks/hooks.json', JSON.stringify({ hooks: { sessionStart: [{ type: 'command', bash: 'echo one' }, { type: 'command', bash: 'echo two' }] } }));
 		await writeFile('automations/triage.automation.md', '---\nversion: 2\nid: triage\nname: Nightly triage\nschedule:\n  kind: manual\n---\nTriage new issues.');
-		const changed = disposables.add(new Emitter<void>());
-		let installation: IAgentPluginInstallation = { ...inheritedPlugin, resource: pluginUri, contentRevision: 'r1' };
 		const management = new class extends mock<IAgentHostCustomizationManagement>() {
-			override readonly onDidChange = changed.event;
+			override readonly onDidChange = Event.None;
 			override async listPluginInstallations() {
-				return [installation];
+				return [{ ...inheritedPlugin, resource: pluginUri }, managedPlugin];
 			}
 		}();
-		let reads = 0;
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
 			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
 		}());
 		instantiationService.stub(IFileService, fileService);
 		instantiationService.stub(ILogService, new NullLogService());
@@ -103,7 +178,6 @@ suite('AgentHostCustomizationHarness', () => {
 			override userHome(): URI;
 			override userHome(): Promise<URI>;
 			override userHome(): URI | Promise<URI> {
-				reads++;
 				return URI.file('/home/user');
 			}
 		}());
@@ -114,33 +188,17 @@ suite('AgentHostCustomizationHarness', () => {
 		}));
 		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
 		const plugins = reference.object.plugins.get()!;
-		const describe = (inventory: ICustomizationInventory<ICustomizationPlugin>) => inventory.items.map(plugin => ({
-			enabled: plugin.enablement.global,
-			contents: plugin.contents && Object.fromEntries(Object.entries(plugin.contents).map(([kind, items]: [string, readonly ICustomizationPluginContent[]]) => [kind, items.map(item => item.name)])),
-		}));
+		await waitForState(plugins.plugins, inventory => inventory.resolved);
 
-		const initial = describe(await waitForState(plugins.plugins, inventory => inventory.items[0]?.contents !== undefined));
-		// The host keeps the content revision when only activation changes.
-		installation = { ...installation, enabled: false };
-		changed.fire();
-		const afterActivationChange = describe(await waitForState(plugins.plugins, inventory => inventory.items[0]?.enablement.global === false));
-		const readsAfterActivationChange = reads;
-		await writeFile('skills/deploy/SKILL.md', '---\nname: deploy\ndescription: Deploys docs\n---');
-		installation = { ...installation, contentRevision: 'r2' };
-		changed.fire();
-		const afterContentChange = describe(await waitForState(plugins.plugins, inventory => inventory.items[0]?.contents?.skills.length === 2));
+		const docs = await plugins.resolveContentDetails!('docs@awesome', CancellationToken.None);
+		const withoutContent = await plugins.resolveContentDetails!('policy@corp', CancellationToken.None);
 		reference.dispose();
 
-		const contents = { agents: ['reviewer'], skills: ['review'], commands: ['release'], instructions: [], hooks: [], mcpServers: [], automations: ['Nightly triage'] };
-		assert.deepStrictEqual({ initial, afterActivationChange, readsAfterActivationChange, afterContentChange, reads }, {
-			initial: [{ enabled: true, contents }],
-			afterActivationChange: [{ enabled: false, contents }],
-			readsAfterActivationChange: 1,
-			afterContentChange: [{ enabled: false, contents: { ...contents, skills: ['deploy', 'review'] } }],
-			reads: 2,
+		assert.deepStrictEqual({ docs: docs && { hooks: docs.hooks.map(({ name, commandCount }) => ({ name, commandCount })), automations: docs.automations.map(({ name }) => name) }, withoutContent }, {
+			docs: { hooks: [{ name: 'sessionStart', commandCount: 2 }], automations: ['Nightly triage'] },
+			withoutContent: undefined,
 		});
 	});
-
 	test('offers plugin operations once the host advertises them, and routes enablement scopes to the runtime', async () => {
 		const calls: [string, boolean | null, 'global' | 'repository'][] = [];
 		const management = new class extends mock<IAgentHostCustomizationManagement>() {
@@ -163,6 +221,9 @@ suite('AgentHostCustomizationHarness', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
 			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
 			override async whenCustomizationsReady() {
 				return true;
 			}
