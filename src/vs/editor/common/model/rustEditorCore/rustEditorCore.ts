@@ -1,0 +1,45 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { resolveAmdNodeModulePath } from '../../../../amdX.js';
+import { IEditorCore, typeScriptEditorCore } from '../editorCore.js';
+import { RustDecorationsTrees } from './rustDecorationsTrees.js';
+import { RustEditorCore, RustEditorCoreModule } from './rustEditorCoreTypes.js';
+
+/**
+ * The editor core backed by the Rust/WASM data structures of `@vscode/editor-view`, using VS
+ * Code's own for what the package does not provide.
+ */
+export function createRustEditorCore(core: RustEditorCore): IEditorCore {
+	return {
+		...typeScriptEditorCore,
+		id: 'rust',
+		createDecorationsTrees: () => new RustDecorationsTrees(core.createDecorationsTrees()),
+	};
+}
+
+let rustEditorCore: Promise<IEditorCore> | undefined;
+
+/** Load `@vscode/editor-view`'s WASM module, shared with its renderer, and make its editor core. */
+export function loadRustEditorCore(): Promise<IEditorCore> {
+	if (!rustEditorCore) {
+		const pending = (async () => {
+			const url = resolveAmdNodeModulePath('@vscode/editor-view', 'dist/index.js');
+			// Runtime-computed URL to keep bundlers from rewriting the import (same as @vscode/diff).
+			const module = await import(/* webpackIgnore: true */ /* @vite-ignore */ `${url}`) as RustEditorCoreModule;
+			if (typeof module.loadEditorCore !== 'function') {
+				throw new Error('@vscode/editor-view has no editor core');
+			}
+			return createRustEditorCore(await module.loadEditorCore());
+		})();
+		rustEditorCore = pending;
+		pending.catch(() => {
+			if (rustEditorCore === pending) {
+				rustEditorCore = undefined;
+			}
+		});
+	}
+	return rustEditorCore;
+}
