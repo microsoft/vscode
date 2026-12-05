@@ -186,9 +186,7 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 
 			const subAgentName = this.normalizeRequestedAgentName(args.agentName);
 			const effectiveSubAgentName = subAgentName ?? currentModeInstructions?.name;
-			if (effectiveSubAgentName) {
-				this.validateSubagentAllowed(effectiveSubAgentName, currentModeInstructions);
-			}
+			this.validateSubagentAllowed(effectiveSubAgentName, currentModeInstructions);
 
 			if (subAgentName) {
 				subagent = await this.getSubAgentByName(subAgentName);
@@ -585,9 +583,7 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 		const currentModeInstructions = callingSubagent ? callingSubagent.modeInstructions : context.chatSessionResource ? this.getCurrentModeInstructions(context.chatSessionResource) : undefined;
 		const effectiveSubAgentName = requestedAgentName ?? currentModeInstructions?.name;
 
-		if (effectiveSubAgentName) {
-			this.validateSubagentAllowed(effectiveSubAgentName, currentModeInstructions);
-		}
+		this.validateSubagentAllowed(effectiveSubAgentName, currentModeInstructions);
 		const subagent = requestedAgentName ? await this.getSubAgentByName(requestedAgentName) : undefined;
 
 		// Resolve the model early and cache it for invoke()
@@ -627,10 +623,10 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 		return requestId !== undefined ? this._runningSubagents.get(requestId) : undefined;
 	}
 
-	private validateSubagentAllowed(subAgentName: string, currentModeInstructions: IChatRequestModeInstructions | undefined): void {
+	private validateSubagentAllowed(subAgentName: string | undefined, currentModeInstructions: IChatRequestModeInstructions | undefined): void {
 		const allowedSubagents = currentModeInstructions?.allowedSubagents;
-		if (allowedSubagents && !allowedSubagents.includes('*') && !allowedSubagents.includes(subAgentName)) {
-			throw new Error(`Requested agent '${subAgentName}' is not allowed by the current agent.`);
+		if (allowedSubagents && !allowedSubagents.includes('*') && (!subAgentName || !allowedSubagents.includes(subAgentName))) {
+			throw new Error(`Requested agent '${subAgentName ?? ''}' is not allowed by the current agent.`);
 		}
 	}
 }

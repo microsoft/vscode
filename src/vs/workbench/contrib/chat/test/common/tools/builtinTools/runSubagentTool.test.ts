@@ -1256,6 +1256,34 @@ suite('RunSubagentTool', () => {
 			});
 		});
 
+		test('rejects an implicit copy when the current agent name is empty', async () => {
+			const capturedRequests: IChatAgentRequest[] = [];
+			const tool = createAllowlistTool({
+				customAgents: [createAgent('Allowed')],
+				currentModeInstructions: { name: '', content: 'Coordinate', toolReferences: [], allowedSubagents: [] },
+				capturedRequests,
+			});
+			const invocation = createInvocation(undefined);
+
+			let prepare = 'ok';
+			try {
+				await prepareInvocation(tool, invocation);
+			} catch (error) {
+				prepare = error instanceof Error ? error.message : String(error);
+			}
+			const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+
+			assert.deepStrictEqual({
+				prepare,
+				invoke: getResultText(result),
+				invokedAgents: capturedRequests.map(request => request.subAgentName),
+			}, {
+				prepare: notAllowed(''),
+				invoke: `Error invoking subagent: ${notAllowed('')}`,
+				invokedAgents: [],
+			});
+		});
+
 		test('invoke forwards the selected subagent allowlist to nested requests', async () => {
 			const capturedRequests: IChatAgentRequest[] = [];
 			const tool = createAllowlistTool({
