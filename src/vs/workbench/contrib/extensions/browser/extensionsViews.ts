@@ -441,9 +441,12 @@ export class ExtensionsListView extends AbstractExtensionsListView<IExtension> {
 			if (excludedCategories.length && e.categories.some(category => excludedCategories.includes(category.toLowerCase()))) {
 				return false;
 			}
-			return e.categories.some(category => includedCategories.includes(category.toLowerCase()));
+			return !includedCategories.length || e.categories.some(category => includedCategories.includes(category.toLowerCase()));
 		} else {
-			return includedCategories.includes(NONE_CATEGORY);
+			if (excludedCategories.length && excludedCategories.includes(NONE_CATEGORY)) {
+				return false;
+			}
+			return !includedCategories.length || includedCategories.includes(NONE_CATEGORY);
 		}
 	}
 
@@ -453,8 +456,9 @@ export class ExtensionsListView extends AbstractExtensionsListView<IExtension> {
 		value = value.replace(/\bcategory:("([^"]*)"|([^"]\S*))(\s+|\b|$)/g, (_, quotedCategory, category) => {
 			const entry = (category || quotedCategory || '').toLowerCase();
 			if (entry.startsWith('-')) {
-				if (excludedCategories.indexOf(entry) === -1) {
-					excludedCategories.push(entry);
+				const excluded = entry.substring(1);
+				if (excluded && excludedCategories.indexOf(excluded) === -1) {
+					excludedCategories.push(excluded);
 				}
 			} else {
 				if (includedCategories.indexOf(entry) === -1) {
