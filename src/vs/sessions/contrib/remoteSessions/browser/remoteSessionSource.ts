@@ -9,18 +9,20 @@ import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IAgentHostConnectionsService, IAgentHostSessionIdentity, IAgentHostSessionResolution, isDefaultChatLinkId } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IRemoteSessionOrigin, readRemoteSessionDepth, readRemoteSessionOrigin } from '../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
 import { withRoutedModel } from '../../../../platform/agentHost/common/modelRouter.js';
-import { AGENT_HOST_SESSION_LINK_SCHEME, parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkUri } from '../../../../platform/agentHost/common/openSessionLink.js';
+import { AGENT_HOST_SESSION_LINK_SCHEME, parseExternalOpenSessionLinkUri, parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkUri } from '../../../../platform/agentHost/common/openSessionLink.js';
 import { IAgentSubscription } from '../../../../platform/agentHost/common/state/agentSubscription.js';
 import { DEFAULT_CHAT_ID, getSessionChatResource, StateComponents, type ModelSelection } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { isAgentHostSessionResource } from '../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { IChat, ISession } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { IAgentHostSessionsProvider } from '../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 
 export interface IRemoteSessionChat {
 	readonly session: ISession;
@@ -63,19 +65,82 @@ async function isDefaultChatFragment(resource: URI, connectionsService: IAgentHo
 	return !!resolution && await isDefaultChatLinkId(resolution.connection, resolution.backendSession, resource.fragment);
 }
 
-export async function resolveRemoteSessionReference(reference: string, connectionsService: IAgentHostConnectionsService): Promise<{ resource: URI; identity: IAgentHostSessionIdentity }> {
+export async function resolveRemoteSessionInspectionReference(
+	reference: string,
+	connectionsService: IAgentHostConnectionsService,
+	sessionsManagementService: ISessionsManagementService,
+	productUrlProtocol: string,
+	providers: readonly IAgentHostSessionsProvider[],
+): Promise<{ resource: URI; identity: IAgentHostSessionIdentity }> {
+	const linkUri = URI.parse(reference, true);
+	const isProductProtocol = linkUri.scheme === productUrlProtocol || linkUri.scheme === Schemas.vscode || linkUri.scheme === `${Schemas.vscode}-insiders` || linkUri.scheme === 'code-oss';
+	const externalLink = isProductProtocol ? parseExternalOpenSessionLinkUri(linkUri, linkUri.scheme) : undefined;
+	if (!externalLink) {
+		return resolveRemoteSessionReference(reference, connectionsService);
+	}
+
+	const { backendSession, chatId, connectionAuthority } = parseRemoteSessionLink(externalLink);
+	if (connectionAuthority) {
+		return resolveRemoteSessionReference(externalLink.toString(), connectionsService);
+	}
+
+	const referenceIdentity = connectionsService.resolveSessionResourceIdentity(backendSession);
+	if (!referenceIdentity?.backendSessionIsAdvertised && providers.some(provider => {
+		const connected = provider.connectionStatus
+			? provider.connectionStatus.get().kind === 'connected'
+			: provider.sessionListVersion !== undefined && provider.getRootState() !== undefined;
+		return connected && (provider.sessionListVersion?.get() ?? 0) === 0;
+	})) {
+		throw new Error(localize('remoteInspection.discoveryPending', "Session discovery is still in progress. Try again after sessions finish loading, or use a host-qualified session or chat reference."));
+	}
+	const matchingHosts = new Map<string, IAgentHostSessionIdentity>();
+	if (referenceIdentity?.backendSessionIsAdvertised) {
+		matchingHosts.set(referenceIdentity.connectionAuthority, referenceIdentity);
+	}
+	// Session-list models can omit registered local or remote identities.
+	for (const connection of connectionsService.connections) {
+		const resource = connectionsService.findSessionResource(backendSession, connection.authority);
+		const identity = resource && connectionsService.resolveSessionResourceIdentity(resource);
+		if (identity && isEqual(identity.backendSession, backendSession)) {
+			matchingHosts.set(identity.connectionAuthority, identity);
+			if (matchingHosts.size > 1) {
+				break;
+			}
+		}
+	}
+	if (matchingHosts.size < 2) {
+		for (const session of sessionsManagementService.getSessions({ includeHidden: true })) {
+			const identity = connectionsService.resolveSessionResourceIdentity(session.resource);
+			if (identity && (isEqual(session.resource, backendSession) || isEqual(identity.backendSession, backendSession))) {
+				matchingHosts.set(identity.connectionAuthority, identity);
+				if (matchingHosts.size > 1) {
+					break;
+				}
+			}
+		}
+	}
+	const host = matchingHosts.values().next().value;
+	if (matchingHosts.size !== 1 || !host) {
+		throw new Error(matchingHosts.size
+			? localize('remoteInspection.ambiguousReference', "This session link matches more than one host. Use a host-qualified session or chat reference.")
+			: localize('remoteInspection.unknownReference', "This session link does not match any known session in this Agents window. Use a host-qualified session or chat reference."));
+	}
+
+	const resource = connectionsService.findSessionResource(host.backendSession, host.connectionAuthority);
+	if (!resource) {
+		throw new Error(localize('remoteMessage.unqualifiedReference', "Use an exact host-qualified session or chat reference returned by the remote session tools."));
+	}
+	return resolveRemoteSessionReference(resource.with({ fragment: chatId ?? '' }).toString(), connectionsService);
+}
+
+export async function resolveRemoteSessionReference(
+	reference: string,
+	connectionsService: IAgentHostConnectionsService,
+): Promise<{ resource: URI; identity: IAgentHostSessionIdentity }> {
 	let resource = URI.parse(reference, true);
 	if (resource.scheme === AGENT_HOST_SESSION_LINK_SCHEME) {
-		const session = parseOpenSessionLinkUri(resource);
-		const chatId = parseOpenSessionLinkChatId(resource);
-		const parameters = new URLSearchParams(resource.query);
-		if (!session || resource.fragment || parameters.getAll('chat').length > 1
-			|| [...parameters.keys()].some(key => key !== 'chat' && key !== 'turn' && key !== 'session' && key !== 'connectionAuthority')
-			|| (parameters.has('chat') && !chatId && parameters.get('chat') !== DEFAULT_CHAT_ID)) {
-			throw new Error(localize('remoteMessage.invalidLink', "The remote session link is invalid."));
-		}
-		const authority = parseOpenSessionLinkConnectionAuthority(resource);
-		const qualified = authority ? connectionsService.findSessionResource(session, authority) : session;
+		const { backendSession, chatId, connectionAuthority } = parseRemoteSessionLink(resource);
+		const qualified = connectionAuthority ? connectionsService.findSessionResource(backendSession, connectionAuthority) : backendSession;
 		if (!qualified) {
 			throw new Error(localize('remoteMessage.unqualifiedReference', "Use an exact host-qualified session or chat reference returned by the remote session tools."));
 		}
@@ -87,6 +152,22 @@ export async function resolveRemoteSessionReference(reference: string, connectio
 		throw new Error(localize('remoteMessage.unqualifiedReference', "Use an exact host-qualified session or chat reference returned by the remote session tools."));
 	}
 	return { resource: resource.fragment === DEFAULT_CHAT_ID || await isDefaultChatFragment(resource, connectionsService) ? resource.with({ fragment: '' }) : resource, identity };
+}
+
+function parseRemoteSessionLink(resource: URI): { backendSession: URI; chatId: string | undefined; connectionAuthority: string | undefined } {
+	const backendSession = parseOpenSessionLinkUri(resource);
+	const chatId = parseOpenSessionLinkChatId(resource);
+	const parameters = new URLSearchParams(resource.query);
+	if (!backendSession || resource.fragment || parameters.getAll('chat').length > 1
+		|| [...parameters.keys()].some(key => key !== 'chat' && key !== 'turn' && key !== 'session' && key !== 'connectionAuthority')
+		|| (parameters.has('chat') && !chatId && parameters.get('chat') !== DEFAULT_CHAT_ID)) {
+		throw new Error(localize('remoteMessage.invalidLink', "The remote session link is invalid."));
+	}
+	return {
+		backendSession,
+		chatId,
+		connectionAuthority: parseOpenSessionLinkConnectionAuthority(resource),
+	};
 }
 
 export function resolveRemoteSessionChat(resource: URI, sessionsService: ISessionsManagementService, connectionsService: IAgentHostConnectionsService): IRemoteSessionChat {
