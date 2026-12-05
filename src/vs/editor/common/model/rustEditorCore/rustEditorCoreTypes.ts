@@ -22,6 +22,40 @@ export interface RustEditorCore {
 	createMonospaceLineBreaks(breakBeforeCharacters: string, breakAfterCharacters: string): RustMonospaceLineBreaks;
 	/** View model lines of a buffer, from the line breaks of all its lines; absent from builds without them. */
 	createViewModelLines?<T extends RustInjectedText>(textBuffer: RustTextBuffer, settings: RustViewLinesSettings, versionId: number, lineBreaks: readonly (RustViewLineBreaks<T> | null)[]): RustViewModelLines<T>;
+	/** An empty tree-sitter token store over a document of `valueLength` code units; absent from builds without it. */
+	createTreeSitterTokenStore?(valueLength: number): RustTreeSitterTokenStore;
+}
+
+/** A document's tree-sitter tokens by offset (`TokenStore`); where VS Code's reads its model's value length, it takes it. */
+export interface RustTreeSitterTokenStore {
+	/** `{ length, height, token?, tokenQuality?, children? }` per node, read out for tests. */
+	readonly root: RustTokenStoreNode;
+	buildStore(tokens: readonly RustTokenUpdate[], tokenQuality: number, valueLength: number): void;
+	update(length: number, tokens: readonly RustTokenUpdate[], tokenQuality: number): void;
+	delete(length: number, startOffset: number, valueLength: number): void;
+	getTokenAt(offset: number): RustTokenUpdate | undefined;
+	getTokensInRange(startOffsetInclusive: number, endOffsetExclusive: number): RustTokenUpdate[];
+	getLineTokens(lineStartOffset: number, lineEndOffset: number): Uint32Array;
+	markForRefresh(startOffsetInclusive: number, endOffsetExclusive: number): void;
+	rangeHasTokens(startOffsetInclusive: number, endOffsetExclusive: number, minimumTokenQuality: number): boolean;
+	rangeNeedsRefresh(startOffsetInclusive: number, endOffsetExclusive: number): boolean;
+	getNeedsRefresh(valueLength: number): { startOffset: number; endOffset: number }[];
+	deepCopy(): RustTreeSitterTokenStore;
+	dispose(): void;
+}
+
+export interface RustTokenUpdate {
+	readonly startOffsetInclusive: number;
+	readonly length: number;
+	readonly token: number;
+}
+
+export interface RustTokenStoreNode {
+	readonly length: number;
+	readonly height: number;
+	readonly token?: number;
+	readonly tokenQuality?: number;
+	readonly children?: readonly RustTokenStoreNode[];
 }
 
 /** A line's syntax tokens, VS Code's packed `[endOffset, metadata]` pairs; language ids are the codec's numeric ids. */

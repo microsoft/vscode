@@ -200,7 +200,30 @@ function concat(node1: Node, node2: Node): Node {
 	}
 }
 
-export class TokenStore implements IDisposable {
+/**
+ * A document's tokens keyed by offset, each with a quality: {@link TokenStore}, or the Rust editor core's.
+ */
+export interface ITokenStore extends IDisposable {
+	/** The store's tree, for tests. */
+	readonly root: ListNode | LeafNode;
+	buildStore(tokens: TokenUpdate[], tokenQuality: TokenQuality): void;
+	update(length: number, tokens: TokenUpdate[], tokenQuality: TokenQuality): void;
+	delete(length: number, startOffset: number): void;
+	getTokenAt(offset: number): TokenUpdate | undefined;
+	getTokensInRange(startOffsetInclusive: number, endOffsetExclusive: number): TokenUpdate[];
+	/**
+	 * The tokens of the line spanning the offsets as packed `[endOffset, metadata]` pairs, end offsets from the
+	 * line's start, from stores that build them faster than from {@link getTokensInRange}.
+	 */
+	getLineTokens?(lineStartOffset: number, lineEndOffset: number): Uint32Array;
+	markForRefresh(startOffsetInclusive: number, endOffsetExclusive: number): void;
+	rangeHasTokens(startOffsetInclusive: number, endOffsetExclusive: number, minimumTokenQuality: TokenQuality): boolean;
+	rangeNeedsRefresh(startOffsetInclusive: number, endOffsetExclusive: number): boolean;
+	getNeedsRefresh(): { startOffset: number; endOffset: number }[];
+	deepCopy(): ITokenStore;
+}
+
+export class TokenStore implements ITokenStore {
 	private _root: Node;
 	get root(): Node {
 		return this._root;

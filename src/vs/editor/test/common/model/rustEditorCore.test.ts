@@ -21,11 +21,12 @@ import { Selection } from '../../../common/core/selection.js';
 import { MetadataConsts } from '../../../common/encodedTokenAttributes.js';
 import { ILanguageService } from '../../../common/languages/language.js';
 import { ILanguageConfigurationService } from '../../../common/languages/languageConfigurationRegistry.js';
-import { EndOfLinePreference, EndOfLineSequence, IIdentifiedSingleEditOperation, IModelDecorationOptions, IModelDeltaDecoration, InjectedTextCursorStops, InjectedTextOptions, PositionAffinity, TrackedRangeStickiness } from '../../../common/model.js';
+import { EndOfLinePreference, EndOfLineSequence, IIdentifiedSingleEditOperation, IModelDecorationOptions, IModelDeltaDecoration, InjectedTextCursorStops, InjectedTextOptions, ITextModel, PositionAffinity, TrackedRangeStickiness } from '../../../common/model.js';
 import { getEditorCore, IEditorCore, setEditorCore, typeScriptEditorCore } from '../../../common/model/editorCore.js';
 import { loadRustEditorCore } from '../../../common/model/rustEditorCore/rustEditorCore.js';
 import { RustTextBuffer } from '../../../common/model/rustEditorCore/rustTextBuffer.js';
 import { TextModel } from '../../../common/model/textModel.js';
+import { ITokenStore, LeafNode, ListNode, TokenQuality, TokenStore, TokenUpdate } from '../../../common/model/tokens/treeSitter/tokenStore.js';
 import { HorizontalGuidesState } from '../../../common/textModelGuides.js';
 import { IViewLineTokens, TokenArray, TokenInfo } from '../../../common/tokens/lineTokens.js';
 import { SparseMultilineTokens } from '../../../common/tokens/sparseMultilineTokens.js';
@@ -590,6 +591,74 @@ suite('Rust editor core', () => {
 		} finally {
 			viewStore.dispose();
 			modelStore.dispose();
+		}
+	});
+
+	test('tree-sitter token stores match VS Code\'s through random updates, deletions and refreshes', () => {
+		const createStore = core!.createTreeSitterTokenStore!;
+		const shape = (node: ListNode | LeafNode): unknown => node instanceof ListNode
+			? { length: node.length, height: node.height, children: node.children.map(shape) }
+			: { length: node.length, token: node.token, tokenQuality: node.tokenQuality };
+		const randomTokens = (random: Random, start: number, length: number): TokenUpdate[] => {
+			const tokens: TokenUpdate[] = [];
+			for (let offset = start, end = start + length; offset < end;) {
+				const tokenLength = Math.min(end - offset, 1 + random.int(6));
+				tokens.push({ startOffsetInclusive: offset, length: tokenLength, token: random.int(5) });
+				offset += tokenLength;
+			}
+			return tokens;
+		};
+		for (let seed = 1; seed <= 30; seed++) {
+			const random = createRandom(seed);
+			let valueLength = random.int(60);
+			const textModel = { getValueLength: () => valueLength } as ITextModel;
+			const stores: ITokenStore[] = [new TokenStore(textModel), createStore(textModel)];
+			try {
+				const quality = () => random.int(4) as TokenQuality;
+				const initial = randomTokens(random, 0, valueLength);
+				const initialQuality = quality();
+				stores.forEach(store => store.buildStore(initial, initialQuality));
+				for (let step = 0; step < 100; step++) {
+					const at = `seed ${seed}, step ${step}`;
+					const kind = random.int(3);
+					if (kind === 0 && valueLength > 0) {
+						// Tokens for an edit: `length` old code units at `start` become the tokens' total length.
+						const start = random.int(valueLength);
+						const length = random.int(valueLength - start + 1);
+						const tokens = randomTokens(random, start, 1 + random.int(12));
+						const tokenQuality = quality();
+						stores.forEach(store => store.update(length, tokens, tokenQuality));
+						valueLength += tokens.reduce((sum, token) => sum + token.length, 0) - length;
+					} else if (kind === 1 && valueLength > 0) {
+						const start = random.int(valueLength);
+						const length = random.int(valueLength - start + 1);
+						valueLength -= length;
+						stores.forEach(store => store.delete(length, start));
+					} else {
+						const start = random.int(valueLength + 1);
+						const end = start + random.int(valueLength - start + 1);
+						stores.forEach(store => store.markForRefresh(start, end));
+					}
+					const [expected, actual] = stores;
+					assert.deepStrictEqual(shape(actual.root), shape(expected.root), at);
+					assert.deepStrictEqual(actual.getTokensInRange(0, valueLength), expected.getTokensInRange(0, valueLength), at);
+					assert.deepStrictEqual(actual.getNeedsRefresh(), expected.getNeedsRefresh(), at);
+					const start = random.int(valueLength + 1);
+					const end = start + random.int(valueLength - start + 1);
+					const minimumQuality = quality();
+					assert.deepStrictEqual(actual.getTokenAt(start), expected.getTokenAt(start), at);
+					assert.strictEqual(actual.rangeHasTokens(start, end, minimumQuality), expected.rangeHasTokens(start, end, minimumQuality), at);
+					assert.strictEqual(actual.rangeNeedsRefresh(start, end), expected.rangeNeedsRefresh(start, end), at);
+					// A "line" of the range, read as TreeSitterTokenizationImpl.getTokens reads one.
+					const lineTokens = expected.getTokensInRange(start, end).flatMap(token => [token.startOffsetInclusive - start + token.length, token.token]);
+					assert.deepStrictEqual(Array.from(actual.getLineTokens!(start, end)), lineTokens, at);
+				}
+				const copy = stores[1].deepCopy();
+				assert.deepStrictEqual(shape(copy.root), shape(stores[0].root));
+				copy.dispose();
+			} finally {
+				stores.forEach(store => store.dispose());
+			}
 		}
 	});
 });

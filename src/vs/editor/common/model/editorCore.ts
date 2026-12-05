@@ -16,6 +16,7 @@ import { IViewModelLines } from '../viewModel/viewModelLines.js';
 import { DecorationsTrees, IDecorationsTrees } from './decorationsTrees.js';
 import { PieceTreeTextBuffer } from './pieceTreeTextBuffer/pieceTreeTextBuffer.js';
 import { PieceTreeTextBufferBuilder } from './pieceTreeTextBuffer/pieceTreeTextBufferBuilder.js';
+import { ITokenStore, TokenStore } from './tokens/treeSitter/tokenStore.js';
 
 /**
  * The data structures behind text models and view models: VS Code's own, or the
@@ -32,6 +33,8 @@ export interface IEditorCore {
 	createMonospaceLineBreaksComputerFactory?(breakBeforeChars: string, breakAfterChars: string): ILineBreaksComputerFactory;
 	/** View model lines of a model whose text buffer is this core's; without it, VS Code's own project the lines. */
 	createViewModelLines?(editorId: number, model: ITextModel, domLineBreaksComputerFactory: ILineBreaksComputerFactory, monospaceLineBreaksComputerFactory: ILineBreaksComputerFactory, fontInfo: FontInfo, tabSize: number, wrappingStrategy: 'simple' | 'advanced', wrappingColumn: number, wrappingIndent: WrappingIndent, wordBreak: 'normal' | 'keepAll', wrapOnEscapedLineFeeds: boolean, useTwoCellFullwidthCharacters: boolean): IViewModelLines;
+	/** Tree-sitter tokens of `textModel`; without it, VS Code's own store holds them. */
+	createTreeSitterTokenStore?(textModel: ITextModel): ITokenStore;
 }
 
 export const typeScriptEditorCore: IEditorCore = {
@@ -41,7 +44,16 @@ export const typeScriptEditorCore: IEditorCore = {
 	createDecorationsTrees: () => new DecorationsTrees(),
 	createContiguousTokensStore: languageIdCodec => new ContiguousTokensStore(languageIdCodec),
 	createSparseTokensStore: languageIdCodec => new SparseTokensStore(languageIdCodec),
+	createTreeSitterTokenStore: textModel => new TokenStore(textModel),
 };
+
+/**
+ * A tree-sitter token store of the active core. Stores keep their tokens when the core changes: they read
+ * only offsets and lengths of their model, which every core's buffers give alike.
+ */
+export function createTreeSitterTokenStore(textModel: ITextModel): ITokenStore {
+	return getEditorCore().createTreeSitterTokenStore?.(textModel) ?? new TokenStore(textModel);
+}
 
 /**
  * Holds editor core data structures and moves them to another core when the active one changes.

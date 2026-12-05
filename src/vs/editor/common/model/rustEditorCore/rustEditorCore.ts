@@ -10,6 +10,7 @@ import { RustEditorCore, RustEditorCoreModule } from './rustEditorCoreTypes.js';
 import { RustMonospaceLineBreaksComputerFactory } from './rustLineBreaks.js';
 import { RustTextBuffer, RustTextBufferBuilder } from './rustTextBuffer.js';
 import { RustContiguousTokensStore, RustSparseTokensStore } from './rustTokensStores.js';
+import { RustTreeSitterTokenStore } from './rustTreeSitterTokenStore.js';
 import { RustViewModelLines } from './rustViewModelLines.js';
 
 /**
@@ -18,6 +19,7 @@ import { RustViewModelLines } from './rustViewModelLines.js';
  */
 export function createRustEditorCore(core: RustEditorCore): IEditorCore {
 	const createViewModelLines: IEditorCore['createViewModelLines'] = core.createViewModelLines && ((...args) => new RustViewModelLines(core, ...args));
+	const createTreeSitterTokenStore = core.createTreeSitterTokenStore?.bind(core);
 	return {
 		...typeScriptEditorCore,
 		id: 'rust',
@@ -28,6 +30,7 @@ export function createRustEditorCore(core: RustEditorCore): IEditorCore {
 		createSparseTokensStore: languageIdCodec => new RustSparseTokensStore(core.createSparseTokensStore(), languageIdCodec),
 		createMonospaceLineBreaksComputerFactory: (breakBeforeChars, breakAfterChars) => new RustMonospaceLineBreaksComputerFactory(core.createMonospaceLineBreaks(breakBeforeChars, breakAfterChars)),
 		createViewModelLines,
+		...(createTreeSitterTokenStore ? { createTreeSitterTokenStore: textModel => new RustTreeSitterTokenStore(createTreeSitterTokenStore(textModel.getValueLength()), textModel) } : {}),
 	};
 }
 
