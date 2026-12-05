@@ -51,6 +51,13 @@ export class EditorViewLineState {
 		this._activeGuides.splice(start, deleteCount, ...lines.map(() => 0));
 	}
 
+	/** The renderer released lines `[start, end)`: what it has of them is unknown until they are sent again. */
+	public forgetLines(start: number, end: number): void {
+		for (const values of [this._foldingControls, this._guideCounts, this._activeGuides]) {
+			values.fill(undefined, start, Math.min(end, values.length));
+		}
+	}
+
 	/**
 	 * The runs of `controls`, those of the lines from `start`, that the
 	 * renderer does not have, in order; it has them once they are sent.

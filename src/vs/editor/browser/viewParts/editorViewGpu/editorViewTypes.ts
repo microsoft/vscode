@@ -309,6 +309,12 @@ export interface EditorView {
 	 * in npm releases.
 	 */
 	replaceLinesFromViewLines?<T extends RustInjectedText>(start: number, lines: readonly ViewLineInput[], source: RustViewModelLines<T>, tokens: RustViewLinesTokens<T>, colorMap: Uint32Array, defaultForeground: number): number[];
+	/**
+	 * Release lines to keep what they hold within `maxBytes`: farthest first from `keep[0]` (the lines
+	 * on screen), never those in `keep`. Returns the released 0-based `[start, end)` pairs, which read
+	 * as empty until sent again. Absent in npm releases.
+	 */
+	trimLines?(maxBytes: number, keep: readonly { start: number; end: number }[]): Uint32Array;
 	/** Absent in npm 0.0.1; hosts must check before enabling bracket guide paint. */
 	setBracketGuides?(start: number, guides: BracketGuideInput[][]): void;
 	/** Folding controls for consecutive view lines from `start`; other lines keep theirs. Absent in npm 0.0.1. */

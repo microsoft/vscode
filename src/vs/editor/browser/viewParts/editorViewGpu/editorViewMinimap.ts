@@ -37,6 +37,7 @@ export class EditorViewMinimapPainter implements IMinimapPainter {
 	private _useLighterFont = false;
 	private _decorations: MinimapDecorationInput[] = [];
 	private _failed = false;
+	private _paintedLines: readonly { readonly start: number; readonly end: number }[] = [];
 
 	constructor(private readonly _host: IEditorViewSurfaceHost) { }
 
@@ -59,6 +60,7 @@ export class EditorViewMinimapPainter implements IMinimapPainter {
 		this._config = '';
 		this._charRenderer = undefined;
 		this._decorations = [];
+		this._paintedLines = [];
 	}
 
 	public paint(canvas: HTMLCanvasElement, frame: IMinimapPainterFrame): boolean {
@@ -142,26 +144,36 @@ export class EditorViewMinimapPainter implements IMinimapPainter {
 
 	/** Bring the view lines the frame paints up to date, as runs of consecutive lines. */
 	private _syncPaintedLines(frame: IMinimapPainterFrame): void {
+		const runs: { start: number; end: number }[] = [];
 		if (!frame.sampling) {
-			this._host.syncLines(frame.startLineNumber - 1, frame.endLineNumber);
-			return;
-		}
-		let runStart = -1;
-		let runEnd = -1;
-		for (let i = frame.startLineNumber - 1; i < frame.endLineNumber; i++) {
-			const line = frame.sampling.lines[i] - 1;
-			if (line === runEnd) {
-				runEnd++;
-				continue;
+			runs.push({ start: frame.startLineNumber - 1, end: frame.endLineNumber });
+		} else {
+			let runStart = -1;
+			let runEnd = -1;
+			for (let i = frame.startLineNumber - 1; i < frame.endLineNumber; i++) {
+				const line = frame.sampling.lines[i] - 1;
+				if (line === runEnd) {
+					runEnd++;
+					continue;
+				}
+				if (runStart >= 0) {
+					runs.push({ start: runStart, end: runEnd });
+				}
+				runStart = line;
+				runEnd = line + 1;
 			}
 			if (runStart >= 0) {
-				this._host.syncLines(runStart, runEnd);
+				runs.push({ start: runStart, end: runEnd });
 			}
-			runStart = line;
-			runEnd = line + 1;
 		}
-		if (runStart >= 0) {
-			this._host.syncLines(runStart, runEnd);
+		for (const run of runs) {
+			this._host.syncLines(run.start, run.end);
 		}
+		this._paintedLines = runs;
+	}
+
+	/** The 0-based `[start, end)` runs of view lines the last frame painted. */
+	public get paintedLines(): readonly { readonly start: number; readonly end: number }[] {
+		return this._paintedLines;
 	}
 }

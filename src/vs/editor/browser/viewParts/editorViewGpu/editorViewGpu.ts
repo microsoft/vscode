@@ -182,6 +182,12 @@ function spliceUnsent<T>(array: (T | undefined)[], start: number, deleteCount: n
 const editorViewGroups = new Map<Window, EditorViewGroup | null>();
 let editorViewGroupsListener: IDisposable | undefined;
 
+/**
+ * Bytes the renderer's lines may hold before it releases those farthest from the screen (see
+ * `EditorViewGpu._trimLines`): some 13,000 lines of code, far more than an editor shows.
+ */
+const EDITOR_VIEW_LINE_BUDGET_BYTES = 4 * 1024 * 1024;
+
 function editorViewGroup(mod: EditorViewModule, targetWindow: Window, fontSmoothing: EditorViewFontSmoothing): EditorViewGroup | undefined {
 	if (!mod.EditorViewGroup) {
 		return undefined;
@@ -323,6 +329,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private readonly _builtTextStyle = new WeakMap<ViewLineInput, string>();
 	/** Whether the renderer reads the Rust editor core's view lines, when they back the view model (see `_sendLinesFromViewLines`). */
 	private _readsViewLines = true;
+	/** Whether lines were sent since the renderer last released lines (see `_trimLines`). */
+	private _linesSentSinceTrim = false;
 	/**
 	 * Inline decorations (`inlineClassName`) with paint the renderer can apply,
 	 * by 1-based view line, from the last decoration query. Lines in
@@ -1360,6 +1368,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 
 	/** Record what the renderer holds of the lines that replaced `deleteCount` from 0-based `start`. */
 	private _recordSentLines(start: number, deleteCount: number, lines: readonly ViewLineInput[]): void {
+		this._linesSentSinceTrim = true;
 		this._sentGutterLabels.splice(start, deleteCount, ...lines.map(line => line.gutterLabel));
 		this._sentGutterLabelForegrounds.splice(start, deleteCount, ...lines.map(line => line.gutterLabelForeground));
 		this._sentGutterLabelAligns.splice(start, deleteCount, ...lines.map(line => line.gutterLabelAlign));
@@ -1935,6 +1944,34 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._presentedSize = { width, height, dpr };
 		// Until a frame shows, scrolling draws, so the next frame shows.
 		this._changedBesidesScrollTop = !shown;
+		this._trimLines(styleLines);
+	}
+
+	/**
+	 * Once lines were sent, let the renderer release those farthest from the 0-based lines `onScreen`
+	 * (never the minimap's), and forget it had them: they are sent again before they are read, as
+	 * lines are sent the first time. This bounds the renderer's lines however far one scrolls.
+	 */
+	private _trimLines(onScreen: { start: number; end: number }): void {
+		const editorView = this._editorView;
+		if (!this._linesSentSinceTrim || !editorView?.trimLines) {
+			return;
+		}
+		this._linesSentSinceTrim = false;
+		let released: Uint32Array;
+		try {
+			released = editorView.trimLines(EDITOR_VIEW_LINE_BUDGET_BYTES, [onScreen, ...this._minimapPainter.paintedLines]);
+		} catch (err) {
+			onUnexpectedError(err);
+			return;
+		}
+		for (let i = 0; i < released.length; i += 2) {
+			const [start, end] = [released[i], Math.min(released[i + 1], this._sentTextStyle.length)];
+			for (const sent of [this._sentGutterLabels, this._sentGutterLabelForegrounds, this._sentGutterLabelAligns, this._sentTextStyle]) {
+				sent.fill(undefined, start, end);
+			}
+			this._lineState.forgetLines(start, end);
+		}
 	}
 
 	/**
