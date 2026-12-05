@@ -40,7 +40,7 @@ import { IFolderToOpen, IOpenedMainWindow } from '../../../platform/window/commo
 import { ILabelService, Verbosity } from '../../../platform/label/common/label.js';
 import { OPEN_VSCODE_WINDOW_COMMAND_ID, RETURN_TO_VSCODE_EDITOR_COMMAND_ID, SHOULD_SHOW_RETURN_TO_VSCODE_EDITOR_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IChat, ISession, ISessionWorkspaceConfig, isSessionCreated } from '../../../workbench/services/sessions/common/session.js';
-import { ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 
 export class OpenSessionInVSCodeAction extends Action2 {
@@ -108,20 +108,30 @@ export async function openSessionInVSCode(accessor: ServicesAccessor, session: I
 		notifyEditorWindowSessionUnsupported(notificationService, editorChatSession);
 	}
 	// Even with forceNewWindow, an editor window that already shows the workspace or folder is focused instead
-	const workspaceFile = workspace?.workspaceConfig && getWorkspaceFileToOpen(workspace.workspaceConfig, foldersToOpen.map(folder => folder.folderUri), sessionWorkspacesService);
+	const workspaceFile = workspace?.workspaceConfig && await getWorkspaceFileToOpen(workspace.workspaceConfig, foldersToOpen.map(folder => folder.folderUri), sessionWorkspacesService);
 	return nativeHostService.openWindow(workspaceFile ? [{ workspaceUri: workspaceFile }] : foldersToOpen, { forceNewWindow: true, chatSessionToOpen: URI.isUri(editorChatSession) ? editorChatSession : undefined });
 }
 
 /**
- * The workspace file a session was created in, under its current name, when its folders are the ones to open for the
- * session. A workspace file that has other folders now, or that the Agents window no longer knows or can't read, is not.
+ * The workspace file a session was created in, under its current name, when its folders now are the ones to open for the
+ * session. A workspace file that has other folders, or that the Agents window no longer knows or can't read, is not.
  */
-function getWorkspaceFileToOpen(workspaceConfig: ISessionWorkspaceConfig, folders: readonly URI[], sessionWorkspacesService: ISessionWorkspacesService): URI | undefined {
+async function getWorkspaceFileToOpen(workspaceConfig: ISessionWorkspaceConfig, folders: readonly URI[], sessionWorkspacesService: ISessionWorkspacesService): Promise<URI | undefined> {
 	const known = sessionWorkspacesService.getWorkspace(workspaceConfig.uri);
-	if (!known || known.missing || known.folders.length !== folders.length) {
+	if (!known) {
 		return undefined;
 	}
-	return folders.every(folder => known.folders.some(knownFolder => extUriBiasedIgnorePathCase.isEqual(knownFolder, folder))) ? known.uri : undefined;
+	let current: IRecentSessionWorkspace;
+	try {
+		// The catalogue can be behind the file, and does not follow it at all while workspaces are disabled
+		current = await sessionWorkspacesService.resolveWorkspaceFile(known.uri);
+	} catch {
+		return undefined;
+	}
+	if (current.folders.length !== folders.length) {
+		return undefined;
+	}
+	return folders.every(folder => current.folders.some(currentFolder => extUriBiasedIgnorePathCase.isEqual(currentFolder, folder))) ? current.uri : undefined;
 }
 
 /**

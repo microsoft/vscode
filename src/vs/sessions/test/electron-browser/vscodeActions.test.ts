@@ -137,15 +137,19 @@ suite('VS Code Actions', () => {
 		const beta = URI.file('/work/beta');
 		const gamma = URI.file('/work/gamma');
 		const workspaceFile = (name: string) => URI.file(`/work/${name}.code-workspace`);
-		const workspaces: IRecentSessionWorkspace[] = [
-			{ uri: workspaceFile('ab'), name: 'ab', folders: [alpha, beta], owned: true },
-			{ uri: workspaceFile('a'), name: 'a', folders: [alpha], owned: true },
-			{ uri: workspaceFile('renamed'), name: 'renamed', folders: [alpha, beta], owned: true, previousUris: [workspaceFile('old')] },
-			{ uri: workspaceFile('edited'), name: 'edited', folders: [alpha, beta, gamma], owned: true },
-			{ uri: workspaceFile('missing'), name: 'missing', folders: [alpha, beta], owned: true, missing: true },
-		];
+		// The catalogue as the Agents window last read it, which can be behind the files
+		const workspaces: IRecentSessionWorkspace[] = ['ab', 'renamed', 'edited', 'deleted'].map(name => ({ uri: workspaceFile(name), name, folders: [alpha, beta], owned: true, ...(name === 'renamed' ? { previousUris: [workspaceFile('old')] } : {}) }));
+		workspaces.push({ uri: workspaceFile('a'), name: 'a', folders: [alpha], owned: true });
+		const files: [URI, URI[]][] = [[workspaceFile('ab'), [alpha, beta]], [workspaceFile('a'), [alpha]], [workspaceFile('renamed'), [alpha, beta]], [workspaceFile('edited'), [alpha, beta, gamma]], [workspaceFile('removed'), [alpha, beta]]];
 		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
 			getWorkspace: uri => workspaces.find(workspace => isEqual(workspace.uri, uri) || workspace.previousUris?.some(previous => isEqual(previous, uri))),
+			resolveWorkspaceFile: async uri => {
+				const folders = files.find(([file]) => isEqual(file, uri))?.[1];
+				if (!folders) {
+					throw new Error('File not found');
+				}
+				return { uri, name: uri.path, folders, owned: true };
+			},
 		}));
 		const calls: { open: string[]; forceNewWindow?: boolean; chat?: string }[] = [];
 		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
@@ -168,7 +172,7 @@ suite('VS Code Actions', () => {
 			['renamed workspace', 'old', [folder(alpha), folder(beta)]],
 			['chat added a folder', 'ab', [folder(alpha), folder(beta), folder(gamma)]],
 			['workspace file has another folder now', 'edited', [folder(alpha), folder(beta)]],
-			['workspace file missing', 'missing', [folder(alpha), folder(beta)]],
+			['workspace file deleted', 'deleted', [folder(alpha), folder(beta)]],
 			['workspace no longer known', 'removed', [folder(alpha), folder(beta)]],
 			['worktree', 'ab', [folder(alpha, URI.file('/work/alpha.worktrees/session')), folder(beta)]],
 		] satisfies [string, string, ISessionFolder[]][]) {
@@ -193,7 +197,7 @@ suite('VS Code Actions', () => {
 			'renamed workspace': workspace('renamed'),
 			'chat added a folder': folders('/work/alpha', '/work/beta', '/work/gamma'),
 			'workspace file has another folder now': folders('/work/alpha', '/work/beta'),
-			'workspace file missing': folders('/work/alpha', '/work/beta'),
+			'workspace file deleted': folders('/work/alpha', '/work/beta'),
 			'workspace no longer known': folders('/work/alpha', '/work/beta'),
 			'worktree': folders('/work/alpha.worktrees/session', '/work/beta'),
 		});
