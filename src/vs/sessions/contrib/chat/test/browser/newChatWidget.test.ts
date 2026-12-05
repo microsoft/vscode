@@ -4334,6 +4334,7 @@ suite('NewChatWidget', () => {
 		let added: URI[] = [URI.file('/lib'), URI.file('/docs')];
 		let attachments: IChatRequestVariableEntry[] = [{ kind: 'file', id: 'file:/readme', name: 'readme', value: URI.file('/readme') }];
 		const harness = {
+			_store: { isDisposed: false },
 			_syncingSessionFolderPills: false,
 			_sendingSessionFolders: false,
 			uriIdentityService: { extUri },
@@ -4366,6 +4367,29 @@ suite('NewChatWidget', () => {
 			whileSending: { pills: [], added: ['/docs'] },
 			afterSend: { pills: [], added: [] },
 		});
+	});
+
+	test('a send that ends after the widget is disposed leaves its disposed input and folders alone', () => {
+		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
+		const didSendSessionFolders = Reflect.get(NewChatWidget.prototype, '_didSendSessionFolders') as (this: object, accepted: boolean) => void;
+		let resets = 0;
+		const harness = {
+			_store: { isDisposed: true },
+			_syncingSessionFolderPills: false,
+			_sendingSessionFolders: true,
+			uriIdentityService: { extUri },
+			_workspacePicker: {
+				addedSessionFolderUris: [URI.file('/lib')],
+				resetSessionFolders: () => { resets++; },
+			},
+			_newChatInput: {
+				// As the disposed composer, whose chat widget no longer has an input
+				get attachments(): IChatRequestVariableEntry[] { throw new TypeError(`Cannot read properties of undefined (reading 'attachmentModel')`); },
+			},
+			_syncSessionFolderPills: () => syncSessionFolderPills.call(harness),
+		};
+		didSendSessionFolders.call(harness, true);
+		assert.strictEqual(resets, 0);
 	});
 
 	test('removing the last folder pill, as the input removes it before saying which, never shows it again', async () => {
