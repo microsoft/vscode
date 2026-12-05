@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { VSBuffer } from '../../../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
+import { Schemas } from '../../../../../../../base/common/network.js';
 import { constObservable, observableValue, waitForState } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../../base/test/common/mock.js';
@@ -13,10 +15,16 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../ba
 import { IAgentPluginInstallation, IAgentPluginUninstallRequest } from '../../../../../../../platform/agentHost/common/agent.js';
 import { CustomizationEnablementKind, McpServerStatus } from '../../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ICustomizationMarketplaceResource } from '../../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { IFileService } from '../../../../../../../platform/files/common/files.js';
+import { createInMemoryFileService } from '../../../../../../../platform/files/test/common/inMemoryFileService.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
+import { IPathService } from '../../../../../../services/path/common/pathService.js';
 import { AgentHostCustomizationHarness, findAgentHostMcpServerInstallation, IAgentHostCustomizationInstallationsOptions, IAgentHostCustomizationManagement, toMcpServer, toPluginInventory } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationHarness.js';
 import { IAgentHostCustomizationService } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
+import { ICustomizationInventory } from '../../../../common/customizationHarness/customizationHarnessTypes.js';
 import { CustomizationMcpServerState } from '../../../../common/customizationHarness/customizationMcpServerOperations.js';
+import { ICustomizationPlugin, ICustomizationPluginContent } from '../../../../common/customizationHarness/customizationPluginOperations.js';
 import { IRecordedCustomizationMarketplaceResource } from '../../../../common/customizationMarketplaceInstallService.js';
 
 type IAgentHostMcpServer = Parameters<typeof toMcpServer>[0];
@@ -64,6 +72,72 @@ suite('AgentHostCustomizationHarness', () => {
 				enablement: { effective: true, global: true, workspace: null, lockedReason: 'Plugin enablement is unavailable until this chat\'s session is ready.' },
 				removable: true,
 			}],
+		});
+	});
+
+	test('reads what each installed plugin contains once per content revision and publishes it with the plugin', async () => {
+		const fileService = createInMemoryFileService(disposables, Schemas.inMemory);
+		const pluginUri = URI.from({ scheme: Schemas.inMemory, path: '/plugins/docs' });
+		const writeFile = (path: string, content: string) => fileService.writeFile(URI.joinPath(pluginUri, path), VSBuffer.fromString(content));
+		await writeFile('.plugin/plugin.json', JSON.stringify({ name: 'docs' }));
+		await writeFile('skills/review/SKILL.md', '---\nname: review\ndescription: Reviews docs\n---');
+		await writeFile('agents/reviewer.agent.md', '---\nname: reviewer\ndescription: Reviews changes\n---');
+		await writeFile('commands/release.md', '# Release');
+		await writeFile('automations/triage.automation.md', '---\nversion: 2\nid: triage\nname: Nightly triage\nschedule:\n  kind: manual\n---\nTriage new issues.');
+		const changed = disposables.add(new Emitter<void>());
+		let installation: IAgentPluginInstallation = { ...inheritedPlugin, resource: pluginUri, contentRevision: 'r1' };
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = changed.event;
+			override async listPluginInstallations() {
+				return [installation];
+			}
+		}();
+		let reads = 0;
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+		}());
+		instantiationService.stub(IFileService, fileService);
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IPathService, new class extends mock<IPathService>() {
+			override userHome(): URI;
+			override userHome(): Promise<URI>;
+			override userHome(): URI | Promise<URI> {
+				reads++;
+				return URI.file('/home/user');
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const plugins = reference.object.plugins.get()!;
+		const describe = (inventory: ICustomizationInventory<ICustomizationPlugin>) => inventory.items.map(plugin => ({
+			enabled: plugin.enablement.global,
+			contents: plugin.contents && Object.fromEntries(Object.entries(plugin.contents).map(([kind, items]: [string, readonly ICustomizationPluginContent[]]) => [kind, items.map(item => item.name)])),
+		}));
+
+		const initial = describe(await waitForState(plugins.plugins, inventory => inventory.items[0]?.contents !== undefined));
+		// The host keeps the content revision when only activation changes.
+		installation = { ...installation, enabled: false };
+		changed.fire();
+		const afterActivationChange = describe(await waitForState(plugins.plugins, inventory => inventory.items[0]?.enablement.global === false));
+		const readsAfterActivationChange = reads;
+		await writeFile('skills/deploy/SKILL.md', '---\nname: deploy\ndescription: Deploys docs\n---');
+		installation = { ...installation, contentRevision: 'r2' };
+		changed.fire();
+		const afterContentChange = describe(await waitForState(plugins.plugins, inventory => inventory.items[0]?.contents?.skills.length === 2));
+		reference.dispose();
+
+		const contents = { agents: ['reviewer'], skills: ['review'], commands: ['release'], instructions: [], hooks: [], mcpServers: [], automations: ['Nightly triage'] };
+		assert.deepStrictEqual({ initial, afterActivationChange, readsAfterActivationChange, afterContentChange, reads }, {
+			initial: [{ enabled: true, contents }],
+			afterActivationChange: [{ enabled: false, contents }],
+			readsAfterActivationChange: 1,
+			afterContentChange: [{ enabled: false, contents: { ...contents, skills: ['deploy', 'review'] } }],
+			reads: 2,
 		});
 	});
 

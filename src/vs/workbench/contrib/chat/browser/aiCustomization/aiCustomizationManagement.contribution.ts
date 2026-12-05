@@ -52,7 +52,6 @@ import { ICustomizationMigrationHint } from '../../common/promptSyntax/service/c
 import { ICustomizationMigrationTelemetryService } from '../../common/promptSyntax/service/customizationMigrationTelemetryService.js';
 import { CHAT_CATEGORY } from '../actions/chatActions.js';
 import { IChatWidgetService } from '../chat.js';
-import { AgentPluginItemKind } from '../agentPluginEditor/agentPluginItems.js';
 import { getPluginManagedByOrganizationMessage, isPluginRequiredByPolicy } from '../agentPluginActions.js';
 import {
 	AI_CUSTOMIZATION_ITEM_DISABLED_KEY,
@@ -662,31 +661,18 @@ registerAction2(class extends Action2 {
 	}
 	async run(accessor: ServicesAccessor, context: AICustomizationContext): Promise<void> {
 		assertAICustomizationManagementSupported(accessor.get(IWorkbenchLayoutService));
-		const agentPluginService = accessor.get(IAgentPluginService);
 		const editorService = accessor.get(IEditorService);
 
 		const pluginUri = extractPluginUri(context);
 		if (!pluginUri) {
 			return;
 		}
-		const plugin = agentPluginService.plugins.get().find(p => p.uri.toString() === pluginUri.toString());
-		if (!plugin) {
-			return;
-		}
-
-		const item = {
-			kind: AgentPluginItemKind.Installed as const,
-			name: plugin.label,
-			description: plugin.fromMarketplace?.description ?? '',
-			marketplace: plugin.fromMarketplace?.marketplace,
-			plugin,
-		};
 
 		// Try to show within the active AI Customization editor (with back navigation)
 		const input = AICustomizationManagementEditorInput.getOrCreate();
 		const pane = await editorService.openEditor(input, { pinned: true });
 		if (pane instanceof AICustomizationManagementEditor) {
-			await pane.showPluginDetail(item);
+			await pane.showPluginDetail(pluginUri, basename(pluginUri));
 		}
 	}
 });

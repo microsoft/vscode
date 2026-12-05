@@ -29,7 +29,7 @@ import { CustomizationHarnessBase } from '../../common/customizationHarness/cust
 import { CustomizationEnablementScope, ICustomizationEnablement, ICustomizationInventory } from '../../common/customizationHarness/customizationHarnessTypes.js';
 import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplaceRefreshResult, ICustomizationMarketplaceRemoveResult } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { CustomizationMcpServerState, ICustomizationMcpServer, ICustomizationMcpServerInstallTarget, ICustomizationMcpServerOperations } from '../../common/customizationHarness/customizationMcpServerOperations.js';
-import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
+import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginOperations, toCustomizationPluginContent } from '../../common/customizationHarness/customizationPluginOperations.js';
 import { ContributionEnablementState, IEnablementModel, isContributionEnabled } from '../../common/enablement.js';
 import { clearAgentPluginWorkspaceEnablement, IAgentPlugin, IAgentPluginService, setAgentPluginEnablement, setAgentPluginGlobalEnablement } from '../../common/plugins/agentPluginService.js';
 import { IMarketplaceReference, deduplicateMarketplaceReferences, parseMarketplaceReference, parseMarketplaceReferences, readConfiguredMarketplaces } from '../../common/plugins/marketplaceReference.js';
@@ -344,6 +344,15 @@ function toLocalPlugin(plugin: IAgentPlugin, model: IEnablementModel, hasWorkspa
 		// Only a plugin the organization requires can't be uninstalled; a blocked one can.
 		removable: !!plugin.remove && policy !== true,
 		...(teamProvided !== undefined ? { teamProvided } : {}),
+		contents: {
+			agents: plugin.agents.read(reader).map(toCustomizationPluginContent),
+			skills: plugin.skills.read(reader).map(toCustomizationPluginContent),
+			commands: plugin.commands.read(reader).map(toCustomizationPluginContent),
+			instructions: plugin.instructions.read(reader).map(toCustomizationPluginContent),
+			hooks: plugin.hooks.read(reader).map(hook => ({ name: hook.originalId, uri: hook.uri, commandCount: hook.hooks.length })),
+			mcpServers: plugin.mcpServerDefinitions.read(reader).map(server => ({ name: server.name, uri: server.uri })),
+			automations: plugin.automations.read(reader).map(automation => toCustomizationPluginContent({ name: automation.blueprint.name, description: automation.blueprint.description, uri: automation.uri })),
+		},
 	};
 }
 
