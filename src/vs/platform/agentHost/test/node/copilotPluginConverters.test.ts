@@ -330,6 +330,36 @@ suite('copilotPluginConverters', () => {
 			}]);
 		});
 
+		test('forwards additional SDK frontmatter properties', async () => {
+			const agentUri = URI.from({ scheme: Schemas.inMemory, path: '/agents/handoffs.md' });
+			await fileService.writeFile(agentUri, VSBuffer.fromString([
+				'---',
+				'name: handoffs',
+				'argument-hint: "An issue number"',
+				'user-invocable: false',
+				'handoffs:',
+				'  - label: Open issue',
+				'    agent: agent',
+				'    prompt: "Open issue 42"',
+				'    send: false',
+				'---',
+				'Body.',
+			].join('\n')));
+
+			const [agent] = await toSdkCustomAgents([{ uri: agentUri, name: 'handoffs' }], fileService);
+
+			assert.deepStrictEqual(agent, {
+				name: getSdkCustomAgentName(agentUri),
+				displayName: 'handoffs',
+				description: 'handoffs',
+				argumentHint: 'An issue number',
+				userInvocable: false,
+				handoffs: [{ label: 'Open issue', agent: 'agent', prompt: 'Open issue 42', send: false }],
+				tools: null,
+				prompt: 'Body.',
+			});
+		});
+
 		test('translates extension-qualified tool references to SDK registration names', async () => {
 			const agentUri = URI.from({ scheme: Schemas.inMemory, path: '/agents/qualified-tools.md' });
 			await fileService.writeFile(agentUri, VSBuffer.fromString([
@@ -421,6 +451,35 @@ suite('copilotPluginConverters', () => {
 					tools: null,
 					prompt: 'Fallback body.',
 				},
+			]);
+		});
+
+		test('omits models unavailable to Copilot so the session model is used', async () => {
+			const scalarUri = URI.from({ scheme: Schemas.inMemory, path: '/agents/local-model.md' });
+			const arrayUri = URI.from({ scheme: Schemas.inMemory, path: '/agents/local-models.md' });
+			await fileService.writeFile(scalarUri, VSBuffer.fromString([
+				'---',
+				'name: local-model',
+				'model: vscode-local-model',
+				'---',
+				'Body.',
+			].join('\n')));
+			await fileService.writeFile(arrayUri, VSBuffer.fromString([
+				'---',
+				'name: local-models',
+				'model: [vscode-local-model, another-local-model]',
+				'---',
+				'Body.',
+			].join('\n')));
+
+			const result = await toSdkCustomAgents([
+				{ uri: scalarUri, name: 'local-model' },
+				{ uri: arrayUri, name: 'local-models' },
+			], fileService, new Set(['copilot-model']));
+
+			assert.deepStrictEqual(result, [
+				{ name: getSdkCustomAgentName(scalarUri), displayName: 'local-model', description: 'local-model', tools: null, prompt: 'Body.' },
+				{ name: getSdkCustomAgentName(arrayUri), displayName: 'local-models', description: 'local-models', tools: null, prompt: 'Body.' },
 			]);
 		});
 
