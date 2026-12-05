@@ -175,7 +175,7 @@ type RemoteConnectionsSelectMethodClassification = ConnectionTelemetryErrorClass
 };
 
 export function getOffDetail(): string {
-	return localize('remoteConnections.off.detail', "Sharing through this app is off. Agent tasks keep running on this computer.");
+	return localize('remoteConnections.off.detail', "Not shared with other devices. Agent tasks keep running on this computer.");
 }
 
 export function getDevTunnelsDetail(): string {
@@ -186,6 +186,16 @@ export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvai
 	return availability === 'policyDisabled'
 		? localize('remoteConnections.githubEnvironment.policyDisabled', "Disabled by your organization. Contact your administrator to enable GitHub Environments.")
 		: localize('remoteConnections.githubEnvironment.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
+}
+
+/** Says that this computer is shared, as the title bar's Remote Connections toggle and Remote Environments both show it. */
+export function getSharingEnabledLabel(githubEnvironment: boolean, tunnelName: string | undefined): string {
+	if (githubEnvironment) {
+		return localize('missionControlSharing.enabled', "Remote Connections via GitHub environment are enabled");
+	}
+	return tunnelName
+		? localize('tunnelHost.hover.sharing', "Remote Tunnel Access is enabled via tunnel '{0}'", tunnelName)
+		: localize('tunnelHost.hover.enabled', "Remote Tunnel Access is enabled");
 }
 
 export interface IRemoteConnectionsStateSource {
@@ -468,7 +478,7 @@ export class RemoteConnectionsSharing extends Disposable {
 			outcome = {
 				result: 'failed',
 				failure: { failureReason: method === 'devTunnel' ? 'devTunnel' : 'unknown' },
-				errorMessage: localize('remoteConnections.notStarted', "See the sharing log for details."),
+				errorMessage: localize('remoteConnections.notStarted', "It stopped before other devices could connect."),
 				backend: outcome.backend,
 			};
 		}

@@ -18,11 +18,12 @@
 	min-width: 0;
 }
 
+/* The title and the smaller name share a text baseline; the rename button centers on the name. */
 .remotes-this-computer-header {
+	align-items: baseline;
 	gap: var(--vscode-spacing-size80);
 }
 
-.remotes-this-computer-header > .codicon,
 .remotes-this-computer-title,
 .remotes-this-computer-actions {
 	flex-shrink: 0;
@@ -52,75 +53,114 @@
 	color: var(--vscode-descriptionForeground);
 }
 
-.remotes-this-computer-label {
-	margin-top: var(--vscode-spacing-size120);
-	font-weight: var(--vscode-fontWeight-semiBold);
+.remotes-this-computer-description {
+	margin: var(--vscode-spacing-size40) 0 0;
+	color: var(--vscode-descriptionForeground);
+}
+
+.remotes-this-computer-history[hidden] {
+	display: none;
 }
 
 .remotes-this-computer-options.monaco-custom-radio {
 	min-width: 0;
-	margin-top: var(--vscode-spacing-size60);
+	margin-top: var(--vscode-spacing-size120);
 }
 
-.remotes-this-computer .remotes-this-computer-options.monaco-custom-radio > .monaco-button {
-	display: grid;
-	grid-template-columns: auto 1fr;
-	align-content: start;
-	align-items: center;
-	justify-items: start;
-	gap: var(--vscode-spacing-size20) var(--vscode-spacing-size60);
-	flex: 1 1 auto;
-	width: auto;
-	min-width: 0;
-	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size100);
-	font-size: var(--vscode-fontSize-body1);
-	font-weight: var(--vscode-fontWeight-semiBold);
+/* At the end of the title line: what the chosen option is doing now, as a plain icon label. */
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-state {
+	display: inline-grid;
+	font-size: 0.9em;
+	font-weight: var(--vscode-fontWeight-regular);
 	line-height: 18px;
-	text-align: start;
+	white-space: nowrap;
+	color: var(--vscode-descriptionForeground);
 }
 
-.remotes-this-computer-preview {
-	padding: 0 var(--vscode-spacing-size60);
-	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
-	border-radius: var(--vscode-cornerRadius-circle);
-	background-color: var(--vscode-badge-background);
-	color: var(--vscode-badge-foreground);
-	font-size: var(--vscode-fontSize-label2);
+/* All of an option's states share one cell, so the slot is as wide as the widest and only the current one shows. */
+.remotes-this-computer-option-state-variant {
+	grid-area: 1 / 1;
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	visibility: hidden;
+}
+
+.remotes-this-computer-option-state-variant.active {
+	visibility: visible;
+}
+
+/* Next to the label: the neutral Preview tag, the same recipe as the Customizations editor's inline badge. */
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-preview {
+	flex-shrink: 0;
+	padding: 0 var(--vscode-spacing-size40);
+	border-radius: var(--vscode-cornerRadius-xSmall);
+	background: var(--vscode-toolbar-hoverBackground);
+	/* The small text on the tag's fill needs the full foreground to reach 4.5:1. */
+	color: var(--vscode-foreground);
+	font-size: var(--vscode-fontSize-label3);
 	font-weight: var(--vscode-fontWeight-regular);
 	line-height: 16px;
+	white-space: nowrap;
 }
 
-.remotes-this-computer-option-description {
-	grid-column: 1 / -1;
+/* Neither is ever bold, so they don't need the label's selected-width reservation. */
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > :is(.remotes-this-computer-option-preview, .remotes-this-computer-option-state)::after {
+	content: none;
+}
+
+/* Takes up the title line's free space, so the state sits at its end, and stays on that line when the state wraps. */
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-spacer {
+	flex: 1 0 0;
+	margin-inline-start: calc(-1 * var(--vscode-spacing-size60));
+}
+
+/* The current state is the one thing on the line that changes, so it reads in the full foreground color. */
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-state:not([data-kind="none"]) {
+	color: var(--vscode-foreground);
+}
+
+/* Wraps the icon so it can take a color: buttons make their icons inherit theirs. */
+.remotes-this-computer-option-indicator {
+	display: flex;
+}
+
+/* The antenna uses the table's status blue while sharing; focusBorder blue is reserved for keyboard focus. */
+.remotes-this-computer-option-state-variant[data-kind="sharing"] > .remotes-this-computer-option-indicator {
+	color: var(--vscode-charts-blue);
+}
+
+/* The second line of an option: its description, which stays the same in every state. */
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-detail {
+	flex-basis: 100%;
+	min-width: 0;
 	font-weight: var(--vscode-fontWeight-regular);
 	color: var(--vscode-descriptionForeground);
 }
 
-.remotes-this-computer-options.monaco-custom-radio > .monaco-button.active .remotes-this-computer-option-description {
-	color: inherit;
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-detail::after {
+	content: none;
+}
+
+/* Inline links in prose are underlined, so they stand apart from the text around them. */
+.remotes-this-computer-description .monaco-link,
+.remotes-this-computer-policy .monaco-link,
+.remotes-this-computer-status .monaco-link {
+	text-decoration: underline;
 }
 
 @container (max-width: 360px) {
-	.remotes-this-computer-options.monaco-custom-radio {
+	.remotes-this-computer .remotes-this-computer-options.monaco-custom-radio.segmented {
 		flex-direction: column;
-		gap: var(--vscode-spacing-size40);
 	}
 
-	/* Stacked options are separate, so each needs its own complete border and corners. */
-	.remotes-this-computer .remotes-this-computer-options.monaco-custom-radio:not(.segmented) > .monaco-button.monaco-button {
-		border: var(--vscode-strokeThickness) solid var(--vscode-radio-inactiveBorder, transparent);
-		border-radius: var(--vscode-cornerRadius-small);
-	}
-
-	.remotes-this-computer .remotes-this-computer-options.monaco-custom-radio:not(.segmented) > .monaco-button.monaco-button.active {
-		border-color: var(--vscode-radio-activeBorder, transparent);
+	.remotes-this-computer .remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button::before {
+		display: none;
 	}
 }
 
 .remotes-this-computer-policy,
-.remotes-this-computer-status,
-.remotes-this-computer-failure-title,
-.remotes-this-computer-failure-detail {
+.remotes-this-computer-status {
 	margin: 0;
 }
 
@@ -136,23 +176,20 @@
 	align-self: center;
 }
 
-.remotes-this-computer-policy,
-.remotes-this-computer-failure-detail {
+.remotes-this-computer-policy {
 	color: var(--vscode-descriptionForeground);
 }
 
-/* Keeps a line while empty, so progress and sharing messages don't move the content below. */
+/* Always one line, so a change of state never moves the content below. The full text is in a hover. */
 .remotes-this-computer-status {
 	display: flex;
-	align-items: flex-start;
+	align-items: center;
 	gap: var(--vscode-spacing-size60);
-	min-height: 1lh;
+	min-width: 0;
+	height: 18px;
 	margin-top: var(--vscode-spacing-size80);
-}
-
-.remotes-this-computer-status.replaced {
-	min-height: 0;
-	margin-top: 0;
+	color: var(--vscode-descriptionForeground);
+	white-space: nowrap;
 }
 
 .remotes-this-computer-status-icon {
@@ -160,55 +197,25 @@
 	flex-shrink: 0;
 }
 
-.remotes-this-computer-status-icon:empty {
+.remotes-this-computer-status-icon[hidden],
+.remotes-this-computer-status-actions[hidden] {
 	display: none;
 }
 
-.remotes-this-computer-status.invitation {
-	color: var(--vscode-descriptionForeground);
-}
-
-.remotes-this-computer-status.sharing .remotes-this-computer-status-icon {
-	color: var(--vscode-focusBorder);
-}
-
-/* The status repeats the sharing name, which can be a long unbroken string. */
-.remotes-this-computer-status-text {
-	min-width: 0;
-	overflow-wrap: anywhere;
-}
-
-.remotes-this-computer-failure {
-	display: flex;
-	flex-direction: column;
-	align-items: flex-start;
-	gap: var(--vscode-spacing-size40);
-	margin-top: var(--vscode-spacing-size80);
-}
-
-.remotes-this-computer-failure[hidden] {
-	display: none;
-}
-
-.remotes-this-computer-failure-title {
-	display: flex;
-	align-items: center;
-	gap: var(--vscode-spacing-size60);
+/* Set on the codicon itself, because the workbench gives every codicon the icon foreground. */
+.remotes-this-computer-status.error .remotes-this-computer-status-icon > .codicon {
 	color: var(--vscode-errorForeground);
 }
 
-.remotes-this-computer-failure-detail {
-	overflow-wrap: anywhere;
+.remotes-this-computer-status-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
-.remotes-this-computer-failure-actions {
+.remotes-this-computer-status-actions {
 	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
+	flex-shrink: 0;
 	gap: var(--vscode-spacing-size120);
-	margin-top: var(--vscode-spacing-size40);
-}
-
-.remotes-this-computer-failure-actions > .monaco-button {
-	width: auto;
+	margin-inline-start: var(--vscode-spacing-size60);
 }
