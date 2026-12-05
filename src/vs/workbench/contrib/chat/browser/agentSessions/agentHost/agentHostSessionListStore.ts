@@ -649,7 +649,7 @@ export class AgentHostSessionListStore extends Disposable {
 		if (workspace.configuration || !primary || workspace.folders.length !== 1 || extUriBiasedIgnorePathCase.isEqual(workspace.folders[0].uri, primary)) {
 			return false;
 		}
-		const project = summary.project?.uri ? URI.parse(summary.project.uri) : undefined;
+		const [project] = summary.project?.uri ? this._toWorkspaceUris([URI.parse(summary.project.uri)]) : [];
 		if (project?.scheme === Schemas.file) {
 			if (extUriBiasedIgnorePathCase.isEqual(project, primary)) {
 				return true;
