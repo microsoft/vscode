@@ -400,6 +400,12 @@
 	}
 }
 
+/* Add Folder keeps its keyboard focus ring while the pointer is over it: this outranks the toolbars' hover outline, which would replace it */
+.monaco-workbench .session-workspace-editor .session-workspace-editor-add-folder .monaco-action-bar:not(.vertical) .action-item .action-label:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
 /* The buttons under the fields, in view while the fields scroll: Cancel, and Create for a new workspace or group or Save for an existing one. The fields' bottom padding is the space above them */
 .session-workspace-editor-footer {
 	position: relative;
