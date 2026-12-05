@@ -7,20 +7,18 @@ import { IListService, WorkbenchList } from '../../../../platform/list/browser/l
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { ITerminalConfigurationService, ITerminalGroupService, ITerminalInstance, ITerminalService, ITerminalEditingService, TerminalDataTransfers } from './terminal.js';
 import { localize } from '../../../../nls.js';
 import * as DOM from '../../../../base/browser/dom.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
-import { MenuItemAction } from '../../../../platform/actions/common/actions.js';
-import { MenuEntryActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
+import { IMenu, IMenuService, MenuId } from '../../../../platform/actions/common/actions.js';
+import { createActionViewItem, getActionBarActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
+import { HiddenItemStrategy, WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
 import { TerminalCommandId } from '../common/terminal.js';
 import { ITerminalBackend, TerminalLocation, TerminalSettingId } from '../../../../platform/terminal/common/terminal.js';
-import { Codicon } from '../../../../base/common/codicons.js';
-import { Action } from '../../../../base/common/actions.js';
+import { Action, ActionRunner, IAction } from '../../../../base/common/actions.js';
 import { DEFAULT_LABELS_CONTAINER, IResourceLabel, ResourceLabels } from '../../../browser/labels.js';
 import { IDecorationData, IDecorationsProvider, IDecorationsService } from '../../../services/decorations/common/decorations.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -35,7 +33,7 @@ import { getColorClass, getIconId, getUriClasses } from './terminalIcon.js';
 import { IEditableData } from '../../../common/views.js';
 import { InlineEditInputBox } from '../../../browser/parts/views/inlineEditInputBox.js';
 import { CodeDataTransfers, containsDragType, getPathForFile } from '../../../../platform/dnd/browser/dnd.js';
-import { getTerminalAccessibleTitle, terminalStrings } from '../common/terminalStrings.js';
+import { getTerminalAccessibleTitle } from '../common/terminalStrings.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { IProcessDetails } from '../../../../platform/terminal/common/terminalProcess.js';
 import { TerminalContextKeys } from '../common/terminalContextKey.js';
@@ -44,7 +42,6 @@ import { getInstanceHoverInfo } from './terminalTooltip.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { getColorForSeverity } from './terminalStatusList.js';
-import { TerminalContextActionRunner } from './terminalContextMenu.js';
 import type { IHoverAction } from '../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -280,7 +277,8 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
 		@ITerminalGroupService private readonly _terminalGroupService: ITerminalGroupService,
 		@ITerminalEditingService private readonly _terminalEditingService: ITerminalEditingService,
 		@IHoverService private readonly _hoverService: IHoverService,
-		@IKeybindingService private readonly _keybindingService: IKeybindingService,
+		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
+		@IMenuService private readonly _menuService: IMenuService,
 		@IListService private readonly _listService: IListService,
 		@IStorageService private readonly _storageService: IStorageService,
 		@IThemeService private readonly _themeService: IThemeService,
@@ -316,21 +314,26 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
 		}));
 
 		const actionsContainer = DOM.append(label.element, $('.actions'));
-
-
-
-		const actionBar = templateDisposables.add(new ActionBar(actionsContainer, {
-			actionRunner: templateDisposables.add(new TerminalContextActionRunner()),
-			actionViewItemProvider: (action, options) =>
-				action instanceof MenuItemAction
-					? templateDisposables.add(this._instantiationService.createInstance(MenuEntryActionViewItem, action, { hoverDelegate: options.hoverDelegate }))
-					: undefined
+		const menu = templateDisposables.add(this._menuService.createMenu(MenuId.TerminalTabActions, this._contextKeyService));
+		const runTabAction = (action: IAction, instance: ITerminalInstance) => this._runTabAction(action, instance);
+		const actionRunner = templateDisposables.add(new class extends ActionRunner {
+			protected override async runAction(action: IAction, instance?: ITerminalInstance): Promise<void> {
+				if (instance) {
+					await runTabAction(action, instance);
+				}
+			}
+		});
+		const toolbar = templateDisposables.add(this._instantiationService.createInstance(WorkbenchToolBar, actionsContainer, {
+			actionRunner,
+			actionViewItemProvider: (action, options) => createActionViewItem(this._instantiationService, action, options),
+			hiddenItemStrategy: HiddenItemStrategy.Ignore,
+			resetMenu: MenuId.TerminalTabActions,
 		}));
-
 		return {
 			element,
 			label,
-			actionBar,
+			menu,
+			toolbar,
 			context,
 			elementDisposables: new DisposableStore(),
 			templateDisposables
@@ -378,7 +381,6 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
 				label = `${prefix}$(${iconId})`;
 			}
 		} else {
-			this.fillActionBar(instance, template);
 			label = prefix;
 			// Only add the title if the icon is set, this prevents the title jumping around for
 			// example when launching with a ShellLaunchConfig.name and no icon
@@ -387,8 +389,8 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
 			}
 		}
 
-		if (!hasActionBar) {
-			template.actionBar.clear();
+		if (hasText && hasActionBar && !editableData) {
+			this._renderTabActions(instance, template);
 		}
 
 		// Kill terminal on middle click
@@ -428,7 +430,6 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
 		if (editableData) {
 			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			template.elementDisposables.add(this._renderInputBox(template.label.element.querySelector('.monaco-icon-label-container')!, instance, editableData));
-			template.actionBar.clear();
 		}
 	}
 
@@ -447,7 +448,8 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
 
 	disposeElement(instance: ITerminalInstance, index: number, templateData: ITerminalTabEntryTemplate): void {
 		templateData.elementDisposables.clear();
-		templateData.actionBar.clear();
+		templateData.toolbar.context = undefined;
+		templateData.toolbar.setActions([]);
 	}
 
 	disposeTemplate(templateData: ITerminalTabEntryTemplate): void {
@@ -455,29 +457,36 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
 		templateData.templateDisposables.dispose();
 	}
 
-	fillActionBar(instance: ITerminalInstance, template: ITerminalTabEntryTemplate): void {
-		// If the instance is within the selection, split all selected
-		const actions = [
-			template.elementDisposables.add(new Action(TerminalCommandId.SplitActiveTab, terminalStrings.split.short, ThemeIcon.asClassName(Codicon.splitHorizontal), true, async () => {
-				this._runForSelectionOrInstance(instance, async e => {
-					this._terminalService.createTerminal({ location: { parentTerminal: e } });
-				});
-			})),
-		];
-		if (instance.shellLaunchConfig.tabActions) {
-			for (const action of instance.shellLaunchConfig.tabActions) {
-				actions.push(template.elementDisposables.add(new Action(action.id, action.label, action.icon ? ThemeIcon.asClassName(action.icon) : undefined, true, async () => {
-					this._runForSelectionOrInstance(instance, e => this._commandService.executeCommand(action.id, instance));
-				})));
-			}
-		}
-		actions.push(template.elementDisposables.add(new Action(TerminalCommandId.KillActiveTab, terminalStrings.kill.short, ThemeIcon.asClassName(Codicon.trashcan), true, async () => {
-			this._runForSelectionOrInstance(instance, e => this._terminalService.safeDisposeTerminal(e));
-		})));
-		// TODO: Cache these in a way that will use the correct instance
-		template.actionBar.clear();
-		for (const action of actions) {
-			template.actionBar.push(action, { icon: true, label: false, keybinding: this._keybindingService.lookupKeybinding(action.id)?.getLabel() });
+	private _renderTabActions(instance: ITerminalInstance, template: ITerminalTabEntryTemplate): void {
+		const additionalActions = instance.shellLaunchConfig.tabActions?.map(action => template.elementDisposables.add(new Action(
+			action.id, action.label, action.icon && ThemeIcon.asClassName(action.icon), true,
+			() => this._commandService.executeCommand(action.id, instance),
+		))) ?? [];
+		const update = () => {
+			const { primary } = getActionBarActions(template.menu.getActions({ renderShortTitle: true }));
+			const killIndex = primary.findIndex(action => action.id === TerminalCommandId.KillActiveTab);
+			primary.splice(killIndex === -1 ? primary.length : killIndex, 0, ...additionalActions);
+			template.toolbar.setActions(primary);
+		};
+		template.toolbar.context = instance;
+		template.elementDisposables.add(template.menu.onDidChange(update));
+		update();
+	}
+
+	private async _runTabAction(action: IAction, instance: ITerminalInstance): Promise<void> {
+		switch (action.id) {
+			case TerminalCommandId.SplitActiveTab:
+				this._runForSelectionOrInstance(instance, terminal => this._terminalService.createTerminal({ location: { parentTerminal: terminal } }));
+				break;
+			case TerminalCommandId.KillActiveTab:
+				this._runForSelectionOrInstance(instance, terminal => this._terminalService.safeDisposeTerminal(terminal));
+				break;
+			case TerminalCommandId.Rename:
+				await this._commandService.executeCommand(TerminalCommandId.Rename, instance.resource);
+				break;
+			default:
+				this._runForSelectionOrInstance(instance, () => action.run());
+				break;
 		}
 	}
 
@@ -505,7 +514,8 @@ interface ITerminalTabsRendererOptions {
 interface ITerminalTabEntryTemplate {
 	readonly element: HTMLElement;
 	readonly label: IResourceLabel;
-	readonly actionBar: ActionBar;
+	readonly menu: IMenu;
+	readonly toolbar: WorkbenchToolBar;
 	context: {
 		hoverActions?: IHoverAction[];
 	};

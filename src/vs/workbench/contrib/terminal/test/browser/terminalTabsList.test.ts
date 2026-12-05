@@ -8,6 +8,7 @@ import { spy } from 'sinon';
 import { $, append } from '../../../../../base/browser/dom.js';
 import { SplitView } from '../../../../../base/browser/ui/splitview/splitview.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { retry } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, isDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -15,13 +16,18 @@ import { isLinux } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastDeepPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IShellLaunchConfig } from '../../../../../platform/terminal/common/terminal.js';
 import { ResourceLabels } from '../../../../browser/labels.js';
 import { TestTerminalGroupService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ITerminalChatService, ITerminalConfigurationService, ITerminalEditingService, ITerminalGroup, ITerminalGroupService, ITerminalInstance, ITerminalService } from '../../browser/terminal.js';
 import { TerminalTabbedView } from '../../browser/terminalTabbedView.js';
 import { TerminalTabList, TerminalTabsAccessibilityProvider } from '../../browser/terminalTabsList.js';
-import { ITerminalConfiguration } from '../../common/terminal.js';
+import { registerTerminalTabActionsMenu } from '../../browser/terminalMenus.js';
+import { ITerminalConfiguration, TerminalCommandId } from '../../common/terminal.js';
 import '../../browser/media/terminal.css';
 
 function createInstance(instanceId: number, title: string, hostLabel?: string): ITerminalInstance {
@@ -62,6 +68,9 @@ suite('TerminalTabbedView', () => {
 
 	function createTabbedView() {
 		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IContextKeyService, store.add(instantiationService.createInstance(ContextKeyService)));
+		const menuService = store.add(instantiationService.createInstance(MenuService));
+		instantiationService.stub(IMenuService, menuService);
 		const registeredTerminal = store.add(new Emitter<ITerminalInstance>());
 		const hiddenTerminals: ITerminalInstance[] = [];
 		instantiationService.stub(ITerminalService, new class extends mock<ITerminalService>() {
@@ -124,8 +133,40 @@ suite('TerminalTabbedView', () => {
 		const list = Reflect.get(view, '_tabList');
 		assert.ok(list instanceof TerminalTabList);
 		view.layout(500, 200);
-		return { view, container, groupService, list, hiddenTerminals, registeredTerminal };
+		return { view, container, groupService, list, hiddenTerminals, registeredTerminal, menuService, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
+
+	test('customizes terminal tab actions across rows and resets the defaults', async () => {
+		store.add(registerTerminalTabActionsMenu());
+		const { container, groupService, list, menuService, contextKeyService } = createTabbedView();
+		groupService.instances = [1, 2].map(instanceId => upcastDeepPartial<ITerminalInstance>({
+			instanceId,
+			title: `Terminal ${instanceId}`,
+			resource: URI.from({ scheme: Schemas.vscodeTerminal, path: `/${instanceId}` }),
+			icon: Codicon.terminal,
+			shellLaunchConfig: {},
+			statusList: { statuses: [] },
+		}));
+		list.refresh();
+		list.layout(196, 180);
+
+		const assertActions = (actions: string[]) => {
+			const rows = Array.from(container.querySelectorAll('.monaco-list-row .terminal-tabs-entry'), row =>
+				Array.from(row.querySelectorAll('.actions .action-label'), action =>
+					Array.from(action.classList).find(className => className.startsWith('codicon-'))));
+			assert.deepStrictEqual(rows, [actions, actions]);
+		};
+		const defaults = ['codicon-split-horizontal', 'codicon-trashcan'];
+		assertActions(defaults);
+
+		const actions = menuService.getMenuActions(MenuId.TerminalTabActions, contextKeyService).flatMap(([, actions]) => actions);
+		await actions.find(action => action.id === TerminalCommandId.SplitActiveTab)?.hideActions?.hide.run();
+		await actions.find(action => action.id === TerminalCommandId.Rename)?.hideActions?.toggle.run();
+		await retry(async () => assertActions(['codicon-edit', 'codicon-trashcan']), 20, 20);
+
+		menuService.resetHiddenStates([MenuId.TerminalTabActions]);
+		await retry(async () => assertActions(defaults), 20, 20);
+	});
 
 	(isLinux ? test : test.skip)('routes a middle press on an inactive split background to the clicked terminal', () => {
 		const { container, groupService } = createTabbedView();
