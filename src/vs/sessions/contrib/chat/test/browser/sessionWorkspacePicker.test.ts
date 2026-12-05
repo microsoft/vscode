@@ -1106,6 +1106,63 @@ suite('WorkspacePicker - session folders', () => {
 		});
 	});
 
+	test('follows the selected workspace into its new file as it is renamed, and then as its folders and its default folder change', async () => {
+		const providersService = store.add(new MockSessionsProvidersService());
+		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', [product]);
+		const storage = store.add(new TestStorageService());
+		const workspacesService = upcastPartial<IWorkspacesService>({ getRecentlyOpened: async () => ({ workspaces: [], files: [] }), onDidChangeRecentlyOpened: Event.None });
+		const recents = await createResolvedRecentWorkspacesService(store, storage, providersService, workspacesService);
+		const watched: string[] = [];
+		recents.watchWorkspaceFile = uri => {
+			watched.push(`watch ${uri.path}`);
+			return toDisposable(() => watched.push(`release ${uri.path}`));
+		};
+		const picker = createTestPicker(store, providersService, storage, undefined, DispatchingWorkspacePicker, undefined, workspacesService, recents, {
+			restoreFromSessions: false,
+			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true },
+			sessionWorkspacesService: {
+				workspaces,
+				// As the service resolves a renamed workspace by its former file too
+				getWorkspace: uri => workspaces.get().find(workspace => extUri.isEqual(workspace.uri, uri) || workspace.previousUris?.some(previous => extUri.isEqual(previous, uri))),
+				touchWorkspace: () => { },
+			},
+		});
+		assert.ok(picker instanceof DispatchingWorkspacePicker);
+		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
+		const selectionId = picker.selectionId;
+		const changed: string[] = [];
+		store.add(picker.onDidChangeSelectedWorkspaceFolders(workspace => changed.push(`${workspace.path} in ${picker.selectedFolderUri?.path}`)));
+		const state = () => {
+			const config = picker.selectedWorkspaceConfig;
+			return {
+				changed: changed.splice(0),
+				config: config && { uri: config.uri.path, folders: config.folders.map(folder => folder.path) },
+				unavailable: picker.isSelectedWorkspaceUnavailable,
+				// What a restart restores
+				checked: recents.getRecentWorkspaces(false).find(recent => recent.checked)?.sessionWorkspaceUri?.path,
+			};
+		};
+		// Renamed, which moves its file, with the same folders
+		const renamed: IRecentSessionWorkspace = { ...product, uri: URI.file('/ws/renamed.code-workspace'), name: 'Renamed', previousUris: [product.uri] };
+		workspaces.set([renamed], undefined);
+		const afterRename = state();
+		workspaces.set([{ ...renamed, folders: [app, docs, lib] }], undefined);
+		const afterFolderAdded = state();
+		workspaces.set([{ ...renamed, folders: [lib, app, docs] }], undefined);
+		const afterDefaultFolderChanged = state();
+		const sameSelection = picker.selectionId === selectionId;
+		picker.dispose();
+		assert.deepStrictEqual({ afterRename, afterFolderAdded, afterDefaultFolderChanged, sameSelection, watched }, {
+			afterRename: { changed: ['/ws/renamed.code-workspace in /agent-host/app'], config: { uri: '/ws/renamed.code-workspace', folders: ['/agent-host/app', '/agent-host/docs'] }, unavailable: false, checked: '/ws/renamed.code-workspace' },
+			afterFolderAdded: { changed: ['/ws/renamed.code-workspace in /agent-host/app'], config: { uri: '/ws/renamed.code-workspace', folders: ['/agent-host/app', '/agent-host/docs', '/agent-host/lib'] }, unavailable: false, checked: '/ws/renamed.code-workspace' },
+			// The composer can still send, in the folder the workspace starts with now
+			afterDefaultFolderChanged: { changed: ['/ws/renamed.code-workspace in /agent-host/lib'], config: { uri: '/ws/renamed.code-workspace', folders: ['/agent-host/lib', '/agent-host/app', '/agent-host/docs'] }, unavailable: false, checked: '/ws/renamed.code-workspace' },
+			sameSelection: true,
+			watched: ['watch /ws/product.code-workspace', 'watch /ws/renamed.code-workspace', 'release /ws/product.code-workspace', 'release /ws/renamed.code-workspace'],
+		});
+	});
+
 	test('adds only folders on this computer, also when the window is connected to a remote', async () => {
 		const { picker, state, dialogs } = setupPicker({ picked: [lib, URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+box', path: '/remote/lib' })] });
 		await picker.dispatchFolder(app, 'local-agent-host');
