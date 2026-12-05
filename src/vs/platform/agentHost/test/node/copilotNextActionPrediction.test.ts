@@ -1,0 +1,637 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import type { NextActionPredictionChangedData, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '../../node/copilot/copilotNextActionPredictionContract.js';
+import assert from 'assert';
+import { useFakeTimers } from 'sinon';
+import { DeferredPromise } from '../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { observableValue, type ISettableObservable } from '../../../../base/common/observable.js';
+import { URI } from '../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { mock } from '../../../../base/test/common/mock.js';
+import { NullLogService } from '../../../log/common/log.js';
+import type { IAgent, IAgentNextActionPredictionChange } from '../../common/agent.js';
+import type { IAgentHostNextActionPredictionSnapshot } from '../../common/agentHostNextActionPrediction.js';
+import { ActionType } from '../../common/state/sessionActions.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, MessageKind, PendingMessageKind } from '../../common/state/sessionState.js';
+import { withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
+import type { IAgentHostChatContributionContext } from '../../common/agentHostChatContributionsService.js';
+import { createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
+import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
+import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
+import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
+import { AgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
+import { answerText, NextActionPredictionContribution } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
+import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, ATTRIBUTION_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
+
+const CHAT = URI.parse('agent-host-chat:/chat-1');
+const sharingPresence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
+
+/** A contribution context whose mementos live in a map the test can count. */
+function createMementoContext(): { context: IAgentHostChatContributionContext; entries: Map<string, ISettableObservable<unknown>> } {
+	const entries = new Map<string, ISettableObservable<unknown>>();
+	const keyOf = (key: { readonly debugName: string }, resource: string, extra: readonly unknown[]) => JSON.stringify([key.debugName, resource, extra]);
+	const context: IAgentHostChatContributionContext = {
+		contributionId: 'nextActionPrediction',
+		memento: (key, resource, ...extra) => {
+			const id = keyOf(key, resource, extra);
+			let entry = entries.get(id);
+			if (!entry) {
+				entry = observableValue<unknown>(id, key.create());
+				entries.set(id, entry);
+			}
+			return entry as ISettableObservable<never>;
+		},
+		deleteMemento: (key, resource, ...extra) => { entries.delete(keyOf(key, resource, extra)); },
+	};
+	return { context, entries };
+}
+
+function suggestion(id: string, overrides: Partial<NextActionSuggestion> = {}): NextActionSuggestion {
+	return { id, kind: 'reply', text: `text ${id}`, trigger: 'handback', createdAt: '2026-11-28T00:00:00.000Z', ...overrides };
+}
+
+class FakeSession implements ICopilotNextActionPredictionSession {
+	readonly reports: NextActionPredictionReportInteractionRequest[] = [];
+	readonly inputs: NextActionPredictionUpdateInputRequest[] = [];
+	readonly sessions: unknown[] = [];
+	readonly optionUpdates: unknown[] = [];
+	reportResult: Promise<void> = Promise.resolve();
+	updateResult = Promise.resolve({ success: true });
+
+	readonly rpc: ICopilotNextActionPredictionSession['rpc'] = {
+		nextActionPrediction: {
+			reportInteraction: async r => { this.reports.push(r); return this.reportResult; },
+			updateInput: async r => { this.inputs.push(r); },
+			reportSessions: async r => { this.sessions.push(r); },
+		},
+		options: { update: async params => { this.optionUpdates.push(params); return this.updateResult; } },
+	};
+}
+
+suite('CopilotNextActionPrediction', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createBridge(session: FakeSession, options: { shareClientData?: boolean; chat?: URI } = {}) {
+		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
+		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, session, changed.event, options.shareClientData ?? true, new NullLogService()));
+		const published: IAgentNextActionPredictionChange[] = [];
+		disposables.add(bridge.onDidChange(c => published.push(c)));
+		return { bridge, changed, published };
+	}
+
+	suite('NextActionPredictionSnapshot', () => {
+		test('keeps the newer (epoch, revision) pair', () => {
+			const snap = new NextActionPredictionSnapshot();
+			assert.strictEqual(snap.accept({ epoch: 1, revision: 3, suggestions: [suggestion('a')] }), true);
+			// A late change of an older revision never resurrects what a newer change withdrew.
+			assert.strictEqual(snap.accept({ epoch: 1, revision: 2, suggestions: [suggestion('old')] }), false);
+			assert.strictEqual(snap.accept({ epoch: 1, revision: 3, suggestions: [suggestion('same')] }), false);
+			assert.deepStrictEqual(snap.suggestions.map(s => s.id), ['a']);
+			// A resume's higher epoch wins over any revision of the old one.
+			assert.strictEqual(snap.accept({ epoch: 2, revision: 0, suggestions: [] }), true);
+			assert.strictEqual(snap.accept({ epoch: 1, revision: 99, suggestions: [suggestion('stale')] }), false);
+			assert.deepStrictEqual(snap.suggestions, []);
+		});
+	});
+
+	test('create and resume default to disabled and honor explicit options', () => {
+		const ask = (values: Partial<Record<NextActionPredictionOptionConfigKey, unknown>>) =>
+			nextActionPredictionOptions(key => values[key] !== undefined ? { value: values[key] } : {});
+
+		assert.deepStrictEqual(ask({}), { enabled: false });
+		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionEnabledConfigKey]: true }), { enabled: true });
+		assert.deepStrictEqual(ask({
+			[AgentHostNextActionPredictionEnabledConfigKey]: false,
+			[AgentHostNextActionPredictionWorkIqConfigKey]: true,
+		}), { enabled: false, workIq: true });
+		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true, [AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: false }), { enabled: false, applySteers: true, answerQuestions: false });
+	});
+
+	test('a settings change writes each changed option with its value, false included, null for a reset, and nothing else', () => {
+		// The runtime merges the patch: an absent field keeps its value, so turning one off must say so.
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true }, { enabled: false }), { enabled: false });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: false }, { enabled: true, workIq: false, applySteers: false }), { applySteers: false });
+		// A removed optional setting is null, which clears it to the runtime's default.
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true }), { workIq: null });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, applySteers: true }, {}), { enabled: null, applySteers: null });
+		// Nothing applied yet: the whole object, an empty one included, since its presence asks for Next Action Prediction.
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, { enabled: true, answerQuestions: true }), { enabled: true, answerQuestions: true });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, {}), {});
+		assert.strictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true, workIq: true }), undefined);
+	});
+
+	test('runtime option updates, including harness options and reset, do not grant sharing', async () => {
+		const session = new FakeSession();
+		const { bridge, published } = createBridge(session, { shareClientData: false });
+		bridge.start();
+		const patches = [{}, { enabled: false, workIq: true, answerQuestions: true, applySteers: true }, { enabled: null }];
+		for (const options of patches) {
+			await bridge.updateOptions(options);
+			bridge.updatePresence('w', sharingPresence);
+			bridge.updateInput('w', { kind: 'composer', text: 'not shared' });
+		}
+		bridge.setShareClientData(true);
+		bridge.setShareClientData(false);
+		assert.deepStrictEqual(session.optionUpdates, patches.map(nextActionPrediction => ({ execution: { nextActionPrediction } })));
+		assert.deepStrictEqual({ states: published.map(p => p.served), inputs: session.inputs }, { states: [false, true, false], inputs: [] });
+	});
+
+	test('a republish of the same (epoch, revision) carries a higher publish counter', async () => {
+		const session = new FakeSession();
+		const { bridge, changed, published } = createBridge(session);
+		bridge.start();
+		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestions: [suggestion('r', { answers: { request: 'user_input', requestId: 'rt-1', fields: [{ text: 'yes' }] } })] });
+		bridge.linkRequest('rt-1', 'ahp-1', ['answer']);
+		const [before, after] = published.slice(-2);
+		assert.deepStrictEqual([before.epoch, before.revision, before.suggestions[0].answers?.requestId], [1, 1, 'rt-1']);
+		assert.deepStrictEqual([after.epoch, after.revision, after.suggestions[0].answers?.requestId], [1, 1, 'ahp-1']);
+		assert.ok(after.seq! > before.seq!);
+		assert.strictEqual(bridge.snapshot()?.seq, after.seq, 'a get reports the last publish');
+	});
+
+	test('a reconnecting window\'s drafts are sent again with a new version', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		store.add(hub.register(bridge));
+		const presence = sharingPresence;
+		hub.updatePresence('w', [presence]);
+		hub.updateInput(CHAT, 'w', { kind: 'composer', text: 'half a thought' });
+		hub.clientDisconnected('w');
+		assert.deepStrictEqual(session.inputs.at(-1)?.length, 0);
+		hub.updatePresence('w', [{ ...presence, draft: 'half a thought' }]);
+		const [typed, dropped, resent] = session.inputs.filter(i => i.inputId === 'ahp-draft:w');
+		assert.deepStrictEqual([typed.length, dropped.length, resent.length, resent.text, resent.focused], [14, 0, 14, 'half a thought', true]);
+		assert.ok(resent.version > dropped.version);
+	});
+
+	test('the composer\'s draft is the chat\'s: a window that typed before holds what another window typed since', () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		store.add(hub.register(bridge));
+		const away = { ...sharingPresence, clientFocused: false, inputFocused: false };
+		hub.updatePresence('b', [sharingPresence]);
+		hub.updateInput(CHAT, 'b', { kind: 'composer', text: 'Thanks. Next, please' });
+		hub.updatePresence('b', [away]);
+		hub.updatePresence('a', [sharingPresence]);
+		hub.updateInput(CHAT, 'a', { kind: 'composer', text: 'Please now create' });
+		hub.updatePresence('a', [away]);
+		const count = session.inputs.length;
+		// Window b takes focus without typing: its composer shows the draft window a typed.
+		hub.updatePresence('b', [sharingPresence]);
+		assert.deepStrictEqual(session.inputs.slice(count).map(i => [i.inputId, i.focused, i.text]), [['ahp-draft:b', true, 'Please now create']]);
+		// Cleared in one window, it is cleared in both.
+		hub.updateInput(CHAT, 'b', { kind: 'composer', text: '' });
+		assert.deepStrictEqual(session.inputs.slice(-2).map(i => [i.inputId, i.length]), [['ahp-draft:a', 0], ['ahp-draft:b', 0]]);
+	});
+
+	test('offers enabled by another client can be shown and reported without sharing other sessions', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		const { bridge, changed, published } = createBridge(session, { shareClientData: false });
+		store.add(hub.register(bridge));
+		bridge.start();
+		// Another client enabled suggestions without granting this client data sharing.
+		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestions: [suggestion('r')] });
+		assert.deepStrictEqual(published.at(-1)?.suggestions.map(s => s.id), ['r']);
+		bridge.report({ suggestionId: 'r', action: 'shown' });
+		hub.updatePresence('w', [sharingPresence]);
+		const listed = (title: string) => ({ sessions: [{ id: `vscode-chat-session://local/${title}`, title, updatedAt: 1, turns: [{ at: 1, userMessage: title }] }] });
+		await hub.reportSessions(CHAT, 'w', listed('before'));
+		bridge.setShareClientData(true);
+		await hub.reportSessions(CHAT, 'other', listed('other window'));
+		await hub.reportSessions(CHAT, 'w', listed('allowed'));
+		bridge.setShareClientData(false);
+		await hub.reportSessions(CHAT, 'w', listed('after'));
+		bridge.setShareClientData(true);
+		bridge.setShareClientData(false);
+		// Revoking sharing has the runtime forget the sessions it was told of, once.
+		assert.deepStrictEqual({ reports: session.reports.length, sessions: session.sessions }, { reports: 1, sessions: [listed('allowed'), { sessions: [] }] });
+	});
+
+	test('revoking sharing clears existing text without waiting for the SDK option write to succeed', async () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.start();
+		bridge.updatePresence('w', sharingPresence);
+		bridge.updateInput('w', { kind: 'composer', text: 'typing' });
+		assert.deepStrictEqual({ length: session.inputs.at(-1)?.length, text: session.inputs.at(-1)?.text }, { length: 6, text: 'typing' });
+		const write = new DeferredPromise<{ success: boolean }>();
+		session.updateResult = write.p;
+		const updating = bridge.updateOptions({ enabled: null });
+		bridge.setShareClientData(false);
+		assert.deepStrictEqual({ length: session.inputs.at(-1)?.length, text: session.inputs.at(-1)?.text }, { length: 0, text: undefined });
+		const count = session.inputs.length;
+		bridge.updateInput('w', { kind: 'composer', text: 'typing more' });
+		await write.complete({ success: false });
+		assert.strictEqual(await updating, false);
+		bridge.clientDisconnected('w');
+		assert.strictEqual(session.inputs.length, count);
+	});
+
+	test('a settled request\'s answer boxes are dropped without a word, as the runtime drops them; the composer stays', async () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.start();
+		bridge.linkRequest('rt-1', 'ahp-1', ['color']);
+		bridge.linkRequest('rt-2', 'ahp-2', ['size']);
+		bridge.updatePresence('w', sharingPresence);
+		bridge.updateInput('w', { kind: 'composer', text: 'later' });
+		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'blue, the darker one' });
+		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-2', questionId: 'size', text: 'large' });
+		const count = session.inputs.length;
+		bridge.settleRequest('rt-1');
+		bridge.settleRequest('rt-unknown');
+		assert.strictEqual(session.inputs.length, count);
+		assert.strictEqual(bridge.ahpRequestId('rt-1'), undefined);
+		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'stale' });
+		assert.strictEqual(session.inputs.length, count);
+		// Gone: a focus change sends the inputs that are left.
+		bridge.updatePresence('w', { ...sharingPresence, focusedAnswer: { requestId: 'ahp-2', question: 0 }, inputFocused: false });
+		assert.deepStrictEqual(session.inputs.slice(count).map(i => [i.requestId ?? 'composer', i.focused]), [['composer', false], ['rt-2', true]]);
+	});
+
+	test('each input reports its own focus, and only the focused one carries its text: the composer, or the answer box its window focused', () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.linkRequest('rt-1', 'ahp-1', ['color', 'size']);
+		bridge.updatePresence('w', { ...sharingPresence, inputFocused: false, focusedAnswer: { requestId: 'ahp-1', question: 1 } });
+		bridge.updateInput('w', { kind: 'composer', text: 'later' });
+		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'blue' });
+		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-1', questionId: 'size', text: 'large' });
+		const focus = () => session.inputs.map(i => [i.questionId ?? 'composer', i.focused, i.text]);
+		assert.deepStrictEqual(focus(), [['composer', false, undefined], ['color', false, undefined], ['size', true, 'large']]);
+		const count = session.inputs.length;
+		// Back in the composer: both inputs whose focus changed are sent again at once.
+		bridge.updatePresence('w', sharingPresence);
+		assert.deepStrictEqual(focus().slice(count), [['composer', true, 'later'], ['size', false, undefined]]);
+		// A window without focus has no focused input.
+		bridge.updatePresence('w', { ...sharingPresence, clientFocused: false });
+		assert.deepStrictEqual(focus().slice(count + 2), [['composer', false, undefined]]);
+	});
+
+	test('an answer box\'s unsent text is what 0.6.7 read as an answer\'s text: words and numbers, never a pick', () => {
+		const draft = (value: Parameters<typeof answerText>[0]) => answerText(value);
+		assert.deepStrictEqual([
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'blue' } }),
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Number, value: 42 } }),
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Selected, value: 'red' } }),
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Selected, value: 'red', freeformValues: ['but darker'] } }),
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.SelectedMany, value: ['a', 'b'] } }),
+			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Boolean, value: true } }),
+			draft(undefined),
+		], ['blue', '42', '', 'but darker', '', '', '']);
+	});
+
+	test('a deleted chat is no longer listed as released', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const first = createBridge(new FakeSession()).bridge;
+		first.start();
+		hub.register(first).dispose();
+		assert.strictEqual(hub.snapshots().length, 1);
+		hub.forgetChat(CHAT);
+		assert.deepStrictEqual(hub.snapshots(), []);
+		assert.strictEqual(await hub.get(CHAT), undefined);
+		// Deleted while its session still runs: the session's teardown leaves nothing behind.
+		const second = createBridge(new FakeSession()).bridge;
+		second.start();
+		const registration = hub.register(second);
+		hub.forgetChat(CHAT);
+		registration.dispose();
+		assert.deepStrictEqual(hub.snapshots(), []);
+	});
+
+	test('the hub lists released chats as served, with nothing on offer, until they resume', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const { bridge, changed } = createBridge(new FakeSession());
+		bridge.start();
+		const registration = hub.register(bridge);
+		changed.fire({ epoch: 2, revision: 3, cause: 'suggested', suggestions: [suggestion('r')] });
+		const published: IAgentNextActionPredictionChange[] = [];
+		store.add(hub.onDidChange(c => published.push(c)));
+		registration.dispose();
+		// The same (epoch, revision), published again, so that the windows take it and drop what was on offer.
+		const released = { chat: CHAT.toString(), epoch: 2, revision: 3, suggestions: [], served: true };
+		assert.deepStrictEqual(published.map(({ seq: _seq, ...p }) => p), [released]);
+		assert.ok(published[0].seq! > bridge.snapshot().seq!);
+		assert.deepStrictEqual(hub.snapshots().map(({ seq: _seq, ...p }) => p), [released]);
+		assert.strictEqual((await hub.get(CHAT))?.served, true);
+	});
+
+	test('a released chat is no longer served once the user turns Next Action Prediction off', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const { bridge } = createBridge(new FakeSession());
+		bridge.start();
+		hub.register(bridge).dispose();
+		const published: IAgentNextActionPredictionChange[] = [];
+		store.add(hub.onDidChange(c => published.push(c)));
+		hub.stopServingReleased();
+		assert.deepStrictEqual(published.map(c => ({ chat: c.chat, served: c.served })), [{ chat: CHAT.toString(), served: false }]);
+		assert.deepStrictEqual(hub.snapshots(), []);
+		hub.stopServingReleased();
+		assert.strictEqual(published.length, 1);
+	});
+
+	test('the windows learn that a released chat is no longer served after its session was evicted', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const provider = new class extends mock<IAgent>() { override readonly nextActionPrediction = hub; }();
+		const wrongProvider = new class extends mock<IAgent>() { override readonly nextActionPrediction = store.add(new CopilotNextActionPredictionHub()); }();
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override readonly onDidRegisterProvider = Event.None;
+			override getProviders() { return [wrongProvider, provider]; }
+			override getProviderForChat() { return wrongProvider; }
+		}();
+		// An evicted session's chat is no longer registered; only its retained summary knows the owner.
+		const ownership = new class extends mock<IAgentHostChatOwnershipService>() {
+			override getChatOwner() { return undefined; }
+			override findRetainedChatOwner(chat: string) { return chat === CHAT.toString() ? 'ahp-session:/s1' : undefined; }
+		}();
+		const service = store.add(new AgentServiceNextActionPrediction(providers, ownership));
+		const { bridge } = createBridge(new FakeSession());
+		bridge.start();
+		hub.register(bridge).dispose();
+		assert.deepStrictEqual(service.snapshots().map(c => ({ session: c.session, served: c.served })), [{ session: 'ahp-session:/s1', served: true }]);
+		assert.deepStrictEqual((await service.get(CHAT))?.session, 'ahp-session:/s1');
+		const published: IAgentHostNextActionPredictionSnapshot[] = [];
+		store.add(service.onDidChange(c => published.push(c)));
+		hub.stopServingReleased();
+		assert.deepStrictEqual(published.map(c => ({ chat: c.chat, session: c.session, served: c.served })), [{ chat: CHAT.toString(), session: 'ahp-session:/s1', served: false }]);
+	});
+
+	test('the notifier falls back to the most recently focused window', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		const { bridge, changed, published } = createBridge(session);
+		store.add(hub.register(bridge));
+		bridge.start();
+		// Neither window has had focus with the chat on screen.
+		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: false, sessionVisible: false, inputFocused: false }]);
+		hub.updatePresence('b', [{ chat: CHAT.toString(), clientFocused: true, sessionVisible: false, inputFocused: false }]);
+		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestionId: 's', suggestions: [suggestion('s', { kind: 'steer' })] });
+		assert.strictEqual(published.at(-1)?.notifier, 'b');
+		// A window that had focus with it wins.
+		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: false }]);
+		changed.fire({ epoch: 1, revision: 2, cause: 'suggested', suggestionId: 's2', suggestions: [suggestion('s2', { kind: 'steer' })] });
+		assert.strictEqual(published.at(-1)?.notifier, 'a');
+	});
+
+	test('the notifier is one of the windows that show the chat, never another chat\'s', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const other = URI.parse('agent-host-chat:/other');
+		const { bridge, changed, published } = createBridge(new FakeSession());
+		const otherBridge = createBridge(new FakeSession(), { chat: other }).bridge;
+		store.add(hub.register(bridge));
+		store.add(hub.register(otherBridge));
+		bridge.start();
+		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: false, sessionVisible: false, inputFocused: false }]);
+		// Window b is the most recently focused, but doesn't show this chat.
+		hub.updatePresence('b', [{ chat: other.toString(), clientFocused: true, sessionVisible: false, inputFocused: false }]);
+		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestionId: 's', suggestions: [suggestion('s', { kind: 'steer' })] });
+		assert.strictEqual(published.at(-1)?.notifier, 'a');
+		hub.updatePresence('c', [{ chat: CHAT.toString(), clientFocused: false, sessionVisible: false, inputFocused: false }]);
+		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: true, sessionVisible: false, inputFocused: false }]);
+		changed.fire({ epoch: 1, revision: 2, cause: 'suggested', suggestionId: 's2', suggestions: [suggestion('s2', { kind: 'steer' })] });
+		assert.strictEqual(published.at(-1)?.notifier, 'a');
+	});
+
+	test('maps runtime request ids to the host\'s both ways', async () => {
+		const session = new FakeSession();
+		const { bridge, changed, published } = createBridge(session);
+		bridge.start();
+		bridge.linkRequest('rt-1', 'ahp-1', ['color', 'size']);
+		changed.fire({
+			epoch: 1, revision: 1, cause: 'suggested', suggestions: [suggestion('r', {
+				answers: { request: 'elicitation', requestId: 'rt-1', fields: [{ field: 'size', selectedOptions: ['L'] }] },
+			})],
+		});
+		assert.deepStrictEqual(published.at(-1)?.suggestions[0].answers, { request: 'elicitation', requestId: 'ahp-1', fields: [{ field: 'size', selectedOptions: ['L'] }], questionIds: ['color', 'size'] });
+
+		bridge.report({ suggestionId: 'r', action: 'used', requestId: 'ahp-1' });
+		bridge.report({ suggestionId: 'r', action: 'shown', requestId: 'ahp-1' });
+		assert.deepStrictEqual(session.reports, [
+			{ suggestionId: 'r', action: 'used', requestId: 'rt-1' },
+			{ suggestionId: 'r', action: 'shown' },
+		]);
+
+		bridge.updatePresence('client-a', sharingPresence);
+		bridge.updateInput('client-a', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'blu' });
+		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-answer:client-a:rt-1:color', version: session.inputs.at(-1)!.version, requestId: 'rt-1', questionId: 'color', length: 3, focused: false }, 'an unfocused box keeps its text local');
+	});
+
+	test('an answer waits for its used report, and gives up after a second', async () => {
+		const clock = useFakeTimers();
+		try {
+			const session = new FakeSession();
+			const { bridge } = createBridge(session);
+			bridge.linkRequest('rt-1', 'ahp-1');
+			const report = new DeferredPromise<void>();
+			session.reportResult = report.p;
+			bridge.report({ suggestionId: 'r', action: 'used', requestId: 'ahp-1' });
+			let answered = false;
+			const waiting = bridge.beforeAnswer('rt-1').then(() => { answered = true; });
+			await clock.tickAsync(ATTRIBUTION_REPORT_TIMEOUT_MS - 1);
+			assert.strictEqual(answered, false);
+			await clock.tickAsync(1);
+			await waiting;
+			assert.strictEqual(answered, true);
+			// Nothing to wait for: an answer that came from no suggestion goes at once.
+			await bridge.beforeAnswer('rt-2');
+		} finally {
+			clock.restore();
+		}
+	});
+
+	test('a question the runtime said it answers has a deadline, known once its own event names its tool call', async () => {
+		const { bridge, changed } = createBridge(new FakeSession());
+		assert.strictEqual(bridge.autoAnswerDeadline('rt-1'), undefined);
+		const before = Date.now();
+		changed.fire({ epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1'], autoAnswerTimeoutMs: 1000 });
+		const marked = bridge.autoAnswerDeadline('rt-1')!;
+		const other = bridge.autoAnswerDeadline('rt-2')!;
+		bridge.questionAsked('rt-1', 'call-1');
+		bridge.questionAsked('rt-2', 'call-2');
+		const deadline = await marked;
+		assert.ok(deadline !== undefined && deadline >= before + 1000 && deadline <= Date.now() + 1000, `deadline ${deadline}`);
+		assert.deepStrictEqual([await other, bridge.questionToolCall('rt-1')], [undefined, 'call-1']);
+		// One that ended before its event came no longer waits.
+		const ended = bridge.autoAnswerDeadline('rt-3')!;
+		bridge.settleRequest('rt-3');
+		assert.strictEqual(await ended, undefined);
+		// No longer listed: the runtime answers none.
+		changed.fire({ epoch: 1, revision: 2, cause: 'interaction', suggestions: [] });
+		assert.strictEqual(bridge.autoAnswerDeadline('rt-1'), undefined);
+	});
+
+	test('a send from a suggestion reports its take first, once, and waits for it a second at most', async () => {
+		const clock = useFakeTimers();
+		try {
+			const session = new FakeSession();
+			const { bridge } = createBridge(session);
+			assert.strictEqual(bridge.beforeSend(undefined), undefined);
+			const report = new DeferredPromise<void>();
+			session.reportResult = report.p;
+			let sent = false;
+			const sending = bridge.beforeSend({ id: 'r', acceptedChars: 4 })!.then(() => { sent = true; });
+			assert.deepStrictEqual(session.reports, [{ suggestionId: 'r', action: 'taken', acceptedChars: 4 }]);
+			await clock.tickAsync(ATTRIBUTION_REPORT_TIMEOUT_MS - 1);
+			assert.strictEqual(sent, false);
+			await clock.tickAsync(1);
+			await sending;
+			session.reportResult = Promise.resolve();
+			// A steer the user took to edit was reported taken then: its send doesn't report it again.
+			bridge.report({ suggestionId: 's', action: 'taken' });
+			assert.strictEqual(bridge.beforeSend({ id: 's' }), undefined);
+			// The runtime gives the next message the take, so a send in between uses it up.
+			bridge.report({ suggestionId: 's2', action: 'taken' });
+			assert.strictEqual(bridge.beforeSend(undefined), undefined);
+			await bridge.beforeSend({ id: 's2' });
+			assert.deepStrictEqual(session.reports.map(r => r.suggestionId), ['r', 's', 's2', 's2']);
+		} finally {
+			clock.restore();
+		}
+	});
+
+	test('a message queued from a take reports it as it is queued, once, and its send later reports nothing more', () => {
+		const session = new FakeSession();
+		const { bridge, changed } = createBridge(session);
+		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestionId: 's', suggestions: [suggestion('s', { kind: 'steer' })] });
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override getProviderForChat() {
+				return { nextActionPrediction: { report: (_chat: URI, r: Parameters<typeof bridge.report>[0]) => bridge.report(r) } } as unknown as ReturnType<IAgentHostProviderService['getProviderForChat']>;
+			}
+		};
+		const contribution = disposables.add(new NextActionPredictionContribution(createMementoContext().context, providers));
+		const set = (id: string, kind: PendingMessageKind, meta: Record<string, unknown> | undefined) => contribution.onDidApplyClientAction({
+			channel: 'ahp-chat:/chat-1', session: 'ahp-session:/s', clientId: 'w', clientContext: createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown),
+			action: { type: ActionType.ChatPendingMessageSet, kind, id, message: { text: 'Use one tool call per turn.', origin: { kind: MessageKind.User }, ...(meta ? { _meta: meta } : {}) } },
+		});
+		set('q1', PendingMessageKind.Queued, withNextActionSuggestion(undefined, { id: 's' }));
+		// Set again (edited in the queue), a steering message (reported at its send) and one from no take: nothing more.
+		set('q1', PendingMessageKind.Queued, withNextActionSuggestion(undefined, { id: 's' }));
+		set('q2', PendingMessageKind.Steering, withNextActionSuggestion(undefined, { id: 's' }));
+		set('q3', PendingMessageKind.Queued, undefined);
+		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'taken']]);
+		assert.strictEqual(bridge.beforeSend({ id: 's' }), undefined);
+	});
+
+	test('a queued take is forgotten once its message leaves the queue, and a message queued again under its id reports again', () => {
+		const reports: string[] = [];
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override getProviderForChat() {
+				return { nextActionPrediction: { report: (_chat: URI, r: { suggestionId: string }) => reports.push(r.suggestionId) } } as unknown as ReturnType<IAgentHostProviderService['getProviderForChat']>;
+			}
+		};
+		const { context, entries } = createMementoContext();
+		const contribution = disposables.add(new NextActionPredictionContribution(context, providers));
+		const channel = 'ahp-chat:/chat-1';
+		const queue = (id: string, suggestionId: string) => contribution.onDidApplyClientAction({
+			channel, session: 'ahp-session:/s', clientId: 'w', clientContext: createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown),
+			action: { type: ActionType.ChatPendingMessageSet, kind: PendingMessageKind.Queued, id, message: { text: 'Run the tests', origin: { kind: MessageKind.User }, _meta: withNextActionSuggestion(undefined, { id: suggestionId }) } },
+		});
+		queue('q1', 'a');
+		queue('q2', 'b');
+		const queued = entries.size;
+		contribution.onDidDispatchAction({ channel, session: 'ahp-session:/s', action: { type: ActionType.ChatPendingMessageRemoved, kind: PendingMessageKind.Queued, id: 'q1' } });
+		contribution.onDidDispatchAction({ channel, session: 'ahp-session:/s', action: { type: ActionType.ChatTurnStarted, turnId: 't', startedAt: '2026-12-04T00:00:00.000Z', message: { text: 'Run the tests', origin: { kind: MessageKind.User } }, queuedMessageId: 'q2' } });
+		const left = entries.size;
+		queue('q1', 'c');
+		assert.deepStrictEqual({ queued, left, reports }, { queued: 2, left: 0, reports: ['a', 'b', 'c'] });
+	});
+
+	test('a message sent while a steer is being edited, not from it, ends the edit first: the runtime would count it as the steer\'s', async () => {
+		const session = new FakeSession();
+		const { bridge, changed } = createBridge(session);
+		const steer = (id: string, revision: number) => changed.fire({ epoch: 1, revision, cause: 'suggested', suggestionId: id, suggestions: [suggestion(id, { kind: 'steer' })] });
+		steer('s', 1);
+		bridge.report({ suggestionId: 's', action: 'taken' });
+		// A message queued before the edit goes when the turn ends.
+		await bridge.beforeSend(undefined);
+		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'taken'], ['s', 'dismissed']]);
+		assert.strictEqual(bridge.beforeSend(undefined), undefined);
+		// The edited steer's own send keeps it, and an edit the window cleared itself isn't ended again.
+		steer('s2', 2);
+		bridge.report({ suggestionId: 's2', action: 'taken' });
+		assert.strictEqual(bridge.beforeSend({ id: 's2' }), undefined);
+		steer('s3', 3);
+		bridge.report({ suggestionId: 's3', action: 'taken' });
+		bridge.report({ suggestionId: 's3', action: 'dismissed' });
+		assert.strictEqual(bridge.beforeSend(undefined), undefined);
+		assert.deepStrictEqual(session.reports.slice(2).map(r => [r.suggestionId, r.action]), [['s2', 'taken'], ['s3', 'taken'], ['s3', 'dismissed']]);
+	});
+
+	test('a window without its own grant cannot forward ordinary chat drafts or a reconnect draft', () => {
+		const session = new FakeSession();
+		const hub = disposables.add(new CopilotNextActionPredictionHub());
+		disposables.add(hub.register(createBridge(session).bridge));
+		hub.updatePresence('opted-in', [sharingPresence]);
+		hub.updatePresence('other', [{ ...sharingPresence, shareClientData: undefined, draft: 'private' }]);
+		hub.updateInput(CHAT, 'other', { kind: 'composer', text: 'private' });
+		hub.updateInput(CHAT, 'opted-in', { kind: 'composer', text: 'shared' });
+		hub.updatePresence('opted-in', []);
+		hub.updateInput(CHAT, 'opted-in', { kind: 'composer', text: 'no longer shared' });
+		assert.deepStrictEqual(session.inputs.map(i => [i.inputId, i.text]), [['ahp-draft:opted-in', 'shared'], ['ahp-draft:opted-in', undefined]]);
+	});
+
+	test('prefixes each client\'s inputs and drops a closed client\'s', async () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.updatePresence('a', sharingPresence);
+		bridge.updatePresence('b', sharingPresence);
+		bridge.updateInput('a', { kind: 'composer', text: 'from a' });
+		bridge.updateInput('b', { kind: 'composer', text: 'from b' });
+		assert.deepStrictEqual(session.inputs.map(i => [i.inputId, i.text, i.length]), [['ahp-draft:a', 'from a', 6], ['ahp-draft:b', 'from b', 6]]);
+		assert.ok(session.inputs[1].version > session.inputs[0].version);
+
+		bridge.clientDisconnected('a');
+		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-draft:a', version: session.inputs.at(-1)!.version, length: 0, focused: false });
+	});
+
+	test('re-sends the composer when its focus changes, and empties it when its window goes', () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		const visible = { ...sharingPresence, inputFocused: false };
+		bridge.updatePresence('a', visible);
+		bridge.updateInput('a', { kind: 'composer', text: 'hi' });
+		bridge.updatePresence('a', visible);
+		bridge.updatePresence('a', { ...visible, inputFocused: true });
+		bridge.clientDisconnected('a');
+		assert.deepStrictEqual(session.inputs.map(i => [i.focused, i.length]), [[false, 2], [true, 2], [false, 0]]);
+	});
+
+	test('resume replays only drafts received while sharing and drops them on revocation', () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const chat = URI.parse('agent-host-chat:/4');
+		hub.updatePresence('w', [{ ...sharingPresence, chat: chat.toString(), draft: 'before the host opted in' }]);
+		const first = new FakeSession();
+		const registration = hub.register(createBridge(first, { chat }).bridge);
+		assert.deepStrictEqual(first.inputs, []);
+		registration.dispose();
+		hub.updateInput(chat, 'w', { kind: 'composer', text: 'half a thought' });
+		const session = new FakeSession();
+		const resumed = hub.register(createBridge(session, { chat }).bridge);
+		assert.deepStrictEqual(session.inputs.map(i => ({ inputId: i.inputId, text: i.text, focused: i.focused })), [{ inputId: 'ahp-draft:w', text: 'half a thought', focused: true }]);
+		resumed.dispose();
+		hub.stopServingReleased();
+		hub.updateInput(chat, 'w', { kind: 'composer', text: 'while off' });
+		const final = new FakeSession();
+		store.add(hub.register(createBridge(final, { chat }).bridge));
+		assert.deepStrictEqual(final.inputs, []);
+	});
+});

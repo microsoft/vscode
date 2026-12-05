@@ -48,6 +48,8 @@ import { ChatAttachmentModel } from '../../../browser/attachments/chatAttachment
 import { IChatAttachmentResolveService } from '../../../browser/attachments/chatAttachmentResolveService.js';
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
+import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
+import { agentHostNextActionPredictionRegistry } from '../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { AgentHostInputCompletions } from '../../../browser/widget/input/editor/agentHostInputCompletions.js';
 import { IChatVariablesService, type IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { ChatRequestParser } from '../../../common/requestParser/chatRequestParser.js';
@@ -88,6 +90,8 @@ import { toSlashCommandResourceMeta } from '../../../../../../platform/agentHost
 import { AgentFeedbackAttachmentDisplayKind, AgentFeedbackAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAttachments.js';
 import { VSCODE_EPHEMERAL_SESSION_META_KEY } from '../../../../../../platform/agentHost/common/meta/agentEphemeralSessionMeta.js';
 import { ChatInputRequestPurpose, withChatInputRequestPurpose } from '../../../../../../platform/agentHost/common/meta/agentChatInputRequestMeta.js';
+import { readAgentChatInputResponseMeta } from '../../../../../../platform/agentHost/common/meta/agentChatInputResponseMeta.js';
+import { withAnsweredByNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { createShellAuthenticationRequest } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
 import { getComputerUseActivationAnswers, withComputerUseActivationCard, withComputerUseSetupCard } from '../../../../../../platform/agentHost/common/meta/computerUse.js';
 import { agentModelConfigurationReportKey } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
@@ -99,7 +103,7 @@ import { toAgentWorkspaceContinuationMessageMeta } from '../../../../../../platf
 import { toAgentMergeMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { toAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { toRemoteSessionMessageMetadata } from '../../../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
-import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type SessionAction, type ChatAction as AgentHostChatAction, type TerminalAction, type INotification, type IToolCallConfirmedAction, type ITurnStartedAction, type ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
+import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type SessionAction, type ChatAction as AgentHostChatAction, type TerminalAction, type INotification, type IToolCallConfirmedAction, type ITurnStartedAction, type ClientAnnotationsAction, type ChatInputCompletedAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
 import { AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError, type DispatchActionParams, type IStateSnapshot, type JsonRpcRequest, type ProtocolMessage } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -948,6 +952,7 @@ class MockChatWidgetService extends mock<IChatWidgetService>() {
 
 class MockModelService extends mock<IModelService>() {
 	private readonly _models = new Map<string, ITextModel>();
+	override readonly onModelAdded = Event.None;
 
 	constructor(private readonly _disposables: DisposableStore) {
 		super();
@@ -959,6 +964,10 @@ class MockModelService extends mock<IModelService>() {
 
 	override getModel(uri: URI): ITextModel | null {
 		return this._models.get(uri.toString()) ?? null;
+	}
+
+	override getModels(): ITextModel[] {
+		return [...this._models.values()];
 	}
 }
 
@@ -12746,6 +12755,70 @@ suite('AgentHostChatContribution', () => {
 			await turnPromise;
 		}));
 
+		suite('a question the runtime\'s Next Action Prediction may answer', () => {
+			const markedQuestion = () => withChatInputRequestPurpose<ChatInputRequest>({
+				id: 'input-nap',
+				message: 'Which helper file?',
+				questions: [{
+					kind: ChatInputQuestionKind.SingleSelect,
+					id: 'helper',
+					title: 'Helper filename',
+					message: 'Helper filename',
+					required: true,
+					options: [{ id: 'greetings.py', label: 'greetings.py' }, { id: 'salutations.py', label: 'salutations.py' }],
+					allowFreeformInput: true,
+				}],
+			}, ChatInputRequestPurpose.AskUser);
+			const answer = (value: string): Record<string, ChatInputAnswer> => ({ helper: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value } } });
+			const carousels = (collected: IChatProgress[][]) => collected.flat().filter((part): part is ChatQuestionCarouselData => part instanceof ChatQuestionCarouselData);
+
+			test('answered by the runtime, it stays one question, answered by the assistant', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+				const { turnPromise, collected, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables);
+
+				fire({ type: ActionType.ChatInputRequested, request: markedQuestion() } as ChatAction);
+				await timeout(10);
+				// What the host sends when the runtime answers: the same request, marked, then its completion.
+				fire({ type: ActionType.ChatInputRequested, request: withAnsweredByNextActionPrediction(markedQuestion()) } as ChatAction);
+				fire({ type: ActionType.ChatInputCompleted, requestId: 'input-nap', response: ChatInputResponseKind.Accept, answers: answer('greetings.py') } as ChatAction);
+				await timeout(10);
+
+				assert.deepStrictEqual(carousels(collected).map(carousel => ({ isUsed: carousel.isUsed, data: carousel.data, answeredByAssistant: carousel.answeredByAssistant })), [
+					{ isUsed: true, data: { helper: 'greetings.py' }, answeredByAssistant: true },
+				]);
+				assert.ok(!agentHostService.dispatchedActions.some(dispatched => dispatched.action.type === ActionType.ChatInputCompleted), 'The window answers nothing itself');
+
+				fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
+				await turnPromise;
+			}));
+
+			test('answered by the user first, it is their answer', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+				const { turnPromise, collected, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables);
+
+				fire({ type: ActionType.ChatInputRequested, request: markedQuestion() } as ChatAction);
+				await timeout(10);
+				const [carousel] = carousels(collected);
+				carousel.submittedByUser = true;
+				carousel.dismiss({ helper: { selectedValue: 'salutations.py' } });
+				await timeout(10);
+				const completed = agentHostService.dispatchedActions.find(dispatched => dispatched.action.type === ActionType.ChatInputCompleted)?.action as ChatInputCompletedAction;
+				fire(completed);
+				await timeout(10);
+
+				assert.deepStrictEqual({
+					humanResponse: readAgentChatInputResponseMeta(completed).responseSource,
+					carousels: carousels(collected).map(carousel => ({ isUsed: carousel.isUsed, data: carousel.data, answeredByAssistant: carousel.answeredByAssistant })),
+				}, {
+					humanResponse: 'human_response',
+					carousels: [{ isUsed: true, data: { helper: { selectedValue: 'salutations.py', freeformValue: undefined } }, answeredByAssistant: false }],
+				});
+
+				fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
+				await turnPromise;
+			}));
+		});
+
 		test('freeform input request submission preserves the advertised single-select kind', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
 			const { turnPromise, collected, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables);
@@ -12963,6 +13036,32 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(chatWidgetService.clearQuestionCarouselCalls, []);
 			assert.strictEqual(agentHostService.dispatchedActions.some(dispatched => dispatched.action.type === ActionType.ChatInputCompleted), false);
 
+			fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
+			await turnPromise;
+		}));
+
+		test('answer editor publishes restored text on sharing and flushes edits on disposal', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { sessionHandler, agentHostService, chatAgentService, modelService } = createContribution(disposables);
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-answer-draft-sync' });
+			const answerUri = URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/answer', query: sessionResource.toString(), fragment: 'q0of1@input-1' });
+			modelService.setModelContent(answerUri, 'restored answer');
+			const model = modelService.getModel(answerUri)!;
+			const { turnPromise, turnId, fire, session } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			fire({
+				type: ActionType.ChatInputRequested,
+				request: { id: 'input-1', message: 'A question', questions: [{ kind: ChatInputQuestionKind.Text, id: 'question-1', message: 'What?', required: true }] },
+			} as ChatAction);
+			await timeout(10);
+			agentHostService.dispatchedActions.length = 0;
+			agentHostNextActionPredictionRegistry.setServed(sessionResource, agentHostService, session!, true);
+			disposables.add(toDisposable(() => agentHostNextActionPredictionRegistry.setServed(sessionResource, agentHostService, session!, false)));
+			model.setValue('edited answer');
+			model.dispose();
+			const answers = agentHostService.dispatchedActions.flatMap(({ action }) => action.type === ActionType.ChatInputAnswerChanged ? [action.answer] : []);
+			assert.deepStrictEqual(answers, [
+				{ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'restored answer' } },
+				{ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'edited answer' } },
+			]);
 			fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
 			await turnPromise;
 		}));
@@ -23644,6 +23743,34 @@ suite('AgentHostChatContribution', () => {
 				initialTitle: undefined,
 				titleChanges: ['Generated title'],
 			});
+		});
+
+		test('keeps suggestion attribution separate for the same pending ID in different chats', async () => {
+			const { sessionHandler, agentHostService, chatService } = createContribution(disposables);
+			for (const id of ['first', 'second']) {
+				const backendSession = AgentSession.uri('copilot', id);
+				agentHostService.sessionStates.set(backendSession.toString(), {
+					...createSessionState({
+						resource: backendSession.toString(), provider: 'copilot', title: id, status: SessionStatus.InProgress,
+						createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
+					}),
+					lifecycle: SessionLifecycle.Ready,
+					activeTurn: createActiveTurn('active', { text: 'Working', origin: { kind: MessageKind.User } }, new Date(0).toISOString()),
+				});
+				const resource = URI.from({ scheme: 'agent-host-copilot', path: `/${id}` });
+				disposables.add(await sessionHandler.provideChatSessionContent(resource, CancellationToken.None));
+				const pending: IChatPendingRequest[] = [];
+				const chatModel = createPendingChatModel(resource, pending);
+				chatService.setSession(resource, chatModel.model);
+				pending.push({
+					request: upcastPartial<IChatRequestModel>({ id: 'same-id', message: { text: id, parts: [] }, variableData: { variables: [] } }),
+					kind: ChatRequestQueueKind.Queued,
+					sendOptions: { metadata: { 'copilot.nextActionSuggestionId': id } },
+				});
+				chatModel.firePendingRequestsChanged();
+			}
+			assert.deepStrictEqual(agentHostService.dispatchedActions.flatMap(({ action }) =>
+				action.type === ActionType.ChatPendingMessageSet ? [action.message._meta?.['copilot.nextActionSuggestionId']] : []), ['first', 'second']);
 		});
 
 		for (const kind of [ChatRequestQueueKind.Queued, ChatRequestQueueKind.Steering]) {

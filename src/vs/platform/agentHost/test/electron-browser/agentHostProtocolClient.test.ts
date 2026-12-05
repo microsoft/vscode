@@ -57,6 +57,7 @@ import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.
 import { chatReducer } from '../../common/state/sessionReducers.js';
 import { AuthenticateTargetKind, ClientProtocolError, ProtocolError, type AhpServerNotification, type JsonRpcNotification, type JsonRpcRequest, type JsonRpcResponse, type ProtocolMessage, type IStateSnapshot, isMcpServerAuthenticateTarget } from '../../common/state/sessionProtocol.js';
 import { hasKey } from '../../../../base/common/types.js';
+import { ChatAIDisabledSettingId } from '../../../chat/common/chatSettings.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createSessionState, CustomizationType, MessageAttachmentKind, MessageKind, PendingMessageKind, readSessionExternal, readSessionWorkspaceless, ROOT_STATE_URI, SessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, TurnState, customizationId, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChatState, type Message, type SessionState } from '../../common/state/sessionState.js';
 import { AgentHostTransportFailureReason, NonReconnectableTransportError, parseProtocolMessage, type IClientTransport, type IProtocolTransport, type ITransportCloseDetails } from '../../common/state/sessionTransport.js';
@@ -90,6 +91,10 @@ const SYNC_LOCAL_SETTING = 'test.agentHostProtocolClient.syncLocal';
 const SYNC_LOCAL_CONFIG_KEY = 'testSyncLocal';
 const SYNC_AMBIENT_SETTING = 'test.agentHostProtocolClient.syncAmbient';
 const SYNC_AMBIENT_CONFIG_KEY = 'testSyncAmbient';
+const SYNC_CONFIGURED_ONLY_SETTING = 'test.agentHostProtocolClient.syncConfiguredOnly';
+const SYNC_CONFIGURED_ONLY_CONFIG_KEY = 'testSyncConfiguredOnly';
+const SYNC_AI_SETTING = 'test.agentHostProtocolClient.syncAI';
+const SYNC_AI_CONFIG_KEY = 'testSyncAI';
 
 const syncTestConfigurationNode = {
 	id: 'testAgentHostProtocolClientSync',
@@ -116,6 +121,16 @@ const syncTestConfigurationNode = {
 			type: 'boolean' as const,
 			default: true,
 			agentHost: { key: SYNC_AMBIENT_CONFIG_KEY, scope: AgentHostConfigurationSyncScope.Ambient },
+		},
+		[SYNC_CONFIGURED_ONLY_SETTING]: {
+			type: 'boolean' as const,
+			default: false,
+			agentHost: { key: SYNC_CONFIGURED_ONLY_CONFIG_KEY, configuredOnly: true },
+		},
+		[SYNC_AI_SETTING]: {
+			type: 'boolean' as const,
+			default: false,
+			agentHost: { key: SYNC_AI_CONFIG_KEY, configuredOnly: true, offWhenAIFeaturesDisabled: true },
 		},
 	},
 };
@@ -4105,6 +4120,41 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual(getDynamicAutoTiersUpdates(transport.sentMessages), [true]);
 	});
 
+	test('leaves a `configuredOnly` setting this window does not set out of the connect patch, and clears one it removes', async () => {
+		const configurationService = new TestConfigurationService();
+		const { client, transport } = createClient(undefined, undefined, undefined, undefined, configurationService);
+		const sent = () => findOptionalRootConfigValue(transport.sentMessages, SYNC_CONFIGURED_ONLY_CONFIG_KEY);
+		await connectClient(client, transport);
+		// Another window on the same host may have set it, as Next Action Prediction's opt-in: connecting without it keeps it.
+		const onConnect = sent();
+
+		const changes: RootConfigValue[] = [];
+		for (const value of [true, undefined]) {
+			transport.sentMessages.length = 0;
+			await configurationService.setUserConfiguration(SYNC_CONFIGURED_ONLY_SETTING, value);
+			fireConfigurationChange(configurationService, SYNC_CONFIGURED_ONLY_SETTING);
+			changes.push(sent());
+		}
+
+		assert.deepStrictEqual({ onConnect, changes }, { onConnect: undefined, changes: [{ value: true }, {}] });
+	});
+
+	test('mirrors a setting as off while AI features are disabled, also from the workspace, and as set once they are back', async () => {
+		const configurationService = new TestConfigurationService({ [SYNC_AI_SETTING]: true });
+		const { client, transport } = createClient(undefined, undefined, undefined, undefined, configurationService);
+		await connectClient(client, transport);
+		const sent = [findOptionalRootConfigValue(transport.sentMessages, SYNC_AI_CONFIG_KEY)];
+		for (const disabled of [true, false]) {
+			transport.sentMessages.length = 0;
+			await configurationService.setUserConfiguration(ChatAIDisabledSettingId, disabled);
+			// The Agents window writes `chat.disableAIFeatures` to its workspace.
+			fireConfigurationChange(configurationService, ChatAIDisabledSettingId, ConfigurationTarget.WORKSPACE);
+			sent.push(findOptionalRootConfigValue(transport.sentMessages, SYNC_AI_CONFIG_KEY));
+		}
+
+		assert.deepStrictEqual(sent, [{ value: true }, { value: false }, { value: true }]);
+	});
+
 	test('ignores configuration changes from layers excluded by global mirroring', async () => {
 		const configurationService = new TestConfigurationService({ [SYNC_SETTING_A]: true });
 		const { client, transport } = createClient(disposables.add(new TestProtocolTransport()), createPermissionService(), undefined, new NullLogService(), configurationService);
@@ -4725,6 +4775,22 @@ suite('AgentHostProtocolClient', () => {
 			request: { jsonrpc: '2.0', id: 3, method: 'vscode/applyCustomizationInstallation', params: { provider: 'copilotcli', request } },
 			result: { kind: 'receipt', installationId: 'receipt' },
 		});
+	});
+
+	test('validates Next Action Prediction snapshots returned by get', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport);
+		const chat = URI.parse('agent-host-copilotcli:/chat');
+		const snapshot = { session: 'agent-host-copilotcli:/session', chat: chat.toString(), epoch: 1, revision: 1, suggestions: [], served: true };
+		const valid = client.nextActionPrediction.get(chat);
+		transport.fireMessage({ jsonrpc: '2.0', id: 2, result: snapshot });
+		assert.deepStrictEqual(await valid, snapshot);
+		const absent = client.nextActionPrediction.get(chat);
+		transport.fireMessage({ jsonrpc: '2.0', id: 3, result: null });
+		assert.strictEqual(await absent, undefined);
+		const invalid = client.nextActionPrediction.get(chat);
+		transport.fireMessage({ jsonrpc: '2.0', id: 4, result: { chat: chat.toString(), suggestions: 'invalid' } });
+		await assert.rejects(invalid, /invalid Next Action Prediction snapshot/);
 	});
 
 	test('routes all nine plugin management operations over the existing AHP connection', async () => {

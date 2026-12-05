@@ -45,6 +45,8 @@ import type { IAgentHostCatalogManagementCommandMap } from './agentHostCatalogMa
 import { AgentHostPluginManagementCapability } from './meta/agentHostCustomizationManagementMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
+import { AgentHostNextActionPredictionCapabilityMetaKey } from './meta/agentNextActionPredictionMeta.js';
+import type { agentHostNextActionPredictionListParamsValidator, agentHostNextActionPredictionChatParamsValidator, agentHostNextActionPredictionPresenceParamsValidator, agentHostNextActionPredictionReportParamsValidator, agentHostNextActionPredictionSessionsParamsValidator, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
@@ -179,6 +181,21 @@ export const UnregisterGitHubEnvironmentExtensionMethod = 'vscode/unregisterGitH
  * unregistered it. Sent before the response of the request that caused it; params are an `IAgentHostGitHubEnvironmentStatus`.
  */
 export const GitHubEnvironmentChangedNotification = 'vscode/githubEnvironment/changed';
+/**
+ * Host → client: a chat's Next Action Prediction snapshot changed (`IAgentHostNextActionPredictionSnapshot`, with the
+ * host's ids). Sent to the clients that may see the chat, when the host advertises `vscode.nextActionPrediction`.
+ */
+export const NextActionPredictionChangedNotification = 'vscode/nextActionPrediction/changed';
+/** Client → host, under `vscode.nextActionPrediction`: a chat's current snapshot, or null when the runtime doesn't serve it. */
+export const NextActionPredictionGetExtensionMethod = 'vscode/nextActionPrediction/get';
+/** What the user did with a suggestion; `used` is registered before the host processes any later message of the client. */
+export const NextActionPredictionReportExtensionMethod = 'vscode/nextActionPrediction/report';
+/** Where the client's window shows the chats the host serves; the host picks the window that notifies from it. */
+export const NextActionPredictionPresenceExtensionMethod = 'vscode/nextActionPrediction/presence';
+/** The sessions the client lists beside a chat that the runtime doesn't run, and their transcripts. */
+export const NextActionPredictionSessionsExtensionMethod = 'vscode/nextActionPrediction/sessions';
+/** Every chat the host serves that the client may see, with its snapshot: a window reads it on connect. */
+export const NextActionPredictionListExtensionMethod = 'vscode/nextActionPrediction/list';
 export const registerGitHubEnvironmentParamsValidator = vObj({ accountId: vString(), credential: vString(), name: vOptionalProp(vString()) });
 export const unregisterGitHubEnvironmentParamsValidator = vObj({ accountId: vString() });
 /**
@@ -262,6 +279,8 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostAutomationHistoryDeletionStateCapabilityMetaKey]?: true;
 	/** Present when scheduled chats can target an existing chat. */
 	readonly [AgentHostScheduledChatExistingConversationCapabilityMetaKey]?: true;
+	/** Present when the host serves Next Action Prediction from the Copilot runtime (`vscode/nextActionPrediction/*`). */
+	readonly [AgentHostNextActionPredictionCapabilityMetaKey]?: true;
 	/** Present when this direct client may ask the host's decision model with {@link AskDecisionsExtensionMethod}. */
 	readonly [AgentHostDecisionsCapabilityMetaKey]?: true;
 }
@@ -509,6 +528,11 @@ export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationMa
 		/** `stopped` is false when the work had already finished or the host no longer tracks it. */
 		result: { stopped: boolean };
 	};
+	[NextActionPredictionGetExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionChatParamsValidator>; result: IAgentHostNextActionPredictionSnapshot | null };
+	[NextActionPredictionReportExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionReportParamsValidator>; result: void };
+	[NextActionPredictionPresenceExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionPresenceParamsValidator>; result: void };
+	[NextActionPredictionSessionsExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionSessionsParamsValidator>; result: void };
+	[NextActionPredictionListExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionListParamsValidator>; result: { readonly snapshots: readonly IAgentHostNextActionPredictionSnapshot[] } };
 	[AnswerShellAuthenticationExtensionMethod]: {
 		params: ValidatorType<typeof answerShellAuthenticationParamsValidator>;
 		/** `delivered` is false when the prompt had already ended, for example because its command finished. */
@@ -566,6 +590,7 @@ export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationMa
 export interface IAgentHostExtensionNotificationMap {
 	[ArtifactIntegrationUpdateNotification]: ArtifactIntegrationUpdate;
 	[GitHubEnvironmentChangedNotification]: IAgentHostGitHubEnvironmentStatus;
+	[NextActionPredictionChangedNotification]: IAgentHostNextActionPredictionSnapshot;
 	[DevContainerRelayMessageNotification]: ValidatorType<typeof devContainerRelayMessageValidator>;
 	[DevContainerRelayCloseNotification]: ValidatorType<typeof devContainerConnectionParamsValidator>;
 	[DevContainerCloseConnectionNotification]: ValidatorType<typeof devContainerConnectionParamsValidator>;

@@ -43,7 +43,7 @@ import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/tel
 import { NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
 import { CapturingTelemetryService as PlatformCapturingTelemetryService, TestDataTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
-import { AgentSession, AgentExtensionConsentOption, type AgentCanvasOpenResult, type IAgentCanvasOpenRequest, COPILOT_CLI_AGENT_PROVIDER_ID, fixedChatOwnerRef, type IAgentChatOwnerRef, SubagentChatSignal, type AgentSignal, type IAgentActionSignal, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
+import { AgentSession, AgentExtensionConsentOption, type AgentCanvasOpenResult, type IAgentCanvasOpenRequest, COPILOT_CLI_AGENT_PROVIDER_ID, fixedChatOwnerRef, type IAgentChatOwnerRef, SubagentChatSignal, type AgentSignal, type IAgentActionSignal, type IAgentNextActionPredictionChange, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, createUnknownAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { AgentHostProviderTiming } from '../../common/agentHostProviderTiming.js';
@@ -106,6 +106,9 @@ import { CopilotGitHubCredentials, CopilotGitHubSessionCredentials } from '../..
 import { GENERATED_IMAGE_PRESENTATION_CONTEXT } from '../../node/copilot/copilotGeneratedImages.js';
 import { AhpErrorCodes, AuthenticateTargetKind } from '../../common/state/sessionProtocol.js';
 import { CopilotGitHubTelemetryForwarder } from '../../node/copilot/copilotGitHubTelemetryForwarder.js';
+import { CopilotNextActionPredictionHub } from '../../node/copilot/copilotNextActionPrediction.js';
+import { NextActionPredictionChangedEventType, type NextActionPredictionChangedData } from '../../node/copilot/copilotNextActionPredictionContract.js';
+import { isAnsweredByNextActionPrediction, isNextActionPredictionAutoAnswer } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { ShellManager } from '../../node/copilot/copilotShellTools.js';
 import { buildMcpChannel } from '../../node/shared/mcpCustomizationController.js';
 import type { FileEditTracker } from '../../node/shared/fileEditTracker.js';
@@ -138,7 +141,7 @@ import { TestAgentHostTerminalManager } from './testAgentHostTerminalManager.js'
 import { buildCopilotSystemNotification, getCopilotSubagentDisplayNames } from '../../node/copilot/copilotSystemNotification.js';
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
-import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpToolRoutingEnabledConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpToolRoutingEnabledConfigKey } from '../../common/agentHostSchema.js';
 import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, CopilotSearchSubagentGrepNudgeSettingId } from '../../common/copilotCliConfig.js';
 import { setAdvertisedAutoModeTiers } from '../../common/autoModeTiers.js';
 import { TestExperimentTriggerTelemetryService } from '../../../telemetry/test/common/experimentTriggerTestUtils.js';
@@ -566,6 +569,12 @@ class MockCopilotSession {
 		managedSettings: {
 			get: async () => (await createUnmanagedCopilotSettings().resolve({})).resolved,
 		},
+		// The Next Action Prediction RPCs of an SDK with the contract (see copilotNextActionPredictionContract.ts).
+		nextActionPrediction: {
+			reportInteraction: async () => { },
+			updateInput: async () => { },
+			reportSessions: async () => { },
+		} as unknown,
 		name: {
 			get: async () => {
 				await this.nameGetGate;
@@ -1584,6 +1593,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	signals?: AgentSignal[];
 	/** Receives the session before it initializes, so tests can dispose a session whose initialization fails. */
 	onSessionCreated?: (session: CopilotAgentSession) => void;
+	nextActionPrediction?: CopilotNextActionPredictionHub;
 	/** Called the first time the session starts root work. */
 	onHistoryRewritten?: () => void;
 	onHostInstructionsDelivered?: () => void;
@@ -1719,7 +1729,10 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			if (duringLaunch) {
 				await duringLaunch;
 			}
-			return new CopilotSessionWrapper(mockSession as unknown as CopilotSession, options?.canvasRuntimeEnabled ?? true, options?.launchByokConfig ?? {}, imageGenerationEnabled, imageGenerationWatermark, undefined, true, true, options?.sessionTelemetryEnabled ?? true, rootValues[AgentHostMcpSkillsEnabledConfigKey] !== false, rootValues[AgentHostMcpConnectorsEnabledConfigKey] === true, logService);
+			const wrapper = new CopilotSessionWrapper(mockSession as unknown as CopilotSession, options?.canvasRuntimeEnabled ?? true, options?.launchByokConfig ?? {}, imageGenerationEnabled, imageGenerationWatermark, undefined, true, true, options?.sessionTelemetryEnabled ?? true, rootValues[AgentHostMcpSkillsEnabledConfigKey] !== false, rootValues[AgentHostMcpConnectorsEnabledConfigKey] === true, logService);
+			// As the launcher leaves it when the runtime takes the default-off option.
+			wrapper.launchNextActionPrediction = { enabled: false };
+			return wrapper;
 		},
 		resolveByokSessionConfig: async () => options?.resolveByokSessionConfig?.() ?? {},
 	};
@@ -2052,6 +2065,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			restrictedTelemetryEnabled: () => options?.restrictedTelemetryEnabled ?? false,
 			computerUsePermissionSetup: options?.computerUsePermissionSetup,
 			getInstalledPlugins: options?.getInstalledPlugins,
+			nextActionPrediction: options?.nextActionPrediction,
 		},
 	));
 	options?.onSessionCreated?.(session);
@@ -2165,6 +2179,11 @@ function createTestShellManager(disposables: DisposableStore, workingDirectory: 
 		dispose: () => { },
 	} as unknown as ShellManager;
 	return { shellManager, preflightCalls: () => preflightCalls, setCalls };
+}
+
+/** Fires the runtime's `next_action_prediction.changed`, which published SDKs don't type (see copilotNextActionPredictionContract.ts). */
+function fireNextActionPredictionChanged(session: MockCopilotSession, data: NextActionPredictionChangedData): void {
+	session.fire(NextActionPredictionChangedEventType as SessionEventType, data as never);
 }
 
 suite('CopilotAgentSession', () => {
@@ -19939,6 +19958,94 @@ Use the attached image as context.
 			assert.strictEqual(turnStarted, undefined, 'synthetic user messages should not promote steering to a turn');
 		});
 
+		test('a steer Next Action Prediction applied starts its own turn, as steering does, labeled the assistant\'s and without its note for the model', async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
+			session.resetTurnState('turn-original');
+
+			mockSession.fire('user.message', {
+				content: 'Run the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>',
+				source: 'next-action-prediction',
+				interactionId: 'interaction-steer',
+			} as SessionEventPayload<'user.message'>['data']);
+			mockSession.fire('assistant.message_delta', { deltaContent: 'Running them' } as SessionEventPayload<'assistant.message_delta'>['data']);
+
+			const actions = getActions(signals);
+			const started = actions.filter(a => a.type === ActionType.ChatTurnStarted);
+			assert.deepStrictEqual({
+				completedOriginal: actions.some(a => a.type === ActionType.ChatTurnComplete && a.turnId === 'turn-original'),
+				started: started.map(a => ({ message: a.message, queued: hasKey(a, { queuedMessageId: true }) })),
+				markdown: actions.flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.Markdown ? [{ turn: a.turnId === started[0]?.turnId ? 'steer' : a.turnId, content: a.part.content }] : []),
+			}, {
+				completedOriginal: true,
+				started: [{ message: { text: 'Run the unit tests', origin: { kind: MessageKind.Agent }, _meta: { 'copilot.source': 'next-action-prediction' } }, queued: false }],
+				markdown: [{ turn: 'steer', content: 'Running them' }],
+			});
+		});
+
+		test('the offers the runtime published while the session launched, as a resume restores them, reach the windows', async () => {
+			const hub = disposables.add(new CopilotNextActionPredictionHub());
+			const published: IAgentNextActionPredictionChange[] = [];
+			disposables.add(hub.onDidChange(change => published.push(change)));
+			const reply = { id: 'restored', kind: 'reply' as const, text: 'Commit it', trigger: 'handback' as const, createdAt: new Date(0).toISOString() };
+			await createAgentSession(disposables, {
+				nextActionPrediction: hub,
+				duringLaunch: runtime => runtime.onSessionEvent?.({
+					type: NextActionPredictionChangedEventType, id: 'nap-1', timestamp: new Date(0).toISOString(), parentId: null, ephemeral: true,
+					data: { epoch: 2, revision: 1, cause: 'suggested', suggestionId: 'restored', suggestions: [reply] } satisfies NextActionPredictionChangedData,
+				} as unknown as SessionEvent),
+			});
+			assert.deepStrictEqual(published.map(change => change.suggestions.map(s => s.id)), [['restored']]);
+		});
+
+		test('a message sent from a suggestion the user took reaches the runtime right after its take, and carries no id', async () => {
+			const hub = disposables.add(new CopilotNextActionPredictionHub());
+			const order: string[] = [];
+			const { session } = await createAgentSession(disposables, {
+				nextActionPrediction: hub,
+				configureMockSession: value => {
+					(value.rpc as unknown as Record<string, unknown>).nextActionPrediction = {
+						reportInteraction: async (r: { action: string; suggestionId: string; acceptedChars?: number }) => { order.push(`${r.action} ${r.suggestionId} ${r.acceptedChars}`); },
+					};
+					const send = value.send.bind(value);
+					value.send = async request => { order.push(`send ${Object.keys(request as object).filter(k => k.startsWith('nextAction')).join()}`); return send(request); };
+				},
+			});
+			await session.send('Run the tests', undefined, 'turn-1', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { id: 'r', acceptedChars: 4 });
+			await session.sendSteering({ id: 'steer-1', message: { text: 'Only the parser', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's' } } });
+			// The runtime doesn't count a message a person didn't send, so it neither reports nor ends a take.
+			await session.send('Continue', undefined, 'turn-2', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'system', undefined, { id: 'r2' });
+			await session.sendSteering({ id: 'steer-2', message: { text: 'And the lexer', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's2' } } }, undefined, { kind: 'automation', id: 'nightly' });
+			assert.deepStrictEqual(order, ['taken r 4', 'send ', 'taken s undefined', 'send ', 'send ', 'send ']);
+		});
+
+		test('enabling, disabling and resetting Next Action Prediction updates a live session', async () => {
+			const hub = disposables.add(new CopilotNextActionPredictionHub());
+			const updates: unknown[] = [];
+			const { session } = await createAgentSession(disposables, {
+				nextActionPrediction: hub,
+				configureMockSession: value => {
+					const update = value.rpc.options.update;
+					value.rpc.options.update = async params => {
+						if (params.execution) {
+							updates.push((params.execution as { nextActionPrediction?: unknown }).nextActionPrediction);
+						}
+						return update(params);
+					};
+				},
+			});
+			await timeout(0);
+			const configuration = (session as unknown as { _configurationService: IAgentConfigurationService })._configurationService;
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: { value: true }, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: { value: true } });
+			await timeout(0);
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: { value: false } });
+			await timeout(0);
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: { value: true } });
+			await timeout(0);
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: {}, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: {} });
+			await timeout(0);
+			assert.deepStrictEqual(updates, [{ enabled: true, applySteers: true }, { enabled: false }, { enabled: true }, { enabled: false, applySteers: null }]);
+		});
+
 		test('does not flip turns for subagent user messages', async () => {
 			const sessionDatabase = new TestSessionDatabase();
 			const { session, mockSession, signals } = await createAgentSession(disposables, { sessionDatabase });
@@ -31457,6 +31564,61 @@ Use the attached image as context.
 				message: 'Delete README.md?',
 				requestedSchema: { type: 'object', properties: { confirm: { type: 'string' } } },
 			}), { action: 'accept', content: { confirm: AgentHostAutoReplyAnswer } });
+		});
+
+		test('in autopilot, a question the runtime will answer is shown and waits, and the user may answer first', async () => {
+			const { session, runtime, signals, mockSession } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.Mode]: 'autopilot' }, nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
+			session.resetTurnState('turn-marked');
+			// NAP's event lists the questions the runtime answers, by tool call, before they are asked.
+			fireNextActionPredictionChanged(mockSession, { epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1', 'call-2'], autoAnswerTimeoutMs: 60_000 });
+
+			const unmarked = runtime.handleUserInputRequest({ question: 'Unmarked?', requestId: 'rt-0' }, { sessionId: 'test-session-1' });
+			mockSession.fire('user_input.requested', { requestId: 'rt-0', toolCallId: 'call-0', question: 'Unmarked?' });
+			assert.deepStrictEqual(await unmarked, { answer: AgentHostAutoReplyAnswer, wasFreeform: true });
+			signals.length = 0;
+
+			// The handler may run before the question's own event names its tool call.
+			const marked = runtime.handleUserInputRequest({ question: 'Which color?', choices: ['Red', 'Blue'], requestId: 'rt-1' }, { sessionId: 'test-session-1' });
+			mockSession.fire('user_input.requested', { requestId: 'rt-1', toolCallId: 'call-1', question: 'Which color?' });
+			const markedForm = runtime.handleElicitationRequest({
+				sessionId: 'test-session-1',
+				requestId: 'rt-2',
+				message: 'Pick one',
+				requestedSchema: { type: 'object', properties: { size: { type: 'string', enum: ['S', 'L'] } } },
+			});
+			mockSession.fire('elicitation.requested', { requestId: 'rt-2', toolCallId: 'call-2', message: 'Pick one' });
+			await timeout(0);
+			const requests = getActions(signals).filter(a => a.type === ActionType.ChatInputRequested);
+			assert.deepStrictEqual(requests.map(a => isNextActionPredictionAutoAnswer(a.request)), [true, true], 'both marked questions take the ask path, marked as the assistant\'s to answer');
+			assert.ok(!getActions(signals).some(a => a.type === ActionType.ChatInputCompleted), 'neither is auto-answered');
+
+			session.respondToUserInputRequest(getInputRequest(signals[0]).id, ChatInputResponseKind.Accept, { answer: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Selected, value: 'Blue' } } });
+			session.respondToUserInputRequest(getInputRequest(signals[1]).id, ChatInputResponseKind.Accept, { size: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Selected, value: 'L' } } });
+			assert.deepStrictEqual({ marked: await marked, markedForm: await markedForm }, {
+				marked: { answer: 'Blue', wasFreeform: false },
+				markedForm: { action: 'accept', content: { size: 'L' } },
+			});
+		});
+
+		test('a question the runtime answered is labeled the assistant\'s, and one still waiting at its deadline is answered as autopilot answers', async () => {
+			const { session, runtime, signals, mockSession } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.Mode]: 'autopilot' }, nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
+			session.resetTurnState('turn-marked');
+			fireNextActionPredictionChanged(mockSession, { epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1'], autoAnswerTimeoutMs: 60_000 });
+			const answered = runtime.handleUserInputRequest({ question: 'Which color?', requestId: 'rt-1' }, { sessionId: 'test-session-1' });
+			mockSession.fire('user_input.requested', { requestId: 'rt-1', toolCallId: 'call-1', question: 'Which color?' });
+			await timeout(0);
+			mockSession.fire('user_input.completed', { requestId: 'rt-1', answer: 'Blue' });
+			assert.deepStrictEqual(await answered, { answer: 'Blue', wasFreeform: true });
+			const relabeled = getActions(signals).filter(a => a.type === ActionType.ChatInputRequested).map(a => isAnsweredByNextActionPrediction(a.request));
+			assert.deepStrictEqual(relabeled, [false, true]);
+
+			signals.length = 0;
+			fireNextActionPredictionChanged(mockSession, { epoch: 1, revision: 2, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-2'], autoAnswerTimeoutMs: 10 });
+			const waiting = runtime.handleUserInputRequest({ question: 'Which size?', requestId: 'rt-2' }, { sessionId: 'test-session-1' });
+			mockSession.fire('user_input.requested', { requestId: 'rt-2', toolCallId: 'call-2', question: 'Which size?' });
+			assert.deepStrictEqual(await waiting, { answer: AgentHostAutoReplyAnswer, wasFreeform: true });
+			const completed = getActions(signals).filter(a => a.type === ActionType.ChatInputCompleted);
+			assert.deepStrictEqual(completed.map(a => a.answers?.answer), [{ state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: AgentHostAutoReplyAnswer } }]);
 		});
 
 		test('autopilot auto-cancels without firing a progress event', async () => {

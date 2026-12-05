@@ -22,6 +22,7 @@ import { ChatMoveConfigKey, ChatMoveSettingId } from '../../common/agentHostChat
 import { chatMoveConfigurationProperties } from '../../common/chatMoveConfiguration.js';
 import product from '../../../product/common/product.js';
 import { gitHubPullRequestMarkReadyIgnoredChecksSetting } from '../../common/githubPullRequestArtifact.js';
+import { ChatAIDisabledSettingId } from '../../../chat/common/chatSettings.js';
 
 const ALL_HOSTS_SETTING = 'test.agentHostSync.allHosts';
 const LOCAL_SETTING = 'test.agentHostSync.local';
@@ -31,6 +32,9 @@ const HIDDEN_SETTING = 'test.agentHostSync.hidden';
 const UNSYNCED_SETTING = 'test.agentHostSync.unsynced';
 const ENUM_SETTING = 'test.agentHostSync.enum';
 const FREEFORM_SETTING = 'test.agentHostSync.freeform';
+const CONFIGURED_ONLY_SETTING = 'test.agentHostSync.configuredOnly';
+const AI_CONFIGURED_ONLY_SETTING = 'test.agentHostSync.aiConfiguredOnly';
+const AI_SETTING = 'test.agentHostSync.ai';
 
 /**
  * Stands in for `IConfigurationService` with per-layer control over `inspect`,
@@ -41,6 +45,8 @@ const FREEFORM_SETTING = 'test.agentHostSync.freeform';
 function createConfigurationService(values: Record<string, IConfigurationValue<unknown>>): IConfigurationService {
 	return {
 		inspect: <T>(key: string) => (values[key] ?? {}) as IConfigurationValue<T>,
+		getValue: (key: string) => values[key]?.value,
+		getConfigurationData: () => null,
 	} as IConfigurationService;
 }
 
@@ -99,6 +105,21 @@ suite('AgentHostConfigurationSync', () => {
 				type: 'string' as const,
 				default: '',
 				agentHost: { key: 'freeformValue' },
+			},
+			[CONFIGURED_ONLY_SETTING]: {
+				type: 'number' as const,
+				default: 20,
+				agentHost: { key: 'configuredOnlyValue', configuredOnly: true, transform: (value: unknown) => Number(value) * 2 },
+			},
+			[AI_CONFIGURED_ONLY_SETTING]: {
+				type: 'boolean' as const,
+				default: false,
+				agentHost: { key: 'aiConfiguredOnlyValue', configuredOnly: true, offWhenAIFeaturesDisabled: true },
+			},
+			[AI_SETTING]: {
+				type: 'boolean' as const,
+				default: false,
+				agentHost: { key: 'aiValue', offWhenAIFeaturesDisabled: true },
 			},
 		},
 	};
@@ -238,6 +259,39 @@ suite('AgentHostConfigurationSync', () => {
 			ambientValue: true,
 			hiddenValue: 'on',
 		});
+	});
+
+	test('mirrors only a value set in a global layer, as an object, and leaves an unset one out of the connect patch', () => {
+		const resolve = (inspected: IConfigurationValue<unknown>) => {
+			const patch = resolveAgentHostConfigurationSyncPatch(createConfigurationService({ [CONFIGURED_ONLY_SETTING]: inspected }), AgentHostConfigurationSyncTarget.Local);
+			return Object.hasOwn(patch, 'configuredOnlyValue') ? patch.configuredOnlyValue : 'absent';
+		};
+
+		assert.deepStrictEqual([
+			resolve({ defaultValue: 20, userValue: 30 }),
+			resolve({ defaultValue: 20, applicationValue: 10, workspaceValue: 40 }),
+			// Neither the default nor a workspace value is the user's global choice. Another window on the host may have
+			// set one, so a window that connects without it keeps the host's.
+			resolve({ defaultValue: 20, workspaceValue: 40 }),
+		], [{ value: 60 }, { value: 20 }, 'absent']);
+	});
+
+	test('mirrors a setting as off while AI features are disabled in any layer, and as set once they are back', () => {
+		const settings: Record<string, IConfigurationValue<unknown>> = {
+			[AI_CONFIGURED_ONLY_SETTING]: { userValue: true },
+			[AI_SETTING]: { userValue: true },
+			[CONFIGURED_ONLY_SETTING]: { userValue: 30 },
+		};
+		const resolve = (aiDisabled: boolean) => {
+			settings[ChatAIDisabledSettingId] = { value: aiDisabled, workspaceValue: aiDisabled };
+			const patch = resolveAgentHostConfigurationSyncPatch(createConfigurationService(settings), AgentHostConfigurationSyncTarget.Local);
+			return [patch.aiConfiguredOnlyValue, patch.aiValue, patch.configuredOnlyValue];
+		};
+
+		assert.deepStrictEqual([resolve(true), resolve(false)], [
+			[{ value: false }, false, { value: 60 }],
+			[{ value: true }, true, { value: 60 }],
+		]);
 	});
 
 	test('writes derived keys alongside the mirrored key', () => {

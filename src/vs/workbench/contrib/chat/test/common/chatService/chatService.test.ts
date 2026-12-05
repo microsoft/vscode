@@ -668,9 +668,9 @@ suite('ChatService', () => {
 		const service = createChatService();
 		const model = startSessionModel(service).object;
 		const modeInfo: IChatRequestModeInfo = { kind: undefined, isBuiltin: true, modeInstructions: undefined, telemetryModeId: undefined, applyCodeBlockSuggestionId: undefined };
-		const accepted: { isNewSession: boolean; modeInfo?: IChatRequestModeInfo }[] = [];
-		testDisposables.add(service.onDidAcceptRequest(event => accepted.push({ isNewSession: event.isNewSession, modeInfo: event.modeInfo })));
-		await service.sendRequest(model.sessionResource, '');
+		const accepted: Pick<IChatRequestAcceptedEvent, 'isNewSession' | 'modeInfo' | 'suggestedDraftId'>[] = [];
+		testDisposables.add(service.onDidAcceptRequest(({ isNewSession, modeInfo, suggestedDraftId }) => accepted.push({ isNewSession, modeInfo, suggestedDraftId })));
+		await service.sendRequest(model.sessionResource, '', { suggestedDraftId: 'rejected' });
 		const first = await service.sendRequest(model.sessionResource, 'first', { modeInfo });
 		ChatSendResult.assertSent(first);
 		await first.data.responseCompletePromise;
@@ -678,14 +678,14 @@ suite('ChatService', () => {
 		const system = await service.sendRequest(model.sessionResource, 'system', { isSystemInitiated: true });
 		ChatSendResult.assertSent(system);
 		await system.data.responseCompletePromise;
-		await service.sendRequest(model.sessionResource, 'queued', { queue: ChatRequestQueueKind.Queued, pauseQueue: true });
+		await service.sendRequest(model.sessionResource, 'queued', { queue: ChatRequestQueueKind.Queued, pauseQueue: true, suggestedDraftId: 'draft' });
 		await service.sendRequest(model.sessionResource, 'steering', { queue: ChatRequestQueueKind.Steering, pauseQueue: true });
 		service.processPendingRequests(model.sessionResource);
 		await timeout(10);
 		assert.deepStrictEqual(accepted, [
-			{ isNewSession: true, modeInfo },
-			{ isNewSession: false, modeInfo: undefined },
-			{ isNewSession: false, modeInfo: undefined },
+			{ isNewSession: true, modeInfo, suggestedDraftId: undefined },
+			{ isNewSession: false, modeInfo: undefined, suggestedDraftId: 'draft' },
+			{ isNewSession: false, modeInfo: undefined, suggestedDraftId: undefined },
 		]);
 	});
 

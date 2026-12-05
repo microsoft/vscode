@@ -10,6 +10,7 @@ import { marked } from '../../../../../../base/common/marked/marked.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAccessibleViewService } from '../../../../../../platform/accessibility/browser/accessibleView.js';
+import { withNextActionPredictionSteer } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
@@ -18,7 +19,9 @@ import { Response } from '../../../common/model/chatModel.js';
 import { IChatResponseIdentity } from '../../../browser/chat.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
-import { IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
+import { IChatPendingDividerViewModel, IChatRequestViewModel, IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
+import { ChatRequestQueueKind } from '../../../common/chatService/chatService.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { ToolDataSource } from '../../../common/tools/languageModelToolsService.js';
 
 suite('ChatAccessibilityProvider', () => {
@@ -48,6 +51,19 @@ suite('ChatAccessibilityProvider', () => {
 		responseIdentity = { label: 'Claude', icon: Codicon.claude };
 
 		assert.deepStrictEqual([ownAgent, provider.getAriaLabel(element)], [' Hello', 'Claude:  Hello']);
+	});
+
+	test('distinguishes unsent drafts, assistant steers, and draft divider details', () => {
+		const request = upcastPartial<IChatRequestViewModel>({ message: { text: 'Run tests', parts: [] }, messageText: 'Run tests', variables: [] });
+		const draft = upcastPartial<IChatRequestViewModel>({ ...request, pendingKind: ChatRequestQueueKind.Draft });
+		const steer = upcastPartial<IChatRequestViewModel>({ ...request, agentHostMetadata: withNextActionPredictionSteer(undefined) });
+		const divider = upcastPartial<IChatPendingDividerViewModel>({
+			kind: 'pendingDivider', sessionResource: URI.parse('test:/session'), dividerKind: ChatRequestQueueKind.Draft,
+			draft: { id: 'd', label: 'Suggested', detail: 'Tests skipped', warning: 'Review first' },
+		});
+		assert.deepStrictEqual([provider.getAriaLabel(request), provider.getAriaLabel(draft), provider.getAriaLabel(steer), provider.getAriaLabel(divider)], [
+			'Run tests', 'Suggested draft, not sent: Run tests', 'Steered by your assistant: Run tests', 'Suggested, Tests skipped, Review first',
+		]);
 	});
 
 	teardown(() => {

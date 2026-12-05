@@ -72,6 +72,19 @@ export interface IAgentHostConfigurationSync {
 
 	/** Which Agent Host targets receive this setting. Defaults to {@link AgentHostConfigurationSyncScope.All}. */
 	readonly scope?: AgentHostConfigurationSyncScope;
+
+	/**
+	 * Mirrors a non-null value explicitly set in a global layer as `{ value }`, and a change to null or unset as `{}`.
+	 * On connect an unset value isn't sent, so a window that doesn't set it never clears the value another window on
+	 * the same host set. {@link transform} maps the value inside. {@link derivedKeys} get the object.
+	 */
+	readonly configuredOnly?: boolean;
+
+	/**
+	 * Mirrors the boolean setting as off, `false` or with {@link configuredOnly} `{ value: false }`, while
+	 * `chat.disableAIFeatures` is on in the window, from any layer. Mirrored again as set when it turns off.
+	 */
+	readonly offWhenAIFeaturesDisabled?: boolean;
 }
 
 export const enum AgentHostConfigurationSyncScope {

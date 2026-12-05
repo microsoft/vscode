@@ -23,6 +23,7 @@ import { IChatResponseFileChangesService } from '../chatResponseFileChangesServi
 import { IChatEditingService, IEditSessionEntryDiff } from '../../common/editing/chatEditingService.js';
 import { IChatModel } from '../../common/model/chatModel.js';
 import { IChatRequestViewModel, isRequestVM, isResponseVM } from '../../common/model/chatViewModel.js';
+import { ChatRequestQueueKind } from '../../common/chatService/chatService.js';
 import { budgetBucketPrompts, MAX_TICKS, PromptItem } from './promptBucketing.js';
 
 /** Aggregated diff stats for the edits a prompt (or bucket) produced. */
@@ -105,7 +106,7 @@ function itemKind(item: ChatTreeItem): PromptItemKind {
 }
 
 function isPromptTimelineRequest(item: ChatTreeItem): item is IChatRequestViewModel {
-	return isRequestVM(item) && !item.isSystemInitiated;
+	return isRequestVM(item) && !item.isSystemInitiated && item.pendingKind !== ChatRequestQueueKind.Draft;
 }
 
 // Content "signal" = a cheap, unit-less size proxy (roughly the rendered line

@@ -23,6 +23,8 @@ import type { IAgentChatInputResponseMeta } from './meta/agentChatInputResponseM
 import type { AgentPermissionDecisionSource } from './meta/agentPermissionResponseMeta.js';
 import type { IChatSurfaceMeta } from './meta/agentChatSurfaceMeta.js';
 import type { IAgentChatUsage } from './meta/agentUsageMeta.js';
+import type { INextActionSuggestionTake } from './meta/agentNextActionPredictionMeta.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { CanvasState } from './state/protocol/channels-canvas/state.js';
@@ -1188,6 +1190,8 @@ export interface IAgentChatContext {
 	 * Providers pass it to their runtime instead of presenting every message as the user's.
 	 */
 	readonly messageProvenance?: AgentMessageProvenance;
+	/** The Next Action Prediction suggestion the user took that the message of the current send came from, supplied only for that send. */
+	readonly nextActionSuggestion?: INextActionSuggestionTake;
 	/**
 	 * The VS Code chat surface the owning session was created for, from its surface
 	 * metadata. Supplied at each operation, so a runtime that replaces the chat's
@@ -2315,6 +2319,29 @@ export interface IAgentChatWorkingDirectoryOptions {
 	readonly additionalDirectories?: readonly URI[];
 }
 
+/** A chat's Next Action Prediction snapshot, before the host adds the chat's owning session. */
+export type IAgentNextActionPredictionChange = Omit<IAgentHostNextActionPredictionSnapshot, 'session'>;
+
+/**
+ * Next Action Prediction for a provider's chats: the runtime's snapshots, with the provider's ids, and the reports,
+ * input and presence of the host's clients. Reports never fail the caller: the runtime's errors are logged and dropped.
+ */
+export interface IAgentNextActionPrediction {
+	readonly onDidChange: Event<IAgentNextActionPredictionChange>;
+	/** The chat's snapshot now, or undefined when the runtime doesn't serve the chat. */
+	get(chat: URI): Promise<IAgentNextActionPredictionChange | undefined>;
+	/** Every served chat's snapshot, for a client that just connected. */
+	snapshots(): readonly IAgentNextActionPredictionChange[];
+	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
+	/** Replaces where one client shows the provider's chats. */
+	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
+	/** A client's unsent text of one of a chat's input boxes. */
+	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
+	reportSessions(chat: URI, clientId: string, request: IAgentHostNextActionPredictionSessionsRequest): Promise<void>;
+	/** Drops a disconnected client's presence and input. */
+	clientDisconnected(clientId: string): void;
+}
+
 export interface IAgent {
 	/** Host-internal opt-in to client-backed, non-file working directories. */
 	readonly supportsVirtualWorkspaces?: true;
@@ -2815,6 +2842,9 @@ export interface IAgent {
 
 	/** Optional notification stream paired with {@link handleMcpRequest}. */
 	readonly onMcpNotification?: Event<IMcpNotification>;
+
+	/** Present when the provider's runtime serves Next Action Prediction for its chats. */
+	readonly nextActionPrediction?: IAgentNextActionPrediction;
 
 	// ---- Provider lifecycle -------------------------------------------------
 

@@ -1,0 +1,387 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { generateUuid } from '../../../../../base/common/uuid.js';
+import { isCopilotAgentHostProvider, parseAgentHostHarness } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { ILogService } from '../../../../../platform/log/common/log.js';
+import { ChatSessionStatus, isSessionInProgressStatus, SessionType } from '../../common/chatSessionsService.js';
+import { ChatAgentLocation } from '../../common/constants.js';
+import { ActiveChatSessionHost, ChatSessionObservedStatus, IActiveChatSession, IChatSessionContentRef, IChatSessionEvent, IChatSessionEventInput, IChatSessionObservedInfo, IChatSessionObservedList, IChatSessionObserverService, IChatSessionsObservedChangeEvent, IChatSessionTranscript, IChatSessionTranscriptSource } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IAgentSession } from '../agentSessions/agentSessionsModel.js';
+import { IAgentSessionsService } from '../agentSessions/agentSessionsService.js';
+import { IChatWidget, IChatWidgetService, isIChatResourceViewContext, isIChatViewViewContext } from '../chat.js';
+import { AgentHostTranscriptSource } from './agentHostTranscriptSource.js';
+import { ChatModelTranscriptSource } from './chatModelTranscriptSource.js';
+import { CloudSessionTranscriptSource } from './cloudSessionTranscriptSource.js';
+
+const DAY = 86_400_000;
+/** A log nobody observes is kept warm briefly, so quick re-observations don't reload it. */
+const LINGER_MS = 30_000;
+
+export const NO_FIDELITY = { reasoning: 'none', toolOutput: 'truncated', diffs: 'none', timestamps: 'perTurn', modelCalls: false, liveWithoutWidget: false, liveLatencyMs: 0 } as const;
+
+export function providerOf(resource: URI, providerType: string): { provider: string; harness?: string } {
+	if (resource.scheme === SessionType.CopilotCLI) {
+		return { provider: 'copilotCli' };
+	}
+	const harness = parseAgentHostHarness(resource.scheme);
+	if (harness) {
+		return { provider: 'agentHost', harness: isCopilotAgentHostProvider(harness) ? 'copilot' : harness };
+	}
+	if (/cloud|coding-agent|copilot-swe/i.test(providerType) || /cloud/i.test(resource.scheme)) {
+		return { provider: 'cloud' };
+	}
+	if (providerType === 'local' || resource.scheme === 'vscode-chat-session' || resource.scheme === 'vscode-local-chat-session') {
+		return { provider: 'local' };
+	}
+	return { provider: providerType || resource.scheme };
+}
+
+function statusOf(s: IAgentSession): ChatSessionObservedStatus {
+	switch (s.status) {
+		case ChatSessionStatus.NeedsInput: return 'question';
+		case ChatSessionStatus.Failed: return 'failed';
+		case ChatSessionStatus.Completed: return 'waiting';
+		default: return isSessionInProgressStatus(s.status) ? 'working' : 'waiting';
+	}
+}
+
+function infoOf(s: IAgentSession): IChatSessionObservedInfo {
+	const { provider, harness } = providerOf(s.resource, s.providerType);
+	const meta = s.metadata;
+	const changes = s.changes && !Array.isArray(s.changes) ? s.changes as { files: number; insertions: number; deletions: number } : undefined;
+	const cloud = provider === 'cloud';
+	return {
+		resource: s.resource,
+		provider,
+		...(harness ? { harness } : {}),
+		title: s.label,
+		...(typeof s.description === 'string' ? { description: s.description } : {}),
+		status: statusOf(s),
+		createdAt: s.timing.created,
+		lastActivityAt: Math.max(s.timing.created, s.timing.lastRequestStarted ?? 0, s.timing.lastRequestEnded ?? 0),
+		...(s.timing.lastRequestStarted ? { lastRequestStartedAt: s.timing.lastRequestStarted } : {}),
+		...(s.timing.lastRequestEnded ? { lastRequestEndedAt: s.timing.lastRequestEnded } : {}),
+		readState: { isRead: s.isRead() },
+		archived: s.isArchived(),
+		...(meta?.workingDirectoryPath || meta?.worktreePath || meta?.repositoryPath ? {
+			workspace: {
+				...(meta.workingDirectoryPath ? { folder: URI.file(meta.workingDirectoryPath) } : {}),
+				...(meta.worktreePath ? { worktree: URI.file(meta.worktreePath) } : {}),
+				...(meta.repositoryPath ? { repositoryRoot: URI.file(meta.repositoryPath) } : {}),
+			},
+		} : {}),
+		...(meta?.branchName || meta?.branch ? { repository: { remoteUrl: '', branch: meta.branchName ?? meta.branch, ...(meta.baseBranchName ? { baseBranch: meta.baseBranchName } : {}), ...(meta.headRefOid ? { head: meta.headRefOid } : {}) } } : {}),
+		...(changes ? { changes } : {}),
+		...(s.parentSession ? { parent: s.parentSession.resource } : {}),
+		...(s.children?.length ? { children: s.children.map(c => c.resource) } : {}),
+		capabilities: { steering: !cloud, queueing: !cloud, inputSuggestions: true, questions: !cloud, planReview: !cloud },
+		fidelity: NO_FIDELITY,
+	};
+}
+
+class SharedLog extends Disposable {
+	readonly events: IChatSessionEvent[] = [];
+	readonly onDidAppend = this._register(new Emitter<readonly IChatSessionEvent[]>());
+	readonly onDidChangeInfo = this._register(new Emitter<IChatSessionObservedInfo>());
+	private readonly contents = new Map<string, string>();
+	refs = 0;
+	linger: ReturnType<typeof setTimeout> | undefined;
+	handle: IDisposable | undefined;
+
+	constructor(public info: IChatSessionObservedInfo) {
+		super();
+	}
+
+	append(events: readonly IChatSessionEventInput[]): void {
+		const base = this.events.length;
+		const out: IChatSessionEvent[] = events.map((e, i) => ({ ...e, seq: base + i + 1 }));
+		this.events.push(...out);
+		this.onDidAppend.fire(out);
+	}
+
+	patchInfo(patch: Partial<Omit<IChatSessionObservedInfo, 'resource'>>): void {
+		const next = { ...this.info, ...patch, lastActivityAt: Math.max(this.info.lastActivityAt, patch.lastActivityAt ?? 0) };
+		if (JSON.stringify(next) !== JSON.stringify(this.info)) {
+			this.info = next;
+			this.onDidChangeInfo.fire(next);
+		}
+	}
+
+	storeContent(text: string): IChatSessionContentRef {
+		const id = generateUuid();
+		this.contents.set(id, text);
+		return { id, size: text.length };
+	}
+
+	track<T extends IDisposable>(d: T): T {
+		return this._register(d);
+	}
+
+	content(ref: IChatSessionContentRef): string {
+		return this.contents.get(ref.id) ?? '';
+	}
+
+	override dispose(): void {
+		clearTimeout(this.linger);
+		this.handle?.dispose();
+		super.dispose();
+	}
+}
+
+export class ChatSessionObserverService extends Disposable implements IChatSessionObserverService {
+	declare readonly _serviceBrand: undefined;
+
+	private readonly sources: IChatSessionTranscriptSource[] = [];
+	private readonly logs = new ResourceMap<Promise<SharedLog>>();
+	private known = new ResourceMap<IChatSessionObservedInfo>();
+
+	private readonly _onDidChangeSessions = this._register(new Emitter<IChatSessionsObservedChangeEvent>());
+	readonly onDidChangeSessions = this._onDidChangeSessions.event;
+
+	private _active: readonly IActiveChatSession[] = [];
+	private readonly _onDidChangeActiveSessions = this._register(new Emitter<readonly IActiveChatSession[]>());
+	readonly onDidChangeActiveSessions = this._onDidChangeActiveSessions.event;
+	private readonly widgetListeners = this._register(new DisposableStore());
+
+	constructor(
+		@IAgentSessionsService private readonly agentSessionsService: IAgentSessionsService,
+		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
+		@IHostService private readonly hostService: IHostService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@ILogService private readonly logService: ILogService,
+	) {
+		super();
+		this._register(this.registerSource(this._register(instantiationService.createInstance(AgentHostTranscriptSource))));
+		this._register(this.registerSource(this._register(instantiationService.createInstance(ChatModelTranscriptSource))));
+		this._register(this.registerSource(this._register(instantiationService.createInstance(CloudSessionTranscriptSource))));
+
+		this._register(this.chatWidgetService.onDidAddWidget(() => this.updateActive()));
+		this._register(this.chatWidgetService.onDidChangeFocusedWidget(() => this.updateActive()));
+		this._register(this.chatWidgetService.onDidChangeFocusedSession(() => this.updateActive()));
+		this._register(this.hostService.onDidChangeFocus(() => this.updateActive()));
+		this.updateActive();
+	}
+
+	registerSource(source: IChatSessionTranscriptSource): IDisposable {
+		this.sources.push(source);
+		this.sources.sort((a, b) => b.priority - a.priority);
+		return toDisposable(() => {
+			const i = this.sources.indexOf(source);
+			if (i >= 0) {
+				this.sources.splice(i, 1);
+			}
+		});
+	}
+
+	// ---- the session list ----
+
+	private listenedToSessions = false;
+
+	private readonly lists = new Set<IChatSessionObservedList>();
+
+	registerSessionList(list: IChatSessionObservedList): IDisposable {
+		this.lists.add(list);
+		const listener = list.onDidChange(() => this.listenedToSessions && this.diffSessions());
+		if (this.listenedToSessions) {
+			this.diffSessions();
+		}
+		return toDisposable(() => {
+			listener.dispose();
+			this.lists.delete(list);
+			if (this.listenedToSessions) {
+				this.diffSessions();
+			}
+		});
+	}
+
+	private snapshot(): ResourceMap<IChatSessionObservedInfo> {
+		const map = new ResourceMap<IChatSessionObservedInfo>();
+		for (const list of this.lists) {
+			for (const info of list.getSessions()) {
+				map.set(info.resource, info);
+			}
+		}
+		// The agent sessions model knows more about a session (its workspace, changes, timing), so it wins.
+		for (const s of this.agentSessionsService.model.sessions) {
+			map.set(s.resource, infoOf(s));
+		}
+		return map;
+	}
+
+	async getSessions(activeSince?: number): Promise<readonly IChatSessionObservedInfo[]> {
+		const model = this.agentSessionsService.model;
+		if (!model.resolved) {
+			await Promise.race([Event.toPromise(model.onDidResolve), new Promise(r => setTimeout(r, 5_000))]);
+		}
+		if (!this.listenedToSessions) {
+			this.listenedToSessions = true;
+			this.known = this.snapshot();
+			this._register(model.onDidChangeSessions(() => this.diffSessions()));
+			this._register(model.onDidChangeSessionArchivedState(() => this.diffSessions()));
+		}
+		const since = activeSince ?? Date.now() - 30 * DAY;
+		return [...this.known.values()].filter(i => i.lastActivityAt >= since || i.status === 'working');
+	}
+
+	private diffSessions(): void {
+		const next = this.snapshot();
+		const added: IChatSessionObservedInfo[] = [];
+		const changed: IChatSessionObservedInfo[] = [];
+		const removed: URI[] = [];
+		for (const [resource, info] of next) {
+			const prev = this.known.get(resource);
+			if (!prev) {
+				added.push(info);
+			} else if (JSON.stringify(prev) !== JSON.stringify(info)) {
+				changed.push(info);
+			}
+		}
+		for (const resource of this.known.keys()) {
+			if (!next.has(resource)) {
+				removed.push(resource);
+			}
+		}
+		this.known = next;
+		if (added.length || changed.length || removed.length) {
+			this._onDidChangeSessions.fire({ added, changed, removed });
+		}
+	}
+
+	// ---- observation: one shared log per session ----
+
+	async observe(resource: URI): Promise<IChatSessionTranscript> {
+		let p = this.logs.get(resource);
+		if (!p) {
+			p = this.open(resource);
+			this.logs.set(resource, p);
+			p.catch(() => this.logs.delete(resource));
+		}
+		const log = await p;
+		clearTimeout(log.linger);
+		log.linger = undefined;
+		log.refs++;
+		const store = new DisposableStore();
+		const onDidAppend = store.add(new Emitter<readonly IChatSessionEvent[]>());
+		const onDidChangeInfo = store.add(new Emitter<IChatSessionObservedInfo>());
+		store.add(log.onDidAppend.event(e => onDidAppend.fire(e)));
+		store.add(log.onDidChangeInfo.event(i => onDidChangeInfo.fire(i)));
+		let disposed = false;
+		return {
+			get info() { return log.info; },
+			events: log.events.slice(),
+			onDidAppend: onDidAppend.event,
+			onDidChangeInfo: onDidChangeInfo.event,
+			fetchContent: async ref => log.content(ref),
+			dispose: () => {
+				if (disposed) {
+					return;
+				}
+				disposed = true;
+				store.dispose();
+				if (--log.refs === 0) {
+					log.linger = setTimeout(() => {
+						if (log.refs === 0) {
+							this.logs.delete(resource);
+							log.dispose();
+						}
+					}, LINGER_MS);
+				}
+			},
+		};
+	}
+
+	private async open(resource: URI): Promise<SharedLog> {
+		await this.getSessions();
+		const listed = this.known.get(resource);
+		const log = new SharedLog(listed ?? {
+			resource, ...providerOf(resource, ''), title: resource.path.replace(/^\//, ''), status: 'waiting', createdAt: Date.now(), lastActivityAt: 0,
+			readState: { isRead: true }, archived: false,
+			capabilities: { steering: true, queueing: true, inputSuggestions: true, questions: true, planReview: true }, fidelity: NO_FIDELITY,
+		});
+		const sink = {
+			append: (e: readonly IChatSessionEventInput[]) => log.append(e),
+			// A listed session keeps the sessions list's title; an unlisted one (a chat not yet in the list) takes its source's.
+			patchInfo: (p: Partial<Omit<IChatSessionObservedInfo, 'resource'>>) => {
+				const { title, ...rest } = p;
+				log.patchInfo(listed || !title ? rest : p);
+			},
+			storeContent: (t: string) => log.storeContent(t),
+		};
+		for (const source of this.sources.filter(s => s.canObserve(resource))) {
+			try {
+				log.handle = await source.observe(resource, sink);
+				this.logService.trace(`[chatSessionObserver] ${resource.toString()} observed by ${source.id}`);
+				// Keep the list's status in step with what the source knows.
+				log.track(log.onDidChangeInfo.event(info => {
+					const prev = this.known.get(resource);
+					if (prev && prev.status !== info.status) {
+						this.known.set(resource, { ...prev, status: info.status, lastActivityAt: info.lastActivityAt });
+						this._onDidChangeSessions.fire({ added: [], removed: [], changed: [info] });
+					}
+				}));
+				return log;
+			} catch (e) {
+				this.logService.trace(`[chatSessionObserver] ${source.id} could not observe ${resource.toString()}: ${e}`);
+			}
+		}
+		log.dispose();
+		throw new Error(`No transcript source can observe ${resource.toString()}`);
+	}
+
+	// ---- which session each surface shows ----
+
+	get activeSessions(): readonly IActiveChatSession[] {
+		return this._active;
+	}
+
+	private hostOf(widget: IChatWidget): ActiveChatSessionHost {
+		if (this.environmentService.isSessionsWindow) {
+			return 'agentsWindow';
+		}
+		const ctx = widget.viewContext;
+		if (isIChatViewViewContext(ctx)) {
+			return 'chatView';
+		}
+		if (isIChatResourceViewContext(ctx) && ctx.isQuickChat) {
+			return 'quickChat';
+		}
+		return 'chatEditor';
+	}
+
+	private updateActive(): void {
+		this.widgetListeners.clear();
+		const focused = this.hostService.hasFocus;
+		const last = this.chatWidgetService.lastFocusedWidget;
+		const out: IActiveChatSession[] = [];
+		const seen = new ResourceMap<boolean>();
+		const widgets = [...this.chatWidgetService.getAllWidgets()].filter(w => w.location === ChatAgentLocation.Chat);
+		for (const w of widgets) {
+			this.widgetListeners.add(w.onDidChangeViewModel(() => this.updateActive()));
+			this.widgetListeners.add(w.inputEditor.onDidFocusEditorText(() => this.updateActive()));
+			this.widgetListeners.add(w.inputEditor.onDidBlurEditorText(() => this.updateActive()));
+			const resource = w.viewModel?.sessionResource;
+			if (!resource || seen.has(resource) || !w.domNode.isConnected) {
+				continue;
+			}
+			seen.set(resource, true);
+			out.push({ resource, host: this.hostOf(w), windowKind: this.environmentService.isSessionsWindow ? 'agents' : 'editor', windowFocused: focused && w === last, inputFocused: focused && w.inputEditor.hasTextFocus() });
+		}
+		// The last-focused surface first.
+		out.sort((a, b) => Number(b.windowFocused) - Number(a.windowFocused));
+		if (JSON.stringify(out) !== JSON.stringify(this._active)) {
+			this._active = out;
+			this._onDidChangeActiveSessions.fire(out);
+		}
+	}
+}
