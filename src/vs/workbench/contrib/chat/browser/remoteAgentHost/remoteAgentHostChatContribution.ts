@@ -31,6 +31,7 @@ import { autoAuthenticateMcpServer, authenticateAgentProtectedResourcesWithToken
 import { AgentHostLanguageModelProvider, agentHostProviderSupportsAutoModel } from '../agentSessions/agentHost/agentHostLanguageModelProvider.js';
 import { AgentHostSessionHandler } from '../agentSessions/agentHost/agentHostSessionHandler.js';
 import { AgentHostDownloadProgress } from '../agentSessions/agentHost/agentHostDownloadProgress.js';
+import { AgentHostModelCatalogErrorNotification } from '../agentSessions/agentHost/agentHostModelCatalogErrorNotification.js';
 import { IAgentHostActiveClientService } from '../agentSessions/agentHost/agentHostActiveClientService.js';
 import { IAgentHostSessionWorkingDirectoryResolver, RequestedWorkingDirectory } from '../agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { AgentCustomizationItemProvider } from '../agentSessions/agentHost/agentCustomizationItemProvider.js';
@@ -40,7 +41,7 @@ import { AgentHostSessionListController } from '../agentSessions/agentHost/agent
 import { AgentHostSessionListStore } from '../agentSessions/agentHost/agentHostSessionListStore.js';
 import { MovedChatEditorRetargeter } from '../agentSessions/agentHost/agentHostChatMoveEditors.js';
 import { Target } from '../../common/promptSyntax/promptTypes.js';
-import { readAgentModelCatalogStatus } from '../../../../../platform/agentHost/common/agentModelCatalogStatus.js';
+import { readAgentModelCatalogError, readAgentModelCatalogStatus } from '../../../../../platform/agentHost/common/agentModelCatalogStatus.js';
 import { ChatSessionsExtensions, IAsyncChatSessionActivationRegistry, IChatSessionsService } from '../../common/chatSessionsService.js';
 import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
 import { ILanguageModelsService } from '../../common/languageModels.js';
@@ -500,6 +501,8 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 
 		const modelCatalogueStatus = observableFromEvent(this, connection.rootState.onDidChange, () =>
 			readAgentModelCatalogStatus(connection.rootState.value, agent.provider));
+		agentStore.add(this._instantiationService.createInstance(AgentHostModelCatalogErrorNotification, sessionType, observableFromEvent(this, connection.rootState.onDidChange, () =>
+			readAgentModelCatalogError(connection.rootState.value, agent.provider))));
 
 		agentStore.add(autorun(reader => {
 			const initialized = connection.initializeResult.read(reader);
