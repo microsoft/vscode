@@ -271,6 +271,55 @@ suite('Media Preview - ImagePreviewEditor', () => {
 		});
 	});
 
+	test('moves keyboard focus in the preview to the error message when the image can no longer be shown', async () => {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		instantiationService.stub(IClipboardService, new TestClipboardService());
+		instantiationService.stub(IWebWorkerService, new class extends mock<IWebWorkerService>() { }());
+		await (instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING, true);
+
+		const image = URI.file('/images/generated.png');
+		const valid = createPng(40, 20);
+		const broken = VSBuffer.fromString('not an image');
+		let current = valid;
+		const fileService = instantiationService.get(IFileService);
+		fileService.readFile = async resource => ({ resource, value: current, size: current.byteLength } as IFileContent);
+
+		const container = $('div');
+		const outside = $<HTMLInputElement>('input');
+		mainWindow.document.body.append(container, outside);
+		disposables.add({ dispose: () => { container.remove(); outside.remove(); } });
+
+		const editor = disposables.add(instantiationService.createInstance(ImagePreviewEditor, new TestEditorGroupView(1)));
+		editor.create(container);
+		const input = disposables.add(instantiationService.createInstance(ImagePreviewEditorInput, image, undefined));
+		await editor.setInput(input, undefined, {}, CancellationToken.None);
+
+		const reload = (content: VSBuffer) => {
+			current = content;
+			return (editor as unknown as ImagePreviewEditorTestAccessor)._reloadImage(input, undefined);
+		};
+		const getFocused = () => {
+			const focused = mainWindow.document.activeElement;
+			return focused === outside ? 'outside' : focused?.textContent;
+		};
+
+		outside.focus();
+		await reload(broken);
+		const focusedOutside = getFocused();
+
+		await reload(valid);
+		const zoomIn = container.querySelector<HTMLElement>('.image-zoom-toolbar .codicon-zoom-in')!;
+		zoomIn.tabIndex = 0;
+		zoomIn.focus();
+		await reload(broken);
+
+		assert.deepStrictEqual({ focusedOutside, focusedInToolbar: getFocused() }, {
+			focusedOutside: 'outside',
+			focusedInToolbar: 'Open in Text Editor',
+		});
+	});
+
 	test('shows Git LFS pointers as a message within the editor', async () => {
 		const disposables = store.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, disposables);

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/imagePreviewEditor.css';
-import { $, append, Dimension } from '../../../../base/browser/dom.js';
+import { $, append, Dimension, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -291,10 +291,19 @@ export class ImagePreviewEditor extends EditorPane implements IImageViewerEditor
 	 * Shows `message` instead of the image, or shows the image again if `message` is `undefined`.
 	 */
 	private _setMessage(message: string | undefined): void {
-		this._hasMessage = message !== undefined;
-		this._container?.classList.toggle('has-message', this._hasMessage);
+		const hasMessage = message !== undefined;
+
+		// Switching hides the image and its toolbar, or the message. Keep keyboard focus that is in
+		// the pane in the pane, on what is shown instead.
+		const moveFocus = hasMessage !== this._hasMessage && !!this._container && isAncestorOfActiveElement(this._container);
+
+		this._hasMessage = hasMessage;
+		this._container?.classList.toggle('has-message', hasMessage);
 		if (this._message) {
 			this._message.label.textContent = message ?? '';
+		}
+		if (moveFocus) {
+			this.focus();
 		}
 	}
 }

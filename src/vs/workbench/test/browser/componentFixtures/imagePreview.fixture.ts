@@ -129,7 +129,10 @@ async function renderImagePreview(context: ComponentFixtureContext, options: IIm
 	if (options.toolbar === 'focused') {
 		context.focus(toolbar.querySelector<HTMLElement>('.codicon-zoom-in')!);
 	}
-	await waitForFixtureCondition(() => getWindow(toolbar).getComputedStyle(toolbar).opacity === '1', 'The image zoom toolbar did not show');
+	// Without forced focus, the focused fixture shows the toolbar only once it is hovered or focused
+	if (options.toolbar === 'hovered' || context.overrideFocus) {
+		await waitForFixtureCondition(() => getWindow(toolbar).getComputedStyle(toolbar).opacity === '1', 'The image zoom toolbar did not show');
+	}
 }
 
 export default defineThemedFixtureGroup({ path: 'mediaPreview/' }, {
