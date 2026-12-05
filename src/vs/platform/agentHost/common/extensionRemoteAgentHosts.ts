@@ -5,6 +5,7 @@
 
 import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { derived, IObservable, observableValue } from '../../../base/common/observable.js';
+import { ThemeIcon } from '../../../base/common/themables.js';
 import { InstantiationType, registerSingleton } from '../../instantiation/common/extensions.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../storage/common/storage.js';
@@ -21,6 +22,10 @@ export interface IExtensionRemoteAgentHost {
 	/** WebSocket address of the host, without its connection token. */
 	readonly address: string;
 	readonly connectionToken?: string;
+	/** Icon of the host's agents in Chat. */
+	readonly icon?: ThemeIcon;
+	/** Whether Chat omits the name and icon of the host's agents above their responses. */
+	readonly hideAgentIdentityInResponses?: boolean;
 }
 
 export const IExtensionRemoteAgentHostsService = createDecorator<IExtensionRemoteAgentHostsService>('extensionRemoteAgentHostsService');

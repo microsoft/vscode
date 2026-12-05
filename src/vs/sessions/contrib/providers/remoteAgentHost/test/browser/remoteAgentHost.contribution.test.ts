@@ -8,7 +8,7 @@ import { DeferredPromise, timeout } from '../../../../../../base/common/async.js
 import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable, IObservable, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { AgentHostAuthenticationRecovery, AgentHostAuthTokenCache } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostAuth.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -44,7 +44,7 @@ import { CloudSandboxAgentHostService } from '../../../../../../workbench/contri
 import { createCloudSandboxConnectionCustomization } from '../../../../../../workbench/contrib/chat/browser/remoteAgentHost/cloudSandboxConnectionCustomization.js';
 import { SSHAgentHostContribution } from '../../browser/sshAgentHost.contribution.js';
 import { WebSocketAgentHostContribution } from '../../browser/webSocketAgentHost.contribution.js';
-import { IExtensionRemoteAgentHostsService } from '../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
+import { type IExtensionRemoteAgentHost, IExtensionRemoteAgentHostsService } from '../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { MissionControlAgentHostContribution } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/missionControlAgentHostContribution.js';
 import { IEntryDrivenProviderOptions } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/entryDrivenProviderContribution.js';
 import '../../browser/remoteAgentHost.contribution.js';
@@ -69,6 +69,7 @@ interface IRemoteAuthenticationHarness extends IRemoteAuthNotificationHarness {
 	_connections: Map<string, IRemoteAuthenticationState & IDisposable>;
 	_remoteAgentHostService: { getConnection(address: string): IAgentConnection | undefined };
 	_agentHostFileSystemService: { registerAuthority(authority: string, connection: IAgentConnection): IDisposable };
+	_extensionRemoteAgentHostsService: Pick<IExtensionRemoteAgentHostsService, 'hosts'>;
 	_getScenarioAutomationToken(): string | undefined;
 	_setupConnection(connection: IRemoteAgentHostConnectionInfo): void;
 	_authenticateWithConnection(address: string, connection: IAgentConnection, agents: readonly AgentInfo[]): Promise<void>;
@@ -105,6 +106,7 @@ function createAuthenticationHarness(store: Pick<DisposableStore, 'add'>) {
 	contribution._instantiationService = instantiationService;
 	contribution._connectionCustomizations = { get: () => undefined };
 	contribution._agentHostFileSystemService = { registerAuthority: () => Disposable.None };
+	contribution._extensionRemoteAgentHostsService = { hosts: constObservable([]) };
 	contribution._logService = new NullLogService();
 	contribution._getScenarioAutomationToken = () => undefined;
 	contribution._registerAgent = () => { };
@@ -609,6 +611,7 @@ interface IRemoteAgentRegistrationHarness {
 	_connections: Map<string, {
 		readonly agents: DisposableMap<string, DisposableStore>;
 		readonly store: DisposableStore;
+		readonly extensionHost: IObservable<IExtensionRemoteAgentHost | undefined>;
 	}>;
 	_connectionCustomizations: { get(address: string): IRemoteAgentHostConnectionCustomization | undefined };
 	_chatSessionsService: {
@@ -779,10 +782,10 @@ suite('Remote Agent Host chat session contribution', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const sandboxService = new class extends mock<ICloudSandboxAgentHostService>() { }();
 
-	function registerAgent(address: string, provider: string): IChatSessionsExtensionPoint | undefined {
+	function registerAgent(address: string, provider: string, displayName = 'Copilot', extensionHost?: IExtensionRemoteAgentHost): IChatSessionsExtensionPoint | undefined {
 		const agent: AgentInfo = {
 			provider,
-			displayName: 'Copilot',
+			displayName,
 			description: 'test',
 			models: [],
 		};
@@ -790,7 +793,7 @@ suite('Remote Agent Host chat session contribution', () => {
 		const connectionStore = store.add(new DisposableStore());
 		const agents = store.add(new DisposableMap<string, DisposableStore>());
 		const harness = Object.create(RemoteAgentHostContribution.prototype) as IRemoteAgentRegistrationHarness;
-		harness._connections = new Map([[address, { agents, store: connectionStore }]]);
+		harness._connections = new Map([[address, { agents, store: connectionStore, extensionHost: constObservable(extensionHost) }]]);
 		harness._connectionCustomizations = {
 			get: address => createCloudSandboxConnectionCustomization(address, sandboxService),
 		};
@@ -832,5 +835,18 @@ suite('Remote Agent Host chat session contribution', () => {
 			registerAgent('test-host', 'copilot')?.inputPlaceholder,
 			registerAgent('test-host', 'other-agent')?.inputPlaceholder,
 		], ['Chat with Copilot Cloud', undefined, undefined, undefined]);
+	});
+
+	test('presents the agents of a host that an extension registered as the extension asks', () => {
+		const extensionHost: IExtensionRemoteAgentHost = { extensionId: 'publisher.hub', extensionDisplayName: 'Hub', name: 'Test Host', address: 'test-host', icon: { id: 'hub' } };
+		assert.deepStrictEqual([
+			registerAgent('test-host', 'hub', 'Test Host', extensionHost),
+			registerAgent('test-host', 'other-agent', 'Other', extensionHost),
+			registerAgent('test-host', 'other-agent', 'Other'),
+		].map(contribution => contribution && { displayName: contribution.displayName, icon: contribution.icon }), [
+			{ displayName: 'Test Host', icon: 'hub' },
+			{ displayName: 'Other [Test Host]', icon: 'hub' },
+			{ displayName: 'Other [Test Host]', icon: undefined },
+		]);
 	});
 });

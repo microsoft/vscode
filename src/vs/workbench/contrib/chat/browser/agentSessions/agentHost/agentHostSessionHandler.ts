@@ -25,6 +25,7 @@ import { StopWatch } from '../../../../../../base/common/stopwatch.js';
 import { AgentHostFirstResponseTiming, nextRendererRootInvocationOrdinal, type AgentHostFirstResponseClassification, type AgentHostFirstResponseOutcome, type IAgentHostFirstResponseEvent } from './agentHostFirstResponseTelemetry.js';
 import { AgentHostSteeringMessageHandoff } from './agentHostSteeringMessageHandoff.js';
 import { MicrotaskDelay } from '../../../../../../base/common/symbols.js';
+import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { Mutable } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid, isUUID } from '../../../../../../base/common/uuid.js';
@@ -1148,6 +1149,10 @@ export interface IAgentHostSessionHandlerConfig {
 	readonly agentId: string;
 	readonly sessionType: string;
 	readonly fullName: string;
+	/** Icon of the agent and its sessions. Defaults to its session type's. */
+	readonly icon?: ThemeIcon;
+	/** Whether Chat omits the agent's name and icon above its responses. */
+	readonly hideResponseIdentity?: boolean;
 	readonly description: string;
 	/** The agent connection to use for this handler. */
 	readonly connection: IAgentConnection;
@@ -1519,6 +1524,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private readonly _lifetime = new CancellationTokenSource();
 	private readonly _turnStopWatches = new Map<string, StopWatch>();
 	private readonly _config: IAgentHostSessionHandlerConfig;
+	private _iconOverride: ThemeIcon | undefined;
 	private readonly _canvases: { readonly provider: AgentHostCanvasCollection; readonly available: IObservable<boolean> } | undefined;
 
 	/** Active session subscriptions, keyed by backend session URI string. */
@@ -1636,6 +1642,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	) {
 		super();
 		this._config = config;
+		this._iconOverride = config.icon;
 		const workingSetEnabled = observableConfigValue(ChatConfiguration.EditorWorkingSetEnabled, false, this._configurationService);
 		const reviewEnabled = derived(reader => workingSetEnabled.read(reader) && reviewPreferences.keepUndoEnabled.read(reader));
 		this._register(autorun(reader => {
@@ -2283,6 +2290,18 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	// ---- Agent registration -------------------------------------------------
 
+	private get _icon(): ThemeIcon {
+		return this._iconOverride ?? getAgentSessionProviderIcon(this._config.sessionType);
+	}
+
+	updatePresentation(icon: ThemeIcon | undefined, hideResponseIdentity: boolean): void {
+		this._iconOverride = icon;
+		this._chatAgentService.updateAgent(this._config.agentId, {
+			themeIcon: this._icon,
+			hideResponseIdentity: hideResponseIdentity || undefined,
+		});
+	}
+
 	private _registerAgent(): void {
 		const agentData: IChatAgentData = {
 			id: this._config.agentId,
@@ -2296,7 +2315,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			isDefault: false,
 			isDynamic: true,
 			isCore: true,
-			metadata: { themeIcon: getAgentSessionProviderIcon(this._config.sessionType) },
+			metadata: {
+				themeIcon: this._icon,
+				...(this._config.hideResponseIdentity ? { hideResponseIdentity: true } : {}),
+			},
 			slashCommands: [],
 			locations: [ChatAgentLocation.Chat],
 			modes: [ChatModeKind.Agent, ChatModeKind.Ask],
@@ -7254,7 +7276,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return {
 			resource: sessionResource.with({ fragment: getAgentHostChatId(summary.resource) }),
 			label: summary.title || localize('agentHost.sideChatLabel', "Side Chat"),
-			iconPath: getAgentSessionProviderIcon(this._config.sessionType),
+			iconPath: this._icon,
 			timing: { created: now, lastRequestStarted: now, lastRequestEnded: now },
 		};
 	}
@@ -7384,7 +7406,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return {
 			resource: forkedResource,
 			label: forkedLabel,
-			iconPath: getAgentSessionProviderIcon(this._config.sessionType),
+			iconPath: this._icon,
 			timing: { created: now, lastRequestStarted: now, lastRequestEnded: now },
 		};
 	}
