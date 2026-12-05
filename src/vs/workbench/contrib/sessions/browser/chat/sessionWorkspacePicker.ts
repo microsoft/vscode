@@ -318,8 +318,9 @@ export class WorkspacePicker extends Disposable {
 	readonly onDidSelectWorkspaceMode = this._onDidSelectWorkspaceMode.event;
 	private readonly _onDidChangeSelectedWorkspaceFolders = this._register(new Emitter<URI>());
 	/**
-	 * The folders of the selected workspace changed, as its file was edited, which the selection follows: a workspace that
-	 * starts with another folder now is selected in it, where it can be. Fires the workspace's URI.
+	 * The folders of the selected workspace changed, as its file was edited, or its file moved, as it was renamed, which the
+	 * selection follows: a workspace that starts with another folder now is selected in it, where it can be. Fires the
+	 * workspace's URI, as it is now.
 	 */
 	readonly onDidChangeSelectedWorkspaceFolders: Event<URI> = this._onDidChangeSelectedWorkspaceFolders.event;
 	protected readonly _onDidChangeSelection = this._register(new Emitter<void>());
@@ -760,6 +761,7 @@ export class WorkspacePicker extends Disposable {
 			const historyLoadState = this.recentWorkspacesService.historyLoadState.read(reader);
 			const previousFolders = this._selectedSessionWorkspaceUri && workspaceFolders.get(this._selectedSessionWorkspaceUri);
 			workspaceFolders = new ResourceMap<readonly URI[]>(workspaces.map((workspace): [URI, readonly URI[]] => [workspace.uri, workspace.folders]), uri => this.uriIdentityService.extUri.getComparisonKey(uri));
+			const renamed = this._followRenamedSessionWorkspace();
 			// The selected workspace's folders as last read are kept while it is not listed, such as while its file is read
 			// again, so that a change is noticed once it is listed again
 			if (this._selectedSessionWorkspaceUri && previousFolders && !workspaceFolders.has(this._selectedSessionWorkspaceUri)) {
@@ -769,7 +771,8 @@ export class WorkspacePicker extends Disposable {
 				this._resolvePendingRestoredSessionWorkspace();
 				const workspaceUri = this._selectedSessionWorkspaceUri;
 				const folders = workspaceUri && workspaceFolders.get(workspaceUri);
-				const followsWorkspaceFolders = !!previousFolders && !!workspaceUri && !!folders && !!this._selectedFolderUri && !this._isSameFolderList(previousFolders, folders);
+				// A renamed workspace is followed into its new file also with the same folders
+				const followsWorkspaceFolders = !!previousFolders && !!workspaceUri && !!folders && !!this._selectedFolderUri && (renamed || !this._isSameFolderList(previousFolders, folders));
 				// The selection following its workspace's folders below tells their change once
 				if (!followsWorkspaceFolders) {
 					this._reannounceRestoredSessionWorkspace(historyLoadState !== 'loading');
@@ -1822,6 +1825,28 @@ export class WorkspacePicker extends Disposable {
 	}
 
 	protected _shouldPersistSelection(): boolean {
+		return true;
+	}
+
+	/**
+	 * Selects the selected workspace by the file it has now, once it is renamed, which moves its file: watches that file,
+	 * and has the checked recent entry restore the workspace by it.
+	 * @returns whether the selected workspace was renamed.
+	 */
+	private _followRenamedSessionWorkspace(): boolean {
+		const uri = this._selectedSessionWorkspaceUri;
+		const current = uri && this._workspacesEnabled.get() ? this.sessionWorkspacesService.getWorkspace(uri)?.uri : undefined;
+		const extUri = this.uriIdentityService.extUri;
+		if (!uri || !current || extUri.isEqual(uri, current)) {
+			return false;
+		}
+		this._selectedSessionWorkspaceUri = current;
+		this._watchSelectedWorkspaceFile();
+		const checked = this._shouldPersistSelection() ? this._restoreCheckedWorkspace() : undefined;
+		const checkedFolder = checked?.workspace.folders[0]?.root;
+		if (checked && checkedFolder && extUri.isEqual(checked.sessionWorkspaceUri, uri)) {
+			this.recentWorkspacesService.addRecentWorkspace(checkedFolder, checked.providerId, true, current);
+		}
 		return true;
 	}
 
