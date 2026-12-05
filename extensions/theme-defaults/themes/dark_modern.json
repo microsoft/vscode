@@ -135,4 +135,9 @@
 		"modernActivityBarItem.hoverBackground": "#FFFFFF11",
 		"modernActivityBar.border": "#252526"
 	},
+	"semanticTokenColors": {
+		"keyword": "#569cd6",
+		"function": "#DCDCAA",
+		"method": "#DCDCAA"
+	}
 }
