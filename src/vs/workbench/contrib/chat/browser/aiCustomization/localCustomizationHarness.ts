@@ -35,6 +35,8 @@ import { clearAgentPluginWorkspaceEnablement, IAgentPlugin, IAgentPluginService,
 import { IMarketplaceReference, deduplicateMarketplaceReferences, parseMarketplaceReference, parseMarketplaceReferences, readConfiguredMarketplaces } from '../../common/plugins/marketplaceReference.js';
 import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
 import { IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
+import { ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
+import { removePluginWithMarketplaceOwnership } from '../agentPluginActions.js';
 import { PluginCustomizationMarketplaceProvider } from './pluginCustomizationMarketplaceProvider.js';
 
 const USER_MCP_TARGET_ID = 'user';
@@ -208,6 +210,7 @@ class LocalPluginOperations extends Disposable implements ICustomizationPluginOp
 		@IAgentPluginService private readonly _agentPluginService: IAgentPluginService,
 		@IPluginInstallService private readonly _pluginInstallService: IPluginInstallService,
 		@IPluginMarketplaceService private readonly _marketplaceService: IPluginMarketplaceService,
+		@ICustomizationMarketplaceInstallService private readonly _marketplaceInstallService: ICustomizationMarketplaceInstallService,
 		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
 	) {
 		super();
@@ -241,13 +244,13 @@ class LocalPluginOperations extends Disposable implements ICustomizationPluginOp
 		await this._pluginInstallService.installPlugin(plugin, token);
 	}
 
-	async update(pluginId?: string): Promise<void> {
+	async update(pluginId?: string): Promise<readonly string[]> {
 		if (pluginId === undefined) {
 			const result = await this._pluginInstallService.updateAllPlugins({}, CancellationToken.None);
 			if (result.failedNames.length) {
 				throw new Error(localize('localHarness.plugin.updateFailed', "These plugins could not be updated: {0}", result.failedNames.join(', ')));
 			}
-			return;
+			return result.updatedNames;
 		}
 		const installed = this.findPlugin(pluginId);
 		if (!installed.fromMarketplace) {
@@ -260,7 +263,7 @@ class LocalPluginOperations extends Disposable implements ICustomizationPluginOp
 		if (!current) {
 			throw new Error(localize('localHarness.plugin.notInMarketplaceAnymore', "The marketplace no longer contains the plugin '{0}'.", installed.label));
 		}
-		await this._pluginInstallService.updatePlugin(current);
+		return await this._pluginInstallService.updatePlugin(current) ? [installed.label] : [];
 	}
 
 	async uninstall(pluginId: string): Promise<void> {
@@ -268,7 +271,8 @@ class LocalPluginOperations extends Disposable implements ICustomizationPluginOp
 		if (plugin.policyEnablement?.get() === true) {
 			throw new Error(localize('localHarness.plugin.requiredByPolicy', "The plugin '{0}' is required by your organization, so it can't be uninstalled.", plugin.label));
 		}
-		if (!plugin.remove || !await plugin.remove()) {
+		// A plugin installed from a catalog is removed together with its installation record.
+		if (!plugin.remove || !await removePluginWithMarketplaceOwnership(plugin, this._marketplaceInstallService)) {
 			throw new Error(localize('localHarness.plugin.notRemovable', "The plugin '{0}' could not be uninstalled.", plugin.label));
 		}
 	}
@@ -314,15 +318,19 @@ function toLocalPlugin(plugin: IAgentPlugin, model: IEnablementModel, hasWorkspa
 	const lockedReason = blocked
 		? localize('localHarness.plugin.blocked', "This plugin is blocked by your organization.")
 		: policy !== undefined ? localize('localHarness.plugin.managed', "This plugin is managed by your organization.") : undefined;
+	const organizationRequiredEnabled = blocked ? false : policy;
 	const enablement: ICustomizationEnablement = {
 		effective: !blocked && (policy ?? isContributionEnabled(state)),
 		global: runtimeOwned ? isContributionEnabled(state) : model.readProfileEnabled(key, reader),
 		...(hasWorkspace && !runtimeOwned ? { workspace: model.readWorkspaceEnabled?.(key, reader) ?? null } : {}),
 		...(lockedReason ? { lockedReason } : {}),
+		...(organizationRequiredEnabled !== undefined ? { organizationRequiredEnabled } : {}),
 	};
+	const description = plugin.fromMarketplace?.description;
 	return {
 		id: key,
 		label: plugin.label,
+		...(description ? { description } : {}),
 		...(version ? { version } : {}),
 		scope: 'user',
 		...(marketplaceId ? { marketplaceId } : {}),
