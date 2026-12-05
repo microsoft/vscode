@@ -104,8 +104,8 @@ export type IModelRouterDefinition = {
 /** The only file-format version this build reads. */
 export const MODEL_ROUTER_VERSION = 1;
 
-/** One route is enough when it has `guidance`: a single way of working is still worth writing down. */
-export const MODEL_ROUTER_MIN_ROUTES = 2;
+/** One route is enough. Nothing is routed then: the router names a model, its settings, and how the work is done on it. */
+export const MODEL_ROUTER_MIN_ROUTES = 1;
 /** The most options a decision model is asked to choose between: rounded probabilities stay trustworthy up to here. */
 export const MODEL_ROUTER_MAX_ROUTES = 10;
 export const MODEL_ROUTER_MAX_FILE_BYTES = 32 * 1024;
@@ -808,8 +808,7 @@ export function parseModelRouter(content: string, fileName: string): IModelRoute
 			}
 			routes.push(route);
 		});
-		const guided = routes.some(route => route.mainAgentGuidance);
-		if (items.length > MODEL_ROUTER_MAX_ROUTES || items.length < (guided ? 1 : MODEL_ROUTER_MIN_ROUTES)) {
+		if (items.length > MODEL_ROUTER_MAX_ROUTES || items.length < MODEL_ROUTER_MIN_ROUTES) {
 			report.error(`A router has ${MODEL_ROUTER_MIN_ROUTES} to ${MODEL_ROUTER_MAX_ROUTES} routes; this one has ${items.length}.`, routesProperty.value);
 		}
 	}
@@ -1470,7 +1469,7 @@ export function resolveModelRouter(router: IModelRouter, models: readonly IAgent
 		warning('None of this router\'s models has a larger context size, so `context-size: long` is ignored.');
 	}
 	// A router written with one route never had anything to route between.
-	if (routes.length < MODEL_ROUTER_MIN_ROUTES && router.routes.length >= MODEL_ROUTER_MIN_ROUTES) {
+	if (routes.length <= 1 && router.routes.length > 1) {
 		warning(`Only ${routes.length} of this router's models ${routes.length === 1 ? 'is' : 'are'} available, so there is nothing to route between.`);
 	}
 	return { routes: merged.size === 0 ? routes : routes.map(route => route.route.name || !merged.has(route.model.id) ? route : { ...route, merged: merged.get(route.model.id) }), diagnostics, skipped };

@@ -19,7 +19,7 @@ import { equals } from '../../../../../base/common/objects.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
-import { isSameModelReference, MODEL_ROUTER_MAX_ROUTES, MODEL_ROUTER_MIN_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { isSameModelReference, MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { getReasoningEffortLabel, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -84,8 +84,6 @@ export class ModelRouterForm extends Disposable {
 	private models: readonly IRoutableModel[];
 	private readonly routes: IModelRouterFormRoute[];
 	private routeNameInputs: InputBox[] = [];
-	/** The action that removes each route, in the order the routes are drawn. */
-	private removeRouteActions: Action[] = [];
 	/** The fields of the routes that take text, in the order they are drawn. */
 	private routeInputs: InputBox[] = [];
 	private readonly changedContext: IContextKey<boolean>;
@@ -245,24 +243,10 @@ export class ModelRouterForm extends Disposable {
 		DOM.clearNode(this.routesElement);
 		this.routeNameInputs = [];
 		this.routeInputs = [];
-		this.removeRouteActions = [];
 		this.addRouteButton.enabled = this.routes.length < MODEL_ROUTER_MAX_ROUTES;
 		this.routes.forEach((route, index) => this.renderRoute(route, index, focusModelOf === index));
-		this.updateRemoveRouteActions();
 		this.layout();
 		this.updateChanged();
-	}
-
-	/**
-	 * A route can be removed while the router is left with as many routes as a router has: two or more to route
-	 * between, or one that has guidance, which says how the work is done on the router's only model.
-	 */
-	private updateRemoveRouteActions(): void {
-		this.removeRouteActions.forEach((action, index) => {
-			const rest = this.routes.filter((_, other) => other !== index);
-			action.enabled = rest.length >= MODEL_ROUTER_MIN_ROUTES || rest.some(route => route.guidance.trim());
-			action.tooltip = action.enabled ? '' : localize('modelRouterForm.route.remove.tooFew', "{0} (a router has at least two routes, or one route with guidance)", action.label);
-		});
 	}
 
 	/** Draws the routes again without taking the keyboard focus, or the caret, from the field being typed in. */
@@ -293,7 +277,7 @@ export class ModelRouterForm extends Disposable {
 		if (index === 0 && this.routes.length > 1) {
 			DOM.append(header, $('span.model-router-form-route-note', undefined, localize('modelRouterForm.route.first', "Used when no route clearly fits")));
 		}
-		const removeAction = this.routeDisposables.add(new Action('modelRouterForm.removeRoute', localize('modelRouterForm.route.remove', "Remove Route {0}", position), ThemeIcon.asClassName(Codicon.close), false, () => {
+		const removeAction = this.routeDisposables.add(new Action('modelRouterForm.removeRoute', localize('modelRouterForm.route.remove', "Remove Route {0}", position), ThemeIcon.asClassName(Codicon.close), this.routes.length > 1, () => {
 			this.routes.splice(index, 1);
 			this.renderRoutes();
 			const target = this.routeNameInputs[Math.min(index, this.routeNameInputs.length - 1)] ?? this.addRouteButton;
@@ -301,7 +285,6 @@ export class ModelRouterForm extends Disposable {
 			target.element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 		}));
 		this.routeDisposables.add(new ActionBar(DOM.append(header, $('.model-router-form-route-actions')))).push(removeAction, { icon: true, label: false });
-		this.removeRouteActions.push(removeAction);
 
 		const settings = DOM.append(card, $('.model-router-form-route-settings'));
 		const nameInput = this.appendInput(this.appendRouteField(settings, localize('modelRouterForm.route.name', "Name")), localize('modelRouterForm.route.name.placeholder', "Short name, such as: feature"), localize('modelRouterForm.route.name.aria', "Route {0} name", position), this.routeDisposables);
@@ -348,11 +331,7 @@ export class ModelRouterForm extends Disposable {
 
 		const guidanceInput = this.appendInput(this.appendRouteField(card, localize('modelRouterForm.route.guidance', "Guidance"), true), localize('modelRouterForm.route.guidance.placeholder', "How you want this work done, such as: Plan first, then run the tests"), localize('modelRouterForm.route.guidance.aria', "Guidance for route {0}", position), this.routeDisposables, true);
 		guidanceInput.value = route.guidance;
-		this.routeDisposables.add(guidanceInput.onDidChange(value => {
-			route.guidance = value;
-			// A router's only route needs guidance, so what is typed here says which routes can be removed.
-			this.updateRemoveRouteActions();
-		}));
+		this.routeDisposables.add(guidanceInput.onDidChange(value => route.guidance = value));
 		this.routeInputs.push(guidanceInput);
 	}
 
