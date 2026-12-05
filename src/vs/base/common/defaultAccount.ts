@@ -131,3 +131,13 @@ export function asGitHubAccount(account: IDefaultAccount | null | undefined): IG
 	}
 	return account;
 }
+
+/** Parses the `key=value;...` fields that precede the signature of a `copilot_internal/v2/token` token. */
+export function parseCopilotTokenFields(token: string): Map<string, string> {
+	const result = new Map<string, string>();
+	for (const field of token.split(':')[0].split(';')) {
+		const [key, value] = field.split('=');
+		result.set(key, value);
+	}
+	return result;
+}
