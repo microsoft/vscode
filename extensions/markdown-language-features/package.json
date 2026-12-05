@@ -263,6 +263,12 @@
         "enablement": "editorLangId =~ /^(markdown|prompt|instructions|chatagent|skill)$/ && !activeEditorIsReadonly"
       },
       {
+        "command": "markdown.editor.insertLinkToHeading",
+        "title": "%markdown.editor.insertLinkToHeading%",
+        "category": "Markdown",
+        "enablement": "editorLangId =~ /^(markdown|prompt|instructions|chatagent|skill)$/ && !activeEditorIsReadonly"
+      },
+      {
         "command": "markdown.editor.insertImageFromWorkspace",
         "title": "%markdown.editor.insertImageFromWorkspace%",
         "category": "Markdown",
