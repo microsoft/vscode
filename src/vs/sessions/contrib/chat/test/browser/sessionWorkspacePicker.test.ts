@@ -73,6 +73,9 @@ import { AutomationToolCatalog, IAutomationProviderConfiguration, IAutomationWor
 import { IWorkspacesService } from '../../../../../platform/workspaces/common/workspaces.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IDialogService, IFileDialogService, IOpenDialogOptions } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -407,7 +410,7 @@ function createTestPicker(
 	fileDialogService: Partial<IFileDialogService> = {},
 	workspacesService: IWorkspacesService = { getRecentlyOpened: async () => ({ workspaces: [], files: [] }), onDidChangeRecentlyOpened: Event.None } as unknown as IWorkspacesService,
 	recentWorkspacesService?: ISessionsRecentWorkspacesService,
-	options?: IWorkspacePickerOptions & { readonly configuration?: Record<string, unknown>; readonly quality?: string; readonly telemetryService?: ITelemetryService; readonly hoverService?: IHoverService; readonly commandService?: Partial<ICommandService>; readonly sessionWorkspacesService?: Partial<ISessionWorkspacesService> },
+	options?: IWorkspacePickerOptions & { readonly configuration?: Record<string, unknown>; readonly quality?: string; readonly telemetryService?: ITelemetryService; readonly hoverService?: IHoverService; readonly commandService?: Partial<ICommandService>; readonly sessionWorkspacesService?: Partial<ISessionWorkspacesService>; readonly themeService?: IThemeService },
 	fileService: IFileService = upcastPartial<IFileService>({
 		onDidFilesChange: Event.None,
 		onDidChangeFileSystemProviderRegistrations: Event.None,
@@ -457,6 +460,7 @@ function createTestPicker(
 	instantiationService.stub(ISessionWorkspacesService, options?.sessionWorkspacesService ?? { workspaces: constObservable([]), getWorkspace: () => undefined, touchWorkspace: () => { } });
 	instantiationService.stub(ILabelService, upcastPartial<ILabelService>({ getUriLabel: uri => uri.path }));
 	instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: options?.quality }));
+	instantiationService.stub(IThemeService, options?.themeService ?? new TestThemeService());
 	if (agentHostFilterService) {
 		instantiationService.stub(IAgentHostFilterService, agentHostFilterService);
 		instantiationService.stub(IWorkbenchLayoutService, layoutService ?? {});
@@ -541,7 +545,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 	const formerProductUri = URI.file('/ws/old-product.code-workspace');
 	const gone: IRecentSessionWorkspace = { uri: URI.file('/ws/gone.code-workspace'), name: 'Gone', folders: [docs], owned: true, missing: true };
 
-	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaceList: readonly IRecentSessionWorkspace[] | IObservable<readonly IRecentSessionWorkspace[]> = [product, gone], storage?: TestStorageService, allowedWorkspace?: IObservable<URI | undefined>) {
+	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaceList: readonly IRecentSessionWorkspace[] | IObservable<readonly IRecentSessionWorkspace[]> = [product, gone], storage?: TestStorageService, allowedWorkspace?: IObservable<URI | undefined>, themeService?: IThemeService, actionWidgetService?: IActionWidgetService) {
 		const catalog = Array.isArray(workspaceList) ? constObservable(workspaceList) : workspaceList as IObservable<readonly IRecentSessionWorkspace[]>;
 		const touched: URI[] = [];
 		const commands: [string, unknown][] = [];
@@ -553,6 +557,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 			allowedWorkspace,
 			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: enabled },
 			quality,
+			themeService,
 			commandService: { executeCommand: async (id: string, arg: unknown) => { commands.push([id, arg]); return undefined; } },
 			sessionWorkspacesService: {
 				workspaces: catalog,
@@ -560,7 +565,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 				getWorkspace: uri => catalog.get().find(workspace => extUri.isEqual(workspace.uri, uri) || (workspace === product && extUri.isEqual(formerProductUri, uri))),
 				touchWorkspace: uri => { touched.push(uri); },
 			},
-		});
+		}, undefined, actionWidgetService);
 		assert.ok(picker instanceof DispatchingWorkspacePicker);
 		const workspaceRows = () => {
 			const items = picker.getItems();
@@ -571,7 +576,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 			const end = items.findIndex((item, index) => index > header && item.kind !== ActionListItemKind.Action);
 			return items.slice(header + 1, end);
 		};
-		return { picker, touched, commands, workspaceRows };
+		return { picker, providersService, touched, commands, workspaceRows };
 	}
 
 	test('lists workspaces in Stable when they are enabled, as in Insiders', () => {
@@ -607,6 +612,175 @@ suite('WorkspacePicker - Workspaces group', () => {
 			folder: selected, workspace: undefined, touched: [], commands: [['sessions.workspaces.edit', '/ws/gone.code-workspace']],
 		});
 	});
+
+	test('draws a workspace icon in its color on its row and on the composer pill, and in the foreground in high contrast', async () => {
+		// Folders its provider resolves, so that the composer pill shows the selection
+		const pink: IRecentSessionWorkspace = { uri: URI.file('/ws/pink.code-workspace'), name: 'Pink', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true, icon: 'rocket', color: '#e91e63' };
+		const themed: IRecentSessionWorkspace = { uri: URI.file('/ws/themed.code-workspace'), name: 'Themed', folders: [URI.file('/agent-host/docs')], owned: true, icon: 'beaker', color: 'charts.red' };
+		const themeService = new TestThemeService(new TestColorTheme({}, ColorScheme.LIGHT));
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [pink, themed, gone], undefined, undefined, themeService);
+		const container = document.createElement('div');
+		picker.renderCategoryTriggers(container, [{ label: 'Workspace', ariaLabel: 'Choose a workspace', reflectsWorkspace: true, icon: Codicon.folder }]);
+		const pill = () => {
+			const icon = container.querySelector<HTMLElement>('.codicon:not(.sessions-chat-dropdown-chevron)');
+			return { icon: [...icon?.classList ?? []].find(name => name.startsWith('codicon-')), color: icon?.style.color };
+		};
+		const rows = workspaceRows().map(row => ({ label: row.label, icon: row.group?.icon?.id, color: row.iconColor }));
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		const pink1 = pill();
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.HIGH_CONTRAST_DARK));
+		const highContrast = { pill: pill(), row: workspaceRows()[0].iconColor };
+		await picker.dispatchItem(workspaceRows()[1].item!);
+		const themed1 = pill();
+		await picker.dispatchFolder(URI.file('/agent-host/app'), 'local-agent-host');
+		assert.deepStrictEqual({ rows, pink: pink1, highContrast, themed: themed1, folder: pill() }, {
+			rows: [
+				{ label: 'Pink', icon: 'rocket', color: '#e91e63' },
+				{ label: 'Themed', icon: 'beaker', color: 'var(--vscode-charts-red)' },
+				{ label: 'Gone', icon: 'warning', color: undefined },
+			],
+			pink: { icon: 'codicon-rocket', color: 'rgb(233, 30, 99)' },
+			highContrast: { pill: { icon: 'codicon-rocket', color: 'var(--vscode-foreground)' }, row: 'var(--vscode-foreground)' },
+			themed: { icon: 'codicon-beaker', color: 'var(--vscode-charts-red)' },
+			folder: { icon: 'codicon-folder', color: '' },
+		});
+	});
+
+	test('recolors the workspace icons of an open picker when the theme changes', () => {
+		const pink: IRecentSessionWorkspace = { ...product, color: '#e91e63' };
+		const themeService = new TestThemeService(new TestColorTheme({}, ColorScheme.LIGHT));
+		let visible = false;
+		const updates: { colors: (string | undefined)[]; preserveHover: boolean | undefined }[] = [];
+		const { picker } = setupPicker(true, undefined, undefined, [pink, gone], undefined, undefined, themeService, upcastPartial<IActionWidgetService>({
+			get isVisible() { return visible; },
+			show: () => { visible = true; },
+			hide: () => { visible = false; },
+			updateItems: (items, _focusItemId, options) => {
+				updates.push({ colors: items.filter(item => item.label === 'Product' || item.label === 'Gone').map(item => item.iconColor), preserveHover: options?.preserveHover });
+			},
+		}));
+		picker.showPicker(false, document.createElement('button'));
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.HIGH_CONTRAST_DARK));
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.DARK));
+		visible = false;
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.LIGHT));
+		assert.deepStrictEqual(updates, [
+			{ colors: ['var(--vscode-foreground)', undefined], preserveHover: true },
+			{ colors: ['#e91e63', undefined], preserveHover: true },
+		]);
+	});
+
+	test('draws a workspace icon in the foreground where its color is unreadable on the picker, its focused row or behind the composer pill, including its hovered and pressed states', async () => {
+		const pink: IRecentSessionWorkspace = { uri: URI.file('/ws/pink.code-workspace'), name: 'Pink', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true, icon: 'rocket', color: '#e91e63' };
+		const themeService = new TestThemeService(new TestColorTheme({}, ColorScheme.LIGHT));
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [pink], undefined, undefined, themeService);
+		const container = document.createElement('div');
+		picker.renderCategoryTriggers(container, [{ label: 'Workspace', ariaLabel: 'Choose a workspace', reflectsWorkspace: true, icon: Codicon.folder }]);
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		const colorsOn = (background: string) => {
+			themeService.setTheme(new TestColorTheme({ [background]: '#e91e63' }, ColorScheme.LIGHT));
+			return { row: workspaceRows()[0].iconColor, pill: container.querySelector<HTMLElement>('.codicon:not(.sessions-chat-dropdown-chevron)')?.style.color };
+		};
+		assert.deepStrictEqual({
+			picker: colorsOn('menu.background'),
+			focusedRow: colorsOn('list.hoverBackground'),
+			sessionView: colorsOn('activeSessionView.background'),
+			tray: colorsOn('agentsChatInput.background'),
+			hoveredPill: colorsOn('toolbar.hoverBackground'),
+			pressedPill: colorsOn('toolbar.activeBackground'),
+		}, {
+			picker: { row: 'var(--vscode-foreground)', pill: 'rgb(233, 30, 99)' },
+			focusedRow: { row: 'var(--vscode-foreground)', pill: 'rgb(233, 30, 99)' },
+			sessionView: { row: '#e91e63', pill: 'var(--vscode-foreground)' },
+			tray: { row: '#e91e63', pill: 'var(--vscode-foreground)' },
+			hoveredPill: { row: '#e91e63', pill: 'var(--vscode-foreground)' },
+			pressedPill: { row: '#e91e63', pill: 'var(--vscode-foreground)' },
+		});
+	});
+
+	test('draws the composer pill icon in the foreground where its color is unreadable on the options tray that mixes the chat input into the session view', async () => {
+		const pink: IRecentSessionWorkspace = { uri: URI.file('/ws/pink.code-workspace'), name: 'Pink', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true, icon: 'rocket', color: '#e91e63' };
+		// Pink is readable on white and on black, but not on the light gray that 75% white over black paints
+		const black = Object.fromEntries(['activeSessionView.background', 'inactiveSessionView.background', 'editor.background', 'sideBar.background', 'button.secondaryBackground', 'menu.background', 'list.hoverBackground'].map(id => [id, '#000000']));
+		const themeService = new TestThemeService(new TestColorTheme({ ...black, 'agentsChatInput.background': '#ffffff', 'toolbar.hoverBackground': '#00000000', 'toolbar.activeBackground': '#00000000' }, ColorScheme.LIGHT));
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [pink], undefined, undefined, themeService);
+		const container = document.createElement('div');
+		picker.renderCategoryTriggers(container, [{ label: 'Workspace', ariaLabel: 'Choose a workspace', reflectsWorkspace: true, icon: Codicon.folder }]);
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		assert.deepStrictEqual({
+			row: workspaceRows()[0].iconColor,
+			pill: container.querySelector<HTMLElement>('.codicon:not(.sessions-chat-dropdown-chevron)')?.style.color,
+		}, { row: '#e91e63', pill: 'var(--vscode-foreground)' });
+	});
+
+	test('draws the composer pill icon in the foreground on a translucent session view, even where its color reads on that view over the editor', async () => {
+		const pink: IRecentSessionWorkspace = { uri: URI.file('/ws/pink.code-workspace'), name: 'Pink', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true, icon: 'rocket', color: '#e91e63' };
+		// Pink reads on this view over the black editor, but what shows through the view is not known, and its tray paints more white over it
+		const black = Object.fromEntries(['editor.background', 'sideBar.background', 'button.secondaryBackground', 'menu.background', 'list.hoverBackground'].map(id => [id, '#000000']));
+		const themeService = new TestThemeService(new TestColorTheme({ ...black, 'activeSessionView.background': '#ffffff30', 'inactiveSessionView.background': '#ffffff30', 'agentsChatInput.background': '#ffffff00', 'toolbar.hoverBackground': '#00000000', 'toolbar.activeBackground': '#00000000' }, ColorScheme.LIGHT));
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [pink], undefined, undefined, themeService);
+		const container = document.createElement('div');
+		picker.renderCategoryTriggers(container, [{ label: 'Workspace', ariaLabel: 'Choose a workspace', reflectsWorkspace: true, icon: Codicon.folder }]);
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		assert.deepStrictEqual({
+			row: workspaceRows()[0].iconColor,
+			pill: container.querySelector<HTMLElement>('.codicon:not(.sessions-chat-dropdown-chevron)')?.style.color,
+		}, { row: '#e91e63', pill: 'var(--vscode-foreground)' });
+	});
+
+	test('draws a workspace icon in the foreground where every background is translucent, since what shows through is not known', async () => {
+		const pink: IRecentSessionWorkspace = { uri: URI.file('/ws/pink.code-workspace'), name: 'Pink', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true, icon: 'rocket', color: '#e91e63' };
+		const ids = ['editor.background', 'sideBar.background', 'button.secondaryBackground', 'menu.background', 'list.hoverBackground', 'activeSessionView.background', 'inactiveSessionView.background', 'agentsChatInput.background', 'toolbar.hoverBackground', 'toolbar.activeBackground'];
+		const themeService = new TestThemeService(new TestColorTheme(Object.fromEntries(ids.map(id => [id, '#ffffff10'])), ColorScheme.DARK));
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [pink], undefined, undefined, themeService);
+		const container = document.createElement('div');
+		picker.renderCategoryTriggers(container, [{ label: 'Workspace', ariaLabel: 'Choose a workspace', reflectsWorkspace: true, icon: Codicon.folder }]);
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		assert.deepStrictEqual({
+			row: workspaceRows()[0].iconColor,
+			pill: container.querySelector<HTMLElement>('.codicon:not(.sessions-chat-dropdown-chevron)')?.style.color,
+		}, { row: 'var(--vscode-foreground)', pill: 'var(--vscode-foreground)' });
+	});
+
+	test('draws a workspace row icon in the foreground where its color only reads on the focused row once rounded', () => {
+		// Lilac reads on the menu, but on the translucent focus over it the paint is 2.95:1, which rounding the blend would make 3:1
+		const themeService = new TestThemeService(new TestColorTheme({ 'menu.background': '#41637a', 'list.hoverBackground': '#b248c657' }, ColorScheme.DARK));
+		const { workspaceRows } = setupPicker(true, undefined, undefined, [{ ...product, color: '#cfa8db' }], undefined, undefined, themeService);
+		assert.strictEqual(workspaceRows()[0].iconColor, 'var(--vscode-foreground)');
+	});
+
+	test('draws no color on the icon of a workspace whose provider is unavailable, so that it looks disabled', () => {
+		const { providersService, workspaceRows } = setupPicker(true, undefined, undefined, [{ ...product, color: '#e91e63' }]);
+		const rows = () => workspaceRows().map(row => ({ disabled: !!row.disabled, color: row.iconColor }));
+		const available = rows();
+		providersService.setProviders([{ ...createMockProvider('agenthost-offline', { group: SESSION_WORKSPACE_GROUP_LOCAL, connectionStatus: observableValue('status', RemoteAgentHostConnectionStatus.disconnected) }), supportsLocalWorkspaces: true }]);
+		assert.deepStrictEqual({ available, unavailable: rows() }, {
+			available: [{ disabled: false, color: '#e91e63' }],
+			unavailable: [{ disabled: true, color: undefined }],
+		});
+	});
+
+	test('keeps the phone workspace sheet open when the theme changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const workbench = document.createElement('div');
+		workbench.classList.add('phone-layout');
+		document.body.append(workbench);
+		store.add(toDisposable(() => workbench.remove()));
+		const providersService = store.add(new MockSessionsProvidersService());
+		const provider = createMockProvider('local');
+		providersService.setProviders([provider]);
+		const themeService = new TestThemeService(new TestColorTheme({}, ColorScheme.LIGHT));
+		const picker = createTestPicker(store, providersService, undefined, undefined, TestWebWorkspacePicker, undefined, undefined, undefined, { restoreFromSessions: false, themeService },
+			undefined, undefined, undefined,
+			upcastPartial<IAgentHostFilterService>({ onDidChange: Event.None, selectedHost: hostEntry(provider.id), isDiscovering: false, rediscover: async () => true }),
+			upcastPartial<IWorkbenchLayoutService>({ mainContainer: workbench }));
+		picker.showPicker(false, workbench.appendChild(document.createElement('button')));
+		const isOpen = () => !!workbench.querySelector('.mobile-picker-sheet-search-input');
+		const before = isOpen();
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.DARK));
+		// The sheet would close after its closing animation
+		await timeout(300);
+		assert.deepStrictEqual({ before, after: isOpen() }, { before: true, after: true });
+	}));
 
 	test('shows no Workspaces group while workspaces are off', () => {
 		const { workspaceRows } = setupPicker(false);
@@ -8253,6 +8427,7 @@ function createTestablePicker(
 		[SESSIONS_WORKSPACES_ENABLED_SETTING]: false,
 	}));
 	instantiationService.stub(ICommandService, commandService);
+	instantiationService.stub(IThemeService, new TestThemeService());
 	instantiationService.stub(IFileDialogService, {});
 	instantiationService.stub(IDialogService, new TestDialogService());
 	instantiationService.stub(IFileService, upcastPartial<IFileService>({
@@ -9562,6 +9737,7 @@ suite('WorkspacePicker - Tab discovery', () => {
 		instantiationService.stub(IOutputService, {});
 		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true, [SESSIONS_WORKSPACES_ENABLED_SETTING]: false }));
 		instantiationService.stub(ICommandService, { executeCommand: async () => { } });
+		instantiationService.stub(IThemeService, new TestThemeService());
 		instantiationService.stub(IFileDialogService, {});
 		instantiationService.stub(IDialogService, new TestDialogService());
 		instantiationService.stub(IFileService, upcastPartial<IFileService>({

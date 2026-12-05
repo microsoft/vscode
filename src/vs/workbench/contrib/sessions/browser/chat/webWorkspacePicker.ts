@@ -27,6 +27,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { IProgressService } from '../../../../../platform/progress/common/progress.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -86,6 +87,7 @@ export class WebWorkspacePicker extends WorkspacePicker {
 		@ISessionWorkspacesService sessionWorkspacesService: ISessionWorkspacesService,
 		@ILabelService labelService: ILabelService,
 		@IProductService productService: IProductService,
+		@IThemeService themeService: IThemeService,
 	) {
 		super(
 			{
@@ -118,6 +120,7 @@ export class WebWorkspacePicker extends WorkspacePicker {
 			sessionWorkspacesService,
 			labelService,
 			productService,
+			themeService,
 		);
 
 		// When the scoped host changes, if the current selection no longer

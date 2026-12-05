@@ -47,6 +47,12 @@ const SESSION_WORKSPACES: readonly IRecentSessionWorkspace[] = [
 	{ uri: URI.file('/Users/me/workspaces/archive.code-workspace'), name: 'Archive', folders: [WEBSITE], owned: true, missing: true },
 ];
 
+/** Workspaces with a custom color and a theme color, drawn on their icons like in the sessions list. */
+const COLORED_WORKSPACES: readonly IRecentSessionWorkspace[] = [
+	{ ...SESSION_WORKSPACES[0], color: '#e91e63' },
+	{ uri: URI.file('/Users/me/workspaces/experiments.code-workspace'), name: 'Experiments', folders: [WEBSITE], owned: true, icon: 'beaker', color: 'charts.green' },
+];
+
 /** A workspace on a remote, which an editor window on this computer can't open. */
 const REMOTE_WORKSPACE: IRecentSessionWorkspace = {
 	uri: URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/workspaces/server.code-workspace' }),
@@ -211,6 +217,16 @@ export default defineThemedFixtureGroup({ path: 'sessions/chat/' }, {
 		virtualTime: { enabled: false },
 		// The last workspace row is the remote one
 		render: context => renderPicker(context, false, true, 'missingRow', [SESSION_WORKSPACES[0], REMOTE_WORKSPACE]),
+	}),
+	ColoredWorkspacesGroup: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The open workspace picker lists the Product workspace with a pink rocket icon and the Experiments workspace with a green beaker icon; their names and folder names keep the normal text color.'],
+		render: context => renderPicker(context, false, true, undefined, COLORED_WORKSPACES),
+	}),
+	ColoredWorkspaceChip: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['After picking the pink Product workspace, the workspace pill shows a pink rocket icon and the name Product in the normal text color.'],
+		render: context => renderPicker(context, true, false, undefined, COLORED_WORKSPACES),
 	}),
 	WorkspacePicked: defineComponentFixture({
 		labels: { kind: 'screenshot' },
