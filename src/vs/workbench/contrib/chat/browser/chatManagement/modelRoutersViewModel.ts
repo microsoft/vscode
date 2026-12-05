@@ -51,6 +51,10 @@ export interface IRoutableModel {
 	readonly longContextTokens?: number;
 }
 
+function getExistsMessage(name: string): string {
+	return localize('modelRouters.error.exists', "A router named {0} already exists.", name);
+}
+
 /** A router as the form holds it: what the user typed, and what the form has no field for as it was read. */
 interface IModelRouterInput {
 	/** As typed, such as "Daily Driver". A new router's file is named after it, and it is the name the router shows. */
@@ -231,18 +235,40 @@ export class ModelRoutersViewModel extends Disposable {
 		return fileName ? modelRouterFile(userModelRouterFolder(this.pathService.userHome({ preferLocal: true })), fileName) : undefined;
 	}
 
+	/**
+	 * What is wrong with a router's name as typed, in words for the user. A router that is changed (`read`) keeps
+	 * its file, so its name only has to say something. A new one names its file, which no other router can have.
+	 */
+	getNameProblem(typed: string, read?: IOpenedModelRouter): string | undefined {
+		if (read) {
+			return typed.trim() ? undefined : localize('modelRouters.error.displayName', "Give the router a name.");
+		}
+		const name = modelRouterNameFromDisplayName(typed);
+		if (!name) {
+			return localize('modelRouters.error.name', "Give the router a name with letters or digits.");
+		}
+		// A router is known by its name, whichever of the agent's folders its file is in and whatever the file is called.
+		return this._routers.some(existing => existing.routerName === name) ? getExistsMessage(name) : undefined;
+	}
+
+	getDescriptionProblem(description: string): string | undefined {
+		return description.trim() ? undefined : localize('modelRouters.error.description', "Say what the router is for.");
+	}
+
+	/** Nothing is decided for a router's only route, so it can leave out when to use it. */
+	getWhenProblem(when: string, routeCount: number): string | undefined {
+		return routeCount > 1 && !when.trim() ? localize('modelRouters.error.when', "Say when to use this route.") : undefined;
+	}
+
 	/** Writes the file of a new router and resolves to it. Rejects with what is wrong, in words for the user. */
 	async createRouter(input: IModelRouterInput): Promise<URI> {
 		const name = modelRouterNameFromDisplayName(input.name);
 		const file = this.getNewRouterFile(input.name);
-		if (!file) {
-			throw new Error(localize('modelRouters.error.name', "Give the router a name with letters or digits."));
+		const nameProblem = this.getNameProblem(input.name);
+		if (!file || nameProblem) {
+			throw new Error(nameProblem);
 		}
-		const exists = localize('modelRouters.error.exists', "A router named {0} already exists.", name);
-		// A router is known by its name, whichever of the agent's folders its file is in and whatever the file is called.
-		if (this._routers.some(existing => existing.routerName === name)) {
-			throw new Error(exists);
-		}
+		const exists = getExistsMessage(name);
 		const content = this.getContent(input, file, name);
 		// An editor can still have the unsaved text of a file by that name that was deleted
 		this.assertSaved(file);
@@ -259,8 +285,9 @@ export class ModelRoutersViewModel extends Disposable {
 	 * Rejects with what is wrong, in words for the user, also when the file has changed since it was read.
 	 */
 	async saveRouter(read: IOpenedModelRouter, input: IModelRouterInput): Promise<void> {
-		if (!input.name.trim()) {
-			throw new Error(localize('modelRouters.error.displayName', "Give the router a name."));
+		const nameProblem = this.getNameProblem(input.name, read);
+		if (nameProblem) {
+			throw new Error(nameProblem);
 		}
 		const content = this.getContent(input, read.file, read.router.name, read);
 		const changed = localize('modelRouters.error.changed', "{0} has changed since it was opened here. Cancel, and edit the router again.", basename(read.file));
@@ -291,12 +318,9 @@ export class ModelRoutersViewModel extends Disposable {
 	 * its comments stay. Throws what is wrong, in words for the user.
 	 */
 	private getContent(input: IModelRouterInput, file: URI, name: string, read?: IOpenedModelRouter): string {
-		if (!input.description.trim()) {
-			throw new Error(localize('modelRouters.error.description', "Say what the router is for."));
-		}
-		// Nothing is decided for a router's only route, so it can leave out when to use it.
-		if (input.routes.length > 1 && input.routes.some(route => !route.when.trim())) {
-			throw new Error(localize('modelRouters.error.when', "Say when to use each route."));
+		const missing = this.getDescriptionProblem(input.description) ?? input.routes.map(route => this.getWhenProblem(route.when, input.routes.length)).find(isDefined);
+		if (missing) {
+			throw new Error(missing);
 		}
 		const displayName = input.name.trim();
 		const draft = {
