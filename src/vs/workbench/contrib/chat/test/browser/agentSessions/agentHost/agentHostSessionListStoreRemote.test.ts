@@ -32,23 +32,25 @@ suite('AgentHostSessionListStore - remote host sharing the file system', () => {
 		return hostDirectory.scheme === Schemas.file ? hostDirectory : undefined;
 	};
 
-	/** A session as the protocol client lists it: its working directories wrapped in the client's URI space. */
-	const session = (id: string, workingDirectories: readonly URI[]): IAgentSessionMetadata => ({
+	/** A session as the protocol client lists it: its working directories and project wrapped in the client's URI space. */
+	const session = (id: string, workingDirectories: readonly URI[], project?: URI): IAgentSessionMetadata => ({
 		session: URI.from({ scheme: 'copilot', path: `/${id}` }),
 		startTime: 0,
 		modifiedTime: 0,
 		workingDirectories: workingDirectories.map(directory => toAgentHostUri(directory, authority)),
+		...(project ? { project: { uri: toAgentHostUri(project, authority), displayName: id } } : {}),
 	});
 
-	function createList(sessions: readonly IAgentSessionMetadata[], options: { readonly toWorkspaceUri?: (directory: URI) => URI | undefined; readonly filterToWorkspace?: boolean }) {
-		let folders = [URI.file('/work/a')];
+	/** The list of a window on `folders`, whose folder is at `primary` when it is elsewhere, such as at a linked checkout. */
+	function createList(sessions: readonly IAgentSessionMetadata[], options: { readonly toWorkspaceUri?: (directory: URI) => URI | undefined; readonly filterToWorkspace?: boolean; readonly folders?: URI[]; readonly primary?: URI }) {
+		let folders = options.folders ?? [URI.file('/work/a')];
 		const onDidChangeWorkspaceFolders = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 		const onDidNotification = store.add(new Emitter<INotification>());
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({ registerSessionResource: (backendSession: URI) => backendSession }));
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
-			getWorkspace: () => upcastPartial<IWorkspace>({ uri: folders[0], folders: folders.map(uri => upcastPartial<IWorkspaceFolder>({ uri })) }),
+			getWorkspace: () => upcastPartial<IWorkspace>({ uri: options.primary ?? folders[0], folders: folders.map(uri => upcastPartial<IWorkspaceFolder>({ uri })) }),
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 			onDidChangeWorkbenchState: Event.None,
 		}));
@@ -60,7 +62,7 @@ suite('AgentHostSessionListStore - remote host sharing the file system', () => {
 			disposeSession: async () => { },
 			dispatch: () => { },
 		};
-		const list = store.add(instantiationService.createInstance(AgentHostSessionListStore, connection, { connectionAuthority: authority, ...options }));
+		const list = store.add(instantiationService.createInstance(AgentHostSessionListStore, connection, { connectionAuthority: authority, toWorkspaceUri: options.toWorkspaceUri, filterToWorkspace: options.filterToWorkspace }));
 		return {
 			list,
 			shown: () => list.getSessions('copilot').map(entry => entry.rawId).sort(),
@@ -129,6 +131,18 @@ suite('AgentHostSessionListStore - remote host sharing the file system', () => {
 		await settle();
 
 		assert.deepStrictEqual({ before, after: shown() }, { before: ['in-a'], after: ['in-b'] });
+	});
+
+	test('while the window\'s folder is at a linked checkout, lists the sessions of its primary location by their project, not those of a repository nested in it', async () => {
+		const { shown, settle } = createList([
+			session('in-checkout', [URI.file('/work/a.worktrees/feature/src')]),
+			session('primary', [URI.file('/work/a/src')], URI.file('/work/a')),
+			// Works in the primary location, but its project is a repository inside it
+			session('nested', [URI.file('/work/a/nested/src')], URI.file('/work/a/nested')),
+		], { toWorkspaceUri, folders: [URI.file('/work/a.worktrees/feature')], primary: URI.file('/work/a') });
+		await settle();
+
+		assert.deepStrictEqual(shown(), ['in-checkout', 'primary']);
 	});
 
 	test('keeps the working directories of a listed session in the client\'s URI space', async () => {
