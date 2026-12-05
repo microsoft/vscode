@@ -26,6 +26,8 @@ Keep component specifications beside their implementation and shared foundations
 
 A viewer consumes product-owned guidance and metadata; it does not supply their source of truth. Product documentation must be usable without installing or modifying a viewer.
 
+Agents read these files directly through ordinary repository search. Rich browsing is an optional consumer: it combines the same Markdown with source-derived references, diagrams, and real fixtures. Adding prose needs no viewer registration; adding or changing a visualization belongs in the viewer and must preserve the document's explanations. Compatibility with older checkouts and viewer installation belong to the consumer, not to extra product metadata or sidecar files.
+
 Existing document boundaries still apply. For example, a feature's state-ownership specification should not acquire row-styling instructions if its change policy excludes them. Add a separate focused document only when there is a real missing body of guidance.
 
 ## Write intent, not a parallel implementation
