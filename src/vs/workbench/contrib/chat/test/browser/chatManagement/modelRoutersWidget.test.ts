@@ -370,6 +370,33 @@ suite('ModelRoutersWidget', () => {
 		}, JSON.stringify({ field: field.toJSON(), view: view.toJSON(), scrollTop: viewport.scrollTop, scrollHeight: viewport.scrollHeight }));
 	});
 
+	test('a route can be removed only while the router is left with two routes, or with one that has guidance', () => {
+		const { container, button, type } = createWidget();
+		button('Add Router').click();
+		const removeActions = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-route-actions .action-label')];
+		const whyNot = '(a router has at least two routes, or one route with guidance)';
+		/** For each route, whether it can be removed, or what its action says instead. */
+		const removable = () => removeActions().map(action => action.getAttribute('aria-disabled') === 'true' ? action.getAttribute('aria-label') : true);
+		const twoRoutes = removable();
+		removeActions()[1].click();
+		const afterRemovingOneThatCannotBe = removable().length;
+		type('Guidance for route 1', 'Plan first.');
+		const firstHasGuidance = removable();
+		button('Add Route').click();
+		const threeRoutes = removable();
+		removeActions()[2].click();
+		removeActions()[1].click();
+
+		assert.deepStrictEqual({ twoRoutes, afterRemovingOneThatCannotBe, firstHasGuidance, threeRoutes, onlyRoute: removable() }, {
+			twoRoutes: [`Remove Route 1 ${whyNot}`, `Remove Route 2 ${whyNot}`],
+			afterRemovingOneThatCannotBe: 2,
+			// The route that would be left has to be the one with guidance.
+			firstHasGuidance: [`Remove Route 1 ${whyNot}`, true],
+			threeRoutes: [true, true, true],
+			onlyRoute: [`Remove Route 1 ${whyNot}`],
+		});
+	});
+
 	test('a route added to the form starts on a model no route is on yet, as routes without a name need', async () => {
 		const { container, fileService, button, shows, listModels } = createWidget();
 		listModels(model('claude-sonnet', 'Sonnet'));
