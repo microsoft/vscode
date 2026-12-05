@@ -53,6 +53,7 @@ import { autoAuthenticateMcpServer, authenticateAgentProtectedResourcesWithToken
 import { AgentHostLanguageModelProvider, agentHostProviderSupportsAutoModel } from './agentHostLanguageModelProvider.js';
 import { AgentHostSessionHandler } from './agentHostSessionHandler.js';
 import { AgentHostPromptCacheNotification } from './agentHostPromptCacheNotification.js';
+import { AgentHostPolicyHelperNotification } from './agentHostPolicyHelperNotification.js';
 import { IAgentHostActiveClientService } from './agentHostActiveClientService.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { IAgentHostProtectedResourcesService } from './agentHostProtectedResourcesService.js';
@@ -175,6 +176,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 	private _authenticationGeneration = 0;
 	private _didStartInitialAuthentication = false;
 	private _promptCacheNotification: AgentHostPromptCacheNotification | undefined;
+	private _policyHelperNotification: AgentHostPolicyHelperNotification | undefined;
 
 	constructor(
 		@IAgentHostService private readonly _agentHostService: IAgentHostService,
@@ -239,6 +241,9 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		}
 		this._initialized = true;
 		this._promptCacheNotification = this._register(this._instantiationService.createInstance(AgentHostPromptCacheNotification));
+		if (this._isLocalAgentHost) {
+			this._policyHelperNotification = this._register(this._instantiationService.createInstance(AgentHostPolicyHelperNotification));
+		}
 		this._register(this._agentHostFileSystemService.registerAuthority(LOCAL_AGENT_HOST_AUTHORITY, this._agentHostService));
 		// Files of an open virtual workspace that local sessions report are this window's own, so it reads them directly.
 		const virtualWorkspaceScheme = this._isLocalAgentHost ? getVirtualWorkspaceScheme(this._workspaceContextService.getWorkspace()) : undefined;
@@ -503,6 +508,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			onSessionMaterialized: resource => this._chatSessionsService.notifySessionMaterialized?.(resource),
 			resolveAuthentication: (resources) => this._resolveAuthenticationInteractively(resources),
 			promptCacheNotification: this._promptCacheNotification,
+			policyHelperNotification: this._isLocalAgentHost && agent.provider === 'copilotcli' ? this._policyHelperNotification : undefined,
 		}));
 		store.add(this._chatSessionsService.registerChatSessionContentProvider(sessionType, sessionHandler));
 

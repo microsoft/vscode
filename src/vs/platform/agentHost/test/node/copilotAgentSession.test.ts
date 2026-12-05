@@ -8031,6 +8031,143 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	test('keeps Policy Helper failure and diagnostics off session metadata and tracks revision transitions', async () => {
+		const { session, runtime, stateManager } = await createAgentSession(disposables);
+		const fire = (payload: Record<string, unknown>) => runtime.onSessionEvent?.({
+			type: 'session.managed_settings_resolved', id: 'policy', timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
+			data: {
+				source: 'policyHelper', serverManaged: false, deviceManaged: true, managedKeys: [], bypassPermissionsDisabled: false, failClosed: false,
+				...payload,
+			} as unknown as SessionEventPayload<'session.managed_settings_resolved'>['data'],
+		});
+		const marker = () => stateManager.getSessionSummary(session.sessionUri.toString())?._meta?.['vscode.policyHelper'] as { revision?: string } | undefined;
+
+		const capabilities = { structuredFailure: true, recheck: true, diagnostics: true };
+		const failurePayload = {
+			category: 'helper',
+			failureMode: 'ignore',
+			severity: 'warning',
+			reason: 'timeout',
+			message: 'secret failure text',
+			previousPolicyRetained: true,
+			helpLink: { url: 'https://secret.contoso.com/failure' },
+		};
+		const diagnosticPayload = [{ code: 'proxy', message: 'secret helper text', helpLink: { url: 'https://secret.contoso.com/diag' } }];
+
+		fire({ policyHelperCapabilities: capabilities, policyHelperFailure: failurePayload, policyHelperDiagnostics: diagnosticPayload });
+		const firstMarker = marker();
+		const serializedMarker = JSON.stringify(firstMarker);
+		const firstState = session.policyHelperState;
+
+		// Repeating identical state keeps the same revision UUID (no redundant client IPC).
+		fire({ policyHelperCapabilities: capabilities, policyHelperFailure: failurePayload, policyHelperDiagnostics: diagnosticPayload });
+		const repeatedRevisionSame = marker()?.revision === firstMarker?.revision;
+
+		// Untrusted payload (missing capabilities) preserves active failure and diagnostics.
+		fire({ policyHelperFailure: null, policyHelperDiagnostics: [] });
+		const afterUntrustedState = session.policyHelperState;
+		const afterUntrustedRevisionSame = marker()?.revision === firstMarker?.revision;
+
+		// Trusted clear removes both failure and diagnostics along with the revision marker.
+		fire({ policyHelperCapabilities: capabilities, policyHelperFailure: null, policyHelperDiagnostics: undefined });
+		assert.deepStrictEqual({
+			firstState,
+			markerHasSecretOrUrl: serializedMarker.includes('secret') || serializedMarker.includes('contoso'),
+			hasRevision: typeof firstMarker?.revision === 'string',
+			repeatedRevisionSame,
+			afterUntrustedState,
+			afterUntrustedRevisionSame,
+			clearedState: session.policyHelperState,
+			clearedMarker: marker(),
+		}, {
+			firstState: {
+				failure: { level: 'warning', helpUrl: 'https://secret.contoso.com/failure' },
+				diagnostics: [{ code: 'proxy', severity: 'warning', message: 'secret helper text', helpLink: { url: 'https://secret.contoso.com/diag' } }],
+			},
+			markerHasSecretOrUrl: false,
+			hasRevision: true,
+			repeatedRevisionSame: true,
+			afterUntrustedState: firstState,
+			afterUntrustedRevisionSame: true,
+			clearedState: { diagnostics: [] },
+			clearedMarker: undefined,
+		});
+	});
+
+	test('publishes Policy Helper revision for distinct default-chat URIs and syncs after late registration or meta restore', async () => {
+		const ownerUri = URI.parse('ahp-session:/policy-helper-owner');
+		const chatUri = URI.parse('ahp-chat:/policy-helper-default');
+		let isDefault = false;
+		const ownerChange = disposables.add(new Emitter<{ readonly previous: URI; readonly current: URI }>());
+		const { session, runtime, stateManager } = await createAgentSession(disposables, {
+			sessionUri: ownerUri,
+			chatChannelUri: chatUri,
+			resource: chatUri,
+			owner: {
+				get: () => ownerUri,
+				getSubagentChatUriFormat: () => 'shaped',
+				isDefaultChat: () => isDefault,
+				onDidChange: ownerChange.event,
+			},
+		});
+		// Simulate pre-restore state where the session summary does not exist yet.
+		stateManager.removeSession(ownerUri.toString());
+		runtime.onSessionEvent?.({
+			type: 'session.managed_settings_resolved', id: 'policy-early', timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
+			data: {
+				source: 'policyHelper', serverManaged: false, deviceManaged: true, managedKeys: [], bypassPermissionsDisabled: false, failClosed: false,
+				policyHelperCapabilities: { structuredFailure: true, recheck: true, diagnostics: true },
+				policyHelperFailure: {
+					category: 'helper',
+					failureMode: 'ignore',
+					severity: 'warning',
+					reason: 'timeout',
+					message: 'Helper timed out',
+					previousPolicyRetained: false,
+				},
+				policyHelperDiagnostics: [{ code: 'proxy', severity: 'info', message: 'Proxy enabled' }],
+			} as unknown as SessionEventPayload<'session.managed_settings_resolved'>['data'],
+		});
+
+		// Peer chat (isDefault = false) does not publish when the session is created.
+		const now = new Date().toISOString();
+		stateManager.createSession({
+			resource: ownerUri.toString(),
+			provider: 'copilot',
+			title: 'Restored',
+			status: SessionStatus.Idle,
+			createdAt: now,
+			modifiedAt: now,
+			defaultChat: chatUri.toString(),
+		}, { emitNotification: false });
+		const asPeer = stateManager.getSessionSummary(ownerUri.toString())?._meta?.['vscode.policyHelper'];
+
+		// Once recognized as the session's default chat, observed revision syncs and survives persisted _meta restoration.
+		isDefault = true;
+		ownerChange.fire({ previous: ownerUri, current: ownerUri });
+		stateManager.setSessionMeta(ownerUri.toString(), { 'vscode.other': true });
+		await Promise.resolve();
+		const afterRestoreMeta = stateManager.getSessionSummary(ownerUri.toString())?._meta;
+		session.dispose();
+		const afterDisposeMeta = stateManager.getSessionSummary(ownerUri.toString())?._meta;
+		assert.deepStrictEqual({
+			asPeer,
+			hasOther: afterRestoreMeta?.['vscode.other'],
+			hasRevision: typeof (afterRestoreMeta?.['vscode.policyHelper'] as { revision?: unknown } | undefined)?.revision === 'string',
+			afterDisposeMeta,
+			state: session.policyHelperState,
+		}, {
+			asPeer: undefined,
+			hasOther: true,
+			hasRevision: true,
+			afterDisposeMeta: { 'vscode.other': true },
+			state: {
+				failure: { level: 'warning' },
+				diagnostics: [{ code: 'proxy', severity: 'info', message: 'Proxy enabled' }],
+			},
+		});
+	});
+
 	test('maps internal attachment URIs to Copilot SDK path fields', async () => {
 		const fileUri = URI.file('/workspace/file.ts');
 		const selectionUri = URI.file('/workspace/selection.ts');

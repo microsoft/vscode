@@ -6,6 +6,7 @@
 import type { IOtlpLogRecord, OtlpLogLevelName } from '../common/otlp/otlpLogEmitter.js';
 import { withMessageReplacedTurn, withMessageRequestHiddenFromTranscript } from '../common/meta/agentMessageMeta.js';
 import { readRuntimePluginEnablement } from '../common/meta/pluginEnablementMeta.js';
+import type { IPolicyHelperState } from '../common/meta/agentPolicyHelperMeta.js';
 import { decodeBase64, VSBuffer } from '../../../base/common/buffer.js';
 import { Barrier, DeferredPromise, disposableTimeout, Limiter, raceTimeout, Sequencer, SequencerByKey, ThrottlerByKey } from '../../../base/common/async.js';
 import { IAgentHostWorktreeDiskUsageService } from './worktreeDiskUsage.js';
@@ -7409,6 +7410,11 @@ export class AgentService extends Disposable implements IAgentService {
 			throw new Error(`Plugin installation inventory is unavailable for provider '${providerId}'.`);
 		}
 		return provider.listPluginInstallations(session, chat);
+	}
+
+	async getPolicyHelperState(providerId: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined> {
+		const provider = this._providerService.getProvider(providerId);
+		return await provider?.getPolicyHelperState?.(session);
 	}
 
 	async setPluginEnabled(providerId: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void> {
