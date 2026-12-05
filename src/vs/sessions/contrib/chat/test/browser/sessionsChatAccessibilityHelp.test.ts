@@ -37,7 +37,8 @@ import { AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING, AGENT_SESSIONS_RESPONS
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { SessionComparisonAccessibleView, SessionsChatAccessibilityHelp } from '../../browser/sessionsChatAccessibilityHelp.js';
-import { SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SessionsChatTabsMode } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { EVEN_SESSION_SIZES_COMMAND_ID, SESSION_GRID_DOCK_COMMANDS, SESSION_GRID_MOVE_COMMANDS, TOGGLE_MAXIMIZE_SESSION_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
@@ -52,11 +53,11 @@ import { ITestSessionWithChat, testGridPane } from '../../../../../workbench/con
 suite('SessionsChatAccessibilityHelp', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function getHelp(configuration = new TestConfigurationService(), screenReaderOptimized = false, hidden = false): string {
+	function getHelp(configuration = new TestConfigurationService(), screenReaderOptimized = false, hidden = false, workspacesEnabled = false): string {
 		const instantiation = store.add(new TestInstantiationService());
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		instantiation.stub(IConfigurationService, configuration);
-		stubContextKeyService(instantiation, configuration);
+		stubContextKeyService(instantiation, configuration, undefined, undefined, workspacesEnabled);
 		instantiation.stub(IChatEntitlementService, { sentiment: { hidden } });
 		instantiation.stub(IAccessibilityService, { isScreenReaderOptimized: () => screenReaderOptimized });
 		instantiation.stub(ISessionsPartService, new class extends mock<ISessionsPartService>() { }());
@@ -315,7 +316,7 @@ suite('SessionsChatAccessibilityHelp', () => {
 		}, { environmentPicker: true, harnessPicker: true });
 	});
 
-	function stubContextKeyService(instantiationService: TestInstantiationService, configuration: TestConfigurationService, promoteNewChatAction = SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, sideChatsInSidePane = false): void {
+	function stubContextKeyService(instantiationService: TestInstantiationService, configuration: TestConfigurationService, promoteNewChatAction = SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, sideChatsInSidePane = false, workspacesEnabled = false): void {
 		instantiationService.stub(IChatViewFactory, { newSessionInput: worktreeSuggestionInputPresentation, newSessionPresentation: defaultNewSessionPresentation });
 		instantiationService.stub(ITelemetryService, new TestExperimentTriggerTelemetryService());
 		instantiationService.stub(IAccessibilityService, { isScreenReaderOptimized: () => false });
@@ -324,6 +325,9 @@ suite('SessionsChatAccessibilityHelp', () => {
 		const contextKeyService = store.add(new ContextKeyService(configuration));
 		SessionsListPromoteNewChatActionContext.bindTo(contextKeyService).set(promoteNewChatAction);
 		ChatContextKeys.sideChatsInSidePane.bindTo(contextKeyService).set(sideChatsInSidePane);
+		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+		SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(true);
+		SessionWorkspacesEnabledContext.bindTo(contextKeyService).set(workspacesEnabled);
 		instantiationService.stub(IContextKeyService, contextKeyService);
 	}
 
@@ -473,6 +477,25 @@ suite('SessionsChatAccessibilityHelp', () => {
 		assert.deepStrictEqual(results, [false, false, true].map(hasOptOutHelp => ({
 			hasOptOutHelp,
 			triggers: [`config.${WORKSPACE_OPT_OUT_SETTING}`],
+		})));
+	});
+
+	test('describes adding folders, and workspaces only while they are enabled', () => {
+		assert.deepStrictEqual([false, true].map(workspacesEnabled => {
+			const help = getHelp(undefined, undefined, undefined, workspacesEnabled);
+			return {
+				addFolders: help.includes('choose Folder... to add folders'),
+				defaultFolder: help.includes('The first folder is the default folder, where the session runs.'),
+				workspacesGroup: help.includes('the workspace picker lists your workspaces, named sets of folders, under Workspaces'),
+				worktreeForAllFolders: help.includes('the isolation picker also offers New Worktree for All Folders'),
+				newWorkspace: help.includes('choose New Workspace...'),
+			};
+		}), [false, true].map(workspacesEnabled => ({
+			addFolders: !isWeb,
+			defaultFolder: !isWeb,
+			workspacesGroup: !isWeb && workspacesEnabled,
+			worktreeForAllFolders: !isWeb && workspacesEnabled,
+			newWorkspace: workspacesEnabled,
 		})));
 	});
 
