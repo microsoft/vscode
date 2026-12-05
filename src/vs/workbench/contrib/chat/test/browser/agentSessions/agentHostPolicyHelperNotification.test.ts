@@ -328,6 +328,37 @@ suite('AgentHostPolicyHelperNotification', () => {
 			afterPendingError: undefined,
 		});
 	});
+
+	test('ignores a stale IPC rejection after same-revision reconnect succeeds', async () => {
+		const staleFetch = new DeferredPromise<IPolicyHelperState | undefined>();
+		const agentHostService = new TestAgentHostService();
+		agentHostService.nextPromise = staleFetch.p;
+		const { notificationService, subscription } = setup(true, 'rev-1', agentHostService);
+
+		// Subscription errors while the initial fetch is in flight, then reconnects with the same revision.
+		subscription.setError(new Error('disconnected'));
+		agentHostService.result = { failure: { level: 'error' }, diagnostics: [] };
+		subscription.setValue(createState('rev-1', 'Reconnected'));
+
+		// Wait only for the replacement fetch to settle and render.
+		await Promise.resolve();
+		await Promise.resolve();
+		const afterReconnect = snapshot(notificationService);
+
+		// The earlier overlapping fetch now rejects; it must not delete the recovered notice.
+		staleFetch.error(new Error('stale ipc failure'));
+		await agentHostService.settled();
+
+		assert.deepStrictEqual({
+			afterReconnectSeverity: afterReconnect?.severity,
+			afterStaleRejectSeverity: snapshot(notificationService)?.severity,
+			fetchCount: agentHostService.calls.length,
+		}, {
+			afterReconnectSeverity: ChatInputNotificationSeverity.Error,
+			afterStaleRejectSeverity: ChatInputNotificationSeverity.Error,
+			fetchCount: 2,
+		});
+	});
 });
 
 class TestAgentHostService {

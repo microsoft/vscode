@@ -28,6 +28,7 @@ interface ITrackedSession {
 	readonly store: DisposableStore;
 	provider: string | undefined;
 	revision: string | undefined;
+	requestGeneration: number;
 	fetchingRevision: string | undefined;
 	fetchedRevision: string | undefined;
 	state: IPolicyHelperState;
@@ -63,6 +64,8 @@ export class AgentHostPolicyHelperNotification extends Disposable {
 		const trackers = [...this._trackers.values()].flat();
 		this._trackers.clear();
 		for (const tracker of trackers) {
+			tracker.requestGeneration++;
+			tracker.fetchingRevision = undefined;
 			this._notificationService.deleteNotification(this._notificationId(tracker.sessionResource));
 			tracker.store.dispose();
 		}
@@ -82,6 +85,7 @@ export class AgentHostPolicyHelperNotification extends Disposable {
 			store,
 			provider: undefined,
 			revision: undefined,
+			requestGeneration: 0,
 			fetchingRevision: undefined,
 			fetchedRevision: undefined,
 			state: { diagnostics: [] },
@@ -106,6 +110,7 @@ export class AgentHostPolicyHelperNotification extends Disposable {
 				}
 				return;
 			}
+			tracker.requestGeneration++;
 			tracker.revision = revision;
 			tracker.fetchingRevision = undefined;
 			tracker.fetchedRevision = undefined;
@@ -127,6 +132,8 @@ export class AgentHostPolicyHelperNotification extends Disposable {
 			this._syncTracker(tracker);
 		}
 		store.add(toDisposable(() => {
+			tracker.requestGeneration++;
+			tracker.fetchingRevision = undefined;
 			const current = this._trackers.get(key);
 			if (!current) {
 				return;
@@ -163,6 +170,7 @@ export class AgentHostPolicyHelperNotification extends Disposable {
 		for (const trackers of this._trackers.values()) {
 			if (!enabled) {
 				for (const tracker of trackers) {
+					tracker.requestGeneration++;
 					tracker.fetchingRevision = undefined;
 					tracker.fetchedRevision = undefined;
 					tracker.state = { diagnostics: [] };
@@ -201,6 +209,7 @@ export class AgentHostPolicyHelperNotification extends Disposable {
 	}
 
 	private async _fetchState(tracker: ITrackedSession, provider: string, revision: string): Promise<void> {
+		const generation = ++tracker.requestGeneration;
 		tracker.fetchingRevision = revision;
 		let result: unknown;
 		let succeeded = false;
@@ -209,14 +218,11 @@ export class AgentHostPolicyHelperNotification extends Disposable {
 			succeeded = true;
 		} catch {
 			result = undefined;
-		} finally {
-			if (tracker.fetchingRevision === revision) {
-				tracker.fetchingRevision = undefined;
-			}
 		}
-		if (tracker.store.isDisposed || tracker.revision !== revision || !this._isEnabled()) {
+		if (tracker.store.isDisposed || tracker.requestGeneration !== generation || tracker.revision !== revision || !this._isEnabled()) {
 			return;
 		}
+		tracker.fetchingRevision = undefined;
 		if (!succeeded) {
 			if (this._isActiveTracker(tracker.sessionResource.toString(), tracker)) {
 				tracker.renderedRevision = undefined;
