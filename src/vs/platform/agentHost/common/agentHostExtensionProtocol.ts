@@ -41,9 +41,11 @@ import type { ArtifactIntegrationRequest, ArtifactIntegrationResponse, ArtifactI
 import type { ArtifactIntegrationDescriptor } from '../../artifactIntegrations/common/artifactIntegration.js';
 import { AgentHostCopilotExtensionsCapabilityMetaKey } from './meta/agentHostCopilotExtensionsMeta.js';
 import type { IAgentHostCustomizationManagementCommandMap } from './agentHostCustomizationManagement.js';
+import type { IAgentHostCatalogManagementCommandMap } from './agentHostCatalogManagement.js';
 import { AgentHostPluginManagementCapability } from './meta/agentHostCustomizationManagementMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
+import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
 export { StageCreateSessionImportChunkExtensionMethod, stageCreateSessionImportChunkParamsValidator, supportsAgentHostCreateSessionImport };
@@ -118,6 +120,7 @@ export const devContainerConnectFailureValidator = vObj({
 	stage: vEnum('readConfig', 'prepare', 'mount', 'up', 'link', 'userCommands', 'agentHostStart', 'connect', 'timeout', 'host'),
 	// Unknown causes from newer hosts are reported as `other` rather than dropping the stage.
 	cause: vOptionalProp(vString()),
+	configCause: vOptionalProp(vString()),
 	engineErrorCode: vOptionalProp(vString()),
 });
 export const devContainerConnectResultValidator = vObj({
@@ -140,10 +143,22 @@ export const ReadAgentHostDebugLogsChunkExtensionMethod = 'vscode/readAgentHostD
 export const SetAgentHostDetachedWorktreeArchivedExtensionMethod = 'vscode/setAgentHostDetachedWorktreeArchived';
 export const RequestAgentHostWorkspaceTrustExtensionMethod = 'vscode/requestWorkspaceTrust';
 export const RequestAgentHostMcpAuthenticationExtensionMethod = 'vscode/requestMcpAuthentication';
+/**
+ * Host → client: the folders on this host the client recently used, most recent first, as absolute `file:` URIs in
+ * host space. Sent only to clients advertising `vscode.recentFolders`.
+ */
+export const ListClientRecentFoldersExtensionMethod = 'vscode/listRecentFolders';
+export const listClientRecentFoldersResultValidator = vObj({ folders: vArray(vString()) });
 export const RemoveSessionArtifactExtensionMethod = 'vscode/removeSessionArtifact';
 export const StopBackgroundWorkExtensionMethod = 'vscode/stopBackgroundWork';
 export const DetachSessionsFromWorkspaceExtensionMethod = 'vscode/detachSessionsFromWorkspace';
 export const AnswerShellAuthenticationExtensionMethod = 'vscode/answerShellAuthentication';
+/**
+ * Asks a decision model one-off questions with the host's Copilot account (see `agentDecisions.ts`). Advertised by
+ * {@link AgentHostDecisionsCapabilityMetaKey} to direct clients of a host whose agent supports decisions.
+ */
+export const AskDecisionsExtensionMethod = 'vscode/askDecisions';
+export const AgentHostDecisionsCapabilityMetaKey = 'vscode.askDecisions';
 export const MeasureWorktreeDiskUsageExtensionMethod = 'vscode/measureWorktreeDiskUsage';
 export const CancelWorktreeDiskUsageExtensionMethod = 'vscode/cancelWorktreeDiskUsage';
 export const measureWorktreeDiskUsageParamsValidator = vObj({ uri: vString(), requestId: vString(), session: vOptionalProp(vString()) });
@@ -247,6 +262,8 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostAutomationHistoryDeletionStateCapabilityMetaKey]?: true;
 	/** Present when scheduled chats can target an existing chat. */
 	readonly [AgentHostScheduledChatExistingConversationCapabilityMetaKey]?: true;
+	/** Present when this direct client may ask the host's decision model with {@link AskDecisionsExtensionMethod}. */
+	readonly [AgentHostDecisionsCapabilityMetaKey]?: true;
 }
 
 /** Standard AHP initialize response with typed VS Code-specific capability metadata. */
@@ -298,6 +315,12 @@ export function supportsAgentHostDetachedWorktrees(result: IAgentHostExtensionIn
 export function supportsAgentHostCreateChatWorkspace(result: IAgentHostExtensionInitializeResult | undefined): boolean {
 	const meta = result?._meta;
 	return meta?.[AgentHostCreateChatWorkspaceCapabilityMetaKey] === true;
+}
+
+/** Whether the host answers {@link AskDecisionsExtensionMethod} for this connection. */
+export function supportsAgentHostDecisions(result: IAgentHostExtensionInitializeResult | undefined): boolean {
+	const meta = result?._meta;
+	return meta?.[AgentHostDecisionsCapabilityMetaKey] === true;
 }
 
 export const collectAgentHostDebugLogsParamsValidator = vObj({
@@ -401,7 +424,7 @@ export interface IAgentHostGitHubEnvironmentRegistration {
 	readonly name: string;
 }
 
-export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationManagementCommandMap {
+export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationManagementCommandMap, IAgentHostCatalogManagementCommandMap {
 	[ListManagedWorktreesExtensionMethod]: {
 		params: ValidatorType<typeof listManagedWorktreesParamsValidator>;
 		result: IAgentHostManagedWorktree[];
@@ -490,6 +513,12 @@ export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationMa
 		params: ValidatorType<typeof answerShellAuthenticationParamsValidator>;
 		/** `delivered` is false when the prompt had already ended, for example because its command finished. */
 		result: { delivered: boolean };
+	};
+	[AskDecisionsExtensionMethod]: {
+		/** Validated with `agentDecisionsRequestValidator`. */
+		params: IAgentDecisionsRequest;
+		/** Rejects with the runtime's typed failure in the error's `data.kind`; see `agentDecisionErrorData`. */
+		result: IAgentDecisionsResult;
 	};
 	'shutdown': { params: undefined; result: void };
 	'getNetworkDiagnosticsInfo': { params: undefined; result: IAgentHostNetworkDiagnosticsInfo };
@@ -589,6 +618,7 @@ export interface IAgentHostExtensionServerCommandMap {
 		params: IAgentHostMcpAuthenticationRequest;
 		result: { authenticated: boolean };
 	};
+	[ListClientRecentFoldersExtensionMethod]: { params: Record<string, never>; result: ValidatorType<typeof listClientRecentFoldersResultValidator> };
 	[DescribeClientForwardingExtensionMethod]: { params: Record<string, never>; result: ValidatorType<typeof describeClientForwardingResultValidator> };
 	[OpenClientForwardingExtensionMethod]: { params: ValidatorType<typeof openClientForwardingParamsValidator>; result: Record<string, never> };
 	[ClientGitCredentialExtensionMethod]: { params: ValidatorType<typeof clientGitCredentialParamsValidator>; result: ValidatorType<typeof clientGitCredentialResultValidator> };

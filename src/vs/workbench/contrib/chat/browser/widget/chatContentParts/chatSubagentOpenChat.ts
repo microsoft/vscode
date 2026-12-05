@@ -36,13 +36,13 @@ import { INotificationService } from '../../../../../../platform/notification/co
 import { observableConfigValue } from '../../../../../../platform/observable/common/platformObservableUtils.js';
 import { Link } from '../../../../../../platform/opener/browser/link.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../common/contributions.js';
-import { SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
+import { ACTIVE_GROUP, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { formatElapsedTime } from '../../../common/chatProgressFormatting.js';
 import { formatCopilotCreditsLabel } from '../../../common/chatService/chatService.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatConfiguration } from '../../../common/constants.js';
 import { AUTO_RAW_MODEL_ID, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../common/languageModels.js';
-import { IChatWidgetService } from '../../chat.js';
+import { IChatWidgetService, isIChatViewViewContext } from '../../chat.js';
 import { getChatMarkdownRenderOptions } from '../chatContentMarkdownRenderer.js';
 import { getModelConfigDisplayValues, getModelConfigProperty, getModelConfigValueLabel, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT } from '../input/modelPicker/modelPickerModelConfig.js';
 import { getModelProviderLogo } from '../input/modelPicker/modelProviderIcons.js';
@@ -59,6 +59,8 @@ export interface IOpenSubagentChatContext {
 	readonly title?: string;
 	/** The chat keeps the title it has, where `title` only labels the pill. */
 	readonly keepChatTitle?: boolean;
+	/** The request of the chat to show, when the pill is about one of them and not the chat as a whole. */
+	readonly revealRequestId?: string;
 	readonly agentType?: string;
 	/** The pill's icon, when what opens the chat has one of its own. */
 	readonly icon?: ThemeIcon;
@@ -282,12 +284,25 @@ function createEditorOpenSubagentAction(action: IAction, chatWidgetService: ICha
 			notificationService.error(localize('chat.subagent.openChat.invalidResource', "The subagent chat could not be opened."));
 			return;
 		}
-		await chatWidgetService.openSession(resource, SIDE_GROUP, {
-			pinned: true,
-			revealIfOpened: true,
-			title: context.title && !context.keepChatTitle ? { preferred: context.title } : undefined,
-		});
+		await openSubagentChatEditor(chatWidgetService, context, resource);
 	});
+}
+
+/**
+ * Opens a subagent chat as an editor. A chat that is itself in an editor gets it beside it, so both stay in
+ * view. A chat in a view gets it in the active group, as a view opens any editor, unless the context asks for
+ * the side: beside the active group would add a group for every chat, next to an empty one when no editor was open.
+ */
+async function openSubagentChatEditor(chatWidgetService: IChatWidgetService, context: IOpenSubagentChatContext, resource: URI): Promise<void> {
+	const parent = context.parentSessionResource ? chatWidgetService.getWidgetBySessionResource(URI.parse(context.parentSessionResource)) : undefined;
+	const widget = await chatWidgetService.openSession(resource, !context.toSide && parent && isIChatViewViewContext(parent.viewContext) ? ACTIVE_GROUP : SIDE_GROUP, {
+		pinned: true,
+		revealIfOpened: true,
+		title: context.title && !context.keepChatTitle ? { preferred: context.title } : undefined,
+	});
+	if (widget && context.revealRequestId) {
+		chatWidgetService.revealRequest(widget.viewModel?.sessionResource ?? resource, context.revealRequestId);
+	}
 }
 
 class OpenSubagentChatAction extends Action2 {
@@ -316,11 +331,7 @@ class OpenSubagentChatAction extends Action2 {
 			notificationService.error(localize('chat.subagent.openChat.invalidResource', "The subagent chat could not be opened."));
 			return;
 		}
-		await chatWidgetService.openSession(resource, SIDE_GROUP, {
-			pinned: true,
-			revealIfOpened: true,
-			title: context.title && !context.keepChatTitle ? { preferred: context.title } : undefined,
-		});
+		await openSubagentChatEditor(chatWidgetService, context, resource);
 	}
 }
 registerAction2(OpenSubagentChatAction);
@@ -851,7 +862,7 @@ export class OpenSubagentChatActionViewItem extends BaseActionViewItem {
 				link.link = {
 					...descriptor,
 					title: link.enabled
-						? localize('chat.subagent.openNestedChat', "Open subagent chat to the side: {0}", subagent.title)
+						? localize('chat.subagent.openNestedChat', "Open subagent chat: {0}", subagent.title)
 						: localize('chat.subagent.openChat.unavailable', "Subagent chat is not available yet."),
 				};
 			};

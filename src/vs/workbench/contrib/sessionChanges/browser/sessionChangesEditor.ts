@@ -595,7 +595,7 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 
 		// Create Pull Request (and related) actions render on the right of the header row.
 		const operations = this.hostLayoutService.editorsBindSessionContext ? append(right, $('.session-changes-editor-header-operations')) : right;
-		store.add(instantiationService.createInstance(ChangesActionsBar, operations, this._scope, new Set<string>()));
+		store.add(instantiationService.createInstance(ChangesActionsBar, operations, this._scope, new Set<string>(), undefined));
 
 		// Where no editor part offers them, the diff actions of the header row of the Agents window follow, with its More Actions.
 		if (this.hostLayoutService.editorsBindSessionContext) {

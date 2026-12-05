@@ -669,7 +669,7 @@ export class AgentHostSandboxNotification extends Disposable {
 				actions.push({
 					kind: ChatInputNotificationActionKind.Command,
 					label: localize('agentHost.disableSandboxing', "Disable Sandboxing"),
-					tooltip: localize('agentHost.disableSandboxingDetail', "Disable sandboxing for this session and in settings. Terminal commands may run without sandbox restrictions. Organization policy still applies."),
+					tooltip: localize('agentHost.disableSandboxingDetail', "Disable sandboxing for this session and in settings. Commands and tools may run without sandbox restrictions. Organization policy still applies."),
 					commandId: this._disableCommandId,
 					primary: false,
 					filled: true,

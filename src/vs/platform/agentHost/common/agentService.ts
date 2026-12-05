@@ -26,6 +26,7 @@ import type { IRemoteWatchHandle } from './agentHostFileSystemProvider.js';
 import type { IAgentHostResourceUriMapper } from './agentHostUri.js';
 import type { AgentHostClientType } from './agentHostClientInfo.js';
 import type { IAgentHostAuthenticationScope, IAgentHostCredentialSource } from './agentHostCredentials.js';
+import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 import type { AgentHostClientConnectionKind, IAgentHostClientTelemetryContext, IAgentHostSessionSubscribeTelemetryContext } from './agentHostTelemetry.js';
 import type { IAgentHostTcpConnection } from './agentHostTcpConnection.js';
 import type { IAgentHostFirstResponseDiagnostic } from './otel/agentHostTiming.js';
@@ -74,6 +75,8 @@ export {
 } from './agent.js';
 
 // IPC contract between clients and the agent host process.
+import type { IAgentHostCustomizationManagementService } from './agentHostCustomizationManagement.js';
+import type { IAgentHostCatalogManagementService } from './agentHostCatalogManagement.js';
 
 export const enum AgentHostIpcChannels {
 	/** Channel for the agent host service on the main-process side */
@@ -885,6 +888,12 @@ export interface IConnectionTrackerService {
 	/** Fires when a protocol client registers or unregisters this host as a GitHub environment. */
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
 
+	/** Fires with {@link getRemoteDeviceCount} when it changes. */
+	readonly onDidChangeRemoteDeviceCount: Event<number>;
+
+	/** See {@link IAgentHostManagementService.getRemoteDeviceCount}. */
+	getRemoteDeviceCount(): Promise<number>;
+
 	/** Resolves after the WebSocket listener configured at process startup is bound. */
 	waitForConfiguredWebSocketServer(): Promise<void>;
 
@@ -967,6 +976,14 @@ export interface IAgentHostManagementService {
 	sealMissionControlCredential(request: IMissionControlCredentialSealingRequest): Promise<string>;
 	getMissionControlEnvironmentId(): Promise<string | undefined>;
 	getMissionControlEnvironmentName(): Promise<string | undefined>;
+	/** Fires with {@link getRemoteDeviceCount} when it changes. */
+	readonly onDidChangeRemoteDeviceCount: Event<number>;
+	/**
+	 * The number of other devices connected through a GitHub environment or a Dev Tunnel. Clients that report the same
+	 * machine count once. Clients do not announce leaving a GitHub environment, so one that has gone counts until its
+	 * relay lane times out.
+	 */
+	getRemoteDeviceCount(): Promise<number>;
 
 	/**
 	 * Local-only compatibility path for session fields not yet represented by
@@ -1011,13 +1028,6 @@ export interface IAgentHostManagementService {
 	closeSessionCanvas(session: URI, request: IAgentCanvasCloseRequest, chat: URI): Promise<void>;
 	/** Local-only bridge for retrying the plugins a live chat's managed settings require. */
 	retryManagedPlugins(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentManagedPluginRetryEntry[]>;
-	searchCustomizationMarketplace(provider: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;
-	listCustomizationInstallations(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]>;
-	/** The local window's installation path; records are owned by the management owner for the exact backend session. */
-	prepareCustomizationInstallation(provider: AgentProvider, session: URI, request: IAgentCustomizationInstallationRequest | { readonly installationId: string }): Promise<IAgentCustomizationInstallationPreparation>;
-	applyCustomizationInstallation(provider: AgentProvider, request: IAgentCustomizationInstallationApplyRequest): Promise<IAgentCustomizationInstallationApplyResult | undefined>;
-	recoverCustomizationInstallations(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]>;
-	addMcpServerConfiguration(provider: AgentProvider, name: string, config: IMcpServerConfiguration): Promise<void>;
 	/**
 	 * Local-only bridge for the owning client process to report whether the
 	 * machine is fully awake, rather than asleep or in a background maintenance wake.
@@ -1129,6 +1139,12 @@ export interface IAgentService {
 	detachSessionsFromWorkspace?(workspaceFiles: readonly URI[]): Promise<readonly URI[]>;
 	/** Answers a chat's pending shell authentication prompt; `undefined` cancels it. Resolves false when it had already ended. */
 	answerShellAuthentication?(chat: URI, requestId: string, answer: string | undefined): Promise<boolean>;
+	/**
+	 * Asks the Copilot agent's decision model for a client, with `credentials` or else the host's account. Rejects with
+	 * an `AgentDecisionsUnavailableError` of kind `notEnabled` while client decisions are off or no enabled agent
+	 * supports decisions.
+	 */
+	askDecisions?(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult>;
 	manageHostSandboxCertificate?(provider: AgentProvider, operation: AgentSandboxCertificateOperation): Promise<void>;
 	checkSandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsReport>;
 	verifySandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsVerification>;
@@ -1452,7 +1468,7 @@ export type IAgentImportSessionOptions = Pick<IAgentImportChatOptions, 'takeOver
  * Implementations wrap an {@link IAgentService} and layer subscription
  * management and optimistic write-ahead on top.
  */
-export interface IAgentConnection {
+export interface IAgentConnection extends Partial<IAgentHostCustomizationManagementService>, Partial<IAgentHostCatalogManagementService> {
 	readonly onDidReceiveOtlpLogs?: Event<OtlpExportLogsParams>;
 	subscribeStateless?(resource: URI): Promise<void>;
 	unsubscribe?(resource: URI): void;
@@ -1555,6 +1571,8 @@ export interface IAgentConnection {
 	reportUserInteraction?(timing: IChatUserInteractionTiming): Promise<void>;
 	/** Registers a connection-scoped handler that supplies MCP authentication without prompting. */
 	registerMcpAuthenticationHandler?(handler: (request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>): IDisposable;
+	/** Registers a source of the folders this client recently used on this connection's host, in client space. */
+	registerRecentFoldersProvider?(provider: () => readonly URI[]): IDisposable;
 	authenticate(params: AuthenticateParams): Promise<AuthenticateResult>;
 	listSessions(): Promise<IAgentSessionMetadata[]>;
 	createSession(config?: IAgentCreateSessionConfig): Promise<URI>;
@@ -1592,6 +1610,12 @@ export interface IAgentConnection {
 	detachSessionsFromWorkspace?(workspaceFiles: readonly URI[]): Promise<readonly URI[]>;
 	/** Only for shell authentication prompts. `undefined` cancels the prompt. Resolves false when it had already ended. */
 	answerShellAuthentication?(chat: URI, requestId: string, answer: string | undefined): Promise<boolean>;
+	/**
+	 * Asks the host's decision model one-off questions. Rejects without a request with an
+	 * `AgentDecisionsUnavailableError` of kind `notEnabled` when the host doesn't advertise decisions to this connection,
+	 * and otherwise with the host's typed failure (see `agentDecisionErrorData`).
+	 */
+	askDecisions?(request: IAgentDecisionsRequest, token: CancellationToken): Promise<IAgentDecisionsResult>;
 	/** Whether this connection can install through trusted local management or an advertised remote capability. */
 	readonly sandboxCertificateInstallationSupported?: IObservable<boolean>;
 	/** Requires installation support and explicit user consent. The advertised chat identity must not be URI-normalized. */
@@ -1762,6 +1786,11 @@ export interface IAgentHostService extends IAgentConnection {
 	sealMissionControlCredential?(request: IMissionControlCredentialSealingRequest): Promise<string>;
 	getMissionControlEnvironmentId?(): Promise<string | undefined>;
 	getMissionControlEnvironmentName?(): Promise<string | undefined>;
+	/**
+	 * The number of other devices connected to this computer through Remote Connections, `0` while the Agent Host is
+	 * not connected. Available only through the local native Agent Host management connection.
+	 */
+	readonly remoteDeviceCount?: IObservable<number>;
 	/**
 	 * Whether {@link createSession} can seed `importConversation` history
 	 * (supported by the local management connection and by AHP connections that

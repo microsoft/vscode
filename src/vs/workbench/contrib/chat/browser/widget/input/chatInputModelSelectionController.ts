@@ -281,10 +281,15 @@ export class ChatInputModelSelectionController extends Disposable {
 		if (!defaultModel) {
 			return;
 		}
+		// `chat.defaultModel` claims new conversations only. On a conversation with history, a default
+		// shown in place of the model the conversation is meant to run on stands in for it, so that
+		// model is reclaimed. A model the default had already replaced is not.
+		const replaced = this._currentModel.get();
+		const standsIn = !this._runtime.isEmpty() && !!replaced && this._intendedModel?.modelId === replaced.identifier;
 		// A pending request keeps its reason: this default is only standing in until its model lands.
 		const reason = this.hasPendingProgrammaticSelection()
 			? this._selectionReason
-			: (configuredModel ? ModelSelectionReason.ConfiguredDefault : ModelSelectionReason.FirstAvailable);
+			: (configuredModel && !standsIn ? ModelSelectionReason.ConfiguredDefault : ModelSelectionReason.FirstAvailable);
 		this._applyModel(defaultModel, reason);
 	}
 
