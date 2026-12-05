@@ -24,18 +24,18 @@ function isManagedSettingInBlock(key: string, block: string): boolean {
 }
 
 /**
- * The harness permission controls and informational organization communication do not contribute
- * general presence-based governance.
+ * Model defaults, harness permissions, and informational organization communication do not
+ * contribute general presence-based governance.
  */
 export function isManagedSettingGovernanceActive(key: string): boolean {
-	return !HARNESS_PERMISSION_KEYS.some(control => isManagedSettingInBlock(key, control)) && !isManagedSettingInBlock(key, communicationBlockKey);
+	return !MODEL_DEFAULT_KEYS.includes(key) && !HARNESS_PERMISSION_KEYS.some(control => isManagedSettingInBlock(key, control)) && !isManagedSettingInBlock(key, communicationBlockKey);
 }
 
-/** Detect raw governance without counting the harness permission controls or their containing object. */
+/** Detect raw governance without counting model defaults, harness permissions, or their containing objects. */
 export function hasRawManagedSettings(data: RawManagedSettingsData | undefined): boolean {
 	return data !== undefined && Object.entries(data).some(([key, value]) => {
-		if (key === vscodeBlockKey && isManagedSettingsObject(value) && HARNESS_PERMISSION_KEYS.some(control => Object.hasOwn(value, control.slice(vscodeBlockKey.length + 1)))) {
-			return Object.keys(value).some(key => isManagedSettingGovernanceActive(`${vscodeBlockKey}.${key}`));
+		if ((key === vscodeBlockKey || key === 'permissions') && isManagedSettingsObject(value)) {
+			return isEmptyObject(value) || Object.keys(value).some(child => isManagedSettingGovernanceActive(`${key}.${child}`));
 		}
 		return isManagedSettingGovernanceActive(key);
 	});
@@ -270,6 +270,8 @@ export const COPILOT_MODEL_KEY = 'permissions.model';
  * `model`). Supersedes the legacy nested {@link COPILOT_MODEL_KEY} when both are present.
  */
 export const COPILOT_TOP_LEVEL_MODEL_KEY = 'model';
+
+const MODEL_DEFAULT_KEYS: readonly string[] = [COPILOT_TOP_LEVEL_MODEL_KEY, COPILOT_MODEL_KEY, COPILOT_FUSION_TIER_KEY];
 
 /**
  * Enterprise OTel managed-settings keys. These are the scalar leaves of the canonical
