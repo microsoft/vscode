@@ -1081,7 +1081,7 @@ export const platformRootSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.mcpToolRoutingEnabled.title', "MCP Tool Routing"),
 		description: localize('agentHost.config.mcpToolRoutingEnabled.description', "Whether Copilot agent sessions use cached MCP tool metadata for routing."),
-		default: false,
+		default: true,
 	}),
 	[AgentHostMcpGalleryServiceUrlConfigKey]: schemaProperty<string>({
 		type: 'string',
