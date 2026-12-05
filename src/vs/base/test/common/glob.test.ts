@@ -1232,6 +1232,111 @@ suite('Glob', () => {
 		assertGlobMatch('some/*/Random/*/Path.FILE', 'some/very/random/unusual/path.file', true);
 	});
 
+	test('literal patterns without glob metacharacters', () => {
+		const longLiteral = '/users/userx/' + 'segment/'.repeat(5000) + 'file (1).go';
+		assert.deepStrictEqual({
+			absPosix: glob.match('/users/userx/my app (1)/file.go', '/users/userx/my app (1)/file.go'),
+			absBackslash: glob.match('/users/userx/my app (1)/file.go', '\\users\\userx\\my app (1)\\file.go'),
+			absMismatch: glob.match('/users/userx/my app (1)/file.go', '/users/userx/my app (1)/other.go'),
+			trailingSlash: glob.match('/users/userx/dir/', '/users/userx/dir'),
+			doubleTrailingSlash: glob.match('a//', 'a\\'),
+			rootSlashEmpty: glob.match('/', ''),
+			rootSlashSelf: glob.match('/', '/'),
+			backslashLiteral: glob.match('a\\b', 'a\\b'),
+			backslashNoSlash: glob.match('a\\b', 'a/b'),
+			ignoreCaseAscii: glob.match('/Users/UserX/File (1).GO', '/users/userx/file (1).go', { ignoreCase: true }),
+			caseSensitiveAscii: glob.match('/Users/UserX/File (1).GO', '/users/userx/file (1).go', { ignoreCase: false }),
+			ignoreCaseUnicode: glob.match('/Users/CAFÉ/File.go', '\\users\\café\\file.go', { ignoreCase: true }),
+			longLiteralSelf: glob.match(longLiteral, longLiteral),
+			longLiteralOther: glob.match(longLiteral, '/users/userx/some/file.go'),
+		}, {
+			absPosix: true,
+			absBackslash: true,
+			absMismatch: false,
+			trailingSlash: true,
+			doubleTrailingSlash: true,
+			rootSlashEmpty: true,
+			rootSlashSelf: false,
+			backslashLiteral: true,
+			backslashNoSlash: false,
+			ignoreCaseAscii: true,
+			caseSensitiveAscii: false,
+			ignoreCaseUnicode: true,
+			longLiteralSelf: true,
+			longLiteralOther: false,
+		});
+	});
+
+	test('oversized wildcard patterns fail safe without throwing', () => {
+		// Pattern exceeds MAX_REGEX_LENGTH directly
+		const longWildcard = 'a/'.repeat(5000) + '*.go';
+		const parsedLong = glob.parse(longWildcard);
+
+		// Pattern is under MAX_REGEX_LENGTH (~3.6 KB) but expands past it (~11 KB) because each '/' becomes '[/\\]'
+		const expandedWildcard = 'a/'.repeat(1800) + '*.go';
+		const parsedExpanded = glob.parse(expandedWildcard);
+
+		// Brace expansion pushing compiled regex over limit
+		const longBraces = '{' + Array.from({ length: 1000 }, (_, i) => `pkg${i}/file`).join(',') + '}';
+		const parsedBraces = glob.parse(longBraces);
+
+		// Relative pattern with oversized wildcard
+		const parsedRelative = glob.parse({ base: '/workspace', pattern: longWildcard });
+
+		// Exclude exception with oversized wildcard segment
+		const oversizedException = glob.parseExcludeExpression({ '**/*': true, ['!' + 'a'.repeat(9000) + '*']: true });
+
+		// Valid wildcard pattern well within limit still works
+		const validWildcard = 'a/'.repeat(20) + '*.go';
+
+		assert.deepStrictEqual({
+			longEmpty: glob.isEmptyPattern(parsedLong),
+			longMatches: parsedLong('a/'.repeat(5000) + 'main.go'),
+			expandedEmpty: glob.isEmptyPattern(parsedExpanded),
+			expandedMatches: parsedExpanded('a/'.repeat(1800) + 'main.go'),
+			bracesEmpty: glob.isEmptyPattern(parsedBraces),
+			bracesMatches: parsedBraces('pkg0/file'),
+			relativeEmpty: glob.isEmptyPattern(parsedRelative),
+			relativeMatches: parsedRelative('/workspace/' + 'a/'.repeat(5000) + 'main.go'),
+			exceptionBeneath: oversizedException.couldExceptionMatchBeneath('a'),
+			validMatches: glob.match(validWildcard, 'a/'.repeat(20) + 'main.go'),
+		}, {
+			longEmpty: true,
+			longMatches: false,
+			expandedEmpty: true,
+			expandedMatches: false,
+			bracesEmpty: true,
+			bracesMatches: false,
+			relativeEmpty: true,
+			relativeMatches: false,
+			exceptionBeneath: false,
+			validMatches: true,
+		});
+	});
+
+	test('consecutive stars in a segment collapse without backtracking', () => {
+		const manyStars = 'a' + '*'.repeat(25) + 'z';
+		assert.deepStrictEqual({
+			matchesExact: glob.match(manyStars, 'az'),
+			matchesMiddle: glob.match(manyStars, 'a_middle_z'),
+			doesNotCrossSlash: glob.match(manyStars, 'a/z'),
+			mismatchFast: glob.match(manyStars, 'a'.repeat(40)),
+			starQuestion: glob.match('a*?b', 'ab'),
+			starQuestionMatch: glob.match('a*?b', 'axb'),
+			starBracketsStar: glob.match('a*[*]*', 'a1*2'),
+			starBracketsNoStar: glob.match('a*[*]*', 'a12'),
+		}, {
+			matchesExact: true,
+			matchesMiddle: true,
+			doesNotCrossSlash: false,
+			mismatchFast: false,
+			starQuestion: false,
+			starQuestionMatch: true,
+			starBracketsStar: true,
+			starBracketsNoStar: false,
+		});
+	});
+
 	suite('exclude exceptions', () => {
 
 		function excluded(expression: glob.IExpression, paths: string[], options?: glob.IGlobOptions): Record<string, boolean> {

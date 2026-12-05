@@ -10,7 +10,7 @@ import { isEqualOrParent } from './extpath.js';
 import { LRUCache } from './map.js';
 import { basename, extname, isAbsolute, posix, sep } from './path.js';
 import { isLinux } from './platform.js';
-import { endsWithIgnoreCase, equalsIgnoreCase, escapeRegExpCharacters, ltrim, rtrim } from './strings.js';
+import { endsWithIgnoreCase, equalsIgnoreCase, escapeRegExpCharacters, isLowerAsciiLetter, ltrim, rtrim } from './strings.js';
 
 export interface IRelativePattern {
 
@@ -47,6 +47,8 @@ export const GLOB_SPLIT = '/';
 const PATH_REGEX = '[/\\\\]';		// any slash or backslash
 const NO_PATH_REGEX = '[^/\\\\]';	// any non-slash and non-backslash
 const ALL_FORWARD_SLASHES = /\//g;
+const GLOB_METACHARACTERS = /[*?{}[\]]/;
+const MAX_REGEX_LENGTH = 8192;
 
 function starsToRegExp(starCount: number, isLastPattern?: boolean): string {
 	switch (starCount) {
@@ -109,7 +111,7 @@ export function splitGlobAware(pattern: string, splitChar: string): string[] {
 	return segments;
 }
 
-function parseRegExp(pattern: string): string {
+function parseRegExp(pattern: string, maxLength = MAX_REGEX_LENGTH): string | undefined {
 	if (!pattern) {
 		return '';
 	}
@@ -122,135 +124,172 @@ function parseRegExp(pattern: string): string {
 	// Special case where we only have globstars
 	if (segments.every(segment => segment === GLOBSTAR)) {
 		regEx = '.*';
+		return regEx.length <= maxLength ? regEx : undefined;
 	}
 
 	// Build regex over segments
-	else {
-		let previousSegmentWasGlobStar = false;
-		segments.forEach((segment, index) => {
+	let previousSegmentWasGlobStar = false;
+	for (let index = 0; index < segments.length; index++) {
+		const segment = segments[index];
 
-			// Treat globstar specially
-			if (segment === GLOBSTAR) {
+		// Treat globstar specially
+		if (segment === GLOBSTAR) {
 
-				// if we have more than one globstar after another, just ignore it
-				if (previousSegmentWasGlobStar) {
-					return;
-				}
-
-				regEx += starsToRegExp(2, index === segments.length - 1);
+			// if we have more than one globstar after another, just ignore it
+			if (previousSegmentWasGlobStar) {
+				continue;
 			}
 
-			// Anything else, not globstar
-			else {
+			regEx += starsToRegExp(2, index === segments.length - 1);
+		}
 
-				// States
-				let inBraces = false;
-				let braceVal = '';
+		// Anything else, not globstar
+		else {
 
-				let inBrackets = false;
-				let bracketVal = '';
+			// States
+			let inBraces = false;
+			let braceVal = '';
 
-				for (const char of segment) {
+			let inBrackets = false;
+			let bracketVal = '';
 
-					// Support brace expansion
-					if (char !== '}' && inBraces) {
-						braceVal += char;
-						continue;
-					}
+			let previousCharWasStar = false;
 
-					// Support brackets
-					if (inBrackets && (char !== ']' || !bracketVal) /* ] is literally only allowed as first character in brackets to match it */) {
-						let res: string;
+			for (const char of segment) {
 
-						// range operator
-						if (char === '-') {
-							res = char;
-						}
-
-						// negation operator (only valid on first index in bracket)
-						else if ((char === '^' || char === '!') && !bracketVal) {
-							res = '^';
-						}
-
-						// glob split matching is not allowed within character ranges
-						// see http://man7.org/linux/man-pages/man7/glob.7.html
-						else if (char === GLOB_SPLIT) {
-							res = '';
-						}
-
-						// anything else gets escaped
-						else {
-							res = escapeRegExpCharacters(char);
-						}
-
-						bracketVal += res;
-						continue;
-					}
-
-					switch (char) {
-						case '{':
-							inBraces = true;
-							continue;
-
-						case '[':
-							inBrackets = true;
-							continue;
-
-						case '}': {
-							const choices = splitGlobAware(braceVal, ',');
-
-							// Converts {foo,bar} => [foo|bar]
-							const braceRegExp = `(?:${choices.map(choice => parseRegExp(choice)).join('|')})`;
-
-							regEx += braceRegExp;
-
-							inBraces = false;
-							braceVal = '';
-
-							break;
-						}
-
-						case ']': {
-							regEx += ('[' + bracketVal + ']');
-
-							inBrackets = false;
-							bracketVal = '';
-
-							break;
-						}
-
-						case '?':
-							regEx += NO_PATH_REGEX; // 1 ? matches any single character except path separator (/ and \)
-							continue;
-
-						case '*':
-							regEx += starsToRegExp(1);
-							continue;
-
-						default:
-							regEx += escapeRegExpCharacters(char);
-					}
+				// Support brace expansion
+				if (char !== '}' && inBraces) {
+					braceVal += char;
+					continue;
 				}
 
-				// Tail: Add the slash we had split on if there is more to
-				// come and the remaining pattern is not a globstar
-				// For example if pattern: some/**/*.js we want the "/" after
-				// some to be included in the RegEx to prevent a folder called
-				// "something" to match as well.
-				if (
-					index < segments.length - 1 &&			// more segments to come after this
-					(
-						segments[index + 1] !== GLOBSTAR ||	// next segment is not **, or...
-						index + 2 < segments.length			// ...next segment is ** but there is more segments after that
-					)
-				) {
-					regEx += PATH_REGEX;
+				// Support brackets
+				if (inBrackets && (char !== ']' || !bracketVal) /* ] is literally only allowed as first character in brackets to match it */) {
+					let res: string;
+
+					// range operator
+					if (char === '-') {
+						res = char;
+					}
+
+					// negation operator (only valid on first index in bracket)
+					else if ((char === '^' || char === '!') && !bracketVal) {
+						res = '^';
+					}
+
+					// glob split matching is not allowed within character ranges
+					// see http://man7.org/linux/man-pages/man7/glob.7.html
+					else if (char === GLOB_SPLIT) {
+						res = '';
+					}
+
+					// anything else gets escaped
+					else {
+						res = escapeRegExpCharacters(char);
+					}
+
+					bracketVal += res;
+					continue;
+				}
+
+				if (char === '*') {
+					if (!previousCharWasStar) {
+						regEx += starsToRegExp(1);
+						previousCharWasStar = true;
+						if (regEx.length > maxLength) {
+							return undefined;
+						}
+					}
+					continue;
+				}
+				previousCharWasStar = false;
+
+				switch (char) {
+					case '{':
+						inBraces = true;
+						continue;
+
+					case '[':
+						inBrackets = true;
+						continue;
+
+					case '}': {
+						const choices = splitGlobAware(braceVal, ',');
+
+						// Converts {foo,bar} => (?:foo|bar)
+						let remaining = maxLength - regEx.length - 4;
+						if (remaining < 0) {
+							return undefined;
+						}
+
+						const braceParts: string[] = [];
+						for (let i = 0; i < choices.length; i++) {
+							if (i > 0) {
+								remaining -= 1;
+								if (remaining < 0) {
+									return undefined;
+								}
+							}
+							const choiceRegExp = parseRegExp(choices[i], remaining);
+							if (choiceRegExp === undefined) {
+								return undefined;
+							}
+							braceParts.push(choiceRegExp);
+							remaining -= choiceRegExp.length;
+						}
+
+						regEx += `(?:${braceParts.join('|')})`;
+
+						inBraces = false;
+						braceVal = '';
+
+						break;
+					}
+
+					case ']': {
+						regEx += ('[' + bracketVal + ']');
+
+						inBrackets = false;
+						bracketVal = '';
+
+						break;
+					}
+
+					case '?':
+						regEx += NO_PATH_REGEX; // 1 ? matches any single character except path separator (/ and \)
+						break;
+
+					default:
+						regEx += escapeRegExpCharacters(char);
+				}
+
+				if (regEx.length > maxLength) {
+					return undefined;
 				}
 			}
 
-			// update globstar state
-			previousSegmentWasGlobStar = (segment === GLOBSTAR);
-		});
+			// Tail: Add the slash we had split on if there is more to
+			// come and the remaining pattern is not a globstar
+			// For example if pattern: some/**/*.js we want the "/" after
+			// some to be included in the RegEx to prevent a folder called
+			// "something" to match as well.
+			if (
+				index < segments.length - 1 &&			// more segments to come after this
+				(
+					segments[index + 1] !== GLOBSTAR ||	// next segment is not **, or...
+					index + 2 < segments.length			// ...next segment is ** but there is more segments after that
+				)
+			) {
+				regEx += PATH_REGEX;
+			}
+		}
+
+		if (regEx.length > maxLength) {
+			return undefined;
+		}
+
+		// update globstar state
+		previousSegmentWasGlobStar = (segment === GLOBSTAR);
 	}
 
 	return regEx;
@@ -359,13 +398,18 @@ function parsePattern(arg1: string | IRelativePattern, options: IGlobOptions, ca
 	};
 
 	// Check cache
-	const patternKey = `${cacheKey === undefined ? `default:${ignoreCase ? pattern.toLowerCase() : pattern}` : `custom:${cacheKey}`}_${!!options.trimForExclusions}_${ignoreCase}`;
-	let parsedPattern = CACHE.get(patternKey);
-	if (parsedPattern) {
-		return wrapRelativePattern(parsedPattern, arg1, internalOptions);
+	const patternKey = pattern.length <= MAX_REGEX_LENGTH
+		? `${cacheKey === undefined ? `default:${ignoreCase ? pattern.toLowerCase() : pattern}` : `custom:${cacheKey}`}_${!!options.trimForExclusions}_${ignoreCase}`
+		: undefined;
+	if (patternKey !== undefined) {
+		const cachedPattern = CACHE.get(patternKey);
+		if (cachedPattern) {
+			return wrapRelativePattern(cachedPattern, arg1, internalOptions);
+		}
 	}
 
 	// Check for Trivials
+	let parsedPattern: ParsedStringPattern;
 	let match: RegExpExecArray | null;
 	if (T1.test(pattern)) {
 		parsedPattern = trivia1(pattern.substring(4), pattern, internalOptions); 			// common pattern: **/*.txt just need endsWith check
@@ -377,6 +421,8 @@ function parsePattern(arg1: string | IRelativePattern, options: IGlobOptions, ca
 		parsedPattern = trivia4and5(match[1].substring(1), pattern, true, internalOptions);
 	} else if (match = T5.exec(trimForExclusions(pattern, internalOptions))) { 				// common pattern: something/else just need equals check
 		parsedPattern = trivia4and5(match[1], pattern, false, internalOptions);
+	} else if (!GLOB_METACHARACTERS.test(pattern)) {
+		parsedPattern = toLiteral(pattern, internalOptions);
 	}
 
 	// Otherwise convert to pattern
@@ -385,13 +431,15 @@ function parsePattern(arg1: string | IRelativePattern, options: IGlobOptions, ca
 	}
 
 	// Cache
-	CACHE.set(patternKey, parsedPattern);
+	if (patternKey !== undefined && parsedPattern !== NULL) {
+		CACHE.set(patternKey, parsedPattern);
+	}
 
 	return wrapRelativePattern(parsedPattern, arg1, internalOptions);
 }
 
 function wrapRelativePattern(parsedPattern: ParsedStringPattern, arg2: string | IRelativePattern, options: IGlobOptionsInternal): ParsedStringPattern {
-	if (typeof arg2 === 'string') {
+	if (typeof arg2 === 'string' || parsedPattern === NULL) {
 		return parsedPattern;
 	}
 
@@ -522,13 +570,76 @@ function trivia4and5(targetPath: string, pattern: string, matchPathEnds: boolean
 	return parsedPattern;
 }
 
-function toRegExp(pattern: string, options: IGlobOptions): ParsedStringPattern {
-	try {
-		const regExp = new RegExp(`^${parseRegExp(pattern)}$`, options.ignoreCase ? 'i' : undefined);
+function toLiteral(pattern: string, options: IGlobOptionsInternal): ParsedStringPattern {
+	const target = pattern.endsWith(GLOB_SPLIT) ? pattern.slice(0, -1) : pattern;
+	if (!target.includes(GLOB_SPLIT)) {
 		return function (path: string) {
-			regExp.lastIndex = 0; // reset RegExp to its initial state to reuse it!
+			return typeof path === 'string' && options.equals(path, target) ? pattern : null;
+		};
+	}
 
-			return typeof path === 'string' && regExp.test(path) ? pattern : null;
+	const targetLength = target.length;
+	const ignoreCase = !!options.ignoreCase;
+	return function (path: string) {
+		if (typeof path !== 'string' || path.length !== targetLength) {
+			return null;
+		}
+
+		for (let i = 0; i < targetLength; i++) {
+			const targetCode = target.charCodeAt(i);
+			const pathCode = path.charCodeAt(i);
+			if (targetCode === pathCode) {
+				continue;
+			}
+
+			if (targetCode === CharCode.Slash && pathCode === CharCode.Backslash) {
+				continue;
+			}
+
+			if (ignoreCase) {
+				if (targetCode < 128 && pathCode < 128) {
+					const a = isLowerAsciiLetter(targetCode) ? targetCode - 32 : targetCode;
+					const b = isLowerAsciiLetter(pathCode) ? pathCode - 32 : pathCode;
+					if (a === b) {
+						continue;
+					}
+				} else if (equalsIgnoreCase(target[i], path[i])) {
+					continue;
+				}
+			}
+
+			return null;
+		}
+
+		return pattern;
+	};
+}
+
+function toRegExp(pattern: string, options: IGlobOptions): ParsedStringPattern {
+	if (pattern.length > MAX_REGEX_LENGTH) {
+		return NULL;
+	}
+
+	try {
+		const regExpSource = parseRegExp(pattern, MAX_REGEX_LENGTH);
+		if (regExpSource === undefined) {
+			return NULL;
+		}
+
+		const regExp = new RegExp(`^${regExpSource}$`, options.ignoreCase ? 'i' : undefined);
+		let failed = false;
+		return function (path: string) {
+			if (failed || typeof path !== 'string') {
+				return null;
+			}
+
+			regExp.lastIndex = 0; // reset RegExp to its initial state to reuse it!
+			try {
+				return regExp.test(path) ? pattern : null;
+			} catch {
+				failed = true;
+				return null;
+			}
 		};
 	} catch {
 		return NULL;
@@ -833,10 +944,30 @@ function parseSegmentMatchers(pattern: string, ignoreCase: boolean): SegmentMatc
 			return GLOBSTAR; // a brace expansion with a path separator or a globstar, e.g. `{a/b,c}` or `{**,c}`, can span any number of segments
 		}
 
-		try {
-			const regExp = new RegExp(`^${parseRegExp(segment)}$`, ignoreCase ? 'i' : undefined);
+		if (segment.length > MAX_REGEX_LENGTH) {
+			return () => false;
+		}
 
-			return (value: string) => regExp.test(value);
+		try {
+			const regExpSource = parseRegExp(segment, MAX_REGEX_LENGTH);
+			if (regExpSource === undefined) {
+				return () => false;
+			}
+
+			const regExp = new RegExp(`^${regExpSource}$`, ignoreCase ? 'i' : undefined);
+			let failed = false;
+			return (value: string) => {
+				if (failed) {
+					return false;
+				}
+
+				try {
+					return regExp.test(value);
+				} catch {
+					failed = true;
+					return false;
+				}
+			};
 		} catch {
 			return () => false;
 		}
