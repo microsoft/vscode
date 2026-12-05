@@ -273,12 +273,13 @@ suite('Media Preview - ImagePreviewEditor', () => {
 		});
 	});
 
-	test('moves keyboard focus in the preview to the error message when the image can no longer be shown', async () => {
+	test('keeps keyboard focus in the preview when the image or the zoom toolbar can no longer be shown', async () => {
 		const disposables = store.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		instantiationService.stub(IClipboardService, new TestClipboardService());
 		instantiationService.stub(IWebWorkerService, new class extends mock<IWebWorkerService>() { }());
-		await (instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING, true);
+		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+		await configurationService.setUserConfiguration(IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING, true);
 
 		const image = URI.file('/images/generated.png');
 		const valid = createPng(40, 20);
@@ -303,22 +304,36 @@ suite('Media Preview - ImagePreviewEditor', () => {
 		};
 		const getFocused = () => {
 			const focused = mainWindow.document.activeElement;
-			return focused === outside ? 'outside' : focused?.textContent;
+			return focused === outside ? 'outside' : focused === editor.imageViewer?.element ? 'image' : focused?.textContent;
+		};
+		const focusZoomIn = () => {
+			const zoomIn = container.querySelector<HTMLElement>('.image-zoom-toolbar .codicon-zoom-in')!;
+			zoomIn.tabIndex = 0;
+			zoomIn.focus();
+			return zoomIn;
 		};
 
 		outside.focus();
 		await reload(broken);
 		const focusedOutside = getFocused();
 
+		// Zoomed in, so that failing to decode also resets the zoom, which hides the toolbar first
 		await reload(valid);
-		const zoomIn = container.querySelector<HTMLElement>('.image-zoom-toolbar .codicon-zoom-in')!;
-		zoomIn.tabIndex = 0;
-		zoomIn.focus();
+		focusZoomIn().click();
 		await reload(broken);
+		const focusedInZoomedToolbar = getFocused();
 
-		assert.deepStrictEqual({ focusedOutside, focusedInToolbar: getFocused() }, {
+		await reload(valid);
+		focusZoomIn();
+		await configurationService.setUserConfiguration(IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING, false);
+		configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+			override affectsConfiguration(key: string) { return key === IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING; }
+		}());
+
+		assert.deepStrictEqual({ focusedOutside, focusedInZoomedToolbar, focusedInRemovedToolbar: getFocused() }, {
 			focusedOutside: 'outside',
-			focusedInToolbar: 'Open in Text Editor',
+			focusedInZoomedToolbar: 'Open in Text Editor',
+			focusedInRemovedToolbar: 'image',
 		});
 	});
 

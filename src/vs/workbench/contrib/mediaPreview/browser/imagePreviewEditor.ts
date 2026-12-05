@@ -126,8 +126,15 @@ export class ImagePreviewEditor extends EditorPane implements IImageViewerEditor
 		const showZoomToolbar = observableConfigValue(IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING, false, this._configurationService);
 		this._register(autorun(reader => {
 			if (showZoomToolbar.read(reader)) {
-				const toolbar = reader.store.add(this._instantiationService.createInstance(ImageZoomToolbar, viewer));
+				const toolbar = this._instantiationService.createInstance(ImageZoomToolbar, viewer);
 				container.appendChild(toolbar.element);
+				reader.store.add(toDisposable(() => {
+					// Keep keyboard focus in the pane when the setting removes the focused toolbar
+					if (!this._store.isDisposed && isAncestorOfActiveElement(toolbar.element)) {
+						this.focus();
+					}
+					toolbar.dispose();
+				}));
 			}
 		}));
 		this._register(this.onDidChangeImageInfo(() => {
