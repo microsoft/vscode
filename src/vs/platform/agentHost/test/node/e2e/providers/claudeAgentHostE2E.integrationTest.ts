@@ -94,6 +94,7 @@ const CLAUDE_CONFIG: IAgentHostE2EProviderConfig = {
 	supportsInitialTitle: true,
 	supportsChatFork: true,
 	supportsChatForkE2E: true,
+	supportsChatForkSourceWorkingDirectoriesE2E: true,
 };
 
 defineAgentHostE2ETests(CLAUDE_CONFIG);
