@@ -237,6 +237,38 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
+	test('the form writes a router with one route, which is all a router needs, and says why its only route can\'t be removed', async () => {
+		const { container, fileService, button, type } = createWidget();
+		button('Add Router').click();
+		const removeActions = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-route-actions .action-label')];
+		const whileTwoRoutes = removeActions().map(action => action.getAttribute('aria-label'));
+		removeActions()[1].click();
+		const onlyRoute = removeActions().map(action => [action.getAttribute('aria-disabled'), action.getAttribute('aria-label')]);
+		removeActions()[0].click();
+		type('Router name', 'Solo');
+		type('Router description', 'Opus for everything.');
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		button('Create').click();
+		await written;
+		assert.deepStrictEqual({
+			whileTwoRoutes,
+			onlyRoute,
+			content: (await fileService.readFile(URI.file('/.agents/model-routers/solo.model-router.yaml'))).value.toString(),
+		}, {
+			whileTwoRoutes: ['Remove Route 1', 'Remove Route 2'],
+			onlyRoute: [['true', 'Route 1 can\'t be removed: a router needs at least one route']],
+			// Nothing is routed, so the route says neither when to use it nor how.
+			content: [
+				'version: 1',
+				'display-name: Solo',
+				'description: Opus for everything.',
+				'routes:',
+				'  - model: claude-opus',
+				'',
+			].join('\n'),
+		});
+	});
+
 	test('a router opens in the form from its file, and saving keeps what the form does not show', async () => {
 		const { container, fileService, button, type, shows } = createWidget();
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
