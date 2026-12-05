@@ -221,6 +221,19 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 		await this._textModelChangeService.resetDocumentValues(snapshot.original, restoreToDisk ? snapshot.current : undefined);
 	}
 
+	/**
+	 * Returns true when the file on disk is clean and its contents have diverged
+	 * from both the snapshot's original and current contents, meaning restoring
+	 * the snapshot into the model would overwrite newer external disk changes.
+	 */
+	hasDiskDivergedFromSnapshot(snapshot: ISnapshotEntry): boolean {
+		if (this.modifiedModel.uri.scheme === Schemas.untitled || this._textFileService.isDirty(this.modifiedURI)) {
+			return false;
+		}
+		const currentContent = this.modifiedModel.getValue();
+		return currentContent !== snapshot.current && currentContent !== snapshot.original;
+	}
+
 	async resetToInitialContent() {
 		await this._textModelChangeService.resetDocumentValues(undefined, this.initialContent);
 	}
