@@ -186,9 +186,11 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 
 			const subAgentName = this.normalizeRequestedAgentName(args.agentName);
 			const effectiveSubAgentName = subAgentName ?? currentModeInstructions?.name;
+			if (effectiveSubAgentName) {
+				this.validateSubagentAllowed(effectiveSubAgentName, currentModeInstructions);
+			}
 
 			if (subAgentName) {
-				this.validateSubagentAllowed(subAgentName, currentModeInstructions);
 				subagent = await this.getSubAgentByName(subAgentName);
 				if (subagent) {
 					// Check the pre-resolved model cache from prepareToolInvocation
@@ -581,9 +583,10 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 		const requestedAgentName = this.normalizeRequestedAgentName(args.agentName);
 		const callingSubagent = this.getRunningSubagent(context.invocationRequestId);
 		const currentModeInstructions = callingSubagent ? callingSubagent.modeInstructions : context.chatSessionResource ? this.getCurrentModeInstructions(context.chatSessionResource) : undefined;
+		const effectiveSubAgentName = requestedAgentName ?? currentModeInstructions?.name;
 
-		if (requestedAgentName) {
-			this.validateSubagentAllowed(requestedAgentName, currentModeInstructions);
+		if (effectiveSubAgentName) {
+			this.validateSubagentAllowed(effectiveSubAgentName, currentModeInstructions);
 		}
 		const subagent = requestedAgentName ? await this.getSubAgentByName(requestedAgentName) : undefined;
 
@@ -597,7 +600,7 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 			toolSpecificData: {
 				kind: 'subagent',
 				description: args.description,
-				agentName: subagent?.name ?? requestedAgentName ?? currentModeInstructions?.name,
+				agentName: subagent?.name ?? effectiveSubAgentName,
 				prompt: args.prompt,
 				modelId: resolved.modeModelId,
 				modelName: resolved.resolvedModelName,

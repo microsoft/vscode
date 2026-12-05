@@ -1221,6 +1221,41 @@ suite('RunSubagentTool', () => {
 			});
 		});
 
+		test('rejects a copy of the current agent when it is outside the allowlist', async () => {
+			const capturedRequests: IChatAgentRequest[] = [];
+			const tool = createAllowlistTool({
+				customAgents: [createAgent('Allowed')],
+				currentModeInstructions: { name: 'Coordinator', content: 'Coordinate', toolReferences: [], allowedSubagents: ['Allowed'] },
+				capturedRequests,
+			});
+
+			const outcomes: INestedCallOutcome[] = [];
+			for (const agentName of [undefined, '']) {
+				const invocation = createInvocation(agentName);
+				let prepare = 'ok';
+				try {
+					await prepareInvocation(tool, invocation);
+				} catch (error) {
+					prepare = error instanceof Error ? error.message : String(error);
+				}
+				const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+				outcomes.push({ caller: 'Coordinator', agentName, prepare, invoke: getResultText(result) });
+			}
+
+			assert.deepStrictEqual({
+				outcomes,
+				invokedAgents: capturedRequests.map(request => request.subAgentName),
+			}, {
+				outcomes: [undefined, ''].map(agentName => ({
+					caller: 'Coordinator',
+					agentName,
+					prepare: notAllowed('Coordinator'),
+					invoke: `Error invoking subagent: ${notAllowed('Coordinator')}`,
+				})),
+				invokedAgents: [],
+			});
+		});
+
 		test('invoke forwards the selected subagent allowlist to nested requests', async () => {
 			const capturedRequests: IChatAgentRequest[] = [];
 			const tool = createAllowlistTool({
@@ -1334,7 +1369,7 @@ suite('RunSubagentTool', () => {
 			const tool = createAllowlistTool({
 				customAgents: [
 					{
-						...createAgent('B', ['C']),
+						...createAgent('B', ['B', 'C']),
 						model: [modelName],
 						tools: ['readTool', RunSubagentTool.Id],
 						hooks: { [HookType.PreToolUse]: [{ command: 'guard-read' }], [HookType.Stop]: [{ command: 'on-stop' }] },
@@ -1374,8 +1409,8 @@ suite('RunSubagentTool', () => {
 			}, {
 				preparedAgentName: 'B',
 				invokedAgents: [
-					{ subAgentName: 'B', instructions: 'B instructions', allowedSubagents: ['C'], model: 'b-model-id', tools: bTools, hooks: bHooks },
-					{ subAgentName: 'B', instructions: 'B instructions', allowedSubagents: ['C'], model: 'b-model-id', tools: bTools, hooks: bHooks },
+					{ subAgentName: 'B', instructions: 'B instructions', allowedSubagents: ['B', 'C'], model: 'b-model-id', tools: bTools, hooks: bHooks },
+					{ subAgentName: 'B', instructions: 'B instructions', allowedSubagents: ['B', 'C'], model: 'b-model-id', tools: bTools, hooks: bHooks },
 				],
 			});
 		});
