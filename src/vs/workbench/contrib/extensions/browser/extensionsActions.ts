@@ -2091,6 +2091,33 @@ export class DisableDropDownAction extends ButtonWithDropDownExtensionAction {
 		]);
 	}
 
+	// Fix for #244138: When extension is enabled for workspace but disabled globally,
+	// show only "Disable (Workspace)" without dropdown
+	override update(donotUpdateActions?: boolean): void {
+		super.update(donotUpdateActions);
+
+		if (donotUpdateActions) {
+			// Respect the recursion guard - don't modify action visibility during internal updates
+			return;
+		}
+
+		if (this.extension && this.extension.enablementState === EnablementState.EnabledWorkspace) {
+			// Hide global disable actions - workspace actions will be shown/hidden based on their own eligibility
+			const disableGloballyAction = this.extensionActions.find(a => a instanceof DisableGloballyAction);
+			const disableAIFeaturesGloballyAction = this.extensionActions.find(a => a instanceof DisableAIFeaturesGloballyAction);
+
+			if (disableGloballyAction) {
+				disableGloballyAction.hidden = true;
+			}
+			if (disableAIFeaturesGloballyAction) {
+				disableAIFeaturesGloballyAction.hidden = true;
+			}
+		} else {
+			// Normal case: let all actions determine their own visibility
+			this.extensionActions.forEach(a => a.hidden = false);
+		}
+	}
+
 }
 
 export class ExtensionRuntimeStateAction extends ExtensionAction {
