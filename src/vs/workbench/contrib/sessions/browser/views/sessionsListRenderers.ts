@@ -17,6 +17,7 @@ import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js
 import { IListRenderer, IListVirtualDelegate } from '../../../../../base/browser/ui/list/list.js';
 import { ITreeNode, ITreeRenderer } from '../../../../../base/browser/ui/tree/tree.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { IntervalTimer } from '../../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { HighlightedLabel } from '../../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
@@ -24,7 +25,7 @@ import { createMatches, FuzzyScore, IMatch } from '../../../../../base/common/fi
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { escapeControlAndFormatCharacters } from '../../../../../base/common/strings.js';
-import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { Color } from '../../../../../base/common/color.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themables.js';
@@ -3265,7 +3266,17 @@ export interface ISessionsAccessibilityProviderOptions {
 	readonly getChatHarnessLabel?: (session: ISession, chat: IChat, reader: IReader | undefined) => string | undefined;
 }
 
+/** Fires every minute while it has listeners. */
+const onDidPassMinute: Event<void> = listener => {
+	const timer = new IntervalTimer();
+	timer.cancelAndSet(() => listener(), 60_000);
+	return timer;
+};
+
 export class SessionsAccessibilityProvider {
+	/** Changes every minute while a label reads it, so the times that labels read out stay as fresh as the times that rows show. */
+	private readonly minute = observableFromEvent(this, onDidPassMinute, () => Math.floor(Date.now() / 60_000));
+
 	constructor(
 		private readonly rowConfig: ISessionRowConfig,
 		private readonly automationStatus?: IObservable<SessionStatus | undefined>,
@@ -3285,6 +3296,9 @@ export class SessionsAccessibilityProvider {
 				const title = this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader);
 				const chatStatus = element.chat.status.read(reader);
 				const updatedAt = chatStatus === SessionStatus.InProgress ? undefined : element.chat.updatedAt.read(reader);
+				if (updatedAt) {
+					this.minute.read(reader);
+				}
 				const status = getSessionConversationStatusAriaLabel(chatStatus);
 				const chatDescription = element.chat.description.read(reader);
 				const statusMessage = getSessionStatusMessage(chatStatus, chatDescription);
@@ -3422,6 +3436,9 @@ export class SessionsAccessibilityProvider {
 			const mainChat = element.mainChat.read(reader);
 			const showMetadataWhileActive = this.rowConfig.showMetadataWhileActive?.(element);
 			const updatedAt = getSessionRowUpdatedAt(element, mainChat, reader, this.rowConfig.grouping(), showMetadataWhileActive);
+			if (updatedAt) {
+				this.minute.read(reader);
+			}
 			let label: string;
 			if (!this.rowConfig.useCompactQuickChatRows && element.isQuickChat?.read(reader)) {
 				label = updatedAt ? localize('sessionItemQuickChatAria', "{0}, chat, updated {1}", title, fromNow(updatedAt, true)) : localize('sessionItemQuickChatWithoutTimeAria', "{0}, chat", title);
