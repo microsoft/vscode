@@ -40,7 +40,7 @@ import { ContributionEnablementState } from '../../../common/enablement.js';
 import { AgentPluginEnablementService } from '../../../common/plugins/agentPluginEnablement.js';
 import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPluginRepositoryService.js';
 import { IAgentPluginEnablementService } from '../../../common/plugins/agentPluginService.js';
-import { getPluginCacheUri, parseMarketplaceObjectEntry, validatePluginCacheUri } from '../../../common/plugins/marketplaceReference.js';
+import { getPluginCacheUri, normalizeMarketplaceSource, parseMarketplaceObjectEntry, validatePluginCacheUri } from '../../../common/plugins/marketplaceReference.js';
 import { IMarketplacePlugin, IMarketplaceReference, IPluginSourceDescriptor, MarketplaceReferenceKind, MarketplaceType, PluginMarketplaceService, PluginSourceKind, extraKnownMarketplacesToConfigDict, getGitHubRepositorySourceUri, getGitHubRepositoryUri, getMarketplacePluginRepositoryUri, getMarketplacePluginSourceUri, parseMarketplaceReference, parseMarketplaceReferences, parsePluginSource, readConfiguredMarketplaces } from '../../../common/plugins/pluginMarketplaceService.js';
 import { StrictKnownMarketplaces } from '../../../common/plugins/strictKnownMarketplaces.js';
 import { IWorkspacePluginSettingsService } from '../../../common/plugins/workspacePluginSettingsService.js';
@@ -370,6 +370,30 @@ suite('PluginMarketplaceService', () => {
 		assert.strictEqual(parsed.localRepositoryUri?.scheme, 'file');
 		assert.strictEqual(parsed.cloneUrl, 'file:///tmp/marketplace-repo');
 		assert.deepStrictEqual(parsed.cacheSegments, []);
+	});
+
+	test('issue #347836: normalizes Windows and POSIX local marketplace paths on every OS', () => {
+		const sources = [
+			' C:\\work\\my-marketplace ',
+			'c:/work/my-marketplace',
+			'\\\\server\\share\\my-marketplace',
+			'/tmp/my-marketplace',
+			'file:///tmp/my-marketplace',
+			'owner/repo',
+			'https://example.com/org/repo.git',
+			'C:relative',
+		];
+		assert.deepStrictEqual(sources.map(normalizeMarketplaceSource), [
+			'file:///c%3A/work/my-marketplace',
+			'file:///c%3A/work/my-marketplace',
+			'file://server/share/my-marketplace',
+			'file:///tmp/my-marketplace',
+			'file:///tmp/my-marketplace',
+			'owner/repo',
+			'https://example.com/org/repo.git',
+			'C:relative',
+		]);
+		assert.ok(sources.slice(0, 5).every(source => parseMarketplaceReference(normalizeMarketplaceSource(source))?.kind === MarketplaceReferenceKind.LocalFileUri));
 	});
 
 	test('accepts HTTPS and SSH marketplace entries without .git suffix', () => {
