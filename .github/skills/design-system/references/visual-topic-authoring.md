@@ -30,10 +30,10 @@ Use this as a working checklist, not a new required metadata schema or planning 
 
 The [authoring conventions](authoring-conventions.md) remain authoritative for file ownership. Read the [renderer composition details](#optional-renderer-composition) only when changing optional bindings. In particular:
 
-- Keep design rules and authored explanations with their owning documents; sample labels and specimen choices belong in the specification's front matter.
+- Keep design rules, authored explanations, and meaningful sample text in Markdown; viewer-only specimen choices belong in the viewer's configuration.
 - Keep current values and executable behavior in product sources. Resolve them into specimens instead of maintaining copied token tables.
 - Keep real product controls in their fixtures; keep explanatory diagram mechanics in the actual viewer implementation.
-- Keep chapter identities, aliases, source links, and example relationships consistent. Optional presentation metadata must not replace the guidance in Markdown.
+- Keep chapter identities, aliases, source links, and example relationships consistent. Viewer configuration must not replace the guidance in Markdown.
 - If an external viewer cannot expose a needed fact, retain its source link and explanation in the document. Viewer adaptation is separate work; do not invent a substitute fact.
 
 For assets, follow the subject's own format, theming, location, and accessibility requirements. For controls, use the corresponding fixture workflow. A static image is not an adequate replacement for a lesson about keyboard behavior or interruption.
@@ -75,13 +75,11 @@ Use real components for recognizable product controls, not look-alikes built in 
 
 ## Optional renderer composition
 
-Skip this section for standalone Markdown and prose-only changes. Read it only when intentionally adding or changing presentation metadata, API projections, specimens, or renderer-bound sections.
+Skip this section for standalone Markdown and prose-only changes. Read it only when intentionally adding or changing component bindings, shared examples, or the headings an external viewer composes.
 
-One chapter can compose several sources; one source can serve several chapters. External readers may compose chapters from specifications: anchored headings can bind visual sections, `$text` references can supply specimen copy, and remaining sections can render as guidance. Product documentation remains complete as Markdown; no separate composition directory is required.
+Specifications are plain Markdown for agents and maintainers. Front matter holds only identity, readiness, redirects, references, component bindings, and shared `examples`. Everything that only shapes human-oriented rendering, including reading order, visual presentation, specimen selections, diagram labels, outline labels, token domains, and which headings feed which illustration, belongs to the external viewer's own configuration. Product validation rejects `order`, `presentation`, `specimens`, `sectionCopy`, and `tokenDomain` in front matter, and rejects HTML anchors outside code.
 
-Keep authored choices in the owning specification's front matter: presentation, specimens, section labels, fixture relationships, and design references. Derive topic inventories from that metadata, chapter outlines from the specification's headings, and token values and groups from product sources. Do not maintain a separate registry, topic list, or list of expected headings.
-
-The renderer should project values from code. Authored metadata can select relevant APIs and validate their source anchors, but it must not silently invent a missing API or substitute a stale value.
+The renderer should project values from code. Viewer configuration can select relevant APIs and source rules, but it must not silently invent a missing API or substitute a stale value.
 
 ### Component bindings
 
@@ -93,32 +91,17 @@ Keep non-obvious activation, state, accessibility, and disposal advice in the de
 
 ### Foundation composition
 
-A foundation's front matter selects a visual `presentation` when its chapter needs one: `typography`, `foundations`, `theming`, `icons`, `motion`, or `tokens`. Without one, external readers may render the chapter as guidance using its Introduction and selected sections. `specimens` holds only structured sample choices and labels, not another introduction or prose section database:
+External viewers bind visual sections by heading text. Ordinary headings already generate fragment links, so never add HTML anchors for links or bindings. A viewer reads the level-three subsections of a bound section as its rows, parts, or examples: each heading supplies the label and its body supplies the explanation. Every other level-two heading renders as guidance where it appears, with its nested headings. Markdown order controls composition.
 
-```yaml
-presentation: "typography"
-specimens:
-  composition:
-    - - "fontSize.body1"
-      - $text: "Hierarchy in practice"
-sectionCopy:
-  emphasis:
-    label: "Emphasis"
-```
+When renaming or removing a heading that a viewer binds, update the viewer configuration in the same change set; the viewer reports a missing binding explicitly rather than rendering an empty chapter. Changing paragraphs or adding guidance requires no viewer edit.
 
-A visual presentation binds each section it requires through an anchor immediately before the owning heading, such as `<a id="typography-emphasis"></a>` before `## Weight and emphasis`. A missing required section fails explicitly. Markdown order controls composition. `sectionCopy.<key>.label` provides a shorter outline label, and `title` replaces the rendered heading only when necessary. Further anchors before the same heading preserve earlier chapter links. Other level-two headings render as guidance where they appear, except headings consumed as specimen copy. When another heading carries an anchor, only anchored headings become guidance; this keeps reference detail in the specification without adding it to the chapter. Changing paragraphs under an existing heading requires no metadata edit.
-
-Set `tokenDomain: true` when the specification owns a group of product tokens. The Design tokens reference then lists the group whose ID matches the specification's ID. Token values and groups come from product definitions; an undeclared group is reported rather than hidden.
-
-Use `$text: "Heading"` for specimen copy from the same specification. A `$text` object can select another Markdown `file` or a genuinely necessary caption/lead `paragraph`. Elevation retains those deliberate diagram relationships; ordinary sections should not reconstruct prose with paragraph indices. Missing sources and ambiguous headings fail rather than falling back to copied prose.
-
-Keep essential guidance in Markdown when adding optional binding metadata. Support for new presentations belongs to external readers and does not gate product documentation.
+Do not copy guidance, captions, or explanations into front matter or viewer configuration; write a subsection instead. Keep essential guidance in Markdown. Support for new presentations belongs to external viewers and does not gate product documentation.
 
 ### Compose a chapter
 
 For an optional rendered reference, start with the reader's decision, demonstrate it, then provide detail. Renderer implementation and validation follow the external viewer's workflow.
 
-The foundation sequence introduces design principles, accessibility, content, and design tokens, then groups typography and color, layout and geometry, and imagery and motion. Patterns follow Foundations and teach reusable task compositions through the [pattern conventions](pattern-authoring.md). Component chapters follow Patterns in alphabetical order; the Source library remains a separate utility. Use front-matter `order` only when editorial placement must be preserved; keep derived topic IDs and deep links stable when changing the reading order.
+The foundation sequence introduces design principles, accessibility, content, and design tokens, then groups typography and color, layout and geometry, and imagery and motion. Patterns follow Foundations and teach reusable task compositions through the [pattern conventions](pattern-authoring.md). Component chapters follow Patterns in alphabetical order; the Source library remains a separate utility. Reading order belongs to the viewer; keep derived topic IDs and deep links stable when changing it.
 
 Use the shared article frame and book typography for explanations: one chapter title, major sections, then nested subheadings. Product specimens retain their source-defined typography and geometry. Keep prose, headings, and examples on the same left edge, with comfortable line lengths and more space between sections than within them. Put prerequisite guidance before the reference it explains; supporting source excerpts can follow the examples. Guidance sections keep their Markdown position relative to visual sections, so order the specification the way the chapter should read. Source links belong after the chapter, not beside its title.
 
@@ -126,28 +109,34 @@ Reference chapters use normal page scrolling, including expanded token domains. 
 
 Explanatory lists and extended examples read vertically. Reserve columns for compact, equivalent specimens or explicit comparisons, and let them collapse when the article cannot fit both. Base a specimen's reflow on its available container space rather than assuming a wide window means a wide article.
 
-Reference actual source sections instead of copying their prose into front matter. Keep source paths repository-relative and use stable headings or supported explicit anchors. Heading-based bindings need unique slugs across the source document; preserve existing slugs when practical, and update anchors and `$text` references when sections move or change roles. A missing reference should produce an actionable failure, not an empty successful chapter.
-
-Front matter selects composition. It must not become a second token registry, a source-code snapshot, or an arbitrary executable page builder.
+Reference actual source sections instead of copying their prose. Keep source paths repository-relative and headings unique within a document. A missing reference should produce an actionable failure, not an empty successful chapter. Neither front matter nor viewer configuration may become a second token registry, a source-code snapshot, or an arbitrary executable page builder.
 
 Define further reading in the specification's `references` front matter. Each ordered `{ title, url, description }` entry needs a credential-free HTTPS URL and a specific reason to read beyond this topic. Prefer one to three authoritative links when useful. Keep contextual links with their owners and never scrape Markdown, skills, imports, or dependencies into reading lists.
 
 #### Bind prose to a visual reference
 
-Use an existing chapter as the starting point. For example, [Typography](../foundations/typography.design.md) selects its presentation and specimens in front matter, while its Markdown owns the authored specimen explanations. The adapter produces the normalized authored chapter; contributors do not maintain a separate page or projection file. A `$text` reference reads a named section from the specification:
+Use an existing chapter as the starting point. [Typography](../foundations/typography.design.md), [Spacing](../foundations/spacing.design.md), [Colors](../foundations/colors.design.md), and [Elevation](../foundations/elevation.design.md) contain only Markdown sections and subsections; the viewer derives their specimens, captions, scenarios, and status rows from those headings. Contributors do not maintain a separate page or projection file.
 
-```yaml
-$text:
-  heading: "Hierarchy in practice"
-```
-
-Whole sections are the default. Use `list: true` only for an explicitly flat list, or `paragraph` only for a deliberate lead/caption whose position is part of the composition. Heading references must be unambiguous. Set `file` to read an existing product or instruction document that already owns the text. Relative links resolve from the specification.
-
-[Elevation](../foundations/elevation.design.md) demonstrates the richer composition format: its anchors and specimens bind the specification's sections to guidance, construction diagrams, and scenario examples. Composition must follow the design guidance, not force new concepts into existing galleries. Keep supported block types explicit rather than allowing arbitrary scripts in content.
+Composition must follow the design guidance, not force new concepts into existing galleries. Keep supported block types explicit rather than allowing arbitrary scripts in content.
 
 Viewer refresh and installation follow the viewer repository's workflow, separately from documentation changes.
 
-Guidance-only chapters, such as [Illustration](../foundations/illustration.design.md), omit `presentation` and use the shared article frame. The Introduction and level-two headings become the chapter without copied prose or page-specific chrome.
+Chapters using the shared article frame, such as [Illustration](../foundations/illustration.design.md), need no viewer configuration. Any topic can include source-relative Markdown images and diagrams with meaningful text alternatives; a visual does not by itself require a specialized presentation. Describe the example and its design lesson in Markdown, so the guidance remains useful when the visual is unavailable.
+
+Any foundation, pattern, or component can also place a live fixture in a rendered body section. Map a stable example ID to an existing Component Explorer fixture group in `examples`, then place its marker after the surrounding explanation:
+
+```yaml
+examples:
+  related-actions: "baseUI/Buttons"
+```
+
+```markdown
+Related actions stay together without making every action primary.
+
+<!-- design-example: related-actions -->
+```
+
+Use each ID exactly once, on its own line indented no more than three spaces, in a section the chapter renders as Markdown rather than in its introduction or a subsection consumed as specimen data. Markers inside fenced or indented code blocks are literal examples, not live fixtures. The Explorer reports missing bindings and unavailable fixtures; remote content may show a source-only notice. A component's existing `component.fixtures` still supplies its standard preview. Reload the checkout after changing example bindings.
 
 ### Add or update an interactive example
 

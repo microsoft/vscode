@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { execFileSync } from 'node:child_process';
-import { open, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
@@ -19,9 +19,6 @@ const specRoots = [
 ] as const;
 
 type SpecKind = 'foundation' | 'pattern' | 'component';
-const presentations = ['guidance', 'typography', 'foundations', 'theming', 'icons', 'motion', 'tokens'] as const;
-type SpecPresentation = (typeof presentations)[number];
-type ExampleValue = string | number | boolean | null | ExampleValue[] | { [key: string]: ExampleValue };
 
 interface ComponentBindings {
 	readonly implementation?: string;
@@ -39,13 +36,9 @@ interface DesignSpec {
 	readonly isDraft: boolean;
 	readonly aliases: readonly string[];
 	readonly replacedBy?: string;
-	readonly order?: number;
 	readonly hidden?: boolean;
 	readonly component?: ComponentBindings;
-	readonly presentation?: SpecPresentation;
-	readonly specimens?: Record<string, ExampleValue>;
-	readonly sectionCopy?: Record<string, ExampleValue>;
-	readonly tokenDomain?: boolean;
+	readonly examples?: Record<string, string>;
 }
 
 interface ValidationOptions {
@@ -178,46 +171,55 @@ async function componentBindings(root: string, metadata: Record<string, unknown>
 	};
 }
 
-async function exampleValue(root: string, value: unknown, file: string, depth = 0): Promise<ExampleValue> {
-	if (depth > 20) {
-		throw new Error(`${file}: example bindings exceed the supported depth`);
-	}
-	if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)) {
-		return value;
-	}
-	if (Array.isArray(value)) {
-		return Promise.all(value.map(entry => exampleValue(root, entry, file, depth + 1)));
-	}
-	if (!isRecord(value) || Object.getPrototypeOf(value) !== Object.prototype
-		|| Object.keys(value).some(key => ['__proto__', 'constructor', 'prototype'].includes(key) || key.startsWith('$') && key !== '$text')) {
-		throw new Error(`${file}: invalid example bindings`);
-	}
-	const result: Record<string, ExampleValue> = {};
-	for (const [key, entry] of Object.entries(value)) {
-		if ((key === 'file' || key === 'textSource') && typeof entry === 'string') {
-			await checkFile(root, entry, file);
-		}
-		result[key] = await exampleValue(root, entry, file, depth + 1);
-	}
-	return result;
-}
+const frontMatterKeys = new Set([
+	'title', 'kind', 'isDraft', 'id', 'hidden', 'aliases', 'replacedBy', 'references', 'component', 'examples'
+]);
+// Rendering choices that belong to a viewer's own topic configuration, not to the specification agents read.
+const viewerKeys = new Set(['order', 'presentation', 'specimens', 'sectionCopy', 'tokenDomain']);
 
-async function exampleBindings(root: string, metadata: Record<string, unknown>, key: string, file: string): Promise<Record<string, ExampleValue> | undefined> {
-	const value = metadata[key];
-	if (value === undefined) {
-		return undefined;
+async function sharedExamples(root: string, value: unknown, file: string): Promise<Record<string, string> | undefined> {
+	// Also rejects HTML anchors: viewers bind visuals to heading text, so specifications stay plain Markdown.
+	if (value !== undefined && (!isRecord(value) || !Object.keys(value).length || Object.entries(value).some(([id, group]) =>
+		!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || typeof group !== 'string' || !/^[\w-]+(?:\/[\w-]+)*$/.test(group)))) {
+		throw new Error(`${file}: 'examples' must map kebab-case IDs to fixture groups`);
 	}
-	if (!isRecord(value)) {
-		throw new Error(`${file}: '${key}' must be an object`);
-	}
-	const result: Record<string, ExampleValue> = {};
-	for (const [name, entry] of Object.entries(value)) {
-		if (['version', 'id', 'renderer', 'source', 'status', 'isDraft', 'intro', 'sections', 'sectionIds', 'markdownSource'].includes(name)) {
-			throw new Error(`${file}: '${key}' must not duplicate chapter identity or structure`);
+	const bindings = value ?? {};
+	const source = (await readFile(path.join(root, file), 'utf8')).replace(/^(?:\uFEFF)?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
+	const markers: string[] = [];
+	let fence = '';
+	let comment = false;
+	// Markdown blocks indented by four or more columns are code, so only 0-3 spaces can open a fence, comment, or marker.
+	for (const line of source.split(/\r?\n/)) {
+		const delimiter = !comment && /^ {0,3}(?<run>`{3,}|~{3,})(?<rest>.*)$/.exec(line)?.groups;
+		if (delimiter) {
+			if (!fence) {
+				fence = delimiter.run;
+				continue;
+			}
+			// A closing fence may only be followed by whitespace; anything else is a line inside the block.
+			if (delimiter.run[0] === fence[0] && delimiter.run.length >= fence.length && !delimiter.rest.trim()) {
+				fence = '';
+				continue;
+			}
 		}
-		result[name] = await exampleValue(root, entry, file);
+		if (fence) {
+			continue;
+		}
+		if (!fence && !comment && /^ {0,3}<a\s+(?:id|name)=/i.test(line)) {
+			throw new Error(`${file}: remove the HTML anchor '${line.trim()}'; link to the heading's generated ID instead`);
+		}
+		const marker = !fence && !comment && /^ {0,3}<!--\s*design-example:\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*-->\s*$/.exec(line);
+		if (marker) {
+			markers.push(marker[1]);
+		} else if (!fence && (comment || /^ {0,3}<!--/.test(line))) {
+			comment = !line.includes('-->');
+		}
 	}
-	return result;
+	if (new Set(markers).size !== markers.length || markers.length !== Object.keys(bindings).length
+		|| markers.some(id => !Object.hasOwn(bindings, id))) {
+		throw new Error(`${file}: each example needs one matching Markdown design-example marker`);
+	}
+	return value === undefined ? undefined : Object.fromEntries(Object.entries(bindings).map(([id, group]) => [id, String(group)]));
 }
 
 async function readSpec(root: string, file: string, expectedKind: (typeof specRoots)[number]['kind']): Promise<DesignSpec> {
@@ -233,6 +235,14 @@ async function readSpec(root: string, file: string, expectedKind: (typeof specRo
 	if (metadata.status !== undefined) {
 		throw new Error(`${file}: use 'isDraft' instead of 'status'`);
 	}
+	const viewerKey = Object.keys(metadata).find(key => viewerKeys.has(key));
+	if (viewerKey !== undefined) {
+		throw new Error(`${file}: front matter '${viewerKey}' is a viewer rendering choice; configure it in the viewer, not the specification`);
+	}
+	const unknownKey = Object.keys(metadata).find(key => !frontMatterKeys.has(key));
+	if (unknownKey !== undefined) {
+		throw new Error(`${file}: front matter '${unknownKey}' is not supported; move its copy into Markdown`);
+	}
 	const isDraftValue = metadata.isDraft;
 	if (isDraftValue !== undefined && typeof isDraftValue !== 'boolean') {
 		throw new Error(`${file}: 'isDraft' must be a boolean`);
@@ -244,25 +254,9 @@ async function readSpec(root: string, file: string, expectedKind: (typeof specRo
 		throw new Error(`${file}: 'replacedBy' is not valid on draft specs`);
 	}
 
-	const orderValue = metadata.order;
-	if (orderValue !== undefined && (typeof orderValue !== 'number' || !Number.isInteger(orderValue) || orderValue < 0)) {
-		throw new Error(`${file}: 'order' must be a non-negative integer`);
-	}
 	const hiddenValue = metadata.hidden;
 	if (hiddenValue !== undefined && typeof hiddenValue !== 'boolean') {
 		throw new Error(`${file}: 'hidden' must be a boolean`);
-	}
-	const presentationValue = optionalString(metadata, 'presentation', file);
-	const presentation = presentations.find(candidate => candidate === presentationValue);
-	if (presentationValue !== undefined && !presentation) {
-		throw new Error(`${file}: unsupported presentation '${presentationValue}'`);
-	}
-	const tokenDomain = metadata.tokenDomain;
-	if (tokenDomain !== undefined && typeof tokenDomain !== 'boolean') {
-		throw new Error(`${file}: 'tokenDomain' must be a boolean`);
-	}
-	if (expectedKind === 'component' && ['presentation', 'specimens', 'sectionCopy', 'tokenDomain'].some(key => metadata[key] !== undefined)) {
-		throw new Error(`${file}: chapter bindings belong to shared guidance, not component specifications`);
 	}
 
 	return {
@@ -273,38 +267,21 @@ async function readSpec(root: string, file: string, expectedKind: (typeof specRo
 		isDraft,
 		aliases: stringArray(metadata, 'aliases', file),
 		replacedBy,
-		order: typeof orderValue === 'number' ? orderValue : undefined,
 		hidden: typeof hiddenValue === 'boolean' ? hiddenValue : undefined,
 		component: await componentBindings(root, metadata, file, expectedKind),
-		presentation,
-		specimens: await exampleBindings(root, metadata, 'specimens', file),
-		sectionCopy: await exampleBindings(root, metadata, 'sectionCopy', file),
-		tokenDomain
+		examples: await sharedExamples(root, metadata.examples, file)
 	};
 }
 
 function validateSpecSet(specs: readonly DesignSpec[]): void {
 	const byId = new Map<string, DesignSpec>();
 	const aliases = new Map<string, string>();
-	const orders = new Map<string, Map<number, string>>();
 
 	for (const spec of specs) {
 		if (byId.has(spec.id)) {
 			throw new Error(`Duplicate spec id '${spec.id}' in ${byId.get(spec.id)!.path} and ${spec.path}`);
 		}
 		byId.set(spec.id, spec);
-		if (spec.order !== undefined) {
-			let kindOrders = orders.get(spec.kind);
-			if (!kindOrders) {
-				kindOrders = new Map();
-				orders.set(spec.kind, kindOrders);
-			}
-			const previous = kindOrders.get(spec.order);
-			if (previous) {
-				throw new Error(`Duplicate order ${spec.order} for ${spec.kind} specs ${previous} and ${spec.id}`);
-			}
-			kindOrders.set(spec.order, spec.id);
-		}
 	}
 
 	for (const spec of specs) {
@@ -330,7 +307,6 @@ function validateSpecSet(specs: readonly DesignSpec[]): void {
 function compareSpecs(a: DesignSpec, b: DesignSpec): number {
 	const kindOrder: Record<SpecKind, number> = { foundation: 0, pattern: 1, component: 2 };
 	return kindOrder[a.kind] - kindOrder[b.kind]
-		|| (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER)
 		|| a.title.localeCompare(b.title)
 		|| a.path.localeCompare(b.path);
 }
@@ -421,13 +397,12 @@ async function main(): Promise<void> {
 	const options = parseArguments(process.argv.slice(2));
 	if (options.list) {
 		const specs = await discoverDesignSpecs(options.root);
-		console.log(JSON.stringify(specs.map(({ id, path: file, title, kind, isDraft, order, hidden }) => ({
+		console.log(JSON.stringify(specs.map(({ id, path: file, title, kind, isDraft, hidden }) => ({
 			id,
 			path: file,
 			title,
 			kind,
 			isDraft,
-			...(order === undefined ? {} : { order }),
 			...(hidden === undefined ? {} : { hidden })
 		})), null, 2));
 		return;
