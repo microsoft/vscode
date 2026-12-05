@@ -26,7 +26,7 @@ import { IContextKey, IContextKeyService } from '../../../../../platform/context
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { scrollbarShadow } from '../../../../../platform/theme/common/colorRegistry.js';
-import { IColorTheme, IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -96,13 +96,18 @@ export const EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE = 28;
 export const TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS = 'translucent-session-view-background';
 
 /**
- * Whether the session view background of the given state is translucent. The session view already paints it behind the
- * transcript, so painting it again on the transcript rows would change the color, and a translucent color cannot give
- * the rows the opaque background that subpixel antialiased text needs anyway.
+ * Whether the session view background of the view's state, active or inactive, is translucent. The session view already
+ * paints it behind the transcript, so painting it again on the transcript rows would change the color, and a translucent
+ * color cannot give the rows the opaque background that subpixel antialiased text needs anyway.
  */
-export function hasTranslucentSessionViewBackground(theme: IColorTheme, active: boolean): boolean {
-	const background = theme.getColor(active ? activeSessionViewBackground : inactiveSessionViewBackground);
-	return !!background && !background.isOpaque();
+export function observeTranslucentSessionViewBackground(themeService: IThemeService, active: IObservable<boolean>): IObservable<boolean> {
+	// A signal rather than the theme: a color customization change updates the current theme in place and fires it again.
+	const themeChange = observableSignalFromEvent(themeService, themeService.onDidColorThemeChange);
+	return derived(reader => {
+		themeChange.read(reader);
+		const background = themeService.getColorTheme().getColor(active.read(reader) ? activeSessionViewBackground : inactiveSessionViewBackground);
+		return !!background && !background.isOpaque();
+	});
 }
 
 /**
@@ -586,9 +591,9 @@ export class ChatView extends AbstractChatView {
 		}));
 		this._widget.setMaximumWidth(AGENTS_CENTERED_CONTENT_MAX_WIDTH);
 		this._widget.render(this._widgetContainer, undefined, this._isActiveObs);
-		const colorTheme = observableFromEvent(this, this.themeService.onDidColorThemeChange, () => this.themeService.getColorTheme());
+		const translucentBackground = observeTranslucentSessionViewBackground(this.themeService, this._isActiveObs);
 		this._register(autorun(reader => {
-			this.element.classList.toggle(TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS, hasTranslucentSessionViewBackground(colorTheme.read(reader), this._isActiveObs.read(reader)));
+			this.element.classList.toggle(TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS, translucentBackground.read(reader));
 		}));
 		const updateExperimentalComposerLayout = () => {
 			const enabled = !isPhoneLayout(this.layoutService);
