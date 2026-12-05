@@ -239,6 +239,30 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
+	test('a route\'s model changes what its effort and context offer without drawing the route again', () => {
+		const { container, button } = createWidget();
+		button('Add Router').click();
+		const route = container.querySelector('.model-router-form-route')!;
+		const guidance = route.querySelector('[aria-label="Guidance for route 1"]')!;
+		const [modelSelect, ...settings] = route.querySelectorAll('select');
+		const choose = (select: HTMLSelectElement, index: number) => {
+			select.selectedIndex = index;
+			select.dispatchEvent(new UIEvent('change'));
+		};
+		const offered = () => settings.map(select => ({ options: [...select.options].map(option => option.textContent), chosen: select.selectedOptions[0]?.textContent, disabled: select.disabled }));
+		choose(settings[0], 2);
+		const opus = offered();
+		choose(modelSelect, 1);
+		const haiku = offered();
+		choose(modelSelect, 0);
+		assert.deepStrictEqual({ opus, haiku, opusAgain: offered(), kept: [route, guidance, modelSelect, ...settings].every(element => element.isConnected) }, {
+			opus: [{ options: ['Default', 'Low', 'High'], chosen: 'High', disabled: false }, { options: ['Default', 'Long (1M)'], chosen: 'Default', disabled: false }],
+			haiku: [{ options: ['Default'], chosen: 'Default', disabled: true }, { options: ['Default'], chosen: 'Default', disabled: true }],
+			opusAgain: [{ options: ['Default', 'Low', 'High'], chosen: 'Default', disabled: false }, { options: ['Default', 'Long (1M)'], chosen: 'Default', disabled: false }],
+			kept: true,
+		});
+	});
+
 	test('a router opens in the form from its file, and saving keeps what the form does not show', async () => {
 		const { container, fileService, button, type, shows } = createWidget();
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');

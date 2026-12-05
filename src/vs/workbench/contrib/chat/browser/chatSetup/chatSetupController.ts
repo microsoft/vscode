@@ -34,7 +34,7 @@ import { ChatEntitlement, ChatEntitlementContext, ChatEntitlementRequests, isPro
 import { CHAT_OPEN_ACTION_ID } from '../actions/chatActions.js';
 import { ChatViewContainerId, ChatViewId } from '../chat.js';
 import { ChatSetupAnonymous, ChatSetupError, ChatSetupStep, ChatSetupResultValue, IChatSetupCopilotService, IChatSetupRunOptions, InstallChatEvent, InstallChatClassification, refreshTokens, maybeEnableAuthExtension } from './chatSetup.js';
-import { CopilotServiceKind, IDefaultAccount, MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID } from '../../../../../base/common/defaultAccount.js';
+import { asGitHubAccount, CopilotServiceKind, IDefaultAccount, MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID } from '../../../../../base/common/defaultAccount.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { addGitHubEnterpriseUri, getConfiguredGitHubEnterpriseUris, GheParseResultKind, gitHubEnterpriseUrisSetting, isValidGitHubEnterpriseUri, parseGheInstanceInput } from '../../../../services/accounts/common/githubEnterprise.js';
@@ -83,6 +83,11 @@ function copilotServicesToReturn(offered: readonly ProtectedResourceMetadata[], 
 		return undefined;
 	}
 	return offered.map(resource => ({ service: copilotServiceForResource(resource.resource)!, label: resource.resource_name ?? resource.resource }));
+}
+
+/** The Microsoft account a setup is for: the one the window is on, when the setup signs in with no provider of its own. */
+function microsoftAccountOfWindow(options: IChatSetupControllerOptions, account: IDefaultAccount | null): IDefaultAccount | undefined {
+	return !options.forceSignIn && account?.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID ? account : undefined;
 }
 
 export class ChatSetupController extends Disposable {
@@ -577,10 +582,13 @@ export class ChatSetupController extends Disposable {
 	private async install(entitlement: ChatEntitlement, watch: StopWatch, options: IChatSetupControllerOptions): Promise<ChatSetupResultValue> {
 		const wasRunning = this.context.state.completed && !this.context.state.disabled;
 		let signUpResult: boolean | { errorCode: number } | undefined = undefined;
+		const microsoftAccount = microsoftAccountOfWindow(options, this.defaultAccountService.currentDefaultAccount);
 
 		let provider: string;
 		if (options.forceAnonymous && entitlement === ChatEntitlement.Unknown) {
 			provider = 'anonymous';
+		} else if (microsoftAccount) {
+			provider = microsoftAccount.authenticationProvider.id;
 		} else {
 			provider = options.useSocialProvider ?? (options.useEnterpriseProvider ? defaultChat.provider.enterprise.id : defaultChat.provider.default.id);
 		}
@@ -590,7 +598,10 @@ export class ChatSetupController extends Disposable {
 				!options.forceAnonymous &&						// User is not asking for anonymous access
 				entitlement !== ChatEntitlement.Free &&			// User is not signed up to Copilot Free
 				!isProUser(entitlement) &&						// User is not signed up for a Copilot subscription
-				entitlement !== ChatEntitlement.Unavailable		// User is eligible for Copilot Free
+				entitlement !== ChatEntitlement.Unavailable &&	// User is eligible for Copilot Free
+				// A Microsoft account without a GitHub account has no GitHub session to sign up with. The GitHub account linked to it later is
+				// an enterprise-managed one, and Copilot Free is assumed not to be offered to those, so no sign-up is missed when it arrives.
+				!(microsoftAccount && !asGitHubAccount(microsoftAccount))
 			) {
 				signUpResult = await this.requests.signUpFree();
 

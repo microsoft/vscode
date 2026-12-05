@@ -48,6 +48,7 @@ import { IChatEntitlementService } from '../../../../../services/chat/common/cha
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { ConnectionModelSourceRegistrar, type IModelSourceFormat } from '../../../browser/agentSessions/agentHost/agentHostConnectionModelSourceRegistrar.js';
 import { AgentHostModelRouterRegistrar } from '../../../browser/agentSessions/agentHost/agentHostModelRouterRegistrar.js';
+import { AgentHostModelRouterStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { AgentHostModelSourceRegistrar, getByokModelSources, isReachableFromRemoteAgentHost } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
 import { AgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { ILanguageModelsService, type ILanguageModelChatMetadata, type ILanguageModelsGroup } from '../../../common/languageModels.js';
@@ -789,6 +790,7 @@ suite('AgentHostModelRouterRegistrar', () => {
 		await write('daily.model-router.yaml', routerText('Plan first.'));
 		const copilotHome: ICopilotHomeService = { _serviceBrand: undefined, home: options.copilotHome ?? joinPath(home, '.copilot'), source: 'userHome' };
 		const onDidChangeConnections = disposables.add(new Emitter<void>());
+		const status = disposables.add(new AgentHostModelRouterStatusService());
 		let connected = true;
 		const start = async () => {
 			disposables.add(new AgentHostModelRouterRegistrar(
@@ -817,11 +819,17 @@ suite('AgentHostModelRouterRegistrar', () => {
 				},
 				options.storage ?? disposables.add(new InMemoryStorageService()),
 				new NullLogService(),
+				status,
 			));
 			await settle();
 		};
 		return {
 			root, connection, provider, fileService, write, start,
+			/** Whether this window says it registers the user's routers with the host, and the file it names for `daily`, when it knows that file as a router's. */
+			status: () => {
+				const file = status.getFile(DAILY_ID);
+				return { registers: status.registersWith('host'), file: file && status.hasFile(file) ? file.path : undefined };
+			},
 			/** The host is reconnecting, and has no connection meanwhile, or is back with the connection it had. */
 			setConnected: (value: boolean) => {
 				connected = value;
@@ -880,6 +888,33 @@ suite('AgentHostModelRouterRegistrar', () => {
 			retentions: [ModelSourceRetentionPolicy.ContributingClient, ModelSourceRetentionPolicy.ContributingClient],
 			// The local host reads the same folders itself, and a host takes no model source over a relay.
 			others: { local: 0, relay: 0, missionControl: 0, unknown: 0, noRouterFormat: 0, routersOff: 0 },
+		});
+	}));
+
+	test('says which hosts take the user\'s routers from this window, and where the file of each router is', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const remote = await createRouterRegistrar();
+		const beforeStart = remote.status();
+		await remote.start();
+		const registered = remote.status();
+		remote.setTakesRouters(false);
+		const noLongerTaken = remote.status();
+		const statusOf = async (options: Parameters<typeof createRouterRegistrar>[0]) => {
+			const other = await createRouterRegistrar(options);
+			await other.start();
+			return other.status();
+		};
+		const file = joinPath(folder, 'daily.model-router.yaml').path;
+
+		assert.deepStrictEqual({
+			beforeStart, registered, noLongerTaken,
+			relay: await statusOf({ kind: AgentHostClientConnectionKind.MissionControl }),
+			routersOff: await statusOf({ enabled: false }),
+		}, {
+			beforeStart: { registers: false, file: undefined },
+			registered: { registers: true, file },
+			noLongerTaken: { registers: false, file },
+			relay: { registers: false, file },
+			routersOff: { registers: false, file: undefined },
 		});
 	}));
 
