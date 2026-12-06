@@ -2739,7 +2739,7 @@ suite('mapSessionEvents — history replay', () => {
 	test('a steer Next Action Prediction applied starts its own turn, labeled the assistant\'s', async () => {
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Fix the tests' } },
-			{ type: 'user.message', id: 'steer-event', data: { interactionId: 'interaction-1', content: 'Run *only* the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>', source: 'next-action-prediction' } },
+			{ type: 'user.message', id: 'steer-event', data: { interactionId: 'interaction-1', content: 'Run *only* the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>', source: 'autopilot', agentAuthored: true } },
 			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
 		];
 

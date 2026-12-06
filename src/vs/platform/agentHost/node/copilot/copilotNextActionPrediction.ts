@@ -13,7 +13,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import type { ILogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } from '../../common/agent.js';
-import { NextActionPredictionMessageSource, withNextActionPredictionSteer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { withNextActionPredictionSteer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { AgentSystemNotificationKind, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { MessageKind, ResponsePartKind, type Message, type ResponsePart } from '../../common/state/sessionState.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionEnabledDefault, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
@@ -29,10 +29,10 @@ export interface ICopilotNextActionPredictionSession {
 	readonly rpc: INextActionPredictionSessionRpc;
 }
 
-/** A root `user.message` that is a steer Next Action Prediction applied: never the user's own message. */
+/** A root `user.message` that is a steer Next Action Prediction applied: the runtime's only agent-authored `autopilot` message. */
 export function isNextActionPredictionSteer(event: { readonly type: string; readonly agentId?: string; readonly data?: unknown }): boolean {
-	const source = event.type === 'user.message' ? (event.data as { readonly source?: unknown } | undefined)?.source : undefined;
-	return !event.agentId && typeof source === 'string' && source.toLowerCase() === NextActionPredictionMessageSource;
+	const data = event.type === 'user.message' ? event.data as { readonly source?: unknown; readonly agentAuthored?: unknown } | undefined : undefined;
+	return !event.agentId && data?.source === 'autopilot' && data.agentAuthored === true;
 }
 
 /** The text without the model-only note the runtime appends for the agent (CLIENTS.md 4.5): never shown. */

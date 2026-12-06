@@ -19958,7 +19958,8 @@ Use the attached image as context.
 
 			mockSession.fire('user.message', {
 				content: 'Run the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>',
-				source: 'next-action-prediction',
+				source: 'autopilot',
+				agentAuthored: true,
 				interactionId: 'interaction-steer',
 			} as SessionEventPayload<'user.message'>['data']);
 			mockSession.fire('assistant.message_delta', { deltaContent: 'Running them' } as SessionEventPayload<'assistant.message_delta'>['data']);

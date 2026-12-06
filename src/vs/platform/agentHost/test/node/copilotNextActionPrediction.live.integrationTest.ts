@@ -51,7 +51,7 @@ import { AgentServiceNextActionPrediction } from '../../node/agentServiceNextAct
 import { getAppNodeModulesUri } from '../../node/appNodeModules.js';
 import { IByokLmBridgeRegistry, NullByokLmBridgeRegistry } from '../../node/byokLmBridgeRegistry.js';
 import { CopilotAgent } from '../../node/copilot/copilotAgent.js';
-import { composerInputId } from '../../node/copilot/copilotNextActionPrediction.js';
+import { composerInputId, isNextActionPredictionSteer } from '../../node/copilot/copilotNextActionPrediction.js';
 import { resolveCopilotRuntimePaths } from '../../node/copilot/copilotRuntimePaths.js';
 import { SessionDataService } from '../../node/sessionDataService.js';
 import { createTestAgentHostProxyResolver } from './agentServiceTestUtils.js';
@@ -684,7 +684,7 @@ class LiveHost {
 					'run `sleep 60`, and finish with one short sentence.',
 				].join(' '), undefined, 600_000);
 				const events = host.agent.observer.opened.filter(o => o.sessionId === c.sdkSessionId).flatMap(o => o.events);
-				return { c, events, steered: events.some(e => e.type === 'user.message' && (e.data as { source?: string }).source === 'next-action-prediction') };
+				return { c, events, steered: events.some(isNextActionPredictionSteer) };
 			};
 			let attempts = 1;
 			let run = await runOnce(attempts);
@@ -702,7 +702,7 @@ class LiveHost {
 			const toolLabels = actions.flatMap(a => a.type === ActionType.ChatToolCallComplete && a.result.pastTenseMessage ? [JSON.stringify(a.result.pastTenseMessage)] : []);
 
 			// An applied steer: NAP's own message, shown as the assistant's, its note for the model only.
-			const steers = events.filter(e => e.type === 'user.message' && (e.data as { source?: string }).source === 'next-action-prediction');
+			const steers = events.filter(isNextActionPredictionSteer);
 			const napEvents = () => host.agent.observer.telemetry.map(t => [t.name, ...['generation_trigger', 'outcome', 'reason', 'configured_by'].map(k => t.properties[k] ?? '')].join(' '));
 			const offeredSteers = () => host.agent.observer.opened.flatMap(o => host.agent.observer.changes(o.sessionId)).flatMap(c => c.suggestions).filter(x => x.kind === 'steer').map(x => `${x.applied ? 'applied' : 'offered'}: ${x.text}`);
 			assert.ok(steers.length > 0, `NAP applied a steer. NAP's steers in ${attempts} runs: ${[...new Set(offeredSteers())].join('; ') || 'none'}. NAP's events: ${napEvents().join('; ')}`);

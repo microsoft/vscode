@@ -47,8 +47,7 @@ export function withNextActionSuggestion(meta: Readonly<Record<string, unknown>>
  */
 export const NextActionPredictionSourceMetaKey = 'copilot.source';
 
-/** The `source` of a steer the runtime's harness applied itself, in autopilot. */
-export const NextActionPredictionMessageSource = 'next-action-prediction';
+const NextActionPredictionMessageSource = 'next-action-prediction';
 
 /** `meta` marking its message as a steer Next Action Prediction applied; other entries are kept. */
 export function withNextActionPredictionSteer(meta: Readonly<Record<string, unknown>> | undefined): Record<string, unknown> {
