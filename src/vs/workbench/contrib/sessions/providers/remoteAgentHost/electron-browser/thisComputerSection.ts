@@ -115,8 +115,9 @@ export class ThisComputerSection extends Disposable {
 		const labelId = generateUuid();
 		dom.append(this.domNode, dom.$('.remotes-this-computer-label', { id: labelId }, this.shareLabel));
 		// Choosing a method starts or stops sharing, so arrow keys only move focus.
-		this.radio = this._register(new Radio({ items: [], arrowKeyBehavior: 'focus' }));
-		this.radio.domNode.classList.add('remotes-this-computer-options');
+		this.radio = this._register(new Radio({ items: [], arrowKeyBehavior: 'focus', className: 'segmented' }));
+		// Each option has a label and a short description, so selection and keyboard focus look distinct.
+		this.radio.domNode.classList.add('multi-line', 'remotes-this-computer-options');
 		this.radio.domNode.setAttribute('aria-labelledby', labelId);
 		this.domNode.appendChild(this.radio.domNode);
 		// Activating the selected option applies it again, so choosing Off again retries a failed stop.
