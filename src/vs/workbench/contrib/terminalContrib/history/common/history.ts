@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { LRUCache } from '../../../../../base/common/map.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -298,7 +299,7 @@ export async function fetchZshHistory(accessor: ServicesAccessor): Promise<IShel
 
 	const sourceLabel = '~/.zsh_history';
 	const home = remoteEnvironment?.userHome?.fsPath ?? env['HOME'];
-	const resolvedFile = await fetchFileContents(home, '.zsh_history', false, fileService, remoteAgentService);
+	const resolvedFile = await fetchFileContents(home, '.zsh_history', false, fileService, remoteAgentService, decodeZshHistory);
 	if (resolvedFile === undefined) {
 		return undefined;
 	}
@@ -318,6 +319,28 @@ export async function fetchZshHistory(accessor: ServicesAccessor): Promise<IShel
 	};
 }
 
+/**
+ * Decodes the contents of a zsh history file. zsh writes its history "metafied": the null byte and
+ * the bytes 0x83-0xA2, which include many UTF-8 continuation bytes, are stored as the meta byte 0x83
+ * followed by the original byte XOR 0x20. These need to be restored before decoding as UTF-8.
+ */
+function decodeZshHistory(content: VSBuffer): string {
+	const zshMetaByte = 0x83;
+	const bytes = content.buffer;
+	if (bytes.indexOf(zshMetaByte) === -1) {
+		return content.toString();
+	}
+	const unmetafied = new Uint8Array(bytes.byteLength);
+	let length = 0;
+	for (let i = 0; i < bytes.byteLength; i++) {
+		if (bytes[i] === zshMetaByte && i + 1 < bytes.byteLength) {
+			unmetafied[length++] = bytes[++i] ^ 0x20;
+		} else {
+			unmetafied[length++] = bytes[i];
+		}
+	}
+	return VSBuffer.wrap(unmetafied.subarray(0, length)).toString();
+}
 
 export async function fetchPythonHistory(accessor: ServicesAccessor): Promise<IShellFileHistoryEntry | undefined> {
 	const fileService = accessor.get(IFileService);
@@ -508,6 +531,7 @@ async function fetchFileContents(
 	isFileWindows: boolean,
 	fileService: Pick<IFileService, 'readFile'>,
 	remoteAgentService: Pick<IRemoteAgentService, 'getConnection'>,
+	decode: (value: VSBuffer) => string = value => value.toString(),
 ): Promise<{ resource: URI; content: string } | undefined> {
 	if (!folderPrefix) {
 		return undefined;
@@ -534,6 +558,6 @@ async function fetchFileContents(
 	}
 	return {
 		resource,
-		content: content.value.toString()
+		content: decode(content.value)
 	};
 }
