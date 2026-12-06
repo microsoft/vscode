@@ -969,6 +969,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			return;
 		}
 		this._isFeedbackMode = true;
+		this.updateFeedbackPlaceholder();
 		if (this._feedbackSection) {
 			dom.show(this._feedbackSection);
 		}

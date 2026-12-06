@@ -1385,6 +1385,14 @@ suite('ChatPlanReviewPart', () => {
 			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
 		});
 
+		test('suggested feedback is reported shown once the feedback box opens', async () => {
+			const s = suggesting([], 'Split step two');
+			createWidget(createMockReviewWithPlan({ resolveId: 'r1' }), undefined, undefined, s.setup);
+			getReviewButton(widget)!.click();
+			await tick();
+			assert.deepStrictEqual(s.interactions, ['shown']);
+		});
+
 		test('a different review cannot show or insert the suggested decision and feedback', () => {
 			const s = suggesting(['Approve'], 'Split step two');
 			createWidget(createMockReview({ resolveId: 'r2', canProvideFeedback: true }), undefined, undefined, s.setup);
