@@ -368,6 +368,57 @@ suite('Glob', () => {
 		assertNoGlobMatch(p, 'something/folder/foo.js');
 	});
 
+	test('unbalanced braces and brackets are treated literally', function () {
+		// A closing brace without opening brace is a literal character
+		let p = 'foo}.txt';
+		assertGlobMatch(p, 'foo}.txt');
+		assertNoGlobMatch(p, 'foo.txt');
+
+		// An opening brace without closing brace is a literal character
+		p = 'foo{.txt';
+		assertGlobMatch(p, 'foo{.txt');
+		assertNoGlobMatch(p, 'foo');
+		assertNoGlobMatch(p, 'foo.txt');
+
+		// An opening brace that is never closed does not swallow the rest of the pattern
+		p = 'x{a,b.txt';
+		assertGlobMatch(p, 'x{a,b.txt');
+		assertNoGlobMatch(p, 'xa.txt');
+
+		// A closing bracket without opening bracket is a literal character
+		p = 'foo].txt';
+		assertGlobMatch(p, 'foo].txt');
+		assertNoGlobMatch(p, 'foo.txt');
+
+		// An opening bracket without closing bracket is a literal character
+		p = 'foo[.txt';
+		assertGlobMatch(p, 'foo[.txt');
+		assertNoGlobMatch(p, 'foo');
+
+		// Empty brackets are not a valid character class and treated literally
+		p = 'a[].txt';
+		assertGlobMatch(p, 'a[].txt');
+		assertNoGlobMatch(p, 'a.txt');
+
+		// Braces spanning a path separator still work when balanced
+		p = '{foo,bar}/baz';
+		assertGlobMatch(p, 'foo/baz');
+		assertGlobMatch(p, 'bar/baz');
+		assertNoGlobMatch(p, 'other/baz');
+
+		// Valid brace expansions and character classes are unaffected
+		p = '*.{html}';
+		assertGlobMatch(p, 'foo.html');
+		assertNoGlobMatch(p, 'foo.js');
+
+		p = 'x[]].txt';
+		assertGlobMatch(p, 'x].txt');
+
+		p = '[ab].txt';
+		assertGlobMatch(p, 'a.txt');
+		assertNoGlobMatch(p, '[ab].txt');
+	});
+
 	test('brace expansion', function () {
 		let p = '*.{html,js}';
 
