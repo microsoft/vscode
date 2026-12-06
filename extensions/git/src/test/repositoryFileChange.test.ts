@@ -78,6 +78,7 @@ interface IStatusLimitHarness {
 	readonly _onDidCheckStatusLimit: { fire(): void };
 	isIndexLocked(): Promise<boolean>;
 	findKnownHugeFolderPathsToIgnore(): Promise<string[]>;
+	markWholeFileConflicts(): Promise<void>;
 }
 
 const getStatus = Reflect.get(Repository.prototype, 'getStatus') as (this: IStatusLimitHarness) => Promise<unknown>;
@@ -120,7 +121,8 @@ suite('Repository - status limit', () => {
 			logger: { info: () => { } },
 			_onDidCheckStatusLimit: { fire: () => { } },
 			isIndexLocked() { return isIndexLocked.call(this); },
-			findKnownHugeFolderPathsToIgnore: () => Promise.reject(warning)
+			findKnownHugeFolderPathsToIgnore: () => Promise.reject(warning),
+			markWholeFileConflicts: async () => { }
 		};
 
 		const warned = await getStatus.call(harness).then(() => false, err => {
