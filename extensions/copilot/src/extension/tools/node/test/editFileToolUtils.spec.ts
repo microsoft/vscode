@@ -22,7 +22,7 @@ import { WorkspaceEdit as WorkspaceEditShim } from '../../../../util/common/test
 import { createTextDocumentData, IExtHostDocumentData, setDocText } from '../../../../util/common/test/shims/textDocument';
 import { isMacintosh, isWindows } from '../../../../util/vs/base/common/platform';
 import { URI } from '../../../../util/vs/base/common/uri';
-import { WorkspaceEdit } from '../../../../vscodeTypes';
+import { MarkdownString, WorkspaceEdit } from '../../../../vscodeTypes';
 import { applyEdits as applyTextEdits } from '../../../prompt/node/intents';
 import { applyEdit, assertPathIsSafe, ConfirmationCheckResult, ContentFormatError, createEditConfirmation, makeUriConfirmationChecker, MultipleMatchesError, NoChangeError, NoMatchError, setSimilarityMatchThresholdForTests } from '../editFileToolUtils';
 import * as toolUtils from '../toolUtils';
@@ -1365,6 +1365,45 @@ describe.each(['chat.agentFilesLocations', 'chat.agentSkillsLocations'])('create
 		].map(uri => createEditConfirmation(accessor, [uri], undefined)));
 
 		expect(results.map(result => result.confirmationMessages !== undefined)).toEqual([true, false, true]);
+	});
+});
+
+describe('createEditConfirmation message', () => {
+	const workspaceFolder = URI.file('/repo');
+	const diff = '```diff\n- "a": 1\n+ "a": 2\n```';
+
+	async function createAccessor() {
+		const services = createPlatformServices();
+		const configService = new InMemoryConfigurationService(new DefaultsOnlyConfigurationService());
+		services.define(IConfigurationService, configService);
+		services.define(IWorkspaceService, new TestWorkspaceService([workspaceFolder], []));
+		const promptsService = new MockPromptsService();
+		services.define(IPromptsService, promptsService);
+		promptsService.setWorkspaceFolderRoots([workspaceFolder]);
+		const accessor = services.createTestingAccessor();
+		onTestFinished(() => accessor.dispose());
+		await configService.setNonExtensionConfig('chat.tools.edits.autoApprove', { '**/*': true, '**/package.json': false });
+		return accessor;
+	}
+
+	// A plain string message is shown as literal text, so the file links and the diff must be sent as Markdown
+	test('sends the sensitive file confirmation as Markdown', async () => {
+		const accessor = await createAccessor();
+		const result = await createEditConfirmation(accessor, [URI.file('/repo/package.json')], undefined, async () => diff);
+
+		const message = result.confirmationMessages?.message;
+		expect(typeof message).not.toBe('string');
+		expect((message as MarkdownString).value).toContain(diff);
+	});
+
+	test('keeps a forced confirmation reason literal and the details as Markdown', async () => {
+		const accessor = await createAccessor();
+		const result = await createEditConfirmation(accessor, [URI.file('/repo/src/file.ts')], undefined, async () => diff, 'Blocked by *hook*');
+
+		const message = result.confirmationMessages?.message;
+		expect(typeof message).not.toBe('string');
+		expect((message as MarkdownString).value).toContain('\\*hook\\*');
+		expect((message as MarkdownString).value).toContain(diff);
 	});
 });
 
