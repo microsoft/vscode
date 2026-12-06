@@ -70,6 +70,12 @@ Use the owning component's complete surface treatment. Visual lift, paint order,
 
 Use shared roles and behavior for equivalent choices. A difference in purpose or density can justify a difference in treatment; accidental drift cannot. See [tokens](tokens.design.md), [spacing](spacing.design.md), [typography](typography.design.md), [iconography](iconography.design.md), and [stroke](stroke.design.md).
 
+**Consistency by default, intentional divergence (pattern decisions):**
+
+- **Inspect prior art first:** Before introducing a new layout, control, or surface treatment, check at least two analogous surfaces in the workbench to see how they solve the same problem.
+- **Treat existing code as evidence, not authority:** Reuse established patterns and shared contracts when they fit; do not copy accidental inconsistencies (such as mismatched border radii, padding, or header actions).
+- **Justify divergence explicitly:** When a surface genuinely needs a different density, affordance, or interaction model, state the reason in terms of user task or context rather than preference.
+
 ### Delightful
 
 #### 7. Delight earns its keep

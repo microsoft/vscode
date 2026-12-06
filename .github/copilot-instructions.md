@@ -112,7 +112,7 @@ We use tabs, not spaces.
 - Don't capitalize prepositions of four or fewer letters unless it's the first or last word (e.g. "in", "with", "for").
 
 ### Designing UI
-- Before creating, editing, or reviewing UI, use the [design-system skill](skills/design-system/SKILL.md) to find the relevant guidance. The [design principles](skills/design-system/foundations/principles.design.md) own shared design reasoning; [design-token instructions](instructions/design-tokens.instructions.md) cover CSS variable usage. Read the owning documents directly; the viewer is optional.
+- Before creating, editing, or reviewing UI, use the [design-system skill](skills/design-system/SKILL.md) to find the relevant guidance. The [design principles](skills/design-system/foundations/principles.design.md) own shared design reasoning (including **consistency by default, intentional divergence** for UI pattern decisions); [design-token instructions](instructions/design-tokens.instructions.md) cover CSS variable usage. Read the owning documents directly; the viewer is optional.
 
 ### Style
 
