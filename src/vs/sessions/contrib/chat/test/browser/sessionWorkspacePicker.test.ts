@@ -995,6 +995,26 @@ suite('WorkspacePicker - session folders', () => {
 		assert.deepStrictEqual({ revisions: revisions.length, distinct: new Set(revisions).size }, { revisions: 4, distinct: 4 });
 	});
 
+	test('a session that syncs the selection it has already, as its configuration arrives, changes nothing and says nothing; one that syncs another Dev Container mode changes the selection', () => {
+		const providersService = store.add(new MockSessionsProvidersService());
+		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+		const picker = createTestPicker(store, providersService, undefined, undefined, undefined, undefined, undefined, undefined, { restoreFromSessions: false });
+		picker.setSelectedWorkspace(app, { providerId: 'local-agent-host', origin: WorkspaceSelectionOrigin.CheckedWorkspace });
+		let changes = 0;
+		store.add(picker.onDidChangeSelection(() => changes++));
+		const sync = (preferDevContainer: boolean) => {
+			const before = { revision: picker.selectionRevision, id: picker.selectionId };
+			changes = 0;
+			picker.setSelectedWorkspace(app, { fireEvent: false, providerId: 'local-agent-host', persist: false, preferDevContainer, origin: WorkspaceSelectionOrigin.SessionSync });
+			return { revisionMoved: picker.selectionRevision !== before.revision, idMoved: picker.selectionId !== before.id, changes, origin: picker.selectionSnapshot.origin };
+		};
+
+		assert.deepStrictEqual({ same: sync(false), devContainer: sync(true) }, {
+			same: { revisionMoved: false, idMoved: false, changes: 0, origin: WorkspaceSelectionOrigin.CheckedWorkspace },
+			devContainer: { revisionMoved: true, idMoved: true, changes: 1, origin: WorkspaceSelectionOrigin.CheckedWorkspace },
+		});
+	});
+
 	test('says when the selected workspace\'s folders change, as its file is edited, and not for other workspaces or the same folders', async () => {
 		const providersService = store.add(new MockSessionsProvidersService());
 		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
