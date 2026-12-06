@@ -713,15 +713,11 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		}
 
 		template.elementDisposables.clear();
-		const renderAttention = () => {
+		const attentionSignal = attentionChanged(this, () => [element.chat.resource]);
+		template.elementDisposables.add(autorun(reader => {
+			attentionSignal.read(reader);
 			const attention = chatSessionAttentionRegistry.get(element.chat.resource);
 			template.attentionIndicator.className = 'session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
-		};
-		renderAttention();
-		template.elementDisposables.add(chatSessionAttentionRegistry.onDidChange(resource => {
-			if (isEqual(resource, element.chat.resource)) {
-				renderAttention();
-			}
 		}));
 		template.elementDisposables.add(this.hoverService.setupManagedHover(
 			getDefaultHoverDelegate('element'), template.attentionIndicator,
@@ -1468,7 +1464,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		// Shown when a voice response arrived while this session was unfocused and
 		// is held until it is (mirrors the main window's sessions viewer).
 		const pendingVoiceIndicator = DOM.append(titleRow, $('.session-pending-voice-indicator'));
-		const attentionIndicator = DOM.append(titleRow, $('.session-nap-attention'));
+		const attentionIndicator = DOM.append(titleRow, $('.session-nap-attention', { 'aria-hidden': 'true' }));
 		const comparisonAttemptStatus = DOM.append(titleRow, $('span.session-comparison-attempt-status'));
 		const comparisonAttemptStatusLabel = DOM.append(comparisonAttemptStatus, $('span.session-comparison-attempt-status-label'));
 		// The list opens a session on click and on Gesture `tap` (touch).
@@ -1685,7 +1681,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			attentionSignal.read(reader);
 			const attention = chatSessionAttentionRegistry.get(...sessionAttentionResources(element, this.rowConfig, reader));
 			template.attentionIndicator.className = 'session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
-			template.attentionIndicator.setAttribute('aria-hidden', 'true');
 		}));
 		template.elementDisposables.add(this.hoverService.setupManagedHover(
 			getDefaultHoverDelegate('element'),

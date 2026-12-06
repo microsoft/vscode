@@ -5675,7 +5675,6 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 }
 
-/* Suggested drafts (Next Action Prediction): dashed, muted, never sent on their own */
 .interactive-item-container.draft-request .value {
 	border: 1px dashed var(--vscode-focusBorder);
 	border-radius: 6px;
@@ -5687,7 +5686,8 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	min-width: 0;
 }
 
-.interactive-item-container.pending-divider .pending-divider-draft > .codicon-sparkle {
+.interactive-item-container.pending-divider .pending-divider-draft > .codicon-sparkle,
+.interactive-item-container .chat-request-steered-by-assistant > .codicon-sparkle {
 	color: var(--vscode-focusBorder);
 	font-size: 12px;
 }
@@ -5697,7 +5697,6 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	font-size: 12px;
 }
 
-/* A steer the user's assistant applied for them (Next Action Prediction): their kind of message, labeled as the assistant's */
 .interactive-item-container .chat-request-steered-by-assistant {
 	align-self: flex-end;
 	display: flex;
@@ -5707,11 +5706,6 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
 	font-size: var(--vscode-fontSize-label2);
 	color: var(--vscode-descriptionForeground);
-}
-
-.interactive-item-container .chat-request-steered-by-assistant > .codicon-sparkle {
-	color: var(--vscode-focusBorder);
-	font-size: 12px;
 }
 
 /* Outline removal except for HC themes */

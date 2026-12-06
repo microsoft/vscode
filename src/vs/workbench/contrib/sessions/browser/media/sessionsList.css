@@ -484,8 +484,6 @@
 		}
 	}
 
-	/* Next Action Prediction calling the user to the session, e.g. a steer to review: in the
-	 * indicators' colour, with its reason on hover. */
 	.monaco-list-row .session-nap-attention {
 		display: none;
 		height: 16px;
