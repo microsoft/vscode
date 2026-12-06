@@ -186,6 +186,18 @@ suite('CloudSandboxSessionHandler', () => {
 		});
 	});
 
+	test('accepts transferred state when an untitled session is committed, and keeps it after promotion', async () => {
+		const handler = createHandler();
+		const session = store.add(await handler.provideChatSessionContent(resource, CancellationToken.None));
+		const transferredState: NonNullable<IChatSession['transferredState']> = { editingSession: undefined, inputState: undefined };
+		session.transferredState = transferredState;
+		assert.strictEqual(session.transferredState, transferredState);
+
+		handler.setLiveProvider({ provideChatSessionContent: async () => store.add(new LiveSession()) });
+		await waitForState(session.isReadOnly!, value => !value);
+		assert.strictEqual(session.transferredState, transferredState);
+	});
+
 	test('serves live-only content without reading or invalidating an unrelated task', async () => {
 		const owners = new Map([['/first', 'task-1'], ['/second', 'task-2']]);
 		const submitted = store.add(new Emitter<IChatRequestSubmittedEvent>());
