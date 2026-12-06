@@ -397,8 +397,9 @@ function parsePattern(arg1: string | IRelativePattern, options: IGlobOptions, ca
 	};
 
 	// Check cache
+	const isLiteral = !GLOB_METACHARACTERS.test(pattern);
 	const patternKey = pattern.length <= MAX_REGEX_LENGTH && (cacheKey === undefined || cacheKey.length <= MAX_REGEX_LENGTH)
-		? `${cacheKey === undefined ? `default:${ignoreCase ? canonicalizeIgnoreCaseString(pattern) : pattern}` : `custom:${cacheKey}`}_${!!options.trimForExclusions}_${ignoreCase}`
+		? `${cacheKey === undefined ? `default:${ignoreCase && isLiteral ? canonicalizeIgnoreCaseString(pattern) : pattern}` : `custom:${cacheKey}`}_${!!options.trimForExclusions}_${ignoreCase}`
 		: undefined;
 	if (patternKey !== undefined) {
 		const cachedPattern = CACHE.get(patternKey);
@@ -420,7 +421,7 @@ function parsePattern(arg1: string | IRelativePattern, options: IGlobOptions, ca
 		parsedPattern = trivia4and5(match[1].substring(1), pattern, true, internalOptions);
 	} else if (match = T5.exec(trimForExclusions(pattern, internalOptions))) { 				// common pattern: something/else just need equals check
 		parsedPattern = trivia4and5(match[1], pattern, false, internalOptions);
-	} else if (!GLOB_METACHARACTERS.test(pattern)) {
+	} else if (isLiteral) {
 		parsedPattern = toLiteral(pattern, internalOptions);
 	} else if (isLiteralBraceGroup(pattern)) {
 		parsedPattern = toLiteralBraces(pattern, internalOptions);
@@ -432,7 +433,7 @@ function parsePattern(arg1: string | IRelativePattern, options: IGlobOptions, ca
 	}
 
 	// Cache
-	if (patternKey !== undefined) {
+	if (patternKey !== undefined && parsedPattern !== NULL) {
 		CACHE.set(patternKey, parsedPattern);
 	}
 

@@ -1284,14 +1284,20 @@ suite('Glob', () => {
 			longLiteralOther: false,
 		});
 
-		// Cache keys for ignoreCase must not collide between ASCII 'k' and Kelvin sign '\u212A'
+		// Cache keys for ignoreCase must not collide between ASCII 'k' and Kelvin sign '\u212A',
+		// or between character ranges whose canonicalized endpoints define different code-unit ranges
 		glob.parse('/k/cache-probe.go', { ignoreCase: true });
+		glob.parse('[µ-π]', { ignoreCase: true });
 		assert.deepStrictEqual({
 			kelvinAfterCachedK: glob.match('/\u212A/cache-probe.go', '/k/cache-probe.go', { ignoreCase: true }),
 			kelvinSelf: glob.match('/\u212A/cache-probe.go', '/\u212A/cache-probe.go', { ignoreCase: true }),
+			microRangeMatchesMultiply: glob.match('[µ-π]', '×', { ignoreCase: true }),
+			muRangeRejectsMultiplyAfterMicro: glob.match('[Μ-Π]', '×', { ignoreCase: true }),
 		}, {
 			kelvinAfterCachedK: false,
 			kelvinSelf: true,
+			microRangeMatchesMultiply: true,
+			muRangeRejectsMultiplyAfterMicro: false,
 		});
 	});
 
