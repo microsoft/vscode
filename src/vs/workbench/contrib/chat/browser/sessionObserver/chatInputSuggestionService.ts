@@ -185,6 +185,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			}
 			if (entry && this.entries.get(session) === entry) {
 				this.entries.delete(session);
+				this.clearShown(session);
 				this._onDidChangeSuggestions.fire(session);
 				this.restore(session);
 			}

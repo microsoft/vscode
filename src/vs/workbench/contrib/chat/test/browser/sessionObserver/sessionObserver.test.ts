@@ -326,7 +326,7 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.acceptedChars), [27]);
 	});
 
-	test('input suggestions: a widget switching sessions drops the last session\'s ghost text before showing the new one\'s', async () => {
+	test('input suggestions: switching sessions or sending drops the ghost text the input still holds', async () => {
 		const a = URI.parse('agent-host-copilotcli:/a');
 		const b = URI.parse('agent-host-copilotcli:/b');
 		const input = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-3' })));
@@ -334,6 +334,7 @@ suite('chatSessionObserver', () => {
 		const inline = { stop: () => calls.push('stop'), trigger: () => calls.push('trigger'), state: observableValue('state', undefined) };
 		const controller = { model: observableValue('model', inline) };
 		const switched = store.add(new Emitter<void>());
+		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const widget = {
 			viewModel: { sessionResource: a, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: switched.event,
 			inputEditor: { getModel: () => input, hasTextFocus: () => false, onDidFocusEditorText: Event.None, updateOptions: () => { }, getOption: () => '', getContribution: () => controller },
@@ -341,7 +342,7 @@ suite('chatSessionObserver', () => {
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
 		const observer = { activeSessions: [{ resource: a, host: 'agentsWindow' }, { resource: b, host: 'agentsWindow' }] } as unknown as IChatSessionObserverService;
 		const features = new LanguageFeaturesService();
-		const service = store.add(new ChatInputSuggestionService(features, widgets, { onDidAcceptRequest: Event.None } as unknown as IChatService, observer, store.add(new ChatDraftRequestService()), new TestConfigurationService()));
+		const service = store.add(new ChatInputSuggestionService(features, widgets, { onDidAcceptRequest: accepted.event } as unknown as IChatService, observer, store.add(new ChatDraftRequestService()), new TestConfigurationService()));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
 		const provide = async () => (await features.inlineCompletionsProvider.all(input)[0].provideInlineCompletions(input, input.getFullModelRange().getEndPosition(), ctx, CancellationToken.None))?.items[0];
 
@@ -363,6 +364,10 @@ suite('chatSessionObserver', () => {
 		switched.fire();
 		assert.strictEqual(calls[0], 'stop');
 		assert.strictEqual(await provide(), undefined);
+		service.setSuggestion('ext', a, { id: 'ra2', text: 'Ship it.' });
+		calls.length = 0;
+		accepted.fire({ chatSessionResource: a, isNewSession: false, text: 'Something else' });
+		assert.deepStrictEqual(calls, ['stop']);
 	});
 
 	test('attention: a mark per owner, found by the session or its chat, gone with its owner', () => {
