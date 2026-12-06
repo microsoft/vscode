@@ -552,6 +552,9 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				}
 			}
 			const result = await this.storageService.compareAndSwapApplicationSharedValue(key, stored, JSON.stringify([...answers]));
+			if (key !== this.getAnswersStorageKey()) {
+				return;
+			}
 			if (result.swapped) {
 				this._answersReadId++;
 				this._answers.set(answers, undefined);

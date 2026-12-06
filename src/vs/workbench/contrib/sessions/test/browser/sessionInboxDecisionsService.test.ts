@@ -35,7 +35,7 @@ import { SessionsSorting } from '../../browser/views/sessionsListCommon.js';
 import { IInboxSessionAttention, InboxNotificationPriority, ISessionAttentionService } from '../../common/sessionAttentionService.js';
 import { InboxPriorityOrder, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../../common/sessionConfig.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
-import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
+import { DidChangeUserDataProfileEvent, IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 
 suite('SessionInboxDecisionsService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -127,7 +127,7 @@ suite('SessionInboxDecisionsService', () => {
 		return { storage };
 	}
 
-	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[]; ready?: boolean; entitlement?: ChatEntitlement; storage?: IStorageService; profileId?: string } = { needsYou: true, priorities: true }) {
+	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[]; ready?: boolean; entitlement?: ChatEntitlement; storage?: IStorageService; profileId?: string; profileService?: IUserDataProfileService } = { needsYou: true, priorities: true }) {
 		// The decision settings are what experiments assign; Inbox Mode is the user's own choice.
 		const configuration = new TestExperimentConfigurationService({
 			[SESSIONS_LIST_NEEDS_YOU_SETTING]: settings.needsYou,
@@ -154,6 +154,7 @@ suite('SessionInboxDecisionsService', () => {
 		const ready = observableValue('ready', settings.ready ?? true);
 		const entitlement = observableValue('entitlement', settings.entitlement ?? ChatEntitlement.Free);
 		const attentionLeases = observableValue('attentionLeases', 0);
+		const profileService = settings.profileService ?? upcastPartial<IUserDataProfileService>({ currentProfile: upcastPartial<IUserDataProfile>({ id: settings.profileId ?? 'default' }), onDidChangeCurrentProfile: Event.None });
 		const service = store.add(new SessionInboxDecisionsService(
 			upcastPartial<IAgentHostService>({
 				askDecisions: request => { requests.set([...requests.get(), request], undefined); return ask(request); },
@@ -197,7 +198,7 @@ suite('SessionInboxDecisionsService', () => {
 			}),
 			upcastPartial<ICopilotHomeService>({ home: URI.file('/home/.copilot') }),
 			settings.storage ?? store.add(new InMemoryStorageService()),
-			upcastPartial<IUserDataProfileService>({ currentProfile: upcastPartial<IUserDataProfile>({ id: settings.profileId ?? 'default' }), onDidChangeCurrentProfile: Event.None }),
+			profileService,
 			new NullLogService(),
 			telemetry,
 			upcastPartial<IChatEntitlementService>({ sentimentObs: observableValue('sentiment', {}), entitlementObs: entitlement }),
@@ -308,6 +309,48 @@ suite('SessionInboxDecisionsService', () => {
 			asksPerWindow: [0, 2],
 			asked: ['Ship it?', 'Which option?'],
 		});
+	}));
+
+	test('does not publish an answer after switching profiles during its write', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const answerWriteStarted = new DeferredPromise<void>();
+		const releaseAnswerWrite = new DeferredPromise<void>();
+		class DelayedAnswerStorageService extends InMemoryStorageService {
+			override async compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				if (key === 'sessions.inboxDecisions.answers.profile-a' && newValue !== '[]') {
+					answerWriteStarted.complete();
+					await releaseAnswerWrite.p;
+				}
+				return super.compareAndSwapApplicationSharedValue(key, expectedValue, newValue);
+			}
+		}
+		const storage = store.add(new DelayedAnswerStorageService());
+		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
+		const profileA = upcastPartial<IUserDataProfile>({ id: 'profile-a' });
+		const profileB = upcastPartial<IUserDataProfile>({ id: 'profile-b' });
+		let currentProfile = profileA;
+		const profileService = upcastPartial<IUserDataProfileService>({
+			get currentProfile() { return currentProfile; },
+			onDidChangeCurrentProfile: profileChanged.event,
+		});
+		const firstAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		const secondAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		let asks = 0;
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => ++asks === 1 ? firstAnswer.p : secondAnswer.p,
+			{ needsYou: true, priorities: false, storage, profileService });
+		await waitForState(fixture.requests, requests => requests.length === 1);
+		firstAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await answerWriteStarted.p;
+
+		currentProfile = profileB;
+		profileChanged.fire({ previous: profileA, profile: profileB, join: () => { } });
+		await timeout(10);
+		releaseAnswerWrite.complete();
+		await waitForState(fixture.requests, requests => requests.length === 2);
+		const reusedPreviousProfileAnswer = fixture.service.decisions.get().has('a');
+		secondAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ asks, reusedPreviousProfileAnswer }, { asks: 2, reusedPreviousProfileAnswer: false });
 	}));
 
 	test('coordinates claims within a profile, not across profiles', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
