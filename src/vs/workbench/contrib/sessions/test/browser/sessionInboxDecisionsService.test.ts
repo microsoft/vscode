@@ -283,6 +283,22 @@ suite('SessionInboxDecisionsService', () => {
 		});
 	}));
 
+	test('retries an unauthenticated failure after a minute, as the token can still be on its way', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		let failures = 1;
+		const fixture = createFixture([createSession('a', 'Ready for review?')], undefined, async () => {
+			if (failures-- > 0) {
+				throw new AgentDecisionsUnavailableError({ kind: 'unauthenticated' });
+			}
+			return { model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] };
+		});
+		await waitForState(fixture.requests, requests => requests.length === 1);
+		await timeout(59_000);
+		const whilePaused = fixture.requests.get().length;
+		await timeout(2_000);
+
+		assert.deepStrictEqual({ whilePaused, afterMinute: fixture.requests.get().length }, { whilePaused: 1, afterMinute: 2 });
+	}));
+
 	test('pauses after a rate limit for as long as the service asks', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		let failures = 1;
 		const fixture = createFixture([createSession('a', 'Ready for review?'), createSession('b', 'Which option?')], undefined, async () => {

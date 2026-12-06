@@ -40,6 +40,8 @@ const MAX_STORED_ANSWERS = 200;
 /** The most recently updated sessions each question asks about, so a long list doesn't spend many requests. */
 const MAX_ASKED_PER_QUESTION = 30;
 const DEFAULT_RETRY_MS = 5 * 60_000;
+/** A signed-in user's token can still be on its way to the host, as its forwarding has no readiness signal; retry soon. */
+const UNAUTHENTICATED_RETRY_MS = 60_000;
 /** How long a session whose chat history could not load waits before it is asked about again; others are asked meanwhile. */
 const HISTORY_RETRY_MS = 60_000;
 /** How long to wait for a session's chat history or a decision: one that never comes would stop every other session being asked. */
@@ -376,7 +378,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				record(false, undefined);
 				return;
 			}
-			const retryMs = Math.max(MIN_RETRY_MS, data?.retryAfterMs ?? DEFAULT_RETRY_MS);
+			const retryMs = Math.max(MIN_RETRY_MS, data?.retryAfterMs ?? (data?.kind === 'unauthenticated' ? UNAUTHENTICATED_RETRY_MS : DEFAULT_RETRY_MS));
 			this.logService.trace(`[SessionInboxDecisions] Pausing for ${retryMs}ms: ${data?.kind ?? (error instanceof Error ? error.message : String(error))}`);
 			this._paused.set(true, undefined);
 			this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), retryMs);
