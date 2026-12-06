@@ -396,6 +396,51 @@ suite('SessionInboxDecisionsService', () => {
 		assert.deepStrictEqual({ asks, storedProfileAHasAnswer, reusedPreviousProfileAnswer }, { asks: 2, storedProfileAHasAnswer: true, reusedPreviousProfileAnswer: false });
 	}));
 
+	test('stores an in-flight answer in the profile that started the ask', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
+		const profileA = upcastPartial<IUserDataProfile>({ id: 'profile-a' });
+		const profileB = upcastPartial<IUserDataProfile>({ id: 'profile-b' });
+		let currentProfile = profileA;
+		const profileService = upcastPartial<IUserDataProfileService>({
+			get currentProfile() { return currentProfile; },
+			onDidChangeCurrentProfile: profileChanged.event,
+		});
+		class FailingProfileBAnswerStorageService extends InMemoryStorageService {
+			profileBWriteFailures = 0;
+
+			override async compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				if (key === 'sessions.inboxDecisions.answers.profile-b' && newValue !== '[]' && this.profileBWriteFailures === 0) {
+					this.profileBWriteFailures++;
+					throw new Error('profile B storage unavailable');
+				}
+				return super.compareAndSwapApplicationSharedValue(key, expectedValue, newValue);
+			}
+		}
+		const storage = store.add(new FailingProfileBAnswerStorageService());
+		const firstAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		const secondAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		let asks = 0;
+		const askedProfiles: string[] = [];
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => {
+			askedProfiles.push(currentProfile.id);
+			return ++asks === 1 ? firstAnswer.p : secondAnswer.p;
+		},
+			{ needsYou: true, priorities: false, storage, profileService });
+		await waitForState(fixture.requests, requests => requests.length === 1);
+
+		currentProfile = profileB;
+		profileChanged.fire({ previous: profileA, profile: profileB, join: () => { } });
+		firstAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await waitForState(fixture.requests, requests => requests.length === 2);
+
+		const storedProfileAHasAnswer = JSON.parse(storage.get('sessions.inboxDecisions.answers.profile-a', StorageScope.APPLICATION_SHARED, '[]')).some((entry: unknown) => Array.isArray(entry) && entry[0] === 'a');
+		const profileBWriteFailures = storage.profileBWriteFailures;
+		assert.deepStrictEqual({ askedProfiles, storedProfileAHasAnswer, profileBWriteFailures }, { askedProfiles: ['profile-a', 'profile-b'], storedProfileAHasAnswer: true, profileBWriteFailures: 0 });
+
+		secondAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+	}));
+
 	test('does not pause the active profile when an old profile answer retry fails', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
 		const profileA = upcastPartial<IUserDataProfile>({ id: 'profile-a' });

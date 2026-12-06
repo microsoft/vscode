@@ -352,18 +352,19 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		this._asking.set(session.sessionId, undefined);
 		// Keeps what the stored answer has for the question that isn't asked.
 		const previous = this._answers.get().get(session.sessionId);
+		const answerStorageKey = this.getAnswersStorageKey();
 		const claimStorageKey = this.getClaimsStorageKey();
 		let keepClaim = false;
 		const record = async (needsYou: boolean, focusArea: string | undefined): Promise<void> => {
 			try {
-				await this.setAnswer(session.sessionId, {
+				await this.setAnswer(session.sessionId, answerStorageKey, {
 					...(questions.needsYou ? { activity, askedNeedsYou: true, needsYou } : { activity: previous?.activity ?? '', askedNeedsYou: previous?.askedNeedsYou ?? false, needsYou: previous?.needsYou ?? false }),
 					...(questions.areas.length ? { areas: areasKey, focusTitle: title, ...(focusArea !== undefined ? { focusArea } : {}) }
 						: { areas: previous?.areas ?? '', ...(previous?.focusTitle !== undefined ? { focusTitle: previous.focusTitle } : {}), ...(previous?.focusArea !== undefined ? { focusArea: previous.focusArea } : {}) }),
 				});
 			} catch (error) {
 				this.logService.error(`[SessionInboxDecisions] Failed to store answer for ${session.sessionId}`, error);
-				if (claimStorageKey === this.getClaimsStorageKey()) {
+				if (answerStorageKey === this.getAnswersStorageKey()) {
 					this._paused.set(true, undefined);
 					this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), DEFAULT_RETRY_MS);
 				}
@@ -540,8 +541,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		this.storageService.store(PRIORITIES_HINT_DISMISSED_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.USER);
 	}
 
-	private async setAnswer(sessionId: string, answer: IStoredAnswer): Promise<void> {
-		const key = this.getAnswersStorageKey();
+	private async setAnswer(sessionId: string, key: string, answer: IStoredAnswer): Promise<void> {
 		while (!this._store.isDisposed) {
 			const stored = await this.storageService.readApplicationSharedValue(key);
 			const answers = new Map(parseStoredAnswers(stored));
