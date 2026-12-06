@@ -978,6 +978,23 @@ suite('WorkspacePicker - session folders', () => {
 		assert.deepStrictEqual({ removed, distinct: new Set(revisions).size }, { removed: undefined, distinct: revisions.length });
 	});
 
+	test('never moves its selection revision to one that another picker had, so that a selection read from one new chat is never taken for another\'s', () => {
+		const providersService = store.add(new MockSessionsProvidersService());
+		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+		const createPicker = () => createTestPicker(store, providersService, undefined, undefined, undefined, undefined, undefined, undefined, { restoreFromSessions: false });
+		const first = createPicker();
+		const revisions = [first.selectionRevision];
+		first.setSelectedWorkspace(app, { providerId: 'local-agent-host' });
+		revisions.push(first.selectionRevision);
+		// The picker of a new chat made later in the same view, such as after the view showed a session
+		const second = createPicker();
+		revisions.push(second.selectionRevision);
+		second.setSelectedWorkspace(app, { providerId: 'local-agent-host' });
+		revisions.push(second.selectionRevision);
+
+		assert.deepStrictEqual({ revisions: revisions.length, distinct: new Set(revisions).size }, { revisions: 4, distinct: 4 });
+	});
+
 	test('says when the selected workspace\'s folders change, as its file is edited, and not for other workspaces or the same folders', async () => {
 		const providersService = store.add(new MockSessionsProvidersService());
 		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);

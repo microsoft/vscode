@@ -1425,26 +1425,32 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('New Workspace... selects the workspace it created in the new chat it was run from in the Agents window, as picking it there does, and nothing when cancelled, after going elsewhere, or in an editor window', async () => {
-		const run = async (created: IRecentSessionWorkspace | undefined, { agentsWindow = true, newChat = true, meanwhile }: { agentsWindow?: boolean; newChat?: boolean; meanwhile?: 'otherView' | 'otherSession' } = {}) => {
+	test('New Workspace... selects the workspace it created in the new chat it was run from in the Agents window, as picking it there does, also once that new chat made a draft of its own meanwhile, and nothing when cancelled, after going elsewhere, or in an editor window', async () => {
+		const run = async (created: IRecentSessionWorkspace | undefined, { agentsWindow = true, newChat = true, draftAtOpen = true, meanwhile }: { agentsWindow?: boolean; newChat?: boolean; draftAtOpen?: boolean; meanwhile?: 'otherView' | 'otherSession' | 'otherNewChat' | 'ownDraft' } = {}) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
 			const selected: string[] = [];
 			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
 			contextKeyService.createKey(IsSessionsWindowContext.key, agentsWindow);
 			instantiationService.stub(IContextKeyService, contextKeyService);
 			const createView = (name: string) => {
-				let sessionId = `${name} draft`;
+				// A new chat, with its draft once it made one, and its workspace selection; or a session, without either
+				let shown: { sessionId: string | undefined; selectionId: number | undefined } = newChat
+					? { sessionId: draftAtOpen ? `${name} draft` : undefined, selectionId: 7 }
+					: { sessionId: `${name} session`, selectionId: undefined };
 				return {
 					view: upcastPartial<ISessionView>({
-						getSession: () => upcastPartial<ISession>({ sessionId }),
-						// The new chat's workspace selection, which the view of a session without one has not
-						getWorkspaceSelectionId: () => newChat ? 7 : undefined,
+						getSession: () => shown.sessionId === undefined ? undefined : upcastPartial<ISession>({ sessionId: shown.sessionId }),
+						getWorkspaceSelectionId: () => shown.selectionId,
+						// As the new chat does: only while its selection is the one expected
 						selectWorkspace: (folderUri: URI, options?: ISelectWorkspaceOptions) => {
+							if (options?.expectedSelectionId !== shown.selectionId) {
+								return 'notReady';
+							}
 							selected.push(`${name}: ${folderUri.path} ${options?.providerId} ${options?.selectionOrigin} ${options?.workspaceConfig?.uri.path} ${options?.workspaceConfig?.name} ${options?.workspaceConfig?.folders.map(folder => folder.path).join(',')} expecting ${options?.expectedSelectionId}`);
 							return 'applied';
 						},
 					}),
-					showOtherSession: () => { sessionId = `${name} other`; },
+					show: (other: typeof shown) => { shown = other; },
 				};
 			};
 			const origin = createView('origin');
@@ -1462,10 +1468,23 @@ suite('SessionWorkspaceEditor', () => {
 			// The editor creates the workspace, or is closed without, and closes, while the user may go elsewhere
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
 				openEditor: async input => {
-					if (meanwhile === 'otherView') {
-						active = createView('other').view;
-					} else if (meanwhile === 'otherSession') {
-						origin.showOtherSession();
+					switch (meanwhile) {
+						case 'otherView':
+							active = createView('other').view;
+							break;
+						// A session shown in the view, which has no new chat
+						case 'otherSession':
+							origin.show({ sessionId: 'origin other', selectionId: undefined });
+							break;
+						// Another new chat in the view, as after it showed a session, whose selection is another
+						case 'otherNewChat':
+							origin.show({ sessionId: 'origin other draft', selectionId: 8 });
+							break;
+						// The new chat makes a draft of its own, its first or a replacement, as its agent host gets ready; its
+						// selection stays
+						case 'ownDraft':
+							origin.show({ sessionId: 'origin own draft', selectionId: 7 });
+							break;
 					}
 					if (created) {
 						(input as SessionWorkspaceEditorInput).didApply(created);
@@ -1479,22 +1498,30 @@ suite('SessionWorkspaceEditor', () => {
 		};
 		// A workspace of one folder has no workspace file: it is the folder
 		const notes = URI.file('/work/notes');
+		const selectedAgents = `origin: ${agents.folders[0].path} local user ${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} expecting 7`;
 
 		assert.deepStrictEqual({
 			severalFolders: await run(agents),
 			oneFolder: await run({ uri: notes, name: 'Notes', folders: [notes], owned: true }),
+			// Such as right after the window opened, before the new chat's agent host was ready
+			firstDraft: await run(agents, { draftAtOpen: false, meanwhile: 'ownDraft' }),
+			replacedDraft: await run(agents, { meanwhile: 'ownDraft' }),
 			cancelled: await run(undefined),
 			otherView: await run(agents, { meanwhile: 'otherView' }),
 			otherSession: await run(agents, { meanwhile: 'otherSession' }),
+			otherNewChat: await run(agents, { meanwhile: 'otherNewChat' }),
 			// A selection made meanwhile in the same new chat is the new chat's to keep: see its expectedSelectionId
 			noNewChat: await run(agents, { newChat: false }),
 			editorWindow: await run(agents, { agentsWindow: false }),
 		}, {
-			severalFolders: [`origin: ${agents.folders[0].path} local user ${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} expecting 7`],
+			severalFolders: [selectedAgents],
 			oneFolder: ['origin: /work/notes local user /work/notes Notes /work/notes expecting 7'],
+			firstDraft: [selectedAgents],
+			replacedDraft: [selectedAgents],
 			cancelled: [],
 			otherView: [],
 			otherSession: [],
+			otherNewChat: [],
 			noNewChat: [],
 			editorWindow: [],
 		});
