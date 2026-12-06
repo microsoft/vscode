@@ -1184,6 +1184,28 @@ suite('CustomizationMarketplaceWorkbenchService', () => {
 		});
 	});
 
+	test('names the Discover source of a harness\'s plugin marketplace, unless the GitHub Feed includes it', () => {
+		const configuration = createConfiguration([CustomizationMarketplaceSources.AgentFinderPublicFeed.id]);
+		const harnessProvider: ICustomizationMarketplaceSearchProvider = { async query() { return { items: [] }; } };
+		const session = URI.parse('vscode-chat-session://local/session');
+		const team = { id: 'team', source: 'owner/team' };
+		const defaultMarketplace = { id: 'awesome-copilot', source: 'GitHub: github/awesome-copilot' };
+		const local = createService(configuration, new class extends mock<ICustomizationMarketplaceService>() { }(), new class extends mock<ICopilotConnectorsService>() { }(), harnessProvider);
+		const agentHost = createService(configuration, new class extends mock<ICustomizationMarketplaceService>() { }(), new class extends mock<ICopilotConnectorsService>() { }(), harnessProvider, new class extends mock<ICustomizationMarketplaceManagementProvider>() {
+			override readonly onDidChange = Event.None;
+			override readonly onDidChangeMarketplaces = Event.None;
+			override async list() { return []; }
+		}());
+
+		assert.deepStrictEqual({
+			local: [local.getPluginMarketplaceSourceId(session, team), local.getPluginMarketplaceSourceId(session, defaultMarketplace)],
+			agentHost: [agentHost.getPluginMarketplaceSourceId(session, team), agentHost.getPluginMarketplaceSourceId(session, defaultMarketplace)],
+		}, {
+			local: [getPluginCustomizationMarketplaceSourceId(parseMarketplaceReference('owner/team')!), undefined],
+			agentHost: [getProviderMarketplaceSourceId('team'), undefined],
+		});
+	});
+
 
 	test('uses the active harness catalog provider instead of the platform public feed', async () => {
 		const configuration = createConfiguration([CustomizationMarketplaceSources.AgentFinderPublicFeed.id]);

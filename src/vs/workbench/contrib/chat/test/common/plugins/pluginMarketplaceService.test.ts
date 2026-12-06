@@ -41,7 +41,7 @@ import { AgentPluginEnablementService } from '../../../common/plugins/agentPlugi
 import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPluginRepositoryService.js';
 import { IAgentPluginEnablementService } from '../../../common/plugins/agentPluginService.js';
 import { getPluginCacheUri, parseMarketplaceObjectEntry, validatePluginCacheUri } from '../../../common/plugins/marketplaceReference.js';
-import { IMarketplacePlugin, IMarketplaceReference, IPluginSourceDescriptor, MarketplaceReferenceKind, MarketplaceType, PluginMarketplaceService, PluginSourceKind, extraKnownMarketplacesToConfigDict, getGitHubRepositorySourceUri, getGitHubRepositoryUri, getMarketplacePluginRepositoryUri, getMarketplacePluginSourceUri, parseMarketplaceReference, parseMarketplaceReferences, parsePluginSource, readConfiguredMarketplaces } from '../../../common/plugins/pluginMarketplaceService.js';
+import { IMarketplacePlugin, IMarketplaceReference, IPluginSourceDescriptor, MarketplaceReferenceKind, MarketplaceType, PluginMarketplaceService, PluginSourceKind, extraKnownMarketplacesToConfigDict, getGitHubRepositoryUri, getMarketplacePluginRepositoryUri, parseMarketplaceReference, parseMarketplaceReferences, parsePluginSource, readConfiguredMarketplaces } from '../../../common/plugins/pluginMarketplaceService.js';
 import { StrictKnownMarketplaces } from '../../../common/plugins/strictKnownMarketplaces.js';
 import { IWorkspacePluginSettingsService } from '../../../common/plugins/workspacePluginSettingsService.js';
 
@@ -2250,28 +2250,6 @@ suite('plugin repository provenance', () => {
 			scpGitUrl: undefined,
 			npm: undefined,
 			pip: undefined,
-		});
-	});
-
-	test('links to the exact GitHub plugin source when source provenance includes a ref or path', () => {
-		const marketplaceReference = parseMarketplaceReference('octocat/marketplace#release/next')!;
-		const sourceFor = (sourceDescriptor: IPluginSourceDescriptor) => getMarketplacePluginSourceUri({
-			sourceDescriptor,
-			marketplaceReference,
-		})?.toString();
-
-		assert.deepStrictEqual({
-			relativePath: sourceFor({ kind: PluginSourceKind.RelativePath, path: 'plugins/example' }),
-			gitHubSha: sourceFor({ kind: PluginSourceKind.GitHub, repo: 'octocat/plugin', ref: 'main', sha: 'abc123', path: 'plugins/example' }),
-			gitUrlRef: sourceFor({ kind: PluginSourceKind.GitUrl, url: 'https://github.com/octocat/monorepo.git', ref: 'release/next', path: 'plugins/example' }),
-			repositoryOnly: sourceFor({ kind: PluginSourceKind.GitHub, repo: 'octocat/plugin' }),
-			installedSource: getGitHubRepositorySourceUri('octocat/plugin', 'abc123', 'plugins/example')?.toString(),
-		}, {
-			relativePath: 'https://github.com/octocat/marketplace/tree/release/next/plugins/example',
-			gitHubSha: 'https://github.com/octocat/plugin/tree/abc123/plugins/example',
-			gitUrlRef: 'https://github.com/octocat/monorepo/tree/release/next/plugins/example',
-			repositoryOnly: 'https://github.com/octocat/plugin',
-			installedSource: 'https://github.com/octocat/plugin/tree/abc123/plugins/example',
 		});
 	});
 });

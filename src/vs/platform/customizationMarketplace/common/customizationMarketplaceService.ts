@@ -269,6 +269,12 @@ export interface ICustomizationMarketplaceService {
 	getBrowseSections?(options: Pick<ICustomizationMarketplaceQuery, 'sourceIds'>, token: CancellationToken, onProgress?: (progress: ICustomizationMarketplaceBrowseSectionsProgress) => void): Promise<ICustomizationMarketplaceBrowseSections | undefined>;
 	/** Optional renderer-owned recovery; not part of the catalog transport. */
 	getSourceRecoveryAction?(sourceId: string): ICustomizationMarketplaceSourceRecoveryAction | undefined;
+	/**
+	 * The source that lists the plugins of a plugin marketplace that the harness of `sessionResource` configured,
+	 * identified by its ID in that harness and its source. `undefined` when no source lists the marketplace on its
+	 * own, for example because another source includes its plugins. Renderer-owned.
+	 */
+	getPluginMarketplaceSourceId?(sessionResource: URI, marketplace: { readonly id: string; readonly source: string }): string | undefined;
 }
 
 export interface ICustomizationMarketplaceQueryService {

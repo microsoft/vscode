@@ -4,41 +4,57 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
-import { observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable, derived, IObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { CustomizationMarketplaceConfiguration } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
-import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
-import { IFileService } from '../../../../../../platform/files/common/files.js';
-import { INotification, INotificationHandle, INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
+import { INotificationHandle, INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { IProgress, IProgressService, IProgressStep, ProgressLocation } from '../../../../../../platform/progress/common/progress.js';
 import { IInputBox, IQuickInputHideEvent, IQuickInputService, QuickInputHideReason } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { IExtensionsWorkbenchService } from '../../../../extensions/common/extensions.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { AddPluginMarketplaceAction, InstallFromSourceAction, ManagePluginMarketplacesAction, ManagePluginsAction } from '../../../browser/actions/chatPluginActions.js';
 import { AICustomizationManagementCommands, AICustomizationManagementSection } from '../../../common/aiCustomizationWorkspaceService.js';
-import { ChatConfiguration } from '../../../common/constants.js';
-import { ICustomizationHarnessService, ICustomizationMarketplaceInfo, ICustomizationMarketplaceManagementProvider, ICustomizationPluginInstallProvider, IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
-import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPluginRepositoryService.js';
-import { IInstallPluginFromSourceResult, IPluginInstallService } from '../../../common/plugins/pluginInstallService.js';
-import { IPluginMarketplaceService, parseMarketplaceReference } from '../../../common/plugins/pluginMarketplaceService.js';
-import { isMarketplaceReferenceAllowed, StrictKnownMarketplaces } from '../../../common/plugins/strictKnownMarketplaces.js';
+import { ICustomizationHarnessOperations } from '../../../common/customizationHarness/customizationHarness.js';
+import { ICustomizationInventory } from '../../../common/customizationHarness/customizationHarnessTypes.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
+import { ICustomizationHarnessService, IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
+
+function toHarnessOperations(sessionResource: URI, groups: Partial<Pick<ICustomizationHarnessOperations, 'marketplaces' | 'plugins'>>): ICustomizationHarnessOperations {
+	return { sessionResource, marketplaces: constObservable(undefined), plugins: constObservable(undefined), mcpServers: constObservable(undefined), catalog: constObservable(undefined), ...groups };
+}
 
 suite('InstallFromSourceAction', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createFixture(
-		pluginInstallProvider?: ICustomizationPluginInstallProvider,
-		localInstallResult: IInstallPluginFromSourceResult = { success: true },
-		options: { skipReveal?: boolean; revealError?: Error } = {},
-	) {
+	/** Plugin operations that list `plugins`, recording the sources they install. */
+	class TestPluginOperations extends mock<ICustomizationPluginOperations>() {
+		readonly installs: CustomizationPluginInstallSource[] = [];
+		override readonly plugins = observableValue<ICustomizationInventory<ICustomizationPlugin>>('plugins', { resolved: true, items: [] });
+
+		constructor(private readonly installPlugin: (source: CustomizationPluginInstallSource) => Promise<string | undefined> = async () => undefined, private readonly validate?: (source: string) => string | undefined) {
+			super();
+		}
+		override async install(source: CustomizationPluginInstallSource) {
+			this.installs.push(source);
+			return this.installPlugin(source);
+		}
+		override validateSource(source: string) {
+			return this.validate?.(source);
+		}
+	}
+
+	function createInstalledPlugin(id: string, contentUri: URI): ICustomizationPlugin {
+		return { id, label: id, scope: 'user', contentUri, enablement: { effective: true, global: true }, removable: true };
+	}
+
+	function createFixture(operations: TestPluginOperations | undefined, options: { skipReveal?: boolean; revealError?: Error } = {}) {
 		const instantiationService = workbenchInstantiationService({}, store);
 		const acceptEmitter = store.add(new Emitter<void>());
 		const hideEmitter = store.add(new Emitter<IQuickInputHideEvent>());
@@ -60,14 +76,13 @@ suite('InstallFromSourceAction', () => {
 		}();
 		const session = URI.parse('agent-host-copilotcli:/session');
 		const activeSessionResource = observableValue('activeSession', session);
-		const harnesses = new Map<string, IHarnessDescriptor>([
-			[session.scheme, { id: 'test', label: 'Test', icon: { id: 'vm' }, pluginInstallProvider }],
+		const harnesses = new Map<string, { readonly descriptor: IHarnessDescriptor; readonly plugins: TestPluginOperations | undefined }>([
+			[session.scheme, { descriptor: { id: 'test', label: 'Test', icon: { id: 'vm' } }, plugins: operations }],
 		]);
-		const localInstalls: string[] = [];
-		const validations: string[] = [];
 		const notifications: Parameters<INotificationService['error']>[0][] = [];
 		const progress: { options: Parameters<IProgressService['withProgress']>[0]; active: boolean }[] = [];
 		const commands: { id: string; args: unknown[] }[] = [];
+		let inputs = 0;
 		instantiationService.stub(IProgressService, new class extends mock<IProgressService>() {
 			override async withProgress<R>(options: Parameters<IProgressService['withProgress']>[0], task: (progress: IProgress<IProgressStep>) => Promise<R>): Promise<R> {
 				const entry = { options, active: true };
@@ -89,12 +104,20 @@ suite('InstallFromSourceAction', () => {
 			}
 		}());
 		instantiationService.stub(IQuickInputService, new class extends mock<IQuickInputService>() {
-			override createInputBox() { return inputBox; }
+			override createInputBox() {
+				inputs++;
+				return inputBox;
+			}
 		}());
 		instantiationService.stub(ICustomizationHarnessService, new class extends mock<ICustomizationHarnessService>() {
 			override readonly activeSessionResource = activeSessionResource;
+			override readonly activeOperations = derived(reader => {
+				const sessionResource = activeSessionResource.read(reader);
+				const harness = harnesses.get(sessionResource.scheme);
+				return harness && toHarnessOperations(sessionResource, { plugins: constObservable(harness.plugins) });
+			});
 			override getDescriptorForSession(sessionResource: URI) {
-				return harnesses.get(sessionResource.scheme);
+				return harnesses.get(sessionResource.scheme)?.descriptor;
 			}
 		}());
 		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
@@ -102,57 +125,102 @@ suite('InstallFromSourceAction', () => {
 				notifications.push(error);
 			}
 		}());
-		instantiationService.stub(IPluginInstallService, new class extends mock<IPluginInstallService>() {
-			override validatePluginSource(source: string) {
-				validations.push(source);
-				return undefined;
-			}
-			override async installPluginFromSource(source: string) {
-				localInstalls.push(source);
-				return localInstallResult;
-			}
-		}());
-		instantiationService.stub(IConfigurationService, new class extends mock<IConfigurationService>() {
-			override async updateValue() {
-				assert.fail('Source installation must not update VS Code configuration');
-			}
-		}());
 		const result = instantiationService.invokeFunction(accessor => new InstallFromSourceAction().run(accessor, { skipReveal: options.skipReveal ?? true }));
-		return { inputBox, acceptEmitter, showEmitter, result, localInstalls, validations, notifications, progress, commands, session, activeSessionResource, harnesses };
+		return { inputBox, acceptEmitter, showEmitter, result, notifications, progress, commands, session, activeSessionResource, harnesses, inputs: () => inputs };
 	}
 
-	test('shows progress throughout a provider-owned source installation before revealing the plugin', async () => {
-		const installation = new DeferredPromise<void>();
-		const fixture = createFixture({ installFromSource: () => installation.p }, undefined, { skipReveal: false });
+	test('shows progress throughout an installation before revealing the plugin the harness lists for the returned ID', async () => {
+		const installation = new DeferredPromise<string | undefined>();
+		const operations = new TestPluginOperations(() => installation.p);
+		const fixture = createFixture(operations, { skipReveal: false });
 		fixture.inputBox.value = 'owner/repo';
 		fixture.acceptEmitter.fire();
 
-		assert.deepStrictEqual({ progress: fixture.progress, commands: fixture.commands }, {
-			progress: [{
-				options: { location: ProgressLocation.Notification, title: 'Installing plugin from source...', cancellable: false },
-				active: true,
-			}],
-			commands: [],
-		});
+		const during = { progress: fixture.progress.map(entry => ({ ...entry })), commands: [...fixture.commands] };
 
-		await installation.complete();
-		assert.deepStrictEqual({ installed: await fixture.result, active: fixture.progress.map(entry => entry.active), commands: fixture.commands.map(command => command.id) }, {
+		const contentUri = URI.file('/plugins/example');
+		operations.plugins.set({ resolved: true, items: [createInstalledPlugin('plugin-id', contentUri)] }, undefined);
+		await installation.complete('plugin-id');
+		assert.deepStrictEqual({ during, installed: await fixture.result, active: fixture.progress.map(entry => entry.active), commands: fixture.commands, installs: operations.installs }, {
+			during: {
+				progress: [{
+					options: { location: ProgressLocation.Notification, title: 'Installing plugin from source...', cancellable: false },
+					active: true,
+				}],
+				commands: [],
+			},
 			installed: true,
 			active: [false],
-			commands: [AICustomizationManagementCommands.OpenEditor],
+			commands: [{
+				id: AICustomizationManagementCommands.OpenEditor,
+				args: [{ section: AICustomizationManagementSection.Plugins, sessionResource: fixture.session, revealUri: contentUri }],
+			}],
+			installs: [{ kind: 'source', source: 'owner/repo' }],
 		});
 	});
 
-	test('closes provider installation progress on failure and allows retrying', async () => {
-		const installation = new DeferredPromise<void>();
-		let attempts = 0;
-		const fixture = createFixture({
-			installFromSource: async () => {
-				if (++attempts === 1) {
-					await installation.p;
-				}
-			},
+	test('waits for the harness to list the installed plugin and reveals it in the installing session', async () => {
+		const contentUri = URI.file('/plugins/example');
+		const operations = new TestPluginOperations(async () => 'plugin-id');
+		const fixture = createFixture(operations, { skipReveal: false });
+		fixture.inputBox.value = 'owner/repo';
+		fixture.acceptEmitter.fire();
+		fixture.activeSessionResource.set(URI.parse('other:/session'), undefined);
+		await timeout(0);
+		const beforeListed = [...fixture.commands];
+		operations.plugins.set({ resolved: true, items: [createInstalledPlugin('plugin-id', contentUri)] }, undefined);
+
+		assert.deepStrictEqual({ beforeListed, installed: await fixture.result, commands: fixture.commands }, {
+			beforeListed: [],
+			installed: true,
+			commands: [{
+				id: AICustomizationManagementCommands.OpenEditor,
+				args: [{ section: AICustomizationManagementSection.Plugins, sessionResource: fixture.session, revealUri: contentUri }],
+			}],
 		});
+	});
+
+	test('opens the Plugins section without revealing a plugin when the harness doesn\'t report the installed plugin\'s ID', async () => {
+		const fixture = createFixture(new TestPluginOperations(), { skipReveal: false });
+		fixture.inputBox.value = 'owner/repo';
+		fixture.acceptEmitter.fire();
+
+		assert.deepStrictEqual({ installed: await fixture.result, commands: fixture.commands }, {
+			installed: true,
+			commands: [{
+				id: AICustomizationManagementCommands.OpenEditor,
+				args: [{ section: AICustomizationManagementSection.Plugins, sessionResource: fixture.session, revealUri: undefined }],
+			}],
+		});
+	});
+
+	test('does not navigate when skipReveal is true', async () => {
+		const fixture = createFixture(new TestPluginOperations(async () => 'plugin-id'), { skipReveal: true });
+		fixture.inputBox.value = 'owner/repo';
+		fixture.acceptEmitter.fire();
+
+		assert.deepStrictEqual({ installed: await fixture.result, commands: fixture.commands }, { installed: true, commands: [] });
+	});
+
+	test('reports reveal errors without reopening the input or failing a successful installation', async () => {
+		const revealError = new Error('Cannot open Chat Customizations');
+		const fixture = createFixture(new TestPluginOperations(), { skipReveal: false, revealError });
+		store.add(fixture.showEmitter.event(() => assert.fail('A navigation error must not restart installation')));
+		fixture.inputBox.value = 'owner/repo';
+		fixture.acceptEmitter.fire();
+
+		assert.deepStrictEqual({ installed: await fixture.result, notifications: fixture.notifications }, { installed: true, notifications: [revealError] });
+	});
+
+	test('closes installation progress on failure and allows retrying', async () => {
+		const installation = new DeferredPromise<string | undefined>();
+		let attempts = 0;
+		const fixture = createFixture(new TestPluginOperations(async () => {
+			if (++attempts === 1) {
+				await installation.p;
+			}
+			return undefined;
+		}));
 		const shown = Event.toPromise(fixture.showEmitter.event);
 		fixture.inputBox.value = 'owner/repo';
 		fixture.acceptEmitter.fire();
@@ -179,153 +247,52 @@ suite('InstallFromSourceAction', () => {
 		});
 	});
 
-	test('reveals the installed plugin in Chat Customizations for the installing session', async () => {
-		const installedUri = URI.file('/plugins/example');
-		const fixture = createFixture(undefined, { success: true, installedUri }, { skipReveal: false });
-		fixture.inputBox.value = 'owner/repo';
-		fixture.acceptEmitter.fire();
-		fixture.activeSessionResource.set(URI.parse('other:/session'), undefined);
-
-		assert.deepStrictEqual({ installed: await fixture.result, commands: fixture.commands }, {
-			installed: true,
-			commands: [{
-				id: AICustomizationManagementCommands.OpenEditor,
-				args: [{ section: AICustomizationManagementSection.Plugins, sessionResource: fixture.session, revealUri: installedUri }],
-			}],
-		});
-	});
-
-	test('opens the installing harness Plugins section after a provider-owned installation', async () => {
-		const fixture = createFixture({ installFromSource: async () => { } }, undefined, { skipReveal: false });
-		fixture.inputBox.value = 'owner/repo';
-		fixture.acceptEmitter.fire();
-
-		assert.deepStrictEqual({ installed: await fixture.result, commands: fixture.commands, localInstalls: fixture.localInstalls }, {
-			installed: true,
-			commands: [{
-				id: AICustomizationManagementCommands.OpenEditor,
-				args: [{ section: AICustomizationManagementSection.Plugins, sessionResource: fixture.session, revealUri: undefined }],
-			}],
-			localInstalls: [],
-		});
-	});
-
-	test('does not navigate when skipReveal is true', async () => {
-		const fixture = createFixture(undefined, { success: true, installedUri: URI.file('/plugins/example') }, { skipReveal: true });
-		fixture.inputBox.value = 'owner/repo';
-		fixture.acceptEmitter.fire();
-
-		assert.deepStrictEqual({ installed: await fixture.result, commands: fixture.commands }, { installed: true, commands: [] });
-	});
-
-	test('reports reveal errors without reopening the input or failing a successful installation', async () => {
-		const revealError = new Error('Cannot open Chat Customizations');
-		const fixture = createFixture(undefined, { success: true, installedUri: URI.file('/plugins/example') }, { skipReveal: false, revealError });
-		store.add(fixture.showEmitter.event(() => assert.fail('A navigation error must not restart installation')));
-		fixture.inputBox.value = 'owner/repo';
-		fixture.acceptEmitter.fire();
-
-		assert.deepStrictEqual({ installed: await fixture.result, notifications: fixture.notifications }, { installed: true, notifications: [revealError] });
-	});
-
-	test('uses the harness installer for repository, folder, and marketplace sources without changing VS Code plugin locations', async () => {
-		const sources = ['owner/repo', 'https://github.com/owner/repo.git', '/plugins/example', '~/plugins/example', 'file:///plugins/example', 'plugin@marketplace'];
-		const results = [];
-		for (const source of sources) {
-			const installs: { session: URI; source: string }[] = [];
-			const fixture = createFixture({
-				installFromSource: async (session, source) => { installs.push({ session, source }); },
-			});
-			fixture.inputBox.value = ` ${source} `;
-			fixture.acceptEmitter.fire();
-
-			results.push({
-				installed: await fixture.result,
-				installs,
-				localInstalls: fixture.localInstalls,
-				validations: fixture.validations,
-			});
-		}
-		assert.deepStrictEqual(results, sources.map(source => ({
-			installed: true,
-			installs: [{ session: URI.parse('agent-host-copilotcli:/session'), source }],
-			localInstalls: [],
-			validations: [],
-		})));
-	});
-
-	test('uses the selected harness at submission and updates the title when switching harnesses', async () => {
-		const installs: { harness: string; session: URI; source: string }[] = [];
-		const fixture = createFixture({
-			installFromSource: async (session, source) => { installs.push({ harness: 'original', session, source }); },
-		});
+	test('installs through the harness of the session selected at submission and updates the title when the session changes', async () => {
+		const original = new TestPluginOperations();
+		const fixture = createFixture(original);
 		const initialTitle = fixture.inputBox.title;
-		fixture.harnesses.set('other', {
-			id: 'other', label: 'Other', icon: { id: 'vm' },
-			pluginInstallProvider: {
-				installFromSource: async (session, source) => { installs.push({ harness: 'other', session, source }); },
-			},
-		});
-		const session = URI.parse('other:/session');
-		fixture.activeSessionResource.set(session, undefined);
-		fixture.inputBox.value = 'owner/repo';
+		const other = new TestPluginOperations();
+		fixture.harnesses.set('other', { descriptor: { id: 'other', label: 'Other', icon: { id: 'vm' } }, plugins: other });
+		fixture.activeSessionResource.set(URI.parse('other:/session'), undefined);
+		fixture.inputBox.value = ' owner/repo ';
 		fixture.acceptEmitter.fire();
 
 		assert.deepStrictEqual({
 			installed: await fixture.result,
 			initialTitle,
 			title: fixture.inputBox.title,
-			installs,
-			localInstalls: fixture.localInstalls,
+			installs: [original.installs, other.installs],
 		}, {
 			installed: true,
 			initialTitle: 'Install Plugin from Source (Test)',
 			title: 'Install Plugin from Source (Other)',
-			installs: [{ harness: 'other', session, source: 'owner/repo' }],
-			localInstalls: [],
+			installs: [[], [{ kind: 'source', source: 'owner/repo' }]],
 		});
 	});
 
-	test('switches to the existing installer when the selected harness has no native installer', async () => {
-		const fixture = createFixture({
-			installFromSource: async () => { assert.fail('The original harness must not install the plugin'); },
+	test('validates the source inline when the harness validates sources', async () => {
+		const validations: string[] = [];
+		const operations = new TestPluginOperations(undefined, source => {
+			validations.push(source);
+			return source === 'invalid' ? 'Enter a valid plugin source.' : undefined;
 		});
-		fixture.harnesses.set('local', { id: 'local', label: 'Local', icon: { id: 'vm' } });
-		fixture.activeSessionResource.set(URI.parse('local:/session'), undefined);
+		const fixture = createFixture(operations);
+		fixture.inputBox.value = 'invalid';
+		fixture.acceptEmitter.fire();
+		const message = fixture.inputBox.validationMessage;
 		fixture.inputBox.value = 'owner/repo';
 		fixture.acceptEmitter.fire();
 
-		assert.deepStrictEqual({
-			installed: await fixture.result,
-			title: fixture.inputBox.title,
-			localInstalls: fixture.localInstalls,
-			validations: fixture.validations,
-		}, {
+		assert.deepStrictEqual({ message, installed: await fixture.result, validations, installs: operations.installs }, {
+			message: 'Enter a valid plugin source.',
 			installed: true,
-			title: 'Install Plugin from Source (Local)',
-			localInstalls: ['owner/repo'],
-			validations: ['owner/repo'],
+			validations: ['invalid', 'owner/repo'],
+			installs: [{ kind: 'source', source: 'owner/repo' }],
 		});
 	});
 
-	test('preserves the existing installer for harnesses without a source installer', async () => {
-		const fixture = createFixture();
-		fixture.inputBox.value = 'owner/repo';
-		fixture.acceptEmitter.fire();
-
-		assert.deepStrictEqual({
-			installed: await fixture.result,
-			localInstalls: fixture.localInstalls,
-			validations: fixture.validations,
-		}, {
-			installed: true,
-			localInstalls: ['owner/repo'],
-			validations: ['owner/repo'],
-		});
-	});
-
-	test('keeps cancelled local installation silent', async () => {
-		const fixture = createFixture(undefined, { success: false });
+	test('keeps a declined installation silent', async () => {
+		const fixture = createFixture(new TestPluginOperations(async () => { throw new CancellationError(); }));
 		const shown = Event.toPromise(fixture.showEmitter.event);
 		fixture.inputBox.value = 'owner/repo';
 		fixture.acceptEmitter.fire();
@@ -335,7 +302,6 @@ suite('InstallFromSourceAction', () => {
 			notifications: fixture.notifications,
 			busy: fixture.inputBox.busy,
 			enabled: fixture.inputBox.enabled,
-			localInstalls: fixture.localInstalls,
 		};
 		fixture.inputBox.hide();
 
@@ -344,15 +310,12 @@ suite('InstallFromSourceAction', () => {
 			notifications: [],
 			busy: false,
 			enabled: true,
-			localInstalls: ['owner/repo'],
 			installed: false,
 		});
 	});
 
-	test('shows harness installation errors as notifications without falling back to VS Code installation', async () => {
-		const fixture = createFixture({
-			installFromSource: async () => { throw new Error('The plugin is invalid'); },
-		});
+	test('shows the harness\'s installation errors as notifications', async () => {
+		const fixture = createFixture(new TestPluginOperations(async () => { throw new Error('The plugin is invalid'); }));
 		const shown = Event.toPromise(fixture.showEmitter.event);
 		fixture.inputBox.value = 'owner/repo';
 		fixture.acceptEmitter.fire();
@@ -362,7 +325,6 @@ suite('InstallFromSourceAction', () => {
 			notifications: fixture.notifications,
 			busy: fixture.inputBox.busy,
 			enabled: fixture.inputBox.enabled,
-			localInstalls: fixture.localInstalls,
 		};
 		fixture.inputBox.hide();
 
@@ -371,8 +333,17 @@ suite('InstallFromSourceAction', () => {
 			notifications: ['Failed to install plugin: The plugin is invalid'],
 			busy: false,
 			enabled: true,
-			localInstalls: [],
 			installed: false,
+		});
+	});
+
+	test('explains that plugins can\'t be installed when the session\'s harness has no plugin operations', async () => {
+		const fixture = createFixture(undefined);
+
+		assert.deepStrictEqual({ installed: await fixture.result, notifications: fixture.notifications, inputs: fixture.inputs() }, {
+			installed: false,
+			notifications: ['Plugins can\'t be installed in this session.'],
+			inputs: 0,
 		});
 	});
 });
@@ -404,15 +375,7 @@ suite('ManagePluginsAction', () => {
 
 suite('ManagePluginMarketplacesAction', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
-
-	class UpdatingConfigurationService extends TestConfigurationService {
-		readonly updates: { key: string; value: unknown }[] = [];
-
-		override async updateValue(key: string, value: unknown): Promise<void> {
-			this.updates.push({ key, value });
-			await this.setUserConfiguration(key, value);
-		}
-	}
+	const session = URI.parse('local:/session');
 
 	class TestQuickInputService extends mock<IQuickInputService>() {
 		readonly inputBoxSnapshots: { title: string | undefined; placeholder: string | undefined; prompt: string | undefined }[] = [];
@@ -530,35 +493,31 @@ suite('ManagePluginMarketplacesAction', () => {
 		}
 	}
 
-	function createFixture(configurationValues: Record<string, unknown>, githubFeedAvailable = false, marketplaceManagementProvider?: ICustomizationMarketplaceManagementProvider) {
+	/** Marketplace operations that list `marketplaces` and add marketplaces with `add`. */
+	class TestMarketplaceOperations extends mock<ICustomizationMarketplaceOperations>() {
+		readonly adds: string[] = [];
+		override readonly marketplaces = observableValue<ICustomizationInventory<ICustomizationMarketplace>>('marketplaces', { resolved: true, items: [] });
+
+		constructor(sources: readonly string[] = [], private readonly addMarketplace: (source: string) => Promise<void> = async () => { }) {
+			super();
+			this.marketplaces.set({ resolved: true, items: sources.map(source => ({ id: source, label: source, source, isDefault: false, managed: false, available: true })) }, undefined);
+		}
+		override async add(source: string) {
+			this.adds.push(source);
+			await this.addMarketplace(source);
+			return { id: source, label: source, source, isDefault: false, managed: false, available: true };
+		}
+	}
+
+	function createFixture(operations: TestMarketplaceOperations | undefined, marketplaces: IObservable<ICustomizationMarketplaceOperations | undefined> = constObservable(operations)) {
 		const instantiationService = workbenchInstantiationService({}, store);
-		const configurationService = new UpdatingConfigurationService(configurationValues);
-		const marketplacePolicy: { allowlist?: StrictKnownMarketplaces } = {};
-		instantiationService.stub(IPluginMarketplaceService, new class extends mock<IPluginMarketplaceService>() {
-			override isStrictMarketplacePolicyActive() { return marketplacePolicy.allowlist !== undefined; }
-			override isMarketplaceTrusted(reference: Parameters<IPluginMarketplaceService['isMarketplaceTrusted']>[0]) {
-				return isMarketplaceReferenceAllowed(marketplacePolicy.allowlist, reference);
-			}
-		}());
 		const quickInputService = new TestQuickInputService();
-		const notifications: INotification[] = [];
+		const notifications: [Severity, string][] = [];
 		const commands: { id: string; args: unknown[] }[] = [];
-		const harness = {
-			id: 'local',
-			label: 'Local',
-			icon: { id: 'vm' },
-			marketplaceSearchProvider: githubFeedAvailable ? { query: async () => ({ items: [], total: 0 }) } : undefined,
-			marketplaceManagementProvider,
-		} satisfies IHarnessDescriptor;
-		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(IQuickInputService, quickInputService);
 		instantiationService.stub(ICustomizationHarnessService, new class extends mock<ICustomizationHarnessService>() {
-			override readonly activeSessionResource = observableValue<URI>(this, URI.parse('local:/session'));
-			override getDescriptorForSession() { return harness; }
-			override getActiveDescriptor() { return harness; }
-		}());
-		instantiationService.stub(IAgentPluginRepositoryService, new class extends mock<IAgentPluginRepositoryService>() {
-			override getRepositoryUri(): URI { return URI.file('/marketplace'); }
+			override readonly activeSessionResource = constObservable(session);
+			override readonly activeOperations = constObservable(toHarnessOperations(session, { marketplaces }));
 		}());
 		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
 			override async executeCommand<T>(commandId: string, ...args: unknown[]): Promise<T | undefined> {
@@ -566,75 +525,84 @@ suite('ManagePluginMarketplacesAction', () => {
 				return undefined;
 			}
 		}());
-		instantiationService.stub(IFileService, new class extends mock<IFileService>() {
-			override async exists(): Promise<boolean> { return false; }
-		}());
-		instantiationService.stub(IDialogService, new class extends mock<IDialogService>() {
-			override async confirm() {
-				return { confirmed: true };
-			}
-		}());
 		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
-			override notify(notification: INotification): INotificationHandle {
-				notifications.push(notification);
+			override info(message: string): INotificationHandle {
+				notifications.push([Severity.Info, message]);
+				return new class extends mock<INotificationHandle>() { };
+			}
+			override error(message: string): INotificationHandle {
+				notifications.push([Severity.Error, message]);
 				return new class extends mock<INotificationHandle>() { };
 			}
 		}());
-		return { instantiationService, configurationService, quickInputService, notifications, commands, marketplacePolicy };
+		return { instantiationService, quickInputService, notifications, commands };
 	}
 
-	test('opens the Plugins marketplace subpage without a quick pick or provider request', async () => {
-		const fixture = createFixture({}, false, new class extends mock<ICustomizationMarketplaceManagementProvider>() {
-			override async list(): Promise<readonly ICustomizationMarketplaceInfo[]> {
-				assert.fail('Inventory is loaded by the marketplace page, not the command');
-			}
-		}());
+	test('opens the Plugins marketplace subpage without a quick pick, also when the session\'s agent has no marketplaces', async () => {
+		const fixture = createFixture(undefined);
 		await fixture.instantiationService.invokeFunction(accessor => new ManagePluginMarketplacesAction().run(accessor));
 		assert.deepStrictEqual({ commands: fixture.commands, inputs: fixture.quickInputService.inputBoxSnapshots }, {
 			commands: [{
 				id: AICustomizationManagementCommands.OpenEditor,
-				args: [{ section: AICustomizationManagementSection.Plugins, sessionResource: URI.parse('local:/session'), showPluginMarketplaces: true }],
+				args: [{ section: AICustomizationManagementSection.Plugins, sessionResource: session, showPluginMarketplaces: true }],
 			}],
 			inputs: [],
 		});
 	});
 
-	test('stores Git and directory marketplaces in the local harness configuration', async () => {
-		const fixture = createFixture({
-			[ChatConfiguration.PluginMarketplaces]: [],
-			[ChatConfiguration.ExtraMarketplaces]: {},
-		});
+	test('adds a marketplace through the session\'s harness and then opens marketplace management', async () => {
+		const operations = new TestMarketplaceOperations();
+		const fixture = createFixture(operations);
 		fixture.quickInputService.inputValue = 'https://example.com/team/plugins.git#stable';
-
-		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
-		fixture.quickInputService.inputValue = 'file:///marketplaces/local-marketplace';
 		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
 
-		assert.deepStrictEqual(fixture.configurationService.updates, [{
-			key: ChatConfiguration.PluginMarketplaces,
-			value: ['https://example.com/team/plugins.git#stable'],
+		assert.deepStrictEqual({
+			title: fixture.quickInputService.inputBoxSnapshots[0]?.title,
+			adds: operations.adds,
+			commands: fixture.commands,
 		}, {
-			key: ChatConfiguration.PluginMarketplaces,
-			value: ['https://example.com/team/plugins.git#stable', 'file:///marketplaces/local-marketplace'],
-		}]);
+			title: 'Add Plugin Marketplace',
+			adds: ['https://example.com/team/plugins.git#stable'],
+			commands: [{ id: ManagePluginMarketplacesAction.ID, args: [] }],
+		});
 	});
 
-	test('styles marketplace validation errors and clears the styling for valid input', async () => {
-		const fixture = createFixture({
-			[ChatConfiguration.PluginMarketplaces]: ['github/awesome-copilot#marketplace'],
-			[ChatConfiguration.ExtraMarketplaces]: {},
+	test('explains that the session\'s agent has no marketplaces without asking for one', async () => {
+		const fixture = createFixture(undefined);
+		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
+
+		assert.deepStrictEqual({
+			notifications: fixture.notifications,
+			inputs: fixture.quickInputService.inputBoxSnapshots,
+			commands: fixture.commands,
+		}, {
+			notifications: [[Severity.Info, 'Plugin marketplaces aren\'t available for this session\'s agent.']],
+			inputs: [],
+			commands: [],
 		});
+	});
+
+	test('styles validation errors, including marketplaces the harness already lists once it has listed them, and clears the styling for valid input', async () => {
+		const operations = new TestMarketplaceOperations();
+		operations.marketplaces.set({ resolved: false, items: [] }, undefined);
+		const fixture = createFixture(operations);
 		fixture.quickInputService.inputChangeValues.push('invalid', 'microsoft/vscode-marketplace');
 		fixture.quickInputService.inputValue = 'github/awesome-copilot#marketplace';
 		fixture.quickInputService.inputValueChangeBeforeAccept = false;
 		fixture.quickInputService.hideAfterAccept = true;
 
-		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
+		const result = fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
+		await Promise.resolve();
+		const inputsBeforeListed = fixture.quickInputService.inputBoxSnapshots.length;
+		operations.marketplaces.set({ resolved: true, items: [{ id: 'awesome-copilot', label: 'awesome-copilot', source: 'github/awesome-copilot#marketplace', isDefault: true, managed: false, available: true }] }, undefined);
+		await result;
 
 		assert.deepStrictEqual({
+			inputsBeforeListed,
 			validation: fixture.quickInputService.inputValidationSnapshots,
-			configurationUpdates: fixture.configurationService.updates,
+			adds: operations.adds,
 		}, {
+			inputsBeforeListed: 0,
 			validation: [{
 				phase: 'change',
 				value: 'invalid',
@@ -651,75 +619,47 @@ suite('ManagePluginMarketplacesAction', () => {
 				message: 'This marketplace is already configured.',
 				severity: Severity.Error,
 			}],
-			configurationUpdates: [],
+			adds: [],
 		});
 	});
 
-	test('adds a local marketplace directly from F1 and then opens marketplace management', async () => {
-		const fixture = createFixture({
-			[ChatConfiguration.PluginMarketplaces]: [],
-			[ChatConfiguration.ExtraMarketplaces]: {},
-		});
-		fixture.quickInputService.inputValue = 'owner/marketplace';
-		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
+	test('gives up without asking for a marketplace when the session\'s harness changes before it has listed its marketplaces', async () => {
+		const operations = new TestMarketplaceOperations();
+		operations.marketplaces.set({ resolved: false, items: [] }, undefined);
+		const marketplaces = observableValue<ICustomizationMarketplaceOperations | undefined>('marketplaces', operations);
+		const fixture = createFixture(operations, marketplaces);
 
-		assert.deepStrictEqual({
-			title: fixture.quickInputService.inputBoxSnapshots[0]?.title,
-			updates: fixture.configurationService.updates,
-			commands: fixture.commands,
-		}, {
-			title: 'Add Plugin Marketplace',
-			updates: [{ key: ChatConfiguration.PluginMarketplaces, value: ['owner/marketplace'] }],
-			commands: [{ id: ManagePluginMarketplacesAction.ID, args: [] }],
-		});
+		const result = fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
+		await Promise.resolve();
+		// Another session's harness has no marketplaces, and the released operations never list theirs.
+		marketplaces.set(undefined, undefined);
+		await result;
+
+		assert.deepStrictEqual({ inputs: fixture.quickInputService.inputBoxSnapshots, adds: operations.adds, commands: fixture.commands }, { inputs: [], adds: [], commands: [] });
 	});
 
-	test('cancelling the direct local marketplace input does not open management', async () => {
-		const fixture = createFixture({});
-		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
-		assert.deepStrictEqual({ updates: fixture.configurationService.updates, commands: fixture.commands }, { updates: [], commands: [] });
-	});
-
-	test('cancelling the direct provider marketplace input does not open management', async () => {
-		const provider: ICustomizationMarketplaceManagementProvider = {
-			onDidChange: Event.None,
-			onDidChangeMarketplaces: Event.None,
-			list: async () => [],
-			add: async () => { throw new Error('Cancelled input must not add a marketplace'); },
-			queryMarketplace: async () => ({ items: [], total: 0 }),
-			remove: async () => ({ removed: true }),
-			refresh: async () => [],
-		};
-		const fixture = createFixture({}, false, provider);
+	test('cancelling the input does not add a marketplace or open management', async () => {
+		const operations = new TestMarketplaceOperations();
+		const fixture = createFixture(operations);
 		const shown = Event.toPromise(fixture.quickInputService.showEmitter.event);
 		fixture.quickInputService.manualInput = true;
 		const result = fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
 		await shown;
 		fixture.quickInputService.inputBox.hide();
 		await result;
-		assert.deepStrictEqual(fixture.commands, []);
+		assert.deepStrictEqual({ adds: operations.adds, commands: fixture.commands }, { adds: [], commands: [] });
 	});
 
-	test('keeps the provider input busy and shows errors inline for correction and retry', async () => {
+	test('keeps the input busy and shows errors inline for correction and retry', async () => {
 		const pending = new DeferredPromise<void>();
-		const addCalls: { session: URI | undefined; source: string }[] = [];
-		const provider: ICustomizationMarketplaceManagementProvider = {
-			onDidChange: Event.None,
-			onDidChangeMarketplaces: Event.None,
-			list: async () => [],
-			add: async (session, source) => {
-				addCalls.push({ session, source });
-				if (addCalls.length === 1) {
-					await pending.p;
-					throw new Error('Repository not found');
-				}
-				return { name: 'marketplace', source, isDefault: false, managed: false, available: true };
-			},
-			queryMarketplace: async () => ({ items: [], total: 0 }),
-			remove: async () => ({ removed: true }),
-			refresh: async () => [],
-		};
-		const fixture = createFixture({}, false, provider);
+		let attempts = 0;
+		const operations = new TestMarketplaceOperations([], async () => {
+			if (++attempts === 1) {
+				await pending.p;
+				throw new Error('Repository not found');
+			}
+		});
+		const fixture = createFixture(operations);
 		const quickInput = fixture.quickInputService;
 		quickInput.manualInput = true;
 		const shown = Event.toPromise(quickInput.showEmitter.event);
@@ -733,7 +673,7 @@ suite('ManagePluginMarketplacesAction', () => {
 			visible: quickInput.inputBox.visible,
 			busy: quickInput.inputBox.busy,
 			enabled: quickInput.inputBox.enabled,
-			calls: addCalls.length,
+			adds: operations.adds.length,
 		};
 		const failed = Event.toPromise(quickInput.validationEmitter.event);
 		await pending.complete();
@@ -754,13 +694,13 @@ suite('ManagePluginMarketplacesAction', () => {
 		await result;
 
 		assert.deepStrictEqual({
-			busyState, errorState, clearedMessage, clearedSeverity, addCalls,
+			busyState, errorState, clearedMessage, clearedSeverity,
+			adds: operations.adds,
 			disposed: quickInput.inputBox.disposed,
 			visible: quickInput.inputBox.visible,
-			updates: fixture.configurationService.updates,
 			notifications: fixture.notifications,
 		}, {
-			busyState: { visible: true, busy: true, enabled: false, calls: 1 },
+			busyState: { visible: true, busy: true, enabled: false, adds: 1 },
 			errorState: {
 				visible: true, busy: false, enabled: true, value: 'owner/missing',
 				message: 'Failed to add marketplace: Repository not found',
@@ -768,85 +708,28 @@ suite('ManagePluginMarketplacesAction', () => {
 			},
 			clearedMessage: undefined,
 			clearedSeverity: Severity.Ignore,
-			addCalls: [
-				{ session: URI.parse('local:/session'), source: 'owner/missing' },
-				{ session: URI.parse('local:/session'), source: 'owner/corrected' },
-			],
+			adds: ['owner/missing', 'owner/corrected'],
 			disposed: true,
 			visible: false,
-			updates: [],
 			notifications: [],
 		});
 	});
 
-	test('validates provider marketplace input while typing and before adding', async () => {
-		const provider: ICustomizationMarketplaceManagementProvider = {
-			onDidChange: Event.None,
-			onDidChangeMarketplaces: Event.None,
-			list: async () => [{
-				name: 'existing', source: 'owner/existing', isDefault: false, managed: false, available: true,
-			}],
-			add: async () => { throw new Error('Invalid input must not reach the provider'); },
-			queryMarketplace: async () => ({ items: [], total: 0 }),
-			remove: async () => ({ removed: true }),
-			refresh: async () => [],
-		};
-		const fixture = createFixture({}, false, provider);
-		const quickInput = fixture.quickInputService;
-		quickInput.manualInput = true;
-		const shown = Event.toPromise(quickInput.showEmitter.event);
-		const result = fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
-		await shown;
-		const messages = [];
-		const severities = [];
-		for (const source of ['', 'invalid', 'owner/existing', ' owner/corrected ']) {
-			quickInput.inputBox.value = source;
-			quickInput.changeEmitter.fire(source);
-			messages.push(quickInput.inputBox.validationMessage);
-			severities.push(quickInput.inputBox.severity);
-		}
-		quickInput.inputBox.value = 'invalid';
-		quickInput.acceptEmitter.fire();
-		messages.push(quickInput.inputBox.validationMessage);
-		severities.push(quickInput.inputBox.severity);
-		quickInput.inputBox.hide();
-		await result;
-
-		assert.deepStrictEqual({ messages, severities }, {
-			messages: [
-				'Enter a valid GitHub repository, Git repository URL, or local repository URI.',
-				'Enter a valid GitHub repository, Git repository URL, or local repository URI.',
-				'This marketplace is already configured.',
-				undefined,
-				'Enter a valid GitHub repository, Git repository URL, or local repository URI.',
-			], severities: [Severity.Error, Severity.Error, Severity.Error, Severity.Ignore, Severity.Error]
-		});
-	});
-
 	for (const fails of [false, true]) {
-		test(`dismisses the provider input during an add without reopening it after ${fails ? 'failure' : 'success'}`, async () => {
+		test(`dismisses the input during an add without reopening it after ${fails ? 'failure' : 'success'}`, async () => {
 			const pending = new DeferredPromise<void>();
 			const finished = new DeferredPromise<void>();
-			const provider: ICustomizationMarketplaceManagementProvider = {
-				onDidChange: Event.None,
-				onDidChangeMarketplaces: Event.None,
-				list: async () => [],
-				add: async (_session, source) => {
-					try {
-						await pending.p;
-						if (fails) {
-							throw new Error('Repository not found');
-						}
-						return { name: 'marketplace', source, isDefault: false, managed: false, available: true };
-					} finally {
-						await finished.complete();
+			const operations = new TestMarketplaceOperations([], async () => {
+				try {
+					await pending.p;
+					if (fails) {
+						throw new Error('Repository not found');
 					}
-				},
-				queryMarketplace: async () => ({ items: [], total: 0 }),
-				remove: async () => ({ removed: true }),
-				refresh: async () => [],
-			};
-			const fixture = createFixture({}, false, provider);
+				} finally {
+					await finished.complete();
+				}
+			});
+			const fixture = createFixture(operations);
 			const quickInput = fixture.quickInputService;
 			quickInput.manualInput = true;
 			const shown = Event.toPromise(quickInput.showEmitter.event);
@@ -866,53 +749,4 @@ suite('ManagePluginMarketplacesAction', () => {
 			}, { disposed: true, visible: false, message: undefined });
 		});
 	}
-
-	test('keeps the hidden default marketplace in add validation', async () => {
-		const marketplace = parseMarketplaceReference('github/awesome-copilot#marketplace')!;
-		const fixture = createFixture({
-			[ChatConfiguration.PluginMarketplaces]: [marketplace.rawValue],
-			[ChatConfiguration.ExtraMarketplaces]: {},
-			[CustomizationMarketplaceConfiguration.MarketplaceEnabled]: true,
-			[CustomizationMarketplaceConfiguration.AgentFinderPublicFeedEnabled]: true,
-		}, true);
-		fixture.quickInputService.inputValue = marketplace.rawValue;
-		fixture.quickInputService.hideAfterAccept = true;
-
-		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
-
-		assert.deepStrictEqual({
-			validation: fixture.quickInputService.inputValidationSnapshots,
-			configurationUpdates: fixture.configurationService.updates,
-		}, {
-			validation: [{
-				phase: 'accept',
-				value: marketplace.rawValue,
-				message: 'This marketplace is already configured.',
-				severity: Severity.Error,
-			}],
-			configurationUpdates: [],
-		});
-	});
-
-	test('stores local marketplaces outside strict policy without treating them as runtime managed', async () => {
-		const fixture = createFixture({
-			[ChatConfiguration.PluginMarketplaces]: [],
-			[ChatConfiguration.ExtraMarketplaces]: {},
-		});
-		fixture.marketplacePolicy.allowlist = [{ source: 'github', repo: 'approved/catalog' }];
-		fixture.quickInputService.inputValue = 'blocked/catalog';
-
-		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
-
-		assert.deepStrictEqual({
-			updates: fixture.configurationService.updates,
-			notifications: fixture.notifications.map(notification => notification.message),
-		}, {
-			updates: [{
-				key: ChatConfiguration.PluginMarketplaces,
-				value: ['blocked/catalog'],
-			}],
-			notifications: [],
-		});
-	});
 });
