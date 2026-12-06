@@ -4,15 +4,187 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { $, addDisposableListener } from '../../../../browser/dom.js';
 import { IListRenderer, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
 import { DefaultStyleController, List, unthemedListStyles } from '../../../../browser/ui/list/listWidget.js';
 import { range } from '../../../../common/arrays.js';
 import { timeout } from '../../../../common/async.js';
 import { toDisposable } from '../../../../common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
+import { testWithNativeKeys } from '../../nativeKeyboard.js';
 
 suite('ListWidget', function () {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createListWithRows(...rows: HTMLElement[][]): List<number> {
+		const container = document.body.appendChild($('div'));
+		store.add(toDisposable(() => container.remove()));
+		const delegate: IListVirtualDelegate<number> = {
+			getHeight: () => 20,
+			getTemplateId: () => 'row'
+		};
+		const renderer: IListRenderer<number, HTMLElement> = {
+			templateId: 'row',
+			renderTemplate: container => container,
+			renderElement(element, index, container) { container.replaceChildren(...rows[element]); },
+			disposeTemplate() { }
+		};
+		const list = store.add(new List('test', container, delegate, [renderer]));
+		list.layout(100, 400);
+		list.splice(0, 0, range(rows.length));
+		list.focusFirst();
+		return list;
+	}
+
+	testWithNativeKeys('Tab enters the focused row in native order and continues past the list', async pressKey => {
+		const hidden = $('div', { hidden: true }, $('button', { tabindex: 0 }));
+		const positive = $('button', { tabindex: 1 });
+		const ordinary = $('input');
+		const later = $('input');
+		const list = createListWithRows([hidden, positive, $('a', { href: '#', tabindex: -1 }), ordinary, later]);
+		const outside = $('input');
+		list.getHTMLElement().after(outside);
+		list.domFocus();
+
+		for (const expected of [ordinary, later, outside]) {
+			await pressKey('Tab');
+			assert.strictEqual(document.activeElement, expected);
+		}
+		ordinary.remove();
+		later.remove();
+		list.domFocus();
+		await pressKey('Tab');
+		assert.strictEqual(document.activeElement, outside);
+	});
+
+	testWithNativeKeys('a canceled Tab preserves root focus and restores the row tabindex', async pressKey => {
+		const input = $('input');
+		const list = createListWithRows([input]);
+		const root = list.getHTMLElement();
+		const row = input.closest('.monaco-list-row')!;
+		row.setAttribute('tabindex', '-1');
+		root.addEventListener('keydown', event => event.preventDefault(), { once: true });
+		list.domFocus();
+		await pressKey('Tab');
+		await timeout(0);
+		assert.strictEqual(document.activeElement, root);
+		assert.strictEqual(row.getAttribute('tabindex'), '-1');
+	});
+
+	testWithNativeKeys('Tab starts at the focused row and preserves native scroll and shadow stops', async pressKey => {
+		const scroll = $('div', { style: 'height: 12px; overflow: auto' }, $('div', { style: 'height: 80px' }, 'Text'));
+		const host = $('div');
+		const shadow = host.attachShadow({ mode: 'open' });
+		const inner = shadow.appendChild($('input'));
+		const later = $('input');
+		const list = createListWithRows([$('input')], [scroll, host, later]);
+		list.setFocus([1]);
+
+		// Some browsers make overflowing elements keyboard-focusable by default.
+		const start = $('input');
+		scroll.before(start);
+		start.focus();
+		await pressKey('Tab');
+		const first = document.activeElement;
+		start.remove();
+		list.domFocus();
+		await pressKey('Tab');
+		assert.strictEqual(document.activeElement, first);
+		if (first === scroll) {
+			await pressKey('Tab');
+		}
+		assert.strictEqual(shadow.activeElement, inner);
+		await pressKey('Tab');
+		assert.strictEqual(document.activeElement, later);
+	});
+
+	testWithNativeKeys('Tab skips disabled and inert controls and uses native radio groups', async pressKey => {
+		const unchecked = $('input', { type: 'radio', name: 'options' });
+		const checked = $<HTMLInputElement>('input', { type: 'radio', name: 'options' });
+		checked.checked = true;
+		const start = $('input');
+		const disabled = $('input', { disabled: true });
+		const list = createListWithRows([disabled, $('div', { inert: true }, $('input')), unchecked, checked]);
+		list.getHTMLElement().after($('input'));
+
+		// Native Tab can skip radios entirely, depending on the browser and OS keyboard settings.
+		const checkNativeOrder = async () => {
+			disabled.before(start);
+			start.focus();
+			await pressKey('Tab');
+			const expected = document.activeElement;
+			start.remove();
+			list.domFocus();
+			await pressKey('Tab');
+			assert.strictEqual(document.activeElement, expected);
+		};
+
+		await checkNativeOrder();
+		checked.before($('input'));
+		await checkNativeOrder();
+		const otherForm = $('form');
+		checked.before(otherForm);
+		otherForm.append(checked);
+		await checkNativeOrder();
+	});
+
+	testWithNativeKeys('Enter and Shift+Enter activate a row button once per press', async pressKey => {
+		const button = $('button', {}, $('span', {}, 'Action'));
+		const list = createListWithRows([button]);
+		const events: string[] = [];
+		button.onclick = () => events.push('click');
+		store.add(addDisposableListener(document.body, 'keydown', event => {
+			if (event.key === 'Enter') {
+				events.push('ancestor Enter');
+			}
+		}));
+		store.add(list.onPointer(() => events.push('pointer')));
+		button.focus();
+		for (const key of ['Enter', 'Shift+Enter']) {
+			await pressKey(key);
+			assert.deepStrictEqual({ events: events.splice(0), selection: list.getSelection() }, { events: ['click'], selection: [] });
+		}
+
+		list.domFocus();
+		await pressKey('Enter');
+		assert.deepStrictEqual(list.getSelection(), [0]);
+	});
+
+	testWithNativeKeys('Down from a button in a later row continues from that row', async pressKey => {
+		const button = $('button');
+		const list = createListWithRows([$('input')], [button], []);
+		button.focus();
+		await pressKey('ArrowDown');
+		assert.deepStrictEqual(list.getFocus(), [2]);
+		assert.strictEqual(document.activeElement, list.getHTMLElement());
+	});
+
+	testWithNativeKeys('editing a row allows typing and Enter without selecting the row', async pressKey => {
+		const editor = $('div', { contenteditable: 'true' });
+		const list = createListWithRows([editor]);
+		editor.focus();
+		await pressKey('a');
+		await pressKey('Enter');
+		await pressKey('b');
+		assert.deepStrictEqual({ lines: editor.innerText.trim().split(/\n+/), selection: list.getSelection() }, { lines: ['a', 'b'], selection: [] });
+	});
+
+	test('Enter on native row controls is left to the browser', () => {
+		const button = $('button', {}, $('span', {}, 'Row action'));
+		const link = $('a', { href: '#' }, 'Documentation');
+		const list = createListWithRows([button, link]);
+		const pressEnter = (target: HTMLElement) => {
+			target.focus();
+			const event = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true });
+			target.dispatchEvent(event);
+			return event.defaultPrevented;
+		};
+		assert.strictEqual(pressEnter(button), false);
+		assert.strictEqual(pressEnter(link), false);
+		assert.deepStrictEqual(list.getSelection(), []);
+		assert.strictEqual(pressEnter(list.getHTMLElement()), true);
+		assert.deepStrictEqual(list.getSelection(), [0]);
+	});
 
 	test('Page up and down', async function () {
 		const element = document.createElement('div');
@@ -184,7 +356,7 @@ suite('ListWidget', function () {
 		});
 	});
 
-	test('Tab focuses the first rendered enabled row action', function () {
+	testWithNativeKeys('Tab focuses the first rendered enabled row action', async pressKey => {
 		const element = document.createElement('div');
 		element.style.height = '20px';
 		element.style.width = '200px';
@@ -222,7 +394,7 @@ suite('ListWidget', function () {
 		listWidget.splice(0, 0, [0]);
 		listWidget.setFocus([0]);
 		listWidget.domFocus();
-		listWidget.getHTMLElement().dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
+		await pressKey('Tab');
 
 		assert.strictEqual(document.activeElement, element.querySelectorAll('button')[3]);
 	});

@@ -580,6 +580,32 @@ suite('ObjectTree', function () {
 		assert.deepStrictEqual(tree.getFocus(), [101]);
 	});
 
+	test('clicking a native control or editable text leaves a tree node expanded and unselected', () => {
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		const tree = new ObjectTree<number>('test', container, new Delegate(), [new Renderer()], { expandOnlyOnTwistieClick: false });
+		try {
+			tree.layout(200);
+			tree.setChildren(null, [{ element: 0, children: [{ element: 1 }] }]);
+			const row = container.querySelector<HTMLElement>('.monaco-tl-contents')!;
+			const button = row.appendChild(document.createElement('button'));
+			const icon = button.appendChild(document.createElement('span'));
+			const editor = row.appendChild(document.createElement('div'));
+			editor.contentEditable = 'true';
+			const text = editor.appendChild(document.createElement('span'));
+			clickElement(icon);
+			clickElement(text);
+			assert.deepStrictEqual({ collapsed: tree.isCollapsed(0), selection: tree.getSelection() }, { collapsed: false, selection: [] });
+
+			const plainLabel = row.appendChild(document.createElement('label'));
+			clickElement(plainLabel);
+			assert.deepStrictEqual({ collapsed: tree.isCollapsed(0), selection: tree.getSelection() }, { collapsed: true, selection: [0] });
+		} finally {
+			tree.dispose();
+			container.remove();
+		}
+	});
+
 	test('rendered selection stays in sync with the tree selection when selected rows are spliced', function () {
 		const container = document.createElement('div');
 		container.style.width = '200px';

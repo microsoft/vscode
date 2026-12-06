@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IDragAndDropData } from '../../dnd.js';
-import { Dimension, EventHelper, getActiveElement, getWindow, isActiveElement, isEditableElement, isHTMLElement, isMouseEvent } from '../../dom.js';
+import { addDisposableListener, Dimension, EventHelper, getActiveElement, getWindow, isActiveElement, isHTMLElement, isMouseEvent, isSVGElement } from '../../dom.js';
 import { createStyleSheet } from '../../domStylesheets.js';
 import { asCssValueWithDefault } from '../../cssValue.js';
 import { DomEmitter } from '../../event.js';
@@ -310,6 +310,35 @@ export function isButton(e: HTMLElement): boolean {
 	return isButton(e.parentElement);
 }
 
+export function getListControlType(target: EventTarget | null): 'input' | 'action' | undefined {
+	if (!isHTMLElement(target) && !isSVGElement(target)) {
+		return undefined;
+	}
+
+	if ((isHTMLElement(target) && (target.isContentEditable || target.editContext))
+		|| target.closest('textarea, select, audio[controls], video[controls]')) {
+		return 'input';
+	}
+	if (target.closest('a[href], a[role=button], area[href], button, details > summary:first-of-type')) {
+		return 'action';
+	}
+	return target.closest('input') || target.closest('label')?.control ? 'input' : undefined;
+}
+
+export function getListEventControlType(event: UIEvent & { readonly initialTarget?: EventTarget }): ReturnType<typeof getListControlType> {
+	// Gesture events are dispatched on each registered ancestor of the touched element.
+	return getListControlType(event.initialTarget ?? event.composedPath()[0] ?? event.target);
+}
+
+function isControlActivationKey(event: KeyboardEvent): boolean {
+	return !event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'Enter' || (event.key === ' ' && !event.shiftKey));
+}
+
+export function isListControlKeyEvent(event: KeyboardEvent): boolean {
+	const control = getListEventControlType(event);
+	return event.defaultPrevented || control === 'input' || (control === 'action' && isControlActivationKey(event));
+}
+
 class KeyboardController<T> implements IDisposable {
 
 	private readonly disposables = new DisposableStore();
@@ -320,7 +349,7 @@ class KeyboardController<T> implements IDisposable {
 	private get onKeyDown(): Event<StandardKeyboardEvent> {
 		return Event.chain(
 			this.disposables.add(new DomEmitter(this.view.domNode, 'keydown')).event, $ =>
-			$.filter(e => !isEditableElement(e.target as HTMLElement))
+			$.filter(e => !isListControlKeyEvent(e))
 				.map(e => new StandardKeyboardEvent(e))
 		);
 	}
@@ -506,7 +535,7 @@ class TypeNavigationController<T> implements IDisposable {
 		let typing = false;
 
 		const onChar = Event.chain(this.enabledDisposables.add(new DomEmitter(this.view.domNode, 'keydown')).event, $ =>
-			$.filter(e => !isEditableElement(e.target as HTMLElement))
+			$.filter(e => !isListControlKeyEvent(e))
 				.filter(() => this.mode === TypeNavigationMode.Automatic || this.triggered)
 				.map(event => new StandardKeyboardEvent(event))
 				.filter(e => typing || this.keyboardNavigationEventFilter(e))
@@ -619,21 +648,31 @@ class DOMFocusController<T> implements IDisposable {
 		private list: List<T>,
 		private view: IListView<T>
 	) {
-		const onKeyDown = Event.chain(this.disposables.add(new DomEmitter(view.domNode, 'keydown')).event, $ => $
-			.filter(e => !isEditableElement(e.target as HTMLElement))
+		this.disposables.add(addDisposableListener(view.domNode, 'focusin', e => {
+			if (getListEventControlType(e) !== 'action' || !isHTMLElement(e.target) || e.target.closest('.monaco-list') !== view.domNode) {
+				return;
+			}
+			const index = view.getItemIndexFromEventTarget(e.target.closest('.monaco-list-row'));
+			if (index !== undefined && list.getFocus()[0] !== index) {
+				list.setFocus([index], e);
+			}
+		}));
+		this.disposables.add(addDisposableListener(view.domNode, 'keydown', e => {
+			// Leave activation to the control before the event reaches workbench keybindings.
+			if (isControlActivationKey(e) && getListEventControlType(e) === 'action') {
+				e.stopPropagation();
+			}
+		}));
+
+		const onTab = Event.chain(this.disposables.add(new DomEmitter(view.domNode, 'keydown')).event, $ => $
+			.filter(e => e.target === view.domNode && !e.defaultPrevented)
 			.map(e => new StandardKeyboardEvent(e))
+			.filter(e => e.equals(KeyCode.Tab))
 		);
-
-		const onTab = Event.chain(onKeyDown, $ => $.filter(e => e.keyCode === KeyCode.Tab && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey));
-
 		onTab(this.onTab, this, this.disposables);
 	}
 
 	private onTab(e: StandardKeyboardEvent): void {
-		if (e.target !== this.view.domNode) {
-			return;
-		}
-
 		const focus = this.list.getFocus();
 
 		if (focus.length === 0) {
@@ -646,33 +685,24 @@ class DOMFocusController<T> implements IDisposable {
 			return;
 		}
 
-		const findTabbableElement = (element: HTMLElement): HTMLElement | undefined => {
-			for (const child of element.children) {
-				if (!isHTMLElement(child)) {
-					continue;
-				}
-				if (child.hasAttribute('tabIndex') && child.tabIndex !== -1 && !child.matches(':disabled')) {
-					const style = getWindow(child).getComputedStyle(child);
-					if (style.visibility !== 'hidden' && style.display !== 'none' && child.getClientRects().length > 0) {
-						return child;
-					}
-				}
-				const descendant = findTabbableElement(child);
-				if (descendant) {
-					return descendant;
+		// Start the browser's default Tab action at the focused row. A zero-index starting
+		// point keeps positive tab stops before it, including those inside the row.
+		const previousTabIndex = focusedDomElement.getAttribute('tabindex');
+		focusedDomElement.tabIndex = 0;
+		focusedDomElement.focus({ preventScroll: true });
+		getWindow(focusedDomElement).setTimeout(() => {
+			// A later keybinding may have canceled Tab or moved focus itself.
+			if (e.browserEvent.defaultPrevented && isActiveElement(focusedDomElement)) {
+				this.view.domNode.focus({ preventScroll: true });
+			}
+			if (previousTabIndex !== '0' && focusedDomElement.getAttribute('tabindex') === '0') {
+				if (previousTabIndex === null) {
+					focusedDomElement.removeAttribute('tabindex');
+				} else {
+					focusedDomElement.setAttribute('tabindex', previousTabIndex);
 				}
 			}
-			return undefined;
-		};
-		const tabIndexElement = findTabbableElement(focusedDomElement);
-
-		if (!tabIndexElement) {
-			return;
-		}
-
-		e.preventDefault();
-		e.stopPropagation();
-		tabIndexElement.focus();
+		}, 0);
 	}
 
 	dispose() {
@@ -755,7 +785,7 @@ export class MouseController<T> implements IDisposable {
 	}
 
 	protected onMouseDown(e: IListMouseEvent<T> | IListTouchEvent<T>): void {
-		if (isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (getListEventControlType(e.browserEvent) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
@@ -765,7 +795,7 @@ export class MouseController<T> implements IDisposable {
 	}
 
 	protected onContextMenu(e: IListContextMenuEvent<T>): void {
-		if (isEditableElement(e.browserEvent.target as HTMLElement) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (getListEventControlType(e.browserEvent) === 'input' || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
@@ -778,7 +808,7 @@ export class MouseController<T> implements IDisposable {
 			return;
 		}
 
-		if (isEditableElement(e.browserEvent.target as HTMLElement) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (getListEventControlType(e.browserEvent) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
@@ -815,7 +845,7 @@ export class MouseController<T> implements IDisposable {
 	}
 
 	protected onDoubleClick(e: IListMouseEvent<T>): void {
-		if (isEditableElement(e.browserEvent.target as HTMLElement) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
+		if (getListEventControlType(e.browserEvent) || isMonacoEditor(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 

@@ -376,6 +376,7 @@ async function runTestsInBrowser(testModules, browserType, browserChannel, grep,
 
 	const emitter = new events.EventEmitter();
 	const progress = new TestProgress();
+	await page.exposeFunction('__pressKeyInTests', key => page.keyboard.press(key));
 	await page.exposeFunction('mocha_report', (type, data1, data2) => {
 		progress.onEvent(type, data1);
 		emitter.emit(type, data1, data2);
