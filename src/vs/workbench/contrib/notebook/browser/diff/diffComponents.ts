@@ -222,7 +222,6 @@ class PropertyHeader extends Disposable {
 interface IDiffElementLayoutState {
 	outerWidth?: boolean;
 	editorHeight?: boolean;
-	metadataEditor?: boolean;
 	metadataHeight?: boolean;
 	outputTotalHeight?: boolean;
 }
@@ -999,10 +998,6 @@ abstract class AbstractElementRenderer extends Disposable {
 	override dispose() {
 		if (this._outputEditor) {
 			this.cell.saveOutputEditorViewState(this._outputEditor.saveViewState());
-		}
-
-		if (this._metadataEditor) {
-			this.cell.saveMetadataEditorViewState(this._metadataEditor.saveViewState());
 		}
 
 		this._metadataEditorDisposeStore.dispose();

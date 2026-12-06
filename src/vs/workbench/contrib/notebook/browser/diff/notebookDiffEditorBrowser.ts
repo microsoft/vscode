@@ -155,7 +155,6 @@ type IDiffElementSelfLayoutChangeEvent = { [K in keyof IDiffElementLayoutInfo]?:
 export interface CellDiffViewModelLayoutChangeEvent extends IDiffElementSelfLayoutChangeEvent {
 	font?: BareFontInfo;
 	outerWidth?: boolean;
-	metadataEditor?: boolean;
 	outputEditor?: boolean;
 	outputView?: boolean;
 }

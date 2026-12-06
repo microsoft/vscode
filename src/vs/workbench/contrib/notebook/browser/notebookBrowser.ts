@@ -108,12 +108,10 @@ export interface ICellOutputViewModel extends IDisposable {
 	model: ICellOutput;
 	resolveMimeTypes(textModel: NotebookTextModel, kernelProvides: readonly string[] | undefined): [readonly IOrderedMimeType[], number];
 	pickedMimeType: IOrderedMimeType | undefined;
-	hasMultiMimeType(): boolean;
 	readonly onDidResetRenderer: Event<void>;
 	readonly visible: IObservable<boolean>;
 	setVisible(visible: boolean, force?: boolean): void;
 	resetRenderer(): void;
-	toRawJSON(): any;
 }
 
 export interface IDisplayOutputViewModel extends ICellOutputViewModel {
@@ -189,7 +187,6 @@ export interface CellLayoutInfo {
 	readonly bottomToolbarOffset: number;
 	readonly totalHeight: number;
 	readonly topMargin: number;
-	readonly bottomMargin: number;
 	readonly outlineWidth: number;
 }
 
@@ -355,10 +352,6 @@ export function isNotebookCellDecoration(obj: unknown): obj is INotebookDeltaCel
 	return !!obj && typeof (obj as INotebookDeltaCellDecoration).handle === 'number';
 }
 
-export function isNotebookViewZoneDecoration(obj: unknown): obj is INotebookDeltaViewZoneDecoration {
-	return !!obj && typeof (obj as INotebookDeltaViewZoneDecoration).viewZoneId === 'string';
-}
-
 export type INotebookDeltaDecoration = INotebookDeltaCellDecoration | INotebookDeltaViewZoneDecoration;
 
 export interface INotebookDeltaCellStatusBarItems {
@@ -427,7 +420,6 @@ export interface INotebookEditorViewState {
 	collapsedOutputCells: { [key: number]: boolean };
 	cellLineNumberStates: { [key: number]: 'on' | 'off' };
 	editorViewStates: { [key: number]: editorCommon.ICodeEditorViewState | null };
-	hiddenFoldingRanges?: ICellRange[];
 	cellTotalHeights?: { [key: number]: number };
 	scrollPosition?: { left: number; top: number };
 	focus?: number;
@@ -502,7 +494,6 @@ export interface INotebookViewModel {
 	getOverviewRulerDecorations(): INotebookDeltaViewZoneDecoration[];
 	getSelections(): ICellRange[];
 	getCellIndex(cell: ICellViewModel): number;
-	getMostRecentlyExecutedCell(): ICellViewModel | undefined;
 	deltaCellStatusBarItems(oldItems: string[], newItems: INotebookDeltaCellStatusBarItems[]): string[];
 	getFoldedLength(index: number): number;
 	getFoldingStartIndex(index: number): number;
@@ -706,16 +697,6 @@ export interface INotebookEditor {
 	 * Reveal a line in notebook cell into viewport with minimal scrolling.
 	 */
 	revealLineInViewAsync(cell: ICellViewModel, line: number): Promise<void>;
-
-	/**
-	 * Reveal a line in notebook cell into viewport center.
-	 */
-	revealLineInCenterAsync(cell: ICellViewModel, line: number): Promise<void>;
-
-	/**
-	 * Reveal a line in notebook cell into viewport center.
-	 */
-	revealLineInCenterIfOutsideViewportAsync(cell: ICellViewModel, line: number): Promise<void>;
 
 	/**
 	 * Reveal a range in notebook cell into viewport with minimal scrolling.

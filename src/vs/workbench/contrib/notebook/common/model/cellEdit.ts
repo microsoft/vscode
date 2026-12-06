@@ -12,8 +12,6 @@ import { ISelectionState, NotebookCellMetadata } from '../notebookCommon.js';
  * It should not modify Undo/Redo stack
  */
 export interface ITextCellEditingDelegate {
-	insertCell?(index: number, cell: NotebookCellTextModel, endSelections?: ISelectionState): void;
-	deleteCell?(index: number, endSelections?: ISelectionState): void;
 	replaceCell?(index: number, count: number, cells: NotebookCellTextModel[], endSelections?: ISelectionState): void;
 	moveCell?(fromIndex: number, length: number, toIndex: number, beforeSelections: ISelectionState | undefined, endSelections?: ISelectionState): void;
 	updateCellMetadata?(index: number, newMetadata: NotebookCellMetadata): void;

@@ -7,10 +7,7 @@ import { doHash, hash, numberHash } from '../../../../../base/common/hash.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IWebWorkerServerRequestHandler } from '../../../../../base/common/worker/webWorker.js';
-import { PieceTreeTextBufferBuilder } from '../../../../../editor/common/model/pieceTreeTextBuffer/pieceTreeTextBufferBuilder.js';
 import { CellKind, IMainCellDto, INotebookDiffResult, IOutputDto, NotebookCellInternalMetadata, NotebookCellMetadata, NotebookCellsChangedEventDto, NotebookCellsChangeType, NotebookCellTextModelSplice, NotebookDocumentMetadata, TransientDocumentMetadata } from '../notebookCommon.js';
-import { Range } from '../../../../../editor/common/core/range.js';
-import { SearchParams } from '../../../../../editor/common/model/textModelSearch.js';
 import { MirrorModel } from '../../../../../editor/common/services/textModelSync/textModelSync.impl.js';
 import { DefaultEndOfLine } from '../../../../../editor/common/model.js';
 import { IModelChangedEvent } from '../../../../../editor/common/model/mirrorTextModel.js';
@@ -454,10 +451,6 @@ export class NotebookWorker implements IWebWorkerServerRequestHandler, IDisposab
 		return true;
 	}
 
-
-	isOriginalCellMatchedWithModifiedCell(originalCell: MirrorCell) {
-		return (originalCell.internalMetadata?.internalId as string || '').startsWith(PREFIX_FOR_UNMATCHED_ORIGINAL_CELLS);
-	}
 	updateCellIdsBasedOnMappings(mappings: { modified: number; original: number }[], originalCells: MirrorCell[], modifiedCells: MirrorCell[]): boolean {
 		const uuids = new Map<number, string>();
 		originalCells.map((cell, index) => {
@@ -478,44 +471,6 @@ export class NotebookWorker implements IWebWorkerServerRequestHandler, IDisposab
 		return true;
 	}
 
-	$canPromptRecommendation(modelUrl: string): boolean {
-		const model = this._getModel(modelUrl);
-		const cells = model.cells;
-
-		for (let i = 0; i < cells.length; i++) {
-			const cell = cells[i];
-			if (cell.cellKind === CellKind.Markup) {
-				continue;
-			}
-
-			if (cell.language !== 'python') {
-				continue;
-			}
-
-			const searchParams = new SearchParams('import\\s*pandas|from\\s*pandas', true, false, null);
-			const searchData = searchParams.parseSearchRequest();
-
-			if (!searchData) {
-				continue;
-			}
-
-			const builder = new PieceTreeTextBufferBuilder();
-			builder.acceptChunk(cell.getValue());
-			const bufferFactory = builder.finish(true);
-			const textBuffer = bufferFactory.create(cell.eol).textBuffer;
-
-			const lineCount = textBuffer.getLineCount();
-			const maxLineCount = Math.min(lineCount, 20);
-			const range = new Range(1, 1, maxLineCount, textBuffer.getLineLength(maxLineCount) + 1);
-			const cellMatches = textBuffer.findMatchesLineByLine(range, searchData, true, 1);
-			if (cellMatches.length > 0) {
-				return true;
-			}
-		}
-
-		return false;
-	}
-
 	protected _getModel(uri: string): MirrorNotebookDocument {
 		return this._models[uri];
 	}
@@ -524,20 +479,6 @@ export class NotebookWorker implements IWebWorkerServerRequestHandler, IDisposab
 export function create(): IWebWorkerServerRequestHandler {
 	return new NotebookWorker();
 }
-
-export type CellDiffInfo = {
-	originalCellIndex: number;
-	modifiedCellIndex: number;
-	type: 'unchanged' | 'modified';
-} |
-{
-	originalCellIndex: number;
-	type: 'delete';
-} |
-{
-	modifiedCellIndex: number;
-	type: 'insert';
-};
 
 interface ICell {
 	cellKind: CellKind;

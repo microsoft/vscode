@@ -191,7 +191,6 @@ export abstract class BaseCellViewModel extends Disposable {
 		private readonly _undoRedoService: IUndoRedoService,
 		private readonly _codeEditorService: ICodeEditorService,
 		private readonly _inlineChatSessionService: IInlineChatSessionService
-		// private readonly _keymapService: INotebookKeymapService
 	) {
 		super();
 
@@ -250,12 +249,6 @@ export abstract class BaseCellViewModel extends Disposable {
 		return false;
 	}
 
-	// private handleKeyDown(e: IKeyboardEvent) {
-	// 	if (this.viewType === IPYNB_VIEW_TYPE && isWindows && e.ctrlKey && e.keyCode === KeyCode.Enter) {
-	// 		this._keymapService.promptKeymapRecommendation();
-	// 	}
-	// }
-
 	attachTextEditor(editor: ICodeEditor, estimatedHasHorizontalScrolling?: boolean) {
 		if (!editor.hasModel()) {
 			throw new Error('Invalid editor: model is missing');
@@ -264,7 +257,6 @@ export abstract class BaseCellViewModel extends Disposable {
 		if (this._textEditor === editor) {
 			if (this._editorListeners.length === 0) {
 				this._editorListeners.push(this._textEditor.onDidChangeCursorSelection(() => { this._onDidChangeState.fire({ selectionChanged: true }); }));
-				// this._editorListeners.push(this._textEditor.onKeyDown(e => this.handleKeyDown(e)));
 				this._onDidChangeState.fire({ selectionChanged: true });
 			}
 			return;
@@ -563,15 +555,6 @@ export abstract class BaseCellViewModel extends Disposable {
 			const selections = this._editorViewStates?.cursorState;
 			return selections?.map(s => s.selectionStart);
 		}
-	}
-
-	getLineScrollTopOffset(line: number): number {
-		if (!this._textEditor) {
-			return 0;
-		}
-
-		const editorPadding = this._viewContext.notebookOptions.computeEditorPadding(this.internalMetadata, this.uri);
-		return this._textEditor.getTopForLineNumber(line) + editorPadding.top;
 	}
 
 	getPositionScrollTopOffset(range: Selection | Range): number {

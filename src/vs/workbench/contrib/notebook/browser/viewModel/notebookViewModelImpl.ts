@@ -9,7 +9,6 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { clamp } from '../../../../../base/common/numbers.js';
 import * as strings from '../../../../../base/common/strings.js';
-import { URI } from '../../../../../base/common/uri.js';
 import { IBulkEditService, ResourceTextEdit } from '../../../../../editor/browser/services/bulkEditService.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import * as editorCommon from '../../../../../editor/common/editorCommon.js';
@@ -136,15 +135,6 @@ export class NotebookViewModel extends Disposable implements EditorFoldingStateD
 	private readonly _onDidChangeViewCells = this._register(new Emitter<INotebookViewCellsUpdateEvent>());
 	get onDidChangeViewCells(): Event<INotebookViewCellsUpdateEvent> { return this._onDidChangeViewCells.event; }
 
-	private _lastNotebookEditResource: URI[] = [];
-
-	get lastNotebookEditResource(): URI | null {
-		if (this._lastNotebookEditResource.length) {
-			return this._lastNotebookEditResource[this._lastNotebookEditResource.length - 1];
-		}
-		return null;
-	}
-
 	get layoutInfo(): NotebookLayoutInfo | null {
 		return this._layoutInfo;
 	}
@@ -203,7 +193,7 @@ export class NotebookViewModel extends Disposable implements EditorFoldingStateD
 		@IBulkEditService private readonly _bulkEditService: IBulkEditService,
 		@IUndoRedoService private readonly _undoService: IUndoRedoService,
 		@ITextModelService private readonly _textModelService: ITextModelService,
-		@INotebookExecutionStateService private readonly notebookExecutionStateService: INotebookExecutionStateService,
+		@INotebookExecutionStateService notebookExecutionStateService: INotebookExecutionStateService,
 	) {
 		super();
 
@@ -365,11 +355,6 @@ export class NotebookViewModel extends Disposable implements EditorFoldingStateD
 
 	getSelections() {
 		return this._selectionCollection.selections;
-	}
-
-	getMostRecentlyExecutedCell(): ICellViewModel | undefined {
-		const handle = this.notebookExecutionStateService.getLastCompletedCellForNotebook(this._notebook.uri);
-		return handle !== undefined ? this.getCellByHandle(handle) : undefined;
 	}
 
 	setEditorFocus(focused: boolean) {
@@ -981,7 +966,6 @@ export class NotebookViewModel extends Disposable implements EditorFoldingStateD
 
 	replaceOne(cell: ICellViewModel, range: Range, text: string): Promise<void> {
 		const viewCell = cell as CellViewModel;
-		this._lastNotebookEditResource.push(viewCell.uri);
 		return viewCell.resolveTextModel().then(() => {
 			this._bulkEditService.apply(
 				[new ResourceTextEdit(cell.uri, { range, text })],
@@ -996,7 +980,6 @@ export class NotebookViewModel extends Disposable implements EditorFoldingStateD
 		}
 
 		const textEdits: IWorkspaceTextEdit[] = [];
-		this._lastNotebookEditResource.push(matches[0].cell.uri);
 
 		matches.forEach(match => {
 			match.contentMatches.forEach((singleMatch, index) => {

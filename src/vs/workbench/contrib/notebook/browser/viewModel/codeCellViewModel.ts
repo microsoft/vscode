@@ -200,7 +200,6 @@ export class CodeCellViewModel extends BaseCellViewModel implements ICellViewMod
 			estimatedHasHorizontalScrolling: false,
 			outlineWidth: 1,
 			topMargin: layoutConfiguration.cellTopMargin,
-			bottomMargin: layoutConfiguration.cellBottomMargin,
 		};
 	}
 
@@ -301,7 +300,6 @@ export class CodeCellViewModel extends BaseCellViewModel implements ICellViewMod
 				layoutState: newState,
 				estimatedHasHorizontalScrolling: hasHorizontalScrolling,
 				topMargin: notebookLayoutConfiguration.cellTopMargin,
-				bottomMargin: notebookLayoutConfiguration.cellBottomMargin,
 				outlineWidth: 1
 			};
 		} else {
@@ -347,7 +345,6 @@ export class CodeCellViewModel extends BaseCellViewModel implements ICellViewMod
 				estimatedHasHorizontalScrolling: false,
 				outlineWidth: 1,
 				topMargin: notebookLayoutConfiguration.cellTopMargin,
-				bottomMargin: notebookLayoutConfiguration.cellBottomMargin,
 			};
 		}
 

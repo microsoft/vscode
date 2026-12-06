@@ -22,7 +22,6 @@ export interface CellViewModelStateChangeEvent {
 	readonly selectionChanged?: boolean;
 	readonly focusModeChanged?: boolean;
 	readonly editStateChanged?: boolean;
-	readonly languageChanged?: boolean;
 	readonly foldingStateChanged?: boolean;
 	readonly contentChanged?: boolean;
 	readonly outputIsHoveredChanged?: boolean;

@@ -913,8 +913,6 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 
 		if (computeUndoRedo) {
 			this._operationManager.pushEditOperation(new SpliceCellsEdit(this.uri, undoDiff, {
-				insertCell: (index, cell, endSelections) => { this._insertNewCell(index, [cell], true, endSelections); },
-				deleteCell: (index, endSelections) => { this._removeCell(index, 1, true, endSelections); },
 				replaceCell: (index, count, cells, endSelections) => { this._replaceNewCells(index, count, cells, true, endSelections); },
 			}, undefined, undefined), beginSelectionState, undefined, this._alternativeVersionId, undoRedoGroup);
 		}
@@ -971,45 +969,6 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 			versionId: this.versionId,
 			synchronous: true,
 			endSelectionState: undefined
-		});
-	}
-
-	private _insertNewCell(index: number, cells: NotebookCellTextModel[], synchronous: boolean, endSelections: ISelectionState | undefined): void {
-		for (let i = 0; i < cells.length; i++) {
-			const dirtyStateListener = cells[i].onDidChangeContent((e) => {
-				this._bindCellContentHandler(cells[i], e);
-			});
-
-			this._cellListeners.set(cells[i].handle, dirtyStateListener);
-		}
-
-		const changes: NotebookCellTextModelSplice<ICell>[] = [[index, 0, cells]];
-		this._onWillAddRemoveCells.fire({ rawEvent: { kind: NotebookCellsChangeType.ModelChange, changes } });
-		this._cells.splice(index, 0, ...cells);
-		this._pauseableEmitter.fire({
-			rawEvents: [{ kind: NotebookCellsChangeType.ModelChange, changes, transient: false }],
-			versionId: this.versionId,
-			synchronous: synchronous,
-			endSelectionState: endSelections
-		});
-
-		return;
-	}
-
-	private _removeCell(index: number, count: number, synchronous: boolean, endSelections: ISelectionState | undefined) {
-		for (let i = index; i < index + count; i++) {
-			const cell = this._cells[i];
-			this._cellListeners.get(cell.handle)?.dispose();
-			this._cellListeners.delete(cell.handle);
-		}
-		const changes: NotebookCellTextModelSplice<ICell>[] = [[index, count, []]];
-		this._onWillAddRemoveCells.fire({ rawEvent: { kind: NotebookCellsChangeType.ModelChange, changes } });
-		this._cells.splice(index, count);
-		this._pauseableEmitter.fire({
-			rawEvents: [{ kind: NotebookCellsChangeType.ModelChange, changes, transient: false }],
-			versionId: this.versionId,
-			synchronous: synchronous,
-			endSelectionState: endSelections
 		});
 	}
 

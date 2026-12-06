@@ -553,11 +553,6 @@ export class NotebookCellList extends WorkbenchList<CellViewModel> implements ID
 		this.cellOverlays.layout();
 	}
 
-	getModelIndex(cell: CellViewModel): number | undefined {
-		const viewIndex = this.indexOf(cell);
-		return this.getModelIndex2(viewIndex);
-	}
-
 	getModelIndex2(viewIndex: number): number | undefined {
 		if (!this.hiddenRangesPrefixSum) {
 			return viewIndex;
@@ -1531,19 +1526,6 @@ export class ListViewInfoAccessor extends Disposable {
 			}
 			return { start: modelIndex, end: endModelIndex };
 		}
-	}
-
-	getCellsFromViewRange(startIndex: number, endIndex: number): ReadonlyArray<ICellViewModel> {
-		if (!this.list.viewModel) {
-			return [];
-		}
-
-		const range = this.getCellRangeFromViewRange(startIndex, endIndex);
-		if (!range) {
-			return [];
-		}
-
-		return this.list.viewModel.getCellsInRange(range);
 	}
 
 	getCellsInRange(range?: ICellRange): ReadonlyArray<ICellViewModel> {

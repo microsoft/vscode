@@ -40,10 +40,6 @@ interface IMimeTypeRenderer extends IQuickPickItem {
 	index: number;
 }
 
-interface IRenderResult {
-	initRenderIsSynchronous: false;
-}
-
 // DOM structure
 //
 //  #output
@@ -179,17 +175,17 @@ class CellOutputElement extends Disposable {
 		return this.innerContainer;
 	}
 
-	render(previousSibling: HTMLElement | undefined): IRenderResult | undefined {
+	render(previousSibling: HTMLElement | undefined): void {
 		const index = this.viewCell.outputsViewModels.indexOf(this.output);
 
 		if (this.viewCell.isOutputCollapsed || !this.notebookEditor.hasModel()) {
 			this.cellOutputContainer.flagAsStale();
-			return undefined;
+			return;
 		}
 
 		const notebookUri = CellUri.parse(this.viewCell.uri)?.notebook;
 		if (!notebookUri) {
-			return undefined;
+			return;
 		}
 
 		const notebookTextModel = this.notebookEditor.textModel;
@@ -198,7 +194,7 @@ class CellOutputElement extends Disposable {
 		const currentMimeType = mimeTypes[pick];
 		if (!mimeTypes.find(mimeType => mimeType.isTrusted) || mimeTypes.length === 0) {
 			this.viewCell.updateOutputHeight(index, 0, 'CellOutputElement#noMimeType');
-			return undefined;
+			return;
 		}
 
 		const selectedPresentation = mimeTypes[pick];
@@ -234,13 +230,11 @@ class CellOutputElement extends Disposable {
 
 		if (!this.renderResult) {
 			this.viewCell.updateOutputHeight(index, 0, 'CellOutputElement#renderResultUndefined');
-			return undefined;
+			return;
 		}
 
 		this.notebookEditor.createOutput(this.viewCell, this.renderResult, this.viewCell.getOutputOffset(index), false);
 		innerContainer.classList.add('background');
-
-		return { initRenderIsSynchronous: false };
 	}
 
 	private _renderMissingRenderer(viewModel: ICellOutputViewModel, preferredMimeType: string | undefined): IInsetRenderOutput {

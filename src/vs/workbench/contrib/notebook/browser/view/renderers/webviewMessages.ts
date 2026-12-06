@@ -219,14 +219,6 @@ export interface IViewScrollTopRequestMessage {
 	readonly markupCells: readonly IMarkupCellScrollTops[];
 }
 
-export interface IScrollRequestMessage {
-	readonly type: 'scroll';
-	readonly id: string;
-	readonly top: number;
-	readonly widgetTop?: number;
-	readonly version: number;
-}
-
 export interface IClearOutputRequestMessage {
 	readonly type: 'clearOutput';
 	readonly cellId: string;
@@ -530,7 +522,6 @@ export type ToWebviewMessage = IClearMessage |
 	IAckOutputHeightMessage |
 	ICreationRequestMessage |
 	IViewScrollTopRequestMessage |
-	IScrollRequestMessage |
 	IClearOutputRequestMessage |
 	IHideOutputMessage |
 	IShowOutputMessage |

@@ -33,19 +33,10 @@ export class NotebookEditorWorkerServiceImpl extends Disposable implements INote
 
 		this._workerManager = this._register(new WorkerManager(notebookService, modelService, webWorkerService));
 	}
-	canComputeDiff(original: URI, modified: URI): boolean {
-		throw new Error('Method not implemented.');
-	}
 
 	computeDiff(original: URI, modified: URI): Promise<INotebookDiffResult> {
 		return this._workerManager.withWorker().then(client => {
 			return client.computeDiff(original, modified);
-		});
-	}
-
-	canPromptRecommendation(model: URI): Promise<boolean> {
-		return this._workerManager.withWorker().then(client => {
-			return client.canPromptRecommendation(model);
 		});
 	}
 }
@@ -257,11 +248,6 @@ class NotebookWorkerClient extends Disposable {
 	computeDiff(original: URI, modified: URI) {
 		const proxy = this._ensureSyncedResources([original, modified]);
 		return proxy.$computeDiff(original.toString(), modified.toString());
-	}
-
-	canPromptRecommendation(modelUri: URI) {
-		const proxy = this._ensureSyncedResources([modelUri]);
-		return proxy.$canPromptRecommendation(modelUri.toString());
 	}
 
 	private _getOrCreateModelManager(proxy: Proxied<NotebookWorker>): NotebookEditorModelManager {

@@ -558,9 +558,6 @@ export class TestNotebookExecutionStateService implements INotebookExecutionStat
 	onDidChangeExecution = new Emitter<ICellExecutionStateChangedEvent | IExecutionStateChangedEvent>().event;
 	onDidChangeLastRunFailState = new Emitter<INotebookFailStateChangedEvent>().event;
 
-	forceCancelNotebookExecutions(notebookUri: URI): void {
-	}
-
 	getCellExecutionsForNotebook(notebook: URI): INotebookCellExecution[] {
 		return [];
 	}
@@ -581,9 +578,6 @@ export class TestNotebookExecutionStateService implements INotebookExecutionStat
 	}
 
 	getLastFailedCellForNotebook(notebook: URI): number | undefined {
-		return;
-	}
-	getLastCompletedCellForNotebook(notebook: URI): number | undefined {
 		return;
 	}
 	getExecution(notebook: URI): INotebookExecution | undefined {

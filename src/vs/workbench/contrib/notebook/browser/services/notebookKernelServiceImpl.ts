@@ -55,8 +55,7 @@ class SourceAction extends Disposable implements ISourceAction {
 
 	constructor(
 		readonly action: IAction,
-		readonly model: INotebookTextModelLike,
-		readonly isPrimary: boolean
+		readonly model: INotebookTextModelLike
 	) {
 		super();
 	}
@@ -328,9 +327,8 @@ export class NotebookKernelService extends Disposable implements INotebookKernel
 			const groups = menu.getActions({ shouldForwardArgs: true });
 			const sourceActions: ISourceAction[] = [];
 			groups.forEach(group => {
-				const isPrimary = /^primary/.test(group[0]);
 				group[1].forEach(action => {
-					const sourceAction = actionDisposables.add(new SourceAction(action, document, isPrimary));
+					const sourceAction = actionDisposables.add(new SourceAction(action, document));
 					actionDisposables.add(sourceAction.onDidChangeState(() => {
 						this._onDidChangeSourceActions.fire({
 							notebook: document.uri,

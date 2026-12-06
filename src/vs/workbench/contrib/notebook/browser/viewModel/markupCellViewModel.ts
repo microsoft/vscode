@@ -144,7 +144,6 @@ export class MarkupCellViewModel extends BaseCellViewModel implements ICellViewM
 			foldHintHeight: 0,
 			statusBarHeight: 0,
 			outlineWidth: 1,
-			bottomMargin: layoutConfiguration.markdownCellBottomMargin,
 			topMargin: layoutConfiguration.markdownCellTopMargin,
 		};
 
@@ -265,7 +264,6 @@ export class MarkupCellViewModel extends BaseCellViewModel implements ICellViewM
 				this._commentHeight :
 				this._layoutInfo.commentHeight,
 			outlineWidth: 1,
-			bottomMargin: notebookLayoutConfiguration.markdownCellBottomMargin,
 			topMargin: notebookLayoutConfiguration.markdownCellTopMargin,
 		};
 
