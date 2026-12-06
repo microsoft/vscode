@@ -87,6 +87,17 @@ suite('Notebook cell language detection lifetime', () => {
 		assert.deepStrictEqual([detected?.items.length, reopened?.items.length, detections], [1, 0, 1]);
 	});
 
+	test('a replacement cell at the same URI does not reuse a cached language hint', async () => {
+		const first = openNotebook();
+		await provider.provideCellStatusBarItems(first.uri, 0, CancellationToken.None);
+		first.cells[0].textModel!.setValue('print(42)');
+		const detected = await provider.provideCellStatusBarItems(first.uri, 0, CancellationToken.None);
+		const second = openNotebook();
+		const sizeBeforeReplacement = cacheSize();
+		const replaced = await provider.provideCellStatusBarItems(second.uri, 0, CancellationToken.None);
+		assert.deepStrictEqual([first.cells[0].uri.toString() === second.cells[0].uri.toString(), sizeBeforeReplacement, cacheSize(), detected?.items.length, replaced?.items.length, detections], [true, 1, 1, 1, 0, 1]);
+	});
+
 	test('closing a notebook evicts its cached cells', async () => {
 		const first = openNotebook();
 		first.cells[0].textModel!.setValue('print(42)');
