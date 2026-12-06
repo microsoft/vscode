@@ -123,8 +123,7 @@ function parseRegExp(pattern: string, maxLength = MAX_REGEX_LENGTH): string | un
 
 	// Special case where we only have globstars
 	if (segments.every(segment => segment === GLOBSTAR)) {
-		regEx = '.*';
-		return regEx.length <= maxLength ? regEx : undefined;
+		return '.*';
 	}
 
 	// Build regex over segments
