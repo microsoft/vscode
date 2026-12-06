@@ -32,6 +32,11 @@ export interface INewChatPickerClosedData {
 	 * {@link name} and the derived `selectionChanged` flag are reported.
 	 */
 	readonly isPII: boolean;
+	/**
+	 * A bounded category of the picked option, sent even when the option ids
+	 * are PII (see {@link isPII}).
+	 */
+	readonly selectionKind?: string;
 }
 
 export function reportNewChatPickerClosed(telemetryService: ITelemetryService, data: INewChatPickerClosedData): void {
@@ -45,6 +50,7 @@ export function reportNewChatPickerClosed(telemetryService: ITelemetryService, d
 			optionIdAfter: data.isPII ? undefined : data.optionIdAfter,
 			optionLabelBefore: data.isPII ? undefined : data.optionLabelBefore,
 			optionLabelAfter: data.isPII ? undefined : data.optionLabelAfter,
+			selectionKind: data.selectionKind,
 		},
 	);
 }
@@ -57,6 +63,7 @@ type NewChatPickerClosedEvent = {
 	optionIdAfter: string | undefined;
 	optionLabelBefore: string | undefined;
 	optionLabelAfter: string | undefined;
+	selectionKind?: string;
 };
 
 type NewChatPickerClosedClassification = {
@@ -67,6 +74,7 @@ type NewChatPickerClosedClassification = {
 	optionIdAfter: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The option selected when the picker was closed.' };
 	optionLabelBefore: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The label of the option configured before opening the picker.' };
 	optionLabelAfter: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The label of the option selected when the picker was closed.' };
+	selectionKind?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'A bounded category of the picked option, sent even when the option ids are PII.' };
 	owner: 'benibenj';
 	comment: 'Tracks new chat view pane picker usage and selection changes.';
 };
