@@ -16,7 +16,8 @@ type ExtensionMessage =
 	| { readonly type: 'goToPage'; readonly page: string }
 	| { readonly type: 'goToSection'; readonly index: number }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
-	| { readonly type: 'findClose' };
+	| { readonly type: 'findClose' }
+	| { readonly type: 'colors'; readonly inverted: boolean };
 
 type Destination = string | unknown[];
 
@@ -182,6 +183,11 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			break;
 		case 'findClose':
 			eventBus.dispatch('findbarclose', { source: null });
+			break;
+		case 'colors':
+			// The viewer keeps the colors of the theme it was created in, so pages in the colors of
+			// a high contrast theme would turn light after switching to another theme
+			container.classList.toggle('inverted', data.inverted && !viewer.pageColors);
 			break;
 	}
 });
