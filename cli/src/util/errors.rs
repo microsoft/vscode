@@ -506,6 +506,8 @@ pub enum CodeError {
 	ServerNotYetDownloaded,
 	#[error("An error was encountered downloading the server, please retry: {0}")]
 	ServerDownloadError(String),
+	#[error("{0}")]
+	GitHubEnvironmentStopped(String),
 	#[error("Updates are are not available: {0}")]
 	UpdatesNotConfigured(&'static str),
 	// todo: can be specialized when update service is moved to CodeErrors

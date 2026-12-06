@@ -888,6 +888,9 @@ export interface IConnectionTrackerService {
 	/** Fires when a protocol client registers or unregisters this host as a GitHub environment. */
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
 
+	/** Fires with the reason when enterprise policy withdraws this host's GitHub environment registration. */
+	readonly onDidWithdrawGitHubEnvironmentForPolicy: Event<string>;
+
 	/** Fires with {@link getRemoteDeviceCount} when it changes. */
 	readonly onDidChangeRemoteDeviceCount: Event<number>;
 
@@ -934,8 +937,6 @@ export interface IMissionControlOptions {
 	readonly requireConnectionBinding?: boolean;
 	/** Selects host execution credentials; omission and registration withdrawal preserve the current choice. */
 	readonly useLocalCredentials?: boolean;
-	/** Explicit host-owner testing override; omit device remote-control policy from Mission Control registration. */
-	readonly ignoreRemoteControlPolicy?: boolean;
 	/** Host-owner development override; omit project metadata from mirrored session events. */
 	readonly disableRepositoryMetadata?: boolean;
 }
