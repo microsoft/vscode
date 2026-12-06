@@ -149,6 +149,21 @@ suite('window', () => {
 		assert.strictEqual(extractChatSessionToOpen(link).uri, link);
 	});
 
+	test('leaves the chat session parameters of other protocol links to their handler', () => {
+		const links = [
+			'vscode://publisher.extension/open?session=41&path=/a%20b',
+			'vscode-insiders://publisher.extension/open?windowId=_blank&copilotCliSession=abc',
+		].map(link => URI.parse(link));
+
+		assert.deepStrictEqual(links.map(link => {
+			const { uri, chatSessionToOpen } = extractChatSessionToOpen(link);
+			return { unchanged: uri === link, query: uri.query, chatSessionToOpen };
+		}), [
+			{ unchanged: true, query: 'session=41&path=/a b', chatSessionToOpen: undefined },
+			{ unchanged: true, query: 'windowId=_blank&copilotCliSession=abc', chatSessionToOpen: undefined },
+		]);
+	});
+
 	test('validates Copilot CLI session ids', () => {
 		assert.deepStrictEqual(
 			['0b6f9a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b', 'my_session-1', '', 'a/b', 'a.b', 'a b', 'é', 'a'.repeat(256), 'a'.repeat(257)].map(isValidCopilotCliSessionId),

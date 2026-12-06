@@ -5,7 +5,7 @@
 
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { IStringDictionary } from '../../../base/common/collections.js';
-import { AGENTS_AUTHORITY } from '../../../base/common/network.js';
+import { AGENTS_AUTHORITY, Schemas } from '../../../base/common/network.js';
 import { PerformanceMark } from '../../../base/common/performance.js';
 import { isMacintosh, isNative, isTahoeOrNewer, isWeb } from '../../../base/common/platform.js';
 import { URI, UriComponents, UriDto } from '../../../base/common/uri.js';
@@ -184,15 +184,20 @@ export function isValidCopilotCliSessionId(sessionId: string): boolean {
 }
 
 /**
- * Removes the chat session parameters from the query of a product protocol
- * link and returns the link without them, along with the chat session to open,
- * if any.
+ * Removes the chat session parameters from the query of a `file` or
+ * `vscode-remote` product protocol link and returns the link without them,
+ * along with the chat session to open, if any.
  *
  * Both parameters are always removed, even when their values are invalid, so
  * that they never reach the window that opens for the link. A link without
- * either parameter is returned unchanged.
+ * either parameter, or with any other authority (such as an extension id,
+ * whose handler owns the whole query), is returned unchanged.
  */
 export function extractChatSessionToOpen(uri: URI): { readonly uri: URI; readonly chatSessionToOpen: ChatSessionToOpen | undefined } {
+	if (uri.authority !== Schemas.file && uri.authority !== Schemas.vscodeRemote) {
+		return { uri, chatSessionToOpen: undefined };
+	}
+
 	const params = new URLSearchParams(uri.query);
 	const resource = params.get(CHAT_SESSION_LINK_QUERY_PARAM);
 	const copilotCliSessionId = params.get(COPILOT_CLI_SESSION_LINK_QUERY_PARAM);
