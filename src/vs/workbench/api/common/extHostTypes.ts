@@ -4289,6 +4289,16 @@ export class LanguageModelToolMCPSource implements vscode.LanguageModelToolMCPSo
 
 //#endregion
 
+//#region Custom Editor Diff
+
+/** The direction in which to navigate between the changes of a custom editor diff. */
+export enum CustomEditorDiffChangeDirection {
+	Next = 1,
+	Previous = 2
+}
+
+//#endregion
+
 //#region ai
 
 export enum RelatedInformationType {
