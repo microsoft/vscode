@@ -71,7 +71,6 @@ interface IModelRouterRouteInput {
 	readonly contextSize?: ModelRouterContextSize;
 	readonly when: string;
 	readonly guidance: string;
-	readonly examples: readonly string[];
 	/** The index of the route of the file the route was read from. A route without one is new. */
 	readonly from?: number;
 }
@@ -348,7 +347,6 @@ export class ModelRoutersViewModel extends Disposable {
 				...(route.effort ? { effort: route.effort } : {}),
 				...(route.contextSize ? { contextSize: route.contextSize } : {}),
 				when: route.when.trim(),
-				examples: route.examples,
 				...(route.guidance.trim() ? { mainAgentGuidance: route.guidance.trim() } : {}),
 				...(route.from !== undefined ? { from: route.from } : {}),
 			})),
