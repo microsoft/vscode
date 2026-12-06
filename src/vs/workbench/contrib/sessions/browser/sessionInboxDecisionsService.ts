@@ -35,7 +35,8 @@ import { buildInboxDecisionsRequest, getInboxPrioritiesFile, IInboxDecisionQuest
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { ISessionsListModelService } from './sessionsListModelService.js';
 
-const ANSWERS_STORAGE_KEY = 'sessions.inboxDecisions.answers';
+const LEGACY_ANSWERS_STORAGE_KEY = 'sessions.inboxDecisions.answers';
+const ANSWERS_STORAGE_KEY_PREFIX = 'sessions.inboxDecisions.answers.';
 const CLAIM_STORAGE_KEY_PREFIX = 'sessions.inboxDecisions.claims.';
 const MAX_STORED_ANSWERS = 200;
 /** The most recently updated sessions each question asks about, so a long list doesn't spend many requests. */
@@ -49,8 +50,6 @@ const HISTORY_RETRY_MS = 60_000;
 const HISTORY_LOAD_TIMEOUT_MS = 15_000;
 const DECISIONS_TIMEOUT_MS = 60_000;
 const CLAIM_TIMEOUT_MS = HISTORY_LOAD_TIMEOUT_MS + DECISIONS_TIMEOUT_MS + 15_000;
-/** Profile answers fan out to peer windows separately from the atomic claim; keep the lease while they catch up. */
-const CLAIM_RESULT_PROPAGATION_MS = 500;
 const MIN_RETRY_MS = 1_000;
 const PRIORITIES_HINT_DISMISSED_STORAGE_KEY = 'sessions.inboxDecisions.prioritiesHintDismissed';
 const INBOX_FILE_MAX_BYTES = 32 * 1024;
@@ -101,6 +100,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	readonly prioritiesHintDismissed: IObservable<boolean>;
 
 	private readonly _answers = observableValue<ReadonlyMap<string, IStoredAnswer>>(this, new Map());
+	private readonly _answersReady = observableValue(this, false);
+	private readonly _answerSyncPending = observableValue(this, false);
 	private readonly _windowId = generateUuid();
 	private readonly _claims = observableValue<ReadonlyMap<string, IStoredClaim>>(this, new Map());
 	/** Undefined until `inbox.md` has been read, so sessions are not asked about twice at startup. */
@@ -111,6 +112,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	/** When each session whose chat history could not load may be asked about again. */
 	private readonly _historyRetries = observableValue<ReadonlyMap<string, number>>(this, new Map());
 	private readonly _historyRetryTimers = this._register(new DisposableStore());
+	private readonly _answerInitializationRetry = this._register(new MutableDisposable());
+	private readonly _answerSyncRetry = this._register(new MutableDisposable());
 	private readonly _running = this._register(new DisposableStore());
 	private readonly _historyRetryDue = observableSignal(this);
 	private readonly _token = cancelOnDispose(this._store);
@@ -121,6 +124,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	private readonly _ready: IObservable<boolean>;
 	/** Increments with each read of `inbox.md`, so a slower, older read doesn't replace a newer one. */
 	private _focusAreasRead = 0;
+	private _sharedStateReadId = 0;
+	private _answersReadId = 0;
 
 	constructor(
 		@IAgentHostService private readonly agentHostService: IAgentHostService,
@@ -139,19 +144,27 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	) {
 		super();
 		this._answers.set(this.loadAnswers(), undefined);
-		// Another window of the profile stored answers: take them, so this window doesn't ask about the same sessions again.
-		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, ANSWERS_STORAGE_KEY, this._store)(event => {
-			if (event.external) {
-				this._answers.set(new Map([...this._answers.get(), ...this.loadAnswers()]), undefined);
-			}
-		}));
 		this._claims.set(this.loadClaims(), undefined);
 		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION_SHARED, undefined, this._store)(event => {
-			if (event.key === this.getClaimsStorageKey()) {
-				this._claims.set(this.loadClaims(), undefined);
+			if (event.key === this.getAnswersStorageKey()) {
+				void this.refreshSharedAnswers();
+			} else if (event.key === this.getClaimsStorageKey()) {
+				if (event.external) {
+					this.refreshAnswersBeforeClaimChanges();
+				} else {
+					this._claims.set(this.loadClaims(), undefined);
+				}
 			}
 		}));
-		this._register(this.userDataProfileService.onDidChangeCurrentProfile(() => this._claims.set(this.loadClaims(), undefined)));
+		this._register(this.userDataProfileService.onDidChangeCurrentProfile(() => {
+			this._answersReady.set(false, undefined);
+			this._answerSyncPending.set(false, undefined);
+			this._answersReadId++;
+			this._answers.set(this.loadAnswers(), undefined);
+			this._claims.set(this.loadClaims(), undefined);
+			void this.initializeAnswers();
+		}));
+		void this.initializeAnswers();
 		// Removes expired claims left by windows that closed or crashed while asking.
 		this._register(autorun(reader => {
 			const claims = this._claims.read(reader);
@@ -179,7 +192,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		this._prioritiesAvailable = derived(this, reader => inboxAvailable.read(reader) && prioritiesEnabled.read(reader));
 		// Asking before the host has connected and signed in fails, which would pause both questions; wait until it has. A
 		// signed-in account whose plan is not resolved yet can still ask, as the host authenticates with its token.
-		const ready = this._ready = derived(this, reader => chatEntitlementService.entitlementObs.read(reader) !== ChatEntitlement.Unknown
+		const ready = this._ready = derived(this, reader => this._answersReady.read(reader)
+			&& chatEntitlementService.entitlementObs.read(reader) !== ChatEntitlement.Unknown
 			&& this.agentHostService.initializeResult.read(reader) !== undefined && !this.agentHostService.authenticationPending.read(reader));
 		const sessionsChanged = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSessions);
 		const candidates = derived(this, reader => {
@@ -267,7 +281,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		}));
 
 		this._register(autorun(reader => {
-			if (this._asking.read(reader) !== undefined || this._paused.read(reader) || !ready.read(reader)) {
+			if (this._asking.read(reader) !== undefined || this._paused.read(reader) || this._answerSyncPending.read(reader) || !ready.read(reader)) {
 				return;
 			}
 			const inbox = inboxAvailable.read(reader);
@@ -338,14 +352,20 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		this._asking.set(session.sessionId, undefined);
 		// Keeps what the stored answer has for the question that isn't asked.
 		const previous = this._answers.get().get(session.sessionId);
-		let answerRecorded = false;
-		const record = (needsYou: boolean, focusArea: string | undefined) => {
-			this.setAnswer(session.sessionId, {
-				...(questions.needsYou ? { activity, askedNeedsYou: true, needsYou } : { activity: previous?.activity ?? '', askedNeedsYou: previous?.askedNeedsYou ?? false, needsYou: previous?.needsYou ?? false }),
-				...(questions.areas.length ? { areas: areasKey, focusTitle: title, ...(focusArea !== undefined ? { focusArea } : {}) }
-					: { areas: previous?.areas ?? '', ...(previous?.focusTitle !== undefined ? { focusTitle: previous.focusTitle } : {}), ...(previous?.focusArea !== undefined ? { focusArea: previous.focusArea } : {}) }),
-			});
-			answerRecorded = true;
+		let keepClaim = false;
+		const record = async (needsYou: boolean, focusArea: string | undefined): Promise<void> => {
+			try {
+				await this.setAnswer(session.sessionId, {
+					...(questions.needsYou ? { activity, askedNeedsYou: true, needsYou } : { activity: previous?.activity ?? '', askedNeedsYou: previous?.askedNeedsYou ?? false, needsYou: previous?.needsYou ?? false }),
+					...(questions.areas.length ? { areas: areasKey, focusTitle: title, ...(focusArea !== undefined ? { focusArea } : {}) }
+						: { areas: previous?.areas ?? '', ...(previous?.focusTitle !== undefined ? { focusTitle: previous.focusTitle } : {}), ...(previous?.focusArea !== undefined ? { focusArea: previous.focusArea } : {}) }),
+				});
+			} catch (error) {
+				this.logService.error(`[SessionInboxDecisions] Failed to store answer for ${session.sessionId}`, error);
+				this._paused.set(true, undefined);
+				this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), DEFAULT_RETRY_MS);
+				keepClaim = true;
+			}
 		};
 		let claimed = false;
 		const claimStorageKey = this.getClaimsStorageKey();
@@ -387,11 +407,11 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			// Without a last message, such as a working session's first turn, its title can still match a priority.
 			const request = buildInboxDecisionsRequest({ title, lastMessage: lastMessage ?? '' }, { needsYou: questions.needsYou && !!lastMessage, areas: questions.areas });
 			if (!request) {
-				record(false, undefined);
+				await record(false, undefined);
 				return;
 			}
 			const result = readInboxDecision(await this.runWithTimeout(token => this.agentHostService.askDecisions!(request, token), DECISIONS_TIMEOUT_MS, 'deciding'), questions.areas);
-			record(result.needsYou, result.focusArea);
+			await record(result.needsYou, result.focusArea);
 		} catch (error) {
 			if (this._store.isDisposed || isCancellationError(error)) {
 				return;
@@ -399,7 +419,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			const data = agentDecisionErrorData(error);
 			if (data?.kind === 'invalidRequest' || data?.kind === 'tooLarge') {
 				// Asking again about the same session would fail the same way.
-				record(false, undefined);
+				await record(false, undefined);
 				return;
 			}
 			const retryMs = Math.max(MIN_RETRY_MS, data?.retryAfterMs ?? (data?.kind === 'unauthenticated' ? UNAUTHENTICATED_RETRY_MS : DEFAULT_RETRY_MS));
@@ -407,11 +427,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			this._paused.set(true, undefined);
 			this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), retryMs);
 		} finally {
-			if (claimed) {
+			if (claimed && !keepClaim) {
 				try {
-					if (answerRecorded) {
-						await new Promise<void>(resolve => disposableTimeout(resolve, CLAIM_RESULT_PROPAGATION_MS, this._store));
-					}
 					await this.releaseClaim(session.sessionId, claimStorageKey);
 				} catch (error) {
 					this.logService.error(`[SessionInboxDecisions] Failed to release claim for ${session.sessionId}`, error);
@@ -521,28 +538,111 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		this.storageService.store(PRIORITIES_HINT_DISMISSED_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.USER);
 	}
 
-	private setAnswer(sessionId: string, answer: IStoredAnswer): void {
-		// Keeps what other windows of the profile stored since this one last read them.
-		const answers = new Map([...this.loadAnswers(), ...this._answers.get()]);
-		answers.delete(sessionId);
-		answers.set(sessionId, answer);
-		for (const key of answers.keys()) {
-			if (answers.size <= MAX_STORED_ANSWERS) {
-				break;
+	private async setAnswer(sessionId: string, answer: IStoredAnswer): Promise<void> {
+		const key = this.getAnswersStorageKey();
+		while (!this._store.isDisposed) {
+			const stored = await this.storageService.readApplicationSharedValue(key);
+			const answers = new Map(parseStoredAnswers(stored));
+			answers.delete(sessionId);
+			answers.set(sessionId, answer);
+			while (answers.size > MAX_STORED_ANSWERS) {
+				const oldest = answers.keys().next();
+				if (!oldest.done) {
+					answers.delete(oldest.value);
+				}
 			}
-			answers.delete(key);
+			const result = await this.storageService.compareAndSwapApplicationSharedValue(key, stored, JSON.stringify([...answers]));
+			if (result.swapped) {
+				this._answersReadId++;
+				this._answers.set(answers, undefined);
+				return;
+			}
+			this._answersReadId++;
+			this._answers.set(parseStoredAnswers(result.currentValue), undefined);
 		}
-		this._answers.set(answers, undefined);
-		this.storageService.store(ANSWERS_STORAGE_KEY, JSON.stringify([...answers]), StorageScope.PROFILE, StorageTarget.MACHINE);
 	}
 
 	private loadAnswers(): ReadonlyMap<string, IStoredAnswer> {
+		return parseStoredAnswers(this.storageService.get(LEGACY_ANSWERS_STORAGE_KEY, StorageScope.PROFILE, '[]'));
+	}
+
+	private getAnswersStorageKey(): string {
+		return `${ANSWERS_STORAGE_KEY_PREFIX}${this.userDataProfileService.currentProfile.id}`;
+	}
+
+	private async initializeAnswers(): Promise<void> {
+		this._answerInitializationRetry.clear();
+		const key = this.getAnswersStorageKey();
+		const readId = ++this._answersReadId;
 		try {
-			const stored: unknown = JSON.parse(this.storageService.get(ANSWERS_STORAGE_KEY, StorageScope.PROFILE, '[]'));
-			return new Map(Array.isArray(stored) ? stored.filter(isStoredAnswerEntry) : []);
-		} catch {
-			return new Map();
+			let stored = await this.storageService.readApplicationSharedValue(key);
+			if (this._store.isDisposed || key !== this.getAnswersStorageKey()) {
+				return;
+			}
+			if (stored === undefined) {
+				const legacyAnswers = this.loadAnswers();
+				const serialized = JSON.stringify([...legacyAnswers]);
+				const result = await this.storageService.compareAndSwapApplicationSharedValue(key, undefined, serialized);
+				stored = result.currentValue ?? serialized;
+			}
+			if (this._store.isDisposed || key !== this.getAnswersStorageKey()) {
+				return;
+			}
+			if (readId === this._answersReadId) {
+				this._answers.set(parseStoredAnswers(stored), undefined);
+			}
+			this._answersReady.set(true, undefined);
+		} catch (error) {
+			if (this._store.isDisposed || key !== this.getAnswersStorageKey()) {
+				return;
+			}
+			this.logService.error('[SessionInboxDecisions] Failed to initialize shared answers', error);
+			this._answerInitializationRetry.value = disposableTimeout(() => void this.initializeAnswers(), DEFAULT_RETRY_MS);
 		}
+	}
+
+	private async refreshSharedAnswers(): Promise<void> {
+		const key = this.getAnswersStorageKey();
+		const readId = ++this._answersReadId;
+		try {
+			const stored = await this.storageService.readApplicationSharedValue(key);
+			if (!this._store.isDisposed && readId === this._answersReadId && key === this.getAnswersStorageKey()) {
+				this._answers.set(parseStoredAnswers(stored), undefined);
+			}
+		} catch (error) {
+			if (!this._store.isDisposed && readId === this._answersReadId) {
+				this.logService.error('[SessionInboxDecisions] Failed to refresh shared answers', error);
+			}
+		}
+	}
+
+	private refreshAnswersBeforeClaimChanges(): void {
+		this._answerSyncRetry.clear();
+		this._answerSyncPending.set(true, undefined);
+		const readId = ++this._sharedStateReadId;
+		void this.refreshSharedAnswersAndClaims(readId).catch(error => {
+			if (this._store.isDisposed || readId !== this._sharedStateReadId) {
+				return;
+			}
+			this.logService.error('[SessionInboxDecisions] Failed to refresh shared answers after a claim change', error);
+			this._answerSyncRetry.value = disposableTimeout(() => this.refreshAnswersBeforeClaimChanges(), DEFAULT_RETRY_MS);
+		});
+	}
+
+	private async refreshSharedAnswersAndClaims(readId: number): Promise<void> {
+		const answersKey = this.getAnswersStorageKey();
+		const claimsKey = this.getClaimsStorageKey();
+		const answersReadId = ++this._answersReadId;
+		const storedAnswers = await this.storageService.readApplicationSharedValue(answersKey);
+		if (this._store.isDisposed || readId !== this._sharedStateReadId || answersKey !== this.getAnswersStorageKey() || claimsKey !== this.getClaimsStorageKey()) {
+			return;
+		}
+		if (answersReadId === this._answersReadId) {
+			this._answers.set(parseStoredAnswers(storedAnswers), undefined);
+		}
+		this._claims.set(this.loadClaims(), undefined);
+		this._answerSyncPending.set(false, undefined);
+		this._answerSyncRetry.clear();
 	}
 
 	private loadClaims(): ReadonlyMap<string, IStoredClaim> {
@@ -657,6 +757,15 @@ function isStoredAnswerEntry(entry: unknown): entry is [string, IStoredAnswer] {
 	return typeof answer === 'object' && answer !== null && typeof answer.activity === 'string' && typeof answer.askedNeedsYou === 'boolean' && typeof answer.areas === 'string'
 		&& typeof answer.needsYou === 'boolean' && (answer.focusArea === undefined || typeof answer.focusArea === 'string')
 		&& (answer.focusTitle === undefined || typeof answer.focusTitle === 'string');
+}
+
+function parseStoredAnswers(value: string | undefined): ReadonlyMap<string, IStoredAnswer> {
+	try {
+		const stored: unknown = JSON.parse(value ?? '[]');
+		return new Map(Array.isArray(stored) ? stored.filter(isStoredAnswerEntry) : []);
+	} catch {
+		return new Map();
+	}
 }
 
 function parseStoredClaims(value: string | undefined): ReadonlyMap<string, IStoredClaim> {

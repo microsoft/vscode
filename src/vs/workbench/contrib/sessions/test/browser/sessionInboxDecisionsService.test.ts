@@ -86,7 +86,7 @@ suite('SessionInboxDecisionsService', () => {
 		(session.session.chats as ISettableObservable<readonly IChat[]>).set([session.session.mainChat.get(), peer], undefined);
 	}
 
-	/** Profile answers and application-shared claims propagate to each window after the requested delay. */
+	/** Application-shared answers and claims propagate to each window after the requested delay. */
 	function createWindowStorage(shared: InMemoryStorageService, delayMs = 0) {
 		class WindowStorageService extends InMemoryStorageService {
 			override readApplicationSharedValue(key: string): Promise<string | undefined> {
@@ -288,11 +288,10 @@ suite('SessionInboxDecisionsService', () => {
 		const shared = store.add(new InMemoryStorageService());
 		const answer = new DeferredPromise<IAgentDecisionsResult>();
 		const ask = async (): Promise<IAgentDecisionsResult> => answer.p;
-		const firstSessions = [createSession('a', 'Which option?'), createSession('b', 'Ship it?')];
-		firstSessions[0].updatedAt.set(new Date(200), undefined);
-		const secondSessions = [createSession('a', 'Which option?'), createSession('b', 'Ship it?')];
-		secondSessions[1].updatedAt.set(new Date(200), undefined);
-		const windows = [firstSessions, secondSessions].map(sessions => createFixture(sessions, undefined, ask,
+		const windows = [
+			[createSession('a', 'Which option?'), createSession('b', 'Ship it?')],
+			[createSession('b', 'Ship it?'), createSession('a', 'Which option?')],
+		].map(sessions => createFixture(sessions, undefined, ask,
 			{ needsYou: true, priorities: false, storage: createWindowStorage(shared, 150).storage }));
 		const anyWindowAsked = derived(reader => windows.some(window => window.requests.read(reader).length === 1));
 		await waitForState(anyWindowAsked, asked => asked);
@@ -301,10 +300,12 @@ suite('SessionInboxDecisionsService', () => {
 		answer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
 		await Promise.all(windows.map(window => waitForState(window.service.decisions, decisions => decisions.has('a') && decisions.has('b'))));
 		await timeout(200);
-		const asked = windows.flatMap(window => window.requests.get()).map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.lastMessage : undefined).sort();
+		const asksByWindow = windows.map(window => window.requests.get().map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.lastMessage : undefined).sort());
+		const asked = asksByWindow.flat().sort();
 
-		assert.deepStrictEqual({ requestedWhilePending, asked }, {
+		assert.deepStrictEqual({ requestedWhilePending, asksPerWindow: asksByWindow.map(requests => requests.length).sort(), asked }, {
 			requestedWhilePending: ['Which option?'],
+			asksPerWindow: [0, 2],
 			asked: ['Ship it?', 'Which option?'],
 		});
 	}));
