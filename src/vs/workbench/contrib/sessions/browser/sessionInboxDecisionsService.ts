@@ -352,6 +352,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		this._asking.set(session.sessionId, undefined);
 		// Keeps what the stored answer has for the question that isn't asked.
 		const previous = this._answers.get().get(session.sessionId);
+		const claimStorageKey = this.getClaimsStorageKey();
 		let keepClaim = false;
 		const record = async (needsYou: boolean, focusArea: string | undefined): Promise<void> => {
 			try {
@@ -362,13 +363,14 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				});
 			} catch (error) {
 				this.logService.error(`[SessionInboxDecisions] Failed to store answer for ${session.sessionId}`, error);
-				this._paused.set(true, undefined);
-				this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), DEFAULT_RETRY_MS);
+				if (claimStorageKey === this.getClaimsStorageKey()) {
+					this._paused.set(true, undefined);
+					this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), DEFAULT_RETRY_MS);
+				}
 				keepClaim = true;
 			}
 		};
 		let claimed = false;
-		const claimStorageKey = this.getClaimsStorageKey();
 		try {
 			try {
 				claimed = await this.tryAcquireClaim(session.sessionId, claimStorageKey);

@@ -396,6 +396,67 @@ suite('SessionInboxDecisionsService', () => {
 		assert.deepStrictEqual({ asks, storedProfileAHasAnswer, reusedPreviousProfileAnswer }, { asks: 2, storedProfileAHasAnswer: true, reusedPreviousProfileAnswer: false });
 	}));
 
+	test('does not pause the active profile when an old profile answer retry fails', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
+		const profileA = upcastPartial<IUserDataProfile>({ id: 'profile-a' });
+		const profileB = upcastPartial<IUserDataProfile>({ id: 'profile-b' });
+		let currentProfile = profileA;
+		const profileService = upcastPartial<IUserDataProfileService>({
+			get currentProfile() { return currentProfile; },
+			onDidChangeCurrentProfile: profileChanged.event,
+		});
+		const switchToProfileB = () => {
+			currentProfile = profileB;
+			profileChanged.fire({ previous: profileA, profile: profileB, join: () => { } });
+		};
+		class FailingOldProfileAnswerStorageService extends InMemoryStorageService {
+			private conflicted = false;
+			private failProfileAReads = false;
+			readonly profileAReadFailureStarted = new DeferredPromise<void>();
+			readonly releaseProfileAReadFailure = new DeferredPromise<void>();
+
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				if (this.failProfileAReads && key === 'sessions.inboxDecisions.answers.profile-a') {
+					this.profileAReadFailureStarted.complete();
+					await this.releaseProfileAReadFailure.p;
+					throw new Error('profile A storage unavailable');
+				}
+				return super.readApplicationSharedValue(key);
+			}
+
+			override async compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				if (key === 'sessions.inboxDecisions.answers.profile-a' && newValue !== '[]' && !this.conflicted) {
+					this.conflicted = true;
+					const currentValue = await super.readApplicationSharedValue(key);
+					await super.compareAndSwapApplicationSharedValue(key, currentValue, JSON.stringify([['other', { activity: '3:100:0', askedNeedsYou: true, needsYou: false, areas: '' }]]));
+					switchToProfileB();
+					this.failProfileAReads = true;
+				}
+				return super.compareAndSwapApplicationSharedValue(key, expectedValue, newValue);
+			}
+		}
+		const storage = store.add(new FailingOldProfileAnswerStorageService());
+		const firstAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		const secondAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		let asks = 0;
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => ++asks === 1 ? firstAnswer.p : secondAnswer.p,
+			{ needsYou: true, priorities: false, storage, profileService });
+		await waitForState(fixture.requests, requests => requests.length === 1);
+		firstAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await storage.profileAReadFailureStarted.p;
+		await timeout(10);
+		storage.releaseProfileAReadFailure.complete();
+		await timeout(10);
+		const asksAfterRetry = fixture.requests.get().length;
+		const reusedPreviousProfileAnswer = fixture.service.decisions.get().has('a');
+		secondAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		if (asksAfterRetry === 2) {
+			await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+		}
+
+		assert.deepStrictEqual({ asksAfterRetry, reusedPreviousProfileAnswer }, { asksAfterRetry: 2, reusedPreviousProfileAnswer: false });
+	}));
+
 	test('coordinates claims within a profile, not across profiles', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const shared = store.add(new InMemoryStorageService());
 		const ask = async (): Promise<IAgentDecisionsResult> => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
