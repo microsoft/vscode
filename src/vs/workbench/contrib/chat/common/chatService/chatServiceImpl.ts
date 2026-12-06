@@ -511,7 +511,7 @@ export class ChatService extends Disposable implements IChatService {
 	 * sessions that must never show up in chat history.
 	 */
 	private shouldStoreExternalSession(session: ChatModel): boolean {
-		if (LocalChatSessionUri.parseLocalSessionId(session.sessionResource)) {
+		if (session.isDeleted || LocalChatSessionUri.parseLocalSessionId(session.sessionResource)) {
 			return false;
 		}
 		return session.initialLocation === ChatAgentLocation.Chat;
@@ -669,6 +669,18 @@ export class ChatService extends Disposable implements IChatService {
 			model.markDeleted();
 		}
 		this._onDidDisposeSession.fire({ sessionResources: [sessionResource], reason: 'cleared' });
+	}
+
+	async removeExternalSessionMetadata(sessionResource: URI): Promise<void> {
+		if (LocalChatSessionUri.parseLocalSessionId(sessionResource)) {
+			return;
+		}
+		const load = this._remoteSessionLoads.get(sessionResource);
+		if (load) {
+			this.abandonRemoteSessionLoad(sessionResource, load);
+		}
+		this._sessionModels.get(sessionResource)?.markDeleted();
+		await this._chatSessionStore.deleteSession(sessionResource.toString());
 	}
 
 	async clearAllHistoryEntries(): Promise<void> {
@@ -1023,6 +1035,9 @@ export class ChatService extends Disposable implements IChatService {
 			trace: loadTrace,
 			parsePrompt,
 			publishModel: restoredModel => {
+				if (token.isCancellationRequested) {
+					throw new CancellationError();
+				}
 				this.chatOpenDiagnosticsService.mark(sessionResource, 'replayDone');
 				const reference = this.publishRemoteSessionModel(restoredModel, location, debugOwner ?? 'ChatService#loadRemoteSession');
 				this.chatOpenDiagnosticsService.mark(sessionResource, 'published');
