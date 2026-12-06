@@ -68,7 +68,7 @@ export interface IChatInputSuggestionEvent {
 
 export interface IChatRequestSubmission {
 	readonly session: URI;
-	readonly requestId: string;
+	readonly requestId?: string;
 	readonly text: string;
 	readonly kind: 'send' | 'steer' | 'queue' | 'answer' | 'planDecision';
 	readonly fromSuggestion?: { readonly id: string };
@@ -168,9 +168,9 @@ export interface IChatDraftRequestService {
 	beginDispatch(draft: IChatDraftRequest): IDisposable | undefined;
 	dispatchingDraft(id: string): IChatDraftRequest | undefined;
 	readonly onDidChangeDrafts: Event<URI>;
-	readonly onDidChangeDraftState: Event<{ readonly draft: IChatDraftRequest; readonly state: 'shown' | 'hidden' | 'editing' }>;
+	readonly onDidChangeDraftState: Event<{ readonly draft: IChatDraftRequest; readonly state: 'shown' | 'editing' }>;
 	readonly onDidResolveDraft: Event<IChatDraftResolution>;
-	reportDraftState(id: string, state: 'shown' | 'hidden'): void;
+	reportDraftShown(id: string): void;
 	takeForEditing(id: string, inputUri: URI): IChatDraftRequest | undefined;
 	releaseInput(inputUri: URI): void;
 	editingDraft(session: URI, inputUri?: URI): IChatDraftRequest | undefined;

@@ -20,12 +20,12 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 
 	private readonly byId = new Map<string, IChatDraftRequest>();
 	private readonly editing = new ResourceMap<{ draft: IChatDraftRequest; inputUri: URI }>();
-	private readonly states = new Map<string, 'shown' | 'hidden'>();
+	private readonly shown = new Set<string>();
 	private readonly dispatching = new Map<string, IDraftDispatch>();
 
 	private readonly _onDidChangeDrafts = this._register(new Emitter<URI>());
 	readonly onDidChangeDrafts = this._onDidChangeDrafts.event;
-	private readonly _onDidChangeDraftState = this._register(new Emitter<{ draft: IChatDraftRequest; state: 'shown' | 'hidden' | 'editing' }>());
+	private readonly _onDidChangeDraftState = this._register(new Emitter<{ draft: IChatDraftRequest; state: 'shown' | 'editing' }>());
 	readonly onDidChangeDraftState = this._onDidChangeDraftState.event;
 	private readonly _onDidResolveDraft = this._register(new Emitter<IChatDraftResolution>());
 	readonly onDidResolveDraft = this._onDidResolveDraft.event;
@@ -49,7 +49,7 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 			return;
 		}
 		this.byId.delete(id);
-		this.states.delete(id);
+		this.shown.delete(id);
 		if (this.editingDraft(d.session)?.id === id) {
 			this.editing.delete(d.session);
 		}
@@ -94,13 +94,13 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 		return this.dispatching.get(id)?.draft;
 	}
 
-	reportDraftState(id: string, state: 'shown' | 'hidden'): void {
+	reportDraftShown(id: string): void {
 		const d = this.byId.get(id);
-		if (!d || this.states.get(id) === state) {
+		if (!d || this.shown.has(id)) {
 			return;
 		}
-		this.states.set(id, state);
-		this._onDidChangeDraftState.fire({ draft: d, state });
+		this.shown.add(id);
+		this._onDidChangeDraftState.fire({ draft: d, state: 'shown' });
 	}
 
 	takeForEditing(id: string, inputUri: URI): IChatDraftRequest | undefined {

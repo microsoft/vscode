@@ -82,10 +82,6 @@ function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id' | 'sta
 	}
 }
 
-export function reportForDraftState(draft: Pick<IChatDraftRequest, 'id'>, state: 'shown' | 'hidden' | 'editing'): IAgentHostNextActionPredictionReport | undefined {
-	return state === 'hidden' ? undefined : { suggestionId: draft.id, action: state === 'editing' ? 'accepted' : 'shown' };
-}
-
 export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 'draft' | 'outcome' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
 	if (resolution.outcome === 'expired' && resolution.reason === 'cleared') {
 		return { suggestionId: resolution.draft.id, action: 'dismissed' };
@@ -232,10 +228,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}));
 		this._register(this._drafts.onDidChangeDraftState(({ draft, state }) => {
 			const entry = this._entryForResource(draft.session);
-			const report = entry && reportForDraftState(draft, state);
 			const suggestionId = entry?.suggestionId(draft.id);
-			if (entry && report && suggestionId !== undefined) {
-				this._report(entry, { ...report, suggestionId });
+			if (entry && suggestionId !== undefined) {
+				this._report(entry, { suggestionId, action: state === 'editing' ? 'accepted' : 'shown' });
 			}
 			if (state === 'editing') {
 				this._updateMark(draft.session);

@@ -570,7 +570,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			// A session with no turn yet (a new-session composer) shows no transcript, so no drafts.
 			if (this._visible.get() && viewModel.model.hasRequests) {
 				for (const d of current) {
-					drafts.reportDraftState(d.id, 'shown');
+					drafts.reportDraftShown(d.id);
 				}
 				const newDraft = current.findLast(draft => !announced.has(draft.id));
 				if (newDraft && dom.isAncestorOfActiveElement(this.domNode)) {

@@ -30,7 +30,7 @@ import { InMemoryStorageService, type IStorageService } from '../../../../../../
 import type { ICodeEditor } from '../../../../../../../editor/browser/editorBrowser.js';
 import type { ICodeEditorService } from '../../../../../../../editor/browser/services/codeEditorService.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
-import { AgentHostNextActionPredictionContribution, reportForDraftResolution, reportForDraftState, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+import { AgentHostNextActionPredictionContribution, reportForDraftResolution, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import type { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
@@ -83,10 +83,6 @@ suite('AgentHostNextActionPrediction', () => {
 
 	suite('outcomes → reports', () => {
 		test('the steer', () => {
-			const draft = { id: 's' };
-			assert.deepStrictEqual(reportForDraftState(draft, 'shown'), { suggestionId: 's', action: 'shown' });
-			assert.deepStrictEqual(reportForDraftState(draft, 'editing'), { suggestionId: 's', action: 'accepted' });
-			assert.strictEqual(reportForDraftState(draft, 'hidden'), undefined);
 			const resolved = (outcome: 'steered' | 'queued' | 'sent' | 'discarded' | 'expired', reason?: string) => reportForDraftResolution({ draft: toDraft(suggestion('s', { kind: 'steer' }), URI.parse('s:/')), outcome, ...(reason ? { reason } : {}) });
 			assert.deepStrictEqual(resolved('discarded', 'escape'), { suggestionId: 's', action: 'dismissed', reason: 'escape' });
 			assert.deepStrictEqual(resolved('discarded', 'too_pushy'), { suggestionId: 's', action: 'dismissed', reason: 'too_pushy' });
@@ -340,7 +336,7 @@ suite('AgentHostNextActionPrediction', () => {
 			// The body is the steer's text; the title is the session's own, which the notifier adds.
 			assert.deepStrictEqual(notifications, [{ body: 'text s1' }]);
 
-			drafts.reportDraftState(draft.id, 'shown');
+			drafts.reportDraftShown(draft.id);
 			drafts.takeForEditing(draft.id, URI.parse('vscode-chat-input:composer'));
 			assert.deepStrictEqual(reports.slice(-2), [{ suggestionId: 's1', action: 'shown' }, { suggestionId: 's1', action: 'accepted' }]);
 			// The runtime withdraws an edited steer from every client; here it stays the input's, with its id.

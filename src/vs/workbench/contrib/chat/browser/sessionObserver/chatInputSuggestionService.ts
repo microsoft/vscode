@@ -12,7 +12,6 @@ import { autorun } from '../../../../../base/common/observable.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { generateUuid } from '../../../../../base/common/uuid.js';
 import { Position } from '../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
@@ -154,9 +153,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
 			// Sent from an input Tab or a word-accept took the suggestion into: the runtime decides whether it counts.
 			const fromSuggestion = entry?.accepted ? { id: entry.suggestion.id } : undefined;
-			const requestId = generateUuid();
 			this._onDidSubmitRequest.fire({
-				session, requestId, text: e.text, kind,
+				session, text: e.text, kind,
 				...(fromSuggestion ? { fromSuggestion } : {}), ...(draft ? { fromDraft: { id: draft.id } } : {}),
 			});
 			if (draft) {
@@ -360,7 +358,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				const used = entry && answerUsesSuggestion(entry, selected, words) ? entry : undefined;
 				dispose();
 				this._onDidSubmitRequest.fire({
-					session, requestId: requestId ?? generateUuid(), text: [selected.join(', '), words].filter(Boolean).join(' — '), kind,
+					session, requestId, text: [selected.join(', '), words].filter(Boolean).join(' — '), kind,
 					...(used ? { fromSuggestion: { id: used.suggestion.id } } : {}),
 				});
 				if (entry && this.entries.get(session) === entry) {
