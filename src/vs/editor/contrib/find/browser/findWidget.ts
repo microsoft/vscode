@@ -724,16 +724,24 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 	}
 
 	private _removeViewZone() {
-		this._codeEditor.changeViewZones((accessor) => {
-			if (this._viewZoneId !== undefined) {
-				accessor.removeZone(this._viewZoneId);
-				this._viewZoneId = undefined;
-				if (this._viewZone) {
-					this._codeEditor.setScrollTop(this._codeEditor.getScrollTop() - this._viewZone.heightInPx);
-					this._viewZone = undefined;
-				}
-			}
-		});
+		if (this._viewZoneId === undefined) {
+			return;
+		}
+
+		const zoneId = this._viewZoneId;
+		const height = this._viewZone?.heightInPx ?? 0;
+		const scrollable = this._codeEditor._getViewModel()?.viewLayout.getScrollable();
+		const scrollTop = this._codeEditor.getScrollTop();
+		const target = scrollable?.hasPendingScrollAnimation() ? scrollable.getFutureScrollPosition() : undefined;
+		this._viewZoneId = undefined;
+		this._viewZone = undefined;
+		this._codeEditor.changeViewZones(accessor => accessor.removeZone(zoneId));
+
+		// The zone changes the coordinates of both the visible lines and the pending target.
+		this._codeEditor.setScrollTop(scrollTop - height);
+		if (target) {
+			scrollable?.setScrollPositionSmooth({ scrollTop: target.scrollTop - height, scrollLeft: target.scrollLeft });
+		}
 	}
 
 	private _tryUpdateWidgetWidth() {
