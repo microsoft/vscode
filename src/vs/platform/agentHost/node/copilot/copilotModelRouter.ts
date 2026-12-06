@@ -24,7 +24,6 @@ export interface IModelRouterCandidate {
 	readonly id: string;
 	readonly name: string;
 	readonly when: string;
-	readonly examples: readonly string[];
 	readonly facts?: string;
 }
 
@@ -250,7 +249,7 @@ export class CopilotModelRouter {
 			request, router, routerKey, routes,
 			candidates: routes.map(route => {
 				const facts = describeModelRouterModel(route.model);
-				return { id: routeKey(route), name: route.model.name, when: route.route.when, examples: route.route.examples, ...(facts ? { facts } : {}) };
+				return { id: routeKey(route), name: route.model.name, when: route.route.when, ...(facts ? { facts } : {}) };
 			}),
 			situation: situation.length ? situation : undefined,
 			keepLongContext: isOnLongContext(request.previousTurns),

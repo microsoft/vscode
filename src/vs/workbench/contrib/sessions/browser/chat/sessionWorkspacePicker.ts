@@ -73,7 +73,7 @@ import { IWorkspaceSelectionSnapshot, WorkspaceSelectionOrigin, WorkspaceSession
 import { type IResolvedFolderWorkspace, SessionWorkspaceFallback } from './sessionWorkspaceFallback.js';
 import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
 import { ADDITIONAL_FOLDER_CONTEXT_ID_PREFIX, ADDITIONAL_REPOSITORY_CONTEXT_ID_PREFIX, getAdditionalFolderContextId, getAdditionalRepositoryContextId } from '../../common/newChatContextIds.js';
-import { getSessionsTelemetryProviderId } from '../../common/sessionsTelemetry.js';
+import { getSessionsTelemetryProviderId, SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
 import { registerPickerKeybindingPresentation } from './newChatPickerKeybinding.js';
 import { getNoWorkspaceChoicePresentation } from './noWorkspaceChoice.js';
 import { createSessionPickerToolbar } from './sessionPickerToolbar.js';
@@ -155,6 +155,47 @@ export interface IWorkspacePickerItem {
 	readonly run?: () => void;
 	/** The workspace of the Workspaces group this item selects, whose default folder is {@link folderUri}. */
 	readonly sessionWorkspaceUri?: URI;
+}
+
+/** A bounded category of a picked {@link IWorkspacePickerItem}, safe to send in telemetry. */
+type WorkspacePickerSelectionKind = 'noWorkspace' | 'newWorktree' | 'workspace' | 'missingWorkspace' | 'browse' | 'browseAsContext' | 'devContainer' | 'folder' | 'repository' | 'remote' | 'command' | 'action' | 'other';
+
+/**
+ * The {@link WorkspacePickerSelectionKind} of `item`, whose folder, if any, resolves to a workspace of `group`, and whose
+ * browse action, if any, attaches what it picks as context when `browseActionAttachesContext`.
+ */
+function getWorkspacePickerSelectionKind(item: IWorkspacePickerItem, group: string | undefined, browseActionAttachesContext: boolean): WorkspacePickerSelectionKind {
+	if (item.id === 'workspacePicker.chat') {
+		return 'noWorkspace';
+	}
+	if (item.id === 'workspacePicker.newWorktree') {
+		return 'newWorktree';
+	}
+	if (item.sessionWorkspaceUri) {
+		return 'workspace';
+	}
+	// A missing workspace of the Workspaces group has no folder: it opens Edit Workspace
+	if (item.id?.startsWith('workspacePicker.sessionWorkspace.')) {
+		return 'missingWorkspace';
+	}
+	if (item.browseActionIndex !== undefined || item.browseAction) {
+		return item.attachAsContext || browseActionAttachesContext ? 'browseAsContext' : 'browse';
+	}
+	if (item.preferDevContainer) {
+		return 'devContainer';
+	}
+	if (item.folderUri) {
+		return group === SESSION_WORKSPACE_GROUP_LOCAL ? 'folder'
+			: group === SESSION_WORKSPACE_GROUP_GITHUB ? 'repository'
+				: 'remote';
+	}
+	if (item.commandId) {
+		return 'command';
+	}
+	if (item.run) {
+		return 'action';
+	}
+	return 'other';
 }
 
 export interface IWorkspacePickerOptions {
@@ -502,10 +543,13 @@ export class WorkspacePicker extends Disposable {
 			&& this._resolveFolder(folderUri)?.workspace.group === SESSION_WORKSPACE_GROUP_LOCAL;
 	}
 
-	/** Lets the user pick folders and adds them to the session of the selected folder. */
-	async promptForSessionFolders(): Promise<void> {
+	/**
+	 * Lets the user pick folders and adds them to the session of the selected folder.
+	 * @returns whether it added any: the user picked folders the session does not work in yet, for the same selection.
+	 */
+	async promptForSessionFolders(): Promise<boolean> {
 		if (!this.canAddSessionFolders) {
-			return;
+			return false;
 		}
 		const generation = this._selectionGeneration;
 		const picked = await this.fileDialogService.showOpenDialog({
@@ -519,9 +563,12 @@ export class WorkspacePicker extends Disposable {
 		});
 		const folders = picked?.filter(folder => folder.scheme === Schemas.file);
 		// Folders picked for a selection that changed while picking do not apply to it
-		if (folders?.length && generation === this._selectionGeneration) {
-			this.addSessionFolders(folders);
+		if (!folders?.length || generation !== this._selectionGeneration) {
+			return false;
 		}
+		const addedBefore = this._addedSessionFolders.length;
+		this.addSessionFolders(folders);
+		return this._addedSessionFolders.length > addedBefore;
 	}
 
 	/** Adds folders to the session of the selected folder, but none it already works in. */
@@ -1634,6 +1681,8 @@ export class WorkspacePicker extends Disposable {
 		const before = beforeFromStorage ?? this._selectedResolved;
 		const afterUri = item.folderUri;
 		const afterResolved = afterUri ? this._resolveFolder(afterUri) : undefined;
+		// As the item runs it: some browse actions, such as picking an issue, attach context by themselves
+		const browseAction = item.browseAction ?? (item.browseActionIndex !== undefined ? this._getAllBrowseActions()[item.browseActionIndex] : undefined);
 		reportNewChatPickerClosed(this.telemetryService, {
 			id: 'NewChatWorkspacePicker',
 			name: 'NewChatWorkspacePicker',
@@ -1642,6 +1691,7 @@ export class WorkspacePicker extends Disposable {
 			optionLabelBefore: before?.workspace?.label,
 			optionLabelAfter: afterResolved?.workspace?.label,
 			isPII: true,
+			selectionKind: getWorkspacePickerSelectionKind(item, afterResolved?.workspace.group, browseAction?.attachesContext === true),
 		});
 	}
 
@@ -3803,7 +3853,7 @@ export class WorkspacePicker extends Disposable {
 	private async _runSessionWorkspaceCommand(commandId: string, workspaceUri: URI): Promise<void> {
 		this.actionWidgetService.hide();
 		try {
-			await this.commandService.executeCommand(commandId, workspaceUri);
+			await this.commandService.executeCommand(commandId, workspaceUri, 'picker' satisfies SessionWorkspaceActionSource);
 		} catch (error) {
 			onUnexpectedError(error);
 		}

@@ -7,7 +7,7 @@ import '../../../mcp/browser/media/mcpServerConfigurationForm.css';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
-import { InputBox } from '../../../../../base/browser/ui/inputbox/inputBox.js';
+import { InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { ISelectOptionItem, SelectBox } from '../../../../../base/browser/ui/selectBox/selectBox.js';
 import { Action } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -47,8 +47,6 @@ interface IModelRouterFormRoute {
 	contextSize: ModelRouterContextSize | undefined;
 	when: string;
 	guidance: string;
-	/** Kept as read, as the form has no field for them. */
-	readonly examples: readonly string[];
 	/** The index of the route of the file it was read from, so that saving changes only what changed in it. */
 	readonly from?: number;
 }
@@ -61,7 +59,7 @@ interface IModelRouterFormInput {
 }
 
 function newRoute(model: IRoutableModel | undefined): IModelRouterFormRoute {
-	return { name: '', models: model ? [model.reference] : [], effort: undefined, contextSize: undefined, when: '', guidance: '', examples: [] };
+	return { name: '', models: model ? [model.reference] : [], effort: undefined, contextSize: undefined, when: '', guidance: '' };
 }
 
 /** The form for a model router, new or read from its file: its name, its description and its routes. The view model writes the file. */
@@ -96,6 +94,10 @@ export class ModelRouterForm extends Disposable {
 	private readonly initialRoutes: readonly IModelRouterFormRoute[];
 	/** What the form held when it opened, once it has been drawn. */
 	private initialInput: IModelRouterFormInput | undefined;
+	/** Whether the router is being written, which it can't be again until it is. */
+	private saving = false;
+	/** The routes whose "When to use it" has been typed in or left, which says what is wrong with it again when the routes are drawn again. */
+	private readonly checkedRoutes = new WeakSet<IModelRouterFormRoute>();
 
 	constructor(
 		parent: HTMLElement,
@@ -112,7 +114,7 @@ export class ModelRouterForm extends Disposable {
 		super();
 		this.models = viewModel.getRoutableModels();
 		this.routes = existing
-			? existing.router.routes.map((route, from) => ({ name: route.name ?? '', models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.mainAgentGuidance ?? '', examples: route.examples, from }))
+			? existing.router.routes.map((route, from) => ({ name: route.name ?? '', models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.mainAgentGuidance ?? '', from }))
 			: [newRoute(this.models[0]), newRoute(this.models[1] ?? this.models[0])];
 		this.initialRoutes = [...this.routes];
 		const title = existing ? localize('modelRouterForm.editTitle', "Edit Model Router") : localize('modelRouterForm.title', "New Model Router");
@@ -124,14 +126,14 @@ export class ModelRouterForm extends Disposable {
 			: localize('modelRouterForm.intro', "Name the router and say when to use each model. Edit with AI, on the router's menu, can improve the wording later.")));
 
 		const nameField = this.appendField(this.element, localize('modelRouterForm.name', "Name"));
-		this.nameInput = this.appendInput(nameField, localize('modelRouterForm.name.placeholder', "Daily Driver"), localize('modelRouterForm.name.aria', "Router name"));
+		this.nameInput = this.appendInput(nameField, localize('modelRouterForm.name.placeholder', "Daily Driver"), localize('modelRouterForm.name.aria', "Router name"), this._store, false, value => viewModel.getNameProblem(value, existing));
 		this.nameInput.value = existing ? existing.router.displayName ?? existing.router.name : '';
 		this.fileHint = DOM.append(nameField, $('.mcp-config-form-hint'));
 		this._register(this.nameInput.onDidChange(() => this.updateFileHint()));
 		this.updateFileHint();
 
 		const descriptionField = this.appendField(this.element, localize('modelRouterForm.description', "Description"));
-		this.descriptionInput = this.appendInput(descriptionField, localize('modelRouterForm.description.placeholder', "Opus for features, Haiku for quick questions"), localize('modelRouterForm.description.aria', "Router description"), this._store, true);
+		this.descriptionInput = this.appendInput(descriptionField, localize('modelRouterForm.description.placeholder', "Opus for features, Haiku for quick questions"), localize('modelRouterForm.description.aria', "Router description"), this._store, true, value => viewModel.getDescriptionProblem(value));
 		this.descriptionInput.value = existing?.router.description ?? '';
 		DOM.append(descriptionField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.description.hint', "Shown with the router in the model picker.")));
 
@@ -148,6 +150,11 @@ export class ModelRouterForm extends Disposable {
 		this.renderRoutes();
 		// The agent can list its models after the form opens, and change them while it is open.
 		this._register(viewModel.onDidChange(() => {
+			// A router that is added or removed changes which names are taken. An empty name is wrong whatever routers there are.
+			if (this.nameInput.value) {
+				this.nameInput.validate();
+			}
+			this.updateChanged();
 			const models = viewModel.getRoutableModels();
 			if (equals(models, this.models)) {
 				return;
@@ -192,7 +199,15 @@ export class ModelRouterForm extends Disposable {
 	private updateChanged(): void {
 		if (this.initialInput !== undefined) {
 			this.changedContext.set(JSON.stringify(this.getInput()) !== JSON.stringify(this.initialInput));
+			this.saveButton.enabled = !this.saving && this.isValid();
 		}
+	}
+
+	/** Whether every field passes its check, which the router can then be saved with. */
+	private isValid(): boolean {
+		return !this.viewModel.getNameProblem(this.nameInput.value, this.existing)
+			&& !this.viewModel.getDescriptionProblem(this.descriptionInput.value)
+			&& this.routes.every(route => !this.viewModel.getWhenProblem(route.when, this.routes.length));
 	}
 
 	focus(): void {
@@ -225,9 +240,30 @@ export class ModelRouterForm extends Disposable {
 		return field;
 	}
 
-	/** An input for text a file can write over several lines is `multiline`, and grows with what it holds. */
-	private appendInput(parent: HTMLElement, placeholder: string, ariaLabel: string, store: DisposableStore = this._store, multiline = false): InputBox {
-		return store.add(new InputBox(parent, this.contextViewService, { placeholder, ariaLabel, inputBoxStyles: formInputBoxStyles, ...(multiline ? { flexibleHeight: true, flexibleMaxHeight: 160 } : {}) }));
+	/**
+	 * An input for text a file can write over several lines is `multiline`, and grows with what it holds.
+	 * `getProblem` says what is wrong with what it holds, which the input then shows as it is typed in, and once it is left
+	 * without being typed in, as an empty field is never typed in.
+	 */
+	private appendInput(parent: HTMLElement, placeholder: string, ariaLabel: string, store: DisposableStore = this._store, multiline = false, getProblem?: (value: string) => string | undefined): InputBox {
+		const input = store.add(new InputBox(parent, this.contextViewService, {
+			placeholder,
+			ariaLabel,
+			inputBoxStyles: formInputBoxStyles,
+			...(multiline ? { flexibleHeight: true, flexibleMaxHeight: 160 } : {}),
+			...(getProblem ? {
+				validationOptions: {
+					validation: value => {
+						const content = getProblem(value);
+						return content ? { content, type: MessageType.ERROR } : null;
+					},
+				},
+			} : {}),
+		}));
+		if (getProblem) {
+			store.add(DOM.addDisposableListener(input.inputElement, DOM.EventType.BLUR, () => input.validate()));
+		}
+		return input;
 	}
 
 	private updateFileHint(): void {
@@ -358,9 +394,16 @@ export class ModelRouterForm extends Disposable {
 		updateModelSettings();
 
 		const whenField = this.appendRouteField(card, localize('modelRouterForm.route.when', "When to use it"));
-		const whenInput = this.appendInput(whenField, localize('modelRouterForm.route.when.placeholder', "Building a feature or fixing a bug"), localize('modelRouterForm.route.when.aria', "When to use route {0}", position), this.routeDisposables, true);
+		const whenInput = this.appendInput(whenField, localize('modelRouterForm.route.when.placeholder', "Building a feature or fixing a bug"), localize('modelRouterForm.route.when.aria', "When to use route {0}", position), this.routeDisposables, true, value => this.viewModel.getWhenProblem(value, this.routes.length));
 		whenInput.value = route.when;
-		this.routeDisposables.add(whenInput.onDidChange(value => route.when = value));
+		if (this.checkedRoutes.has(route)) {
+			whenInput.validate();
+		}
+		this.routeDisposables.add(whenInput.onDidChange(value => {
+			route.when = value;
+			this.checkedRoutes.add(route);
+		}));
+		this.routeDisposables.add(DOM.addDisposableListener(whenInput.inputElement, DOM.EventType.BLUR, () => this.checkedRoutes.add(route)));
 		this.routeInputs.push(whenInput);
 		this.routeWhenInputs.push(whenInput);
 		if (route === this.addedRoute) {
@@ -382,12 +425,16 @@ export class ModelRouterForm extends Disposable {
 		return {
 			name: this.nameInput.value,
 			description: this.descriptionInput.value,
-			routes: this.routes.map(route => ({ name: route.name, models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.guidance, examples: route.examples, from: route.from })),
+			routes: this.routes.map(route => ({ name: route.name, models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.guidance, from: route.from })),
 		};
 	}
 
 	private async save(): Promise<void> {
 		this.setError(undefined);
+		if (this.saving || !this.isValid()) {
+			return;
+		}
+		this.saving = true;
 		this.saveButton.enabled = false;
 		const input = this.getInput();
 		let file: URI;
@@ -402,7 +449,8 @@ export class ModelRouterForm extends Disposable {
 			this.setError(getErrorMessage(error));
 			return;
 		} finally {
-			this.saveButton.enabled = true;
+			this.saving = false;
+			this.saveButton.enabled = this.isValid();
 		}
 		this._onDidSave.fire(file);
 	}
