@@ -3221,6 +3221,7 @@ suite('WorkspaceConfigurationService - Profiles', () => {
 				'configurationService.profiles.testSetting': {
 					'type': 'string',
 					'default': 'isSet',
+					'scope': ConfigurationScope.LANGUAGE_OVERRIDABLE,
 				},
 				'configurationService.profiles.applicationSetting2': {
 					'type': 'string',
@@ -3390,6 +3391,22 @@ suite('WorkspaceConfigurationService - Profiles', () => {
 		assert.strictEqual(testObject.getValue('configurationService.profiles.testSetting2'), 'userValue');
 	}));
 
+	test('initialize with platform-specific all profiles settings', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const platformOverride = isLinux ? 'linux' : isMacintosh ? 'osx' : 'windows';
+		await fileService.writeFile(instantiationService.get(IUserDataProfilesService).defaultProfile.settingsResource, VSBuffer.fromString(JSON.stringify({
+			'configurationService.profiles.applicationSetting2': 'applicationValue',
+			'configurationService.profiles.testSetting2': 'userValue',
+			[platformOverride]: {
+				[APPLY_ALL_PROFILES_SETTING]: ['configurationService.profiles.testSetting2']
+			}
+		})));
+
+		await testObject.initialize(convertToWorkspacePayload(joinPath(ROOT, 'a')));
+
+		assert.strictEqual(testObject.getValue('configurationService.profiles.applicationSetting2'), 'applicationValue');
+		assert.strictEqual(testObject.getValue('configurationService.profiles.testSetting2'), 'userValue');
+	}));
+
 	test('update all profiles settings', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const promise = Event.toPromise(testObject.onDidChangeConfiguration);
 		await testObject.updateValue(APPLY_ALL_PROFILES_SETTING, ['configurationService.profiles.testSetting2'], ConfigurationTarget.USER_LOCAL);
@@ -3466,6 +3483,27 @@ suite('WorkspaceConfigurationService - Profiles', () => {
 		assert.deepStrictEqual([...changeEvent.affectedKeys], ['configurationService.profiles.testSetting']);
 		assert.strictEqual(testObject.getValue('configurationService.profiles.applicationSetting'), 'applicationValue');
 		assert.strictEqual(testObject.getValue('configurationService.profiles.testSetting'), 'profileValue2');
+	}));
+
+	test('switching profiles reports changes to a language setting inside a platform block', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const platform = isLinux ? 'linux' : isMacintosh ? 'osx' : 'windows';
+		const key = 'configurationService.profiles.testSetting';
+		const overrides = { overrideIdentifier: 'typescript' };
+		const settings = (value: string) => VSBuffer.fromString(JSON.stringify({
+			[platform]: { '[typescript]': { [key]: value } },
+		}));
+		const defaultProfile = instantiationService.get(IUserDataProfilesService).defaultProfile;
+		await fileService.writeFile(defaultProfile.settingsResource, settings('default'));
+		await fileService.writeFile(userDataProfileService.currentProfile.settingsResource, settings('custom'));
+		await testObject.reloadConfiguration();
+		assert.strictEqual(testObject.getValue(key, overrides), 'custom');
+
+		let affected = false;
+		disposables.add(testObject.onDidChangeConfiguration(event => affected ||= event.affectsConfiguration(key, overrides)));
+		await userDataProfileService.updateCurrentProfile(defaultProfile);
+
+		assert.strictEqual(testObject.getValue(key, overrides), 'default');
+		assert.ok(affected);
 	}));
 
 	test('switch to non default profile using settings from default profile', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
