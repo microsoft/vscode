@@ -263,11 +263,36 @@ suite('SessionInboxDecisionsService', () => {
 		});
 	}));
 
-	test('windows claiming at the same moment ask about each session once', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	test('backs off when atomic claim storage fails', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		class FailingClaimsStorageService extends InMemoryStorageService {
+			claimReads = 0;
+
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				if (key.startsWith('sessions.inboxDecisions.claims.')) {
+					this.claimReads++;
+					throw new Error('storage unavailable');
+				}
+				return super.readApplicationSharedValue(key);
+			}
+		}
+		const storage = store.add(new FailingClaimsStorageService());
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined,
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
+			{ needsYou: true, priorities: false, storage });
+		await timeout(1_000);
+
+		assert.deepStrictEqual({ claimReads: storage.claimReads, requests: fixture.requests.get().length }, { claimReads: 1, requests: 0 });
+	}));
+
+	test('windows with different top candidates serialize their asks', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const shared = store.add(new InMemoryStorageService());
 		const answer = new DeferredPromise<IAgentDecisionsResult>();
 		const ask = async (): Promise<IAgentDecisionsResult> => answer.p;
-		const windows = [0, 1].map(() => createFixture([createSession('a', 'Which option?'), createSession('b', 'Ship it?')], undefined, ask,
+		const firstSessions = [createSession('a', 'Which option?'), createSession('b', 'Ship it?')];
+		firstSessions[0].updatedAt.set(new Date(200), undefined);
+		const secondSessions = [createSession('a', 'Which option?'), createSession('b', 'Ship it?')];
+		secondSessions[1].updatedAt.set(new Date(200), undefined);
+		const windows = [firstSessions, secondSessions].map(sessions => createFixture(sessions, undefined, ask,
 			{ needsYou: true, priorities: false, storage: createWindowStorage(shared, 150).storage }));
 		const anyWindowAsked = derived(reader => windows.some(window => window.requests.read(reader).length === 1));
 		await waitForState(anyWindowAsked, asked => asked);

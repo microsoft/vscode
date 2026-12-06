@@ -354,6 +354,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				claimed = await this.tryAcquireClaim(session.sessionId, claimStorageKey);
 			} catch (error) {
 				this.logService.error(`[SessionInboxDecisions] Failed to acquire claim for ${session.sessionId}`, error);
+				this._paused.set(true, undefined);
+				this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), DEFAULT_RETRY_MS);
 				return;
 			}
 			if (!claimed) {
@@ -408,7 +410,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			if (claimed) {
 				try {
 					if (answerRecorded) {
-						await new Promise<void>(resolve => this._store.add(disposableTimeout(resolve, CLAIM_RESULT_PROPAGATION_MS)));
+						await new Promise<void>(resolve => disposableTimeout(resolve, CLAIM_RESULT_PROPAGATION_MS, this._store));
 					}
 					await this.releaseClaim(session.sessionId, claimStorageKey);
 				} catch (error) {
@@ -555,12 +557,13 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		while (!this._store.isDisposed) {
 			const stored = await this.storageService.readApplicationSharedValue(claimsStorageKey);
 			const claims = new Map(parseStoredClaims(stored));
-			const current = claims.get(sessionId);
-			if (current && current.expiresAt > Date.now()) {
+			const now = Date.now();
+			if (Array.from(claims.values()).some(claim => claim.expiresAt > now)) {
+				this._claims.set(claims, undefined);
 				return false;
 			}
 			for (const [id, claim] of claims) {
-				if (claim.expiresAt <= Date.now()) {
+				if (claim.expiresAt <= now) {
 					claims.delete(id);
 				}
 			}
