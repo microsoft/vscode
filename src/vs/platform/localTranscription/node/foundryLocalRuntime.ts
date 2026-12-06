@@ -5,7 +5,6 @@
 
 import * as fs from 'fs';
 import * as os from 'os';
-import type { IRuntimePayloadIntegrity } from '../../../base/common/product.js';
 import { dirname, join } from '../../../base/common/path.js';
 import { format2 } from '../../../base/common/strings.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
@@ -78,7 +77,7 @@ export interface IFoundryLocalRuntimeDownload {
 	/** The published runtime version (the pinned `foundry-local-sdk` version). */
 	readonly version: string;
 	/** SHA-256 values pinned in the shipped product for each supported target. */
-	readonly integrityByTarget: Readonly<Record<string, IRuntimePayloadIntegrity>>;
+	readonly integrityByTarget: Readonly<Record<string, string>>;
 }
 
 /** De-dupes concurrent provisioning requests targeting the same cache dir. */
@@ -104,7 +103,7 @@ export async function ensureFoundryLocalRuntime(cacheRoot: string, download: IFo
 
 	const overrideDir = join(cacheRoot, download.version);
 	const libraryPath = foundryPrebuildDir(overrideDir, platformKey);
-	integrityForTarget(download, platformKey);
+	archiveSha256ForTarget(download, platformKey);
 
 	// A single in-flight provisioning per override dir; late joiners share it.
 	const existing = inFlight.get(libraryPath);
@@ -136,12 +135,12 @@ async function doEnsure(overrideDir: string, platformKey: string, download: IFou
 	return foundryPrebuildDir(overrideDir, platformKey);
 }
 
-function integrityForTarget(download: IFoundryLocalRuntimeDownload, platformKey: string): IRuntimePayloadIntegrity {
-	const integrity = download.integrityByTarget?.[platformKey];
-	if (!integrity || !/^[a-f0-9]{64}$/.test(integrity.archiveSha256)) {
+function archiveSha256ForTarget(download: IFoundryLocalRuntimeDownload, platformKey: string): string {
+	const archiveSha256 = download.integrityByTarget?.[platformKey];
+	if (typeof archiveSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(archiveSha256)) {
 		throw new Error(`Missing or invalid dictation runtime SHA-256 integrity data for ${platformKey} in product.dictationRuntime.`);
 	}
-	return integrity;
+	return archiveSha256;
 }
 
 /**
@@ -152,7 +151,7 @@ function integrityForTarget(download: IFoundryLocalRuntimeDownload, platformKey:
  * host should use `ensureFoundryLocalRuntime`, which gates and de-dupes.
  */
 export async function provisionRuntime(overrideDir: string, platformKey: string, download: IFoundryLocalRuntimeDownload, token: CancellationToken): Promise<void> {
-	const integrity = integrityForTarget(download, platformKey);
+	const archiveSha256 = archiveSha256ForTarget(download, platformKey);
 
 	// The cache is shared by the utility processes of every open VS Code window,
 	// so provision into a process-unique staging dir and atomically promote each
@@ -163,7 +162,7 @@ export async function provisionRuntime(overrideDir: string, platformKey: string,
 	const staging = join(overrideDir, `.staging-${process.pid}-${randomSuffix()}`);
 	const stagingTarget = foundryPrebuildDir(staging, platformKey);
 	try {
-		await downloadAndExtractTarball(url, staging, integrity.archiveSha256, token);
+		await downloadAndExtractTarball(url, staging, archiveSha256, token);
 		throwIfCancelled(token);
 
 		if (!await hasAllRuntimeFiles(stagingTarget, platformKey)) {

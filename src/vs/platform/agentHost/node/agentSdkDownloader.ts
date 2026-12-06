@@ -5,7 +5,6 @@
 
 import * as fs from 'fs';
 import * as tar from 'tar';
-import type { IRuntimePayloadIntegrity } from '../../../base/common/product.js';
 import { RunOnceScheduler } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
@@ -360,7 +359,7 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 		if (!sdkTarget) {
 			return undefined;
 		}
-		this._integrityForTarget(pkg, sdkTarget);
+		this._archiveSha256ForTarget(pkg, sdkTarget);
 		const root = this._cacheDir(pkg.id, config.version, sdkTarget);
 		return await this._completedCache(root, URI.joinPath(URI.file(root), AGENT_SDK_CACHE_SENTINEL)) ? root : undefined;
 	}
@@ -415,7 +414,7 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 				`Set ${pkg.devOverrideEnvVar} to a local SDK root to bypass.`,
 			);
 		}
-		const integrity = this._integrityForTarget(pkg, sdkTarget);
+		const archiveSha256 = this._archiveSha256ForTarget(pkg, sdkTarget);
 		const url = format2(config.urlTemplate, { sdkTarget });
 		// `format2` leaves unknown `{placeholder}` segments untouched; catch
 		// vscode-distro typos like `{sdkTaret}` here instead of letting the
@@ -453,7 +452,7 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 		let pending = this._pendingDownloads.get(cacheDir);
 		if (!pending) {
 			this._logService.info(`[AgentSdkDownloader] ${pkg.id}: cache miss for version ${config.version} (${sdkTarget}); a download is required`);
-			pending = this._download(pkg, url, cacheDir, sentinel, integrity, token).finally(() => {
+			pending = this._download(pkg, url, cacheDir, sentinel, archiveSha256, token).finally(() => {
 				this._pendingDownloads.delete(cacheDir);
 			});
 			this._pendingDownloads.set(cacheDir, pending);
@@ -461,12 +460,12 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 		return pending;
 	}
 
-	private _integrityForTarget(pkg: IAgentSdkPackage, sdkTarget: string): IRuntimePayloadIntegrity {
-		const integrity = this._productService.agentSdks?.[pkg.id]?.integrityByTarget?.[sdkTarget];
-		if (!integrity || !/^[a-f0-9]{64}$/.test(integrity.archiveSha256)) {
+	private _archiveSha256ForTarget(pkg: IAgentSdkPackage, sdkTarget: string): string {
+		const archiveSha256 = this._productService.agentSdks?.[pkg.id]?.integrityByTarget?.[sdkTarget];
+		if (typeof archiveSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(archiveSha256)) {
 			throw new Error(`Cannot load ${pkg.id} SDK: missing or invalid SHA-256 integrity data for ${sdkTarget} in product.agentSdks.`);
 		}
-		return integrity;
+		return archiveSha256;
 	}
 
 	private async _completedCache(cacheDir: string, sentinel: URI): Promise<{ mtime: number } | undefined> {
@@ -518,7 +517,7 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 		url: string,
 		cacheDir: string,
 		sentinel: URI,
-		integrity: IRuntimePayloadIntegrity,
+		archiveSha256: string,
 		token: CancellationToken,
 	): Promise<string> {
 		this._logService.info(`[AgentSdkDownloader] ${pkg.id}: downloading from ${url}`);
@@ -548,7 +547,7 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 				lastTotal = totalBytes;
 				this._fireProgress(pkg, downloadId, start, 'progress', receivedBytes, totalBytes);
 			});
-			if (await sha256OfFile(tarballPath) !== integrity.archiveSha256) {
+			if (await sha256OfFile(tarballPath) !== archiveSha256) {
 				throw new Error('SDK archive SHA-256 does not match the shipped product integrity data.');
 			}
 			await this._extractTarGz(tarballPath, tmpDir);

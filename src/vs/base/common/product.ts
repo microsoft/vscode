@@ -98,15 +98,11 @@ export type ExtensionVirtualWorkspaceSupport = {
  * See `src/vs/platform/agentHost/node/claude/roadmap.md` Phase 15 for
  * the rationale (macOS Universal compatibility, trust model).
  */
-export interface IRuntimePayloadIntegrity {
-	/** SHA-256 of the CDN tarball, checked before extraction. */
-	readonly archiveSha256: string;
-}
-
 export interface IAgentSdkProductConfig {
 	readonly version: string;
 	readonly urlTemplate: string;
-	readonly integrityByTarget: Readonly<Record<string, IRuntimePayloadIntegrity>>;
+	/** SHA-256 of each target's CDN tarball, checked before extraction. */
+	readonly integrityByTarget: Readonly<Record<string, string>>;
 }
 
 /**
@@ -120,7 +116,8 @@ export interface IAgentSdkProductConfig {
 export interface IDictationRuntimeProductConfig {
 	readonly version: string;
 	readonly urlTemplate: string;
-	readonly integrityByTarget: Readonly<Record<string, IRuntimePayloadIntegrity>>;
+	/** SHA-256 of each target's CDN tarball, checked before extraction. */
+	readonly integrityByTarget: Readonly<Record<string, string>>;
 }
 
 export interface IProductConfiguration {

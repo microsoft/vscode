@@ -253,9 +253,7 @@ flakySuite('FoundryLocalRuntime', () => {
 			urlTemplate: `${url}/{target}.tgz`,
 			version: '1.2.3',
 			integrityByTarget: {
-				[key]: {
-					archiveSha256: await sha256OfFile(tgz),
-				},
+				[key]: await sha256OfFile(tgz),
 			},
 		};
 	}
@@ -312,7 +310,7 @@ flakySuite('FoundryLocalRuntime', () => {
 		const server = await startServer({});
 		try {
 			const overrideDir = join(testDir, '1.2.3');
-			const download = { urlTemplate: `${server.url}/{target}.tgz`, version: '1.2.3', integrityByTarget: { [platformKey]: { archiveSha256: '0'.repeat(64) } } };
+			const download = { urlTemplate: `${server.url}/{target}.tgz`, version: '1.2.3', integrityByTarget: { [platformKey]: '0'.repeat(64) } };
 			await assert.rejects(
 				provisionRuntime(overrideDir, platformKey, download, CancellationToken.None),
 				/status 404/,
@@ -344,8 +342,7 @@ flakySuite('FoundryLocalRuntime', () => {
 		const server = await startServer({ [`${platformKey}.tgz`]: tgz });
 		try {
 			const download = await makeDownload(server.url, tgz);
-			const expected = download.integrityByTarget[platformKey];
-			const substituted = { ...download, integrityByTarget: { [platformKey]: { ...expected, archiveSha256: '0'.repeat(64) } } };
+			const substituted = { ...download, integrityByTarget: { [platformKey]: '0'.repeat(64) } };
 			const overrideDir = join(testDir, '1.2.3');
 			await assert.rejects(provisionRuntime(overrideDir, platformKey, substituted, CancellationToken.None), /archive SHA-256/);
 			assert.strictEqual(await isRuntimeProvisioned(overrideDir, platformKey), false);

@@ -69,7 +69,7 @@ async function main(): Promise<void> {
 		console.log(`[${SCRIPT}] producing payload for ${args.vscodePlatform}/${args.arch} → ${target}`);
 		const built = await buildOne({ target, outDir: args.tarballsDir });
 		const expected = integrityByTarget[target];
-		if (built.sha256 !== expected.archiveSha256) {
+		if (built.sha256 !== expected) {
 			throw new Error(`[${SCRIPT}] Built ${target} payload does not match the pinned checksum for ${version}.`);
 		}
 		await uploadOne({ version: built.version, target, tgzPath: built.tgzPath, sha256: built.sha256 });

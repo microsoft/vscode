@@ -100,13 +100,9 @@ export const SUPPORTED_TARGETS: ReadonlySet<string> = new Set([
 	'win32-arm64',
 ]);
 
-export interface IRuntimeArtifactIntegrity {
-	readonly archiveSha256: string;
-}
-
-export function getPinnedRuntimeIntegrityByTarget(): Readonly<Record<string, IRuntimeArtifactIntegrity>> {
+export function getPinnedRuntimeIntegrityByTarget(): Readonly<Record<string, string>> {
 	const checksumFile = path.join(THIS_DIR, '..', 'checksums', 'dictation-runtime.txt');
-	const entries: Record<string, IRuntimeArtifactIntegrity> = {};
+	const entries: Record<string, string> = {};
 	for (const line of fs.readFileSync(checksumFile, 'utf8').trim().split(/\r?\n/)) {
 		const [artifact, archiveSha256, extra] = line.trim().split(/\s+/);
 		const match = /^([^/]+)\/([a-z0-9-]+)\.tgz$/.exec(artifact);
@@ -114,7 +110,7 @@ export function getPinnedRuntimeIntegrityByTarget(): Readonly<Record<string, IRu
 			|| !/^[a-f0-9]{64}$/.test(archiveSha256)) {
 			throw new Error(`Invalid or outdated dictation runtime checksum: ${line}`);
 		}
-		entries[match[2]] = { archiveSha256 };
+		entries[match[2]] = archiveSha256;
 	}
 	if (Object.keys(entries).length !== SUPPORTED_TARGETS.size) {
 		throw new Error(`Missing dictation runtime checksums in ${checksumFile}.`);
@@ -224,7 +220,7 @@ export function parseFlags(argv: readonly string[]): Map<string, string> {
 export interface IDictationRuntimeResult {
 	readonly version: string;
 	readonly urlTemplate: string;
-	readonly integrityByTarget: Readonly<Record<string, IRuntimeArtifactIntegrity>>;
+	readonly integrityByTarget: Readonly<Record<string, string>>;
 }
 
 /**

@@ -16,7 +16,7 @@ import {
 	normalizeOrtLibraryName,
 	requiredDependencyLibraryNames,
 } from '../../dictation-runtime/nuget.ts';
-import { getRuntimeVersion, resolveSdkPackageRoot, SDK_PACKAGE_NAME } from '../../dictation-runtime/common.ts';
+import { getPinnedRuntimeIntegrityByTarget, getRuntimeVersion, resolveSdkPackageRoot, SDK_PACKAGE_NAME, SUPPORTED_TARGETS } from '../../dictation-runtime/common.ts';
 
 const dependencies: IFoundryDependencyVersions = {
 	onnxruntime: { version: '1.31.0' },
@@ -24,6 +24,14 @@ const dependencies: IFoundryDependencyVersions = {
 };
 
 suite('dictation runtime', () => {
+	test('pins one archive hash string per runtime target', () => {
+		const hashes = getPinnedRuntimeIntegrityByTarget();
+		assert.deepStrictEqual(
+			Object.keys(hashes).sort().map(target => ({ target, valid: typeof hashes[target] === 'string' && /^[a-f0-9]{64}$/.test(hashes[target]) })),
+			[...SUPPORTED_TARGETS].sort().map(target => ({ target, valid: true })),
+		);
+	});
+
 	test('matches the installed SDK and its native dependencies to the packaged runtime', () => {
 		const sdkRoot = resolveSdkPackageRoot();
 		const sdkPackage = JSON.parse(fs.readFileSync(path.join(sdkRoot, 'package.json'), 'utf8'));

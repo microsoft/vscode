@@ -228,9 +228,7 @@ export interface IAgentSdkResults {
 	[packageId: string]: {
 		readonly version: string;
 		readonly urlTemplate: string;
-		readonly integrityByTarget: Readonly<Record<string, {
-			readonly archiveSha256: string;
-		}>>;
+		readonly integrityByTarget: Readonly<Record<string, string>>;
 	};
 }
 

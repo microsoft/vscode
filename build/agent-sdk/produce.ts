@@ -157,7 +157,7 @@ async function produceOne(
 		version: built.sdkVersion,
 		urlTemplate: buildCdnUrlTemplate(sdk, built.sdkVersion),
 		integrityByTarget: {
-			[sdkTarget]: { archiveSha256: built.sha256 },
+			[sdkTarget]: built.sha256,
 		},
 	};
 }

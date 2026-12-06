@@ -74,8 +74,8 @@ suite('universal app agent SDK integrity', () => {
 		t.after(() => rm(root, { recursive: true, force: true }));
 		const x64Path = path.join(root, 'x64.json');
 		const arm64Path = path.join(root, 'arm64.json');
-		const x64Integrity = { archiveSha256: '1'.repeat(64) };
-		const arm64Integrity = { archiveSha256: '3'.repeat(64) };
+		const x64Integrity = '1'.repeat(64);
+		const arm64Integrity = '3'.repeat(64);
 		const sdk = { version: '1.0.0', urlTemplate: 'https://example.test/{sdkTarget}.tgz' };
 		await writeFile(x64Path, JSON.stringify({ agentSdks: { claude: { ...sdk, integrityByTarget: { 'darwin-x64': x64Integrity } } } }));
 		await writeFile(arm64Path, JSON.stringify({ agentSdks: { claude: { ...sdk, integrityByTarget: { 'darwin-arm64': arm64Integrity } } } }));
@@ -94,12 +94,15 @@ suite('universal app agent SDK integrity', () => {
 		t.after(() => rm(root, { recursive: true, force: true }));
 		const x64Path = path.join(root, 'x64.json');
 		const arm64Path = path.join(root, 'arm64.json');
-		const x64 = { version: '1.0.0', urlTemplate: 'https://example.test/{sdkTarget}.tgz', integrityByTarget: { 'darwin-x64': { archiveSha256: '1'.repeat(64) } } };
+		const x64 = { version: '1.0.0', urlTemplate: 'https://example.test/{sdkTarget}.tgz', integrityByTarget: { 'darwin-x64': '1'.repeat(64) } };
 		await writeFile(x64Path, JSON.stringify({ agentSdks: { claude: x64 } }));
-		await writeFile(arm64Path, JSON.stringify({ agentSdks: { claude: { ...x64, version: '2.0.0', integrityByTarget: { 'darwin-arm64': { archiveSha256: '3'.repeat(64) } } } } }));
+		await writeFile(arm64Path, JSON.stringify({ agentSdks: { claude: { ...x64, version: '2.0.0', integrityByTarget: { 'darwin-arm64': '3'.repeat(64) } } } }));
 		assert.throws(() => reconcileAgentSdkIntegrity(x64Path, arm64Path), /incompatible integrity data/);
 
 		await writeFile(arm64Path, JSON.stringify({ agentSdks: { claude: { ...x64, integrityByTarget: {} } } }));
+		assert.throws(() => reconcileAgentSdkIntegrity(x64Path, arm64Path), /incompatible integrity data/);
+
+		await writeFile(arm64Path, JSON.stringify({ agentSdks: { claude: { ...x64, integrityByTarget: { 'darwin-arm64': { archiveSha256: '3'.repeat(64) } } } } }));
 		assert.throws(() => reconcileAgentSdkIntegrity(x64Path, arm64Path), /incompatible integrity data/);
 	});
 });

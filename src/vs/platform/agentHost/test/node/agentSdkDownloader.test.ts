@@ -260,7 +260,7 @@ suite('AgentSdkDownloader', () => {
 			version: productConfig?.version ?? '1.0.0',
 			urlTemplate: productConfig?.urlTemplate ?? `http://127.0.0.1:${server.port}/sdk-{sdkTarget}.tgz`,
 			integrityByTarget: productConfig?.integrityByTarget ?? {
-				[hostSdkTarget]: { archiveSha256: fixture.archiveSha256 },
+				[hostSdkTarget]: fixture.archiveSha256,
 			},
 		};
 		const storage = storageService ?? disposables.add(new AgentHostStorageService(undefined, new NullLogService()));
@@ -442,7 +442,7 @@ suite('AgentSdkDownloader', () => {
 	test('loadSdkRoot: rejects a substituted archive before extraction', async () => {
 		const downloader = makeDownloader({
 			integrityByTarget: {
-				[hostSdkTarget]: { archiveSha256: '0'.repeat(64) },
+				[hostSdkTarget]: '0'.repeat(64),
 			},
 		});
 		await assert.rejects(() => downloader.loadSdkRoot(ClaudeSdkPackage, newToken()), /archive SHA-256/);
@@ -519,7 +519,7 @@ suite('AgentSdkDownloader', () => {
 		await server.close();
 		server = await startServer(await fsp.readFile(tarball));
 		const downloader = makeDownloader({
-			integrityByTarget: { [hostSdkTarget]: { archiveSha256: await sha256OfFile(tarball) } },
+			integrityByTarget: { [hostSdkTarget]: await sha256OfFile(tarball) },
 		});
 
 		await assert.rejects(() => downloader.loadSdkRoot(ClaudeSdkPackage, newToken()), /missing a node_modules directory/);
