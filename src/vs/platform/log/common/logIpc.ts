@@ -9,12 +9,12 @@ import { IChannel, IServerChannel } from '../../../base/parts/ipc/common/ipc.js'
 import { AbstractLoggerService, AbstractMessageLogger, AdapterLogger, DidChangeLoggersEvent, ILogger, ILoggerOptions, ILoggerResource, ILoggerService, isLogLevel, LogLevel } from './log.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { IURITransformer } from '../../../base/common/uriIpc.js';
-import { ResourceMap, ResourceSet } from '../../../base/common/map.js';
+import { ResourceSet } from '../../../base/common/map.js';
 
 export class LoggerChannelClient extends AbstractLoggerService implements ILoggerService {
 
+	/** Loggers registered by this client. Only this client may remove them. */
 	private readonly localLoggerResources = new ResourceSet();
-	private readonly pendingRegistrations = new ResourceMap<{ logger: ILoggerResource }>();
 
 	constructor(private readonly windowId: number | undefined, logLevel: LogLevel, logsHome: URI, loggers: ILoggerResource[], private readonly channel: IChannel) {
 		super(logLevel, logsHome, loggers);
@@ -25,22 +25,16 @@ export class LoggerChannelClient extends AbstractLoggerService implements ILogge
 				super.setLogLevel(URI.revive(arg[0]), arg[1]);
 			}
 		}));
-		this._register(channel.listen<[URI, boolean]>('onDidChangeVisibility', windowId)(([resource, visibility]) => {
-			resource = URI.revive(resource);
-			if (!this.pendingRegistrations.has(resource)) {
-				super.setVisibility(resource, visibility);
-			}
-		}));
+		this._register(channel.listen<[URI, boolean]>('onDidChangeVisibility', windowId)(([resource, visibility]) => super.setVisibility(URI.revive(resource), visibility)));
 		this._register(channel.listen<DidChangeLoggersEvent>('onDidChangeLoggers', windowId)(({ added, removed }) => {
 			for (const loggerResource of added) {
-				const resource = URI.revive(loggerResource.resource);
-				if (!this.localLoggerResources.has(resource)) {
-					super.registerLogger({ ...loggerResource, resource });
-				}
+				super.registerLogger({ ...loggerResource, resource: URI.revive(loggerResource.resource) });
 			}
 			for (const loggerResource of removed) {
-				if (!this.localLoggerResources.has(URI.revive(loggerResource.resource))) {
-					super.deregisterLogger(URI.revive(loggerResource.resource));
+				const resource = URI.revive(loggerResource.resource);
+				// A removal can be a stale echo of an earlier local deregistration, so it must not remove a local replacement
+				if (!this.localLoggerResources.has(resource)) {
+					super.deregisterLogger(resource);
 				}
 			}
 		}));
@@ -57,32 +51,14 @@ export class LoggerChannelClient extends AbstractLoggerService implements ILogge
 	override registerLogger(logger: ILoggerResource): void {
 		this.localLoggerResources.add(logger.resource);
 		super.registerLogger(logger);
-		const registration = { logger };
-		this.pendingRegistrations.set(logger.resource, registration);
-		this.channel.call<ILoggerResource | undefined>('registerLogger', [logger, this.windowId]).then(registered => {
-			if (this.pendingRegistrations.get(logger.resource) === registration) {
-				this.pendingRegistrations.delete(logger.resource);
-				if (!registered) {
-					return;
-				}
-				// The response follows older notifications and describes the current registration.
-				super.setVisibility(logger.resource, !registered.hidden);
-			}
-		}).finally(() => {
-			if (this.pendingRegistrations.get(logger.resource) === registration) {
-				this.pendingRegistrations.delete(logger.resource);
-			}
-		});
+		this.channel.call('registerLogger', [logger, this.windowId]);
 	}
 
 	override deregisterLogger(idOrResource: URI | string): void {
-		const resource = URI.revive(this.toResource(idOrResource));
-		this.pendingRegistrations.delete(resource);
-		const wasLocal = this.localLoggerResources.delete(resource);
+		const resource = this.toResource(idOrResource);
+		this.localLoggerResources.delete(resource);
 		super.deregisterLogger(resource);
-		if (wasLocal) {
-			this.channel.call('deregisterLogger', [resource, this.windowId]);
-		}
+		this.channel.call('deregisterLogger', [resource, this.windowId]);
 	}
 
 	override setLogLevel(logLevel: LogLevel): void;
@@ -99,12 +75,6 @@ export class LoggerChannelClient extends AbstractLoggerService implements ILogge
 
 	protected doCreateLogger(file: URI, logLevel: LogLevel, options?: ILoggerOptions): ILogger {
 		return new Logger(this.channel, file, logLevel, options, this.windowId);
-	}
-
-	override dispose(): void {
-		this.localLoggerResources.clear();
-		this.pendingRegistrations.clear();
-		super.dispose();
 	}
 
 	public static setLogLevel(channel: IChannel, level: LogLevel): Promise<void>;
