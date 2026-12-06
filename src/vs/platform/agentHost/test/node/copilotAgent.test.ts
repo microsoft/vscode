@@ -1839,7 +1839,7 @@ function createAgentSessionThroughAgent(agent: CopilotAgent, instantiationServic
 	const launchPlan: CopilotSessionLaunchPlan = {
 		kind: 'create',
 		client: {
-			rpc: { managedSettings: options?.managedSettings ?? createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: options?.managedSettings ?? createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 			createSession: async options => {
 				createOptions = options;
 				reportManagedSettings(options);
@@ -2020,6 +2020,7 @@ suite('CopilotAgent', () => {
 		const params: Parameters<CopilotClient['rpc']['sandbox']['proxyCa']['getStatus']>[0][] = [];
 		const sandbox: CopilotClient['rpc']['sandbox'] = {
 			getHostSupport: async () => { assert.fail('Certificate installation must not enable sandboxing'); },
+			checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); },
 			proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() {
 				override checkInstallationSupport = async () => { calls.push('support'); return true; };
 				override getStatus: CopilotClient['rpc']['sandbox']['proxyCa']['getStatus'] = async value => {
