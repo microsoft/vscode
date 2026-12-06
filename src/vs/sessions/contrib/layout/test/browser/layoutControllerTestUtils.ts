@@ -242,6 +242,7 @@ export interface ITestLayoutHarness {
 	onDidChangeSessions: Emitter<ISessionsChangeEvent>;
 	onDidReplaceSession: Emitter<{ readonly from: ISession; readonly to: ISession }>;
 	onDidDeleteChat: Emitter<IChatDeletedEvent>;
+	onDidDiscardNewSession: Emitter<ISession>;
 	onDidReplaceNewDraftSession: Emitter<{ readonly from: ISession; readonly to: ISession }>;
 	readonly chatLayoutPresentation: ChatLayoutPresentation;
 	chatLayoutIsPhoneObs: ISettableObservable<boolean>;
@@ -375,6 +376,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		onDidChangeSessions: store.add(new Emitter<ISessionsChangeEvent>()),
 		onDidReplaceSession: store.add(new Emitter<{ readonly from: ISession; readonly to: ISession }>()),
 		onDidDeleteChat: store.add(new Emitter<IChatDeletedEvent>()),
+		onDidDiscardNewSession: store.add(new Emitter<ISession>()),
 		onDidReplaceNewDraftSession: store.add(new Emitter<{ readonly from: ISession; readonly to: ISession }>()),
 		chatLayoutPresentation,
 		chatLayoutIsPhoneObs,
@@ -497,7 +499,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		override readonly onDidChangeSessions = harness.onDidChangeSessions.event;
 		override readonly onDidReplaceSession = harness.onDidReplaceSession.event;
 		override readonly onDidDeleteChat = harness.onDidDeleteChat.event;
-		override readonly onDidDiscardNewSession = Event.None;
+		override readonly onDidDiscardNewSession = harness.onDidDiscardNewSession.event;
 		override readonly onDidReplaceNewDraftSession = harness.onDidReplaceNewDraftSession.event;
 		override getSessions() { return []; }
 	});
