@@ -1,267 +1,216 @@
-# Agents Window Layout
+# Agents Window layout
 
-This document describes the layout structure and concepts for the Agents Window workbench.
+> **Specification change gate:** Do not update this document for layout bug fixes, styling, dimensions, or action placement. Update it only when part ownership, workbench topology, or a cross-part contract intentionally changes.
 
----
+## Scope
 
-## 1. Overview
+The Agents Window uses a Sessions-owned workbench layout optimized for agent work. This specification defines stable part ownership, composition, and presentation modes. Session/chat capture and restoration are owned by [LAYOUT_CONTROLLER.md](LAYOUT_CONTROLLER.md).
 
-The Agents Window workbench (`Workbench` in `sessions/browser/workbench.ts`) provides a simplified, fixed layout optimized for agent session workflows. Unlike the default VS Code workbench, this layout:
+Exact dimensions, styling, action placement, and regression behavior belong in code, design tokens, component fixtures, and focused tests.
 
-- Does **not** support settings-based customization
-- Has **fixed** part positions
-- Excludes several standard workbench parts (activity bar, status bar, banner)
+## Workbench topology
 
----
+Startup selects one of two concrete workbenches: `DesktopWorkbench` for every
+non-phone window, and `MobileWorkbench` for mobile web windows below the phone
+breakpoint. `Workbench` contains only their shared layout mechanics and is not
+instantiated directly.
 
-## 2. Layout Structure
+`sessions.experimental.layoutScope` is an experimental window setting
+with modes `session-shared`, `chat-shared`, and `chat` (default). Both enabled modes
+keep ordinary editors and the selected bottom-panel view owned by
+the focused chat. `chat-shared` keeps Editor/Details composition and bottom-panel
+visibility shared across all existing workspace chats in the window;
+`chat` also scopes that visibility to the focused chat while only one chat
+surface is shown. With multiple simultaneously shown chat surfaces, whether
+they are split within one session or belong to several sessions, side-pane and
+bottom-panel visibility stay window-global so focus
+changes do not move the layout. The mode changes
+only after manual reload, without a reload notification. There is no boolean
+compatibility for this unreleased setting. The concrete workbench
+selection remains fixed at startup. If a desktop window enters a runtime phone
+viewport, experimental layout suspends without discarding layout state; returning
+to desktop resumes the focused owner. Terminal behavior is unchanged in all modes.
+Startup phone windows retain the existing mobile behavior.
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                  Titlebar                                    │
-├─────────┬───────────────────────────┬───────────────┬───────────────────────┤
-│         │       Sessions Part       │ Editor (hid.) │     Auxiliary Bar     │
-│ Sidebar ├───────────────────────────┴───────────────┴───────────────────────┤
-│         │                              Panel                                 │
-└─────────┴────────────────────────────────────────────────────────────────────┘
-```
-
-The **Sessions Part** is the primary content surface. It hosts an internal grid of one or more **Session Views** (left-to-right) — see [§4 Sessions Part](#4-sessions-part) for the visibility model.
-
-Editors open as modal overlays via `ModalEditorPart`. The main editor part exists in the workbench grid but is hidden by default.
-
-### 2.1 Parts
-
-| Part | Position | Default Visibility | Purpose |
-|------|----------|-------------------|---------|
-| Titlebar | Top, full width | Always visible | Session picker, toggle actions, account widget |
-| Sidebar | Left, below titlebar | Visible | Sessions list |
-| Sessions Part | Center of right section | Visible | Grid of one or more session views (each rendering the active chat of its session) |
-| Editor | In grid, beside Sessions Part | Hidden | Shown for explicit editor workflows |
-| Auxiliary Bar | Right side | Visible | Changes view, file tree |
-| Panel | Below Sessions Part + Aux Bar | Hidden | Terminal, debug output |
-
-### 2.2 Grid Tree
-
-```
-Orientation: VERTICAL (root)
-├── Titlebar (leaf, full window width)
-└── Content Section (HORIZONTAL)
-    ├── Sidebar (leaf, 300px default)
-    └── Right Section (VERTICAL)
-        ├── Top Right (HORIZONTAL)
-        │   ├── Sessions Part (leaf, remaining width)
-        │   ├── Editor (leaf, hidden by default)
-        │   └── Auxiliary Bar (leaf, 340px default)
-        └── Panel (leaf, 300px default, hidden)
+```text
+Title bar
+Content
+├── Sidebar
+├── Main region
+│   ├── Sessions Part | Editor | Auxiliary Bar | Custom View Grid
+│   └── Panel
+└── Session Activity Bar column (desktop)
 ```
 
-The titlebar spans the full window width at the root level. Below it, a content section holds the sidebar (left) and the right section. The Sessions Part itself contains an **internal** horizontal grid (one leaf per visible session) — that grid is private to the part and is not part of the workbench grid above.
+The workbench omits the standard Activity Bar, Status Bar, and Banner. Part positions are fixed by the Agents Window rather than user settings.
 
-The **Sessions Part is the flexible ("remaining width") view** in the top-right row: it has `LayoutPriority.High` so it absorbs auxiliary bar / editor visibility changes and window resizes. The editor and auxiliary bar keep their user-set widths (`LayoutPriority.Normal` / `Low`). Making the editor the high-priority view caused its width to drift to its 300px minimum when the auxiliary bar was toggled across session switches.
+| Part | Ownership |
+|------|-----------|
+| Title bar | Window navigation and window-scoped actions |
+| Sidebar | Sessions list and Sessions-owned sidebar views |
+| Sessions Part | One or more visible session surfaces |
+| Editor | File, browser, diff, and other editor inputs |
+| Auxiliary Bar | Session details such as changes and files |
+| Panel | Terminal and other panel views |
+| Custom View Grid | Contributed views that replace session content and keep the desktop bottom Panel |
+| Session Activity Bar column | The active chat's Session Activity Bar; a fixed-width grid view, not a part, shown only while that strip is in it |
 
-### 2.3 Layout Priority Model
+### Chat windows
 
-The workbench grid is built with `proportionalLayout: false` (see `createWorkbenchLayout()` in [browser/workbench.ts](src/vs/sessions/browser/workbench.ts)). In this mode the split views do **not** distribute resize deltas proportionally — instead each delta (window resize, or a part being shown/hidden) is absorbed by the highest-`LayoutPriority` view, while the others keep their established sizes. Each part therefore declares an explicit `priority`:
+A chat window shows the Agents window's title bar as its first row, across the full width of the window from edge to edge, in every layout mode and whatever its parts show, at the main window's title bar height for the current density, including under a native OS title bar. The grid keeps the row's room as its first, pinned row inside the window's outer insets, which the cards and the strip keep; the title bar lies over that row across the whole window, so its window controls reach the window's corners as in the main window. It is created with the window's services, so its command center and session actions act on the window's active chat and its session; a session picked from its command center opens as a tab of that window. Main-window navigation (the sessions list toggle, Back/Forward, and New Session) and app-wide items (account and status, update, and remote connections) stay in the main window's title bar; the chat window's title bar adds the window's layout actions. The session header of a chat is in the chat's card, as in the main window, and hides while the chat shows only its input in Stacked mode.
 
-| Part | `LayoutPriority` | Width behaviour |
-|------|------------------|-----------------|
-| Sidebar | `Low` | Fixed user-set width; never absorbs deltas. `minimumWidth` 170 (270 web), `maximumWidth` ∞, snaps closed below the minimum. |
-| Sessions Part | **`High`** | The single flexible view — grows/shrinks to absorb every horizontal delta. `minimumWidth` 300, `maximumWidth` ∞. |
-| Editor | `Normal` | Keeps its user-set width (`600` default); only resized via its own sash. |
-| Auxiliary Bar | `Low` | Keeps its user-set width (`340` default); only resized via its own sash. |
+### Window canvases
 
-**Invariant — exactly one `High` view in the horizontal chain.** A grid branch derives its priority from its children (`BranchNode.priority` in [base/browser/ui/grid/gridview.ts](src/vs/base/browser/ui/grid/gridview.ts)): `High` if any child is `High`, else `Low` if any child is `Low`, else `Normal`. The Top Right row contains a `Low` auxiliary bar, so unless the Sessions Part is `High` the whole Right Section derives to `Low`. The Content Section would then be `Sidebar (Low) | Right Section (Low)` — two equal-priority views — and with no high-priority absorber the resize delta spreads across **both**, growing the sidebar toward half the window. The Sessions Part being `High` is what lifts the Right Section to `High` so it (not the sidebar) absorbs the delta.
+Built-in native canvases, including Inbox, open as singleton tabs in the Editor rather than replacing the Sessions Part with a custom view. Their definitions and live content belong to `IWindowCanvasService`, not to an agent, session, or chat. The existing Canvas menus expose both native window canvases and provider-owned browser canvases; provider canvases retain their existing ownership and permission model.
 
-> **Pitfall:** the `High` role must live on the Sessions Part, not the editor. It was previously on the editor, but that made the editor drift to its 300px minimum when the auxiliary bar was toggled across session switches. When moving the role, set the Sessions Part to `High` **and** the editor to `Normal` together — removing `High` from the editor without adding it to the Sessions Part leaves the chain with no `High` view and reintroduces the growing-sidebar bug.
+Window-canvas content survives tab hiding and session working-set replacement. The service persists which registered canvases are open independently of session working sets, reopens them without taking focus after a working-set restore, and respects the layout's editor visibility. Explicitly closing a tab releases its content and removes it from restoration. Removing a definition (including disabling Inbox or hiding AI) closes its tab and prevents restoration. Inbox's existing session actions, embedded composers, accessibility help, and accessible view remain owned by Inbox.
 
----
+The Sessions Part contains its own nested two-dimensional split grid. Its leaves are not workbench editor groups, nor the chat groups inside an individual session.
 
-## 3. Titlebar
+## Grid behavior
 
-The titlebar is a standalone implementation (`TitlebarPart`) — not extending `BrowserTitlebarPart`. It has three menu-driven sections:
+The main workbench grid is non-proportional. The Sessions Part is the flexible surface that absorbs container resize and part-visibility deltas. The Sidebar, Editor, Auxiliary Bar, and Panel preserve user-established sizes within their constraints.
 
-| Section | Menu ID | Content |
-|---------|---------|---------|
-| Left | `Menus.TitleBarLeftLayout` | Toggle sidebar, new session (when sidebar hidden), agent host filter |
-| Center | `Menus.CommandCenter` | Session picker widget (plus `Menus.TitleBarSessionMenu` for active-session actions) |
-| Right | `Menus.TitleBarRightLayout` | Remote connections, run script (split button), Open Terminal/VS Code, toggle auxiliary bar, account widget |
+At most one high-priority surface is visible in the main horizontal chain: normally the Sessions Part, or the Custom View Grid while a custom view is active. This prevents fixed side parts from absorbing general window resize.
 
-No menubar, no editor actions, no `WindowTitle` dependency.
+The desktop presentation may place the Auxiliary Bar inside the Editor's grid node. Consumers must distinguish the actual Editor content area from the shared grid node when interpreting visibility or size.
 
-### Session Picker (Center)
+Part sizes and split geometry remain shared window state in chat-specific mode.
+The layout service exposes side-pane composition capture/restoration separately
+from geometry: restoring a chat's Editor/Details combination or reopening its
+last-open combination must not restore an old width or treat a closed grid node's
+zero width as a user resize.
 
-The center section shows a clickable session picker widget. When a session is active it renders:
-- **Provider icon** — the session type icon (e.g. Copilot CLI, Cloud)
-- **Session title** — the AI-generated or user-assigned session title
-- **Workspace name** — the repository or folder name
-- **Branch / worktree** — the active git branch or worktree name in parentheses
-- **Changes summary** — `+insertions -deletions` when the session has pending changes
+The desktop Panel supports two profile-scoped alignments. The default justified alignment places it below the Sessions Part and side pane, preserving the original spanning layout. Center alignment places it below the Sessions Part only, allowing the side pane to use the full content height. Switching alignment reparents the existing grid views without changing panel height or side-pane width. The mobile presentation keeps the justified topology.
 
-When no session is active (new chat view) the widget hides its chrome so the center is empty. Clicking opens the session switcher quick pick.
+The experimental `sessions.experimental.detailsPosition` setting places Details to the left or right of, above, or below editor content within the desktop side pane. The side pane stays beside the Sessions Part, and the workbench grid and Panel alignment do not change. Tabs remain full-width; the editor header follows horizontal content insets and stays above the vertically stacked Editor/Details composition. Left and right positions share the remembered detail width. Detail width and height are remembered independently as window geometry, not session/chat state.
 
-### Agent Host Filter (Left)
+With `sessions.experimental.floatingDetails`, the same Details part overlays visible editor content without reserving editor width or height. Floating presentation takes precedence over the docked detail position without discarding that preference. Existing Details visibility controls whether the floating widget is present. Within that visible widget, the editor part owns transient collapsed, hover/focus-preview, and pinned-open states; these do not write session/chat visibility profiles. The compact widget previews on hover or keyboard focus. Pointer exit schedules a brief dismissal that is canceled on re-entry, focus, pinning, or disposal. An item opening from the view dismisses an unpinned preview immediately; folder expansion does not. The pin control keeps the view open across selections. Unpinning a hovered or focused view returns to preview without collapsing, changing geometry, or moving focus; the normal preview dismissal rules then resume. Escape collapses and returns focus to the editor. Explicit view-focus commands reveal and pin the content before focusing its tree. Expanded width and the saved height limit remain independent of the compact widget's size. Views that expose an intrinsic height shrink to fit their contents and grow only to that limit; other views retain manual sizing. Floating presentation temporarily relaxes view body minimums and restores them when docking or hiding the widget. Content changes do not overwrite saved geometry preferences. When no editor content is visible, Details retain their full-pane presentation. These desktop options do not change the startup phone workbench.
 
-When multiple remote agent hosts are known, a dropdown pill in the left toolbar scopes the workbench to a specific host. When no hosts are known the pill acts as a re-discover trigger.
+## Sessions Part
 
-### Account Widget (Right)
+The Sessions Part is a frame with exchangeable content. The frame (`vs/workbench/browser/parts/sessions/sessionsPart.ts`) owns the card, its sizing, the progress bar and part visibility. The window names the kind of content it shows; the frame creates that content from `SessionsPartContentRegistry`, renders and lays it out, and disposes it with itself. The frame depends on no session model or chat code. The Agents Window registers its session grid (`SessionsGridContent` in `vs/workbench/contrib/sessions`) from `vs/sessions/browser/parts/sessionsPartContent.registration.ts`; another window registers its own content kind from its own registration module. The content, not the frame, owns the nested grid and binds its leaves to the panes it shows.
 
-Shows the signed-in GitHub profile image (falls back to the account codicon). Clicking opens a combined account and Copilot status panel with sign-in/sign-out and settings actions.
+Each pane of the grid has one Sessions-owned view. The view presents the chat its pane shows of the pane's session, the provider's session object, and scopes commands, menus, and context keys to that session.
 
-### Remote Connections (Right)
+New-session views may opt into `preserveOnSessionCleared` to retain their composer when a draft is cleared to the empty slot. The host preserves that view's input, picker state, and focus rather than constructing a replacement that could restore an automatic workspace; other views keep the default replacement lifecycle.
 
-The remote connections toggle is a global titlebar action (`Menus.TitleBarRightLayout`) rather than a per-chat input action. This keeps tunnel hosting state visually scoped to the Agents window as a whole, so users do not interpret it as a setting that must be enabled separately for each chat session.
+A child chat may also occupy a standalone leaf in the outer grid. The view service owns this placement as a detached pane of the grid (`ISessionGridPane` of kind `Detached`), which shows that chat of the provider's session object, with unchanged session identity and provider ownership; the parent's slot excludes that chat while its standalone leaf is present. These leaves remain usable without a visible parent pane: closing the parent pane preserves its standalone children, and opening or focusing a standalone child does not reopen the parent. Focus selects the represented chat, and closing or reattaching its pane does not close the owning session. Provider removal still removes all leaves belonging to that session. Outer-grid persistence binds these leaves by both session resource and chat resource and supports layouts containing only child leaves.
 
-This Agents-window placement is intentionally different from the main editor window: outside the Agents window the same toggle remains in `MenuId.ChatInputSecondary` for agent-host chat inputs. Keep both menu items mutually exclusive with `IsSessionsWindowContext` so the editor window keeps its chat-input affordance while the Agents window shows only the titlebar affordance.
+Chat-tab presentation is a property of the session view, not of the action that opened a chat. The view observes its configuration directly and consistently applies either tabbed or session-view presentation to every chat, including restored chats and chats opened through navigation or external entry points.
 
----
+In the side-by-side single-chat presentation, pinning a chat header keeps that chat visible while new chats reuse an unpinned group. If every visible group is pinned, opening another chat creates a group; chat pins persist with the chat-grid layout.
 
-## 4. Sessions Part
+`ISessionsService` owns:
 
-The Sessions Part (`SessionsPart` in [browser/parts/sessionsPart.ts](src/vs/sessions/browser/parts/sessionsPart.ts)) is the central content surface of the Agents window. It does **not** render a chat directly — instead it owns an internal `SerializableGrid` of one or more **session views**.
+- visible-session identity and order;
+- the active visible session;
+- which chat is active in each session;
+- restoration of the visible arrangement.
 
-### 4.1 Session View
+The Sessions Part renders that model. It does not create a second active-session store. Stable slot identities belong to the visible-session model; ordinary replacement transfers the slot to the new session. Retained sessions keep their views and live chat widgets across movement, reordering, and arrangement changes.
 
-A `SessionView` ([browser/parts/sessionView.ts](src/vs/sessions/browser/parts/sessionView.ts)) is a single leaf in the Sessions Part's internal grid. It hosts:
+Opening, closing, and directional insertion or movement operate through `ISessionsService`. The part's session grid content owns the canonical split geometry and user sash sizes, using the shared grid primitive. Maximization and phone presentation project a single live view without changing that geometry. Ordinary structural edits preserve unaffected branches and sizes. Balanced tiling is an explicit arrangement operation over this grid, not a persistent mode or a comparison-specific layout.
 
-- A **session header** at the top ([browser/parts/sessionHeader.ts](src/vs/sessions/browser/parts/sessionHeader.ts)) — the session status icon + title, a meta row (workspace · pull request · diff stats), and the session toolbars (Run, Open in VS Code, New Chat). The meta row hosts a generic `Menus.SessionHeaderMeta` toolbar that any feature can contribute actions into; the changes view contributes the diff stats as a clickable menu item (gated by the per-view `SessionHasChangesContext` key, which `SessionView` sets from the session's changes, with its custom action view item registered via `IActionViewItemService` from `contrib/changes/browser/changesActions.ts`) that, when activated, opens the multi-file diff editor for the session. The GitHub contribution similarly contributes a `#<number>` pull request pill (gated by the per-view `SessionHasPullRequestContext` key, which `SessionView` sets from the session's GitHub info, with its custom action view item registered from `contrib/github/browser/pullRequestActions.ts`) that, when activated, opens the pull request on GitHub; its hover is owned by the GitHub contribution and shows the repository link/date, PR title, up to three lines of description, and target/source branch pills. Visible once the bound session is created. It is also the drag handle for the session. Right-clicking the header opens `Menus.SessionHeaderContext`, which surfaces pin view / close (`1_view`), rename (`2_edit`), and mark read / unread (`3_read`). The built-in rename action is registered from `contrib/sessions/browser/sessionsActions.ts` and uses `ISessionsPartService` to find the matching `SessionView`, which delegates to the header's inline rename control.
-- A **chat composite bar** below the header ([browser/parts/chatCompositeBar.ts](src/vs/sessions/browser/parts/chatCompositeBar.ts)) — the chat tab strip. Visibility is **sticky per opened session**: it appears once the session has more than one chat, or its single (default) chat carries a title that differs from the session title (so both independent titles stay visible), and from then on it stays shown for that session's lifetime — it is never hidden again when chats are later removed or renamed, keeping the experience consistent. A single chat that still inherits the session title (and never diverged) keeps the strip hidden.
-- A **chat view** below the bars, swapped in/out based on session state.
-- A floating toolbar overlay ([browser/parts/sessionHeader.ts](src/vs/sessions/browser/parts/sessionHeader.ts), `SessionViewFloatingToolbar`) shown for not-yet-created sessions in place of the header.
+The Sessions grid commits leaf container geometry before laying out their descendants through `ISessionGridView`. Explicit layout, structural changes, and presentation transitions finish both phases synchronously, before restoring focus. Allocations delivered directly by the shared grid during a sash gesture share one cancellable animation-frame flush owned by the Sessions grid; they use the latest dimensions and never wait for the gesture to end. Removed views cannot receive pending layout work.
 
-The header and the composite bar are deliberately separate widgets: the header represents the session identity/actions and is always present, while the tab strip is a per-chat navigation concern that appears (and then stays, per the sticky rule above) once a session has multiple chats or a diverged default-chat title. They share visual tokens via `applySessionBarThemeColors` ([browser/parts/sessionBarStyles.ts](src/vs/sessions/browser/parts/sessionBarStyles.ts)) and stylesheet ([browser/parts/media/chatCompositeBar.css](src/vs/sessions/browser/parts/media/chatCompositeBar.css)). `SessionView` sums each widget's reported height to lay out the chat view below them. The header and tab strip are centered and capped to 990px via their own CSS classes (`.chat-composite-bar.session-header-bar` / `.chat-composite-bar.session-chat-tabs-bar` in [chatCompositeBar.css](src/vs/sessions/browser/parts/media/chatCompositeBar.css)). The chat view itself is still laid out at full session width so its scrollable viewport (and scrollbar) stays flush to the far-right edge; only the inner chat content (message/input cards, via `.interactive-item-container`, capped to 950px in [browser/media/style.css](src/vs/sessions/browser/media/style.css)) is width-constrained and centered via CSS.
+`ISessionsService` persists a versioned geometry snapshot separately from per-session chat state. Saved leaf bindings restore created sessions, the empty composer, active selection, pins, and maximization; untitled provider drafts are not recreated. Legacy ordered-session state remains readable. Restoration projects the saved topology onto available sessions and retains existing views when delayed providers arrive. Explicit navigation or grid interaction supersedes pending restoration.
 
-**Pitfall:** don't cap the chat viewport width in `SessionView` layout when you need edge-aligned scrollbars. Keep the viewport full-width and center only the inner chat content so alignment and scroll ergonomics both hold.
+Session geometry does not determine Editor, Details, or other side-pane visibility policy. That policy remains with the layout controllers.
 
-The chat view inside a session view is one of three kinds (`ChatViewKind` in [browser/parts/chatView.ts](src/vs/sessions/browser/parts/chatView.ts)), selected per autorun based on the bound session:
+## Editor presentation
 
-| Kind | Used when | Concrete view |
-|------|-----------|---------------|
-| `'newSession'` | The bound session is `undefined` **or** the session has not been created yet | `NewChatView` (workspace / session-type picker + input) |
-| `'newChatInSession'` | The session exists but the active chat has `SessionStatus.Untitled` | `NewChatView` (variant for new chat in an existing session) |
-| `'chat'` | The session and active chat are both created | `ChatView` (renders `session.activeChat`) |
+All non-phone Agents windows use the desktop detail layout. Phone viewports use the dedicated mobile presentation.
 
-Concrete implementations live under `contrib/chat/` and are obtained via `IChatViewFactory` so the `browser/` layer doesn't have to import contrib code.
+The Editor and Auxiliary Bar compose one side pane next to the active session. Editor tabs choose either editor content or a details view while the layout coordinators preserve one coherent visibility model.
 
-When a `ChatView` loads its chat model (`acquireOrLoadSession`), it surfaces progress on **its own** progress bar, pinned to the top of that grid leaf. This mirrors how each editor group owns its `ProgressBar` (see `EditorGroupView`): the bar is created by the leaf host `AbstractChatView`, wrapped in a `ScopedProgressIndicator` (reused from `vs/workbench`) with an always-active scope, and driven via `AbstractChatView.showProgressWhile(promise, delay)`. Concurrent loads in other visible sessions each show their own progress instead of competing for a single part-wide bar, and overlapping loads on the same leaf are joined by the indicator so the bar only hides once all have settled. A short delay avoids flashing the bar for fast (cached) loads.
+The main Editor supports exactly one editor group. Its shared multiple-group capability is disabled, which removes editor split/grid commands, keybindings, menus, and split drop targets; the part also rejects group creation and multi-group layout requests from open-to-side and programmatic paths. The independent chat grid remains supported.
 
-### 4.2 Visibility Model
+With experimental desktop ownership active, this singleton Editor, Details, and
+bottom Panel project the focused chat's ordinary working set, active editor,
+composition, panel visibility, and selected panel view. When multiple chat
+surfaces are shown, the focused chat still owns content and remembered visibility, but
+current side-pane and bottom-panel visibility remain window-global. Multiple
+visible sessions or chat groups do not create additional editor/detail/panel owners.
+Sidebar visibility and all geometry remain window-owned. Managed tabs remain
+lifecycle-owned and do not reveal hidden panes during restoration. Transient
+Quick Chat side-pane behavior is unchanged.
 
-The set of session views in the part is driven by `ISessionsService.visibleSessions` (services — see [services/sessions/browser/sessionsService.ts](src/vs/sessions/services/sessions/browser/sessionsService.ts)), which is backed by the `VisibleSessions` model helper (see [services/sessions/browser/visibleSessions.ts](src/vs/sessions/services/sessions/browser/visibleSessions.ts)).
+The durable state and transition catalog lives in [DESKTOP.md](DESKTOP.md). Implementation behavior is covered by the layout-controller and desktop strategy tests.
 
-Key invariants:
+Editors must be opened through `IEditorService`. Sessions-specific presentation must not bypass editor service behavior by opening directly on an editor group.
 
-- **Multiple visible sessions, one active.** The Sessions Part may show one or several session views side-by-side. Exactly one of them is the **active** session at any time — the one that receives keyboard focus, drives context keys, and is reflected in the titlebar / sidebar / auxiliary bar.
-- **Active session is observable.** Visible and active sessions are exposed as `IObservable<readonly (IActiveSession | undefined)[]>` and `IObservable<IActiveSession | undefined>` respectively. `SessionsService` (services) owns the single reconcile autorun: it subscribes once and calls `SessionsPartService.updateVisibleSessions(visible, active)`, which forwards to `SessionsPart`. The part is a **passive renderer** — it injects neither the model nor the view.
-- **One slot may be the "empty" slot.** A visible session of `undefined` represents a not-yet-created chat — its session view renders the `'newSession'` chat view (workspace picker + input). At most **one** slot may be `undefined` at any time. When the user submits its first message, the placeholder transitions into a real session and the grid slot is preserved.
-- **Sticky vs non-sticky.** The visibility model marks each slot as sticky (user-pinned) or non-sticky. Non-sticky slots are recycled when a new session opens; sticky slots are preserved. The empty slot is always non-sticky. This lets the user pin a session to keep it visible while still flowing through other sessions in the remaining slots.
-- **Slot reuse on reconcile.** `SessionsPart.updateVisibleSessions` grows or shrinks its internal pool of `SessionView`s to match the visible count, then rebinds each surviving slot to its session by position via `SessionView.openSession(session)`. Slots are never destroyed and recreated for an existing session — only added at the right or popped from the right when the count changes.
-- **Focus promotes to active.** Focus-in or pointer-down on a non-placeholder session view promotes that session to active (via `SessionsPartService.onDidFocusSession` → `ISessionsService.setActive`, which updates the active visible slot — and hence `ISessionsService.activeSession`).
-- **Maximize.** When two or more non-placeholder views are visible, the active view can be maximized within the part's internal grid; the part exposes `toggleMaximizeSession(sessionId)`.
-- **Restored on reload.** The visibility model is persisted to workspace storage (order, sticky state, and which slot is active, including the empty new-session slot). On startup `ISessionsService.restoreVisibleSessions()` rebuilds the grid, waiting for each session's provider to make it available and re-applying order, sticky flags, and the active session. To avoid flicker, restore waits for the active session, then lays out all sessions that are already available in one atomic transaction (`VisibleSessions.restoreGrid`) rather than showing the active session alone and reflowing as siblings load. Sessions whose provider surfaces them later are inserted into their persisted position incrementally. Once the grid has been laid out, keyboard focus is moved into the restored active session (matching the behaviour when a session is opened explicitly) so the user can start typing immediately. Focus is driven by `ISessionsService` observing its own `activeSession` (the active visible slot) rather than any model service calling into the view. The move is guarded so it never steals focus from another surface: focus is pulled into a session only when it currently rests on `<body>`/nothing (startup restore) or already within the grid (moving between leaves), so an incidental active-session change (e.g. the fallback after deleting a session from the list) does not yank focus out of the list. Deliberate opens originating elsewhere move focus via their own explicit `focusSession` call. Restore must win the race against the empty new-session slot, whose workspace picker resolves asynchronously on the same provider-registration event restore waits for and would otherwise create and activate an untitled draft. Three mechanisms guarantee restore wins: (1) `ISessionsService` and `ISessionsManagementService` are both registered **eagerly** so the restore wiring and visibility model are alive before the first paint; (2) when restore rebinds the placeholder slot to the restored session, the new-session view (and its `NewChatWidget`) is disposed, and `NewChatWidget` guards its async workspace-selection handler with `this._store.isDisposed` so a late-resolving picker cannot create a draft for a slot that has already been claimed by a restored session; (3) untitled drafts are never persisted — `restoreVisibleSessions` drops them from the snapshot (`_snapshotVisibleSessionStates`) — so a stale draft can never be restored. The restoring state is intentionally not a UI suppression flag. (Restore itself drives no part-wide progress; once a session's leaf is laid out, that leaf shows its own load progress as described above.)
+Chat input status-pill composition is owned by the shared workbench `ChatInputPills` and `StandardChatInputPillSources` components. The Agents Window and Agent Host editor/panel surfaces supply observable data adapters and their allowed pill kinds only; ordering, per-kind presentation, visibility, context menus, keyboard behavior, compact layout, and lifecycle rendering must not be reimplemented per surface. Per-kind visibility preferences belong to `ISessionChatPillVisibilityService`; data adapters apply them before supplying pill data and option actions to the shared renderer.
 
-### 4.3 Mobile / Phone
+Session providers register internal per-session directories as resource label homes. URI labels render as `<home label>/<relative path>`, and breadcrumbs render the same home label as their root segment. Without a matching home formatter, existing URI-label and breadcrumb behavior is unchanged.
 
-On phone-class viewports the Sessions Part is replaced by `MobileSessionsPart` (chosen at construction time by `SessionsPartService`). It enforces a single visible session — never a side-by-side layout — and otherwise reuses the same `SessionView` host.
+## Custom views
 
----
+`ICustomViewService` owns the active contributed view.
 
-## 5. Editor Modal
+A custom view is mutually exclusive with the Sessions Part, grid Editor, and Auxiliary Bar. On the desktop layout every custom view keeps the bottom Panel; on the phone layout it also replaces the Panel. Each custom-view opening starts with the Panel hidden, and the custom view shows no Panel toggle: only commands and keybindings open it. Its transient panel visibility is independent of the covered session's desired visibility, which is restored when the custom view closes. The title bar and Sidebar remain available. Covered parts retain desired visibility separately from effective grid visibility so their state can be restored when the custom view closes.
 
-Editors open as modal overlays rather than occupying grid space. The configuration `workbench.editor.useModal: 'all'` redirects all editor opens (without an explicit preferred group) to `ModalEditorPart`.
+`SessionsTerminalContribution` isolates interactive panel terminals by custom-view identity while a custom view is active. Session terminals are hidden rather than reused by the custom view; custom-view terminals stay alive but are hidden when leaving it and cannot be adopted by a session, even with the same working directory. Returning to that custom view in the same window restores its terminals without opening the Panel. Terminal creation still uses the local user-home default, and session terminal routing resumes when the custom view closes. Tool terminals and terminals shown in chat windows retain their existing ownership.
 
-| Trigger | Behavior |
-|---------|----------|
-| Editor opens (no explicit group) | Opens in modal overlay |
-| All editors closed / Escape / backdrop click | Modal closes and is disposed |
+Inbox projects constituent notifications into exclusive session workflow tabs. Hold and occurrence-scoped Done state belong to Inbox, not the provider runtime or the session's archived state. Selecting a row previews evidence without marking the session read. Opening the full session clears completion notifications through the existing read state, but outstanding questions, approvals, CI failures, and review requests remain independent.
 
-When the editor part is shown in the grid (not as a modal), its title toolbar (`MenuId.EditorTitleLayout`, right of the tabs) hosts layout actions registered in `contrib/editor/browser/editor.contribution.ts`, ordered left-to-right as: open in modal editor, **maximize / restore editor area**, and a single **Toggle Secondary Side Bar** action for the auxiliary bar. The auxiliary-bar toggle sits to the right of maximize/restore because it changes the right-hand side of the layout. It reuses the core `workbench.action.toggleAuxiliaryBar` command (already registered in the agents window by the workbench auxiliary bar part, and available in the Command Palette under **View**) surfaced through two `when`-gated menu items in `browser/layoutActions.ts` so the icon flips without rendering a checked/highlighted state: the `right-panel-show` codicon shows when the auxiliary bar is hidden (`AuxiliaryBarVisibleContext` negated, click to show) and the `right-panel-hide` codicon shows when it is visible (click to hide).
+Inbox owns one composer region anchored outside its list and evidence scroll areas. It retains the existing new-session and input-only chat views, showing only the one matching the selected conversation or new-session mode. Selection does not change the active Sessions grid. Closing evidence, New Session, or the selected row leaving its workflow tab resets the composer to new-session mode; completion of an older action cannot clear a newer selection. Questions and confirmations belong to evidence, not the collapsed rows or a second composer.
 
-When the auxiliary bar is hidden the editor becomes the rightmost card and expands into the freed space; the workbench's 10px right gutter still applies, and a `.noauxiliarybar` rule in `browser/media/style.css` restores the editor's right border and right corner radii so it keeps its card appearance.
+Inbox evidence is scoped to the selected row's exact conversation, independently of the active Sessions grid. Its recorded artifacts retain conversation provenance; command and image-tool results belong to the notification's pending request, or the latest request for other notifications. Visible rows request cached AI action titles while retaining the actual session title separately. The selected row can show a richer Agent interpretation, with empty sections and fallback placeholders hidden. Interpretation may summarize relevant recorded command results and cite their output sources, but raw terminal output remains in the terminal or chat response. Changed files remain in the Changes view rather than the evidence pane. Model interpretation is separate from recorded evidence and is not independent verification. An explicitly selected extension canvas uses the existing canvas definitions and provider operations, but owns a disposable desktop-native presentation rather than borrowing an editor's model or changing the active session. Hiding or disposing that presentation does not close the provider's canvas. Canvas editors do not auto-reveal while Inbox covers the Sessions grid.
 
-The Toggle Secondary Side Bar action collapses or restores the secondary side bar while the editor stays open. When a session's editor working set is restored on session switch, the editor part is revealed programmatically and the session's saved auxiliary bar visibility is honored (a side bar the user hid for a session stays hidden when returning to it).
+Explicit session and chat open actions dismiss the active custom view. Reactive fallback opens driven by session or chat lifecycle changes preserve the custom view while reconciling the hidden Sessions grid. On phone layouts, custom views participate in mobile navigation so platform back navigation dismisses them.
 
-The main editor part can be explicitly revealed for workflows that target it directly.
+Custom views may handle an unparameterized New Session action through their descriptor and host the shared new-session composer. Such composers bind to the model's pending draft and prepare it with `preserveCustomView`, retaining workspace trust checks without changing the hidden Sessions grid or navigation. Opening or restoring Inbox does not cancel startup restoration; only an explicit New Session action may cancel it. Workspace and agent selection must not dismiss their host. Parameterized New Session actions, including opening to the side or supplying a prompt, retain normal session navigation.
 
----
+Content-sized composer hosts measure and observe `AbstractChatView.inputContentElement` rather than querying the hosted widget's DOM structure. The element remains owned by the view and must not be reparented. Input-only chat views retain the editor's intrinsic height limit instead of deriving it from the host's previous content height; full conversation and standalone New Session layouts are unchanged.
 
-## 6. Feature Support
+Back and Forward history records each opening of a custom view. A view that shows one of several items, such as the pinned canvas page, names the item as the opening's `state`; history reopens the view with that state. Through `acceptsState`, the view declines states it can no longer show, which history then skips.
 
-| Feature | Supported | Notes |
-|---------|-----------|-------|
-| Sidebar / Aux Bar / Panel toggle | ✅ | Fixed positions (sidebar: left, panel: bottom) |
-| Maximize Panel | ✅ | Excludes titlebar |
-| Resize Parts | ✅ | Via grid sash or programmatic API |
-| Zen Mode / Centered Layout / Menu Bar Toggle | ❌ No-op | — |
-| Maximize Auxiliary Bar | ❌ No-op | — |
+## Session-scoped actions
 
----
+UI acts on the session and chat of the session host it is in (see [Session hosts](SESSIONS.md#session-hosts)). A window, pane, or Changes view of its own provides its host through a child instantiation service, and the Changes view and the title bar session actions read their session from it. Each host binds the session action context keys on its own scoped context key service (`bindSessionActionContextKeys`). Session action commands resolve their target with `resolveSessionCommandTarget`: the session or host their menu passes, else the focused host for keybindings and the Command Palette.
 
-## 7. Parts Architecture
+## Part lifecycle
 
-The Sidebar, Auxiliary Bar, and Panel extend `AbstractPaneCompositePart`; the Titlebar extends `Part` directly; the Sessions Part also extends `Part` (it is not a pane composite — it owns its own internal grid of session views, see [§4](#4-sessions-part)). All parts are instantiated eagerly so they register themselves with the workbench layout service before `createWorkbenchLayout()` builds the grid. The pane-composite parts are accessed through `AgenticPaneCompositePartService`, which replaces the standard `IPaneCompositePartService`.
+The workbench:
 
-Key differences from standard workbench parts:
-- **No activity bar** — account widget lives in the sidebar footer
-- **Fixed composite bar** — for pane-composite parts the position is always `Title`; the sidebar hides its composite bar (only the sessions list shows)
-- **Card appearance** — Sessions Part, Auxiliary Bar, and Panel render as cards with rounded borders and margins; Sidebar is flush
-- **Separate storage keys** — each part uses `workbench.agentsession.*` keys to avoid conflicts with regular workbench state
-- **Sidebar footer** — a menu-driven toolbar below the sessions list, hosting the account widget
-- **macOS traffic lights** — sidebar includes a spacer (70px) for window controls when using custom titlebar
+1. creates the fixed grid and part instances;
+2. restores persisted workbench part sizes and visibility;
+3. starts the applicable layout controller;
+4. reacts to visible-session, editor, and contributed-view state;
+5. persists state through the owning services during shutdown.
 
----
+Part instances and listeners are disposables. Repeatedly created per-session or per-view state is owned by a scoped disposable store.
 
-## 8. Contributions
+## Layout-controller boundary
 
-Contributions are registered via module imports in entry points (`sessions.common.main.ts`, `sessions.desktop.main.ts`).
+Layout controllers translate session and focused-chat activation into part capture and restoration. They do not own session/chat identity or the visible-session model. Experimental owner and presentation snapshots guard asynchronous restoration; terminal process ownership remains in the terminal contribution, not in layout records.
 
-Key UI surfaces:
-- **Sessions View** — sidebar, shows sessions grouped by workspace with pinned section
-- **Changes View** — auxiliary bar, shows file changes for the active session
-- **Chat / New Chat views** — hosted inside each `SessionView` in the Sessions Part, registered via `IChatViewFactory` from `contrib/chat/`
+Mobile and desktop presentations intentionally use different strategies where their compositions differ. Shared behavior belongs in the base controller; presentation-specific behavior stays in the relevant controller or strategy.
 
-All session-window contributions use `WindowVisibility.Sessions` to only appear in the Agents Window.
+See [LAYOUT_CONTROLLER.md](LAYOUT_CONTROLLER.md) for rule tags, persistence, and test ownership.
 
----
+## Mobile boundary
 
-## 9. Lifecycle
+Phone layouts replace selected parts and pickers with mobile subclasses while preserving the same service and provider contracts. Mobile composition and navigation are specified in [MOBILE.md](MOBILE.md).
 
-1. `constructor()` → `startup()` → `initServices()` → `initLayout()`
-2. `renderWorkbench()` — creates DOM and parts (editor part created hidden)
-3. `createWorkbenchLayout()` — builds the workbench grid
-4. `createWorkbenchManagement()` — eagerly creates the welcome/setup service. Wiring of the Sessions Part lives in `SessionsService` (an eager singleton): it owns the single reconcile autorun that reads `ISessionsService.visibleSessions` and calls `SessionsPartService.updateVisibleSessions(...)`, and it observes its own `activeSession` (the active visible slot) to move keyboard focus into that session's view via `SessionsPartService.focusSession` (guarded so it does not steal focus from a session the user is already interacting with). The part itself is a passive renderer; focus is a pure view concern — the management service never reaches into the part.
-5. `layout()` → `restore()` — opens default view containers for visible parts
+## Contributions and loading
 
-**Initial part visibility:** Sidebar ✅, Sessions Part ✅, Auxiliary Bar ✅, Editor ❌, Panel ❌
+Layout contributions register through the appropriate `sessions.*.main.ts` entry point. Shared workbench code should change only when the capability is useful outside the Agents Window; Sessions-specific policy stays under `vs/sessions`.
 
----
+## Change policy
 
-## 10. Per-Session Layout State
+Update this specification only when part ownership, grid topology, presentation families, or a cross-part invariant changes. Do not update it for:
 
-`LayoutController` (`contrib/layout/browser/sessionLayoutController.ts`) manages layout state as the user switches between sessions. All state is persisted to workspace storage so it survives restarts. This section is a summary — see **[LAYOUT_CONTROLLER.md](LAYOUT_CONTROLLER.md)** for the full specification (switch trigger, multi-session handling, persistence, and invariants).
+- pixel values, styling, icons, or action placement;
+- individual view or editor behavior;
+- bug narratives and rejected implementations;
+- per-session restoration scenarios already owned by controller rules and tests.
 
-### Auxiliary Bar
+## Related specifications
 
-Each session independently remembers whether the auxiliary bar is visible and which view container is active. When switching to a session, the saved state is restored. When switching away, the current state is captured.
-
-**The side pane never opens automatically for existing sessions.** It is only shown when the user opens it; the controller never auto-reveals it on session switch or when a chat turn produces new file changes. A session with no explicit "visible" choice (including one that just converted from the new-session view to an existing session) keeps the side pane hidden until the user opens it.
-
-**Default view on new sessions:** An untitled (new-session) session opens the side pane by default — the Files view, or the Changes view once it has changes — and that choice sticks until the user changes it. When the session converts to an existing session the side pane is closed.
-
-### Panel
-
-The panel (terminal / debug output) is hidden by default for all sessions. Each session independently tracks the user's last explicit show/hide action, and that state is restored on session switch.
-
-### Editor Working Sets
-
-When `workbench.editor.useModal` is not `'all'`, each session remembers which editors were open. On session switch the previous session's open editors are saved as a named working set and the incoming session's working set is restored. Archived or deleted sessions have their working sets removed.
-
-This is coordinated carefully: the active session observable is updated before the workspace folders update, so `LayoutController` waits until the workspace folders reflect the new session before applying the working set (to avoid restoring editors into the wrong workspace).
-
----
-
-## 11. CSS
-
-The workbench root element has class `agent-sessions-workbench`. Visibility classes (`nosidebar`, `noauxiliarybar`, `nosessionspart`, `nopanel`) are toggled on the main container.
-
-The shell background uses an accent-tinted radial gradient derived from `button.background`, with titlebar and sidebar wrappers transparent so the gradient reads continuously. High-contrast themes disable the gradient.
+- [Documentation index](README.md)
+- [Sessions architecture](SESSIONS.md)
+- [Layout controllers](LAYOUT_CONTROLLER.md)
+- [Desktop scenarios](DESKTOP.md)
+- [Mobile layout](MOBILE.md)

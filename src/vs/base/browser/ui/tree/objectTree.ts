@@ -73,6 +73,10 @@ export class ObjectTree<T, TFilterData = void> extends AbstractTree<T | null, TF
 		this.view.updateElementHeight(elementIndex, height);
 	}
 
+	getListRenderCount(element: T | null): number {
+		return this.model.getListRenderCount(element);
+	}
+
 	resort(element: T | null, recursive = true): void {
 		this.model.resort(element, recursive);
 	}
@@ -174,6 +178,13 @@ class CompressibleStickyScrollDelegate<T, TFilterData> implements IStickyScrollD
 		for (let i = 0; i < stickyNodes.length; i++) {
 			const stickyNode = stickyNodes[i];
 			const stickyNodeBottom = stickyNode.position + stickyNode.height;
+
+			// A compressed node keeps the height of its first node, so a node that
+			// does not fit by itself (e.g. in a very short tree) must be dropped.
+			if (stickyNodeBottom > maxWidgetHeight) {
+				return stickyNodes.slice(0, i);
+			}
+
 			const followingReachesMaxHeight = i + 1 < stickyNodes.length && stickyNodeBottom + stickyNodes[i + 1].height > maxWidgetHeight;
 
 			if (followingReachesMaxHeight || i >= stickyScrollMaxItemCount - 1 && stickyScrollMaxItemCount < stickyNodes.length) {
@@ -230,6 +241,9 @@ class CompressibleStickyScrollDelegate<T, TFilterData> implements IStickyScrollD
 			endIndex: lastStickyNode.endIndex,
 			position: stickyNodes[0].position,
 			height: stickyNodes[0].height,
+			sourceNodeEnd: stickyNodes[0].sourceNodeEnd,
+			sourceNodePartiallyVisible: stickyNodes.some(node => node.sourceNodePartiallyVisible),
+			hasExplicitHeight: stickyNodes[0].hasExplicitHeight,
 		};
 
 		this.compressedStickyNodes.set(stickyTreeNode, compressedNode);
@@ -307,6 +321,10 @@ export class CompressibleObjectTree<T, TFilterData = void> extends ObjectTree<T,
 		if (typeof optionsUpdate.compressionEnabled !== 'undefined') {
 			this.model.setCompressionEnabled(optionsUpdate.compressionEnabled);
 		}
+	}
+
+	isCompressionEnabled(): boolean {
+		return this.model.isCompressionEnabled();
 	}
 
 	getCompressedTreeNode(element: T | null = null): ITreeNode<ICompressedTreeNode<T> | null, TFilterData> {

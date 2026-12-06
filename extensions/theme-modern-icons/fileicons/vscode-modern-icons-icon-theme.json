@@ -1,0 +1,997 @@
+{
+	"iconDefinitions": {
+		"_apple": {
+			"iconPath": "./images/apple.svg"
+		},
+		"_argdown": {
+			"iconPath": "./images/argdown.svg"
+		},
+		"_asm": {
+			"iconPath": "./images/asm.svg"
+		},
+		"_audio": {
+			"iconPath": "./images/audio.svg"
+		},
+		"_babel": {
+			"iconPath": "./images/babel.svg"
+		},
+		"_bazel": {
+			"iconPath": "./images/bazel.svg"
+		},
+		"_bicep": {
+			"iconPath": "./images/bicep.svg"
+		},
+		"_bower": {
+			"iconPath": "./images/bower.svg"
+		},
+		"_bsl": {
+			"iconPath": "./images/bsl.svg"
+		},
+		"_c": {
+			"iconPath": "./images/c.svg"
+		},
+		"_c_sharp": {
+			"iconPath": "./images/c-sharp.svg"
+		},
+		"_cake": {
+			"iconPath": "./images/cake.svg"
+		},
+		"_cakephp": {
+			"iconPath": "./images/cakephp.svg"
+		},
+		"_clojure": {
+			"iconPath": "./images/clojure.svg"
+		},
+		"_code_climate": {
+			"iconPath": "./images/code-climate.svg"
+		},
+		"_coffee": {
+			"iconPath": "./images/coffee.svg"
+		},
+		"_coffee_erb": {
+			"iconPath": "./images/coffee-erb.svg"
+		},
+		"_coldfusion": {
+			"iconPath": "./images/coldfusion.svg"
+		},
+		"_config": {
+			"iconPath": "./images/config.svg"
+		},
+		"_cpp": {
+			"iconPath": "./images/cpp.svg"
+		},
+		"_crystal": {
+			"iconPath": "./images/crystal.svg"
+		},
+		"_crystal_embedded": {
+			"iconPath": "./images/crystal-embedded.svg"
+		},
+		"_css": {
+			"iconPath": "./images/css.svg"
+		},
+		"_csv": {
+			"iconPath": "./images/csv.svg"
+		},
+		"_cu": {
+			"iconPath": "./images/cu.svg"
+		},
+		"_d": {
+			"iconPath": "./images/d.svg"
+		},
+		"_dart": {
+			"iconPath": "./images/dart.svg"
+		},
+		"_db": {
+			"iconPath": "./images/db.svg"
+		},
+		"_docker": {
+			"iconPath": "./images/docker.svg"
+		},
+		"_editorconfig": {
+			"iconPath": "./images/editorconfig.svg"
+		},
+		"_ejs": {
+			"iconPath": "./images/ejs.svg"
+		},
+		"_elixir": {
+			"iconPath": "./images/elixir.svg"
+		},
+		"_elixir_script": {
+			"iconPath": "./images/elixir-script.svg"
+		},
+		"_elm": {
+			"iconPath": "./images/elm.svg"
+		},
+		"_eslint": {
+			"iconPath": "./images/eslint.svg"
+		},
+		"_ethereum": {
+			"iconPath": "./images/ethereum.svg"
+		},
+		"_favicon": {
+			"iconPath": "./images/favicon.svg"
+		},
+		"_file": {
+			"iconPath": "./images/file.svg"
+		},
+		"_firebase": {
+			"iconPath": "./images/firebase.svg"
+		},
+		"_firefox": {
+			"iconPath": "./images/firefox.svg"
+		},
+		"_folder": {
+			"iconPath": "./images/folder.svg"
+		},
+		"_folderOpen": {
+			"iconPath": "./images/folder-open.svg"
+		},
+		"_font": {
+			"iconPath": "./images/font.svg"
+		},
+		"_frame": {
+			"iconPath": "./images/frame.svg"
+		},
+		"_fsharp": {
+			"iconPath": "./images/fsharp.svg"
+		},
+		"_git": {
+			"iconPath": "./images/git.svg"
+		},
+		"_git_folder": {
+			"iconPath": "./images/git-folder.svg"
+		},
+		"_github": {
+			"iconPath": "./images/github.svg"
+		},
+		"_gitignore": {
+			"iconPath": "./images/gitignore.svg"
+		},
+		"_gitlab": {
+			"iconPath": "./images/gitlab.svg"
+		},
+		"_go2": {
+			"iconPath": "./images/go2.svg"
+		},
+		"_go_3": {
+			"iconPath": "./images/go_3.svg"
+		},
+		"_godot": {
+			"iconPath": "./images/godot.svg"
+		},
+		"_gradle": {
+			"iconPath": "./images/gradle.svg"
+		},
+		"_grails": {
+			"iconPath": "./images/grails.svg"
+		},
+		"_graphql": {
+			"iconPath": "./images/graphql.svg"
+		},
+		"_grunt": {
+			"iconPath": "./images/grunt.svg"
+		},
+		"_gulp": {
+			"iconPath": "./images/gulp.svg"
+		},
+		"_hacklang": {
+			"iconPath": "./images/hacklang.svg"
+		},
+		"_haml": {
+			"iconPath": "./images/haml.svg"
+		},
+		"_happenings": {
+			"iconPath": "./images/happenings.svg"
+		},
+		"_haskell": {
+			"iconPath": "./images/haskell.svg"
+		},
+		"_haxe": {
+			"iconPath": "./images/haxe.svg"
+		},
+		"_heroku": {
+			"iconPath": "./images/heroku.svg"
+		},
+		"_hex": {
+			"iconPath": "./images/hex.svg"
+		},
+		"_html": {
+			"iconPath": "./images/html.svg"
+		},
+		"_htmlerb": {
+			"iconPath": "./images/htmlerb.svg"
+		},
+		"_ignored": {
+			"iconPath": "./images/ignored.svg"
+		},
+		"_illustrator": {
+			"iconPath": "./images/illustrator.svg"
+		},
+		"_image": {
+			"iconPath": "./images/image.svg"
+		},
+		"_info": {
+			"iconPath": "./images/info.svg"
+		},
+		"_ionic": {
+			"iconPath": "./images/ionic.svg"
+		},
+		"_jade": {
+			"iconPath": "./images/jade.svg"
+		},
+		"_java": {
+			"iconPath": "./images/java.svg"
+		},
+		"_javascript": {
+			"iconPath": "./images/javascript.svg"
+		},
+		"_jenkins": {
+			"iconPath": "./images/jenkins.svg"
+		},
+		"_jinja": {
+			"iconPath": "./images/jinja.svg"
+		},
+		"_jserb": {
+			"iconPath": "./images/jserb.svg"
+		},
+		"_json": {
+			"iconPath": "./images/json.svg"
+		},
+		"_julia": {
+			"iconPath": "./images/julia.svg"
+		},
+		"_karma": {
+			"iconPath": "./images/karma.svg"
+		},
+		"_kotlin": {
+			"iconPath": "./images/kotlin.svg"
+		},
+		"_less": {
+			"iconPath": "./images/less.svg"
+		},
+		"_license": {
+			"iconPath": "./images/license.svg"
+		},
+		"_liquid": {
+			"iconPath": "./images/liquid.svg"
+		},
+		"_livescript": {
+			"iconPath": "./images/livescript.svg"
+		},
+		"_lock": {
+			"iconPath": "./images/lock.svg"
+		},
+		"_lua": {
+			"iconPath": "./images/lua.svg"
+		},
+		"_makefile": {
+			"iconPath": "./images/makefile.svg"
+		},
+		"_markdown": {
+			"iconPath": "./images/markdown.svg"
+		},
+		"_maven": {
+			"iconPath": "./images/maven.svg"
+		},
+		"_mdo": {
+			"iconPath": "./images/mdo.svg"
+		},
+		"_mustache": {
+			"iconPath": "./images/mustache.svg"
+		},
+		"_nlm": {
+			"iconPath": "./images/nlm.svg"
+		},
+		"_notebook": {
+			"iconPath": "./images/notebook.svg"
+		},
+		"_npm": {
+			"iconPath": "./images/npm.svg"
+		},
+		"_npmignored": {
+			"iconPath": "./images/npmignored.svg"
+		},
+		"_nunjucks": {
+			"iconPath": "./images/nunjucks.svg"
+		},
+		"_ocaml": {
+			"iconPath": "./images/ocaml.svg"
+		},
+		"_odata": {
+			"iconPath": "./images/odata.svg"
+		},
+		"_pddl": {
+			"iconPath": "./images/pddl.svg"
+		},
+		"_pdf": {
+			"iconPath": "./images/pdf.svg"
+		},
+		"_perl": {
+			"iconPath": "./images/perl.svg"
+		},
+		"_photoshop": {
+			"iconPath": "./images/photoshop.svg"
+		},
+		"_php": {
+			"iconPath": "./images/php.svg"
+		},
+		"_pipeline": {
+			"iconPath": "./images/pipeline.svg"
+		},
+		"_plan": {
+			"iconPath": "./images/plan.svg"
+		},
+		"_platformio": {
+			"iconPath": "./images/platformio.svg"
+		},
+		"_powershell": {
+			"iconPath": "./images/powershell.svg"
+		},
+		"_prisma": {
+			"iconPath": "./images/prisma.svg"
+		},
+		"_project": {
+			"iconPath": "./images/project.svg"
+		},
+		"_prolog": {
+			"iconPath": "./images/prolog.svg"
+		},
+		"_pug": {
+			"iconPath": "./images/pug.svg"
+		},
+		"_puppet": {
+			"iconPath": "./images/puppet.svg"
+		},
+		"_purescript": {
+			"iconPath": "./images/purescript.svg"
+		},
+		"_python": {
+			"iconPath": "./images/python.svg"
+		},
+		"_r": {
+			"iconPath": "./images/r.svg"
+		},
+		"_rails": {
+			"iconPath": "./images/rails.svg"
+		},
+		"_react": {
+			"iconPath": "./images/react.svg"
+		},
+		"_reasonml": {
+			"iconPath": "./images/reasonml.svg"
+		},
+		"_rescript": {
+			"iconPath": "./images/rescript.svg"
+		},
+		"_rollup": {
+			"iconPath": "./images/rollup.svg"
+		},
+		"_ruby": {
+			"iconPath": "./images/ruby.svg"
+		},
+		"_rust": {
+			"iconPath": "./images/rust.svg"
+		},
+		"_salesforce": {
+			"iconPath": "./images/salesforce.svg"
+		},
+		"_sass": {
+			"iconPath": "./images/sass.svg"
+		},
+		"_sbt": {
+			"iconPath": "./images/sbt.svg"
+		},
+		"_scala": {
+			"iconPath": "./images/scala.svg"
+		},
+		"_search": {
+			"iconPath": "./images/search.svg"
+		},
+		"_settings": {
+			"iconPath": "./images/settings.svg"
+		},
+		"_shell": {
+			"iconPath": "./images/shell.svg"
+		},
+		"_slim": {
+			"iconPath": "./images/slim.svg"
+		},
+		"_smarty": {
+			"iconPath": "./images/smarty.svg"
+		},
+		"_spring": {
+			"iconPath": "./images/spring.svg"
+		},
+		"_stylelint": {
+			"iconPath": "./images/stylelint.svg"
+		},
+		"_stylus": {
+			"iconPath": "./images/stylus.svg"
+		},
+		"_sublime": {
+			"iconPath": "./images/sublime.svg"
+		},
+		"_svelte": {
+			"iconPath": "./images/svelte.svg"
+		},
+		"_svg": {
+			"iconPath": "./images/svg.svg"
+		},
+		"_swift": {
+			"iconPath": "./images/swift.svg"
+		},
+		"_terraform": {
+			"iconPath": "./images/terraform.svg"
+		},
+		"_tex": {
+			"iconPath": "./images/tex.svg"
+		},
+		"_time_cop": {
+			"iconPath": "./images/time_cop.svg"
+		},
+		"_todo": {
+			"iconPath": "./images/todo.svg"
+		},
+		"_tsconfig": {
+			"iconPath": "./images/tsconfig.svg"
+		},
+		"_twig": {
+			"iconPath": "./images/twig.svg"
+		},
+		"_typescript": {
+			"iconPath": "./images/typescript.svg"
+		},
+		"_vala": {
+			"iconPath": "./images/vala.svg"
+		},
+		"_video": {
+			"iconPath": "./images/video.svg"
+		},
+		"_vue": {
+			"iconPath": "./images/vue.svg"
+		},
+		"_wasm": {
+			"iconPath": "./images/wasm.svg"
+		},
+		"_wat": {
+			"iconPath": "./images/wat.svg"
+		},
+		"_webpack": {
+			"iconPath": "./images/webpack.svg"
+		},
+		"_wgt": {
+			"iconPath": "./images/wgt.svg"
+		},
+		"_windows": {
+			"iconPath": "./images/windows.svg"
+		},
+		"_word": {
+			"iconPath": "./images/word.svg"
+		},
+		"_xls": {
+			"iconPath": "./images/xls.svg"
+		},
+		"_xml": {
+			"iconPath": "./images/xml.svg"
+		},
+		"_yarn": {
+			"iconPath": "./images/yarn.svg"
+		},
+		"_yml": {
+			"iconPath": "./images/yml.svg"
+		},
+		"_zig": {
+			"iconPath": "./images/zig.svg"
+		},
+		"_zip": {
+			"iconPath": "./images/zip.svg"
+		}
+	},
+	"file": "_file",
+	"folder": "_folder",
+	"folderExpanded": "_folderOpen",
+	"fileExtensions": {
+		"3dm": "_svg",
+		"3ds": "_svg",
+		"ad": "_argdown",
+		"ai": "_illustrator",
+		"apex": "_salesforce",
+		"argdown": "_argdown",
+		"article": "_go_3",
+		"asax": "_html",
+		"ascx": "_html",
+		"asm": "_asm",
+		"astro": "_html",
+		"aspx": "_html",
+		"avi": "_video",
+		"avif": "_image",
+		"babelrc": "_babel",
+		"babelrc.cjs": "_babel",
+		"babelrc.js": "_babel",
+		"bazel": "_bazel",
+		"bazelignore": "_bazel",
+		"bazelrc": "_bazel",
+		"bazelversion": "_bazel",
+		"bicep": "_bicep",
+		"bowerrc": "_bower",
+		"bsl": "_bsl",
+		"build": "_bazel",
+		"bzl": "_bazel",
+		"cake": "_cake",
+		"cer": "_lock",
+		"cert": "_lock",
+		"cfc": "_coldfusion",
+		"cfm": "_coldfusion",
+		"cginc": "_cu",
+		"cjs.map": "_javascript",
+		"cjsx": "_react",
+		"class": "_java",
+		"classpath": "_java",
+		"cls": "_salesforce",
+		"cmx": "_ocaml",
+		"cmxa": "_ocaml",
+		"code-workspace": "_project",
+		"codeclimate.yml": "_code_climate",
+		"coffee.erb": "_coffee_erb",
+		"component": "_html",
+		"compute": "_cu",
+		"config": "_config",
+		"cr": "_crystal",
+		"crt": "_lock",
+		"cson": "_json",
+		"csproj": "_project",
+		"css": "_css",
+		"css.map": "_css",
+		"csv": "_csv",
+		"ctp": "_cakephp",
+		"cts": "_typescript",
+		"cuh": "_cu",
+		"d": "_d",
+		"d.ts": "_typescript",
+		"dae": "_svg",
+		"direnv": "_config",
+		"doc": "_word",
+		"dockerignore": "_docker",
+		"docx": "_word",
+		"ds_store": "_ignored",
+		"dtx": "_tex",
+		"ecr": "_crystal_embedded",
+		"edn": "_clojure",
+		"ejs": "_ejs",
+		"elm": "_elm",
+		"eot": "_font",
+		"epp": "_puppet",
+		"erb": "_htmlerb",
+		"erb.html": "_htmlerb",
+		"es": "_javascript",
+		"es5": "_javascript",
+		"es7": "_javascript",
+		"eslintignore": "_eslint",
+		"eslintrc": "_eslint",
+		"eslintrc.cjs": "_eslint",
+		"eslintrc.js": "_eslint",
+		"eslintrc.json": "_eslint",
+		"eslintrc.yaml": "_eslint",
+		"eslintrc.yml": "_eslint",
+		"ex": "_elixir",
+		"exs": "_elixir_script",
+		"firebaserc": "_firebase",
+		"flac": "_audio",
+		"frame": "_frame",
+		"fx": "_cu",
+		"fxh": "_cu",
+		"fsproj": "_project",
+		"gd": "_godot",
+		"gif": "_image",
+		"gleam": "_elixir",
+		"gitattributes": "_git",
+		"gitconfig": "_git",
+		"github-issues": "_github",
+		"gitkeep": "_git",
+		"gitlab-ci.yml": "_gitlab",
+		"gitmodules": "_git",
+		"godot": "_godot",
+		"gql": "_graphql",
+		"gradle": "_gradle",
+		"graphql": "_graphql",
+		"graphqls": "_graphql",
+		"gsp": "_grails",
+		"h": "_c",
+		"h++": "_cpp",
+		"hack": "_hacklang",
+		"haml": "_haml",
+		"happenings": "_happenings",
+		"hh": "_cpp",
+		"hpp": "_cpp",
+		"hs": "_haskell",
+		"htaccess": "_config",
+		"html.erb": "_htmlerb",
+		"hlsl": "_cu",
+		"hlsli": "_cu",
+		"hu": "_cu",
+		"hx": "_haxe",
+		"hxml": "_haxe",
+		"hxp": "_haxe",
+		"hxs": "_haxe",
+		"hxx": "_cpp",
+		"ico": "_favicon",
+		"ins": "_tex",
+		"ipynb": "_notebook",
+		"jade": "_jade",
+		"jar": "_zip",
+		"jinja": "_jinja",
+		"jinja2": "_jinja",
+		"jpeg": "_image",
+		"jpg": "_image",
+		"js": "_javascript",
+		"js.erb": "_jserb",
+		"js.map": "_javascript",
+		"jscsrc": "_javascript",
+		"jshintrc": "_javascript",
+		"key": "_lock",
+		"kt": "_kotlin",
+		"kts": "_kotlin",
+		"lhs": "_haskell",
+		"less": "_less",
+		"liquid": "_liquid",
+		"litcoffee": "_coffee",
+		"ls": "_livescript",
+		"master": "_html",
+		"mdo": "_mdo",
+		"mjs.map": "_javascript",
+		"ml": "_ocaml",
+		"mli": "_ocaml",
+		"mdx": "_markdown",
+		"mojo": "_python",
+		"mov": "_video",
+		"mp3": "_audio",
+		"mp4": "_video",
+		"mpg": "_video",
+		"mts": "_typescript",
+		"mustache": "_mustache",
+		"nj": "_nunjucks",
+		"njk": "_nunjucks",
+		"njs": "_nunjucks",
+		"nlm": "_nlm",
+		"nqp": "_perl",
+		"npm-debug.log": "_npm",
+		"npmignore": "_npm",
+		"npmrc": "_npm",
+		"nunj": "_nunjucks",
+		"nunjs": "_nunjucks",
+		"nunjucks": "_nunjucks",
+		"obj": "_svg",
+		"odata": "_odata",
+		"ogg": "_audio",
+		"ogv": "_video",
+		"otf": "_font",
+		"pddl": "_pddl",
+		"pdf": "_pdf",
+		"pem": "_lock",
+		"php.inc": "_php",
+		"pipeline": "_pipeline",
+		"plan": "_plan",
+		"png": "_image",
+		"pp": "_puppet",
+		"prisma": "_prisma",
+		"pro": "_prolog",
+		"p6": "_perl",
+		"pl6": "_perl",
+		"pm6": "_perl",
+		"psd": "_photoshop",
+		"purs": "_purescript",
+		"pxm": "_image",
+		"r": "_r",
+		"raku": "_perl",
+		"rakudoc": "_perl",
+		"rakumod": "_perl",
+		"rakutest": "_perl",
+		"re": "_reasonml",
+		"res": "_rescript",
+		"resi": "_rescript",
+		"rmd": "_r",
+		"s": "_asm",
+		"sass": "_sass",
+		"sbt": "_sbt",
+		"scala": "_scala",
+		"shader": "_cu",
+		"slang": "_crystal_embedded",
+		"slide": "_go_3",
+		"slim": "_slim",
+		"sln": "_project",
+		"slnx": "_project",
+		"slugignore": "_config",
+		"smarty.tpl": "_smarty",
+		"sol": "_ethereum",
+		"soql": "_db",
+		"spec.cjs": "_javascript",
+		"spec.js": "_javascript",
+		"spec.jsx": "_react",
+		"spec.mjs": "_javascript",
+		"spec.ts": "_typescript",
+		"spec.tsx": "_react",
+		"springbeans": "_spring",
+		"sss": "_css",
+		"stache": "_mustache",
+		"static": "_config",
+		"stl": "_svg",
+		"styl": "_stylus",
+		"stylelintignore": "_stylelint",
+		"stylelintrc": "_stylelint",
+		"stylelintrc.js": "_stylelint",
+		"stylelintrc.json": "_stylelint",
+		"stylelintrc.yaml": "_stylelint",
+		"stylelintrc.yml": "_stylelint",
+		"sublime-project": "_sublime",
+		"sublime-workspace": "_sublime",
+		"svelte": "_svelte",
+		"svg": "_svg",
+		"svgx": "_image",
+		"test.cjs": "_javascript",
+		"test.js": "_javascript",
+		"test.jsx": "_react",
+		"test.mjs": "_javascript",
+		"test.ts": "_typescript",
+		"test.tsx": "_react",
+		"tf": "_terraform",
+		"tf.json": "_terraform",
+		"tfvars": "_terraform",
+		"tfvars.json": "_terraform",
+		"tiff": "_image",
+		"tmp": "_time_cop",
+		"toml": "_config",
+		"tpl": "_smarty",
+		"tres": "_godot",
+		"typ": "_tex",
+		"ts": "_typescript",
+		"tscn": "_godot",
+		"tsx": "_typescript",
+		"ttf": "_font",
+		"twig": "_twig",
+		"vala": "_vala",
+		"vapi": "_vala",
+		"bas": "_project",
+		"brs": "_project",
+		"vb": "_project",
+		"vbproj": "_project",
+		"vba": "_project",
+		"vbs": "_project",
+		"vcxproj": "_project",
+		"vue": "_vue",
+		"wasm": "_wasm",
+		"wat": "_wat",
+		"wav": "_audio",
+		"webm": "_video",
+		"webp": "_image",
+		"wgt": "_wgt",
+		"wgsl": "_cu",
+		"woff": "_font",
+		"woff2": "_font",
+		"workspace": "_bazel",
+		"vsh": "_cu",
+		"psh": "_cu",
+		"xcodeproj": "_project",
+		"xls": "_xls",
+		"xlsx": "_xls",
+		"zig": "_zig",
+		"zip": "_zip"
+	},
+	"fileNames": {
+		".dockerignore": "_gitignore",
+		".ds_store": "_apple",
+		".editorconfig": "_editorconfig",
+		".eslintignore": "_gitignore",
+		".git-blame-ignore-revs": "_gitignore",
+		".gitignore": "_gitignore",
+		".npmignore": "_npmignored",
+		".prettierignore": "_gitignore",
+		".stylelintignore": "_gitignore",
+		"babel.config.cjs": "_babel",
+		"babel.config.js": "_babel",
+		"babel.config.json": "_babel",
+		"bower.json": "_bower",
+		"build": "_bazel",
+		"build.bazel": "_bazel",
+		"changelog": "_time_cop",
+		"changelog.md": "_time_cop",
+		"changelog.txt": "_time_cop",
+		"changes": "_time_cop",
+		"changes.md": "_time_cop",
+		"changes.txt": "_time_cop",
+		"cmakelists.txt": "_makefile",
+		"compiling": "_license",
+		"compiling.md": "_license",
+		"compiling.txt": "_license",
+		"config.ru": "_rails",
+		"contributing": "_license",
+		"contributing.md": "_license",
+		"contributing.txt": "_license",
+		"copying": "_license",
+		"copying.md": "_license",
+		"copying.txt": "_license",
+		"docker-healthcheck": "_docker",
+		"eslint.config.js": "_eslint",
+		"firebase.json": "_firebase",
+		"geckodriver": "_firefox",
+		"gemfile": "_rails",
+		"gruntfile.babel.js": "_grunt",
+		"gruntfile.coffee": "_grunt",
+		"gruntfile.js": "_grunt",
+		"gulpfile": "_gulp",
+		"gulpfile.js": "_gulp",
+		"ionic.config.json": "_ionic",
+		"ionic.project": "_ionic",
+		"jenkinsfile": "_jenkins",
+		"karma.conf.cjs": "_karma",
+		"karma.conf.coffee": "_karma",
+		"karma.conf.js": "_karma",
+		"karma.conf.mjs": "_karma",
+		"licence": "_license",
+		"licence.md": "_license",
+		"licence.txt": "_license",
+		"license": "_license",
+		"license.md": "_license",
+		"license.txt": "_license",
+		"mime.types": "_config",
+		"mix": "_hex",
+		"mvnw": "_maven",
+		"npm-debug.log": "_npmignored",
+		"omakefile": "_makefile",
+		"platformio.ini": "_platformio",
+		"pom.xml": "_maven",
+		"procfile": "_heroku",
+		"qmakefile": "_makefile",
+		"rakefile": "_rails",
+		"readme": "_info",
+		"readme.md": "_info",
+		"readme.txt": "_info",
+		"rollup.config.js": "_rollup",
+		"sass-lint.yml": "_sass",
+		"settings.json": "_settings",
+		"stylelint.config.cjs": "_stylelint",
+		"stylelint.config.js": "_stylelint",
+		"stylelint.config.mjs": "_stylelint",
+		"swagger.json": "_json",
+		"swagger.yaml": "_json",
+		"swagger.yml": "_json",
+		"todo": "_todo",
+		"todo.md": "_todo",
+		"todo.txt": "_todo",
+		"tsconfig.json": "_tsconfig",
+		"version": "_time_cop",
+		"version.md": "_time_cop",
+		"version.txt": "_time_cop",
+		"webpack.common.cjs": "_webpack",
+		"webpack.common.js": "_webpack",
+		"webpack.common.mjs": "_webpack",
+		"webpack.common.ts": "_webpack",
+		"webpack.config.build.cjs": "_webpack",
+		"webpack.config.build.js": "_webpack",
+		"webpack.config.build.mjs": "_webpack",
+		"webpack.config.build.ts": "_webpack",
+		"webpack.config.cjs": "_webpack",
+		"webpack.config.js": "_webpack",
+		"webpack.config.mjs": "_webpack",
+		"webpack.config.ts": "_webpack",
+		"webpack.dev.cjs": "_webpack",
+		"webpack.dev.js": "_webpack",
+		"webpack.dev.mjs": "_webpack",
+		"webpack.dev.ts": "_webpack",
+		"webpack.prod.cjs": "_webpack",
+		"webpack.prod.js": "_webpack",
+		"webpack.prod.mjs": "_webpack",
+		"webpack.prod.ts": "_webpack",
+		"workspace": "_bazel",
+		"workspace.bazel": "_bazel",
+		"yarn.clean": "_yarn",
+		"yarn.lock": "_yarn"
+	},
+	"languageIds": {
+		"argdown": "_argdown",
+		"astro": "_html",
+		"bat": "_windows",
+		"bicep": "_bicep",
+		"blade": "_php",
+		"c": "_c",
+		"chatagent": "_markdown",
+		"clojure": "_clojure",
+		"coffeescript": "_coffee",
+		"cpp": "_cpp",
+		"csharp": "_c_sharp",
+		"css": "_css",
+		"cuda-cpp": "_cu",
+		"dart": "_dart",
+		"django-html": "_html",
+		"dockercompose": "_docker",
+		"dockerfile": "_docker",
+		"dotenv": "_config",
+		"elixir": "_elixir",
+		"elm": "_elm",
+		"erb": "_htmlerb",
+		"fsharp": "_fsharp",
+		"git-commit": "_git",
+		"github-issues": "_github",
+		"go": "_go2",
+		"godot": "_godot",
+		"gradle": "_gradle",
+		"groovy": "_grails",
+		"haml": "_haml",
+		"handlebars": "_mustache",
+		"haskell": "_haskell",
+		"haxe": "_haxe",
+		"hlsl": "_cu",
+		"html": "_html",
+		"ignore": "_gitignore",
+		"instructions": "_markdown",
+		"jade": "_pug",
+		"java": "_java",
+		"javascript": "_javascript",
+		"javascriptreact": "_react",
+		"jinja": "_jinja",
+		"json": "_json",
+		"jsonc": "_json",
+		"jsonl": "_json",
+		"julia": "_julia",
+		"kotlin": "_kotlin",
+		"latex": "_tex",
+		"less": "_less",
+		"lua": "_lua",
+		"makefile": "_makefile",
+		"markdown": "_markdown",
+		"mdx": "_markdown",
+		"mojo": "_python",
+		"mustache": "_mustache",
+		"nunjucks": "_nunjucks",
+		"objective-c": "_c",
+		"objective-cpp": "_cpp",
+		"ocaml": "_ocaml",
+		"perl": "_perl",
+		"php": "_php",
+		"postcss": "_css",
+		"powershell": "_powershell",
+		"prompt": "_markdown",
+		"properties": "_config",
+		"python": "_python",
+		"raku": "_perl",
+		"r": "_r",
+		"razor": "_html",
+		"rescript": "_rescript",
+		"ruby": "_ruby",
+		"rust": "_rust",
+		"sass": "_sass",
+		"scss": "_sass",
+		"search-result": "_search",
+		"shellscript": "_shell",
+		"skill": "_markdown",
+		"sql": "_db",
+		"stylus": "_stylus",
+		"swift": "_swift",
+		"terraform": "_terraform",
+		"tex": "_tex",
+		"todo": "_todo",
+		"typst": "_tex",
+		"typescript": "_typescript",
+		"typescriptreact": "_typescript",
+		"vala": "_vala",
+		"vue": "_vue",
+		"vb": "_project",
+		"shaderlab": "_cu",
+		"wgsl": "_cu",
+		"gleam": "_elixir",
+		"xml": "_xml",
+		"yaml": "_yml"
+	},
+	"folderNames": {
+		".git": "_git_folder"
+	},
+	"folderNamesExpanded": {
+		".git": "_git_folder"
+	},
+	"rootFolderNames": {},
+	"rootFolderNamesExpanded": {},
+	"light": {},
+	"highContrast": {},
+	"hidesExplorerArrows": false,
+	"showLanguageModeIcons": false,
+	"usesCurrentColor": true
+}

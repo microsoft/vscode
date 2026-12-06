@@ -10,7 +10,7 @@ import { Part } from '../../../browser/part.js';
 import { IDimension } from '../../../../base/browser/dom.js';
 import { Direction, IViewSize } from '../../../../base/browser/ui/grid/grid.js';
 import { isMacintosh, isNative, isWeb } from '../../../../base/common/platform.js';
-import { isAuxiliaryWindow } from '../../../../base/browser/window.js';
+import { isAuxiliaryWindow, mainWindow } from '../../../../base/browser/window.js';
 import { CustomTitleBarVisibility, TitleBarSetting, getMenuBarVisibility, hasCustomTitlebar, hasNativeMenu, hasNativeTitlebar } from '../../../../platform/window/common/window.js';
 import { isFullscreen, isWCOEnabled } from '../../../../base/browser/browser.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -26,6 +26,8 @@ export const enum Parts {
 	PANEL_PART = 'workbench.parts.panel',
 	AUXILIARYBAR_PART = 'workbench.parts.auxiliarybar',
 	SESSIONS_PART = 'workbench.parts.sessions',
+	CUSTOM_VIEW_GRID_PART = 'workbench.parts.customViewGrid',
+	CHAT_PART = 'workbench.parts.chat',
 	EDITOR_PART = 'workbench.parts.editor',
 	STATUSBAR_PART = 'workbench.parts.statusbar'
 }
@@ -50,23 +52,76 @@ export const enum LayoutSettings {
 	COMMAND_CENTER = 'window.commandCenter',
 	LAYOUT_ACTIONS = 'workbench.layoutControl.enabled',
 	SHADOWS = 'workbench.shadows',
-	MODERN_UI = 'workbench.experimental.modernUI'
+	MODERN_UI = 'workbench.experimental.modernUI',
+	MODERN_UI_DENSITY = 'window.density.layout',
+	MODERN_UI_FROSTED_GLASS = 'workbench.modernUIFrostedGlass',
+	MODERN_UI_FROSTED_GLASS_OPACITY = 'workbench.modernUIFrostedGlassOpacity',
+	MODERN_UI_EDITOR_TAB_STYLE = 'workbench.experimental.modernUIEditorTabStyle',
+	MODERN_UI_UPPERCASE_VIEW_HEADERS = 'workbench.experimental.modernUIUppercaseViewHeaders'
+}
+
+export const enum ModernUIFrostedGlassOpacity {
+	Minimum = 50,
+	Maximum = 100,
+	Default = 80
+}
+
+export const enum ModernUIEditorTabStyle {
+	Connected = 'connected',
+	Pill = 'pill'
+}
+
+export const enum ModernUIDensity {
+	Default = 'default',
+	Compact = 'compact'
+}
+
+/** Default panel gutter, retained at exterior edges. Inter-panel spacing is resolved separately. */
+export const FLOATING_PANEL_MARGIN = 4;
+
+/**
+ * Compact Modern UI density removes the gaps between cards.
+ */
+export const COMPACT_FLOATING_PANEL_MARGIN = 0;
+
+/**
+ * Compact Modern UI density connects the card cluster directly to the window chrome.
+ */
+export const COMPACT_FLOATING_PANEL_OUTER_MARGIN = 0;
+/** The trailing card margin; the following card supplies the resolved inter-panel gap. */
+export const FLOATING_PANEL_INNER_MARGIN = 0;
+
+export function getFloatingPanelMargin(layoutService: IWorkbenchLayoutService): number {
+	return layoutService.isModernUICompact() ? COMPACT_FLOATING_PANEL_MARGIN : layoutService.getPanelSpacing();
 }
 
 /**
- * The margin (in pixels) reserved on each side of a part when the Modern UI Update
- * experiment (`LayoutSettings.MODERN_UI`) is enabled. Parts grow or shrink their
- * content by this amount to leave room for the margin/border applied in CSS
- * (`src/vs/workbench/browser/media/floatingPanels.css`, `.floating-panels`).
- * Keep in sync with the `--vscode-spacing-size60` (6px) token used there.
+ * The density-specific perimeter gutter (in pixels) on an edge facing window chrome. Keep in sync with
+ * `--modern-ui-floating-card-outer-margin` in `floatingPanels.css`.
  */
-export const FLOATING_PANEL_MARGIN = 6;
+export function getFloatingPanelOuterMargin(layoutService: IWorkbenchLayoutService): number {
+	return layoutService.isModernUICompact() ? COMPACT_FLOATING_PANEL_OUTER_MARGIN : FLOATING_PANEL_MARGIN;
+}
 
 export const enum ActivityBarPosition {
 	DEFAULT = 'default',
 	TOP = 'top',
 	BOTTOM = 'bottom',
 	HIDDEN = 'hidden'
+}
+
+/**
+ * Whether the compact menu is owned by the title bar rather than the activity bar.
+ * This is the case when the activity bar is at the top or bottom, because the activity
+ * bar then lives in the side bar and disappears with the side bar, and when the activity
+ * bar is hidden. The title bar only owns the menu while the custom title bar is shown in
+ * the main window; otherwise the activity bar keeps it so that the menu remains reachable.
+ */
+export function isCompactMenuInTitlebar(configurationService: IConfigurationService): boolean {
+	const activityBarLocation = configurationService.getValue<ActivityBarPosition>(LayoutSettings.ACTIVITY_BAR_LOCATION);
+	return getMenuBarVisibility(configurationService) === 'compact'
+		&& (activityBarLocation === ActivityBarPosition.TOP || activityBarLocation === ActivityBarPosition.BOTTOM || activityBarLocation === ActivityBarPosition.HIDDEN)
+		&& shouldShowCustomTitleBar(configurationService, mainWindow);
 }
 
 export const enum EditorTabsMode {
@@ -100,6 +155,18 @@ export const enum PartOpensMaximizedOptions {
 
 export type PanelAlignment = 'left' | 'center' | 'right' | 'justify';
 
+/**
+ * The arrangement of the primary side bar, the panel and the secondary side bar of the main window.
+ * The size of a part is its size when it shows and is not maximized: the width of a side bar, the
+ * height of a panel at the top or bottom and the width of a panel on the left or right. The view
+ * container of a part is the one that it shows, or that it showed last while it is hidden.
+ */
+export interface IPartsLayoutState {
+	readonly sideBar: { readonly visible: boolean; readonly size: number; readonly viewContainerId?: string };
+	readonly panel: { readonly visible: boolean; readonly size: number; readonly position: Position; readonly maximized: boolean; readonly viewContainerId?: string };
+	readonly auxiliaryBar: { readonly visible: boolean; readonly size: number; readonly maximized: boolean; readonly viewContainerId?: string };
+}
+
 export function positionToString(position: Position): string {
 	switch (position) {
 		case Position.LEFT: return 'left';
@@ -111,22 +178,29 @@ export function positionToString(position: Position): string {
 }
 
 /**
- * Determines which window edge (left/right) is owned by the outermost floating card
- * when the Modern UI Update experiment is enabled, and which {@link Parts} owns it.
- * The owning part receives a doubled outer gutter so its contents do not hug the
- * window edge. Returns `undefined` for an edge when no floating card owns it (for
- * example the activity bar sits flush against that edge) or when the experiment is
- * disabled.
+ * Whether the floating cards sit against the top window edge and take the density-specific
+ * outer gutter. Both grid rows above the middle section (title bar and banner) must be hidden.
+ */
+export function isFloatingTopEdgeExposed(layoutService: IWorkbenchLayoutService, targetWindow: Window): boolean {
+	return !layoutService.isVisible(Parts.TITLEBAR_PART, targetWindow) && !layoutService.isVisible(Parts.BANNER_PART);
+}
+
+/**
+ * Determines which horizontal edge of the floating-card cluster is owned by its outermost
+ * card when the Modern UI Update experiment is enabled, and which {@link Parts} owns it.
+ * The owning part receives the density-specific outer gutter. Compact density includes the
+ * default-position Activity Bar in the connected card cluster.
  *
  * The horizontal order of the parts is reconstructed from the same inputs the grid
  * layout uses (mirrors `Layout.adjustPartPositions` in `src/vs/workbench/browser/layout.ts`): the activity bar and primary side bar sit
- * on `getSideBarPosition()`, the secondary side bar on the opposite side, and a
- * vertical (left/right) panel sits immediately next to the editor on its placement
- * side. The outermost *visible* part on each edge wins; the activity bar is not a
- * floating card, so it yields no owner.
+ * on `getSideBarPosition()`, the secondary side bar on the opposite side, the editor in
+ * the middle, and a vertical (left/right) panel immediately next to the editor on its
+ * placement side. The outermost *visible* part on each edge wins; a visible Activity Bar is the
+ * outermost card of the side bar cluster. A hidden editor is skipped, so a maximized side bar
+ * (which spans the full content width) is correctly detected as the owner on both edges.
  *
  * Consumed by `AbstractPaneCompositePart` (side bars and panel) and `EditorPart`
- * (main editor) so the doubled-gutter decision stays in sync between them.
+ * (main editor) so the outer-gutter decision stays in sync between them.
  */
 export function getFloatingOuterEdgeOwners(layoutService: IWorkbenchLayoutService): { left: Parts | undefined; right: Parts | undefined } {
 	if (!layoutService.isFloatingPanelsEnabled()) {
@@ -142,37 +216,59 @@ export function getFloatingOuterEdgeOwners(layoutService: IWorkbenchLayoutServic
 	const panelInLeftSequence = verticalPanelVisible && panelPosition === Position.LEFT;
 	const panelInRightSequence = verticalPanelVisible && panelPosition === Position.RIGHT;
 
-	// Parts that can sit at each window edge outside the editor, ordered outermost ->
-	// innermost. The editor is the innermost terminal owner (handled in the resolver).
-	const sideBarSideParts: SINGLE_WINDOW_PARTS[] = [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART];
-	const auxSideParts: SINGLE_WINDOW_PARTS[] = [Parts.AUXILIARYBAR_PART];
-	const panelParts: SINGLE_WINDOW_PARTS[] = [Parts.PANEL_PART];
-	const leftOuterParts: SINGLE_WINDOW_PARTS[] = [...(sideBarLeft ? sideBarSideParts : auxSideParts), ...(panelInLeftSequence ? panelParts : [])];
-	const rightOuterParts: SINGLE_WINDOW_PARTS[] = [...(sideBarLeft ? auxSideParts : sideBarSideParts), ...(panelInRightSequence ? panelParts : [])];
+	// The full window order of the floatable parts, left -> right: the activity bar and
+	// primary side bar sit together on `getSideBarPosition()` (activity bar outermost), the
+	// secondary side bar on the opposite side, a vertical panel immediately beside the editor
+	// on its placement side, and the editor in the middle. Each edge is resolved by walking
+	// this order inward to the first *visible* card, so a hidden editor (e.g. a maximized side
+	// bar that spans the full content width) is skipped and the spanning card is detected on
+	// both edges.
+	// A chat part, where a window has one, sits immediately beside the editor on `getChatPartPosition()`, inside a
+	// vertical panel on that side.
+	const chatPartLeft = layoutService.getChatPartPosition() === Position.LEFT;
+	const sideBarGroup: Parts[] = [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART];
+	const panelGroup: Parts[] = [Parts.PANEL_PART];
+	const fullOrder: Parts[] = [
+		...(sideBarLeft ? sideBarGroup : [Parts.AUXILIARYBAR_PART]),
+		...(panelInLeftSequence ? panelGroup : []),
+		...(chatPartLeft ? [Parts.CHAT_PART] : []),
+		Parts.EDITOR_PART,
+		...(chatPartLeft ? [] : [Parts.CHAT_PART]),
+		...(panelInRightSequence ? panelGroup : []),
+		...(sideBarLeft ? [Parts.AUXILIARYBAR_PART] : [...sideBarGroup].reverse()) // activity bar is outermost on the right edge
+	];
 
 	return {
-		left: resolveFloatingOuterOwner(layoutService, leftOuterParts),
-		right: resolveFloatingOuterOwner(layoutService, rightOuterParts)
+		left: resolveFloatingOuterOwner(layoutService, fullOrder),
+		right: resolveFloatingOuterOwner(layoutService, [...fullOrder].reverse())
 	};
 }
 
-function resolveFloatingOuterOwner(layoutService: IWorkbenchLayoutService, outerParts: SINGLE_WINDOW_PARTS[]): Parts | undefined {
-	for (const part of outerParts) {
-		if (!layoutService.isVisible(part)) {
+/**
+ * Walks the given window order (outermost -> innermost) and returns the first visible card
+ * owning the cluster edge. A visible default-position Activity Bar is a cluster card in both
+ * densities: it is the outermost card of the side bar cluster and carries the outer gutter.
+ */
+function resolveFloatingOuterOwner(layoutService: IWorkbenchLayoutService, orderedParts: Parts[]): Parts | undefined {
+	for (const part of orderedParts) {
+		// The editor is the only multi-window part in this order; its main-window visibility
+		// is what matters for the main-window floating layout.
+		const visible = part === Parts.EDITOR_PART
+			? layoutService.isVisible(Parts.EDITOR_PART, mainWindow)
+			: layoutService.isVisible(part as SINGLE_WINDOW_PARTS);
+		if (!visible) {
 			continue;
 		}
 
-		// The activity bar hugs the window edge but is not a floating card.
-		return part === Parts.ACTIVITYBAR_PART ? undefined : part;
+		return part;
 	}
 
-	// Nothing else sits on this edge: the editor is the outermost (central) card.
-	return Parts.EDITOR_PART;
+	return undefined;
 }
 
 /**
- * The window edges on which the given part is the outermost floating card and should
- * therefore receive a doubled outer gutter. A part can own both edges at once (notably
+ * The horizontal cluster edges on which the given part is the outermost floating card and
+ * should therefore receive the density-specific outer gutter. A part can own both edges (notably
  * a horizontal bottom/top panel that spans the full width when the bars beside it are
  * hidden or not full-height). Convenience wrapper around {@link getFloatingOuterEdgeOwners}.
  */
@@ -192,8 +288,162 @@ export function getFloatingOuterGutterEdges(layoutService: IWorkbenchLayoutServi
 }
 
 /**
- * Whether a visible horizontal (bottom/top) panel reaches each window edge and should
- * therefore receive a doubled outer gutter so it aligns with the editor card above it.
+ * Horizontal margins (in pixels) a floating pane composite reserves, mirroring the
+ * margins in `floatingPanels.css`.
+ */
+export function getFloatingPaneCompositeHorizontalMargins(layoutService: IWorkbenchLayoutService, partId: Parts): { left: number; right: number } {
+	if (!layoutService.isFloatingPanelsEnabled()) {
+		return { left: 0, right: 0 };
+	}
+
+	const outerGutter = getFloatingOuterGutterEdges(layoutService, partId);
+	const margin = getFloatingPanelMargin(layoutService);
+	const outerMargin = getFloatingPanelOuterMargin(layoutService);
+
+	// The primary side bar meets the activity bar rail flush so the two read as one connected
+	// surface. Only a left-positioned side bar needs this explicitly; on the right the seam is
+	// the side bar's trailing edge, which already uses the inner margin.
+	const meetsActivityBarRail = partId === Parts.SIDEBAR_PART
+		&& layoutService.getSideBarPosition() === Position.LEFT
+		&& layoutService.isVisible(Parts.ACTIVITYBAR_PART);
+	const leading = meetsActivityBarRail ? FLOATING_PANEL_INNER_MARGIN : margin;
+
+	const panelMeetsRightActivityBar = partId === Parts.PANEL_PART
+		&& isHorizontal(layoutService.getPanelPosition())
+		&& layoutService.getSideBarPosition() === Position.RIGHT
+		&& layoutService.isVisible(Parts.ACTIVITYBAR_PART)
+		&& layoutService.isVisible(Parts.SIDEBAR_PART)
+		&& getFloatingSidebarSiblingToEditorStatus(layoutService).sideBar;
+	const trailing = panelMeetsRightActivityBar ? margin : FLOATING_PANEL_INNER_MARGIN;
+
+	return {
+		left: outerGutter.left ? outerMargin : leading,
+		right: outerGutter.right ? outerMargin : trailing,
+	};
+}
+
+/**
+ * Whether the primary sidebar and auxiliary bar are each in the same grid row as the
+ * editor (sibling to the editor) for a horizontal panel. A bar that is a sibling is not
+ * full-height; it sits above or below the panel row rather than spanning the full height.
+ * Mirrors the sideBarSiblingToEditor / auxiliaryBarSiblingToEditor formula used in
+ * adjustPartPositions() in layout.ts.
+ */
+export function getFloatingSidebarSiblingToEditorStatus(
+	layoutService: IWorkbenchLayoutService
+): { sideBar: boolean; auxBar: boolean } {
+	const alignment = layoutService.getPanelAlignment();
+	const sideBarOnLeft = layoutService.getSideBarPosition() === Position.LEFT;
+	return {
+		sideBar: !(alignment === 'center' || (sideBarOnLeft && alignment === 'right') || (!sideBarOnLeft && alignment === 'left')),
+		auxBar: !(alignment === 'center' || (!sideBarOnLeft && alignment === 'right') || (sideBarOnLeft && alignment === 'left')),
+	};
+}
+
+/**
+ * Vertical margins (in pixels) a floating pane composite (primary side bar, secondary side
+ * bar or panel) reserves, mirroring the margins in `floatingPanels.css`. Compact density
+ * uses the perimeter gutter whenever the edge faces window chrome rather than another card.
+ */
+export function getFloatingPaneCompositeVerticalMargins(
+	layoutService: IWorkbenchLayoutService,
+	partId: Parts,
+	targetWindow: Window
+): { top: number; bottom: number } {
+	if (!layoutService.isFloatingPanelsEnabled()) {
+		return { top: 0, bottom: 0 };
+	}
+
+	const outerEdges = getFloatingPaneCompositeVerticalOuterEdges(layoutService, partId, targetWindow);
+	const margin = getFloatingPanelMargin(layoutService);
+	const outerMargin = getFloatingPanelOuterMargin(layoutService);
+
+	return {
+		top: outerEdges.top
+			? isFloatingTopEdgeExposed(layoutService, targetWindow) ? outerMargin : FLOATING_PANEL_INNER_MARGIN
+			: margin,
+		bottom: outerEdges.bottom
+			? outerMargin
+			: FLOATING_PANEL_INNER_MARGIN
+	};
+}
+
+export function getFloatingPaneCompositeVerticalOuterEdges(
+	layoutService: IWorkbenchLayoutService,
+	partId: Parts,
+	targetWindow: Window
+): { top: boolean; bottom: boolean } {
+	if (!layoutService.isFloatingPanelsEnabled()) {
+		return { top: false, bottom: false };
+	}
+
+	const panelPosition = layoutService.getPanelPosition();
+	const panelVisible = layoutService.isVisible(Parts.PANEL_PART);
+	const isSideBar = partId === Parts.SIDEBAR_PART || partId === Parts.AUXILIARYBAR_PART;
+	const siblingStatus = getFloatingSidebarSiblingToEditorStatus(layoutService);
+	const isSiblingToEditor = partId === Parts.SIDEBAR_PART ? siblingStatus.sideBar : siblingStatus.auxBar;
+	const facesPanelAbove = panelVisible && panelPosition === Position.TOP && isSideBar && isSiblingToEditor;
+	const editorAreaOccupied = isFloatingEditorAreaOccupied(layoutService, targetWindow);
+	const facesEditorAbove = partId === Parts.PANEL_PART && panelPosition === Position.BOTTOM && editorAreaOccupied;
+	const facesEditorBelow = partId === Parts.PANEL_PART && panelPosition === Position.TOP && editorAreaOccupied;
+	const facesPanelBelow = panelVisible && panelPosition === Position.BOTTOM && isSideBar && isSiblingToEditor;
+
+	return {
+		top: !facesPanelAbove && !facesEditorAbove,
+		bottom: !facesEditorBelow && !facesPanelBelow,
+	};
+}
+
+/**
+ * Whether a card occupies the editor area: the editor, or the chat part filling the editor area hidden for it.
+ */
+function isFloatingEditorAreaOccupied(layoutService: IWorkbenchLayoutService, targetWindow: Window): boolean {
+	return layoutService.isVisible(Parts.EDITOR_PART, targetWindow)
+		|| (targetWindow === mainWindow && layoutService.isEditorHiddenByChat() && layoutService.isVisible(Parts.CHAT_PART));
+}
+
+/**
+ * Vertical margins (in pixels) the floating main editor reserves, mirroring the margins in
+ * `floatingPanels.css`. A panel above or below takes the place of the corresponding window edge.
+ */
+export function getFloatingEditorVerticalMargins(
+	layoutService: IWorkbenchLayoutService,
+	targetWindow: Window
+): { top: number; bottom: number } {
+	if (!layoutService.isFloatingPanelsEnabled()) {
+		return { top: 0, bottom: 0 };
+	}
+
+	const outerEdges = getFloatingEditorVerticalOuterEdges(layoutService);
+	const margin = getFloatingPanelMargin(layoutService);
+	const outerMargin = getFloatingPanelOuterMargin(layoutService);
+
+	return {
+		top: outerEdges.top
+			? isFloatingTopEdgeExposed(layoutService, targetWindow) ? outerMargin : FLOATING_PANEL_INNER_MARGIN
+			: margin,
+		bottom: outerEdges.bottom
+			? outerMargin
+			: FLOATING_PANEL_INNER_MARGIN
+	};
+}
+
+export function getFloatingEditorVerticalOuterEdges(layoutService: IWorkbenchLayoutService): { top: boolean; bottom: boolean } {
+	if (!layoutService.isFloatingPanelsEnabled()) {
+		return { top: false, bottom: false };
+	}
+
+	const panelVisible = layoutService.isVisible(Parts.PANEL_PART);
+	const panelPosition = layoutService.getPanelPosition();
+	return {
+		top: !(panelVisible && panelPosition === Position.TOP),
+		bottom: !(panelVisible && panelPosition === Position.BOTTOM),
+	};
+}
+
+/**
+ * Whether a visible horizontal (bottom/top) panel reaches each horizontal cluster edge and
+ * should therefore receive the density-specific outer gutter so it aligns with the editor above.
  * The panel spans underneath a bar that is not full-height, and reaches an edge whenever
  * the bar on that side is hidden or not full-height (and, on the side bar side, the
  * activity bar is absent). The full-height/sibling computation mirrors `Layout.adjustPartPositions`.
@@ -204,14 +454,10 @@ function getFloatingHorizontalPanelOuterEdges(layoutService: IWorkbenchLayoutSer
 	}
 
 	const sideBarLeft = layoutService.getSideBarPosition() === Position.LEFT;
-	const alignment = layoutService.getPanelAlignment();
+	const { sideBar: sideBarSiblingToEditor, auxBar: auxSiblingToEditor } = getFloatingSidebarSiblingToEditorStatus(layoutService);
 
-	// A bar that is a sibling of the editor is not full-height, so the panel spans
-	// underneath it to the window edge (panel is horizontal, so `isPanelVertical` is false).
-	const sideBarSiblingToEditor = !(alignment === 'center' || (sideBarLeft && alignment === 'right') || (!sideBarLeft && alignment === 'left'));
-	const auxSiblingToEditor = !(alignment === 'center' || (!sideBarLeft && alignment === 'right') || (sideBarLeft && alignment === 'left'));
-
-	const sideBarSideReached = !layoutService.isVisible(Parts.ACTIVITYBAR_PART) && (!layoutService.isVisible(Parts.SIDEBAR_PART) || sideBarSiblingToEditor);
+	const sideBarSideReached = !layoutService.isVisible(Parts.ACTIVITYBAR_PART)
+		&& (!layoutService.isVisible(Parts.SIDEBAR_PART) || sideBarSiblingToEditor);
 	const auxSideReached = !layoutService.isVisible(Parts.AUXILIARYBAR_PART) || auxSiblingToEditor;
 
 	return sideBarLeft
@@ -261,6 +507,7 @@ export function isMultiWindowPart(part: Parts): part is MULTI_WINDOW_PARTS {
 export interface IPartVisibilityChangeEvent {
 	readonly partId: string;
 	readonly visible: boolean;
+	readonly source?: 'resize';
 }
 
 export interface IWorkbenchLayoutService extends ILayoutService {
@@ -308,6 +555,12 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	readonly onDidChangeAuxiliaryBarMaximized: Event<void>;
 
 	/**
+	 * Emits when the auxiliary bar starts or stops hiding its Maximize action, as claimed by
+	 * {@link hideAuxiliaryBarMaximize}.
+	 */
+	readonly onDidChangeAuxiliaryBarMaximizeHidden: Event<boolean>;
+
+	/**
 	 * True if a default layout with default editors was applied at startup
 	 */
 	readonly openedDefaultEditors: boolean;
@@ -343,6 +596,14 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	isFloatingPanelsEnabled(): boolean;
 
 	/**
+	 * Returns whether Modern UI uses its compact density.
+	 */
+	isModernUICompact(): boolean;
+
+	/** Effective gap between panel areas, in pixels. Compact and phone layouts return zero. */
+	getPanelSpacing(): number;
+
+	/**
 	 * Focuses the part in the target window. If the part is not visible this is a noop.
 	 */
 	focusPart(part: SINGLE_WINDOW_PARTS): void;
@@ -368,6 +629,16 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	setPartHidden(hidden: boolean, part: Parts): void;
 
 	/**
+	 * Returns whether the layout surface that represents the secondary sidebar is visible.
+	 */
+	isSecondarySideBarVisible(): boolean;
+
+	/**
+	 * Toggles the layout surface that represents the secondary sidebar.
+	 */
+	toggleSecondarySideBar(): void;
+
+	/**
 	 * Maximizes the panel height if the panel is not already maximized.
 	 * Shrinks the panel to the default starting size if the panel is maximized.
 	 */
@@ -377,6 +648,29 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	 * Returns true if the panel is maximized.
 	 */
 	isPanelMaximized(): boolean;
+
+	/**
+	 * Emitted with whether the chat part is visible, when that changes. Hiding it with the editor area for a
+	 * maximized panel counts, and nothing is emitted while it stays as it is.
+	 */
+	readonly onDidChangeChatPartVisibility: Event<boolean>;
+
+	/**
+	 * Whether the window has a chat part, shown or not.
+	 */
+	hasChatPart(): boolean;
+
+	/**
+	 * Whether the editor area is hidden so that the chat part takes its space.
+	 */
+	isEditorHiddenByChat(): boolean;
+
+	/**
+	 * Hides the editor area so that the chat part takes its space, or shows it again.
+	 * Hiding requires a visible chat part. Opening an editor, hiding the chat part and
+	 * maximizing the panel show the editor area again.
+	 */
+	setEditorHiddenByChat(hidden: boolean): void;
 
 	/**
 	 * Maximizes the auxiliary sidebar by hiding the editor and panel areas.
@@ -397,6 +691,32 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	isAuxiliaryBarMaximized(): boolean;
 
 	/**
+	 * Claims that the auxiliary bar does not offer to maximize, for as long as the returned claim is not disposed.
+	 * Claims stack: the action stays hidden while any claim is held.
+	 */
+	hideAuxiliaryBarMaximize(): IDisposable;
+
+	/**
+	 * Returns true while any claim made with {@link hideAuxiliaryBarMaximize} is held.
+	 */
+	isAuxiliaryBarMaximizeHidden(): boolean;
+
+	/**
+	 * Returns the arrangement of the primary side bar, the panel and the secondary side bar of the main window,
+	 * or `undefined` where the layout of the window cannot apply one (see {@link applyPartsLayoutState}).
+	 * While the secondary side bar is maximized, the other parts are described as they show when it is restored.
+	 */
+	getPartsLayoutState(): IPartsLayoutState | undefined;
+
+	/**
+	 * Applies an arrangement of the primary side bar, the panel and the secondary side bar of the main window at once,
+	 * without passing through intermediate arrangements and without moving the focus to another part. A part that shows
+	 * opens the view container of the state, without focus, or the one that it showed last if the state has none or
+	 * its view container is not there. Does nothing where the layout of the window cannot apply an arrangement.
+	 */
+	applyPartsLayoutState(state: IPartsLayoutState): void;
+
+	/**
 	 * Returns true if the main window has a border.
 	 */
 	hasMainWindowBorder(): boolean;
@@ -410,6 +730,19 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	 * Gets the current side bar position. Note that the sidebar can be hidden too.
 	 */
 	getSideBarPosition(): Position;
+
+	/**
+	 * Docks the chat part beside the view with the given id: it sits immediately beside the editor, on the side of the
+	 * editor where that view's container is, and follows as the view or its container moves or the side bar or panel
+	 * position changes. A view in a panel at the top or bottom, an unknown view, or no anchor keep the chat part on the
+	 * primary side bar's side.
+	 */
+	setChatPartAnchor(anchor: { readonly viewId: string } | undefined): void;
+
+	/**
+	 * Gets the side of the editor the chat part is on, whether the window has a chat part or not.
+	 */
+	getChatPartPosition(): Position.LEFT | Position.RIGHT;
 
 	/**
 	 * Toggles the menu bar visibility.
@@ -445,6 +778,12 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	 * Toggles the workbench in and out of zen mode - parts get hidden and window goes fullscreen.
 	 */
 	toggleZenMode(): void;
+
+	/**
+	 * Returns whether the workbench is in zen mode. This is already the new state while
+	 * {@link onDidChangeZenMode} fires, unlike context keys that listeners of it update.
+	 */
+	isZenModeActive(): boolean;
 
 	/**
 	 * Returns whether the centered editor layout is active on the main editor part.
@@ -507,7 +846,7 @@ export function shouldShowCustomTitleBar(configurationService: IConfigurationSer
 		}
 	}
 
-	if (!isTitleBarEmpty(configurationService)) {
+	if (!isTitleBarEmpty(configurationService, window)) {
 		return true;
 	}
 
@@ -548,7 +887,7 @@ export function shouldShowCustomTitleBar(configurationService: IConfigurationSer
 	}
 }
 
-function isTitleBarEmpty(configurationService: IConfigurationService): boolean {
+function isTitleBarEmpty(configurationService: IConfigurationService, window: Window): boolean {
 
 	// with the command center enabled, we should always show
 	if (configurationService.getValue<boolean>(LayoutSettings.COMMAND_CENTER)) {
@@ -558,6 +897,11 @@ function isTitleBarEmpty(configurationService: IConfigurationService): boolean {
 	// with the activity bar on top, we should always show
 	const activityBarPosition = configurationService.getValue<ActivityBarPosition>(LayoutSettings.ACTIVITY_BAR_LOCATION);
 	if (activityBarPosition === ActivityBarPosition.TOP || activityBarPosition === ActivityBarPosition.BOTTOM) {
+		return false;
+	}
+
+	// with the activity bar hidden, the main window title bar hosts the compact menu, so we should always show
+	if (activityBarPosition === ActivityBarPosition.HIDDEN && !isAuxiliaryWindow(window) && getMenuBarVisibility(configurationService) === 'compact') {
 		return false;
 	}
 

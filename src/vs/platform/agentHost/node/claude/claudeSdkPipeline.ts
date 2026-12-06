@@ -7,30 +7,31 @@ import type { AgentInfo, McpServerStatus, PermissionMode, Query, SDKUserMessage,
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
+import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
 import { ILogService } from '../../../log/common/log.js';
 import { ClaudeRuntimeEffortLevel } from '../../common/claudeModelConfig.js';
-import { AgentSignal } from '../../common/agentService.js';
+import { AgentSignal, type IAgentChatOwnerRef } from '../../common/agent.js';
+import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { ISessionDatabase } from '../../common/sessionDataService.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { ClaudePromptQueue, IPendingSdkMessage } from './claudePromptQueue.js';
 import { ClaudeSdkMessageRouter } from './claudeSdkMessageRouter.js';
 import type { SubagentRegistry } from './claudeSubagentRegistry.js';
+import type { SessionClientToolsModel } from './clientTools/claudeSessionClientToolsModel.js';
 
 /**
- * Callback the agent supplies via {@link ClaudeSdkPipeline.attachRematerializer}
- * so the pipeline can rebuild its underlying {@link WarmQuery} /
- * {@link AbortController} on abort or crash recovery without depending on
- * the materializer service directly. The callback MUST start the SDK in
- * `resume` mode (i.e. pass `Options.resume = sessionId` instead of
- * `Options.sessionId`) and MUST NOT re-fire the agent's
- * `onDidMaterializeSession` event — that event is once-per-provisional
- * promotion (see `claudeAgent.ts` materialize path).
+ * Rebuilds the SDK subprocess without re-firing `onDidMaterializeChat`.
+ * Use resume mode only for an existing conversation, not a fresh chat rebuilt before its first send.
  */
 export interface IRematerializer {
-	(reason: 'restart' | 'recover'): Promise<{ readonly warm: WarmQuery; readonly abortController: AbortController }>;
+	rematerialize(reason: 'restart' | 'recover'): Promise<{ readonly warm: WarmQuery; readonly abortController: AbortController }>;
+}
+
+interface IInterruptFailure {
+	readonly error: unknown;
 }
 
 /**
@@ -68,6 +69,19 @@ export interface ISdkResolvedCustomizations {
 	readonly commands: readonly SlashCommand[];
 	readonly agents: readonly AgentInfo[];
 	readonly mcpServers: readonly McpServerStatus[];
+	/**
+	 * Native plugins the live session actually loaded, as reported by the
+	 * SDK `system/init` message. Used to filter the disk-discovered native
+	 * plugins post-materialize: a plugin declared in `enabledPlugins` but
+	 * absent here (bad path, manifest error, untrusted workspace) is hidden.
+	 *
+	 * `source` is the plugin id (`<plugin>@<marketplace>`) and is the
+	 * authoritative match key — the SDK's `path` is unreliable for
+	 * workspace-`local`-scoped plugins (it can report a non-cache path). The
+	 * SDK `.d.ts` types the element as `{ name, path }` but the runtime adds
+	 * `source`, so it is captured as optional.
+	 */
+	readonly plugins: readonly { readonly name: string; readonly path: string; readonly source?: string }[];
 }
 
 export class ClaudeSdkPipeline extends Disposable {
@@ -99,23 +113,93 @@ export class ClaudeSdkPipeline extends Disposable {
 			query.supportedAgents(),
 			query.mcpServerStatus(),
 		]);
-		return { commands, agents, mcpServers };
+		return { commands, agents, mcpServers, plugins: this._initPlugins };
+	}
+
+	/** Returns the original configured names of the live session's MCP servers. */
+	async getMcpServerNames(): Promise<readonly string[]> {
+		const query = await this._ensureQueryBound();
+		return (await query.mcpServerStatus()).map(server => server.name);
+	}
+
+	async startMcpServer(serverName: string): Promise<boolean> {
+		const query = await this._ensureQueryBound();
+		return this._applyMcpServerEnablement(query, serverName, true);
+	}
+
+	async stopMcpServer(serverName: string): Promise<boolean> {
+		const query = await this._ensureQueryBound();
+		return this._applyMcpServerEnablement(query, serverName, false);
+	}
+
+	async reconcileMcpServerEnablement(desired: ReadonlyMap<string, boolean>): Promise<boolean> {
+		const query = await this._ensureQueryBound();
+		const observed = new Map((await query.mcpServerStatus()).map(server => [server.name, server.status !== 'disabled']));
+		for (const [serverName, enabled] of desired) {
+			// `desired` is session-scoped state, so it can name servers this
+			// particular chat's query does not have (another chat that has not
+			// finished connecting its servers, or a chat created after the
+			// session state was published). Toggling one of those always fails
+			// with `Server not found: <name>` and would take the turn down with
+			// it, so only reconcile servers the live query actually reports.
+			const current = observed.get(serverName);
+			if (current === undefined || current === enabled) {
+				continue;
+			}
+			if (!await this._applyMcpServerEnablement(query, serverName, enabled)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private async _applyMcpServerEnablement(query: Query, serverName: string, enabled: boolean): Promise<boolean> {
+		if (!query.toggleMcpServer || (enabled && !query.reconnectMcpServer)) {
+			return false;
+		}
+		await query.toggleMcpServer(serverName, enabled);
+		if (enabled) {
+			await query.reconnectMcpServer!(serverName);
+		}
+		return true;
 	}
 
 	/**
-	 * Bind the SDK Query if the previous one has unwound (e.g. after a
-	 * terminal result message). Mirrors the lazy bind in {@link send}
-	 * so pre-flight helpers can call into the SDK without first having
-	 * to issue a user prompt.
+	 * Bind the SDK Query if needed, recovering a dead one first. Mirrors the
+	 * gate in {@link send}: if the pipeline is marked for rebind (after an
+	 * abort/crash the `_query` handle is retained for teardown but its stream
+	 * is dead), rebuild via the rematerializer so pre-flight helpers never
+	 * operate on a disposed stream. Then lazily bind if nothing is bound yet.
 	 */
 	private async _ensureQueryBound(): Promise<Query> {
+		if (this._needsRebind) {
+			await this._rebindQuery('recover');
+		}
 		if (!this._query) {
-			this._query = this._warm.query(this._queue.iterable);
+			this._bindWarmQuery();
 			await this._replayCurrentConfig();
 		}
-		return this._query;
+		return this._query!;
 	}
 
+	/**
+	 * Bind a fresh SDK stream off the current warm subprocess. The stream is
+	 * long-lived: it spans every turn until a rebind swaps the subprocess (the
+	 * prompt iterable parks between turns rather than ending), so {@link _query}
+	 * tracks the lifetime of {@link _warm} and is only swapped here.
+	 */
+	private _bindWarmQuery(): Query {
+		const query = this._warm.query(this._queue.iterable);
+		this._query = query;
+		return query;
+	}
+
+	/**
+	 * The SDK stream bound to the current {@link _warm} subprocess, or
+	 * `undefined` before the first bind. Health is tracked separately by
+	 * {@link _needsRebind}: a non-`undefined` `_query` with `_needsRebind`
+	 * set is a *dead* stream awaiting rebuild. Cleared only on dispose.
+	 */
 	private _query: Query | undefined;
 	private _warm: WarmQuery;
 	private _abortController: AbortController;
@@ -124,6 +208,14 @@ export class ClaudeSdkPipeline extends Disposable {
 
 	/** Flips to `true` on the first `system:init` SDK message. Drives `Options.resume` decisions for downstream phases. */
 	private _isResumed = false;
+
+	/**
+	 * Native plugins reported by the most recent `system:init` message.
+	 * Captured on *every* init (including resume) so the post-materialize
+	 * native-plugin filter always reflects the live set. `source` is the
+	 * plugin id and is the reliable match key (see {@link ISdkResolvedCustomizations}).
+	 */
+	private _initPlugins: readonly { readonly name: string; readonly path: string; readonly source?: string }[] = [];
 
 	/** Last model / effort / permission mode applied to the SDK via the runtime setters. Reset on rebind. */
 	private _appliedModel: string | undefined;
@@ -134,6 +226,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	private _currentModel: string | undefined;
 	private _currentEffort: ClaudeRuntimeEffortLevel | undefined;
 	private _currentPermissionMode: PermissionMode | undefined;
+	private _permissionModeWrite: { readonly query: Query; done: Promise<void> } | undefined;
 
 	private _rematerializer: IRematerializer | undefined;
 
@@ -160,31 +253,32 @@ export class ClaudeSdkPipeline extends Disposable {
 
 	constructor(
 		readonly sessionId: string,
-		readonly sessionUri: URI,
+		readonly chatChannelUri: URI,
+		owner: IAgentChatOwnerRef,
+		resource: URI,
 		warm: WarmQuery,
 		abortController: AbortController,
 		dbRef: IReference<ISessionDatabase>,
 		subagents: SubagentRegistry,
-		clientId: string | undefined = undefined,
+		clientTools: SessionClientToolsModel | undefined = undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
 		this._warm = warm;
 		this._abortController = abortController;
-		this._wireAbortHandler(abortController);
 		this._queue = this._register(instantiationService.createInstance(
 			ClaudePromptQueue,
 			sessionId,
-			() => this._abortController.signal,
-			(pendingId: string) => this._onDidProduceSignal.fire({
-				kind: 'steering_consumed',
-				session: this.sessionUri,
-				id: pendingId,
-			}),
+			abortController.signal,
 		));
+		this._register(this._queue.onDidYieldSteering(pendingId => this._onDidProduceSignal.fire({
+			kind: 'steering_consumed',
+			chat: this.chatChannelUri,
+			id: pendingId,
+		})));
 		this._router = this._register(instantiationService.createInstance(
-			ClaudeSdkMessageRouter, sessionUri, dbRef, subagents, clientId,
+			ClaudeSdkMessageRouter, chatChannelUri, owner, resource, dbRef, subagents, clientTools,
 		));
 		this._register(this._router.onDidProduceSignal(s => this._onDidProduceSignal.fire(s)));
 		// Dispose chain → abort → SDK cleanup. Reads the *current*
@@ -198,7 +292,43 @@ export class ClaudeSdkPipeline extends Disposable {
 
 	get isResumed(): boolean { return this._isResumed; }
 
-	get isAborted(): boolean { return this._abortController.signal.aborted; }
+	/** Keeps shutdown completion separate from the interruption error reported to the abort caller. */
+	private _abortOperation: {
+		readonly controller: AbortController;
+		readonly shutdown: Promise<IInterruptFailure | undefined>;
+		readonly result: Promise<void>;
+	} | undefined;
+
+	get isAborted(): boolean { return !!this._abortOperation || this._abortController.signal.aborted; }
+
+	/**
+	 * Whether a turn is currently in flight or queued. False between turns (the
+	 * warm query parks with a drained queue). Used by non-destructive idle
+	 * release to avoid tearing the pipeline down mid-turn.
+	 */
+	get hasActiveTurn(): boolean { return !this._queue.isEmpty; }
+
+	/**
+	 * Abort the live SDK subprocess and **await its actual exit**.
+	 *
+	 * `WarmQuery[Symbol.asyncDispose]()` calls the query's `close()`, which
+	 * *fires* the SDK cleanup but does not await it — so it returns while the
+	 * subprocess is still shutting down (and still re-flushing its transcript).
+	 * `Query.return()` awaits the same (memoized) cleanup, which in turn awaits
+	 * `transport.waitForExit()` — the OS process actually exiting after its
+	 * final transcript flush. Awaiting that is what lets a caller safely reuse
+	 * the `--session-id` (the CLI rejects a fresh spawn while `<id>.jsonl`
+	 * still exists, and the dying process would otherwise recreate it).
+	 */
+	async shutdownAndWait(): Promise<void> {
+		this._abortController.abort();
+		try {
+			await this._warm[Symbol.asyncDispose]();
+			await this._query?.return(undefined);
+		} catch (err) {
+			this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] shutdownAndWait: teardown failed`, err);
+		}
+	}
 
 	/**
 	 * Phase 10 \u2014 narrow public wrapper around the internal
@@ -210,17 +340,7 @@ export class ClaudeSdkPipeline extends Disposable {
 		return this._rebindQuery('restart');
 	}
 
-	/**
-	 * Phase 10 — update the workbench `clientId` that the stream mapper
-	 * stamps onto subsequent `ChatToolCallStart` events. Called by the
-	 * session whenever {@link SessionClientToolsModel} receives a new
-	 * clientId via `setClientTools`.
-	 */
-	setClientId(clientId: string | undefined): void {
-		this._router.setClientId(clientId);
-	}
-
-	/** Attach the rematerializer hook for abort / crash recovery. Optional — tests that exercise only the dispose path skip this. */
+	/** Attach the session's rebuild command for restart / crash recovery. */
 	attachRematerializer(rematerializer: IRematerializer): void {
 		this._rematerializer = rematerializer;
 	}
@@ -248,7 +368,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	 */
 	async setModel(model: string): Promise<void> {
 		this._currentModel = model;
-		if (this._query && model !== this._appliedModel) {
+		if (this._query && !this._needsRebind && model !== this._appliedModel) {
 			try {
 				await this._query.setModel(model);
 				this._appliedModel = model;
@@ -272,7 +392,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	 */
 	async setEffort(effort: ClaudeRuntimeEffortLevel | undefined): Promise<void> {
 		this._currentEffort = effort;
-		if (this._query && effort !== this._appliedEffort) {
+		if (this._query && !this._needsRebind && effort !== this._appliedEffort) {
 			try {
 				await this._query.applyFlagSettings({ effortLevel: effort ?? null });
 				this._appliedEffort = effort;
@@ -283,13 +403,34 @@ export class ClaudeSdkPipeline extends Disposable {
 	}
 
 	/**
+	 * Advance the *desired* model / effort for the NEXT rebind WITHOUT pushing
+	 * them to the live Query.
+	 *
+	 * A cross-transport provider switch is about to discard the running
+	 * subprocess (it is pinned to the old transport / credential), so
+	 * hot-swapping it via {@link setModel} / {@link setEffort} is pointless —
+	 * and would 400 on a model the old transport does not serve. But
+	 * {@link _currentModel} / {@link _currentEffort} must still move to the new
+	 * selection: after the rebuild, {@link _rebindQuery} resets the applied
+	 * cache and {@link _replayCurrentConfig} re-asserts `_currentModel` onto the
+	 * fresh Query. The rebuild resumes the transcript, which replays the
+	 * pre-switch `/model`; without advancing the buffer here that stale replay
+	 * would win and the rebuilt subprocess would silently run the old model on
+	 * the new transport (→ `model_not_supported`).
+	 */
+	bufferConfigForRebind(model: string, effort: ClaudeRuntimeEffortLevel | undefined): void {
+		this._currentModel = model;
+		this._currentEffort = effort;
+	}
+
+	/**
 	 * Queue a user prompt for the SDK. Resolves when the matching
 	 * `result` message arrives.
 	 *
 	 * If a previous turn aborted or crashed, this triggers a rebind via
 	 * the attached rematerializer before queueing.
 	 */
-	async send(prompt: SDKUserMessage, turnId: string): Promise<void> {
+	async send(prompt: SDKUserMessage, turnId: string, clientContext?: IAgentHostClientTelemetryContext): Promise<void> {
 		if (this._needsRebind) {
 			await this._rebindQuery('recover');
 		}
@@ -297,14 +438,22 @@ export class ClaudeSdkPipeline extends Disposable {
 			throw new CancellationError();
 		}
 		if (!this._query) {
-			this._query = this._warm.query(this._queue.iterable);
+			this._bindWarmQuery();
 			await this._replayCurrentConfig();
+		}
+		// The replay only logs failures. Queue the prompt only once the current query has
+		// acknowledged the latest requested permission mode. A downgrade can be requested
+		// while this waits, for example right as an earlier elevated write is acknowledged.
+		while (this._query && !this._needsRebind && (this._permissionModeWrite?.query === this._query || (this._currentPermissionMode !== undefined && this._currentPermissionMode !== this._appliedPermissionMode))) {
+			await this._applyCurrentPermissionMode();
 		}
 		this._ensureConsumerLoop();
 		const entry: IPendingSdkMessage = {
 			sdkMessage: prompt,
 			sdkUuid: typeof prompt.uuid === 'string' ? prompt.uuid : turnId,
 			turnId,
+			clientContext,
+			stopWatch: StopWatch.create(false),
 			deferred: new DeferredPromise<void>(),
 		};
 		return this._queue.push(entry);
@@ -340,32 +489,58 @@ export class ClaudeSdkPipeline extends Disposable {
 			sdkMessage: prompt,
 			sdkUuid,
 			turnId: parent.turnId,
+			clientContext: parent.clientContext,
+			stopWatch: parent.stopWatch,
 			deferred: new DeferredPromise<void>(),
 			steeringPendingId: pendingMessageId,
 		}).catch(() => { /* expected on abort/crash */ });
 		this._logService.info(`[Claude:${this.sessionId}] injectSteering: enqueued id=${pendingMessageId} sdkUuid=${sdkUuid}`);
 	}
 
-	/**
-	 * Cancel the in-flight SDK turn via the abort controller. Mirrors
-	 * the production reference (`claudeCodeAgent.ts:719`). Drops every
-	 * pending entry's deferred (rejected with `CancellationError`),
-	 * marks the pipeline for rebind on next {@link send}. Idempotent.
-	 *
-	 * Safe to call during rebind: {@link _rebindQuery} swaps in a fresh
-	 * placeholder {@link AbortController} before awaiting the
-	 * rematerializer, so an abort issued during recovery lands on that
-	 * placeholder and is honored when the freshly-built pair arrives
-	 * (the rebind discards the new pair and surfaces a cancellation).
-	 */
-	abort(): void {
-		if (this._abortController.signal.aborted) {
-			return;
+	/** Interrupts the turn before closing its transport, then drains shutdown before recovery. */
+	abort(): Promise<void> {
+		const pendingAbort = this._abortOperation;
+		if (pendingAbort) {
+			if (this._abortController !== pendingAbort.controller) {
+				this._abortController.abort();
+				this._queue.failAll(new CancellationError());
+			}
+			return pendingAbort.result;
 		}
-		this._abortController.abort();
-		this._queue.failAll(new CancellationError());
-		this._query = undefined;
+		if (this._abortController.signal.aborted) {
+			return Promise.resolve();
+		}
 		this._needsRebind = true;
+		if (!this._query) {
+			this._abortController.abort();
+			this._queue.failAll(new CancellationError());
+			return Promise.resolve();
+		}
+		const controller = this._abortController;
+		const shutdown = this._interruptAndAbort(this._query, this._warm, controller)
+			.finally(() => { this._abortOperation = undefined; });
+		const result = (async () => {
+			const failure = await shutdown;
+			if (failure) {
+				throw failure.error;
+			}
+		})();
+		this._abortOperation = { controller, shutdown, result };
+		return result;
+	}
+
+	private async _interruptAndAbort(query: Query, warm: WarmQuery, controller: AbortController): Promise<IInterruptFailure | undefined> {
+		let failure: IInterruptFailure | undefined;
+		try {
+			await query.interrupt();
+		} catch (error) {
+			failure = { error };
+		}
+		controller.abort();
+		this._queue.failAll(new CancellationError());
+		await warm[Symbol.asyncDispose]();
+		await query.return(undefined);
+		return failure;
 	}
 
 	/**
@@ -373,18 +548,54 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * bound; the value is also remembered so it's re-applied after a
 	 * rebind. Permission mode is whole-session (not per-entry).
 	 */
-	async setPermissionMode(mode: PermissionMode): Promise<void> {
+	setPermissionMode(mode: PermissionMode): Promise<void> {
 		this._currentPermissionMode = mode;
-		if (this._query && mode !== this._appliedPermissionMode) {
-			await this._query.setPermissionMode(mode);
-			this._appliedPermissionMode = mode;
-		}
+		return this._applyCurrentPermissionMode();
 	}
 
-	private _wireAbortHandler(controller: AbortController): void {
-		controller.signal.addEventListener('abort', () => {
-			this._queue.notifyAborted();
-		}, { once: true });
+	/**
+	 * Applies {@link _currentPermissionMode} to the bound query. At most one
+	 * write is in flight per query, and it re-checks the latest requested mode
+	 * after each acknowledgement. A request made while a write is in flight, such
+	 * as a policy downgrade, is therefore applied instead of being compared
+	 * against a mode the SDK has not acknowledged yet.
+	 */
+	private _applyCurrentPermissionMode(): Promise<void> {
+		const query = this._query;
+		if (!query || this._needsRebind) {
+			return Promise.resolve();
+		}
+		if (this._permissionModeWrite?.query === query) {
+			return this._permissionModeWrite.done;
+		}
+		if (this._currentPermissionMode === undefined || this._currentPermissionMode === this._appliedPermissionMode) {
+			return Promise.resolve();
+		}
+		const write = { query, done: Promise.resolve() };
+		this._permissionModeWrite = write;
+		write.done = (async () => {
+			try {
+				while (this._query === query && !this._needsRebind && this._currentPermissionMode !== undefined && this._currentPermissionMode !== this._appliedPermissionMode) {
+					const mode = this._currentPermissionMode;
+					await query.setPermissionMode(mode);
+					if (this._query === query) {
+						this._appliedPermissionMode = mode;
+					}
+				}
+			} finally {
+				// Release the write in the continuation that ends the loop, so a request made
+				// after the last check starts a new write instead of joining a finished one.
+				if (this._permissionModeWrite === write) {
+					this._permissionModeWrite = undefined;
+				}
+			}
+		})();
+		return write.done;
+	}
+
+	private _bindAbortController(controller: AbortController): void {
+		this._abortController = controller;
+		this._queue.bindAbortSignal(controller.signal);
 	}
 
 	private _ensureConsumerLoop(): void {
@@ -392,15 +603,41 @@ export class ClaudeSdkPipeline extends Disposable {
 			return;
 		}
 		this._consumerLoopRunning = true;
+		this._runConsumerLoop();
+	}
+
+	/**
+	 * Runs one {@link _processMessages} pass over the live {@link _query} and,
+	 * when it ends, decides whether to hand off to a fresh pass.
+	 *
+	 * A rebind ({@link _rebindQuery}) swaps in a new `_query` while the loop is
+	 * still draining the OLD (now-disposed) one; that old pass then ends with
+	 * the "stream ended without a result" guard. Because `_consumerLoopRunning`
+	 * stays `true` for the whole handoff, the {@link send} that queued the
+	 * post-rebind prompt already saw {@link _ensureConsumerLoop} no-op — so if
+	 * this pass just stopped, nothing would ever read the new query and `send`
+	 * would hang. Detect the swap (current `_query` differs from the one this
+	 * pass bound) and re-arm for it instead. Abort / crash / dispose leave
+	 * `_query` cleared (or the store disposed), so they fall through to stop.
+	 */
+	private _runConsumerLoop(): void {
+		const boundQuery = this._query;
 		void this._processMessages()
 			.catch(err => this._logService.error(`[ClaudeSdkPipeline:${this.sessionId}] _processMessages crashed: ${err}`))
-			.finally(() => { this._consumerLoopRunning = false; });
+			.finally(() => {
+				if (!this._store.isDisposed && this._query && this._query !== boundQuery) {
+					this._runConsumerLoop();
+				} else {
+					this._consumerLoopRunning = false;
+				}
+			});
 	}
 
 	/**
 	 * Push the current model / effort / permissionMode to the SDK if they
 	 * diverge from what was last applied. Called after binding a fresh
-	 * Query (initial first-send and after rebind). Failures are logged.
+	 * Query (initial first-send and after rebind). Failures are logged;
+	 * {@link send} re-applies the permission mode before queueing a prompt.
 	 */
 	private async _replayCurrentConfig(): Promise<void> {
 		try {
@@ -413,8 +650,7 @@ export class ClaudeSdkPipeline extends Disposable {
 				this._appliedEffort = this._currentEffort;
 			}
 			if (this._currentPermissionMode !== undefined && this._currentPermissionMode !== this._appliedPermissionMode) {
-				await this._query?.setPermissionMode(this._currentPermissionMode);
-				this._appliedPermissionMode = this._currentPermissionMode;
+				await this._applyCurrentPermissionMode();
 			}
 		} catch (err) {
 			this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] _replayCurrentConfig failed: ${err}`);
@@ -423,21 +659,28 @@ export class ClaudeSdkPipeline extends Disposable {
 
 	/**
 	 * Dispose the dead SDK plumbing and rebuild via the agent-supplied
-	 * rematerializer in `resume` mode. Re-applies the current model /
+	 * rematerializer. Re-applies the current model /
 	 * effort / permission mode to the fresh Query.
 	 */
 	private async _rebindQuery(reason: 'restart' | 'recover'): Promise<void> {
+		if (this._store.isDisposed) {
+			throw new CancellationError();
+		}
 		if (!this._rematerializer) {
 			throw new Error(`ClaudeSdkPipeline.rebind: no rematerializer attached (reason=${reason})`);
 		}
 		const oldWarm = this._warm;
-		// Install a placeholder controller BEFORE awaiting the
-		// rematerializer so a concurrent {@link abort} has a live target
-		// instead of returning early as idempotent against the already-
-		// aborted old controller.
 		const placeholder = new AbortController();
+		// Accept recovery cancellation without closing the old prompt stream before interruption.
 		this._abortController = placeholder;
-		const built = await this._rematerializer(reason);
+		if (this._abortOperation) {
+			await this._abortOperation.shutdown;
+		}
+		if (this._store.isDisposed || placeholder.signal.aborted) {
+			throw new CancellationError();
+		}
+		this._queue.bindAbortSignal(placeholder.signal);
+		const built = await this._rematerializer.rematerialize(reason);
 		// Dispose may have run while we were awaiting the rematerializer.
 		// The dispose chain has already torn down the OLD warm/controller;
 		// the freshly-built pair would otherwise leak its subprocess. Mirror
@@ -448,25 +691,25 @@ export class ClaudeSdkPipeline extends Disposable {
 				this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] rebind-after-dispose: warm dispose failed: ${err}`));
 			throw new CancellationError();
 		}
-		// Abort issued while we were awaiting the rematerializer landed on
-		// the placeholder. Discard the freshly-built pair and surface a
-		// cancellation to the in-flight `send`.
-		if (placeholder.signal.aborted) {
+		// Cancellation starts before the old query acknowledges interruption and aborts the placeholder.
+		const pendingAbort = this._abortOperation;
+		if (placeholder.signal.aborted || pendingAbort) {
 			built.abortController.abort();
 			void Promise.resolve(built.warm[Symbol.asyncDispose]()).catch((err: unknown) =>
 				this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] rebind-aborted: warm dispose failed: ${err}`));
-			void Promise.resolve(oldWarm[Symbol.asyncDispose]()).catch((err: unknown) =>
-				this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] previous WarmQuery dispose failed during aborted rebind: ${err}`));
+			// A pending abort owns old-runtime teardown after its interrupt completes.
+			if (!pendingAbort) {
+				void Promise.resolve(oldWarm[Symbol.asyncDispose]()).catch((err: unknown) =>
+					this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] previous WarmQuery dispose failed during aborted rebind: ${err}`));
+			}
 			this._queue.failAll(new CancellationError());
-			this._query = undefined;
 			this._needsRebind = true;
 			throw new CancellationError();
 		}
 		void Promise.resolve(oldWarm[Symbol.asyncDispose]()).catch((err: unknown) =>
 			this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] previous WarmQuery dispose failed during rebind: ${err}`));
 		this._warm = built.warm;
-		this._abortController = built.abortController;
-		this._wireAbortHandler(built.abortController);
+		this._bindAbortController(built.abortController);
 		this._queue.resetForRebind();
 		this._needsRebind = false;
 		// New SDK starts with the materializer's `Options.model` / effort /
@@ -476,7 +719,7 @@ export class ClaudeSdkPipeline extends Disposable {
 		this._appliedModel = undefined;
 		this._appliedEffort = undefined;
 		this._appliedPermissionMode = undefined;
-		this._query = this._warm.query(this._queue.iterable);
+		this._bindWarmQuery();
 		await this._replayCurrentConfig();
 	}
 
@@ -496,25 +739,40 @@ export class ClaudeSdkPipeline extends Disposable {
 	 */
 	private async _processMessages(): Promise<void> {
 		const query = this._query;
+		const signal = this._abortController.signal;
 		if (!query) {
 			throw new Error('ClaudeSdkPipeline._processMessages called before query was bound');
 		}
 		try {
 			for await (const message of query) {
-				if (this._abortController.signal.aborted) {
-					throw new CancellationError();
+				if (signal.aborted || this._needsRebind || this._query !== query) {
+					continue;
 				}
-				if (message.type === 'system' && message.subtype === 'init' && !this._isResumed) {
-					this._isResumed = true;
+				if (message.type === 'system' && message.subtype === 'init') {
+					// Capture the loaded native-plugin list on every init (incl.
+					// resume / post-rebind) so the post-materialize filter is fresh.
+					this._initPlugins = message.plugins ?? [];
+					if (!this._isResumed) {
+						this._isResumed = true;
+					}
 				}
-				const turnId = this._queue.peekParent()?.turnId;
+				const parent = this._queue.peekParent();
+				const turnId = parent?.turnId;
+				const clientContext = parent?.clientContext;
+				const turnDuration = parent?.stopWatch.elapsed();
 				try {
-					await this._router.handle(message, turnId);
+					await this._router.handle(message, turnId, {
+						turnDuration,
+						mode: this._currentPermissionMode,
+						clientContext,
+						signal,
+					});
 				} catch (handlerErr) {
 					this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] router threw, skipping: ${handlerErr}`);
 				}
-				if (message.type === 'result') {
-					const completed = this._queue.settleHead();
+				if (message.type === 'result' && !signal.aborted && !this._needsRebind && this._query === query) {
+					const consumedUuids = message.user_message_uuids ?? (message.user_message_uuid ? [message.user_message_uuid] : undefined);
+					const completed = this._queue.settleResult(consumedUuids);
 					this._logService.info(`[Claude:${this.sessionId}] result for sdkUuid=${completed?.sdkUuid}`);
 					// Final result: queue fully drained → protocol turn done.
 					// Intermediate result (still pending entries from a
@@ -522,27 +780,37 @@ export class ClaudeSdkPipeline extends Disposable {
 					if (completed && this._queue.isEmpty) {
 						this._onDidProduceSignal.fire({
 							kind: 'action',
-							session: this.sessionUri,
+							resource: this.chatChannelUri,
 							action: {
 								type: ActionType.ChatTurnComplete,
 								turnId: completed.turnId,
+								duration: Math.max(0, completed.stopWatch.elapsed()),
 							},
 						});
 					}
 				}
 			}
-			if (this._abortController.signal.aborted) {
+			if (signal.aborted) {
 				throw new CancellationError();
+			}
+			// A rebind ({@link _rebindQuery}) swaps in a fresh `_query` and
+			// disposes the old one, ending THIS pass's stream cleanly. That is
+			// expected — return quietly and let {@link _runConsumerLoop} hand
+			// off to the new query. Only an unexpected end of the *current*
+			// query (no swap) is the real "stream ended without a result"
+			// failure that should mark the pipeline for recovery.
+			if (this._query !== query) {
+				return;
 			}
 			throw new Error('Claude SDK stream ended without a result message');
 		} catch (err) {
 			const fatal = err instanceof Error ? err : new Error(String(err));
-			// A previous unwinding loop must NOT clobber a freshly
-			// rebound query. Identity-check against the local capture so
-			// only the loop that owns the live query nulls it.
+			// Only the loop that still owns the live query reacts: a later
+			// unwinding pass whose query was already swapped by a rebind must
+			// not clobber the fresh one. Mark unhealthy (keep the handle for
+			// teardown); the next `send` rebinds.
 			if (this._query === query) {
 				this._queue.failAll(fatal);
-				this._query = undefined;
 				this._needsRebind = true;
 			}
 			if (!isCancellationError(fatal)) {

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+	<defs>
+		<mask id="reason-cutouts" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+			<rect width="16" height="16" fill="white" />
+			<path d="M4 11V5H6A1.5 1.5 0 0 1 6 8H4M5.5 8L7 11M12 5H9V11H12M9 8H11.5" fill="none" stroke="black" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
+		</mask>
+	</defs>
+	<rect x="1" y="1" width="14" height="14" fill="currentColor" mask="url(#reason-cutouts)" />
+</svg>

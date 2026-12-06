@@ -14,7 +14,7 @@ import { VerticalScrollbar } from './verticalScrollbar.js';
 import { Widget } from '../widget.js';
 import { TimeoutTimer } from '../../../common/async.js';
 import { Emitter, Event } from '../../../common/event.js';
-import { IDisposable, dispose } from '../../../common/lifecycle.js';
+import { IDisposable, dispose, toDisposable } from '../../../common/lifecycle.js';
 import * as platform from '../../../common/platform.js';
 import { INewScrollDimensions, INewScrollPosition, IScrollDimensions, IScrollPosition, ScrollEvent, Scrollable, ScrollbarVisibility } from '../../../common/scrollable.js';
 import './media/scrollbars.css';
@@ -22,6 +22,35 @@ import './media/scrollbars.css';
 const HIDE_TIMEOUT = 500;
 const SCROLL_WHEEL_SENSITIVITY = 50;
 const SCROLL_WHEEL_SMOOTH_SCROLL_ENABLED = true;
+
+let revealOnScrollDisabledCount = 0;
+
+/**
+ * Test-only: stops auto-hiding scrollbars from flashing visible on scroll and
+ * scroll-dimension changes, so screenshots do not depend on when those happen.
+ */
+export function disableScrollbarRevealOnScroll(): IDisposable {
+	revealOnScrollDisabledCount++;
+	return toDisposable(() => revealOnScrollDisabledCount--);
+}
+
+/** The default size (px) used when a scrollbar element does not pass an explicit size. */
+export const DEFAULT_SCROLLBAR_SIZE = 10;
+let globalDefaultScrollbarSize = DEFAULT_SCROLLBAR_SIZE;
+const _onDidChangeDefaultScrollbarSizeEmitter = new Emitter<number>();
+export const onDidChangeDefaultScrollbarSize: Event<number> = _onDidChangeDefaultScrollbarSizeEmitter.event;
+
+/**
+ * Update the default scrollbar size used by all scrollable elements that were
+ * created without an explicit horizontal/vertical scrollbar size option.
+ * Elements with explicit sizes (e.g. the editor, menus) are unaffected.
+ */
+export function setGlobalDefaultScrollbarSize(size: number): void {
+	if (size !== globalDefaultScrollbarSize) {
+		globalDefaultScrollbarSize = size;
+		_onDidChangeDefaultScrollbarSizeEmitter.fire(size);
+	}
+}
 
 export interface IOverviewRulerLayoutInfo {
 	parent: HTMLElement;
@@ -88,14 +117,20 @@ export class MouseWheelClassifier {
 
 	public acceptStandardWheelEvent(e: StandardWheelEvent): void {
 		if (isChrome) {
-			const targetWindow = dom.getWindow(e.browserEvent);
-			const pageZoomFactor = getZoomFactor(targetWindow);
-			// On Chrome, the incoming delta events are multiplied with the OS zoom factor.
-			// The OS zoom factor can be reverse engineered by using the device pixel ratio and the configured zoom factor into account.
-			this.accept(Date.now(), e.deltaX * pageZoomFactor, e.deltaY * pageZoomFactor);
+			const zoom = getZoomFactor(dom.getWindow(e.browserEvent));
+			const pixels = platform.isLinux && zoom > 1 && e.browserEvent?.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.browserEvent : undefined;
+			this.accept(Date.now(), this._getUnzoomedDelta(e.deltaX, zoom, pixels?.deltaX), this._getUnzoomedDelta(e.deltaY, zoom, pixels?.deltaY));
 		} else {
 			this.accept(Date.now(), e.deltaX, e.deltaY);
 		}
+	}
+
+	private _getUnzoomedDelta(delta: number, zoom: number, pixels: number | undefined): number {
+		// Chromium truncates zoomed wheel ticks toward zero, including subpixel movement on a second axis.
+		if (pixels !== undefined && Math.trunc(-pixels) === Math.round(delta * 120)) {
+			return -pixels * zoom / 120;
+		}
+		return delta * zoom;
 	}
 
 	public accept(timestamp: number, deltaX: number, deltaY: number): void {
@@ -189,6 +224,7 @@ export abstract class AbstractScrollableElement extends Widget {
 
 	private _isDragging: boolean;
 	private _mouseIsOver: boolean;
+	private _mouseIsOverEdge: boolean;
 
 	private readonly _hideTimeout: TimeoutTimer;
 	private _shouldRender: boolean;
@@ -224,6 +260,7 @@ export abstract class AbstractScrollableElement extends Widget {
 			onMouseWheel: (mouseWheelEvent: StandardWheelEvent) => this._onMouseWheel(mouseWheelEvent),
 			onDragStart: () => this._onDragStart(),
 			onDragEnd: () => this._onDragEnd(),
+			onEdgeHover: hovered => this._onEdgeHover(hovered),
 		};
 		this._verticalScrollbar = this._register(new VerticalScrollbar(this._scrollable, this._options, scrollbarHost));
 		this._horizontalScrollbar = this._register(new HorizontalScrollbar(this._scrollable, this._options, scrollbarHost));
@@ -266,10 +303,25 @@ export abstract class AbstractScrollableElement extends Widget {
 		this._hideTimeout = this._register(new TimeoutTimer());
 		this._isDragging = false;
 		this._mouseIsOver = false;
+		this._mouseIsOverEdge = false;
 
 		this._shouldRender = true;
 
 		this._revealOnScroll = true;
+
+		// Subscribe to global default size changes, but only for axes whose size
+		// was NOT explicitly provided. Elements with explicit sizes (editor,
+		// menus, peek, chat input, etc.) use a fixed size and must not be updated.
+		const hSizeExplicit = typeof options.horizontalScrollbarSize !== 'undefined';
+		const vSizeExplicit = typeof options.verticalScrollbarSize !== 'undefined';
+		if (!hSizeExplicit || !vSizeExplicit) {
+			this._register(onDidChangeDefaultScrollbarSize(newSize => {
+				this.updateOptions({
+					...(!hSizeExplicit ? { horizontalScrollbarSize: newSize } : {}),
+					...(!vSizeExplicit ? { verticalScrollbarSize: newSize } : {}),
+				});
+			}));
+		}
 	}
 
 	public override dispose(): void {
@@ -548,7 +600,7 @@ export abstract class AbstractScrollableElement extends Widget {
 			this._shouldRender = true;
 		}
 
-		if (this._revealOnScroll) {
+		if (this._revealOnScroll && revealOnScrollDisabledCount === 0) {
 			this._reveal();
 		}
 
@@ -615,6 +667,15 @@ export abstract class AbstractScrollableElement extends Widget {
 		this._reveal();
 	}
 
+	private _onEdgeHover(hovered: boolean): void {
+		this._mouseIsOverEdge = hovered;
+		if (hovered) {
+			this._reveal();
+		} else {
+			this._hide();
+		}
+	}
+
 	private _reveal(): void {
 		this._verticalScrollbar.beginReveal();
 		this._horizontalScrollbar.beginReveal();
@@ -622,14 +683,14 @@ export abstract class AbstractScrollableElement extends Widget {
 	}
 
 	private _hide(): void {
-		if (!this._mouseIsOver && !this._isDragging) {
+		if (!this._mouseIsOver && !this._mouseIsOverEdge && !this._isDragging) {
 			this._verticalScrollbar.beginHide();
 			this._horizontalScrollbar.beginHide();
 		}
 	}
 
 	private _scheduleHide(): void {
-		if (!this._mouseIsOver && !this._isDragging) {
+		if (!this._mouseIsOver && !this._mouseIsOverEdge && !this._isDragging) {
 			this._hideTimeout.cancelAndSet(() => this._hide(), HIDE_TIMEOUT);
 		}
 	}
@@ -747,12 +808,12 @@ function resolveOptions(opts: ScrollableElementCreationOptions): ScrollableEleme
 		listenOnDomNode: (typeof opts.listenOnDomNode !== 'undefined' ? opts.listenOnDomNode : null),
 
 		horizontal: (typeof opts.horizontal !== 'undefined' ? opts.horizontal : ScrollbarVisibility.Auto),
-		horizontalScrollbarSize: (typeof opts.horizontalScrollbarSize !== 'undefined' ? opts.horizontalScrollbarSize : 10),
+		horizontalScrollbarSize: (typeof opts.horizontalScrollbarSize !== 'undefined' ? opts.horizontalScrollbarSize : globalDefaultScrollbarSize),
 		horizontalSliderSize: (typeof opts.horizontalSliderSize !== 'undefined' ? opts.horizontalSliderSize : 0),
 		horizontalHasArrows: (typeof opts.horizontalHasArrows !== 'undefined' ? opts.horizontalHasArrows : false),
 
 		vertical: (typeof opts.vertical !== 'undefined' ? opts.vertical : ScrollbarVisibility.Auto),
-		verticalScrollbarSize: (typeof opts.verticalScrollbarSize !== 'undefined' ? opts.verticalScrollbarSize : 10),
+		verticalScrollbarSize: (typeof opts.verticalScrollbarSize !== 'undefined' ? opts.verticalScrollbarSize : globalDefaultScrollbarSize),
 		verticalHasArrows: (typeof opts.verticalHasArrows !== 'undefined' ? opts.verticalHasArrows : false),
 		verticalSliderSize: (typeof opts.verticalSliderSize !== 'undefined' ? opts.verticalSliderSize : 0),
 

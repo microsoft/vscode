@@ -97,35 +97,60 @@ function activate(context) {
 	// command. Writing them here via `workspace.getConfiguration().update()`
 	// races with copilot-chat registering its configuration schema and was
 	// the source of the original Chat Sessions smoke test flake.
+
 	context.subscriptions.push(
-		vscode.commands.registerCommand('smoketest.openCopilotCliChat', async () => {
-			const command = 'workbench.action.chat.openNewSessionEditor.copilotcli';
-			// Wait until copilot-chat is enabled and activated before invoking its
-			// diagnostic command: the preceding "Chat Disabled" suite disables AI
-			// features and this suite re-enables them, so there is a brief window
-			// where the command is still "not found".
-			await waitForCommand('github.copilot.debug.extensionState', 60_000);
-			await vscode.commands.executeCommand('github.copilot.debug.extensionState');
+		vscode.commands.registerCommand('smoketest.openLocalChat', async () => {
+			// Open the chat panel directly into the built-in Local harness. The
+			// panel default is Agent Host Copilot when the agent host is enabled,
+			// so tests that exercise the local participant harness must select it
+			// explicitly. `newLocalChat` opens the view from cold and is hidden
+			// from the palette (f1: false), hence this smoke-test wrapper.
+			const command = 'workbench.action.chat.newLocalChat';
 			await waitForCommand(command, 60_000);
-			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 			await vscode.commands.executeCommand(command);
+
+			// The command palette does not wait for this command, which can run
+			// seconds after the palette closed while the extension host is still
+			// activating this extension. Tell the smoke test that the chat view
+			// now shows the new local chat.
+			// Note: filename must match name in test/smoke/src/utils.ts
+			fs.writeFileSync(path.join(os.tmpdir(), 'vscode-smoketest-open-local-chat-done.txt'), String(Date.now()), 'utf-8');
 		})
 	);
 
 	context.subscriptions.push(
-		vscode.commands.registerCommand('smoketest.openClaudeChat', async () => {
-			const command = 'workbench.action.chat.openNewSessionEditor.claude-code';
-			// Wait until copilot-chat is enabled and activated before invoking its
-			// diagnostic command: the preceding "Chat Disabled" suite disables AI
-			// features and this suite re-enables them, so there is a brief window
-			// where the command is still "not found".
-			await waitForCommand('github.copilot.debug.extensionState', 60_000);
-			await vscode.commands.executeCommand('github.copilot.debug.extensionState');
-			await waitForCommand(command, 60_000);
-			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-			await vscode.commands.executeCommand(command);
+		vscode.commands.registerCommand('smoketest.openAgentHostChat', () => {
+			// Join an open that is still in progress, so a caller that retries
+			// the command does not open a second chat editor.
+			openingAgentHostChat ??= openAgentHostChat().finally(() => openingAgentHostChat = undefined);
+			return openingAgentHostChat;
 		})
 	);
+}
+
+/** @type {Promise<void> | undefined} */
+let openingAgentHostChat;
+
+/**
+ * Open an Agent Host Copilot session in a chat editor. The command is not in
+ * the palette, hence this wrapper. It waits up to 30 seconds for the agent
+ * host, which may still be starting or run on the remote, to register its
+ * Copilot agent, and then fails; retry only that failure, until it has
+ * registered.
+ */
+async function openAgentHostChat() {
+	await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+	const deadline = Date.now() + 5 * 60_000;
+	for (; ;) {
+		try {
+			await vscode.commands.executeCommand('workbench.action.chat.openNewSessionEditor.agent-host-copilotcli');
+			return;
+		} catch (error) {
+			if (Date.now() >= deadline || !/did not register a copilotcli agent/.test(error instanceof Error ? error.message : String(error))) {
+				throw error;
+			}
+		}
+	}
 }
 
 function deactivate() {

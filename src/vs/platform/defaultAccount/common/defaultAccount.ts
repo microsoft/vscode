@@ -3,9 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ICopilotTokenInfo, IDefaultAccount, IDefaultAccountAuthenticationProvider, IPolicyData } from '../../../base/common/defaultAccount.js';
+import { CopilotServiceKind, ICopilotTokenInfo, IDefaultAccount, IDefaultAccountAuthenticationProvider, IPolicyData } from '../../../base/common/defaultAccount.js';
 import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
+import { IManagedSettingsFreshness, MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED } from '../../policy/common/managedSettingsFreshness.js';
 
 /**
  * Well-known GitHub URL paths used with {@link IDefaultAccountService.resolveGitHubUrl}.
@@ -13,7 +14,7 @@ import { createDecorator } from '../../instantiation/common/instantiation.js';
 export const GitHubPaths = {
 	copilotSettings: 'settings/copilot/features',
 	billingBudgets: 'settings/copilot/features?utm_source=vscode',
-	copilotUpgrade: 'github-copilot/upgrade?utm_source=vscode',
+	copilotUpgrade: 'github-copilot/pro/signup?utm_source=vscode',
 } as const;
 
 /**
@@ -27,6 +28,22 @@ export const GitHubPaths = {
  */
 export type ManagedSettingsFetchStatus = number | 'ok' | 'no-url' | 'no-response' | 'parse-error' | null;
 
+export const MANAGED_SETTINGS_UPDATE_REQUIRED_ERROR_CODE = 'client_update_required';
+
+export interface IManagedSettingsCompatibilityError {
+	readonly errorCode: typeof MANAGED_SETTINGS_UPDATE_REQUIRED_ERROR_CODE;
+	readonly clientVersion?: string;
+	readonly minimumClientVersion?: string;
+}
+
+export interface IDefaultAccountRefreshOptions {
+	readonly forceRefresh?: boolean;
+	/** Refreshes entitlement data even when its cache is fresh. */
+	readonly refreshEntitlements?: boolean;
+	/** Allows an explicit user action to retry managed settings after a failed attempt. */
+	readonly retryManagedSettings?: boolean;
+}
+
 export interface IDefaultAccountProvider {
 	readonly defaultAccount: IDefaultAccount | null;
 	readonly onDidChangeDefaultAccount: Event<IDefaultAccount | null>;
@@ -39,20 +56,39 @@ export interface IDefaultAccountProvider {
 	readonly managedSettingsFetchedAt: number | null;
 	/** The raw JSON response from the managed-settings endpoint, for diagnostics. */
 	readonly managedSettingsRawResponse: unknown;
+	readonly managedSettingsCompatibilityError: IManagedSettingsCompatibilityError | null;
+	readonly onDidChangeManagedSettingsCompatibilityError: Event<IManagedSettingsCompatibilityError | null>;
+	readonly managedSettingsFreshness: IManagedSettingsFreshness;
+	readonly onDidChangeManagedSettingsFreshness: Event<IManagedSettingsFreshness>;
 	getDefaultAccountAuthenticationProvider(): IDefaultAccountAuthenticationProvider;
 
 	/**
-	 * Resolves a GitHub URL path to a full URL, using the GitHub Enterprise
-	 * base URL when the user is authenticated via a GHE provider, or
-	 * `https://github.com` otherwise.
-	 *
-	 * @param path The path portion of the URL (e.g. `settings/copilot/features`).
+	 * Resolves a GitHub path against the selected session's enterprise server, or `https://github.com` for a non-enterprise provider.
+	 * Returns `undefined` when enterprise authentication is selected but the session's server is unavailable.
 	 */
-	resolveGitHubUrl(path: string): string;
+	resolveGitHubUrl(path: string): string | undefined;
 
-	refresh(options?: { forceRefresh?: boolean }): Promise<IDefaultAccount | null>;
+	refresh(options?: IDefaultAccountRefreshOptions): Promise<IDefaultAccount | null>;
 	signIn(options?: { additionalScopes?: readonly string[];[key: string]: unknown }): Promise<IDefaultAccount | null>;
+
+	/**
+	 * Signs out the default account: removes its sessions and clears its extension usage and access.
+	 * A Microsoft account's linked GitHub account is signed out first.
+	 */
 	signOut(): Promise<void>;
+
+	/**
+	 * Remembers a Microsoft account as the default account. The choice is stored for the application: this window's
+	 * default account is updated before the returned promise resolves, and other open windows update when they see
+	 * the stored choice change. Does nothing when the Microsoft default account is not enabled.
+	 */
+	rememberMicrosoftAccount(account: { readonly id: string; readonly label: string }, service: CopilotServiceKind): Promise<void>;
+
+	/**
+	 * Forgets the remembered Microsoft account. The choice is stored for the application: this window's default account
+	 * is updated before the returned promise resolves, and other open windows update when they see the stored choice change.
+	 */
+	forgetMicrosoftAccount(): Promise<void>;
 }
 
 export const IDefaultAccountService = createDecorator<IDefaultAccountService>('defaultAccountService');
@@ -70,19 +106,40 @@ export interface IDefaultAccountService {
 	readonly managedSettingsFetchedAt: number | null;
 	/** The raw JSON response from the managed-settings endpoint, for diagnostics. */
 	readonly managedSettingsRawResponse: unknown;
+	readonly managedSettingsCompatibilityError: IManagedSettingsCompatibilityError | null;
+	readonly onDidChangeManagedSettingsCompatibilityError: Event<IManagedSettingsCompatibilityError | null>;
+	readonly managedSettingsFreshness: IManagedSettingsFreshness;
+	readonly onDidChangeManagedSettingsFreshness: Event<IManagedSettingsFreshness>;
 	getDefaultAccount(): Promise<IDefaultAccount | null>;
 	getDefaultAccountAuthenticationProvider(): IDefaultAccountAuthenticationProvider;
 	setDefaultAccountProvider(provider: IDefaultAccountProvider): void;
-	refresh(options?: { forceRefresh?: boolean }): Promise<IDefaultAccount | null>;
+	refresh(options?: IDefaultAccountRefreshOptions): Promise<IDefaultAccount | null>;
 	signIn(options?: { additionalScopes?: readonly string[];[key: string]: unknown }): Promise<IDefaultAccount | null>;
+
+	/**
+	 * Signs out the default account: removes its sessions and clears its extension usage and access.
+	 * A Microsoft account's linked GitHub account is signed out first.
+	 */
 	signOut(): Promise<void>;
 
 	/**
-	 * Resolves a GitHub URL path to a full URL, using the GitHub Enterprise
-	 * base URL when the user is authenticated via a GHE provider, or
-	 * `https://github.com` otherwise.
-	 *
-	 * @param path The path portion of the URL (e.g. `settings/copilot/features`).
+	 * Remembers a Microsoft account as the default account. The choice is stored for the application: this window's
+	 * default account is updated before the returned promise resolves, and other open windows update when they see
+	 * the stored choice change. Does nothing when the Microsoft default account is not enabled.
 	 */
-	resolveGitHubUrl(path: string): string;
+	rememberMicrosoftAccount(account: { readonly id: string; readonly label: string }, service: CopilotServiceKind): Promise<void>;
+
+	/**
+	 * Forgets the remembered Microsoft account. The choice is stored for the application: this window's default account
+	 * is updated before the returned promise resolves, and other open windows update when they see the stored choice change.
+	 */
+	forgetMicrosoftAccount(): Promise<void>;
+
+	/**
+	 * Resolves a GitHub path against the selected session's enterprise server, or `https://github.com` for a non-enterprise provider.
+	 * Returns `undefined` when enterprise authentication is selected but the session's server is unavailable.
+	 */
+	resolveGitHubUrl(path: string): string | undefined;
 }
+
+export { MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED };

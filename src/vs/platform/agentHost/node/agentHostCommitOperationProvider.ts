@@ -6,41 +6,50 @@
 import { Disposable, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
 import { localize } from '../../../nls.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
-import { ChangesetKind } from '../common/changesetUri.js';
 import type { IChangesetOperationContribution, IChangesetOperationContext, IChangesetOperationRegistry } from '../common/agentHostChangesetOperationService.js';
+import { ChangesetKind, parseChangesetUri } from '../common/changesetUri.js';
 import { ChangesetOperationScope, ChangesetOperationStatus, type ChangesetOperation } from '../common/state/sessionState.js';
+import { getWorkingDirectoryKey } from '../common/agentHostWorkingDirectories.js';
+import { readSessionRepositories } from '../common/meta/agentSessionRepositoriesMeta.js';
+import { resolveChangesetOwnerScope } from './agentHostBranchChangesetScope.js';
 import { AgentHostCommitOperationHandler } from './agentHostCommitOperationHandler.js';
-import { AgentHostStateManager } from './agentHostStateManager.js';
+import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 
 export class AgentHostCommitOperationContribution extends Disposable implements IChangesetOperationContribution {
 
-	private _registry: IChangesetOperationRegistry | undefined;
-
 	constructor(
-		private readonly _stateManager: AgentHostStateManager,
+		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 	) {
 		super();
 	}
 
 	registerHandlers(registry: IChangesetOperationRegistry): IDisposable {
-		this._registry = registry;
 		const store = new DisposableStore();
 		const getSessionState = (sessionKey: string) => this._stateManager.getSessionState(sessionKey);
-		const handler = this._instantiationService.createInstance(AgentHostCommitOperationHandler, getSessionState, (sessionKey: string) => this._onCommitted(sessionKey));
+		const handler = this._instantiationService.createInstance(AgentHostCommitOperationHandler, getSessionState);
 		store.add(registry.registerChangesetOperationHandler(AgentHostCommitOperationHandler.OPERATION_COMMIT, handler));
-		store.add({ dispose: () => { this._registry = undefined; } });
 		return store;
 	}
 
-	getOperations({ changesetKind, gitState }: IChangesetOperationContext): ChangesetOperation[] | undefined {
-		if (changesetKind !== ChangesetKind.Uncommitted || (gitState?.uncommittedChanges ?? 0) <= 0) {
-			return undefined;
+	getOperations({ sessionKey, ownerKey, changesetUri, changesetKind, gitState }: IChangesetOperationContext): ChangesetOperation[] {
+		// Commit always commits every uncommitted change in the working directory,
+		// so it is only advertised on the uncommitted changeset of an owner of one
+		// repository. The changesets of several repositories show the changes of
+		// every repository, while Commit, like the git state, covers only the first.
+		if (changesetKind !== ChangesetKind.Uncommitted
+			|| !this._hasSingleRepository(ownerKey ?? parseChangesetUri(changesetUri)?.ownerUri ?? sessionKey)) {
+			return [];
+		}
+
+		const isNewSession = this._stateManager.isUnusedDraft(sessionKey) === true;
+		if (!isNewSession && (gitState?.uncommittedChanges ?? 0) <= 0) {
+			return [];
 		}
 
 		return [{
 			id: AgentHostCommitOperationHandler.OPERATION_COMMIT,
-			label: localize('agentHost.changeset.commit', "Commit Changes"),
+			label: localize('agentHost.changeset.commit', "Commit"),
 			icon: 'git-commit',
 			group: 'commit',
 			scopes: [ChangesetOperationScope.Changeset],
@@ -48,8 +57,14 @@ export class AgentHostCommitOperationContribution extends Disposable implements 
 		} satisfies ChangesetOperation];
 	}
 
-	private async _onCommitted(sessionKey: string): Promise<void> {
-		this._registry?.onDidChangeOperations(sessionKey);
-		await this._registry?.refreshSessionGitState(sessionKey);
+	/** Whether the changesets of `owner` show one repository: one folder, with no repositories found inside it. */
+	private _hasSingleRepository(owner: string): boolean {
+		const { sessionUri, workingDirectories } = resolveChangesetOwnerScope(this._stateManager, owner);
+		if (workingDirectories.length > 1) {
+			return false;
+		}
+		const folder = workingDirectories[0];
+		const repositories = folder === undefined ? undefined : readSessionRepositories(this._stateManager.getSessionState(sessionUri)?._meta)?.[getWorkingDirectoryKey(folder)];
+		return !repositories?.some(repository => repository.kind !== 'folder');
 	}
 }

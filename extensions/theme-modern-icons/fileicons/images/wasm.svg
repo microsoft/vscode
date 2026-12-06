@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+	<defs>
+		<mask id="wasm-cutouts" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+			<rect width="16" height="16" fill="white" />
+			<path d="M3 6.5L4 11.5L5.5 7.8L7 11.5L8 6.5M9 11.5L10.5 6.5L12 11.5M9.6 9.6H11.4" fill="none" stroke="black" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" />
+		</mask>
+	</defs>
+	<path d="M1 1H6.5C6.5 1.38 6.62 1.74 6.93 2.07C7.26 2.39 7.62 2.54 8 2.54C8.38 2.54 8.74 2.38 9.07 2.07C9.4 1.74 9.5 1.38 9.5 1H15V15H1V1Z" fill="currentColor" mask="url(#wasm-cutouts)" />
+</svg>
