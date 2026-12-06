@@ -353,6 +353,49 @@ suite('SessionInboxDecisionsService', () => {
 		assert.deepStrictEqual({ asks, reusedPreviousProfileAnswer }, { asks: 2, reusedPreviousProfileAnswer: false });
 	}));
 
+	test('retries a conflicted answer write in its original profile without publishing it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
+		const profileA = upcastPartial<IUserDataProfile>({ id: 'profile-a' });
+		const profileB = upcastPartial<IUserDataProfile>({ id: 'profile-b' });
+		let currentProfile = profileA;
+		const profileService = upcastPartial<IUserDataProfileService>({
+			get currentProfile() { return currentProfile; },
+			onDidChangeCurrentProfile: profileChanged.event,
+		});
+		const switchToProfileB = () => {
+			currentProfile = profileB;
+			profileChanged.fire({ previous: profileA, profile: profileB, join: () => { } });
+		};
+		class ConflictingAnswerStorageService extends InMemoryStorageService {
+			private conflicted = false;
+
+			override async compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				if (key === 'sessions.inboxDecisions.answers.profile-a' && newValue !== '[]' && !this.conflicted) {
+					this.conflicted = true;
+					const currentValue = await super.readApplicationSharedValue(key);
+					await super.compareAndSwapApplicationSharedValue(key, currentValue, JSON.stringify([['other', { activity: '3:100:0', askedNeedsYou: true, needsYou: false, areas: '' }]]));
+					switchToProfileB();
+				}
+				return super.compareAndSwapApplicationSharedValue(key, expectedValue, newValue);
+			}
+		}
+		const storage = store.add(new ConflictingAnswerStorageService());
+		const firstAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		const secondAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		let asks = 0;
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => ++asks === 1 ? firstAnswer.p : secondAnswer.p,
+			{ needsYou: true, priorities: false, storage, profileService });
+		await waitForState(fixture.requests, requests => requests.length === 1);
+		firstAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await waitForState(fixture.requests, requests => requests.length === 2);
+		const storedProfileAHasAnswer = JSON.parse(storage.get('sessions.inboxDecisions.answers.profile-a', StorageScope.APPLICATION_SHARED, '[]')).some((entry: unknown) => Array.isArray(entry) && entry[0] === 'a');
+		const reusedPreviousProfileAnswer = fixture.service.decisions.get().has('a');
+		secondAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ asks, storedProfileAHasAnswer, reusedPreviousProfileAnswer }, { asks: 2, storedProfileAHasAnswer: true, reusedPreviousProfileAnswer: false });
+	}));
+
 	test('coordinates claims within a profile, not across profiles', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const shared = store.add(new InMemoryStorageService());
 		const ask = async (): Promise<IAgentDecisionsResult> => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
