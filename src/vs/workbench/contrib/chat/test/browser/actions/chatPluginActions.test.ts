@@ -8,6 +8,7 @@ import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
+import { isWindows } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -617,6 +618,45 @@ suite('ManagePluginMarketplacesAction', () => {
 			key: ChatConfiguration.PluginMarketplaces,
 			value: ['https://example.com/team/plugins.git#stable', 'file:///marketplaces/local-marketplace'],
 		}]);
+	});
+
+	test('issue #347836: accepts the path of a local marketplace and stores it as a file URI', async () => {
+		const fixture = createFixture({
+			[ChatConfiguration.PluginMarketplaces]: [],
+			[ChatConfiguration.ExtraMarketplaces]: {},
+		});
+		const folder = URI.file(isWindows ? 'C:\\work\\my-marketplace' : '/work/my-marketplace');
+		fixture.quickInputService.inputValue = ` ${folder.fsPath} `;
+
+		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
+
+		assert.deepStrictEqual(fixture.configurationService.updates, [{
+			key: ChatConfiguration.PluginMarketplaces,
+			value: [folder.toString()],
+		}]);
+	});
+
+	test('issue #347836: passes the path of a local marketplace to the provider as a file URI', async () => {
+		const folder = URI.file(isWindows ? 'C:\\work\\my-marketplace' : '/work/my-marketplace');
+		const added: string[] = [];
+		const provider: ICustomizationMarketplaceManagementProvider = {
+			onDidChange: Event.None,
+			onDidChangeMarketplaces: Event.None,
+			list: async () => [],
+			add: async (_session, source) => {
+				added.push(source);
+				return { name: 'local', source, isDefault: false, managed: false, available: true };
+			},
+			queryMarketplace: async () => ({ items: [], total: 0 }),
+			remove: async () => ({ removed: true }),
+			refresh: async () => [],
+		};
+		const fixture = createFixture({}, false, provider);
+		fixture.quickInputService.inputValue = folder.fsPath;
+
+		await fixture.instantiationService.invokeFunction(accessor => new AddPluginMarketplaceAction().run(accessor));
+
+		assert.deepStrictEqual(added, [folder.toString()]);
 	});
 
 	test('styles marketplace validation errors and clears the styling for valid input', async () => {

@@ -24,6 +24,7 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { AICustomizationManagementCommands, AICustomizationManagementSection } from '../../common/aiCustomizationWorkspaceService.js';
 import { ChatConfiguration } from '../../common/constants.js';
 import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
+import { normalizeMarketplaceSource } from '../../common/plugins/marketplaceReference.js';
 import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
 import { parseMarketplaceReference, parseMarketplaceReferences, readConfiguredMarketplaces } from '../../common/plugins/pluginMarketplaceService.js';
 import { InstalledAgentPluginsViewId } from '../chat.js';
@@ -288,9 +289,9 @@ export class ManagePluginMarketplacesAction extends Action2 {
  * until `addMarketplace` succeeds. Resolves `true` once a marketplace was added.
  */
 function promptMarketplaceSource(quickInputService: IQuickInputService, configuredSources: readonly string[], addMarketplace: (source: string) => Promise<void>): Promise<boolean> {
-	const configuredIds = new Set(configuredSources.map(source => parseMarketplaceReference(source)?.canonicalId));
+	const configuredIds = new Set(configuredSources.map(source => parseMarketplaceReference(normalizeMarketplaceSource(source))?.canonicalId));
 	const getError = (value: string) => {
-		const reference = parseMarketplaceReference(value);
+		const reference = parseMarketplaceReference(normalizeMarketplaceSource(value));
 		if (!reference) {
 			return localize('invalidMarketplaceSource', "Enter a valid GitHub repository, Git repository URL, or local repository URI.");
 		}
@@ -319,7 +320,7 @@ function promptMarketplaceSource(quickInputService: IQuickInputService, configur
 			inputBox.busy = true;
 			inputBox.enabled = false;
 			try {
-				await addMarketplace(inputBox.value.trim());
+				await addMarketplace(normalizeMarketplaceSource(inputBox.value));
 				if (!store.isDisposed) {
 					added = true;
 					inputBox.hide();
