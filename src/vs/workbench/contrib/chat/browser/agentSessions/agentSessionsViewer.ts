@@ -66,6 +66,20 @@ function agentSessionAttentionResources(session: IAgentSession): URI[] {
 	return [session.resource, ...(session.children?.map(child => child.resource) ?? [])];
 }
 
+function renderAttention(indicator: HTMLElement, resources: readonly URI[], store: DisposableStore): void {
+	const render = () => {
+		const attention = chatSessionAttentionRegistry.get(...resources);
+		indicator.className = 'agent-session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
+		indicator.title = attention?.tooltip ?? '';
+	};
+	render();
+	store.add(chatSessionAttentionRegistry.onDidChange(resource => {
+		if (resources.some(candidate => isEqual(resource, candidate))) {
+			render();
+		}
+	}));
+}
+
 //#region Agent Session Renderer
 
 interface IAgentSessionItemTemplate {
@@ -430,18 +444,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 			updatePendingVoice();
 		}));
 
-		const attentionResources = agentSessionAttentionResources(session.element);
-		const renderAttention = () => {
-			const attention = chatSessionAttentionRegistry.get(...attentionResources);
-			template.attentionIndicator.className = 'agent-session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
-			template.attentionIndicator.title = attention?.tooltip ?? '';
-		};
-		renderAttention();
-		template.elementDisposable.add(chatSessionAttentionRegistry.onDidChange(resource => {
-			if (attentionResources.some(candidate => isEqual(resource, candidate))) {
-				renderAttention();
-			}
-		}));
+		renderAttention(template.attentionIndicator, agentSessionAttentionResources(session.element), template.elementDisposable);
 
 		// Badge
 		const hasBadge = this.renderBadge(session, template);
@@ -884,18 +887,7 @@ export class AgentSessionChatRenderer implements ICompressibleTreeRenderer<IAgen
 		}
 
 		template.elementDisposable.clear();
-		const resource = session.element.resource;
-		const renderAttention = () => {
-			const attention = chatSessionAttentionRegistry.get(resource);
-			template.attentionIndicator.className = 'agent-session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
-			template.attentionIndicator.title = attention?.tooltip ?? '';
-		};
-		renderAttention();
-		template.elementDisposable.add(chatSessionAttentionRegistry.onDidChange(changed => {
-			if (isEqual(changed, resource)) {
-				renderAttention();
-			}
-		}));
+		renderAttention(template.attentionIndicator, [session.element.resource], template.elementDisposable);
 		ChatContextKeys.agentSessionChildCanArchive.bindTo(template.contextKeyService).set(session.element.canArchive === true);
 		ChatContextKeys.isArchivedAgentSession.bindTo(template.contextKeyService).set(session.element.isArchived());
 		template.titleToolbar.context = session.element;
