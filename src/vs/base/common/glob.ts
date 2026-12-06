@@ -47,6 +47,8 @@ export const GLOB_SPLIT = '/';
 const PATH_REGEX = '[/\\\\]';		// any slash or backslash
 const NO_PATH_REGEX = '[^/\\\\]';	// any non-slash and non-backslash
 const ALL_FORWARD_SLASHES = /\//g;
+const ALL_BACKSLASHES = /\\/g;
+const NON_ASCII = /[\u0080-\uFFFF]/;
 const GLOB_METACHARACTERS = /[*?{}[\]]/;
 const MAX_REGEX_LENGTH = 8192;
 
@@ -397,9 +399,8 @@ function parsePattern(arg1: string | IRelativePattern, options: IGlobOptions, ca
 	};
 
 	// Check cache
-	const isLiteral = !GLOB_METACHARACTERS.test(pattern);
 	const patternKey = pattern.length <= MAX_REGEX_LENGTH && (cacheKey === undefined || cacheKey.length <= MAX_REGEX_LENGTH)
-		? `${cacheKey === undefined ? `default:${ignoreCase && isLiteral ? canonicalizeIgnoreCaseString(pattern) : pattern}` : `custom:${cacheKey}`}_${!!options.trimForExclusions}_${ignoreCase}`
+		? `${cacheKey === undefined ? `default:${pattern}` : `custom:${cacheKey}`}_${!!options.trimForExclusions}_${ignoreCase}`
 		: undefined;
 	if (patternKey !== undefined) {
 		const cachedPattern = CACHE.get(patternKey);
@@ -421,7 +422,7 @@ function parsePattern(arg1: string | IRelativePattern, options: IGlobOptions, ca
 		parsedPattern = trivia4and5(match[1].substring(1), pattern, true, internalOptions);
 	} else if (match = T5.exec(trimForExclusions(pattern, internalOptions))) { 				// common pattern: something/else just need equals check
 		parsedPattern = trivia4and5(match[1], pattern, false, internalOptions);
-	} else if (isLiteral) {
+	} else if (!GLOB_METACHARACTERS.test(pattern)) {
 		parsedPattern = toLiteral(pattern, internalOptions);
 	} else if (isLiteralBraceGroup(pattern)) {
 		parsedPattern = toLiteralBraces(pattern, internalOptions);
@@ -586,26 +587,6 @@ function canonicalizeIgnoreCaseCode(code: number): number {
 	return upperCode < 128 ? code : upperCode;
 }
 
-function canonicalizeIgnoreCaseString(value: string): string {
-	let result = '';
-	let changed = false;
-	for (let i = 0; i < value.length; i++) {
-		const code = value.charCodeAt(i);
-		const canon = canonicalizeIgnoreCaseCode(code);
-		if (canon !== code) {
-			if (!changed) {
-				result = value.slice(0, i);
-				changed = true;
-			}
-			result += String.fromCharCode(canon);
-		} else if (changed) {
-			result += value[i];
-		}
-	}
-
-	return changed ? result : value;
-}
-
 function normalizeLiteralKey(value: string, ignoreCase: boolean): string {
 	let result = '';
 	let changed = false;
@@ -678,30 +659,88 @@ function toLiteralBraces(pattern: string, options: IGlobOptions): ParsedStringPa
 	const choices = rawChoices.length ? rawChoices : [''];
 	const ignoreCase = !!options.ignoreCase;
 
+	let minLength = Infinity;
+	let maxLength = 0;
 	let hasBackslash = false;
+	const targets: string[] = [];
 	for (let i = 0; i < choices.length; i++) {
-		if (choices[i].includes('\\')) {
+		const choice = choices[i];
+		const target = choice.endsWith(GLOB_SPLIT) ? choice.slice(0, -1) : choice;
+		targets.push(target);
+		if (target.length < minLength) {
+			minLength = target.length;
+		}
+		if (target.length > maxLength) {
+			maxLength = target.length;
+		}
+		if (!hasBackslash && target.includes('\\')) {
 			hasBackslash = true;
-			break;
 		}
 	}
 
+	const hasNonAscii = ignoreCase && NON_ASCII.test(pattern);
+
 	if (!hasBackslash) {
-		const targets = new Set<string>();
-		for (const choice of choices) {
-			const target = choice.endsWith(GLOB_SPLIT) ? choice.slice(0, -1) : choice;
-			targets.add(ignoreCase ? normalizeLiteralKey(target, true) : target);
+		if (!ignoreCase) {
+			const targetSet = new Set(targets);
+			return function (path: string) {
+				if (typeof path !== 'string' || path.length < minLength || path.length > maxLength) {
+					return null;
+				}
+
+				if (targetSet.has(path)) {
+					return pattern;
+				}
+
+				return path.includes('\\') && targetSet.has(path.replace(ALL_BACKSLASHES, GLOB_SPLIT)) ? pattern : null;
+			};
+		}
+
+		if (!hasNonAscii) {
+			const exactTargets = new Set(targets);
+			const upperTargets = new Set<string>();
+			for (let i = 0; i < targets.length; i++) {
+				upperTargets.add(targets[i].toUpperCase());
+			}
+
+			return function (path: string) {
+				if (typeof path !== 'string' || path.length < minLength || path.length > maxLength) {
+					return null;
+				}
+
+				if (exactTargets.has(path)) {
+					return pattern;
+				}
+
+				const normalized = path.includes('\\') ? path.replace(ALL_BACKSLASHES, GLOB_SPLIT) : path;
+				return upperTargets.has(normalized.toUpperCase()) && !NON_ASCII.test(path) ? pattern : null;
+			};
+		}
+
+		const targetSet = new Set<string>();
+		for (let i = 0; i < targets.length; i++) {
+			targetSet.add(normalizeLiteralKey(targets[i], true));
 		}
 
 		return function (path: string) {
-			return typeof path === 'string' && targets.has(normalizeLiteralKey(path, ignoreCase)) ? pattern : null;
+			if (typeof path !== 'string' || path.length < minLength || path.length > maxLength) {
+				return null;
+			}
+
+			return targetSet.has(normalizeLiteralKey(path, true)) ? pattern : null;
 		};
 	}
 
+	const getLookupKey = !ignoreCase
+		? (value: string) => value.includes('\\') ? value.replace(ALL_BACKSLASHES, GLOB_SPLIT) : value
+		: !hasNonAscii
+			? (value: string) => (value.includes('\\') ? value.replace(ALL_BACKSLASHES, GLOB_SPLIT) : value).toUpperCase()
+			: (value: string) => normalizeLiteralKey(value, true);
+
 	const targetsByKey = new Map<string, string[]>();
-	for (const choice of choices) {
-		const target = choice.endsWith(GLOB_SPLIT) ? choice.slice(0, -1) : choice;
-		const key = normalizeLiteralKey(target, ignoreCase);
+	for (let i = 0; i < targets.length; i++) {
+		const target = targets[i];
+		const key = getLookupKey(target);
 		let bucket = targetsByKey.get(key);
 		if (!bucket) {
 			bucket = [];
@@ -711,11 +750,11 @@ function toLiteralBraces(pattern: string, options: IGlobOptions): ParsedStringPa
 	}
 
 	return function (path: string) {
-		if (typeof path !== 'string') {
+		if (typeof path !== 'string' || path.length < minLength || path.length > maxLength) {
 			return null;
 		}
 
-		const candidates = targetsByKey.get(normalizeLiteralKey(path, ignoreCase));
+		const candidates = targetsByKey.get(getLookupKey(path));
 		if (!candidates) {
 			return null;
 		}

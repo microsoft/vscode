@@ -1323,6 +1323,12 @@ suite('Glob', () => {
 			ignoreCaseKelvin: glob.match('{Σ/file.go,\u212A/file.go}', 'k/file.go', { ignoreCase: true }),
 			ignoreCaseBackslashSigma: glob.match('{Σ\\file.go,\u212A/file.go}', 'ς\\file.go', { ignoreCase: true }),
 			ignoreCaseBackslashNoSlash: glob.match('{Σ\\file.go,\u212A/file.go}', 'ς/file.go', { ignoreCase: true }),
+			asciiIgnoreCaseDifferentCase: glob.match('{src/App.ts,src/Index.ts}', 'SRC\\app.ts', { ignoreCase: true }),
+			asciiIgnoreCaseRejectsLongS: glob.match('{s/file.go,i/file.go,k/file.go}', '\u017F/file.go', { ignoreCase: true }),
+			asciiIgnoreCaseRejectsDotlessI: glob.match('{s/file.go,i/file.go,k/file.go}', '\u0131/file.go', { ignoreCase: true }),
+			asciiIgnoreCaseRejectsKelvin: glob.match('{s/file.go,i/file.go,k/file.go}', '\u212A/file.go', { ignoreCase: true }),
+			asciiBackslashIgnoreCaseRejectsLongS: glob.match('{s\\file.go,i/file.go}', '\u017F\\file.go', { ignoreCase: true }),
+			asciiBackslashIgnoreCaseMatchesUpper: glob.match('{s\\file.go,i/file.go}', 'S\\FILE.GO', { ignoreCase: true }),
 		}, {
 			exceedsRegexCap: true,
 			firstMatch: true,
@@ -1340,6 +1346,12 @@ suite('Glob', () => {
 			ignoreCaseKelvin: false,
 			ignoreCaseBackslashSigma: true,
 			ignoreCaseBackslashNoSlash: false,
+			asciiIgnoreCaseDifferentCase: true,
+			asciiIgnoreCaseRejectsLongS: false,
+			asciiIgnoreCaseRejectsDotlessI: false,
+			asciiIgnoreCaseRejectsKelvin: false,
+			asciiBackslashIgnoreCaseRejectsLongS: false,
+			asciiBackslashIgnoreCaseMatchesUpper: true,
 		});
 	});
 
