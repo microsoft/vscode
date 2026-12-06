@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../base/common/codicons.js';
+import { asGitHubAccount, asShownAccount, IDefaultAccount } from '../../base/common/defaultAccount.js';
 import { FileAccess } from '../../base/common/network.js';
 import { ThemeIcon } from '../../base/common/themables.js';
 import { URI } from '../../base/common/uri.js';
@@ -28,12 +29,13 @@ export interface IResolvedAccountInfo {
  * first, then falling back to raw GitHub sessions from the authentication
  * service. The fallback covers the window between session creation and
  * {@link IDefaultAccountService} initialization.
+ * A Microsoft account with a linked GitHub account is resolved as that GitHub account.
  */
 export async function resolveAccountInfo(
 	defaultAccountService: IDefaultAccountService,
 	authenticationService: IAuthenticationService,
 ): Promise<IResolvedAccountInfo | undefined> {
-	const account = await defaultAccountService.getDefaultAccount();
+	const account = asShownAccount(await defaultAccountService.getDefaultAccount());
 	if (account) {
 		return {
 			accountName: account.accountName,
@@ -110,6 +112,14 @@ export function getAccountProfileImageUrl(accountProviderId: string | undefined,
 	}
 
 	return `https://github.com/${encodeURIComponent(accountName.trim())}.png?size=64`;
+}
+
+/**
+ * Whether the GitHub Copilot details (GitHub mark, plan and usage row, dashboard) apply to the default account.
+ * They apply unless there is a default account without a GitHub credential, so they also apply while no default account is known.
+ */
+export function showsGitHubCopilotDetails(defaultAccount: IDefaultAccount | null): boolean {
+	return !defaultAccount || !!asGitHubAccount(defaultAccount);
 }
 
 export function getAccountTitleBarBadgeKey(state: IAccountTitleBarState): string | undefined {

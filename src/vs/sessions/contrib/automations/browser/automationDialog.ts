@@ -14,7 +14,7 @@ import { Switch } from '../../../../base/browser/ui/toggle/switch.js';
 import { Radio } from '../../../../base/browser/ui/radio/radio.js';
 import { InputBox } from '../../../../base/browser/ui/inputbox/inputBox.js';
 import { AnchorPosition } from '../../../../base/browser/ui/contextview/contextview.js';
-import { ISelectBoxOptions, ISelectOptionItem, SelectBox } from '../../../../base/browser/ui/selectBox/selectBox.js';
+import { ISelectBoxDelegate, ISelectBoxOptions, ISelectOptionItem, SelectBox } from '../../../../base/browser/ui/selectBox/selectBox.js';
 import { IAction } from '../../../../base/common/actions.js';
 import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -38,6 +38,8 @@ import { ActionListItemKind, IActionListItem, IActionListOptions } from '../../.
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
+import { isAutomationAfterDate, isAutomationAfterDateExpired } from '../../../../platform/agentHost/common/automationDisableConditions.js';
+import { AutomationDisableConditionKind, type AutomationAfterDateCondition } from '../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { HoverStyle } from '../../../../base/browser/ui/hover/hover.js';
@@ -81,13 +83,14 @@ import { AutomationInputCompletions } from './automationInputCompletions.js';
 import { AutomationTriggerEditor, IAutomationTriggerFormState } from './automationTriggerEditor.js';
 import { AutomationCronInput } from './automationCronInput.js';
 import { NewChatModelPickerService, INewChatModelPickerService } from '../../../../workbench/contrib/sessions/browser/chat/newChatModelPicker.js';
-import { createNewSessionControlToolbar } from '../../chat/browser/newSessionConfigToolbars.js';
+import { createNewSessionControlToolbar } from '../../../../workbench/contrib/sessions/browser/chat/newSessionConfigToolbars.js';
 import { ISessionModelSelection, SessionModelSelection } from '../../../../workbench/contrib/sessions/browser/chat/sessionModelSelection.js';
 import { createSessionHostServices, getMainWindowHost, ISessionHostService, SessionHost, SessionHostKind } from '../../../../workbench/services/sessions/browser/sessionHost.js';
 import { setHostSessionContextKeys } from '../../../../workbench/contrib/sessions/common/sessionContextKeys.js';
 import { SessionUsesCombinedConfigPickerContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
+import { pickDateTime } from '../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
 
 const $ = DOM.$;
 
@@ -244,7 +247,9 @@ export interface IFormState extends IAutomationTriggerFormState {
 	sessionTypeId: string | undefined;
 	isolationMode: string | undefined;
 	branch: string | undefined;
-	enabled: boolean;
+	readonly enabled: boolean;
+	endDate?: string;
+	continueSession?: boolean;
 	timeZone?: 'UTC';
 	timezoneOffset?: number;
 	resolvedFolderUri?: URI;
@@ -254,6 +259,7 @@ export interface IFormState extends IAutomationTriggerFormState {
 }
 
 export interface IValidationState {
+	endDateError?: string;
 	scheduleError?: string;
 	cronError?: string;
 	nameError: string | undefined;
@@ -278,6 +284,33 @@ export function getAutomationDialogProviders(automationService: IAutomationServi
 	});
 }
 
+export function buildAutomationDisableConditions(endDate: string | undefined): AutomationAfterDateCondition[] {
+	return endDate === undefined ? [] : [{ kind: AutomationDisableConditionKind.AfterDate, date: endDate }];
+}
+
+export function getAutomationEndDateError(endDate: string | undefined, initial: string | undefined): string | undefined {
+	if (endDate === undefined) {
+		return undefined;
+	}
+	if (!isAutomationAfterDate(endDate)) {
+		return localize('automation.form.invalidEndDate', "The saved end date is invalid. In Advanced Settings, change or clear End date.");
+	}
+	return endDate !== initial && Date.parse(endDate) <= Date.now()
+		? localize('automation.form.futureEndDate', "The end date has passed. In Advanced Settings, change or clear End date.")
+		: undefined;
+}
+
+/**
+ * Field presentation choices that a workbench entry makes for the Automations
+ * form. Every field is optional; omitting one keeps the default presentation.
+ */
+export interface IAutomationFormPresentation {
+	/** Creates the trigger, time, and day selects. Defaults to the themed {@link SelectBox}. */
+	readonly createScheduleSelect?: (options: ISelectOptionItem[], selected: number, ariaLabel: string) => ISelectBoxDelegate;
+	/** Shows a visible label above the prompt editor. */
+	readonly showPromptLabel?: boolean;
+}
+
 interface IRenderFormHandle {
 	readonly getPrompt: () => string;
 	readonly getSessionConfiguration: (token: CancellationToken) => Promise<AutomationSessionConfigurationCapture>;
@@ -296,6 +329,7 @@ interface IRenderFormHandle {
 	readonly getFocusableElements: () => readonly HTMLElement[];
 	readonly acceptPromptSuggestion: () => boolean;
 	readonly cancelInputPopup: () => boolean;
+	readonly refreshDisableConditionsWarning: () => void;
 }
 
 export type AutomationDialogMessageSource = 'immutableSettings' | 'repositoryWarning' | 'targetValidation' | 'scheduleValidation' | 'toolCatalogError' | 'operationError' | 'saveError';
@@ -1099,6 +1133,7 @@ export function renderForm(
 	setDialogMessage: (source: AutomationDialogMessageSource, message: IAutomationDialogMessage | undefined) => void = () => { },
 	focusDialogMessage: () => void = () => { },
 	inputEditorOptions?: IChatInputPartOptions['inputEditorOptions'],
+	presentation: IAutomationFormPresentation = {},
 ): IRenderFormHandle {
 	let reloadCustomizations: () => void = () => { };
 	const validateForm = revalidate;
@@ -1121,18 +1156,20 @@ export function renderForm(
 		revalidate();
 	}));
 
-	const cloudRow = DOM.append(formContent, $('.automation-cloud-row'));
+	// The dialog cancels key-up events, which suppresses a native button's Space activation.
+	const activateOnSpace = (toggle: Switch) => disposables.add(DOM.addDisposableListener(toggle.domNode, DOM.EventType.KEY_DOWN, e => {
+		if (new StandardKeyboardEvent(e).equals(KeyCode.Space)) {
+			DOM.EventHelper.stop(e, true);
+			toggle.domNode.click();
+		}
+	}));
+	const runOptionsRow = DOM.append(formContent, $('.automation-run-options-row'));
+	const cloudRow = DOM.append(runOptionsRow, $('.automation-cloud-row'));
 	DOM.append(cloudRow, renderIcon(Codicon.cloud)).setAttribute('aria-hidden', 'true');
 	const cloudLabel = DOM.append(cloudRow, $('span.automation-cloud-label', { id: 'automation-cloud-label' }, localize('automation.form.runInCloud', "Run in the Cloud")));
 	const cloudSwitch = disposables.add(new Switch({ ariaLabel: cloudLabel.textContent! }));
 	cloudSwitch.domNode.setAttribute('aria-labelledby', 'automation-cloud-label');
-	// The dialog cancels key-up events, which suppresses a native button's Space activation.
-	disposables.add(DOM.addDisposableListener(cloudSwitch.domNode, DOM.EventType.KEY_DOWN, e => {
-		if (new StandardKeyboardEvent(e).equals(KeyCode.Space)) {
-			DOM.EventHelper.stop(e, true);
-			cloudSwitch.domNode.click();
-		}
-	}));
+	activateOnSpace(cloudSwitch);
 	DOM.append(cloudRow, cloudSwitch.domNode);
 	if (!isEdit) {
 		DOM.append(cloudRow, $('span.automation-cloud-preview', { id: 'automation-cloud-preview' }, localize('automation.form.cloudPreview', "Preview")));
@@ -1155,6 +1192,18 @@ export function renderForm(
 		}), loadingHoverLifecycleOptions));
 	}
 
+	const continueSessionRow = DOM.append(runOptionsRow, $('.automation-continue-session-row'));
+	DOM.append(continueSessionRow, renderIcon(Codicon.history)).setAttribute('aria-hidden', 'true');
+	const continueSessionLabel = DOM.append(continueSessionRow, $('span.automation-cloud-label', { id: 'automation-continue-session-label' }, localize('automation.form.continueSession', "Same Chat")));
+	const continueSessionDescription = localize('automation.form.continueSessionDescription', "Each run continues the previous run's chat instead of starting a new one.");
+	const continueSessionSwitch = disposables.add(new Switch({ ariaLabel: continueSessionLabel.textContent!, title: continueSessionDescription }));
+	continueSessionSwitch.domNode.setAttribute('aria-labelledby', 'automation-continue-session-label');
+	activateOnSpace(continueSessionSwitch);
+	disposables.add(continueSessionSwitch.onChange(checked => state.continueSession = checked));
+	DOM.append(continueSessionRow, continueSessionSwitch.domNode);
+	DOM.append(continueSessionRow, $('span.automation-visually-hidden', { id: 'automation-continue-session-description' }, continueSessionDescription));
+	const continueSessionReason = DOM.append(continueSessionRow, $('span.automation-continue-session-reason', { id: 'automation-continue-session-reason' }, localize('automation.form.continueSessionCloud', "Not available in the cloud")));
+
 	const sessionSection = DOM.append(formContent, $('.automation-session-section'));
 	const scheduleRow = DOM.append(formContent, $('.automation-form-row.automation-form-schedule-row'));
 	const scheduleSelectOptions: ISelectBoxOptions = {
@@ -1162,19 +1211,15 @@ export function renderForm(
 		anchorPosition: AnchorPosition.ABOVE,
 		maxVisibleOptions: 6,
 	};
+	const scheduleSelect = (options: ISelectOptionItem[], selected: number, ariaLabel: string) => disposables.add(presentation.createScheduleSelect?.(options, selected, ariaLabel)
+		?? new SelectBox(options, selected, contextViewService, defaultSelectBoxStyles, { ...scheduleSelectOptions, ariaLabel }));
 
 	const intervalGroup = DOM.append(scheduleRow, $('.automation-form-schedule-group'));
 	DOM.append(intervalGroup, $('span.automation-form-label', undefined, localize('automation.form.trigger', "Trigger")));
 	let intervals: { readonly value: AutomationInterval | AutomationTriggerFamily; readonly label: string }[] = INTERVALS;
 	const intervalOptions: ISelectOptionItem[] = intervals.map(item => ({ text: item.label }));
 	const intervalIndex = Math.max(0, INTERVALS.findIndex(item => item.value === state.interval));
-	const intervalSelect = disposables.add(new SelectBox(
-		intervalOptions,
-		intervalIndex,
-		contextViewService,
-		defaultSelectBoxStyles,
-		{ ...scheduleSelectOptions, ariaLabel: localize('automation.form.trigger', "Trigger") },
-	));
+	const intervalSelect = scheduleSelect(intervalOptions, intervalIndex, localize('automation.form.trigger', "Trigger"));
 	const intervalSelectContainer = DOM.append(intervalGroup, $('.automation-form-schedule-select-container'));
 	intervalSelect.render(intervalSelectContainer);
 
@@ -1182,13 +1227,7 @@ export function renderForm(
 	const timeLabel = DOM.append(timeGroup, $('span.automation-form-label', undefined, localize('automation.form.time', "Time")));
 	const timeOptions = buildTimeOptions(state.hour, state.minute);
 	const initialTimeIndex = timeOptions.findIndex(option => option.hour === state.hour && option.minute === state.minute);
-	const timeSelect = disposables.add(new SelectBox(
-		timeOptions.map(opt => ({ text: opt.label } satisfies ISelectOptionItem)),
-		initialTimeIndex,
-		contextViewService,
-		defaultSelectBoxStyles,
-		{ ...scheduleSelectOptions, ariaLabel: localize('automation.form.time', "Time") },
-	));
+	const timeSelect = scheduleSelect(timeOptions.map(opt => ({ text: opt.label })), initialTimeIndex, localize('automation.form.time', "Time"));
 	const timeSelectContainer = DOM.append(timeGroup, $('.automation-form-schedule-select-container.automation-form-time-select-container'));
 	timeSelect.render(timeSelectContainer);
 	disposables.add(timeSelect.onDidSelect(e => {
@@ -1201,13 +1240,7 @@ export function renderForm(
 	const dayGroup = DOM.append(scheduleRow, $('.automation-form-schedule-group.automation-form-day-group'));
 	DOM.append(dayGroup, $('span.automation-form-label', undefined, localize('automation.form.day', "Day of week")));
 	const dayOptions: ISelectOptionItem[] = DAYS_OF_WEEK.map(d => ({ text: d }));
-	const daySelect = disposables.add(new SelectBox(
-		dayOptions,
-		Math.min(Math.max(state.day, 0), DAYS_OF_WEEK.length - 1),
-		contextViewService,
-		defaultSelectBoxStyles,
-		{ ...scheduleSelectOptions, ariaLabel: localize('automation.form.day', "Day of week") },
-	));
+	const daySelect = scheduleSelect(dayOptions, Math.min(Math.max(state.day, 0), DAYS_OF_WEEK.length - 1), localize('automation.form.day', "Day of week"));
 	const daySelectContainer = DOM.append(dayGroup, $('.automation-form-schedule-select-container'));
 	daySelect.render(daySelectContainer);
 	disposables.add(daySelect.onDidSelect(e => {
@@ -1221,8 +1254,9 @@ export function renderForm(
 	const scheduleError = DOM.append(formContent, $('span.automation-target-error.automation-visually-hidden'));
 	scheduleError.id = 'automation-schedule-error';
 	DOM.hide(scheduleError);
+	const durationContent = $('.automation-duration-settings');
 	const customizationSelection = disposables.add(new AutomationCustomizationSelection(
-		formContent, customizations?.service, customizations?.hoverService, logService, customizations?.existingId, triggerFields,
+		formContent, customizations?.service, customizations?.hoverService, logService, customizations?.existingId, triggerFields, durationContent,
 	));
 
 	const cronGroup = DOM.append(scheduleRow, $('.automation-form-schedule-group.automation-form-cron-group'));
@@ -1743,6 +1777,9 @@ export function renderForm(
 	}
 	const promptSection = DOM.append(sessionSection, $('.automation-prompt-section'));
 	const promptRow = DOM.append(promptSection, $('.automation-form-row'));
+	if (presentation.showPromptLabel) {
+		DOM.append(promptRow, $('span.automation-form-label', undefined, localize('automation.form.prompt', "Prompt")));
+	}
 	const promptHost = DOM.append(promptRow, $('.automation-form-prompt-host.interactive-session'));
 	const editorOverflowWidgetsDomNode = layoutService.getContainer(DOM.getWindow(promptHost)).appendChild($('.chat-editor-overflow.automation-dialog-editor-overflow.monaco-editor'));
 	disposables.add(toDisposable(() => editorOverflowWidgetsDomNode.remove()));
@@ -1957,6 +1994,92 @@ export function renderForm(
 	}, DOM.getWindow(promptHost)));
 	disposables.add(resizeObserver.observe(promptHost));
 
+	const durationRow = DOM.append(durationContent, $('.automation-form-row.automation-form-duration-row'));
+	const endDateError = DOM.append(formContent, $('span.automation-form-error', {
+		id: 'automation-end-date-error', role: 'status', 'aria-live': 'polite',
+	}));
+	DOM.append(durationRow, $('span.automation-form-label', { id: 'automation-end-date-label' }, localize('automation.form.disableAfter', "Disable after")));
+	const endDateButton = disposables.add(new Button(durationRow, { ...defaultButtonStyles, secondary: true }));
+	endDateButton.element.id = 'automation-end-date';
+	endDateButton.element.setAttribute('aria-haspopup', 'dialog');
+	endDateButton.element.setAttribute('aria-expanded', 'false');
+	endDateButton.element.setAttribute('aria-describedby', endDateError.id);
+	endDateButton.enabled = !!quickInputService;
+	const clearEndDateButton = disposables.add(new Button(durationRow, { ...defaultButtonStyles, secondary: true }));
+	clearEndDateButton.label = localize('automation.form.clearEndDate', "Clear");
+	clearEndDateButton.element.setAttribute('aria-label', localize('automation.form.clearEndDateAria', "Clear End Date"));
+	const pickerCancellation = cancelOnDispose(disposables);
+	disposables.add(endDateButton.onDidClick(async () => {
+		if (!quickInputService) {
+			return;
+		}
+		endDateButton.element.setAttribute('aria-expanded', 'true');
+		try {
+			const date = await pickDateTime(quickInputService, {
+				title: localize('automation.form.pickEndDate', "End Date"),
+				confirmLabel: localize('automation.form.selectEndDate', "Select"),
+				hint: localize('automation.form.endDateHint', "Pick a day and time. Times use this device's time zone."),
+				summary: date => localize('automation.form.endDateSummary', "Ends {0}", date.toLocaleString(undefined, { timeZoneName: 'short' })),
+				initialValue: state.endDate && isAutomationAfterDate(state.endDate) ? new Date(state.endDate) : undefined,
+				anchor: endDateButton.element,
+			}, pickerCancellation);
+			if (date && !disposables.isDisposed) {
+				state.endDate = date.toISOString();
+				revalidate();
+			}
+		} catch (error) {
+			notifyError(error);
+		} finally {
+			if (!disposables.isDisposed) {
+				endDateButton.element.setAttribute('aria-expanded', 'false');
+				const activeElement = DOM.getActiveElement();
+				if (!activeElement || activeElement === DOM.getWindow(endDateButton.element).document.body) {
+					endDateButton.focus();
+				}
+			}
+		}
+	}));
+	disposables.add(clearEndDateButton.onDidClick(() => {
+		state.endDate = undefined;
+		revalidate();
+		endDateButton.focus();
+	}));
+
+	const conditionsWarning = DOM.append(formContent, $('span.automation-form-hint', {
+		id: 'automation-conditions-warning', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true',
+	}));
+	const initialEndDate = isEdit ? state.endDate : undefined;
+	const refreshDisableConditionsWarning = () => {
+		const supportsEndDate = !runInCloud.get();
+		customizationSelection.setEndDateContentVisible(supportsEndDate);
+		endDateButton.label = state.endDate === undefined
+			? localize('automation.form.chooseEndDate', "Select End Date")
+			: isAutomationAfterDate(state.endDate)
+				? new Date(state.endDate).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+				: localize('automation.form.changeInvalidEndDate', "Change End Date...");
+		endDateButton.element.setAttribute('aria-label', localize('automation.form.disableAfterAria', "Disable after: {0}", endDateButton.label));
+		DOM.setVisibility(state.endDate !== undefined, clearEndDateButton.element);
+		validation.endDateError = supportsEndDate
+			? getAutomationEndDateError(state.endDate, initialEndDate)
+			: state.endDate !== undefined
+				? localize('automation.form.cloudEndDate', "Cloud automations do not support end dates. Clear End date before switching to the cloud.")
+				: undefined;
+		endDateButton.element.setAttribute('aria-invalid', String(!!validation.endDateError));
+		DOM.setVisibility(!!validation.endDateError, endDateError);
+		const errorMessage = validation.endDateError ?? '';
+		if (endDateError.textContent !== errorMessage) {
+			endDateError.textContent = errorMessage;
+		}
+		const expired = state.enabled && isAutomationAfterDateExpired(buildAutomationDisableConditions(state.endDate));
+		DOM.setVisibility(expired, conditionsWarning);
+		const message = expired
+			? localize('automation.form.expiredDuration', "The end date has passed. Scheduling will stop immediately. Change or clear End date before re-enabling scheduling.")
+			: '';
+		if (conditionsWarning.textContent !== message) {
+			conditionsWarning.textContent = message;
+		}
+	};
+	refreshDisableConditionsWarning();
 	const providerOptions = DOM.append(promptSection, $('.automation-provider-options'));
 	const providerDetails = DOM.append(providerOptions, $('.automation-provider-details.automation-form-row', { role: 'group', 'aria-labelledby': 'automation-tools-label' }));
 	DOM.append(providerDetails, $('span.automation-form-label', { id: 'automation-tools-label' }, localize('automation.tools', "Tools")));
@@ -2142,11 +2265,21 @@ export function renderForm(
 		}
 		updateToolsControls();
 	}));
-	reloadCustomizations = () => customizationSelection?.updateTarget(
-		state.providerId && state.sessionTypeId && allowedProviders.get().includes(state.providerId)
-			? createAutomationTarget(state, isolationModel.persistedBranch)
-			: undefined,
-	);
+	reloadCustomizations = () => {
+		customizationSelection?.updateTarget(
+			state.providerId && state.sessionTypeId && allowedProviders.get().includes(state.providerId)
+				? createAutomationTarget(state, isolationModel.persistedBranch)
+				: undefined,
+		);
+		// Cloud runs cannot continue a session, so while Run in the Cloud is on the option stays visible for the local target, disabled with its reason.
+		const cloud = runInCloud.get();
+		const localProviderId = cloud ? localTarget.providerId : state.providerId;
+		setAutomationControlVisible(continueSessionRow, !!localProviderId && customizations?.service.supportsContinueSession?.(localProviderId) === true);
+		setAutomationControlVisible(continueSessionReason, cloud);
+		continueSessionSwitch.disabled = cloud;
+		continueSessionSwitch.checked = !cloud && state.continueSession === true;
+		continueSessionSwitch.domNode.setAttribute('aria-describedby', cloud ? continueSessionReason.id : 'automation-continue-session-description');
+	};
 	disposables.add(onDidChangeSessionTarget.event(reloadCustomizations));
 	disposables.add(autorun(reader => {
 		isolationModel.isQuickChatObs.read(reader);
@@ -2227,11 +2360,13 @@ export function renderForm(
 			}
 			setDialogMessage('targetValidation', message ? { severity: 'error', text: message } : undefined);
 		},
-		getSaveBlockedReason: (targetMessage, scheduleMessage) => scheduleMessage
-			? { message: scheduleMessage, elementId: scheduleError.id }
-			: !isEdit && targetMessage === cloudUnavailableMessage()
-				? { message: targetMessage, elementId: targetError.id }
-				: undefined,
+		getSaveBlockedReason: (targetMessage, scheduleMessage) => validation.endDateError
+			? { message: validation.endDateError, elementId: endDateError.id }
+			: scheduleMessage
+				? { message: scheduleMessage, elementId: scheduleError.id }
+				: !isEdit && targetMessage === cloudUnavailableMessage()
+					? { message: targetMessage, elementId: targetError.id }
+					: undefined,
 		waitForAutomationSessionSync: token => {
 			updateAutomationSessionTarget();
 			return automationSessionDraftSynchronizer.waitForSync(token);
@@ -2246,8 +2381,9 @@ export function renderForm(
 			sessionConfigurationErrorMessage.set(message, undefined);
 		},
 		focusSaveError: focusDialogMessage,
+		refreshDisableConditionsWarning,
 		getFocusableElements: () => {
-			// eslint-disable-next-line no-restricted-syntax -- the dialog owns this form subtree and supplies its dynamic focus order.
+			// eslint-disable-next-line eslint-js/no-restricted-syntax -- the dialog owns this form subtree and supplies its dynamic focus order.
 			return Array.from(form.querySelectorAll<HTMLElement>('input, select, textarea, button, a[href], [tabindex]'));
 		},
 		acceptPromptSuggestion: () => {
@@ -2280,6 +2416,7 @@ export class AutomationCustomizationSelection extends Disposable {
 	private readonly content: HTMLElement;
 	private readonly body: HTMLElement;
 	private additionalContentVisible = false;
+	private endDateContentVisible = false;
 	private customizationsVisible = false;
 	private readonly rows = this._register(new DisposableStore());
 	private readonly request = this._register(new MutableDisposable<CancellationTokenSource>());
@@ -2296,6 +2433,7 @@ export class AutomationCustomizationSelection extends Disposable {
 		private readonly logService: ILogService,
 		private readonly existingId?: string,
 		private readonly additionalContent?: HTMLElement,
+		private readonly endDateContent?: HTMLElement,
 	) {
 		super();
 		this._register(toDisposable(() => this.request.value?.cancel()));
@@ -2304,11 +2442,14 @@ export class AutomationCustomizationSelection extends Disposable {
 		this.disclosure.element.classList.add('automation-advanced-disclosure', 'automation-form-label');
 		this.chevron = DOM.append(this.disclosure.element, $('span.automation-advanced-chevron', { 'aria-hidden': 'true' }));
 		DOM.append(this.chevron, renderIcon(Codicon.chevronRight));
-		DOM.append(this.disclosure.element, $('span', undefined, localize('automation.advanced', "Advanced")));
+		DOM.append(this.disclosure.element, $('span', undefined, localize('automation.advanced', "Advanced Settings")));
 		this.summary = DOM.append(this.disclosure.element, $('span.automation-advanced-summary'));
 		this.body = DOM.append(this.section, $('.automation-advanced-content', { id: 'automation-advanced-content' }));
 		if (additionalContent) {
 			DOM.append(this.body, additionalContent);
+		}
+		if (endDateContent) {
+			DOM.append(this.body, endDateContent);
 		}
 		this.content = DOM.append(this.body, $('.automation-customizations', { id: 'automation-customizations' }));
 		this.disclosure.element.setAttribute('aria-controls', this.body.id);
@@ -2330,8 +2471,21 @@ export class AutomationCustomizationSelection extends Disposable {
 		this.updateVisibility();
 	}
 
+	setEndDateContentVisible(visible: boolean): void {
+		this.endDateContentVisible = visible;
+		if (visible) {
+			this.disclosure.element.setAttribute('aria-describedby', 'automation-end-date-error automation-conditions-warning');
+		} else {
+			this.disclosure.element.removeAttribute('aria-describedby');
+		}
+		if (this.endDateContent) {
+			setAutomationControlVisible(this.endDateContent, visible);
+		}
+		this.updateVisibility();
+	}
+
 	private updateVisibility(): void {
-		setAutomationControlVisible(this.section, this.additionalContentVisible || this.customizationsVisible);
+		setAutomationControlVisible(this.section, this.additionalContentVisible || this.customizationsVisible || this.endDateContentVisible);
 		setAutomationControlVisible(this.body, this.expanded);
 		setAutomationControlVisible(this.content, this.customizationsVisible);
 		this.summary.hidden = this.expanded || !this.customizationsVisible || this.additionalContentVisible;
@@ -2570,7 +2724,7 @@ export function updateSaveButtonState(
 		? getAutomationCronValidationError(state.cronExpression ?? '', state.cronTimeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
 		: undefined;
 	const cronComplete = state.interval !== 'cron' || !!state.cronExpression?.trim();
-	const valid = cronComplete && !validation.cronError && !validation.nameError && !validation.promptError && !validation.folderError && !validation.sessionTypeError && !validation.branchError && !validation.scheduleError;
+	const valid = cronComplete && !validation.cronError && !validation.nameError && !validation.promptError && !validation.folderError && !validation.sessionTypeError && !validation.branchError && !validation.scheduleError && !validation.endDateError;
 	if (saveButton) {
 		saveButton.enabled = valid && !state.targetPending;
 	}

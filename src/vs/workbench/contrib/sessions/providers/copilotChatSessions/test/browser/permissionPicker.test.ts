@@ -40,6 +40,8 @@ import { DEFAULT_PERMISSION_LEVELS, getPermissionLevelMeta, IPermissionPickerDel
 import { IUnavailablePermissionLevel } from '../../../../../chat/browser/agentSessions/agentHost/agentHostModePickerPresentation.js';
 import { MobilePermissionPicker } from '../../browser/mobilePermissionPicker.js';
 import { PickerActionViewItem } from '../../../agentHost/browser/agentHostSessionConfigPicker.js';
+import { IChatPhoneInputPresenter } from '../../../../../chat/browser/widget/input/chatPhoneInputPresenter.js';
+import { ISessionHost } from '../../../../../../services/sessions/browser/sessionHost.js';
 
 const POLICY_DESCRIPTION = '$(briefcase) Disabled by your organization';
 const POLICY_HOVER = 'Your organization doesn\'t allow this permission level. Contact your administrator.';
@@ -113,6 +115,8 @@ suite('Copilot PermissionPicker', () => {
 					override readonly mainContainer = container;
 				}(),
 				unmanagedEnablementService,
+				new class extends mock<IChatPhoneInputPresenter>() { }(),
+				new class extends mock<ISessionHost>() { }(),
 			));
 			picker.render(container);
 			picker.showPicker();
@@ -378,7 +382,7 @@ suite('Copilot PermissionPicker', () => {
 				getSandboxToggleProvider: () => 'copilotcli',
 				getSandboxToggleSettingId: () => sandboxSettingId,
 				sandboxEnabled,
-				setSandboxEnabled: enabled => writes.push({ session: 'test-session', enabled }),
+				setSandboxEnabled: enabled => { writes.push({ session: 'test-session', enabled }); },
 				managedSandboxEnforced,
 			},
 			actionWidgetService,
@@ -408,7 +412,7 @@ suite('Copilot PermissionPicker', () => {
 						disabled,
 						title: managed
 							? disabled ? 'Sandboxing is required by your organization' : 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.'
-							: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
+							: 'Run this session\'s commands and tools inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
 						writes: disabled ? [] : (initiallyChecked ? [false, true] : [true]).map(enabled => ({ session: 'test-session', enabled })),
 					});
 				}
@@ -451,7 +455,7 @@ suite('Copilot PermissionPicker', () => {
 		assert.deepStrictEqual(visibleStates, [
 			{ disabled: true, rowDisabled: true, title: 'Sandboxing is required by your organization', hasHover: true },
 			{ disabled: false, rowDisabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.', hasHover: false },
-			{ disabled: false, rowDisabled: false, title: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.', hasHover: false },
+			{ disabled: false, rowDisabled: false, title: 'Run this session\'s commands and tools inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.', hasHover: false },
 			{ disabled: false, rowDisabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.', hasHover: false },
 			{ disabled: true, rowDisabled: true, title: 'Sandboxing is required by your organization', hasHover: true },
 		]);
@@ -584,7 +588,7 @@ suite('Copilot PermissionPicker', () => {
 				sandboxEnabled: constObservable(requestedOn),
 				sandboxDevContainer,
 				managedSandboxEnforced: constObservable(managed),
-				setSandboxEnabled: value => writes.push(value),
+				setSandboxEnabled: value => { writes.push(value); },
 			}, actionWidget, configuration, new TestDialogService(), NullOpenerService, store.add(new TestStorageService()),
 				NullTelemetryService, NullHoverService, unmanagedEnablementService));
 			const container = dom.append(document.body, dom.$('div'));
@@ -609,7 +613,7 @@ suite('Copilot PermissionPicker', () => {
 				permissionHover: visibleItems[0].hover,
 				hides, writes,
 			}, {
-				label: 'Sandboxing for terminal', itemLabel: 'Sandboxing for terminal', toggleLabel: 'Sandboxing for terminal',
+				label: 'Sandbox', itemLabel: 'Sandbox', toggleLabel: 'Sandbox',
 				info: false, checked: requestedOn || managed, disabled: managed, permissionHover: undefined, hides: 0, writes: [],
 			});
 			if (managed) {

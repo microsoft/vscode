@@ -206,7 +206,10 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 				webviewInput.webview.origin = this._webviewOriginStore.getOrigin(viewType, extension.id);
 
 				const handle = this.getOrAddWebviewInput(webviewInput, serializeBuffersForPostMessage);
-				webviewInput.webview.options = options;
+				webviewInput.webview.options = {
+					...options,
+					canRestoreOnRestart: modelType === CustomEditorModelType.Text,
+				};
 				webviewInput.webview.extension = extension;
 
 				const resource = webviewInput instanceof CustomEditorDiffInput ? webviewInput.modifiedResource : webviewInput.resource;
@@ -917,8 +920,8 @@ class MainThreadCustomEditorModel extends ResourceWorkingCopy implements ICustom
 			});
 			return true;
 		} else {
-			// Since the editor is readonly, just copy the file over
-			await this.fileService.copy(resource, targetResource, false /* overwrite */);
+			// Since the editor is readonly, just copy the file over. The save dialog already asked whether to replace the target.
+			await this.fileService.copy(resource, targetResource, true /* overwrite */);
 			return true;
 		}
 	}

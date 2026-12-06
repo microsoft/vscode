@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
+import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
-import { Disposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
-import { autorun, derived, IObservable, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, ISettableObservable, observableValue, transaction, waitForState } from '../../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { createDecorator, IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
@@ -17,7 +18,9 @@ import { IProductService } from '../../../../../platform/product/common/productS
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { IAICustomizationWorkspaceService, AICustomizationManagementSection } from '../../common/aiCustomizationWorkspaceService.js';
-import { ICustomizationHarnessService, IHarnessDescriptor, isPluginCustomizationItem, isSyncedFromClientCustomizationItem } from '../../common/customizationHarnessService.js';
+import { CustomizationHarnessServiceBase, ICustomizationHarnessService, ICustomizationItem, ICustomizationSectionNotice, IHarnessDescriptor, isPluginCustomizationItem, isSyncedFromClientCustomizationItem } from '../../common/customizationHarnessService.js';
+import { ICustomizationPlugin } from '../../common/customizationHarness/customizationPluginOperations.js';
+import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
 import { IAgentPluginService } from '../../common/plugins/agentPluginService.js';
 import { PromptsType } from '../../common/promptSyntax/promptTypes.js';
@@ -25,6 +28,7 @@ import { IPromptsService } from '../../common/promptSyntax/service/promptsServic
 import { isContributionEnabled } from '../../common/enablement.js';
 import { AICustomizationItemNormalizer, EmptyItemProviderItemSource, IAICustomizationItemSource, IAICustomizationListItem, ItemProviderItemSource, PureItemProviderItemSource } from './aiCustomizationItemSource.js';
 import { PromptsServiceCustomizationItemProvider } from './promptsServiceCustomizationItemProvider.js';
+import { markLocalFormatHookItems } from './localFormatHooks.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { isAgentHostTarget } from '../agentSessions/agentSessions.js';
@@ -51,6 +55,26 @@ export type ItemsModelSection = typeof ITEMS_MODEL_SECTIONS[number];
 
 export const IAICustomizationItemsModel = createDecorator<IAICustomizationItemsModel>('aiCustomizationItemsModel');
 
+/** The name the Plugins section shows for a harness's plugin. An empty label falls back to the plugin's folder name. */
+export function getHarnessPluginDisplayName(plugin: ICustomizationPlugin): string {
+	return plugin.label || (plugin.contentUri ? basename(plugin.contentUri) : plugin.id);
+}
+
+/**
+ * Splits the plugins a harness reports for the session into those VS Code provides to the session (`client`) and
+ * those the harness reports itself (`host`). Leaves out the harness's installed plugins, which the Plugins section
+ * lists with their own rows.
+ */
+export function partitionSessionPlugins(installed: readonly ICustomizationPlugin[], sessionPlugins: readonly ICustomizationItem[]): { readonly host: ICustomizationItem[]; readonly client: ICustomizationItem[] } {
+	const installedUris = installed.flatMap(plugin => plugin.contentUri ? [plugin.contentUri] : []);
+	const installedNames = new Set(installed.map(plugin => getHarnessPluginDisplayName(plugin).toLowerCase()));
+	const client = sessionPlugins.filter(item => isSyncedFromClientCustomizationItem(item));
+	const host = sessionPlugins.filter(item => !isSyncedFromClientCustomizationItem(item)
+		&& !installedUris.some(uri => isEqual(uri, item.uri))
+		&& (!item.name || !installedNames.has(item.name.toLowerCase())));
+	return { host, client };
+}
+
 /**
  * Single source of truth for the items rendered by the AI Customizations
  * editor and observed by sidebar surfaces (counts/badges).
@@ -62,12 +86,20 @@ export const IAICustomizationItemsModel = createDecorator<IAICustomizationItemsM
  */
 export interface IAICustomizationItemsModel {
 	readonly _serviceBrand: undefined;
+	/** Creates a disposable model for a chat without changing the window's active harness. */
+	createSessionModel(sessionResource: URI): IDisposable & { readonly model: IAICustomizationItemsModel };
 
 	/**
 	 * Returns an observable of the unfiltered, normalized list items for the
 	 * given prompts-based section under the currently active harness.
 	 */
 	getItems(section: ItemsModelSection): IObservable<readonly IAICustomizationListItem[]>;
+
+	/**
+	 * Returns an observable of the messages the active harness reports about the given
+	 * section as a whole, such as files that failed to load. Fetched with the section's items.
+	 */
+	getSectionNotices(section: ItemsModelSection): IObservable<readonly ICustomizationSectionNotice[]>;
 
 	/**
 	 * Returns the live item source for the active harness.
@@ -83,9 +115,8 @@ export interface IAICustomizationItemsModel {
 	getCount(section: ItemsModelSection): IObservable<number>;
 
 	/**
-	 * Returns an observable of the effectively enabled Plugins section count. This combines
-	 * locally installed plugins with plugin rows supplied by the active
-	 * customization harness provider.
+	 * Returns an observable of the effectively enabled Plugins section count: the active harness's installed
+	 * plugins plus the other plugins it reports for the session, counted the way the Plugins section lists them.
 	 */
 	getPluginCount(): IObservable<number>;
 
@@ -95,7 +126,7 @@ export interface IAICustomizationItemsModel {
 	 * Calling this also marks the section as observed (i.e. starts a fetch if
 	 * none has been kicked off yet).
 	 */
-	whenSectionLoaded(section: ItemsModelSection): Promise<void>;
+	whenSectionLoaded(section: ItemsModelSection | typeof AICustomizationManagementSection.Plugins): Promise<void>;
 }
 
 export class AICustomizationItemsModel extends Disposable implements IAICustomizationItemsModel {
@@ -115,6 +146,7 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 	private pendingRefetchSource: IAICustomizationItemSource | undefined;
 	private readonly refetchObservedScheduler = this._register(new RunOnceScheduler(() => {
 		const source = this.pendingRefetchSource;
+		this.pendingRefetchSource = undefined;
 		if (!source || this._store.isDisposed) {
 			return;
 		}
@@ -123,25 +155,25 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 
 	private readonly perSectionSource = new Map<ItemsModelSection, ISettableObservable<readonly IAICustomizationListItem[]>>();
 	private readonly perSection = new Map<ItemsModelSection, IObservable<readonly IAICustomizationListItem[]>>();
+	private readonly perSectionNotices = new Map<ItemsModelSection, ISettableObservable<readonly ICustomizationSectionNotice[]>>();
 	private readonly perSectionCount = new Map<ItemsModelSection, IObservable<number>>();
 	private readonly fetchSeq = new Map<ItemsModelSection, number>();
 	/** Promise of the most recent fetch per section (resolves regardless of stale-discard). */
 	private readonly perSectionPending = new Map<ItemsModelSection, Promise<void>>();
-	private readonly remotePlugins = observableValue<readonly { readonly name: string; readonly enabled: boolean }[]>('aiCustomizationRemotePlugins', []);
-	private readonly pluginCount = derived(reader => {
-		const installed = this.agentPluginService.plugins.read(reader);
-		// Match PluginListWidget's installed-name derivation
-		// (see installedPluginToItem in pluginListWidget.ts) so the model and
-		// editor widget agree on what counts as a duplicate when a plugin's
-		// `label` is empty/undefined.
-		const installedNames = new Set(installed.map(p => (p.label || basename(p.uri)).toLowerCase()));
-		const installedCount = installed.filter(plugin => isContributionEnabled(plugin.enablement.read(reader))).length;
-		const remotePlugins = this.remotePlugins.read(reader);
-		const uniqueRemote = remotePlugins.filter(plugin => plugin.enabled && plugin.name && !installedNames.has(plugin.name.toLowerCase()));
-		return installedCount + uniqueRemote.length;
+	/** The plugins the active harness has installed, or `undefined` when it doesn't manage plugins. */
+	private readonly harnessPlugins = derived(this, reader => this.harnessService.activeOperations.read(reader)?.plugins.read(reader)?.plugins.read(reader));
+	private readonly sessionPlugins = observableValue<readonly ICustomizationItem[]>('aiCustomizationSessionPlugins', []);
+	private readonly pluginCount = derived(this, reader => {
+		const installed = this.harnessPlugins.read(reader)?.items ?? [];
+		const { host, client } = partitionSessionPlugins(installed, this.sessionPlugins.read(reader));
+		return installed.filter(plugin => plugin.enablement.effective).length
+			+ [...host, ...client].filter(item => item.enabled !== false).length;
 	});
 	private pluginCountObserved = false;
 	private pluginFetchSeq = 0;
+	private pluginPending: Promise<void> = Promise.resolve();
+	/** Cancelled when the model is disposed. */
+	private readonly lifetime = new CancellationTokenSource();
 	/**
 	 * Sections that have been observed at least once. The model only fetches on
 	 * demand: first `getItems`/`getCount` for a section triggers an initial fetch,
@@ -166,6 +198,7 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 	) {
 		super();
 
+		this._register(toDisposable(() => this.lifetime.dispose(true)));
 		this.itemNormalizer = new AICustomizationItemNormalizer(labelService, productService);
 
 		for (const section of ITEMS_MODEL_SECTIONS) {
@@ -178,6 +211,7 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 				});
 			}) : sourceItems;
 			this.perSectionSource.set(section, sourceItems);
+			this.perSectionNotices.set(section, observableValue<readonly ICustomizationSectionNotice[]>(`aiCustomizationSectionNotices:${section}`, []));
 			this.perSection.set(section, items);
 			this.perSectionCount.set(section, derived(reader => {
 				const pluginEnablement = new ResourceMap<boolean>();
@@ -223,6 +257,24 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 		return this.perSection.get(section)!;
 	}
 
+	getSectionNotices(section: ItemsModelSection): IObservable<readonly ICustomizationSectionNotice[]> {
+		this.markObserved(section);
+		return this.perSectionNotices.get(section)!;
+	}
+
+	createSessionModel(sessionResource: URI): IDisposable & { readonly model: IAICustomizationItemsModel } {
+		const store = new DisposableStore();
+		try {
+			const harness = store.add(new CustomizationHarnessServiceBase(this.harnessService.availableHarnesses.get(), getChatSessionType(sessionResource), this.promptsService, constObservable({ sessionResource })));
+			const instantiationService = store.add(this.instantiationService.createChild(new ServiceCollection([ICustomizationHarnessService, harness])));
+			const model = store.add(instantiationService.createInstance(AICustomizationItemsModel));
+			return { model, dispose: () => store.dispose() };
+		} catch (error) {
+			store.dispose();
+			throw error;
+		}
+	}
+
 	getCount(section: ItemsModelSection): IObservable<number> {
 		this.markObserved(section);
 		return this.perSectionCount.get(section)!;
@@ -239,7 +291,17 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 		return this.getOrCreateSource(activeSessionResource, descriptor);
 	}
 
-	whenSectionLoaded(section: ItemsModelSection): Promise<void> {
+	whenSectionLoaded(section: ItemsModelSection | typeof AICustomizationManagementSection.Plugins): Promise<void> {
+		if (this.pendingRefetchSource) {
+			const source = this.pendingRefetchSource;
+			this.pendingRefetchSource = undefined;
+			this.refetchObservedScheduler.cancel();
+			this.refetchObserved(source);
+		}
+		if (section === AICustomizationManagementSection.Plugins) {
+			this.markPluginCountObserved();
+			return Promise.all([this.pluginPending, this.whenHarnessPluginsResolved()]).then(() => { });
+		}
 		this.markObserved(section);
 		return this.perSectionPending.get(section) ?? Promise.resolve();
 	}
@@ -257,7 +319,20 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 			return;
 		}
 		this.pluginCountObserved = true;
+		// Keep the harness's operations acquired, so that reading the count with `get()` doesn't acquire and
+		// immediately release them.
+		this._register(autorun(reader => {
+			this.harnessPlugins.read(reader);
+		}));
 		this.refetchPluginCount(this.getActiveItemSource());
+	}
+
+	private async whenHarnessPluginsResolved(): Promise<void> {
+		try {
+			await waitForState(this.harnessPlugins, inventory => !inventory || inventory.resolved || inventory.error !== undefined, undefined, this.lifetime.token);
+		} catch {
+			// The model was disposed before the harness reported its plugins.
+		}
 	}
 
 	private getOrCreateSource(sessionResource: URI, descriptor: IHarnessDescriptor | undefined): IAICustomizationItemSource {
@@ -316,7 +391,13 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 		this.fetchSeq.set(section, seq);
 		const promptType = sectionToPromptType(section);
 		const observable = this.perSectionSource.get(section)!;
-		const pending = source.fetchAICustomizationItems(promptType).then(items => {
+		const notices = this.perSectionNotices.get(section)!;
+		const pending = Promise.all([
+			source.fetchAICustomizationItems(promptType).then(items => promptType === PromptsType.hook
+				? markLocalFormatHookItems(items, this.agentPluginService.plugins.get(), this.fileService)
+				: items),
+			source.fetchSectionNotices(promptType),
+		]).then(([items, sectionNotices]) => {
 			if (this._store.isDisposed) {
 				return;
 			}
@@ -328,7 +409,10 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 			if (this.getActiveItemSource() !== source) {
 				return;
 			}
-			observable.set(items, undefined);
+			transaction(tx => {
+				observable.set(items, tx);
+				notices.set(sectionNotices, tx);
+			});
 		}, e => {
 			if (this._store.isDisposed) {
 				return;
@@ -340,13 +424,9 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 
 	private refetchPluginCount(source: IAICustomizationItemSource): void {
 		const seq = ++this.pluginFetchSeq;
-		const pending = source.fetchProviderItems().then(items => {
-			return items
-				.filter(item => isPluginCustomizationItem(item) && !isSyncedFromClientCustomizationItem(item))
-				.map(item => ({ name: item.name ?? '', enabled: item.enabled !== false }));
-		});
+		const pending = source.fetchProviderItems().then(items => items.filter(isPluginCustomizationItem));
 
-		pending.then(plugins => {
+		this.pluginPending = pending.then(plugins => {
 			if (this._store.isDisposed) {
 				return;
 			}
@@ -356,7 +436,7 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 			if (this.getActiveItemSource() !== source) {
 				return;
 			}
-			this.remotePlugins.set(plugins, undefined);
+			this.sessionPlugins.set(plugins, undefined);
 		}, e => {
 			if (!this._store.isDisposed) {
 				onUnexpectedError(e);

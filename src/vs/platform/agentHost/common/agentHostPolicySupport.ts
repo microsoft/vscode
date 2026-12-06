@@ -68,8 +68,7 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 
 	// #region MCP
 
-	// The workbench filters forwarded collections, but independent runtime discovery does not
-	// consult VS Code MCP access. #328241
+	// Workbench filtering covers MCP collections and MCP-policy-disabled extension tools, not independent runtime discovery. #328241
 	ChatMCP: { status: 'partial' },
 	// Workbench server starts apply these restrictions, but VS Code-only values are not reverse-
 	// forwarded to runtime discovery. Runtime-native managed-setting enforcement, including
@@ -105,8 +104,9 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	// govern independent discovery, including executable Copilot extensions, but VS Code-only policy values
 	// do not reach those paths and standalone instructions still lack equivalent runtime coverage.
 	ChatStrictPluginOnlyCustomization: { status: 'partial' },
-	// Documented as Local-only; Agent Host enables runtime file hooks regardless.
-	ChatHooks: { status: 'notEnforced' },
+	// Copilot sessions leave out repository, user, plugin and custom agent hooks. Hooks that the organization's own
+	// Copilot managed policy sets, or that come with plugins it requires, still run; Local stops required plugins' hooks.
+	ChatHooks: { status: 'partial' },
 	// Shared prompt discovery filters hooks, but VS Code-only values do not govern runtime file
 	// hooks. Runtime-native enforcement and its effect on SDK callbacks remain unverified here.
 	ChatAllowManagedHooksOnly: { status: 'partial' },
@@ -134,6 +134,9 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	ChatCanvases: { status: 'enforced' },
 	// Mirrored into the root config of every host.
 	CopilotSessionSync: { status: 'enforced' },
+	// Policy-backed configuration gates the sessions list's requests and the mirrored host permission, which
+	// rejects decisions requests from clients while off.
+	ChatSessionsDecisionModels: { status: 'enforced' },
 
 	// #endregion
 

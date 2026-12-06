@@ -31,6 +31,7 @@ import '../../../../contrib/modernUI/browser/media/editorBorder.css';
 import '../../../../contrib/modernUI/browser/media/roundedCorners.css';
 import '../../../../../base/browser/ui/dialog/dialog.css';
 import '../../../../../platform/quickinput/browser/media/quickInput.css';
+import { registerTestIframe } from '../../../../../base/test/browser/testWindow.js';
 
 suite('WorkbenchSizeService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -248,6 +249,7 @@ suite('WorkbenchSizeService', () => {
 			const style = createStyleSheet(undefined, undefined, store.add(new DisposableStore()));
 			style.textContent = generateColorThemeCSS(theme, '.semantic-size-test', undefined, undefined, service).code;
 			const root = append(document.body, $('.monaco-workbench.semantic-size-test.modern-ui.floating-panels'));
+			root.style.setProperty('--vscode-editorGroup-border', '#778899');
 			store.add(toDisposable(() => root.remove()));
 			const grid = append(root, $('.monaco-grid-view'));
 			const sidebar = append(grid, $('.part.sidebar.left'));
@@ -255,10 +257,21 @@ suite('WorkbenchSizeService', () => {
 			const editor = append(grid, $('.part.editor'));
 			const content = append(editor, $('.content'));
 			const rail = append(grid, $('.part.activitybar.left'));
-			const read = () => [sidebar, panel, editor, content, rail].map(element => {
-				const css = getWindow(element).getComputedStyle(element);
-				return [css.borderTopLeftRadius, css.borderTopRightRadius, css.borderBottomRightRadius, css.borderBottomLeftRadius];
-			});
+			const strokeProbe = append(root, $('div'));
+			strokeProbe.style.borderStyle = 'solid';
+			strokeProbe.style.borderWidth = 'var(--modern-ui-floating-card-stroke-width)';
+			const editorStrokeWidth = parseFloat(getWindow(strokeProbe).getComputedStyle(strokeProbe).borderTopWidth);
+			const contentRadius = `${Math.max(0, radius - editorStrokeWidth)}px`;
+			const read = () => {
+				const radii = [sidebar, panel, editor, content, rail].map(element => {
+					const css = getWindow(element).getComputedStyle(element);
+					return [css.borderTopLeftRadius, css.borderTopRightRadius, css.borderBottomRightRadius, css.borderBottomLeftRadius];
+				});
+				// The editor card clips its content to its padding edge, whose corners are the card's less its stroke.
+				const card = getWindow(editor).getComputedStyle(editor);
+				const contentClip = card.overflow === 'hidden' ? radii[2].map(cardRadius => `${Math.max(0, parseFloat(cardRadius) - parseFloat(card.borderTopWidth))}px`) : [];
+				return [...radii, contentClip];
+			};
 			const regular = read();
 			const primitive = getWindow(root).getComputedStyle(root).getPropertyValue('--vscode-cornerRadius-large').trim();
 			root.classList.add('modern-ui-compact');
@@ -270,10 +283,13 @@ suite('WorkbenchSizeService', () => {
 					['0px', '2px', '2px', '0px'],
 					[`${radius}px`, `${radius}px`, `${radius}px`, `${radius}px`],
 					[`${radius}px`, `${radius}px`, `${radius}px`, `${radius}px`],
-					[`${radius}px`, `${radius}px`, `${radius}px`, `${radius}px`],
+					// The content rounds no second clip inside the card...
+					['0px', '0px', '0px', '0px'],
 					['2px', '0px', '0px', '2px'],
+					// ...whose clip keeps the content's corners concentric with its stroke.
+					[contentRadius, contentRadius, contentRadius, contentRadius],
 				],
-				compact: Array.from({ length: 5 }, () => ['0px', '0px', '0px', '0px']),
+				compact: Array.from({ length: 6 }, () => ['0px', '0px', '0px', '0px']),
 				primitive: '8px',
 				newPanel: `${radius}px`,
 			});
@@ -289,6 +305,7 @@ suite('WorkbenchSizeService', () => {
 		store.add(service.onDidChangeSizes(update));
 		const frame = append(document.body, $<HTMLIFrameElement>('iframe'));
 		store.add(toDisposable(() => frame.remove()));
+		store.add(registerTestIframe(frame));
 		const targetWindow = frame.contentWindow;
 		assert.ok(targetWindow);
 		store.add(cloneGlobalStylesheets(targetWindow));
