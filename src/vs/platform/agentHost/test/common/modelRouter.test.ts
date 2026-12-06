@@ -278,6 +278,21 @@ suite('modelRouter', () => {
 			});
 		});
 
+		test('changes a file whose text takes more room than a file may when it is written anew', () => {
+			// On one line with the route's `when`, in the quotes that line needs, every apostrophe of an example is written twice.
+			const file = withRoutes(`  - model: a\n    when: A.\n    examples:\n      - x${'\''.repeat(20 * 1024)}\n  - model: b\n    when: B.`);
+			const { name, ...read } = parseModelRouter(file, 'big.model-router.yaml').router!;
+			const routes = read.routes.map((route, from) => ({ ...route, from }));
+			assert.deepStrictEqual({
+				description: editModelRouter(file, `${name}.model-router.yaml`, { ...read, description: 'Changed.', routes }),
+				// Written again, the `when` no longer fits, and the file is the one that says so.
+				when: errors(editModelRouter(file, `${name}.model-router.yaml`, { ...read, routes: [{ ...routes[0], when: `${routes[0].when}'` }, routes[1]] }), `${name}.model-router.yaml`),
+			}, {
+				description: file.replace('description: Test.', 'description: Changed.'),
+				when: ['A model router file is at most 32 KiB.'],
+			});
+		});
+
 		test('keeps a comment on the line of a changed value, whether the value is written on one line or as a block', () => {
 			const file = [
 				'version: 1',

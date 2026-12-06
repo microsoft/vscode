@@ -374,7 +374,8 @@ export type IModelRouterEditRoute = IModelRouterRoute & { readonly from?: number
  */
 export function editModelRouter(content: string, fileName: string, draft: Omit<IModelRouterDraft, 'routes'> & { readonly routes: readonly IModelRouterEditRoute[] }): string {
 	const written = writeModelRouter(draft);
-	const target = parseModelRouter(written, fileName).router;
+	// The file written anew only says what `draft` reads as, so it can be longer than a file may be: text the file has in a list or a block takes more room on one line.
+	const target = parseModelRouterText(written, fileName, Number.POSITIVE_INFINITY).router;
 	const current = parseModelRouter(content, fileName).router;
 	if (!target || !current) {
 		return written;
@@ -576,8 +577,8 @@ function yamlText(text: string, blockIndent?: string): string {
 	if (/^[A-Za-z][\w ,.()/'-]*$/.test(text) && !text.endsWith(' ') && !/^(true|false|null|yes|no|on|off)$/i.test(text)) {
 		return text;
 	}
-	// Single quotes keep `"` as it is, which is easier to read where text quotes a request.
-	return text.includes('"') && !/[\\\x00-\x1f\x7f]/.test(text) ? `'${text.replace(/'/g, '\'\'')}'` : JSON.stringify(text);
+	// Single quotes keep `"` and `\` as they are, which is easier to read where text quotes a request.
+	return text.includes('"') && !/[\x00-\x1f\x7f]/.test(text) ? `'${text.replace(/'/g, '\'\'')}'` : JSON.stringify(text);
 }
 
 export function modelRouterModelId(name: string): string {
@@ -669,6 +670,11 @@ function readExplicitNameLine(content: string): string | undefined {
 
 /** Parses and checks a router file. `fileName` supplies the name when the file doesn't. */
 export function parseModelRouter(content: string, fileName: string): IModelRouterParseResult {
+	return parseModelRouterText(content, fileName, MODEL_ROUTER_MAX_FILE_BYTES);
+}
+
+/** {@link parseModelRouter}, for text of at most `maxBytes`. */
+function parseModelRouterText(content: string, fileName: string, maxBytes: number): IModelRouterParseResult {
 	const diagnostics: IModelRouterDiagnostic[] = [];
 	const report = { error: diagnosticReporter(diagnostics, ModelRouterDiagnosticSeverity.Error), warning: diagnosticReporter(diagnostics, ModelRouterDiagnosticSeverity.Warning) };
 	let validName: string | undefined;
@@ -678,7 +684,7 @@ export function parseModelRouter(content: string, fileName: string): IModelRoute
 		content = content.slice(1);
 	}
 
-	if (VSBuffer.fromString(content).byteLength > MODEL_ROUTER_MAX_FILE_BYTES) {
+	if (VSBuffer.fromString(content).byteLength > maxBytes) {
 		report.error(`A model router file is at most ${MODEL_ROUTER_MAX_FILE_BYTES / 1024} KiB.`);
 		return fail();
 	}
