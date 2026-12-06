@@ -3057,7 +3057,13 @@ export class Repository {
 				if (tags.length > 1) {
 					// Like `git status`, prefer the tag that was checked out
 					const checkedOut = await this.getLastCheckoutTarget();
-					tag = tags.find(tag => tag.name === checkedOut) ?? tag;
+					if (checkedOut) {
+						// The tags that the name can stand for, in the order in which git resolves it
+						const names = [checkedOut, `refs/${checkedOut}`, `refs/tags/${checkedOut}`]
+							.filter(ref => ref.startsWith('refs/tags/'))
+							.map(ref => ref.substring('refs/tags/'.length));
+						tag = names.map(name => tags.find(tag => tag.name === name)).find(tag => !!tag) ?? tag;
+					}
 				}
 
 				if (tag) {
@@ -3073,13 +3079,12 @@ export class Repository {
 
 	/**
 	 * The name that the last checkout moved HEAD to, read from the reflog, as `git status`
-	 * does for a detached HEAD. A tag name is returned without its `refs/tags/` or `tags/` prefix.
+	 * does for a detached HEAD. The name is returned as it was given to the checkout.
 	 */
 	private async getLastCheckoutTarget(): Promise<string | undefined> {
 		try {
-			const result = await this.exec(['log', '--walk-reflogs', '--grep-reflog=checkout: moving from ', '-1', '--format=%gs', 'HEAD']);
-			const target = /^checkout: moving from \S+ to (\S+)$/.exec(result.stdout.trim())?.[1];
-			return target?.replace(/^(?:refs\/)?tags\//, '');
+			const result = await this.exec(['log', '--walk-reflogs', '--grep-reflog=checkout: moving from ', '-1', '--format=%gs', 'HEAD', '--']);
+			return /^checkout: moving from \S+ to (\S+)$/.exec(result.stdout.trim())?.[1];
 		} catch {
 			return undefined;
 		}
