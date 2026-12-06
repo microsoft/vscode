@@ -33,7 +33,7 @@ import { isDefined } from '../../../util/vs/base/common/types';
 import { URI } from '../../../util/vs/base/common/uri';
 import { Position as EditorPosition } from '../../../util/vs/editor/common/core/position';
 import { ServicesAccessor } from '../../../util/vs/platform/instantiation/common/instantiation';
-import { EndOfLine, Position, Range, TextEdit } from '../../../vscodeTypes';
+import { EndOfLine, MarkdownString, Position, Range, TextEdit } from '../../../vscodeTypes';
 import { IBuildPromptContext } from '../../prompt/common/intents';
 import { formatUriForFileWidget } from '../common/toolUtils';
 import { resolveRealPathForNonexistent } from './toolUtils';
@@ -970,7 +970,8 @@ export async function createEditConfirmation(accessor: ServicesAccessor, uris: r
 		return {
 			confirmationMessages: {
 				title: t('Allow edits?'),
-				message: forceConfirmationReason + '\n\n' + t`Do you want to allow this?` + (details ? '\n\n' + details : ''),
+				// The reason is plain text (e.g. from a hook); the details are Markdown (file links and diffs).
+				message: new MarkdownString().appendText(forceConfirmationReason).appendMarkdown('\n\n' + t`Do you want to allow this?` + (details ? '\n\n' + details : '')),
 			},
 			presentation: 'hiddenAfterComplete'
 		};
@@ -1013,7 +1014,8 @@ export async function createEditConfirmation(accessor: ServicesAccessor, uris: r
 	return {
 		confirmationMessages: {
 			title: t('Allow edits to sensitive files?'),
-			message: message + ' ' + t`Do you want to allow this?` + (details ? '\n\n' + details : ''),
+			// Markdown, since a plain string message is shown as literal text
+			message: new MarkdownString(message + ' ' + t`Do you want to allow this?` + (details ? '\n\n' + details : '')),
 		},
 		presentation: 'hiddenAfterComplete'
 	};
