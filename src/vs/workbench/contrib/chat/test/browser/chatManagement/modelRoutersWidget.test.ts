@@ -274,11 +274,11 @@ suite('ModelRoutersWidget', () => {
 		const { container, button, type, unlistModel } = createWidget();
 		button('Add Router').click();
 		const invalid = () => [...container.querySelectorAll('.model-router-form [aria-invalid="true"]')].map(field => field.getAttribute('aria-label'));
-		const focus = (ariaLabel: string) => container.querySelector<HTMLElement>(`[aria-label="${ariaLabel}"]`)!.focus();
+		// Leaving a field, without depending on the window having the focus, which it need not have where the tests run.
+		const leave = (ariaLabel: string) => container.querySelector(`[aria-label="${ariaLabel}"]`)!.dispatchEvent(new FocusEvent('blur'));
 		const opened = invalid();
-		focus('Router name');
-		focus('Router description');
-		focus('When to use route 1');
+		leave('Router name');
+		leave('Router description');
 		const left = invalid();
 		type('Router name', 'Daily Driver');
 		const taken = invalid();
@@ -295,6 +295,7 @@ suite('ModelRoutersWidget', () => {
 		const { container, button, type, listModels } = createWidget();
 		button('Add Router').click();
 		const invalid = () => [...container.querySelectorAll('.model-router-form [aria-invalid="true"]')].map(field => field.getAttribute('aria-label'));
+		type('Router name', 'Work Day');
 		type('When to use route 1', 'Building a feature.');
 		type('When to use route 1', '');
 		const cleared = invalid();
@@ -304,8 +305,7 @@ suite('ModelRoutersWidget', () => {
 		assert.deepStrictEqual({ cleared, listed, added: invalid() }, {
 			cleared: ['When to use route 1'],
 			listed: ['When to use route 1'],
-			// Add Route takes the focus to the new route, from the empty router name the form opened on.
-			added: ['Router name', 'When to use route 1'],
+			added: ['When to use route 1'],
 		});
 	});
 
