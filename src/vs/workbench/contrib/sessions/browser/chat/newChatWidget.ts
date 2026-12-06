@@ -2724,6 +2724,10 @@ export class NewChatWidget extends Disposable {
 
 	/** Starts the next session without the folders the user added, once a sent one has taken them. */
 	private _didSendSessionFolders(accepted: boolean): void {
+		// A send can end after the widget is disposed, such as when the session it started replaced the widget.
+		if (this._store.isDisposed) {
+			return;
+		}
 		this._sendingSessionFolders = false;
 		if (accepted) {
 			this._workspacePicker.resetSessionFolders();
