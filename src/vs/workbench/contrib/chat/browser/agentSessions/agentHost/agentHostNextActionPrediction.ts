@@ -73,7 +73,7 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 	};
 }
 
-export function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id' | 'state'>): IAgentHostNextActionPredictionReport | undefined {
+function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id' | 'state'>): IAgentHostNextActionPredictionReport | undefined {
 	switch (e.state) {
 		case 'shown':
 			return { suggestionId: e.id, action: 'shown' };

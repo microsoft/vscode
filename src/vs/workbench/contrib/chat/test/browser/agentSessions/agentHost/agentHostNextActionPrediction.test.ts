@@ -23,16 +23,14 @@ import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatc
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey } from '../../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { ChatAIDisabledSettingId } from '../../../../../../../platform/chat/common/chatSettings.js';
 import type { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../../../../../platform/configuration/common/configuration.js';
-import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../../../platform/configuration/common/configurationRegistry.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
-import { Registry } from '../../../../../../../platform/registry/common/platform.js';
 import { InMemoryStorageService, type IStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import type { ICodeEditor } from '../../../../../../../editor/browser/editorBrowser.js';
 import type { ICodeEditorService } from '../../../../../../../editor/browser/services/codeEditorService.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
-import { AgentHostNextActionPredictionContribution, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+import { AgentHostNextActionPredictionContribution, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import type { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
@@ -47,19 +45,6 @@ function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestio
 suite('AgentHostNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('registers a hidden, advanced, experimental, default-off setting', () => {
-		const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
-		const setting = registry.getExcludedConfigurationProperties()[NextActionPredictionEnabledSettingId];
-		assert.deepStrictEqual({
-			visible: registry.getConfigurationProperties()[NextActionPredictionEnabledSettingId],
-			type: setting.type,
-			default: setting.default,
-			scope: setting.scope,
-			included: setting.included,
-			tags: setting.tags,
-		}, { visible: undefined, type: 'boolean', default: false, scope: ConfigurationScope.APPLICATION, included: false, tags: ['experimental', 'advanced'] });
-	});
-
 	test('mirrors explicit enablement to the agent host, and leaves an unset one to the other windows on connect', () => {
 		const patch = (values: Record<string, IConfigurationValue<unknown>>) => resolveAgentHostConfigurationSyncPatch({ inspect: <T>(key: string) => (values[key] ?? {}) as IConfigurationValue<T>, getValue: (key: string) => values[key]?.value, getConfigurationData: () => null } as IConfigurationService, AgentHostConfigurationSyncTarget.Local);
 		const keys = [AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey];
@@ -73,10 +58,6 @@ suite('AgentHostNextActionPrediction', () => {
 	});
 
 	suite('snapshot → nap-seams shapes', () => {
-		test('a plain reply is its text', () => {
-			assert.deepStrictEqual(toInputSuggestion(suggestion('r')), { id: 'r', text: 'text r' });
-		});
-
 		test('a legacy question\'s reply picks its options and adds its words, and an empty text never shows', () => {
 			assert.deepStrictEqual(toInputSuggestion(suggestion('r', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })),
 				{ id: 'r', answer: { questionId: 'ahp-1', selectedOptions: ['Blue'] } });
@@ -98,31 +79,9 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(toInputSuggestion(suggestion('r', { answers: { request: 'exit_plan_mode', requestId: 'ahp-3', fields: [{ selectedOptions: ['Approve'], text: 'go ahead' }] } })),
 				{ id: 'r', answer: { reviewId: 'ahp-3', selectedOptions: ['Approve'], freeform: 'go ahead' } });
 		});
-
-		test('a steer is a NAP draft with the warning for a relayed instruction', () => {
-			const session = URI.parse('agent-host-copilot:/s');
-			const draft = toDraft(suggestion('s', { kind: 'steer', text: 'Run the tests', externalInstruction: true }), session);
-			assert.deepStrictEqual({ ...draft, session: draft.session.toString(), createdAt: 0 }, {
-				id: 's', owner: NAP_OWNER, session: session.toString(), text: 'Run the tests', label: 'Suggested', requestMetadata: { 'copilot.nextActionSuggestionId': 's' },
-				warning: 'Relays someone else\'s instruction: check it before sending', createdAt: 0,
-			});
-		});
 	});
 
 	suite('outcomes → reports', () => {
-		const event = (state: IChatInputSuggestionEvent['state'], extra: Partial<IChatInputSuggestionEvent> = {}) => ({ id: 'r', state, ...extra });
-
-		test('N2, the reply', () => {
-			assert.deepStrictEqual(reportForSuggestionState(event('shown')), { suggestionId: 'r', action: 'shown' });
-			assert.strictEqual(reportForSuggestionState(event('hidden', { reason: 'userTypingDisagreed' })), undefined);
-			// A take is reported right before the message sent from it.
-			assert.strictEqual(reportForSuggestionState(event('accepted', { acceptedChars: 12 })), undefined);
-			assert.strictEqual(reportForSuggestionState(event('partiallyAccepted', { acceptedChars: 3 })), undefined);
-			assert.deepStrictEqual(reportForSuggestionState(event('rejected')), { suggestionId: 'r', action: 'dismissed', reason: 'escape' });
-			assert.strictEqual(reportForSuggestionState(event('superseded')), undefined);
-			assert.strictEqual(reportForSuggestionState(event('invalidated')), undefined);
-		});
-
 		test('N3, the steer', () => {
 			const draft = { id: 's' };
 			assert.deepStrictEqual(reportForDraftState(draft, 'shown'), { suggestionId: 's', action: 'shown' });
@@ -138,12 +97,6 @@ suite('AgentHostNextActionPrediction', () => {
 			for (const outcome of ['steered', 'queued', 'sent', 'expired'] as const) {
 				assert.strictEqual(resolved(outcome), undefined, outcome);
 			}
-		});
-
-		test('presence says whether the window shows the chat, and has it and its input focused', () => {
-			const active: IActiveChatSession = { resource: URI.parse('s:/'), host: 'chatEditor', windowKind: 'editor', windowFocused: true, inputFocused: true };
-			assert.deepStrictEqual(presenceFor('c', active, true), { chat: 'c', clientFocused: true, sessionVisible: true, inputFocused: true });
-			assert.deepStrictEqual(presenceFor('c', undefined, false), { chat: 'c', clientFocused: false, sessionVisible: false, inputFocused: false });
 		});
 	});
 

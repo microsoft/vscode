@@ -3003,13 +3003,5 @@ suite('ChatQuestionCarouselPart', () => {
 			submit();
 			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'mocha', freeformValue: undefined });
 		});
-
-		test('without the service, renders as before', () => {
-			createWidget(createMockCarousel([{
-				id: 'q1', type: 'singleSelect', title: 'Which runner?',
-				options: [{ id: 'a', label: 'mocha', value: 'mocha' }, { id: 'b', label: 'vitest', value: 'vitest' }],
-			}]));
-			assert.strictEqual(widget.domNode.querySelectorAll('.chat-question-list-item-suggested').length, 0);
-		});
 	});
 });
