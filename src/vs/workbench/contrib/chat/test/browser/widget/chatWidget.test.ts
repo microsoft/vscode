@@ -2997,7 +2997,7 @@ suite('ChatWidget - acceptInput submission', () => {
 			chatTipService: { value: mockObject<IChatTipService>()() },
 			chatPetService: { value: { unlockAchievement: () => { } } },
 			chatAccessibilityService: { value: { acceptRequest: () => { }, acceptResponse: () => { } } },
-			logService: { value: { debug: () => { } } },
+			logService: { value: { debug: () => { }, warn: () => { } } },
 			telemetryService: { value: NullTelemetryService },
 			listWidget: { value: { domNode: dom.$('div'), setScrollLock: () => { }, updateRendererOptions: () => { }, rerender: () => { }, getTemplateDataForRequestId: () => undefined } },
 			updateChatViewVisibility: { value: () => { } },
@@ -3512,6 +3512,56 @@ suite('ChatWidget - acceptInput submission', () => {
 		}, {
 			resolvedName: name,
 			attachments: [{ kind: 'promptFile', uri: uri.toString() }],
+		});
+	});
+
+	function invokePromptWithUnknownModel() {
+		const name = 'unknown-model';
+		const input = `/${name}`;
+		const uri = URI.file(`/workspace/.github/prompts/${name}.prompt.md`);
+		const fixture = createSubmissionWidget(undefined, input);
+		fixture.parts.push(new ChatRequestSlashPromptPart(new OffsetRange(0, input.length), new Range(1, 1, 1, input.length + 1), name));
+		fixture.customizationHarnessService.resolvePromptSlashCommand.resolves({
+			name,
+			uri,
+			type: PromptsType.prompt,
+			storage: PromptsStorage.local,
+			userInvocable: true,
+			parsedPromptFile: new PromptFileParser().parse(uri, '---\nmodel: does-not-exist\n---\nPrompt content'),
+		});
+		const modelRequest = new DeferredPromise<boolean>();
+		fixture.input.requestModelByQualifiedName.returns(modelRequest.p);
+		return { fixture, modelRequest, sending: fixture.widget.acceptInput() };
+	}
+
+	test('a prompt file naming an unknown model sends with the selected model', async () => {
+		const { fixture, modelRequest, sending } = invokePromptWithUnknownModel();
+		await timeout(0);
+		await modelRequest.complete(false);
+		await sending;
+
+		assert.deepStrictEqual({
+			requestedModels: fixture.input.requestModelByQualifiedName.firstCall?.args[0],
+			sentTo: fixture.chatService.sendRequest.firstCall?.args[0].toString(),
+		}, {
+			requestedModels: ['does-not-exist'],
+			sentTo: fixture.original.model.sessionResource.toString(),
+		});
+	});
+
+	test('a prompt file naming an unknown model is not sent once the chat moved on', async () => {
+		const { fixture, modelRequest, sending } = invokePromptWithUnknownModel();
+		await timeout(0);
+		Object.defineProperty(fixture.widget, '_viewModel', { value: createSession(URI.parse('agent-host-copilot:/other')).viewModel });
+		await modelRequest.complete(false);
+		await sending;
+
+		assert.deepStrictEqual({
+			requested: fixture.input.requestModelByQualifiedName.callCount,
+			sent: fixture.chatService.sendRequest.callCount,
+		}, {
+			requested: 1,
+			sent: 0,
 		});
 	});
 
