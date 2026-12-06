@@ -123,4 +123,36 @@ suite('dictation runtime', () => {
 			fs.rmSync(directory, { recursive: true, force: true });
 		}
 	});
+
+	test('rejects an unverified download before opening its ZIP', async () => {
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-runtime-test-'));
+		try {
+			const binDir = path.join(directory, 'native');
+			const baseAddress = 'https://nuget.example.test/flat/';
+			const downloadedUrls: string[] = [];
+			await assert.rejects(
+				fetchDependencyLibraries('win32-x64', getStandardArtifacts(dependencies), binDir, {
+					feeds: ['https://nuget.example.test/index.json'],
+					downloads: {
+						toString: async () => JSON.stringify({ resources: [{ '@type': 'PackageBaseAddress/3.0.0', '@id': baseAddress }] }),
+						toFile: async (url, dest) => {
+							downloadedUrls.push(url);
+							// AdmZip rejects this fixture if construction precedes hash verification.
+							fs.writeFileSync(dest, 'not a ZIP archive');
+						},
+					},
+				}),
+				/SHA-512 mismatch for Microsoft\.ML\.OnnxRuntime 1\.31\.0/,
+			);
+			assert.deepStrictEqual({
+				downloadedUrls,
+				extractedFiles: fs.readdirSync(binDir),
+			}, {
+				downloadedUrls: [`${baseAddress}microsoft.ml.onnxruntime/1.31.0/microsoft.ml.onnxruntime.1.31.0.nupkg`],
+				extractedFiles: [],
+			});
+		} finally {
+			fs.rmSync(directory, { recursive: true, force: true });
+		}
+	});
 });

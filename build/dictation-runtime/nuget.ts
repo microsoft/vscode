@@ -95,8 +95,15 @@ export interface IFoundryDependencyVersions {
 	readonly 'onnxruntime-genai': { readonly version: string };
 }
 
+interface INugetDownloads {
+	readonly toString: (url: string) => Promise<string>;
+	readonly toFile: (url: string, dest: string) => Promise<void>;
+}
+
 export interface IFetchDependencyLibrariesOptions {
 	readonly feeds?: readonly string[];
+	/** Allows tests to exercise download and extraction without a network or global HTTPS mocks. */
+	readonly downloads?: INugetDownloads;
 }
 
 export function getStandardArtifacts(dependencies: IFoundryDependencyVersions): readonly INugetArtifact[] {
@@ -205,6 +212,7 @@ export async function fetchDependencyLibraries(target: string, artifacts: readon
 	const ext = libExt(target);
 	const AdmZip = loadAdmZip();
 	const feeds = options?.feeds ?? FEEDS;
+	const downloads = options?.downloads ?? { toString: downloadToString, toFile: downloadToFile };
 
 	fs.mkdirSync(binDir, { recursive: true });
 	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-nuget-'));
@@ -216,7 +224,7 @@ export async function fetchDependencyLibraries(target: string, artifacts: readon
 			if (!expectedSha512) {
 				throw new Error(`[${SCRIPT}] Missing SHA-512 pin for ${artifact.name} ${artifact.version}.`);
 			}
-			await installPackage(artifact, expectedSha512, rid, ext, tempDir, binDir, AdmZip, serviceIndexCache, feeds);
+			await installPackage(artifact, expectedSha512, rid, ext, tempDir, binDir, AdmZip, serviceIndexCache, feeds, downloads);
 		}
 	} finally {
 		fs.rmSync(tempDir, { recursive: true, force: true });
@@ -233,20 +241,21 @@ async function installPackage(
 	AdmZip: any,
 	serviceIndexCache: Map<string, unknown>,
 	feeds: readonly string[],
+	downloads: INugetDownloads,
 ): Promise<void> {
 	let lastError: unknown;
 	for (let i = 0; i < feeds.length; i++) {
 		const feedUrl = feeds[i];
 		const feedHost = new URL(feedUrl).host;
 		try {
-			const baseAddress = await getBaseAddress(feedUrl, serviceIndexCache);
+			const baseAddress = await getBaseAddress(feedUrl, serviceIndexCache, downloads);
 			const nameLower = artifact.name.toLowerCase();
 			const verLower = artifact.version.toLowerCase();
 			const downloadUrl = `${baseAddress}${nameLower}/${verLower}/${nameLower}.${verLower}.nupkg`;
 
 			const nupkgPath = path.join(tempDir, `${artifact.name}.${artifact.version}.nupkg`);
 			console.log(`[${SCRIPT}]   Downloading ${artifact.name} ${artifact.version} from ${feedHost}...`);
-			await downloadToFile(downloadUrl, nupkgPath);
+			await downloads.toFile(downloadUrl, nupkgPath);
 			await verifyNugetPackageHash(nupkgPath, artifact, expectedSha512);
 
 			const zip = new AdmZip(nupkgPath);
@@ -295,9 +304,9 @@ function nativeEntriesForRid(zip: any, rid: string, ext: string): any[] {
 }
 
 /** Resolve a NuGet feed's `PackageBaseAddress/3.0.0` service endpoint. */
-async function getBaseAddress(feedUrl: string, cache: Map<string, unknown>): Promise<string> {
+async function getBaseAddress(feedUrl: string, cache: Map<string, unknown>, downloads: INugetDownloads): Promise<string> {
 	if (!cache.has(feedUrl)) {
-		cache.set(feedUrl, JSON.parse(await downloadToString(feedUrl)));
+		cache.set(feedUrl, JSON.parse(await downloads.toString(feedUrl)));
 	}
 	const index = cache.get(feedUrl) as { resources?: { '@type'?: string; '@id'?: string }[] };
 	const res = (index.resources ?? []).find(r => typeof r['@type'] === 'string' && r['@type']!.startsWith('PackageBaseAddress/3.0.0'));
