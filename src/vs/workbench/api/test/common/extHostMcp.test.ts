@@ -177,6 +177,76 @@ suite('ExtHostMcp', () => {
 		});
 	});
 
+	suite('McpHTTPHandle backchannel SSE state', () => {
+		teardown(() => sinon.restore());
+
+		function createSseBody(text: string): ReadableStream<Uint8Array> {
+			return new ReadableStream<Uint8Array>({
+				start: controller => {
+					controller.enqueue(new TextEncoder().encode(text));
+					controller.close();
+				}
+			});
+		}
+
+		function createBackchannelHandle(onGet: (init: CommonRequestInit) => CommonResponse) {
+			const proxy = Object.assign(new class extends mock<MainThreadMcpShape>() {
+				override $onDidChangeState(): void { }
+				override $onDidReceiveMessage(): void { }
+				override $onDidPublishLog(): void { }
+			}, { async $checkMcpServerAllowed() { return undefined; } });
+			return store.add(new class extends McpHTTPHandle {
+				protected override async _fetchInternal(_url: string, init?: CommonRequestInit): Promise<CommonResponse> {
+					if (init?.method !== 'GET') {
+						return createMockResponse({ status: 202 });
+					}
+					return onGet(init);
+				}
+			}(1, { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] }, proxy, store.add(new NullLogService())));
+		}
+
+		test('carries reconnectionTime across reconnects when subsequent streams omit retry', async () => {
+			const clock = sinon.useFakeTimers();
+			const connections: number[] = [];
+			const handle = createBackchannelHandle(() => {
+				connections.push(Date.now());
+				if (connections.length === 1) {
+					return { ...createMockResponse({ headers: { 'Content-Type': 'text/event-stream' } }), body: createSseBody('retry: 5000\n\n') };
+				}
+				if (connections.length === 2) {
+					return { ...createMockResponse({ headers: { 'Content-Type': 'text/event-stream' } }), body: createSseBody('data: hello\n\n') };
+				}
+				return createMockResponse({ status: 405 });
+			});
+
+			await handle.send(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+			await clock.tickAsync(15_000);
+
+			assert.deepStrictEqual(connections, [0, 5000, 10000]);
+		});
+
+		test('updates Last-Event-ID on id-only blocks and clears it on an empty id', async () => {
+			const clock = sinon.useFakeTimers();
+			const seenLastEventIds: (string | undefined)[] = [];
+			const handle = createBackchannelHandle(init => {
+				const headers = init.headers as Record<string, string> | undefined;
+				seenLastEventIds.push(headers?.['Last-Event-ID']);
+				if (seenLastEventIds.length === 1) {
+					return { ...createMockResponse({ headers: { 'Content-Type': 'text/event-stream' } }), body: createSseBody('id: 42\n\n') };
+				}
+				if (seenLastEventIds.length === 2) {
+					return { ...createMockResponse({ headers: { 'Content-Type': 'text/event-stream' } }), body: createSseBody('id\ndata: b\n\n') };
+				}
+				return createMockResponse({ status: 405 });
+			});
+
+			await handle.send(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+			await clock.tickAsync(5_000);
+
+			assert.deepStrictEqual(seenLastEventIds, [undefined, '42', undefined]);
+		});
+	});
+
 	/* eslint-disable local/code-no-bracket-notation-for-identifiers -- Exercise private request entry points without widening the transport API. */
 	suite('McpHTTPHandle request destinations', () => {
 		const otherUrl = 'https://other.example/mcp';

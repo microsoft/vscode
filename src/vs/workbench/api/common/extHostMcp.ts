@@ -546,10 +546,13 @@ export class McpHTTPHandle extends Disposable {
 	private async _attachStreamableBackchannel() {
 		let lastEventId: string | undefined;
 		let canReconnectAt: number | undefined;
+		let reconnectionTime: number | undefined;
 		for (let retry = 0; !this._store.isDisposed; retry++) {
 			if (canReconnectAt !== undefined) {
 				await timeout(Math.max(0, canReconnectAt - Date.now()), this._cts.token);
 				canReconnectAt = undefined;
+			} else if (reconnectionTime !== undefined) {
+				await timeout(reconnectionTime, this._cts.token);
 			} else {
 				await timeout(Math.min(retry * 1000, 30_000), this._cts.token);
 			}
@@ -596,13 +599,10 @@ export class McpHTTPHandle extends Disposable {
 			}
 
 			const parser = new SSEParser(event => {
-				if (event.retry) {
-					canReconnectAt = Date.now() + event.retry;
-				}
 				if (event.type === 'message' && event.data) {
 					this._proxy.$onDidReceiveMessage(this._id, event.data);
 				}
-				if (event.id) {
+				if (event.id !== undefined) {
 					lastEventId = event.id;
 				}
 			});
@@ -611,6 +611,19 @@ export class McpHTTPHandle extends Disposable {
 				await this._doSSE(parser, res);
 			} catch (e) {
 				this._log(LogLevel.Info, `Error reading from async stream, we will reconnect: ${e}`);
+			}
+
+			const parserLastEventId = parser.getLastEventId();
+			if (parserLastEventId !== undefined) {
+				lastEventId = parserLastEventId;
+			}
+
+			const parserReconnectionTime = parser.getReconnectionTime();
+			if (parserReconnectionTime !== undefined) {
+				reconnectionTime = parserReconnectionTime;
+			}
+			if (reconnectionTime !== undefined) {
+				canReconnectAt = Date.now() + reconnectionTime;
 			}
 		}
 	}
