@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { equals } from '../../../../base/common/arrays.js';
 import { safeIntl } from '../../../../base/common/date.js';
 import { Lazy } from '../../../../base/common/lazy.js';
 import { EditOperation, ISingleEditOperation } from '../../../common/core/editOperation.js';
@@ -101,7 +102,8 @@ function getSortData(model: ITextModel, selection: Selection, descending: boolea
 function sortLines(model: ITextModel, selection: Selection, descending: boolean): ISingleEditOperation | null {
 	const data = getSortData(model, selection, descending);
 
-	if (!data) {
+	// Leave lines that are already sorted untouched, so that they don't conflict with the edits of other selections
+	if (!data || equals(data.before, data.after)) {
 		return null;
 	}
 
