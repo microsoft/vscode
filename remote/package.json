@@ -12,7 +12,7 @@
   },
   "private": true,
   "dependencies": {
-    "@devcontainers/cli": "0.88.0",
+    "@devcontainers/cli": "0.91.0",
     "@hpke/core": "^1.9.0",
     "@microsoft/1ds-core-js": "^3.2.13",
     "@microsoft/1ds-post-js": "^3.2.13",
