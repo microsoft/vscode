@@ -13,6 +13,8 @@ import { InstallSandboxCertificateExtensionMethod, RefreshSandboxCertificateExte
 import { agentHostRestartCapability, CheckSandboxRequirementsExtensionMethod, RestartAgentHostExtensionMethod, sandboxRequirementsCapability, sandboxRequirementsParamsValidator, VerifySandboxRequirementsExtensionMethod } from '../common/sandboxRequirementsProtocol.js';
 import { LoadClientCertificatesExtensionMethod, loadClientCertificatesResultValidator } from '../common/clientCertificatesProtocol.js';
 import { supportsAgentHostClientCertificates } from '../common/meta/agentHostClientCertificatesMeta.js';
+import { supportsAgentHostClientRecentFolders } from '../common/meta/agentHostClientRecentFoldersMeta.js';
+import { isLocalFolderUri } from '../common/agentHostWorkingDirectories.js';
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, lookupClientProxyBasicAuthorizationResultValidator, LookupClientProxyKerberosAuthorizationExtensionMethod, lookupClientProxyKerberosAuthorizationResultValidator, ResolveClientProxyExtensionMethod, resolveClientProxyResultValidator } from '../common/clientProxyProtocol.js';
 import { AgentHostClientProxyCapabilityMetaKey, supportsAgentHostClientProxy } from '../common/meta/agentHostClientProxyMeta.js';
 import { AgentHostClientForwardingCapabilityMetaKey, supportsAgentHostClientForwarding } from '../common/meta/agentHostClientForwardingMeta.js';
@@ -21,6 +23,7 @@ import { IAgentHostClientForwardingService } from './agentHostClientForwarding.j
 import { IAgentHostProxyResolver } from './agentHostProxyResolver.js';
 import { disposableTimeout, raceCancellationError, raceTimeout, SequencerByKey } from '../../../base/common/async.js';
 import { cancelOnDispose, CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { agentDecisionErrorData, agentDecisionsRequestValidator, type IAgentDecisionsResult } from '../common/agentDecisions.js';
 import { lstat, realpath, stat } from 'fs/promises';
 import { parseSessionDbUri } from '../common/sessionDbUri.js';
 import { parsePendingEditContentUri } from '../common/pendingEditContentUri.js';
@@ -63,7 +66,7 @@ import { isManagedSettingsPermissions } from '../common/agentHostManagedSettings
 import { isAnnotationsUri } from '../common/annotationsUri.js';
 import { hasChangesetPath } from '../common/changesetUri.js';
 import { type IAgentService } from '../common/agentService.js';
-import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta } from '../common/agentHostExtensionProtocol.js';
+import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey } from '../common/agentHostExtensionProtocol.js';
 import { CleanupManagedWorktreeExtensionMethod, cleanupManagedWorktreeParamsValidator, ListManagedWorktreesExtensionMethod, listManagedWorktreesParamsValidator, PrepareSessionWorktreeCleanupExtensionMethod, prepareSessionWorktreeCleanupParamsValidator, SessionWorktreeCleanupExtensionMethod, sessionWorktreeCleanupParamsValidator } from '../common/agentHostWorktreeCleanup.js';
 import { AgentHostWorktreeCleanupCapabilityMetaKey, ForceWorktreeCleanupCapabilityMetaKey, ManagedWorktreesCapabilityMetaKey, PrepareSessionWorktreeCleanupCapabilityMetaKey } from '../common/meta/agentHostWorktreeCleanupMeta.js';
 import { savedChatToDto } from '../common/agentHostSavedChat.js';
@@ -163,6 +166,9 @@ const CLIENT_PING_INTERVAL = 10_000;
 const CLIENT_LIVENESS_TIMEOUT = 20_000;
 
 const CLIENT_ACTION_ACKNOWLEDGEMENT_TIMEOUT = 30_000;
+/** The longest a client's decisions request runs, and how long past its own timeout the host waits for the runtime. */
+const MAX_DECISIONS_TIMEOUT_MS = 30_000;
+const DECISIONS_TIMEOUT_GRACE_MS = 5_000;
 
 const readOnlyConnectionMessage = localize('agentHost.readOnlyConnection', "This connection is read-only. You can view sessions, but you cannot create sessions, send messages, or make changes.");
 
@@ -508,6 +514,8 @@ interface IConnectedClient {
 	readonly legacySessionUris: boolean;
 	/** A positively identified VS Code client without `vscode.ahpChatUris`: it sees shaped chats only. */
 	readonly legacyChatUris: boolean;
+	/** Whether the client answers `vscode/listRecentFolders` (`vscode.recentFolders`). */
+	readonly reportsRecentFolders: boolean;
 	devContainers?: DevContainerAgentHostProtocol;
 	/** Delivers the client's forwarding notifications while the agent host forwards its agents. */
 	forwarding?: { readonly onData: Emitter<{ readonly connection: number; readonly data: VSBuffer }>; readonly onClose: Emitter<number> };
@@ -1196,6 +1204,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const client: IConnectedClient = {
 			legacySessionUris: getAgentHostClientType(params.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostSessionUris(params),
 			legacyChatUris: getAgentHostClientType(params.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostChatUris(params),
+			reportsRecentFolders: supportsAgentHostClientRecentFolders(params),
 			clientId: params.clientId,
 			clientInfo: params.clientInfo,
 			telemetryContext,
@@ -1293,6 +1302,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						...(this._supportsPluginManagement(transport) ? { [AgentHostPluginManagementCapability]: true } : {}),
 						...(this._supportsCatalogManagement(transport) ? { [AgentHostCatalogManagementCapability]: true } : {}),
 						...(transport.relayClientId === undefined && !transport.relayPassive ? { [AgentHostWorktreeDiskUsageCapabilityMetaKey]: true } : {}),
+						...(this._servesDecisions(transport) ? { [AgentHostDecisionsCapabilityMetaKey]: true } : {}),
 						...(servesClientProxy ? { [AgentHostClientProxyCapabilityMetaKey]: true } : {}),
 						...(servesClientForwarding ? { [AgentHostClientForwardingCapabilityMetaKey]: true } : {}),
 						...(transport.relayClientId === undefined && !transport.relayPassive && this._agentService.sessionWorktreeCleanup ? { [AgentHostWorktreeCleanupCapabilityMetaKey]: true } : {}),
@@ -1621,6 +1631,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const client: IConnectedClient = {
 			legacySessionUris: getAgentHostClientType(existingRecord.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostSessionUris(params),
 			legacyChatUris: getAgentHostClientType(existingRecord.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostChatUris(params),
+			reportsRecentFolders: supportsAgentHostClientRecentFolders(params),
 			clientId: params.clientId,
 			clientInfo: existingRecord.clientInfo,
 			telemetryContext: this._createClientTelemetryContext(existingRecord.clientInfo, params._meta, transport, priorTelemetryContext?.connectionKind),
@@ -2382,6 +2393,29 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			request,
 		);
 		return result.trusted === true;
+	}
+
+	async listRecentFolders(clientId: string): Promise<readonly URI[]> {
+		const client = this._getActiveClient(clientId);
+		// A relay client's folders are of its own machine, and must not name folders on this host for it.
+		if (!client?.reportsRecentFolders || this._isRelayClient(client)) {
+			return [];
+		}
+		try {
+			const result = listClientRecentFoldersResultValidator.validateOrThrow(await this._sendReverseRequestToConnection<unknown>(client, ListClientRecentFoldersExtensionMethod, {}, 10_000));
+			return result.folders.flatMap(folder => {
+				let uri: URI;
+				try {
+					uri = URI.parse(folder, true);
+				} catch {
+					return [];
+				}
+				return isLocalFolderUri(uri) ? [uri] : [];
+			});
+		} catch (error) {
+			this._logService.warn(`[ProtocolServerHandler] Client ${clientId} did not list its recent folders: ${toErrorMessage(error)}`);
+			return [];
+		}
 	}
 
 	/** Number of clients that currently have a live connection. */
@@ -4034,6 +4068,38 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return this._agentService.answerShellAuthentication(chat, requestId, answer).then(delivered => ({ delivered }));
 	}
 
+	/**
+	 * Decisions spend the host's Copilot account, so only direct clients may ask, and only while client decisions are
+	 * enabled on the host, which the agent service checks. They are not host control, so the local renderer, which may
+	 * not use host-control methods, still may.
+	 */
+	private _servesDecisions(transport: IConnectedClient['transport']): boolean {
+		return !!this._agentService.askDecisions
+			&& !this._config.relayRoots && !this._config.relayRootMeta
+			&& transport.relayClientId === undefined && !transport.relayPassive;
+	}
+
+	/** Only direct clients are served ({@link _servesDecisions}), so requests always use the host's own account. */
+	private async _handleAskDecisionsRequest(params: unknown): Promise<IAgentDecisionsResult> {
+		const validated = agentDecisionsRequestValidator.validate(params);
+		if (validated.error) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, validated.error.message);
+		}
+		// Bounded here too, as a runtime that never answers would otherwise hold the request and its client forever.
+		const cts = new CancellationTokenSource();
+		const timeout = disposableTimeout(() => cts.cancel(), Math.min(validated.content.timeoutMs ?? MAX_DECISIONS_TIMEOUT_MS, MAX_DECISIONS_TIMEOUT_MS) + DECISIONS_TIMEOUT_GRACE_MS);
+		try {
+			return await this._agentService.askDecisions!(validated.content, undefined, cts.token);
+		} catch (error) {
+			// Keeps the typed failure kind, so the client can back off as the service asks.
+			const data = cts.token.isCancellationRequested && isCancellationError(error) ? { kind: 'timeout' as const } : agentDecisionErrorData(error);
+			throw data ? new ProtocolError(JSON_RPC_INTERNAL_ERROR, `Decisions are unavailable: ${data.kind}`, data) : error;
+		} finally {
+			timeout.dispose();
+			cts.dispose();
+		}
+	}
+
 	private _handleReadSavedChatRequest(client: IConnectedClient, params: unknown): Promise<unknown> | undefined {
 		if (client.transport.relayClientId !== undefined || client.transport.relayPassive || this._config.relayRoots || this._config.relayRootMeta || !this._agentService.readSavedChat) {
 			return undefined;
@@ -4608,6 +4674,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 		if (method === AnswerShellAuthenticationExtensionMethod) {
 			return this._handleAnswerShellAuthenticationRequest(client, params);
+		}
+		if (method === AskDecisionsExtensionMethod && this._servesDecisions(client.transport)) {
+			return this._handleAskDecisionsRequest(params);
 		}
 		if (method === ReadSavedChatExtensionMethod) {
 			return this._handleReadSavedChatRequest(client, params);

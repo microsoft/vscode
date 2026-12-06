@@ -18,6 +18,7 @@ import { createLocalModelRowMeta } from '../../../../../../platform/agentHost/co
 import { withAgentManagedModelDefaults, withAgentModelConfigurationDefaults } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { ILanguageModelChatMetadata } from '../../../common/languageModels.js';
 import { AgentHostLanguageModelProvider } from '../../../browser/agentSessions/agentHost/agentHostLanguageModelProvider.js';
+import { AgentHostModelRouterStatusService, getModelRouterModelSourceId } from '../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 
 suite('AgentHostLanguageModelProvider', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -55,9 +56,12 @@ suite('AgentHostLanguageModelProvider', () => {
 		]);
 	});
 	for (const kind of agentHostConnectionKinds) {
-		test(`a model router's row carries its file, its routes and whether it switches, and a host that sends only its file still gets a router row: ${kind.name}`, async () => {
-			const provider = store.add(new AgentHostLanguageModelProvider('agent-host-copilotcli', 'copilotcli', undefined, uri => kind.resourceUris.fromAgentHost(uri)));
+		test(`a model router's row carries its file when it has one, its routes and whether it switches, and a host that sends only its file still gets a router row: ${kind.name}`, async () => {
+			// The routers this window registers with the host, and their files on this machine.
+			const registered = store.add(new AgentHostModelRouterStatusService());
+			const provider = store.add(new AgentHostLanguageModelProvider('agent-host-copilotcli', 'copilotcli', undefined, uri => kind.resourceUris.fromAgentHost(uri), registered));
 			const file = URI.file('/routers/daily.model-router.yaml');
+			const localFile = URI.file('/home/.agents/model-routers/review.model-router.yaml');
 			// As it arrives over the wire.
 			const wire = (meta: Record<string, unknown> | undefined) => JSON.parse(JSON.stringify(meta));
 			const routes: IAgentModelRouterRoute[] = [{ name: 'build', model: 'Claude Opus 5.5', effort: 'high', contextTokens: 1_000_000 }, { model: 'Claude Haiku 5.5' }];
@@ -66,15 +70,26 @@ suite('AgentHostLanguageModelProvider', () => {
 				// A router is one by what its row carries, not by how this host names it.
 				makeModel('opaque-router-id', wire(withAgentModelRouterSwitchingMeta(withAgentModelRouterRoutesMeta(row, routes), 'auto'))),
 				makeModel('router-from-a-host-that-sends-only-its-file', wire(row)),
+				// A router a client registered with the host has no file there.
+				makeModel('router-a-client-registered', wire(withAgentModelRouterRoutesMeta(createModelRouterModelMeta('A router.', undefined), routes))),
+				// One this window registers has its file on this machine, once the window read it.
+				{ ...makeModel('router-this-window-registered', wire(createModelRouterModelMeta('A router.', undefined))), modelSourceId: getModelRouterModelSourceId('copilotcli', 'review') },
 				// A way of switching this window does not know is not shown.
 				makeModel('router-from-a-newer-host', wire({ ...row, 'vscode.chat.modelRouterSwitching': 'mid-turn' })),
 				makeModel('not-a-router'),
 			]);
-			const infos = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+			const read = async () => (await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None)).map(({ metadata }) => [metadata.id, metadata.detailsResource && URI.revive(metadata.detailsResource).toString(), metadata.modelRouterRoutes, metadata.modelRouterSwitching]);
+			const beforeItsFileIsRead = (await read()).find(([id]) => id === 'router-this-window-registered');
+			let changes = 0;
+			store.add(provider.onDidChange(() => changes++));
+			registered.setRegistered(new Set(), new Map([['review', localFile]]));
 			const clientFile = kind.toClient(file).toString();
-			assert.deepStrictEqual(infos.map(({ metadata }) => [metadata.id, metadata.detailsResource && URI.revive(metadata.detailsResource).toString(), metadata.modelRouterRoutes, metadata.modelRouterSwitching]), [
+			assert.deepStrictEqual({ beforeItsFileIsRead, changes }, { beforeItsFileIsRead: ['router-this-window-registered', undefined, [], undefined], changes: 1 });
+			assert.deepStrictEqual(await read(), [
 				['opaque-router-id', clientFile, routes, 'auto'],
 				['router-from-a-host-that-sends-only-its-file', clientFile, [], undefined],
+				['router-a-client-registered', undefined, routes, undefined],
+				['router-this-window-registered', localFile.toString(), [], undefined],
 				['router-from-a-newer-host', clientFile, [], undefined],
 				['not-a-router', undefined, undefined, undefined],
 			]);

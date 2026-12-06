@@ -99,6 +99,7 @@ import { buildTestSession, ITestChat, ITestChatSpec, ITestSession, ITestSessionS
 import { BlockedSessionReason, BlockedSessions } from '../../../../../workbench/contrib/sessions/browser/blockedSessions.js';
 import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { ISessionAttentionService, IInboxSessionAttention } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
+import { ISessionInboxDecisionsService } from '../../../../../workbench/contrib/sessions/common/sessionInboxDecisions.js';
 import { ISessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
 import { IScheduledChatsService } from '../../../../../workbench/contrib/sessions/browser/scheduledChatsService.js';
 import { SessionInboxAction } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
@@ -859,6 +860,11 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 			reg.defineInstance(ISessionAttentionService, new class extends mock<ISessionAttentionService>() {
 				override readonly sessionAttention = constObservable(new Map(state.sessions.flatMap(spec => spec.inboxAttention ? [[spec.id, { ...spec.inboxAttention, notificationIds: [], isHistoricalCompletion: false }] as const] : [])));
 				override acquireSessionAttention() { return Disposable.None; }
+			}());
+			reg.defineInstance(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
+				override readonly decisions = constObservable(new Map());
+				override readonly hasPriorities = constObservable(undefined);
+				override readonly prioritiesHintDismissed = constObservable(false);
 			}());
 		},
 	});

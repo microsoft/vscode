@@ -114,6 +114,7 @@ suite('LocalAgentHostServiceClient events', () => {
 				request: async () => { throw new Error('Artifact requests are not used by this test.'); },
 			},
 			registerMcpAuthenticationHandler: () => Disposable.None,
+			registerRecentFoldersProvider: () => Disposable.None,
 			createChat: async (session: URI, chat: URI, options?: IAgentCreateChatRequestOptions) => {
 				createdChats.push({ session, chat, options });
 			},
@@ -657,6 +658,7 @@ suite('registerAgentHostClientChannels', () => {
 				request: async () => { throw new Error('Artifact requests are not used by this test.'); },
 			},
 			registerMcpAuthenticationHandler: () => Disposable.None,
+			registerRecentFoldersProvider: () => Disposable.None,
 			initializeResult: constObservable(undefined),
 			rootState: {
 				value: undefined,

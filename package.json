@@ -165,7 +165,7 @@
     "libsodium-wrappers": "^0.8.4",
     "minimist": "^1.2.8",
     "native-is-elevated": "0.9.0",
-    "native-keymap": "^3.4.0",
+    "native-keymap": "^3.5.0",
     "node-pty": "^1.2.0-beta.19",
     "open": "^10.1.2",
     "playwright-core": "1.61.0-alpha-2026-06-04",

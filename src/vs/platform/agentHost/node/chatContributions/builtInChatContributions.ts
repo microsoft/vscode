@@ -27,6 +27,7 @@ import { ModelRouterDecisionsContribution } from './modelRouterDecisions/modelRo
 import { PersistedTurnUsageContribution } from './persistedTurnUsage/persistedTurnUsageContribution.js';
 import { PersistedFailedTurnsContribution } from './persistedFailedTurns/persistedFailedTurnsContribution.js';
 import { PullRequestChatContribution } from './pullRequest/pullRequestChatContribution.js';
+import { PullRequestCheckoutHintContribution } from './pullRequestCheckoutHint/pullRequestCheckoutHintContribution.js';
 import { SessionWorkspaceConversionContribution } from './sessionWorkspaceConversion/sessionWorkspaceConversionContribution.js';
 import { QueueDrainContribution } from './queueDrain/queueDrainContribution.js';
 import { RemoteSessionOriginContribution } from './remoteSessionOrigin/remoteSessionOriginContribution.js';
@@ -57,6 +58,7 @@ export function registerBuiltInChatContributions(
 	registrations.add(contributions.registerContribution(GitRepositoryRootsContribution));
 	registrations.add(contributions.registerContribution(ChatInputContribution));
 	registrations.add(contributions.registerContribution(PullRequestChatContribution));
+	registrations.add(contributions.registerContribution(PullRequestCheckoutHintContribution));
 	registrations.add(contributions.registerContribution(TurnDelegationContribution));
 	registrations.add(contributions.registerContribution(ChatUsageContribution));
 	registrations.add(contributions.registerContribution(PersistedTurnUsageContribution));

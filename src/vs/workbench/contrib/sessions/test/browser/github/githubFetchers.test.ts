@@ -1019,6 +1019,7 @@ function makePR(overrides: {
 		headRef: 'feature',
 		headSha: 'abc123',
 		baseRef: 'main',
+		baseSha: 'base123',
 		isDraft: overrides.isDraft,
 		createdAt: '2024-01-01T00:00:00Z',
 		updatedAt: '2024-01-02T00:00:00Z',

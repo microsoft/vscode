@@ -184,6 +184,58 @@ suite('Copilot account resource authentication', () => {
 		});
 	}
 
+	test('the published resources name each offered service and leave a credential request unnamed', async () => {
+		const published = (f: ReturnType<typeof fixture>) => f.context.getProtectedResources().map(resource => ({ resource: resource.resource, name: resource.resource_name }));
+		const requestToken = (f: ReturnType<typeof fixture>, service: 'github' | 'm365', cancellation = CancellationToken.None) => f.context.authenticationOptions!.tokenProvider!({
+			kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
+			audience: service === 'github' ? copilotEntraEmuAudience : copilotEntraM365Audience, scopes: [...f.credential(service).scopes!], skipCachedAccessToken: false,
+		}, cancellation as Parameters<EntraTokenProvider>[1]);
+
+		const both = fixture();
+		await both.authenticate();
+		const offeredBoth = published(both);
+		await requestToken(both, 'github');
+		const offeredBothOneRequested = published(both);
+
+		// Discovery asks for the Microsoft 365 credential, gives up on it, and completes with GitHub Copilot alone.
+		const one = fixture();
+		one.state.selected = 'opaque-emu';
+		one.state.discovery = new DeferredPromise<LoginStep>();
+		const discovering = one.authenticate();
+		await one.state.started.p;
+		const cancellation = store.add(new CancellationTokenSource());
+		const requested = requestToken(one, 'm365', cancellation.token);
+		cancellation.cancel();
+		await requested;
+		one.state.discovery.complete({ kind: 'completed', result: { status: 'completed', host: choices[1].host, login: choices[1].login } });
+		await discovering;
+
+		const discovery = { resource: copilotEntraDiscoveryResource, name: undefined };
+		const github = { resource: both.credential('github').resource, name: 'GitHub Copilot' };
+		const m365 = { resource: both.credential('m365').resource, name: 'Microsoft 365 Copilot' };
+		assert.deepStrictEqual({ offeredBoth, offeredBothOneRequested, offeredOneOtherNotGiven: published(one) }, {
+			offeredBoth: [discovery, m365, github],
+			offeredBothOneRequested: [discovery, m365, github],
+			offeredOneOtherNotGiven: [discovery, github, { resource: m365.resource, name: undefined }],
+		});
+	});
+
+	test('the Microsoft sign-in delivered again while two services are offered keeps the offer and starts no second login', async () => {
+		const f = fixture();
+		await f.authenticate();
+		const offered = () => f.context.getProtectedResources().map(resource => resource.resource_name);
+		const before = { kind: f.context.state.get().kind, offered: offered(), logins: f.state.created };
+		const again = await f.authenticate();
+		const after = { kind: f.context.state.get().kind, offered: offered(), logins: f.state.created, released: f.state.disconnected };
+		const selection = await f.authenticate(f.credential('m365'));
+		assert.deepStrictEqual({ before, again, after, selection, selected: f.state.selected }, {
+			before: { kind: 'choiceRequired', offered: [undefined, 'Microsoft 365 Copilot', 'GitHub Copilot'], logins: 1 },
+			again: { authenticated: true },
+			after: { kind: 'choiceRequired', offered: [undefined, 'Microsoft 365 Copilot', 'GitHub Copilot'], logins: 1, released: 0 },
+			selection: { authenticated: true }, selected: 'opaque-m365',
+		});
+	});
+
 	test('a target is not accepted before discovery or for a different Microsoft identity', async () => {
 		const f = fixture();
 		await assert.rejects(f.authenticate(f.credential('m365')));

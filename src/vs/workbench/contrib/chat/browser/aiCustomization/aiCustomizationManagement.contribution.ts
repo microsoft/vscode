@@ -42,6 +42,7 @@ import { IWorkbenchExtensionManagementService } from '../../../../services/exten
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { AICustomizationSources, getCustomizationMigrationHintDismissedStorageKey, IAICustomizationMarketplaceOpenTarget, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
+import { IActiveChatSessionService } from '../../common/activeChatSessionService.js';
 import { ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { IAgentPluginService } from '../../common/plugins/agentPluginService.js';
@@ -812,25 +813,23 @@ registerAction2(class extends Action2 {
 	async run(accessor: ServicesAccessor, target?: AICustomizationManagementOpenEditorTarget): Promise<void> {
 		assertAICustomizationManagementSupported(accessor.get(IWorkbenchLayoutService));
 		const editorService = accessor.get(IEditorService);
-		const chatWidgetService = accessor.get(IChatWidgetService);
 		const harnessService = accessor.get(ICustomizationHarnessService);
-		const widget = chatWidgetService.lastFocusedWidget;
-		const { section, revealUri, sessionResource, hasExplicitSessionResource, showDiscover, showPluginMarketplaces, searchQuery, migration, migrationCategory, migrationHint } = resolveAICustomizationManagementOpenEditorTarget(
+		const currentSession = accessor.get(IActiveChatSessionService).activeContext.get();
+		const { section, revealUri, sessionResource, showDiscover, showPluginMarketplaces, searchQuery, migration, migrationCategory, migrationHint } = resolveAICustomizationManagementOpenEditorTarget(
 			target,
-			widget?.input.pendingDelegationTarget,
-			widget?.viewModel?.sessionResource,
+			currentSession?.sessionResource ? undefined : currentSession?.sessionType,
+			currentSession?.sessionResource,
 			sessionType => harnessService.getSessionResourceForHarness(sessionType),
 		);
+		const workspaceService = accessor.get(IAICustomizationWorkspaceService);
+		if (workspaceService.ensureCustomizationTarget?.(sessionResource) === false) {
+			return;
+		}
 		if (migrationHint) {
 			accessor.get(ICustomizationMigrationTelemetryService).hintClicked(migrationHint, 'review');
 		}
-		if (sessionResource) {
-			harnessService.setActiveSession(sessionResource);
-		}
-
 		const input = AICustomizationManagementEditorInput.getOrCreate();
-		const workspaceService = accessor.get(IAICustomizationWorkspaceService);
-		workspaceService.setActiveSessionResource?.(hasExplicitSessionResource ? sessionResource : undefined);
+		input.bindSession(sessionResource ?? harnessService.activeSessionResource.get(), harnessService, workspaceService);
 		const targetLabels = workspaceService.activeTargetLabels?.get();
 		input.setTargetLabels(
 			targetLabels?.harness ?? harnessService.getActiveDescriptor().label,

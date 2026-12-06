@@ -576,9 +576,6 @@ function createMockHarnessService(sessionResource: URI, descriptors: readonly IH
 		override getActiveDescriptor() {
 			return descriptors.find(h => h.id === activeHarness.get()) ?? descriptors[0];
 		}
-		override setActiveSession(sessionResource: URI) {
-			activeSessionResource.set(sessionResource, undefined);
-		}
 		override registerExternalHarness() { return { dispose() { } }; }
 	}();
 }

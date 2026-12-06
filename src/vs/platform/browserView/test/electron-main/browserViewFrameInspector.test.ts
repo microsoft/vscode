@@ -6,12 +6,12 @@
 import assert from 'assert';
 import { EventEmitter } from 'events';
 import { DeferredPromise } from '../../../../base/common/async.js';
-import { Event } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IElementData } from '../../common/browserView.js';
-import { ICDPConnection } from '../../common/cdp/types.js';
-import { BrowserViewFrameInspector } from '../../electron-main/browserViewFrameInspector.js';
+import { CDPEvent, ICDPConnection } from '../../common/cdp/types.js';
+import { BrowserViewFrameInspector, extractNodeData } from '../../electron-main/browserViewFrameInspector.js';
 
 suite('BrowserViewFrameInspector remote element handles', () => {
 
@@ -95,4 +95,71 @@ suite('BrowserViewFrameInspector remote element handles', () => {
 		await assert.rejects(inspector.extractNodeDataById('missing'), /Element not found: missing/);
 		assert.deepStrictEqual({ released, extracted }, { released: [], extracted: [] });
 	});
+});
+
+suite('BrowserViewFrameInspector element data', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const shadow of [false, true]) {
+		test(`preserves ancestors through ${shadow ? 'nested shadow roots' : 'light DOM'}`, async () => {
+			const events = disposables.add(new Emitter<CDPEvent>());
+			const target = { nodeId: 7, backendNodeId: 70, localName: 'button', attributes: ['id', 'target'] };
+			const innerHost = {
+				nodeId: 5, backendNodeId: 50, localName: 'inner-app', attributes: [],
+				...(shadow ? { shadowRoots: [{ nodeId: 6, backendNodeId: 60, localName: '', shadowRootType: 'open', children: [target] }] } : { children: [target] })
+			};
+			const outerHost = {
+				nodeId: 3, backendNodeId: 30, localName: 'example-app', attributes: [],
+				...(shadow ? { shadowRoots: [{ nodeId: 4, backendNodeId: 40, localName: '', shadowRootType: 'open', children: [innerHost] }] } : { children: [innerHost] })
+			};
+			const connection = new class extends mock<ICDPConnection>() {
+				override readonly onEvent = events.event;
+				override async sendCommand(method: string): Promise<object> {
+					switch (method) {
+						case 'DOM.getDocument':
+							return {
+								root: {
+									nodeId: 1, backendNodeId: 10, localName: '',
+									children: [{
+										nodeId: 8, backendNodeId: 80, localName: 'html', attributes: [],
+										children: [{ nodeId: 2, backendNodeId: 20, localName: 'body', attributes: [] }]
+									}]
+								}
+							};
+						case 'DOM.describeNode':
+							return { node: { ...target, nodeId: 0 } };
+						case 'DOM.pushNodesByBackendIdsToFrontend':
+							events.fire({
+								method: 'DOM.setChildNodes',
+								params: { parentId: 2, nodes: [outerHost] }
+							});
+							events.fire({ method: 'DOM.setChildNodes', params: { parentId: shadow ? 6 : 5, nodes: [target] } });
+							return { nodeIds: [target.nodeId] };
+						case 'DOM.getBoxModel':
+							return { model: { content: [0, 0, 10, 0, 10, 10, 0, 10], margin: [0, 0, 10, 0, 10, 10, 0, 10] } };
+						case 'DOM.getOuterHTML':
+							return { outerHTML: '<button id="target">Pick me</button>' };
+						default:
+							return {};
+					}
+				}
+			};
+
+			const data = await extractNodeData(connection, { backendNodeId: target.backendNodeId });
+			const element = (tagName: string, id?: string) => ({ tagName, id, classNames: undefined });
+			const shadowRoot = shadow ? [{ tagName: '#shadow-root' }] : [];
+			assert.deepStrictEqual({ outerHTML: data.outerHTML, ancestors: data.ancestors }, {
+				outerHTML: '<button id="target">Pick me</button>',
+				ancestors: [
+					element('html'),
+					element('body'),
+					element('example-app'),
+					...shadowRoot,
+					element('inner-app'),
+					...shadowRoot,
+					element('button', 'target')
+				]
+			});
+		});
+	}
 });

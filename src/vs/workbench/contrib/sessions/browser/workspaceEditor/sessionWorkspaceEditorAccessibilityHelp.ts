@@ -25,10 +25,10 @@ export class SessionWorkspaceEditorAccessibilityHelp implements IAccessibleViewI
 	getProvider(_accessor: ServicesAccessor) {
 		const previouslyFocused = getActiveElement();
 		const content = [
-			localize('workspaceEditorHelp.overview', "You are in the Workspace editor. A workspace is a named set of folders that sessions work in, starting in its default folder. Use Tab and Shift+Tab to move between its fields: Name, Icon, Color, Folders and Add Folder."),
-			localize('workspaceEditorHelp.apply', "Changes to an existing workspace are saved as you make them. A new workspace is created when you activate Create, after the fields."),
-			localize('workspaceEditorHelp.icon', "Activate the Icon button with Enter or Space to open the icon picker and choose an icon. Its Reset button restores the default icon."),
-			localize('workspaceEditorHelp.color', "Color is a group of options. Use the arrow keys, Home and End to choose a color. After the colors, Choose Custom Color opens the system color picker; Left Arrow moves back to the colors."),
+			localize('workspaceEditorHelp.overview', "You are in the Workspace editor. A workspace is a named set of folders that sessions work in, starting in its default folder. Use Tab and Shift+Tab to move between its fields: Icon, Color, Name, Add Folder and Folders."),
+			localize('workspaceEditorHelp.apply', "Nothing is saved until you activate Save, after the fields, for an existing workspace, or Create for a new one. Cancel, or closing the editor, discards your changes."),
+			localize('workspaceEditorHelp.icon', "The Icon and Color buttons are at the start of the Name field, before the name: use Shift+Tab from Name to reach them, then Enter or Space to open the icon picker or the colors. The Reset to Default action after the icon picker's search field restores the default icon."),
+			localize('workspaceEditorHelp.color', "The colors are a group of options. Use the arrow keys, Home and End to choose a color, then Enter or Escape to close them. After the colors, Choose Custom Color opens the system color picker; Left Arrow moves back to the colors."),
 			localize('workspaceEditorHelp.folders', "The Folders table lists each folder's name and path; the default folder is announced as such. Use {0} and {1} to move between folders, then Tab to reach the focused folder's actions: Set as Default, which makes the folder the default, and Remove Folder. Use Left and Right Arrow to move between the actions and Enter or Space to run one.", '<keybinding:list.focusUp>', '<keybinding:list.focusDown>'),
 			localize('workspaceEditorHelp.close', "Use {0} to close the editor. Focus returns to where it was.", '<keybinding:workbench.action.closeModalEditor>'),
 		];
@@ -56,9 +56,9 @@ export class SessionGroupEditorAccessibilityHelp implements IAccessibleViewImple
 	getProvider(_accessor: ServicesAccessor) {
 		const previouslyFocused = getActiveElement();
 		const content = [
-			localize('groupEditorHelp.overview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between its fields: Name, Icon and Color. Changes to an existing group are saved as you make them. A new group is created when you activate Create, after the fields."),
-			localize('groupEditorHelp.icon', "Activate the Icon button with Enter or Space to open the icon picker and choose an icon. Its Reset button restores the default icon."),
-			localize('groupEditorHelp.color', "Color is a group of options. Use the arrow keys, Home and End to choose a color. After the colors, Choose Custom Color opens the system color picker; Left Arrow moves back to the colors."),
+			localize('groupEditorHelp.overview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between its fields: Icon, Color and Name. Nothing is saved until you activate Save, after the fields, for an existing group, or Create for a new one. Cancel, or closing the editor, discards your changes."),
+			localize('groupEditorHelp.icon', "The Icon and Color buttons are at the start of the Name field, before the name: use Shift+Tab from Name to reach them, then Enter or Space to open the icon picker or the colors. The Reset to Default action after the icon picker's search field restores the default icon."),
+			localize('groupEditorHelp.color', "The colors are a group of options. Use the arrow keys, Home and End to choose a color, then Enter or Escape to close them. After the colors, Choose Custom Color opens the system color picker; Left Arrow moves back to the colors."),
 			localize('groupEditorHelp.close', "Use {0} to close the editor. Focus returns to where it was.", '<keybinding:workbench.action.closeModalEditor>'),
 		];
 		return new AccessibleContentProvider(

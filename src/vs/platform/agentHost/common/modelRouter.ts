@@ -69,7 +69,11 @@ import type { ChatState, ModelSelection } from './state/protocol/state.js';
 /** The runtime flag that turns on `decisions.ask`. */
 export const DecisionsApiFeatureFlag = 'DECISIONS_API';
 
-/** Model ids the client selects to route a chat with a router: `model-router:<name>`. */
+/**
+ * Model ids the client selects to route a chat with a router: `model-router:<key>`. The key of a
+ * router in the host's folders is its name. A router a client registered has a key of its model
+ * source instead, which is no valid name, so the two never share a model id.
+ */
 export const MODEL_ROUTER_MODEL_ID_PREFIX = 'model-router:';
 export const MODEL_ROUTER_FILE_SUFFIXES: readonly string[] = ['.model-router.yaml', '.model-router.yml'];
 /** Folder, under `~/.agents` or `~/.copilot`, that holds router files. */
@@ -79,11 +83,29 @@ export const MODEL_ROUTER_FOLDER = 'model-routers';
 export function userModelRouterFolder(userHome: URI): URI {
 	return joinPath(userHome, '.agents', MODEL_ROUTER_FOLDER);
 }
+
+/**
+ * The definition format of a model router that a client registers with an agent host as a
+ * model source (see {@link IModelRouterDefinition}). It is private to VS Code and its agent
+ * host: the protocol treats it as opaque.
+ */
+export const MODEL_ROUTER_MODEL_SOURCE_FORMAT = 'code.visualstudio.com/model-router@1';
+
+/**
+ * A model router in {@link MODEL_ROUTER_MODEL_SOURCE_FORMAT}: a router file as the client has
+ * it, which the agent host reads as it reads a file of its own.
+ */
+// A type rather than an interface, so it is a registration's `Record<string, unknown>` definition.
+export type IModelRouterDefinition = {
+	/** The file's name, ending in one of {@link MODEL_ROUTER_FILE_SUFFIXES}. It names the router when the content doesn't. */
+	readonly fileName: string;
+	readonly content: string;
+};
 /** The only file-format version this build reads. */
 export const MODEL_ROUTER_VERSION = 1;
 
-/** One route is enough when it has `guidance`: a single way of working is still worth writing down. */
-export const MODEL_ROUTER_MIN_ROUTES = 2;
+/** One route is enough. Nothing is routed then: the router names a model, its settings, and how the work is done on it. */
+export const MODEL_ROUTER_MIN_ROUTES = 1;
 /** The most options a decision model is asked to choose between: rounded probabilities stay trustworthy up to here. */
 export const MODEL_ROUTER_MAX_ROUTES = 10;
 export const MODEL_ROUTER_MAX_FILE_BYTES = 32 * 1024;
@@ -591,12 +613,17 @@ export function withRoutedModel(chat: Pick<ChatState, 'turns' | 'activeTurn'>, m
 const MODEL_ROUTER_DESCRIPTION_META_KEY = 'modelRouterDescription';
 const MODEL_ROUTER_URI_META_KEY = 'modelRouterUri';
 
-/** The `_meta` of a router's model row: its description and file, for the model picker. */
-export function createModelRouterModelMeta(description: string, uri: { toString(): string }): Record<string, unknown> {
-	return { [MODEL_ROUTER_DESCRIPTION_META_KEY]: description, [MODEL_ROUTER_URI_META_KEY]: uri.toString() };
+/** The `_meta` of a router's model row, for the model picker: its description, and its file when it has one on the agent host. */
+export function createModelRouterModelMeta(description: string, uri: { toString(): string } | undefined): Record<string, unknown> {
+	return { [MODEL_ROUTER_DESCRIPTION_META_KEY]: description, ...(uri ? { [MODEL_ROUTER_URI_META_KEY]: uri.toString() } : {}) };
 }
 
-/** A router row's file on the agent host, or `undefined` for other models. */
+/** Whether a model row is a model router's. */
+export function isModelRouterRow(model: { readonly _meta?: Record<string, unknown> }): boolean {
+	return readModelRouterDescription(model) !== undefined || readModelRouterUri(model) !== undefined;
+}
+
+/** A router row's file on the agent host, or `undefined` for other models and for a router a client registered. */
 export function readModelRouterUri(model: { readonly _meta?: Record<string, unknown> }): string | undefined {
 	const meta = model._meta;
 	const value = meta ? meta[MODEL_ROUTER_URI_META_KEY] : undefined;
@@ -610,7 +637,10 @@ export function readModelRouterDescription(model: { readonly _meta?: Record<stri
 	return typeof value === 'string' ? value : undefined;
 }
 
-/** The router name a picker model id selects, if it selects one. */
+/**
+ * The key of the router a picker model id selects, if it selects one: the name of a router in the
+ * host's folders. Turns record the router that routed them by this key.
+ */
 export function modelRouterNameFromModelId(modelId: string | undefined): string | undefined {
 	return isModelRouterModelId(modelId) ? modelId!.slice(MODEL_ROUTER_MODEL_ID_PREFIX.length) : undefined;
 }
@@ -778,8 +808,7 @@ export function parseModelRouter(content: string, fileName: string): IModelRoute
 			}
 			routes.push(route);
 		});
-		const guided = routes.some(route => route.mainAgentGuidance);
-		if (items.length > MODEL_ROUTER_MAX_ROUTES || items.length < (guided ? 1 : MODEL_ROUTER_MIN_ROUTES)) {
+		if (items.length > MODEL_ROUTER_MAX_ROUTES || items.length < MODEL_ROUTER_MIN_ROUTES) {
 			report.error(`A router has ${MODEL_ROUTER_MIN_ROUTES} to ${MODEL_ROUTER_MAX_ROUTES} routes; this one has ${items.length}.`, routesProperty.value);
 		}
 	}
@@ -1440,7 +1469,7 @@ export function resolveModelRouter(router: IModelRouter, models: readonly IAgent
 		warning('None of this router\'s models has a larger context size, so `context-size: long` is ignored.');
 	}
 	// A router written with one route never had anything to route between.
-	if (routes.length < MODEL_ROUTER_MIN_ROUTES && router.routes.length >= MODEL_ROUTER_MIN_ROUTES) {
+	if (routes.length <= 1 && router.routes.length > 1) {
 		warning(`Only ${routes.length} of this router's models ${routes.length === 1 ? 'is' : 'are'} available, so there is nothing to route between.`);
 	}
 	return { routes: merged.size === 0 ? routes : routes.map(route => route.route.name || !merged.has(route.model.id) ? route : { ...route, merged: merged.get(route.model.id) }), diagnostics, skipped };

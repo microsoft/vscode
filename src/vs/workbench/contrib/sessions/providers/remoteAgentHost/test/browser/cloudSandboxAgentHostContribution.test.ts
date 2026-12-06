@@ -27,10 +27,8 @@ import { remoteAgentHostSessionTypeId } from '../../../../../../../platform/agen
 import { IReplayedTaskHistory } from '../../../../../../../platform/agentHost/common/taskEventReplay.js';
 import {
 	CLOUD_SANDBOX_AGENT_PROVIDER,
-	CloudSandboxEnabledSettingId,
 	CloudSandboxAutoConnectOnOpenSettingId,
 	CloudSandboxSessionFeedEnabledSettingId,
-	CloudSandboxEarlyPreparationSettingId,
 	CloudSandboxRequestError,
 	ICloudSandboxAgentHostService,
 	ICloudSandboxApiService,
@@ -414,7 +412,6 @@ async function createContribution(store: Pick<DisposableStore, 'add'>, sessions:
 	readonly connections?: IRemoteAgentHostService['connections'];
 	/** Whether the sandbox feature settings start on. Defaults to `true`. */
 	readonly enabled?: boolean;
-	readonly earlyPreparation?: boolean;
 	readonly autoConnectOnOpen?: boolean;
 	readonly sessionFeedEnabled?: boolean;
 	readonly aiDisabled?: boolean;
@@ -506,11 +503,11 @@ async function createContribution(store: Pick<DisposableStore, 'add'>, sessions:
 			hostSelectionChanges.fire();
 		},
 		setEnabled: async (enabled: boolean) => {
-			await configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, enabled);
+			await configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, enabled);
 			configurationService.onDidChangeConfigurationEmitter.fire({
-				affectsConfiguration: key => key === CloudSandboxEnabledSettingId,
-				affectedKeys: new Set([CloudSandboxEnabledSettingId]),
-				change: { keys: [CloudSandboxEnabledSettingId], overrides: [] },
+				affectsConfiguration: key => key === RemoteAgentHostsEnabledSettingId,
+				affectedKeys: new Set([RemoteAgentHostsEnabledSettingId]),
+				change: { keys: [RemoteAgentHostsEnabledSettingId], overrides: [] },
 				source: ConfigurationTarget.USER,
 			});
 		},
@@ -653,11 +650,9 @@ async function createContribution(store: Pick<DisposableStore, 'add'>, sessions:
 		}
 	}());
 	const configurationService = new TestConfigurationService({
-		[CloudSandboxEnabledSettingId]: options?.enabled ?? true,
-		[CloudSandboxEarlyPreparationSettingId]: options?.earlyPreparation ?? false,
+		[RemoteAgentHostsEnabledSettingId]: options?.enabled ?? true,
 		[CloudSandboxAutoConnectOnOpenSettingId]: options?.autoConnectOnOpen ?? true,
 		[CloudSandboxSessionFeedEnabledSettingId]: options?.sessionFeedEnabled ?? true,
-		[RemoteAgentHostsEnabledSettingId]: options?.enabled ?? true,
 		[ChatAIDisabledSettingId]: options?.aiDisabled ?? false,
 	});
 	instantiationService.stub(IConfigurationService, configurationService);
@@ -1270,7 +1265,7 @@ suite('CloudSandboxAgentHostContribution', () => {
 			};
 			const logs: string[] = [];
 			const h = await createContribution(store, [], {
-				earlyPreparation: true, createSession: async () => created,
+				createSession: async () => created,
 				logService: new class extends NullLogService {
 					override info(message: string): void { logs.push(message); }
 				}(),
@@ -1313,7 +1308,6 @@ suite('CloudSandboxAgentHostContribution', () => {
 	for (const changed of ['account', 'repository', 'environment', 'reservation', 'deleted task'] as const) {
 		test(`does not reuse or resubmit a confirmed draft after a changed ${changed}`, async () => {
 			const h = await createContribution(store, [], {
-				earlyPreparation: true,
 				createSession: async () => ({ taskId: 'task-new', sessionId: 'sess-new', environmentId: 'env-new', claimed: true }),
 			});
 			await h.workspaceTrust.setWorkspaceTrust(true);
@@ -1342,7 +1336,6 @@ suite('CloudSandboxAgentHostContribution', () => {
 	test('reuses confirmation received just before the caller cancelled without resubmission', async () => {
 		const cancellation = store.add(new CancellationTokenSource());
 		const h = await createContribution(store, [], {
-			earlyPreparation: true,
 			createSession: async () => {
 				cancellation.cancel();
 				return { taskId: 'task-new', sessionId: 'sess-new', environmentId: 'env-new', claimed: true };
@@ -4753,7 +4746,7 @@ suite('CloudSandboxAgentHostContribution provisioning', () => {
 		// Returning a provider that teardown has already disposed would send into nothing.
 		const harness = await createContribution(store, []);
 		harness.onConnect = async () => {
-			harness.configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, false);
+			harness.configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, false);
 		};
 
 		await assert.rejects(() => harness.contribution.provisionSession({ prompt: 'fix it' }, CancellationToken.None));
@@ -4769,7 +4762,7 @@ suite('CloudSandboxAgentHostContribution provisioning', () => {
 				return { taskId: 'task-new', sessionId: 'sess-new', environmentId: 'env-new' };
 			},
 		});
-		disable = () => harness.configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, false);
+		disable = () => harness.configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, false);
 
 		await assert.rejects(() => harness.contribution.provisionSession({ prompt: 'fix it' }, CancellationToken.None));
 
