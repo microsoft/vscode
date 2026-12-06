@@ -331,7 +331,7 @@ export function getListEventControlType(event: UIEvent & { readonly initialTarge
 }
 
 function isControlActivationKey(event: KeyboardEvent): boolean {
-	return !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === 'Enter' || event.key === ' ');
+	return !event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'Enter' || (event.key === ' ' && !event.shiftKey));
 }
 
 export function isListControlKeyEvent(event: KeyboardEvent): boolean {

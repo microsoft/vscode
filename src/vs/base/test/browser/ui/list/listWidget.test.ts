@@ -128,16 +128,22 @@ suite('ListWidget', function () {
 		await checkNativeOrder();
 	});
 
-	testWithNativeKeys('Enter on a button activates it once and leaves the row selection alone', async pressKey => {
+	testWithNativeKeys('Enter and Shift+Enter activate a row button once per press', async pressKey => {
 		const button = $('button', {}, $('span', {}, 'Action'));
 		const list = createListWithRows([button]);
 		const events: string[] = [];
 		button.onclick = () => events.push('click');
-		store.add(addDisposableListener(document.body, 'keydown', () => events.push('ancestor keydown')));
+		store.add(addDisposableListener(document.body, 'keydown', event => {
+			if (event.key === 'Enter') {
+				events.push('ancestor Enter');
+			}
+		}));
 		store.add(list.onPointer(() => events.push('pointer')));
 		button.focus();
-		await pressKey('Enter');
-		assert.deepStrictEqual({ events, selection: list.getSelection() }, { events: ['click'], selection: [] });
+		for (const key of ['Enter', 'Shift+Enter']) {
+			await pressKey(key);
+			assert.deepStrictEqual({ events: events.splice(0), selection: list.getSelection() }, { events: ['click'], selection: [] });
+		}
 
 		list.domFocus();
 		await pressKey('Enter');
