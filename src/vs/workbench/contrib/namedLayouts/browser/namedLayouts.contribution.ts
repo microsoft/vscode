@@ -5,6 +5,7 @@
 
 import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { escapeIcons, stripIcons } from '../../../../base/common/iconLabels.js';
 import { unmnemonicLabel } from '../../../../base/common/labels.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
@@ -232,17 +233,26 @@ async function pickLayout(quickInputService: IQuickInputService, namedLayoutsSer
 	return pick?.layout;
 }
 
+/**
+ * Returns why a name can't be the name of a layout, or `undefined` if it can. Menus strip icon syntax such as `$(gear)` from their
+ * entries and pickers render it as an icon, so a layout name can't contain it.
+ */
+export function validateLayoutName(layouts: readonly INamedLayout[], value: string, layout?: INamedLayout): string | undefined {
+	const name = value.trim();
+	if (!name) {
+		return localize('layoutNameEmpty', "Provide a name for the layout.");
+	}
+	if (stripIcons(name) !== name) {
+		return localize('layoutNameIcon', "A layout name can't contain icon syntax such as {0}.", escapeIcons('$(gear)'));
+	}
+	if (layouts.some(otherLayout => otherLayout.id !== layout?.id && otherLayout.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+		return localize('layoutNameExists', "A layout with the name {0} already exists.", name);
+	}
+	return undefined;
+}
+
 async function inputLayoutName(quickInputService: IQuickInputService, namedLayoutsService: INamedLayoutsService, prompt: string, layout?: INamedLayout): Promise<string | undefined> {
-	const validate = (value: string): string | undefined => {
-		const name = value.trim();
-		if (!name) {
-			return localize('layoutNameEmpty', "Provide a name for the layout.");
-		}
-		if (namedLayoutsService.layouts.some(otherLayout => otherLayout.id !== layout?.id && otherLayout.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
-			return localize('layoutNameExists', "A layout with the name {0} already exists.", name);
-		}
-		return undefined;
-	};
+	const validate = (value: string) => validateLayoutName(namedLayoutsService.layouts, value, layout);
 
 	const disposables = new DisposableStore();
 	const input = disposables.add(quickInputService.createInputBox());

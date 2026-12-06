@@ -24,7 +24,7 @@ import { InMemoryStorageService } from '../../../../../platform/storage/common/s
 import { IsAuxiliaryWindowContext, PanelVisibleContext, SecondarySideBarVisibleContext, SideBarVisibleContext } from '../../../../common/contextkeys.js';
 import { LayoutSettings } from '../../../../services/layout/browser/layoutService.js';
 import { DEFAULT_NAMED_LAYOUT_ID, INamedLayout, INamedLayoutsService } from '../../browser/namedLayouts.js';
-import { NamedLayoutsContribution, NamedLayoutsMenu } from '../../browser/namedLayouts.contribution.js';
+import { NamedLayoutsContribution, NamedLayoutsMenu, validateLayoutName } from '../../browser/namedLayouts.contribution.js';
 
 suite('NamedLayoutsContribution', () => {
 
@@ -190,6 +190,31 @@ suite('NamedLayoutsContribution', () => {
 			custom: ['R&D', 'RD'],
 			// A native context menu escapes the ampersands itself. On the web, context menus are always custom
 			native: isWeb ? ['R&&D', 'RD'] : ['R&D', 'RD'],
+		});
+	});
+
+	test('a layout name can\'t be empty, contain icon syntax, which menus strip and pickers render as an icon, or be the name of another layout', () => {
+		const layouts = [defaultLayout, debugLayout];
+		const validate = (value: string, layout?: INamedLayout) => validateLayoutName(layouts, value, layout) ?? 'valid';
+
+		assert.deepStrictEqual({
+			empty: validate('  '),
+			icon: validate('$(gear) Setup'),
+			onlyIcon: validate(' $(gear) '),
+			escapedIcon: validate('\\$(gear) Setup'),
+			dollar: validate('$ (gear) and $5'),
+			otherLayout: validate('debug'),
+			renamedLayout: validate(' Debug ', debugLayout),
+			ampersand: validate('R&D'),
+		}, {
+			empty: 'Provide a name for the layout.',
+			icon: 'A layout name can\'t contain icon syntax such as \\$(gear).',
+			onlyIcon: 'A layout name can\'t contain icon syntax such as \\$(gear).',
+			escapedIcon: 'valid',
+			dollar: 'valid',
+			otherLayout: 'A layout with the name debug already exists.',
+			renamedLayout: 'valid',
+			ampersand: 'valid',
 		});
 	});
 });
