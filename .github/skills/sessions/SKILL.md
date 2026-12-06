@@ -9,10 +9,10 @@ Use this skill for implementation, review, or design work under `src/vs/sessions
 
 ## 1. Apply the core principles
 
-- Preserve the layer direction: `vs/sessions` may import `vs/workbench` and lower layers; `vs/workbench` must never import `vs/sessions`.
+- Preserve the layer direction: `vs/sessions` may import `vs/workbench` and lower layers; ordinary `vs/workbench` code must never import `vs/sessions`. The test-only component fixtures under `vs/workbench/test/browser/componentFixtures/` may, to render Agents window UI.
 - Keep shared Sessions code provider-neutral. Non-provider contributions must not import provider implementations.
 - Model mutable session and chat state with observables. Use events for notifications, not as a parallel state model or for control flow.
-- Register Sessions menu IDs in `browser/menus.ts` and consume `Menus.*`.
+- Find Agents window shell menu IDs in `src/vs/sessions/browser/agentsWindowMenus.ts` (`AgentsWindowMenus.*`) and shared session surface menu IDs in `src/vs/workbench/contrib/sessions/browser/menus.ts` (`Menus.*`). Reuse the existing menu ID of a surface, including platform or feature-local IDs.
 - Import contributions from the appropriate `sessions.*.main.ts` entry point.
 - Prefer Sessions-owned adaptations over shared workbench changes unless the capability is genuinely shared.
 - Put stable architecture in the owning specification and concrete behavior in tests. Do not preserve implementation chronology as development guidance.
@@ -56,7 +56,7 @@ Apply the core principles and the focused specification. Prefer small changes th
 - Providers expose provider-neutral state through `ISession` and `IChat`.
 - Session state is observable; consumers derive UI state reactively.
 - Contributions load through the appropriate `sessions.*.main.ts` entry point.
-- Sessions menus use the shared `Menus` registry.
+- Sessions menus use the existing menu ID of their surface, usually from `AgentsWindowMenus` or `Menus`.
 - Shared workbench changes represent shared capability, not Sessions-specific policy.
 
 ### Specification edit gate
