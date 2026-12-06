@@ -6,7 +6,7 @@
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { hash } from '../../../../base/common/hash.js';
 import { Event } from '../../../../base/common/event.js';
-import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
@@ -82,30 +82,36 @@ export class SessionWorkspacesExperimentTriggerContribution extends Disposable i
 
 	static readonly ID = 'workbench.contrib.sessionWorkspacesExperimentTrigger';
 
+	private readonly _refetchListener = this._register(new MutableDisposable());
+
 	constructor(
-		@ITelemetryService telemetryService: ITelemetryService,
-		@IConfigurationService configurationService: IConfigurationService,
-		@IWorkbenchAssignmentService assignmentService: IWorkbenchAssignmentService,
+		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@IWorkbenchAssignmentService private readonly _assignmentService: IWorkbenchAssignmentService,
 	) {
 		super();
-		const logTrigger = () => logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, SESSIONS_WORKSPACES_ENABLED_SETTING);
-		assignmentService.getCurrentExperiments().then(experiments => {
-			if (this._store.isDisposed) {
-				return;
-			}
-			if (experiments?.length) {
-				logTrigger();
-			} else {
-				// A window without cached assignments has them once they are fetched
-				this._register(Event.once(assignmentService.onDidRefetchAssignments)(() => queueMicrotask(() => {
-					if (!this._store.isDisposed) {
-						logTrigger();
-					}
-				})));
-			}
-		}, () => {
+		this._logTriggerOnceAssigned();
+	}
+
+	/** Logs the trigger if the window has its assignments, or else checks again when they are next fetched. */
+	private async _logTriggerOnceAssigned(): Promise<void> {
+		let experiments: string[] | undefined;
+		try {
+			experiments = await this._assignmentService.getCurrentExperiments();
+		} catch {
 			// Without assignments, no experiment applies
-		});
+			return;
+		}
+		if (this._store.isDisposed) {
+			return;
+		}
+		if (experiments?.length) {
+			logUnconfiguredSettingExperimentTrigger(this._telemetryService, this._configurationService, SESSIONS_WORKSPACES_ENABLED_SETTING);
+		} else {
+			// A window without cached assignments has them once they are fetched. The assignment context reaches telemetry
+			// only after the refetch event, so check again rather than log from the event.
+			this._refetchListener.value = Event.once(this._assignmentService.onDidRefetchAssignments)(() => this._logTriggerOnceAssigned());
+		}
 	}
 }
 

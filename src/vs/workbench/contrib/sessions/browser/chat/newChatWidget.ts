@@ -2702,7 +2702,7 @@ export class NewChatWidget extends Disposable {
 			surface: 'composer',
 			action,
 			outcome,
-			folderCountAfter: this._workspacePicker.sessionFolderUris?.length ?? this._workspacePicker.selectedSessionWorkspace?.folders.length ?? 1,
+			folderCountAfter: this._workspacePicker.sessionFolderUris?.length ?? this._workspacePicker.selectedSessionWorkspace?.folders.length ?? (this._workspacePicker.selectedFolderUri && !this._workspacePicker.isNoWorkspaceSelected() ? 1 : 0),
 		});
 	}
 

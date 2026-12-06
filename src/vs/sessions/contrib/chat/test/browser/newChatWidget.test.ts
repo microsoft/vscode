@@ -4400,6 +4400,8 @@ suite('NewChatWidget', () => {
 				get addedSessionFolderUris() { return added; },
 				get sessionFolderUris() { return added.length ? [project, ...added] : undefined; },
 				selectedSessionWorkspace: undefined,
+				selectedFolderUri: project,
+				isNoWorkspaceSelected: () => false,
 				removeSessionFolder: (folder: URI) => { added = added.filter(candidate => !extUri.isEqual(candidate, folder)); selectionChanged.fire(); },
 			},
 			_newChatInput: {

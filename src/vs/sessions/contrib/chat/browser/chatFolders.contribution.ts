@@ -131,6 +131,10 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 			this._logFoldersChanged(chatResource, 'add', 'trustDeclined');
 			return;
 		}
+		// Adding a folder the chat already works in changes nothing
+		const current = this._getTarget(chatResource, undefined);
+		const currentFolders = current ? (current.chat.workspace.get() ?? current.session.workspace.get())?.folders ?? [] : [];
+		const isCurrentFolder = (folder: URI) => currentFolders.some(candidate => this.uriIdentityService.extUri.isEqual(candidate.root, folder) || this.uriIdentityService.extUri.isEqual(candidate.workingDirectory, folder));
 		let added = false;
 		let refused = false;
 		for (const folder of folders) {
@@ -141,7 +145,9 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 			}
 			try {
 				await this.sessionsManagementService.addChatFolder(target.session, target.chat.resource, folder);
-				added = true;
+				if (!isCurrentFolder(folder)) {
+					added = true;
+				}
 			} catch (error) {
 				refused = true;
 				this.notificationService.error(localize('chatFolders.addFailed', "Could not add the folder '{0}' to this chat: {1}", basename(folder), toErrorMessage(error)));
@@ -153,11 +159,13 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 	/** Logs a change the user made to the folders of a running chat, with the folders the chat works in now. */
 	private _logFoldersChanged(chatResource: URI, action: SessionFoldersChangeAction, outcome: SessionFoldersChangeOutcome): void {
 		const target = this.sessionsManagementService.getSessionForChatResource(chatResource);
+		// A chat without folders of its own works in its session's
+		const ownFolders = target?.chat.ownWorkingDirectories?.get();
 		logSessionFoldersChanged(this.telemetryService, {
 			surface: 'runningChat',
 			action,
 			outcome,
-			folderCountAfter: target?.chat.ownWorkingDirectories?.get()?.length ?? target?.session.workspace.get()?.folders.length ?? 0,
+			folderCountAfter: ownFolders?.length ? ownFolders.length : target?.session.workspace.get()?.folders.length ?? 0,
 		});
 	}
 

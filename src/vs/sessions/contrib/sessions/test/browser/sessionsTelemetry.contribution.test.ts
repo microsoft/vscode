@@ -77,6 +77,21 @@ function isRequestSentTelemetry(data: unknown): data is IRequestSentTelemetry & 
 		&& typeof Reflect.get(data, 'attachmentKinds') === 'string';
 }
 
+/** Records the treatment of each `experimentTrigger` event with the assignment context the event carries. */
+class AssignmentContextTelemetryService extends TestExperimentTriggerTelemetryService {
+	readonly sent: string[] = [];
+	/** The assignment context the window's events carry. */
+	assignmentContext = '';
+
+	override publicLog2(eventName?: string, data?: object): void {
+		const count = this.triggers.length;
+		super.publicLog2(eventName, data);
+		if (this.triggers.length > count) {
+			this.sent.push(`${this.triggers[count]} with '${this.assignmentContext}'`);
+		}
+	}
+}
+
 class TestTelemetryService extends NullTelemetryServiceShape {
 	readonly events: { name: string; copilotSku: unknown }[] = [];
 	readonly requestSentEvents: IRequestSentTelemetry[] = [];
@@ -436,30 +451,44 @@ suite('SessionsTelemetryContribution', () => {
 		assert.deepStrictEqual(kinds, { none: ['none'], folder: ['folder'], folders: ['folders'], workspaceFile: ['workspaceFile'] });
 	});
 
-	test('the workspaces experiment triggers as the Agents window starts, once its assignments loaded, whether it turns workspaces on or off, unless the user configured them', async () => {
+	test('the workspaces experiment triggers once as the Agents window starts, with its assignments, whether it turns workspaces on or off, unless the user configured them', async () => {
 		const trigger = async (configurationService: TestConfigurationService, cached: boolean) => {
-			const telemetryService = new TestExperimentTriggerTelemetryService();
+			const telemetryService = new AssignmentContextTelemetryService();
 			const onDidRefetchAssignments = disposables.add(new Emitter<void>());
+			let experiments = cached ? ['flight'] : [];
+			telemetryService.assignmentContext = experiments.join(';');
 			disposables.add(new SessionWorkspacesExperimentTriggerContribution(telemetryService, configurationService, upcastPartial<IWorkbenchAssignmentService>({
-				getCurrentExperiments: async () => cached ? ['flight'] : [],
+				getCurrentExperiments: async () => experiments,
 				onDidRefetchAssignments: onDidRefetchAssignments.event,
 			})));
+			// As the assignment service, which tells about fetched assignments before their context reaches telemetry
+			const fetch = async (fetched: string[]) => {
+				experiments = fetched;
+				onDidRefetchAssignments.fire();
+				telemetryService.assignmentContext = fetched.join(';');
+				await timeout(0);
+				return [...telemetryService.sent];
+			};
 			await timeout(0);
-			const beforeFetch = [...telemetryService.triggers];
-			onDidRefetchAssignments.fire();
-			return { beforeFetch, afterFetch: telemetryService.triggers };
+			return {
+				atStart: [...telemetryService.sent],
+				fetchedNone: await fetch([]),
+				fetched: await fetch(['flight']),
+				fetchedAgain: await fetch(['flight']),
+			};
 		};
 
+		const logged = ['config.sessions.workspaces.enabled with \'flight\''];
 		assert.deepStrictEqual({
 			on: await trigger(new TestExperimentConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true }), true),
 			off: await trigger(new TestExperimentConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: false }), true),
 			notYetFetched: await trigger(new TestExperimentConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: false }), false),
 			configured: await trigger(new TestExperimentConfigurationService({}, { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true }), true),
 		}, {
-			on: { beforeFetch: ['config.sessions.workspaces.enabled'], afterFetch: ['config.sessions.workspaces.enabled'] },
-			off: { beforeFetch: ['config.sessions.workspaces.enabled'], afterFetch: ['config.sessions.workspaces.enabled'] },
-			notYetFetched: { beforeFetch: [], afterFetch: ['config.sessions.workspaces.enabled'] },
-			configured: { beforeFetch: [], afterFetch: [] },
+			on: { atStart: logged, fetchedNone: logged, fetched: logged, fetchedAgain: logged },
+			off: { atStart: logged, fetchedNone: logged, fetched: logged, fetchedAgain: logged },
+			notYetFetched: { atStart: [], fetchedNone: [], fetched: logged, fetchedAgain: logged },
+			configured: { atStart: [], fetchedNone: [], fetched: [], fetchedAgain: [] },
 		});
 	});
 
