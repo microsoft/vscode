@@ -27,7 +27,7 @@ import { buildCopilotSystemNotification, getCopilotSubagentDisplayNames } from '
 import { COPILOT_FUSION_PHASE_AGENT_NAME, formatFusionReviewContent, getFusionPhaseToolCallId, isCopilotFusionEvent, getFusionPhasePresentation, isProvisionalFusionConversationEvent } from './copilotFusionProgress.js';
 import { FusionReplayState } from './copilotFusionReplay.js';
 import { isInterAgentUserMessage, isSyntheticUserMessage } from './copilotFusionEventIdentity.js';
-import { appliedSteerMessage, isNextActionPredictionSteer, withoutModelNote } from './copilotNextActionPrediction.js';
+import { appliedSteerMessage, automaticAnswerNotification, isNextActionPredictionSteer, withoutModelNote } from './copilotNextActionPrediction.js';
 import { CopilotFusionMessageChunks } from './copilotFusionMessageChunks.js';
 import { buildChatErrorInfoFromCopilotSdkFields } from './copilotSdkChatError.js';
 import { buildMcpChannel, buildMcpTopLevelCustomizationId } from '../shared/mcpCustomizationController.js';
@@ -1123,6 +1123,13 @@ export async function mapSessionEvents(
 				// Background task launch completion is not a child-turn boundary.
 				if (!parentToolCallId && subagentInfoByToolCallId.has(d.toolCallId) && info.parameters?.mode !== 'background') {
 					flushSubagent(d.toolCallId);
+				}
+				break;
+			}
+			case 'human_response.recorded': {
+				const part = automaticAnswerNotification(e.data);
+				if (part && parentBuilder) {
+					parentBuilder.responseParts.push(part);
 				}
 				break;
 			}

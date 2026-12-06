@@ -180,7 +180,7 @@ import { reportCopilotFusionPhase, type CopilotFusionPhaseEvent } from './copilo
 import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js';
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
-import { appliedSteerMessage, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
+import { appliedSteerMessage, automaticAnswerNotification, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
 import { readNextActionSuggestion, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import type { IAgentHostNextActionSuggestionAnswerRequest } from '../../common/agentHostNextActionPrediction.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
@@ -8747,7 +8747,14 @@ export class CopilotAgentSession extends Disposable {
 		));
 		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
 		this._wrapperDisposables.add(wrapper.onUserMessage(e => !e.agentId && bridge.messageRecorded(e.data.messageId)));
-		this._wrapperDisposables.add(wrapper.onHumanResponseRecorded(e => !e.agentId && e.data.actor === 'human_response' && bridge.answerRecorded(e.data.requestId)));
+		this._wrapperDisposables.add(wrapper.onHumanResponseRecorded(e => {
+			const part = automaticAnswerNotification(e.data);
+			if (part && this._turnId) {
+				this._emitAction({ type: ActionType.ChatResponsePart, turnId: this._turnId, part });
+			} else if (!e.agentId && e.data.actor === 'human_response') {
+				bridge.answerRecorded(e.data.requestId);
+			}
+		}));
 		this._nextActionPrediction = bridge;
 		bridge.start(launched);
 		void this._syncNextActionPredictionOptions();

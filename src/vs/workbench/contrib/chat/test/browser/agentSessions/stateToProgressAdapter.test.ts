@@ -308,6 +308,11 @@ suite('stateToProgressAdapter', () => {
 		assert.deepStrictEqual(detail?.kind === 'systemNotification' ? { collapsible: detail.collapsible, alwaysVisible: detail.alwaysVisible } : detail, { collapsible: true, alwaysVisible: true });
 	});
 
+	test('an answer the user\'s assistant gave stays out of the completed steps', () => {
+		const notice = systemNotificationToChatPart('Answered by your assistant: stderr', 'local', toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AutomaticAnswer }));
+		assert.deepStrictEqual(notice?.kind === 'systemNotification' ? notice.alwaysVisible : notice, true);
+	});
+
 	test('Fusion selections from other hosts are not shown, including their workflow hint', () => {
 		assert.deepStrictEqual([
 			'Using Single: one solver will work on your request.',

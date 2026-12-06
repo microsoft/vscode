@@ -19976,6 +19976,14 @@ Use the attached image as context.
 			});
 		});
 
+		test('an answer the runtime gave on the user\'s behalf is shown as answered by the assistant', async () => {
+			const { session, mockSession, waitForSignal } = await createAgentSession(disposables, { nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
+			session.resetTurnState('turn-ask');
+			mockSession.fire('human_response.recorded', { actor: 'automatic_answer', requestId: 'q', toolCallId: 'ask', response: { responseKind: 'user_input', question: 'stdout or stderr?', answer: 'stdout', wasFreeform: true } } as unknown as SessionEventPayload<'human_response.recorded'>['data']);
+			const { part } = (await waitForSignal(signal => isAction(signal, ActionType.ChatResponsePart)) as IAgentActionSignal).action as ChatResponsePartAction;
+			assert.deepStrictEqual(part.kind === ResponsePartKind.SystemNotification ? part.content : part, 'Answered by your assistant: stdout');
+		});
+
 		test('the offers the runtime published while the session launched, as a resume restores them, reach the windows', async () => {
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const published: IAgentNextActionPredictionChange[] = [];

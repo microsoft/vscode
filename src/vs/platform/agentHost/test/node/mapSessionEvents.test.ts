@@ -2757,17 +2757,20 @@ suite('mapSessionEvents — history replay', () => {
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
 			{ type: 'tool.execution_start', data: { toolCallId: 'ask-nap', toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
+			{ type: 'human_response.recorded', data: { actor: 'automatic_answer', requestId: 'q1', toolCallId: 'ask-nap', response: { responseKind: 'user_input', question: 'Which helper file?', answer: 'greetings.py', wasFreeform: false } } },
 			{ type: 'tool.execution_complete', data: { toolCallId: 'ask-nap', success: true, result: { content: `User selected: greetings.py${note}` } } },
 			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
 		];
 
 		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+		const label = turns[0].responseParts[0];
 
 		assert.deepStrictEqual({
 			kinds: turns[0].responseParts.map(p => p.kind),
 			shown: JSON.stringify(turns).includes('User selected: greetings.py'),
 			note: JSON.stringify(turns).includes('system_reminder'),
-		}, { kinds: [ResponsePartKind.ToolCall, ResponsePartKind.Markdown], shown: true, note: false });
+			label: label.kind === ResponsePartKind.SystemNotification ? label.content : undefined,
+		}, { kinds: [ResponsePartKind.SystemNotification, ResponsePartKind.ToolCall, ResponsePartKind.Markdown], shown: true, note: false, label: 'Answered by your assistant: greetings.py' });
 	});
 
 	test('strips prompt scaffolding from user message content', async () => {
