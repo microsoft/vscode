@@ -451,6 +451,22 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		}, { checked: ['second'], focused: true, selected: true });
 	});
 
+	test('quick tree active items follow the tree focus when the focused item is removed', () => {
+		controller.layout({ height: 500, width: 600 }, 0);
+		const picker = store.add(controller.createQuickTree());
+		picker.sortByLabel = false;
+		picker.setItemTree([
+			{ id: 'server', label: 'Server', children: [{ id: 'update', label: 'Update' }] },
+		]);
+		picker.show();
+		picker.focus(QuickPickFocus.Last);
+		const before = picker.activeItems.map(item => item.id);
+		picker.setItemTree([
+			{ id: 'server', label: 'Server', children: [{ id: 'first', label: 'First' }, { id: 'second', label: 'Second' }] },
+		]);
+		assert.deepStrictEqual({ before, after: picker.activeItems.map(item => item.id) }, { before: ['update'], after: [] });
+	});
+
 	test('quick widgets retain their content when shown again without disturbing focus on updates', () => {
 		const picker = store.add(controller.createQuickWidget());
 		const content = mainWindow.document.createElement('input');
