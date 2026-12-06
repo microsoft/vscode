@@ -128,6 +128,16 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 	}
 
 	/**
+	 * Limits how much taller the reply's editor grows than it is now, as its content grows, such as to the room that the
+	 * thread has below its comments. The editor then scrolls, which keeps its cursor in view.
+	 * @returns Whether the reply's height changed.
+	 */
+	limitReplyGrowth(maxGrowth: number): boolean {
+		// A collapsed reply shows its reply button rather than its editor, so it's measured once it's expanded.
+		return !!this._commentReply?.isReplyExpanded && this._commentReply.limitEditorHeight(this._commentReply.editorHeight + maxGrowth);
+	}
+
+	/**
 	 * Scrolls scrollable comments to the given comment.
 	 */
 	revealComment(commentUniqueId: number): void {

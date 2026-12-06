@@ -66,6 +66,8 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 	private _commentEditorActions!: CommentFormActions;
 	private _reviewThreadReplyButton!: HTMLElement;
 	private _editorHeight = MIN_EDITOR_HEIGHT;
+	/** The tallest that the comment editor grows, when its thread has less room for it than suits the parent editor. */
+	private _editorHeightLimit: number | undefined;
 	/** Shows that an action of the form is running, below the comment editor. */
 	private readonly _progressBar: ProgressBar;
 	private _isRunningFormAction = false;
@@ -175,12 +177,41 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 	}
 
 	private calculateEditorHeight(): boolean {
-		const newEditorHeight = calculateEditorHeight(this._parentEditor, this.commentEditor, this._editorHeight);
+		const newEditorHeight = calculateEditorHeight(this._parentEditor, this.commentEditor, this._editorHeight, this._editorHeightLimit);
 		if (newEditorHeight !== this._editorHeight) {
 			this._editorHeight = newEditorHeight;
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * The height of the comment editor.
+	 */
+	get editorHeight(): number {
+		return this._editorHeight;
+	}
+
+	/**
+	 * Limits how tall the comment editor grows as its content grows, such as to the room that a floating thread has for
+	 * it, so that the thread shows the whole editor. The editor then scrolls, which keeps its cursor in view.
+	 * @returns Whether the editor's height changed.
+	 */
+	limitEditorHeight(heightLimit: number): boolean {
+		if (heightLimit === this._editorHeightLimit) {
+			return false;
+		}
+		this._editorHeightLimit = heightLimit;
+		const previousHeight = this._editorHeight;
+		if (!this.calculateEditorHeight()) {
+			return false;
+		}
+		this.commentEditor.layout({ height: this._editorHeight, width: this.commentEditor.getLayoutInfo().width });
+		const position = this.commentEditor.getPosition();
+		if (this._editorHeight < previousHeight && position) {
+			this.commentEditor.revealPosition(position);
+		}
+		return true;
 	}
 
 	public updateCommentThread(commentThread: languages.CommentThread<IRange | ICellRange>) {
