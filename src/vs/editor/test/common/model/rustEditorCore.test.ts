@@ -18,6 +18,13 @@ import { FontInfo } from '../../../common/config/fontInfo.js';
 import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
 import { Selection } from '../../../common/core/selection.js';
+import { getMapForWordSeparators } from '../../../common/core/wordCharacterClassifier.js';
+import { ColumnSelection, IColumnSelectResult } from '../../../common/cursor/cursorColumnSelection.js';
+import { DeleteOperations } from '../../../common/cursor/cursorDeleteOperations.js';
+import { CursorMove, CursorMoveCommands } from '../../../common/cursor/cursorMoveCommands.js';
+import { DeleteWordContext, WordNavigationType, WordOperations, WordPartOperations } from '../../../common/cursor/cursorWordOperations.js';
+import { EditOperationType, IColumnSelectData, PartialCursorState, SingleCursorState } from '../../../common/cursorCommon.js';
+import { ICommand } from '../../../common/editorCommon.js';
 import { MetadataConsts, StandardTokenType } from '../../../common/encodedTokenAttributes.js';
 import { EncodedTokenizationResult, IState, ITokenizationSupport, TokenizationRegistry } from '../../../common/languages.js';
 import { ILanguageService } from '../../../common/languages/language.js';
@@ -1006,5 +1013,257 @@ suite('Rust editor core', () => {
 			}
 		}
 		assert.ok(seen.brackets > 0 && seen.innerLanguage > 0 && seen.invalid > 0 && seen.completed > 0 && seen.rustTrees > 0 && seen.readingTokenStores === seen.rustTrees && seen.guides > 0, JSON.stringify(seen));
+	});
+
+	test('cursor operations match VS Code\'s through random documents, wrapping, hidden areas and injected text', function () {
+		const answered = new Map<string, number>();
+		for (let seed = 1; seed <= 40; seed++) {
+			const modelStore = new DisposableStore();
+			const viewStore = new DisposableStore();
+			try {
+				const random = createRandom(seed);
+				const instantiationService = createModelServices(modelStore);
+				const languageId = 'rustCursorTest';
+				modelStore.add(instantiationService.get(ILanguageService).registerLanguage({ id: languageId }));
+				const languageConfigurationService = instantiationService.get(ILanguageConfigurationService);
+				modelStore.add(languageConfigurationService.register(languageId, {
+					brackets: [['{', '}'], ['(', ')']],
+					autoClosingPairs: [{ open: '(', close: ')' }, { open: '{', close: '}' }, { open: '"', close: '"' }, { open: '/*', close: '*/' }],
+				}));
+
+				const options: IEditorOptions = {
+					wordWrap: random.pick(['off', 'wordWrapColumn'] as const),
+					wordWrapColumn: 4 + random.int(30),
+					wrappingIndent: random.pick(['none', 'same', 'indent', 'deepIndent'] as const),
+					stickyTabStops: random.chance(0.5),
+					useTabStops: random.chance(0.8),
+					wordSeparators: random.pick(['`~!@#$%^&*()-=+[{]}\\|;:\'",.<>/?', ' ', '()']),
+					autoClosingDelete: random.pick(['always', 'auto', 'never'] as const),
+					autoClosingBrackets: random.pick(['always', 'languageDefined', 'beforeWhitespace', 'never'] as const),
+					autoClosingQuotes: random.pick(['always', 'languageDefined', 'beforeWhitespace', 'never'] as const),
+				};
+				const text = randomViewText(random) + random.pick(['', '\n\tfoo_barBaz(1, "two") {}', '\nCamelCase snake_case 42 ()']);
+				const models = [0, 1].map(() => modelStore.add(instantiateTextModel(instantiationService, text, languageId)));
+				const tabSize = 1 + random.int(8);
+				models.forEach(model => model.updateOptions({ tabSize, indentSize: tabSize, insertSpaces: random.chance(0.5) }));
+				const configurations = models.map(() => viewStore.add(new TestEditorConfiguration(options)));
+				const viewModels = models.map((model, i) => viewStore.add(createViewModel(model, configurations[i], languageConfigurationService)));
+				const sameViewLines = (when: string) => assert.deepStrictEqual(
+					viewModels.map(vm => [vm.getLineCount(), vm.getHiddenAreas().join()]),
+					[0, 0].map(() => [viewModels[0].getLineCount(), viewModels[0].getHiddenAreas().join()]),
+					`seed ${seed}: the view lines ${when}`,
+				);
+				models[0].switchEditorCore(typeScriptEditorCore);
+				models[1].switchEditorCore(core!);
+				sameViewLines('after switching cores');
+				assert.strictEqual(viewModels[0].getViewCursorOperations(), undefined);
+				assert.strictEqual(models[0].getTextCursorOperations(), undefined);
+				const viewOperations = viewModels[1].getViewCursorOperations();
+				const textOperations = models[1].getTextCursorOperations();
+				if (!viewOperations || !textOperations) {
+					// Older builds of @vscode/editor-view have no cursor operations.
+					this.skip();
+				}
+
+				if (random.chance(0.5)) {
+					const decorations: IModelDeltaDecoration[] = Array.from({ length: 1 + random.int(3) }, () => ({
+						range: Range.fromPositions(randomRange(random, models[0]).getStartPosition()),
+						options: { description: 'injected', before: random.chance(0.5) ? randomInjectedText(random) : undefined, after: randomInjectedText(random) },
+					}));
+					models.forEach(model => model.deltaDecorations([], decorations));
+					sameViewLines('after injecting text');
+				}
+				if (random.chance(0.4)) {
+					const lineCount = models[0].getLineCount();
+					const startLineNumber = 1 + random.int(lineCount);
+					const hidden = [new Range(startLineNumber, 1, startLineNumber + random.int(2), 1)];
+					viewModels.forEach(viewModel => viewModel.setHiddenAreas(hidden));
+					sameViewLines('after hiding lines');
+				}
+
+				const describeState = (state: SingleCursorState | null) => state && `${state.selectionStart} ${state.selectionStartKind} ${state.selectionStartLeftoverVisibleColumns} ${state.position} ${state.leftoverVisibleColumns}`;
+				const describeStates = (states: readonly PartialCursorState[] | PartialCursorState | null) => states === null ? null : (Array.isArray(states) ? states : [states]).map(s => [describeState(s.modelState), describeState(s.viewState)]);
+				const describeColumns = (result: IColumnSelectResult) => ({ ...result, viewStates: result.viewStates.map(describeState) });
+				const describeDeletes = ([pushStackElement, commands]: [boolean, Array<ICommand | null>]) => [pushStackElement, commands.map(c => c && `${Range.lift((c as unknown as { _range: Range })._range)}`)];
+				/** The Rust core's answer, which must not be the "not handled" `undefined`. */
+				const answer = <T>(value: T | undefined, at: string): T => {
+					assert.notStrictEqual(value, undefined, `the Rust core answers, ${at}`);
+					return value!;
+				};
+				const separators = getMapForWordSeparators(configurations[0].options.get(EditorOption.wordSeparators), []);
+				const autoClosingPairs = languageConfigurationService.getLanguageConfiguration(languageId).getAutoClosingPairs();
+				const log: string[] = [];
+
+				for (let step = 0; step < 30; step++) {
+					const selections = Array.from({ length: 1 + random.int(3) }, () => {
+						const range = randomRange(random, models[0]);
+						return random.chance(0.5) ? new Selection(range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn) : new Selection(range.endLineNumber, range.endColumn, range.startLineNumber, range.startColumn);
+					});
+					viewModels.forEach(viewModel => viewModel.setSelections('test', selections));
+					const [tsStates, rustStates] = viewModels.map(viewModel => viewModel.getCursorStates());
+					const inSelectionMode = random.chance(0.5);
+					const viewLineCount = viewModels[0].getLineCount();
+					const position = randomRange(random, models[0]).getStartPosition();
+					const wordNavigationType = random.int(4) as WordNavigationType;
+					const name = random.pick(['simpleMove', 'viewportMove', 'lineMoves', 'oneCursor', 'columnSelect', 'wordMoves', 'wordDeletes', 'deletes']);
+					log.push(`${step}: ${name} ${selections.join(' ')} in ${JSON.stringify(models[0].getValue())}, hidden ${viewModels[0].getHiddenAreas().join(' ')}`);
+					const at = `seed ${seed}, step ${step}\n${log.slice(-4).join('\n')}`;
+
+					let expected: unknown;
+					let actual: unknown;
+					switch (name) {
+						case 'simpleMove': {
+							const direction = random.int(11) as CursorMove.SimpleMoveDirection;
+							const value = 1 + random.int(3);
+							const unit = random.int(6) as CursorMove.Unit;
+							log.push(`  direction ${direction}, unit ${unit}, value ${value}, inSelectionMode ${inSelectionMode}`);
+							expected = describeStates(CursorMoveCommands.simpleMove(viewModels[0], tsStates, direction, inSelectionMode, value, unit));
+							actual = describeStates(answer(viewOperations.simpleMove(rustStates, direction, inSelectionMode, value, unit), at + '\n' + log[log.length - 1]));
+							break;
+						}
+						case 'viewportMove': {
+							const direction = (CursorMove.Direction.ViewPortTop + random.int(4)) as CursorMove.ViewportDirection;
+							const value = 1 + random.int(3);
+							expected = describeStates(CursorMoveCommands.viewportMove(viewModels[0], tsStates, direction, inSelectionMode, value));
+							actual = describeStates(answer(viewOperations.viewportMove(rustStates, direction, inSelectionMode, value), at));
+							break;
+						}
+						case 'lineMoves': {
+							const which = random.int(7);
+							const sticky = random.chance(0.5);
+							const vm = viewModels[0];
+							expected = describeStates([
+								() => CursorMoveCommands.addCursorDown(vm, tsStates, inSelectionMode),
+								() => CursorMoveCommands.addCursorUp(vm, tsStates, inSelectionMode),
+								() => CursorMoveCommands.moveToBeginningOfLine(vm, tsStates, inSelectionMode),
+								() => CursorMoveCommands.moveToEndOfLine(vm, tsStates, inSelectionMode, sticky),
+								() => CursorMoveCommands.expandLineSelection(vm, tsStates),
+								() => CursorMoveCommands.moveToBeginningOfBuffer(vm, tsStates, inSelectionMode),
+								() => CursorMoveCommands.moveToEndOfBuffer(vm, tsStates, inSelectionMode),
+							][which]());
+							actual = describeStates(answer([
+								() => viewOperations.addCursorDown(rustStates, inSelectionMode),
+								() => viewOperations.addCursorUp(rustStates, inSelectionMode),
+								() => viewOperations.moveToBeginningOfLine(rustStates, inSelectionMode),
+								() => viewOperations.moveToEndOfLine(rustStates, inSelectionMode, sticky),
+								() => viewOperations.expandLineSelection(rustStates),
+								() => viewOperations.moveToBeginningOfBuffer(rustStates, inSelectionMode),
+								() => viewOperations.moveToEndOfBuffer(rustStates, inSelectionMode),
+							][which](), at));
+							break;
+						}
+						case 'oneCursor': {
+							const which = random.int(6);
+							// Positions outside the model too, which the commands validate.
+							const target = new Position(random.int(models[0].getLineCount() + 2), random.int(12));
+							const viewTarget = random.chance(0.5) ? undefined : new Position(1 + random.int(viewLineCount), 1 + random.int(10));
+							const visible = new Range(1 + random.int(viewLineCount), 1, 1 + random.int(viewLineCount), 1);
+							const vm = viewModels[0];
+							expected = describeStates([
+								() => CursorMoveCommands.selectAll(vm, tsStates[0]),
+								() => CursorMoveCommands.line(vm, tsStates[0], inSelectionMode, target, viewTarget),
+								() => CursorMoveCommands.word(vm, tsStates[0], inSelectionMode, target),
+								() => CursorMoveCommands.cancelSelection(vm, tsStates[0]),
+								() => CursorMoveCommands.moveTo(vm, tsStates[0], inSelectionMode, target, viewTarget),
+								() => CursorMoveCommands.findPositionInViewportIfOutside(vm, tsStates[0], visible, inSelectionMode),
+							][which]());
+							actual = describeStates(answer([
+								() => viewOperations.selectAll(rustStates[0]),
+								() => viewOperations.line(rustStates[0], inSelectionMode, target, viewTarget),
+								() => viewOperations.word(rustStates[0], inSelectionMode, target),
+								() => viewOperations.cancelSelection(rustStates[0]),
+								() => viewOperations.moveTo(rustStates[0], inSelectionMode, target, viewTarget),
+								() => viewOperations.findPositionInViewportIfOutside(rustStates[0], visible, inSelectionMode),
+							][which](), at));
+							break;
+						}
+						case 'columnSelect': {
+							const which = random.int(5);
+							const data: IColumnSelectData = { isReal: random.chance(0.5), fromViewLineNumber: 1 + random.int(viewLineCount), fromViewVisualColumn: random.int(20), toViewLineNumber: 1 + random.int(viewLineCount), toViewVisualColumn: random.int(20) };
+							const isPaged = random.chance(0.3);
+							const [config0, config1] = viewModels.map(vm => vm.cursorConfig);
+							expected = describeColumns([
+								() => ColumnSelection.columnSelect(config0, viewModels[0], data.fromViewLineNumber, data.fromViewVisualColumn, data.toViewLineNumber, data.toViewVisualColumn),
+								() => ColumnSelection.columnSelectLeft(config0, viewModels[0], data),
+								() => ColumnSelection.columnSelectRight(config0, viewModels[0], data),
+								() => ColumnSelection.columnSelectUp(config0, viewModels[0], data, isPaged),
+								() => ColumnSelection.columnSelectDown(config0, viewModels[0], data, isPaged),
+							][which]());
+							actual = describeColumns(answer([
+								() => viewOperations.columnSelect(config1, data.fromViewLineNumber, data.fromViewVisualColumn, data.toViewLineNumber, data.toViewVisualColumn),
+								() => viewOperations.columnSelectLeft(config1, data),
+								() => viewOperations.columnSelectRight(config1, data),
+								() => viewOperations.columnSelectUp(config1, data, isPaged),
+								() => viewOperations.columnSelectDown(config1, data, isPaged),
+							][which](), at));
+							break;
+						}
+						case 'wordMoves': {
+							const which = random.int(4);
+							const multicursor = random.chance(0.3);
+							expected = String([
+								() => WordOperations.moveWordLeft(separators, models[0], position, wordNavigationType, multicursor),
+								() => WordOperations.moveWordRight(separators, models[0], position, wordNavigationType),
+								() => WordPartOperations.moveWordPartLeft(separators, models[0], position, multicursor),
+								() => WordPartOperations.moveWordPartRight(separators, models[0], position),
+							][which]());
+							actual = String(answer([
+								() => textOperations.moveWordLeft(separators, position, wordNavigationType, multicursor),
+								() => textOperations.moveWordRight(separators, position, wordNavigationType),
+								() => textOperations.moveWordPartLeft(separators, position, multicursor),
+								() => textOperations.moveWordPartRight(separators, position),
+							][which](), at));
+							break;
+						}
+						case 'wordDeletes': {
+							const which = random.int(5);
+							const onlyWord = random.chance(0.5);
+							const whitespaceHeuristics = random.chance(0.5);
+							const autoClosed = selections.filter(() => random.chance(0.5)).map(s => Range.fromPositions(s.getPosition(), s.getPosition().delta(0, 1)));
+							const [ts, rust] = models.map((model, i): DeleteWordContext => ({
+								wordSeparators: separators,
+								model,
+								selection: selections[0],
+								whitespaceHeuristics,
+								autoClosingDelete: viewModels[i].cursorConfig.autoClosingDelete,
+								autoClosingBrackets: viewModels[i].cursorConfig.autoClosingBrackets,
+								autoClosingQuotes: viewModels[i].cursorConfig.autoClosingQuotes,
+								autoClosingPairs,
+								autoClosedCharacters: autoClosed,
+							}));
+							expected = String([
+								() => WordOperations.deleteWordLeft(ts, wordNavigationType),
+								() => WordOperations.deleteWordRight(ts, wordNavigationType),
+								() => WordPartOperations.deleteWordPartLeft(ts),
+								() => WordPartOperations.deleteWordPartRight(ts),
+								() => WordOperations.deleteInsideWord(separators, models[0], selections[0], onlyWord),
+							][which]());
+							// A word part delete without a range answers `undefined` in both.
+							actual = String([
+								() => answer(textOperations.deleteWordLeft(rust, wordNavigationType), at),
+								() => answer(textOperations.deleteWordRight(rust, wordNavigationType), at),
+								() => textOperations.deleteWordPartLeft(rust),
+								() => textOperations.deleteWordPartRight(rust),
+								() => answer(textOperations.deleteInsideWord(separators, selections[0], onlyWord), at),
+							][which]());
+							break;
+						}
+						default: {
+							const left = random.chance(0.5);
+							const previous = random.pick([EditOperationType.Other, EditOperationType.DeletingLeft, EditOperationType.DeletingRight, EditOperationType.TypingOther]);
+							const autoClosed = selections.filter(() => random.chance(0.5)).map(s => Range.fromPositions(s.getPosition(), s.getPosition().delta(0, 1)));
+							expected = describeDeletes(left ? DeleteOperations.deleteLeft(previous, viewModels[0].cursorConfig, models[0], selections, autoClosed) : DeleteOperations.deleteRight(previous, viewModels[0].cursorConfig, models[0], selections));
+							actual = describeDeletes(answer(left ? textOperations.deleteLeft(previous, viewModels[1].cursorConfig, selections, autoClosed) : textOperations.deleteRight(previous, viewModels[1].cursorConfig, selections), at));
+						}
+					}
+					assert.deepStrictEqual(actual, expected, `${at}\n${log[log.length - 1]}`);
+					answered.set(name, (answered.get(name) ?? 0) + 1);
+				}
+			} finally {
+				viewStore.dispose();
+				modelStore.dispose();
+			}
+		}
+		assert.strictEqual(answered.size, 8, JSON.stringify([...answered]));
 	});
 });

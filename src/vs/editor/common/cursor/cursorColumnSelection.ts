@@ -10,6 +10,10 @@ import { Range } from '../core/range.js';
 export class ColumnSelection {
 
 	public static columnSelect(config: CursorConfiguration, model: ICursorSimpleModel, fromLineNumber: number, fromVisibleColumn: number, toLineNumber: number, toVisibleColumn: number): IColumnSelectResult {
+		const fromCore = model.getViewCursorOperations?.()?.columnSelect(config, fromLineNumber, fromVisibleColumn, toLineNumber, toVisibleColumn);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const lineCount = Math.abs(toLineNumber - fromLineNumber) + 1;
 		const reversed = (fromLineNumber > toLineNumber);
 		const isRTL = (fromVisibleColumn > toVisibleColumn);
@@ -77,6 +81,10 @@ export class ColumnSelection {
 	}
 
 	public static columnSelectLeft(config: CursorConfiguration, model: ICursorSimpleModel, prevColumnSelectData: IColumnSelectData): IColumnSelectResult {
+		const fromCore = model.getViewCursorOperations?.()?.columnSelectLeft(config, prevColumnSelectData);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		let toViewVisualColumn = prevColumnSelectData.toViewVisualColumn;
 		if (toViewVisualColumn > 0) {
 			toViewVisualColumn--;
@@ -86,6 +94,10 @@ export class ColumnSelection {
 	}
 
 	public static columnSelectRight(config: CursorConfiguration, model: ICursorSimpleModel, prevColumnSelectData: IColumnSelectData): IColumnSelectResult {
+		const fromCore = model.getViewCursorOperations?.()?.columnSelectRight(config, prevColumnSelectData);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		let maxVisualViewColumn = 0;
 		const minViewLineNumber = Math.min(prevColumnSelectData.fromViewLineNumber, prevColumnSelectData.toViewLineNumber);
 		const maxViewLineNumber = Math.max(prevColumnSelectData.fromViewLineNumber, prevColumnSelectData.toViewLineNumber);
@@ -104,12 +116,20 @@ export class ColumnSelection {
 	}
 
 	public static columnSelectUp(config: CursorConfiguration, model: ICursorSimpleModel, prevColumnSelectData: IColumnSelectData, isPaged: boolean): IColumnSelectResult {
+		const fromCore = model.getViewCursorOperations?.()?.columnSelectUp(config, prevColumnSelectData, isPaged);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const linesCount = isPaged ? config.pageSize : 1;
 		const toViewLineNumber = Math.max(1, prevColumnSelectData.toViewLineNumber - linesCount);
 		return this.columnSelect(config, model, prevColumnSelectData.fromViewLineNumber, prevColumnSelectData.fromViewVisualColumn, toViewLineNumber, prevColumnSelectData.toViewVisualColumn);
 	}
 
 	public static columnSelectDown(config: CursorConfiguration, model: ICursorSimpleModel, prevColumnSelectData: IColumnSelectData, isPaged: boolean): IColumnSelectResult {
+		const fromCore = model.getViewCursorOperations?.()?.columnSelectDown(config, prevColumnSelectData, isPaged);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const linesCount = isPaged ? config.pageSize : 1;
 		const toViewLineNumber = Math.min(model.getLineCount(), prevColumnSelectData.toViewLineNumber + linesCount);
 		return this.columnSelect(config, model, prevColumnSelectData.fromViewLineNumber, prevColumnSelectData.fromViewVisualColumn, toViewLineNumber, prevColumnSelectData.toViewVisualColumn);

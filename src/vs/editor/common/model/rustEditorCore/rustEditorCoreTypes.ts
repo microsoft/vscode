@@ -28,6 +28,83 @@ export interface RustEditorCore {
 	createLinesLayout?(lineCount: number, defaultLineHeight: number, paddingTop: number, paddingBottom: number, customLineHeights: readonly RustCustomLineHeight[]): RustLinesLayout;
 	/** The bracket pair tree of the model whose buffer is `textBuffer`; absent from builds without it. */
 	createBracketPairsTree?(textBuffer: RustTextBuffer, host: RustBracketPairsHost, options: RustBracketPairsTreeOptions): RustBracketPairsTree;
+	/** The configuration of the cursor operations; absent from builds without them. */
+	createCursorConfig?(input: RustCursorConfigInput): RustCursorConfig;
+}
+
+/**
+ * Cursor states cross as numbers: a single cursor state is its selection start range (4), selection start kind,
+ * selection start leftover visible columns, position (2) and leftover visible columns; a cursor state its model
+ * then its view state; a result's partial cursor state a tag (0 both, 1 model only, 2 view only) and a cursor state.
+ */
+export const RUST_SINGLE_CURSOR_STATE_STRIDE = 9;
+
+export interface RustCursorConfigInput {
+	readonly tabSize: number;
+	readonly indentSize: number;
+	readonly stickyTabStops: boolean;
+	readonly pageSize: number;
+	readonly useTabStops: boolean;
+	readonly trimWhitespaceOnDelete: boolean;
+	readonly wordSeparators: string;
+	readonly emptySelectionClipboard: boolean;
+	readonly multiCursorMergeOverlapping: boolean;
+	readonly autoClosingBrackets: 'always' | 'languageDefined' | 'beforeWhitespace' | 'never';
+	readonly autoClosingQuotes: 'always' | 'languageDefined' | 'beforeWhitespace' | 'never';
+	readonly autoClosingDelete: 'always' | 'auto' | 'never';
+	readonly autoClosingPairs: readonly (readonly [string, string])[];
+}
+
+export interface RustCursorConfig {
+	dispose(): void;
+}
+
+export interface RustCursorViewHost {
+	getTextDirection(viewLineNumber: number): number;
+	/** Model ranges, as quads. */
+	getHiddenAreas(): Float64Array;
+	getCompletelyVisibleViewRange(): Float64Array;
+}
+
+/** The numbers of `RustViewModelLines.cursorMoveCommand`'s commands. */
+export const enum RustCursorMoveCommand {
+	AddCursorDown = 0,
+	AddCursorUp = 1,
+	MoveToBeginningOfLine = 2,
+	MoveToEndOfLine = 3,
+	ExpandLineSelection = 4,
+	MoveToBeginningOfBuffer = 5,
+	MoveToEndOfBuffer = 6,
+	SelectAll = 7,
+	Line = 8,
+	Word = 9,
+	CancelSelection = 10,
+	MoveTo = 11,
+	SimpleMove = 12,
+	ViewportMove = 13,
+	FindPositionInViewportIfOutside = 14,
+}
+
+/** The numbers of `RustViewModelLines.columnSelect`'s operations. */
+export const enum RustColumnSelectCommand {
+	ColumnSelect = 0,
+	Left = 1,
+	Right = 2,
+	Up = 3,
+	Down = 4,
+}
+
+/** The numbers of `RustTextBuffer.cursorWordOperation`'s operations. */
+export const enum RustCursorWordOperation {
+	MoveWordLeft = 0,
+	MoveWordRight = 1,
+	MoveWordPartLeft = 2,
+	MoveWordPartRight = 3,
+	DeleteWordLeft = 4,
+	DeleteWordRight = 5,
+	DeleteWordPartLeft = 6,
+	DeleteWordPartRight = 7,
+	DeleteInsideWord = 8,
 }
 
 export type RustBracketPairsConfiguration = readonly (readonly [string, string])[];
@@ -283,6 +360,10 @@ export interface RustTextBuffer {
 	getLinesIndentGuides?(startLineNumber: number, endLineNumber: number, options: RustIndentGuidesOptions): Uint32Array;
 	/** `GuidesTextModelPart.getActiveIndentGuide` over the buffer; absent in older packages. */
 	getActiveIndentGuide?(lineNumber: number, minLineNumber: number, maxLineNumber: number, options: RustIndentGuidesOptions): { startLineNumber: number; endLineNumber: number; indent: number };
+	/** A `WordOperations`/`WordPartOperations` operation by number (see `RustCursorWordOperation`); absent from older builds. */
+	cursorWordOperation?(operation: number, wordSeparators: string, args: ArrayLike<number>, autoClosingPairs?: readonly string[]): Float64Array;
+	/** `DeleteOperations.deleteLeft`/`deleteRight`: `[shouldPushStackElementBefore, ...per selection [hasCommand, range]]`; absent from older builds. */
+	cursorDeleteOperation?(left: boolean, config: RustCursorConfig, prevEditOperationType: number, selections: Float64Array, autoClosedCharacters: Float64Array): Float64Array;
 	mightContainRTL(): boolean;
 	mightContainUnusualLineTerminators(): boolean;
 	resetMightContainUnusualLineTerminators(): void;
@@ -441,5 +522,9 @@ export interface RustViewModelLines<T extends RustInjectedText> {
 	getInjectedTextAt(viewLineNumber: number, viewColumn: number): T | null;
 	normalizePosition(viewLineNumber: number, viewColumn: number, affinity: number): void;
 	getLineIndentColumn(viewLineNumber: number): number;
+	/** A `CursorMoveCommands` command by number, over these lines (see `RustCursorMoveCommand`); absent from older builds. */
+	cursorMoveCommand?(command: number, config: RustCursorConfig, cursors: Float64Array, args: ArrayLike<number>, host: RustCursorViewHost): Float64Array | undefined;
+	/** A `ColumnSelection` operation by number, over these lines; absent from older builds. */
+	columnSelect?(command: number, config: RustCursorConfig, args: ArrayLike<number>, host: RustCursorViewHost): Float64Array;
 	dispose(): void;
 }

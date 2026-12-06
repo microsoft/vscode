@@ -16,6 +16,10 @@ import { TextDirection } from '../model.js';
 export class CursorMoveCommands {
 
 	public static addCursorDown(viewModel: IViewModel, cursors: CursorState[], useLogicalLine: boolean): PartialCursorState[] {
+		const fromCore = viewModel.getViewCursorOperations?.()?.addCursorDown(cursors, useLogicalLine);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const result: PartialCursorState[] = [];
 		let resultLen = 0;
 		for (let i = 0, len = cursors.length; i < len; i++) {
@@ -31,6 +35,10 @@ export class CursorMoveCommands {
 	}
 
 	public static addCursorUp(viewModel: IViewModel, cursors: CursorState[], useLogicalLine: boolean): PartialCursorState[] {
+		const fromCore = viewModel.getViewCursorOperations?.()?.addCursorUp(cursors, useLogicalLine);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const result: PartialCursorState[] = [];
 		let resultLen = 0;
 		for (let i = 0, len = cursors.length; i < len; i++) {
@@ -46,6 +54,10 @@ export class CursorMoveCommands {
 	}
 
 	public static moveToBeginningOfLine(viewModel: IViewModel, cursors: CursorState[], inSelectionMode: boolean): PartialCursorState[] {
+		const fromCore = viewModel.getViewCursorOperations?.()?.moveToBeginningOfLine(cursors, inSelectionMode);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const result: PartialCursorState[] = [];
 		for (let i = 0, len = cursors.length; i < len; i++) {
 			const cursor = cursors[i];
@@ -84,6 +96,10 @@ export class CursorMoveCommands {
 	}
 
 	public static moveToEndOfLine(viewModel: IViewModel, cursors: CursorState[], inSelectionMode: boolean, sticky: boolean): PartialCursorState[] {
+		const fromCore = viewModel.getViewCursorOperations?.()?.moveToEndOfLine(cursors, inSelectionMode, sticky);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const result: PartialCursorState[] = [];
 		for (let i = 0, len = cursors.length; i < len; i++) {
 			const cursor = cursors[i];
@@ -122,6 +138,10 @@ export class CursorMoveCommands {
 	}
 
 	public static expandLineSelection(viewModel: IViewModel, cursors: CursorState[]): PartialCursorState[] {
+		const fromCore = viewModel.getViewCursorOperations?.()?.expandLineSelection(cursors);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const result: PartialCursorState[] = [];
 		for (let i = 0, len = cursors.length; i < len; i++) {
 			const cursor = cursors[i];
@@ -147,6 +167,10 @@ export class CursorMoveCommands {
 	}
 
 	public static moveToBeginningOfBuffer(viewModel: IViewModel, cursors: CursorState[], inSelectionMode: boolean): PartialCursorState[] {
+		const fromCore = viewModel.getViewCursorOperations?.()?.moveToBeginningOfBuffer(cursors, inSelectionMode);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const result: PartialCursorState[] = [];
 		for (let i = 0, len = cursors.length; i < len; i++) {
 			const cursor = cursors[i];
@@ -156,6 +180,10 @@ export class CursorMoveCommands {
 	}
 
 	public static moveToEndOfBuffer(viewModel: IViewModel, cursors: CursorState[], inSelectionMode: boolean): PartialCursorState[] {
+		const fromCore = viewModel.getViewCursorOperations?.()?.moveToEndOfBuffer(cursors, inSelectionMode);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const result: PartialCursorState[] = [];
 		for (let i = 0, len = cursors.length; i < len; i++) {
 			const cursor = cursors[i];
@@ -165,6 +193,10 @@ export class CursorMoveCommands {
 	}
 
 	public static selectAll(viewModel: IViewModel, cursor: CursorState): PartialCursorState {
+		const fromCore = viewModel.getViewCursorOperations?.()?.selectAll(cursor);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const lineCount = viewModel.model.getLineCount();
 		const maxColumn = viewModel.model.getLineMaxColumn(lineCount);
 
@@ -175,6 +207,10 @@ export class CursorMoveCommands {
 	}
 
 	public static line(viewModel: IViewModel, cursor: CursorState, inSelectionMode: boolean, _position: IPosition, _viewPosition: IPosition | undefined): PartialCursorState {
+		const fromCore = viewModel.getViewCursorOperations?.()?.line(cursor, inSelectionMode, _position, _viewPosition);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const position = viewModel.model.validatePosition(_position);
 		const viewPosition = (
 			_viewPosition
@@ -234,11 +270,19 @@ export class CursorMoveCommands {
 	}
 
 	public static word(viewModel: IViewModel, cursor: CursorState, inSelectionMode: boolean, _position: IPosition): PartialCursorState {
+		const fromCore = viewModel.getViewCursorOperations?.()?.word(cursor, inSelectionMode, _position);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const position = viewModel.model.validatePosition(_position);
 		return CursorState.fromModelState(WordOperations.word(viewModel.cursorConfig, viewModel.model, cursor.modelState, inSelectionMode, position));
 	}
 
 	public static cancelSelection(viewModel: IViewModel, cursor: CursorState): PartialCursorState {
+		const fromCore = viewModel.getViewCursorOperations?.()?.cancelSelection(cursor);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		if (!cursor.modelState.hasSelection()) {
 			return new CursorState(cursor.modelState, cursor.viewState);
 		}
@@ -253,6 +297,10 @@ export class CursorMoveCommands {
 	}
 
 	public static moveTo(viewModel: IViewModel, cursor: CursorState, inSelectionMode: boolean, _position: IPosition, _viewPosition: IPosition | undefined): PartialCursorState {
+		const fromCore = viewModel.getViewCursorOperations?.()?.moveTo(cursor, inSelectionMode, _position, _viewPosition);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		if (inSelectionMode) {
 			if (cursor.modelState.selectionStartKind === SelectionStartKind.Word) {
 				return this.word(viewModel, cursor, inSelectionMode, _position);
@@ -271,6 +319,10 @@ export class CursorMoveCommands {
 	}
 
 	public static simpleMove(viewModel: IViewModel, cursors: CursorState[], direction: CursorMove.SimpleMoveDirection, inSelectionMode: boolean, value: number, unit: CursorMove.Unit): PartialCursorState[] | null {
+		const fromCore = viewModel.getViewCursorOperations?.()?.simpleMove(cursors, direction, inSelectionMode, value, unit);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		switch (direction) {
 			case CursorMove.Direction.Left: {
 				if (unit === CursorMove.Unit.HalfLine) {
@@ -355,6 +407,10 @@ export class CursorMoveCommands {
 	}
 
 	public static viewportMove(viewModel: IViewModel, cursors: CursorState[], direction: CursorMove.ViewportDirection, inSelectionMode: boolean, value: number): PartialCursorState[] | null {
+		const fromCore = viewModel.getViewCursorOperations?.()?.viewportMove(cursors, direction, inSelectionMode, value);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const visibleViewRange = viewModel.getCompletelyVisibleViewRange();
 		const visibleModelRange = viewModel.coordinatesConverter.convertViewRangeToModelRange(visibleViewRange);
 		switch (direction) {
@@ -391,6 +447,10 @@ export class CursorMoveCommands {
 	}
 
 	public static findPositionInViewportIfOutside(viewModel: IViewModel, cursor: CursorState, visibleViewRange: Range, inSelectionMode: boolean): PartialCursorState {
+		const fromCore = viewModel.getViewCursorOperations?.()?.findPositionInViewportIfOutside(cursor, visibleViewRange, inSelectionMode);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const viewLineNumber = cursor.viewState.position.lineNumber;
 
 		if (visibleViewRange.startLineNumber <= viewLineNumber && viewLineNumber <= visibleViewRange.endLineNumber - 1) {

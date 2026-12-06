@@ -50,6 +50,7 @@ import { IDecorationsTrees, IDecorationsTreesHost, isNodeInjectedText, isOptions
 import { IntervalNode } from './intervalTree.js';
 import { PieceTreeTextBuffer } from './pieceTreeTextBuffer/pieceTreeTextBuffer.js';
 import { convertTextBuffer, createTextBufferBuilder, getEditorCore, IEditorCore, registerEditorCoreUser, typeScriptEditorCore } from './editorCore.js';
+import type { ITextCursorOperations } from '../cursor/cursorCoreOperations.js';
 import { SearchParams, TextModelSearch } from './textModelSearch.js';
 import { AttachedViews } from './tokens/abstractSyntaxTokenBackend.js';
 import { TokenizationFontDecorationProvider } from './tokens/tokenizationFontDecorationsProvider.js';
@@ -2146,6 +2147,14 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 	public getLineIndentColumn(lineNumber: number): number {
 		// Columns start with 1.
 		return indentOfLine(this.getLineContent(lineNumber)) + 1;
+	}
+
+	/**
+	 * The editor core's cursor operations over this model's text, when the core keeps it.
+	 * @internal
+	 */
+	public getTextCursorOperations(): ITextCursorOperations | undefined {
+		return this._buffer.getCursorOperations?.();
 	}
 
 	public override toString(): string {

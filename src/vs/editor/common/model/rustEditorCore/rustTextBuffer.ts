@@ -13,6 +13,8 @@ import { IActiveIndentGuideInfo } from '../../textModelGuides.js';
 import { textBuffersEqual } from '../textBufferEquality.js';
 import { findMatchesLineByLine } from '../textModelSearch.js';
 import { RustTextBuffer as RustBuffer, RustTextBufferBuilder as RustBuilder, RustTextBufferFactory as RustFactory, RustTextRange } from './rustEditorCoreTypes.js';
+import { RustCursorCore, RustTextCursorOperations } from './rustCursorOperations.js';
+import type { ITextCursorOperations } from '../../cursor/cursorCoreOperations.js';
 
 /** Lines read at once while searching. */
 const SEARCH_BLOCK_LINES = 256;
@@ -34,11 +36,20 @@ export class RustTextBuffer extends Disposable implements ITextBuffer {
 	private _length = -1;
 	private _lastLineNumber = 0;
 	private _lastLineContent = '';
+	private _cursorOperations: RustTextCursorOperations | undefined;
 
-	constructor(public readonly buffer: RustBuffer) {
+	constructor(public readonly buffer: RustBuffer, private readonly _cursorCore?: RustCursorCore) {
 		super();
 		this._bom = buffer.getBOM();
 		this._eol = buffer.getEOL() === 2 ? '\r\n' : '\n';
+	}
+
+	public getCursorOperations(): ITextCursorOperations | undefined {
+		const { cursorWordOperation, cursorDeleteOperation } = this.buffer;
+		if (!this._cursorOperations && this._cursorCore && cursorWordOperation && cursorDeleteOperation) {
+			this._cursorOperations = this._register(new RustTextCursorOperations(this._cursorCore, this.buffer as Required<Pick<RustBuffer, 'cursorWordOperation' | 'cursorDeleteOperation'>>));
+		}
+		return this._cursorOperations;
 	}
 
 	private _contentChanged(): void {
@@ -238,23 +249,23 @@ function toRange(range: RustTextRange): Range {
 
 export class RustTextBufferBuilder implements ITextBufferBuilder {
 
-	constructor(private readonly _builder: RustBuilder) { }
+	constructor(private readonly _builder: RustBuilder, private readonly _cursorCore?: RustCursorCore) { }
 
 	public acceptChunk(chunk: string): void {
 		this._builder.acceptChunk(chunk);
 	}
 
 	public finish(normalizeEOL: boolean = true): ITextBufferFactory {
-		return new RustTextBufferFactory(this._builder.finish(normalizeEOL));
+		return new RustTextBufferFactory(this._builder.finish(normalizeEOL), this._cursorCore);
 	}
 }
 
 class RustTextBufferFactory implements ITextBufferFactory {
 
-	constructor(private readonly _factory: RustFactory) { }
+	constructor(private readonly _factory: RustFactory, private readonly _cursorCore: RustCursorCore | undefined) { }
 
 	public create(defaultEOL: DefaultEndOfLine): { textBuffer: ITextBuffer; disposable: IDisposable } {
-		const textBuffer = new RustTextBuffer(this._factory.create(defaultEOL === DefaultEndOfLine.CRLF ? 2 : 1));
+		const textBuffer = new RustTextBuffer(this._factory.create(defaultEOL === DefaultEndOfLine.CRLF ? 2 : 1), this._cursorCore);
 		return { textBuffer, disposable: textBuffer };
 	}
 

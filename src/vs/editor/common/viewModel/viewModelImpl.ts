@@ -39,6 +39,7 @@ import { ILineHeightChangeAccessor, IViewModel, IWhitespaceChangeAccessor, Minim
 import { ViewModelDecorations } from './viewModelDecorations.js';
 import { FocusChangedEvent, HiddenAreasChangedEvent, ModelContentChangedEvent, ModelDecorationsChangedEvent, ModelFontChangedEvent, ModelLanguageChangedEvent, ModelLanguageConfigurationChangedEvent, ModelLineHeightChangedEvent, ModelOptionsChangedEvent, ModelTokensChangedEvent, OutgoingViewModelEvent, ReadOnlyEditAttemptEvent, ScrollChangedEvent, ViewModelEventDispatcher, ViewModelEventsCollector, ViewZonesChangedEvent, WidgetFocusChangedEvent } from '../viewModelEventDispatcher.js';
 import { IViewModelLines, ViewModelLinesFromModelAsIs, ViewModelLinesFromProjectedModel } from './viewModelLines.js';
+import type { IViewCursorOperations } from '../cursor/cursorCoreOperations.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { GlyphMarginLanesModel } from './glyphLanesModel.js';
 import { CustomLineHeightData } from '../viewLayout/lineHeights.js';
@@ -65,6 +66,8 @@ export class ViewModel extends Disposable implements IViewModel {
 	private readonly _monospaceLineBreaksComputerFactory: ILineBreaksComputerFactory;
 	private readonly _wrapOnEscapedLineFeeds: boolean;
 	private _lines: IViewModelLines;
+	/** The cursor operations of `lines`, which they create once (see `getViewCursorOperations`). */
+	private _cursorOperations: { readonly lines: IViewModelLines; readonly operations: IViewCursorOperations | undefined } | undefined;
 	/** The editor core whose view model lines `_lines` are, `undefined` for VS Code's own. */
 	private _linesCore: IEditorCore | undefined;
 	private readonly _coordinatesConverter: ViewModelCoordinatesConverter;
@@ -1367,6 +1370,17 @@ export class ViewModel extends Disposable implements IViewModel {
 	*/
 	getLineIndentColumn(lineNumber: number): number {
 		return this._lines.getLineIndentColumn(lineNumber);
+	}
+
+	/**
+	 * The editor core's cursor operations over these view lines, when the core keeps them.
+	 * @internal
+	 */
+	getViewCursorOperations(): IViewCursorOperations | undefined {
+		if (this._cursorOperations?.lines !== this._lines) {
+			this._cursorOperations = { lines: this._lines, operations: this._lines.createCursorOperations?.(this) };
+		}
+		return this._cursorOperations.operations;
 	}
 }
 

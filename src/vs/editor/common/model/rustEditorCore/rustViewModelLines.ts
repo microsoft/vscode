@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { BugIndicatingError } from '../../../../base/common/errors.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { WrappingIndent } from '../../config/editorOptions.js';
 import { FontInfo } from '../../config/fontInfo.js';
 import { ICoordinatesConverter } from '../../coordinatesConverter.js';
@@ -22,6 +23,8 @@ import { IViewModelLines } from '../../viewModel/viewModelLines.js';
 import { ModelDecorationOptions } from '../textModel.js';
 import { RustEditorCore, RustViewLineData, RustViewLinesSettings, RustViewLinesSource, RustViewLinesTokens, RustViewModelLines as RustLines } from './rustEditorCoreTypes.js';
 import { RustTextBuffer } from './rustTextBuffer.js';
+import { RustCursorCore, RustViewCursorOperations } from './rustCursorOperations.js';
+import type { IViewCursorHost, IViewCursorOperations } from '../../cursor/cursorCoreOperations.js';
 
 const NO_POSITIONS = new Float64Array(0);
 
@@ -32,6 +35,8 @@ const NO_POSITIONS = new Float64Array(0);
 export class RustViewModelLines implements IViewModelLines {
 
 	private readonly _lines: RustLines<InjectedTextOptions>;
+	private readonly _cursorCore: RustCursorCore | undefined;
+	private readonly _cursorOperations = new DisposableStore();
 	private _textBuffer: RustTextBuffer;
 	private _hiddenAreasDecorationIds: string[] = [];
 	/** The codec of the tokens {@link _tokens} last read. */
@@ -72,11 +77,21 @@ export class RustViewModelLines implements IViewModelLines {
 		}
 		this._textBuffer = this._modelTextBuffer();
 		this._lines = core.createViewModelLines(this._textBuffer.buffer, this._settings(), _model.getVersionId(), this._computeLineBreaks(null));
+		this._cursorCore = core.createCursorConfig && { createCursorConfig: core.createCursorConfig.bind(core) };
 	}
 
 	public dispose(): void {
+		this._cursorOperations.dispose();
 		this._hiddenAreasDecorationIds = this._model.deltaDecorations(this._hiddenAreasDecorationIds, []);
 		this._lines.dispose();
+	}
+
+	public createCursorOperations(host: IViewCursorHost): IViewCursorOperations | undefined {
+		const { cursorMoveCommand, columnSelect } = this._lines;
+		if (!this._cursorCore || !cursorMoveCommand || !columnSelect) {
+			return undefined;
+		}
+		return this._cursorOperations.add(new RustViewCursorOperations(this._cursorCore, this._lines as Required<Pick<RustLines<InjectedTextOptions>, 'cursorMoveCommand' | 'columnSelect'>>, host));
 	}
 
 	public createCoordinatesConverter(): ICoordinatesConverter {

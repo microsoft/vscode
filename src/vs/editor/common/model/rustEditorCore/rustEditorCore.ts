@@ -24,10 +24,11 @@ export function createRustEditorCore(core: RustEditorCore): IEditorCore {
 	const createTreeSitterTokenStore = core.createTreeSitterTokenStore?.bind(core);
 	const createLinesLayout = core.createLinesLayout?.bind(core);
 	const createBracketPairsTree = core.createBracketPairsTree?.bind(core);
+	const cursorCore = core.createCursorConfig && { createCursorConfig: core.createCursorConfig.bind(core) };
 	return {
 		...typeScriptEditorCore,
 		id: 'rust',
-		createTextBufferBuilder: () => new RustTextBufferBuilder(core.createTextBufferBuilder()),
+		createTextBufferBuilder: () => new RustTextBufferBuilder(core.createTextBufferBuilder(), cursorCore),
 		isOwnTextBuffer: textBuffer => textBuffer instanceof RustTextBuffer,
 		createDecorationsTrees: () => new RustDecorationsTrees(core.createDecorationsTrees()),
 		createContiguousTokensStore: languageIdCodec => new RustContiguousTokensStore(core.createContiguousTokensStore(), languageIdCodec),

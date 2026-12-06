@@ -19,6 +19,7 @@ import { ViewLineData } from '../viewModel.js';
 import { ICoordinatesConverter, IdentityCoordinatesConverter } from '../coordinatesConverter.js';
 import { LineInjectedText } from '../textModelEvents.js';
 import { RustViewLinesSource } from '../model/rustEditorCore/rustEditorCoreTypes.js';
+import type { IViewCursorHost, IViewCursorOperations } from '../cursor/cursorCoreOperations.js';
 
 export interface IViewModelLines extends IDisposable {
 	createCoordinatesConverter(): ICoordinatesConverter;
@@ -48,6 +49,8 @@ export interface IViewModelLines extends IDisposable {
 	getViewLinesData(viewStartLineNumber: number, viewEndLineNumber: number, needed: boolean[]): Array<ViewLineData | null>;
 	/** The Rust editor core's lines, when these are they (see `IViewModel.getRustViewLines`). */
 	getRustSource?(): RustViewLinesSource;
+	/** The editor core's cursor operations over these lines, for the view model `host`, when the core keeps them. */
+	createCursorOperations?(host: IViewCursorHost): IViewCursorOperations | undefined;
 
 	getDecorationsInRange(range: Range, ownerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, onlyMinimapDecorations: boolean, onlyMarginDecorations: boolean): IModelDecoration[];
 	/**

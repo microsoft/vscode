@@ -29,6 +29,7 @@ import { IEditorModel } from './editorCommon.js';
 import { TextModelEditSource } from './textModelEditSource.js';
 import { TextEdit } from './core/edits/textEdit.js';
 import { IViewModel } from './viewModel.js';
+import type { ITextCursorOperations } from './cursor/cursorCoreOperations.js';
 
 /**
  * Vertical Lane in the overview ruler of the editor.
@@ -1427,6 +1428,12 @@ export interface ITextModel {
 	getLineIndentColumn(lineNumber: number): number;
 
 	/**
+	 * The editor core's cursor operations over this model's text, when the core keeps it.
+	 * @internal
+	 */
+	getTextCursorOperations?(): ITextCursorOperations | undefined;
+
+	/**
 	 * Returns an object that can be used to query brackets.
 	 * @internal
 	*/
@@ -1612,6 +1619,8 @@ export interface ITextBuffer extends IReadonlyTextBuffer, IDisposable {
 	getLinesIndentGuides?(startLineNumber: number, endLineNumber: number, options: IIndentGuidesOptions): number[] | undefined;
 	/** `IGuidesTextModelPart.getActiveIndentGuide`, like {@link getLinesIndentGuides}. */
 	getActiveIndentGuide?(lineNumber: number, minLineNumber: number, maxLineNumber: number, options: IIndentGuidesOptions): IActiveIndentGuideInfo | undefined;
+	/** Cursor operations over this buffer's text, computed by a buffer that reads its own lines faster than its line getters can. */
+	getCursorOperations?(): ITextCursorOperations | undefined;
 }
 
 /**

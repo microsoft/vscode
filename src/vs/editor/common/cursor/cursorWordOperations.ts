@@ -209,6 +209,10 @@ export class WordOperations {
 	}
 
 	public static moveWordLeft(wordSeparators: WordCharacterClassifier, model: ICursorSimpleModel, position: Position, wordNavigationType: WordNavigationType, hasMulticursor: boolean): Position {
+		const fromCore = model.getTextCursorOperations?.()?.moveWordLeft(wordSeparators, position, wordNavigationType, hasMulticursor);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		let lineNumber = position.lineNumber;
 		let column = position.column;
 
@@ -304,6 +308,10 @@ export class WordOperations {
 	}
 
 	public static moveWordRight(wordSeparators: WordCharacterClassifier, model: ICursorSimpleModel, position: Position, wordNavigationType: WordNavigationType): Position {
+		const fromCore = model.getTextCursorOperations?.()?.moveWordRight(wordSeparators, position, wordNavigationType);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		let lineNumber = position.lineNumber;
 		let column = position.column;
 
@@ -421,6 +429,10 @@ export class WordOperations {
 	}
 
 	public static deleteWordLeft(ctx: DeleteWordContext, wordNavigationType: WordNavigationType): Range | null {
+		const fromCore = ctx.model.getTextCursorOperations?.()?.deleteWordLeft(ctx, wordNavigationType);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const wordSeparators = ctx.wordSeparators;
 		const model = ctx.model;
 		const selection = ctx.selection;
@@ -485,6 +497,10 @@ export class WordOperations {
 	}
 
 	public static deleteInsideWord(wordSeparators: WordCharacterClassifier, model: ITextModel, selection: Selection, onlyWord: boolean = false): Range {
+		const fromCore = model.getTextCursorOperations?.()?.deleteInsideWord(wordSeparators, selection, onlyWord);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		if (!selection.isEmpty()) {
 			return selection;
 		}
@@ -636,6 +652,10 @@ export class WordOperations {
 	}
 
 	public static deleteWordRight(ctx: DeleteWordContext, wordNavigationType: WordNavigationType): Range | null {
+		const fromCore = ctx.model.getTextCursorOperations?.()?.deleteWordRight(ctx, wordNavigationType);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const wordSeparators = ctx.wordSeparators;
 		const model = ctx.model;
 		const selection = ctx.selection;
@@ -823,6 +843,10 @@ export class WordOperations {
 
 export class WordPartOperations extends WordOperations {
 	public static deleteWordPartLeft(ctx: DeleteWordContext): Range {
+		const fromCore = ctx.model.getTextCursorOperations?.()?.deleteWordPartLeft(ctx);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const candidates = enforceDefined([
 			WordOperations.deleteWordLeft(ctx, WordNavigationType.WordStart),
 			WordOperations.deleteWordLeft(ctx, WordNavigationType.WordEnd),
@@ -833,6 +857,10 @@ export class WordPartOperations extends WordOperations {
 	}
 
 	public static deleteWordPartRight(ctx: DeleteWordContext): Range {
+		const fromCore = ctx.model.getTextCursorOperations?.()?.deleteWordPartRight(ctx);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const candidates = enforceDefined([
 			WordOperations.deleteWordRight(ctx, WordNavigationType.WordStart),
 			WordOperations.deleteWordRight(ctx, WordNavigationType.WordEnd),
@@ -843,6 +871,10 @@ export class WordPartOperations extends WordOperations {
 	}
 
 	public static moveWordPartLeft(wordSeparators: WordCharacterClassifier, model: ICursorSimpleModel, position: Position, hasMulticursor: boolean): Position {
+		const fromCore = model.getTextCursorOperations?.()?.moveWordPartLeft(wordSeparators, position, hasMulticursor);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const candidates = enforceDefined([
 			WordOperations.moveWordLeft(wordSeparators, model, position, WordNavigationType.WordStart, hasMulticursor),
 			WordOperations.moveWordLeft(wordSeparators, model, position, WordNavigationType.WordEnd, hasMulticursor),
@@ -853,6 +885,10 @@ export class WordPartOperations extends WordOperations {
 	}
 
 	public static moveWordPartRight(wordSeparators: WordCharacterClassifier, model: ICursorSimpleModel, position: Position): Position {
+		const fromCore = model.getTextCursorOperations?.()?.moveWordPartRight(wordSeparators, position);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const candidates = enforceDefined([
 			WordOperations.moveWordRight(wordSeparators, model, position, WordNavigationType.WordStart),
 			WordOperations.moveWordRight(wordSeparators, model, position, WordNavigationType.WordEnd),

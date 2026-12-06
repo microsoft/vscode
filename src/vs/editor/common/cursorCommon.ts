@@ -18,6 +18,7 @@ import { IElectricAction } from './languages/supports/electricCharacter.js';
 import { CursorColumns } from './core/cursorColumns.js';
 import { normalizeIndentation } from './core/misc/indentation.js';
 import { InputMode } from './inputMode.js';
+import type { ITextCursorOperations, IViewCursorOperations } from './cursor/cursorCoreOperations.js';
 
 export interface IColumnSelectData {
 	isReal: boolean;
@@ -265,6 +266,18 @@ export interface ICursorSimpleModel {
 	 * @internal
 	 */
 	getLineIndentColumn(lineNumber: number): number;
+
+	/**
+	 * The editor core's cursor operations over this text model's text, when the core keeps it.
+	 * @internal
+	 */
+	getTextCursorOperations?(): ITextCursorOperations | undefined;
+
+	/**
+	 * The editor core's cursor operations over this view model's lines, when the core keeps them.
+	 * @internal
+	 */
+	getViewCursorOperations?(): IViewCursorOperations | undefined;
 }
 
 export type PartialCursorState = CursorState | PartialModelCursorState | PartialViewCursorState;

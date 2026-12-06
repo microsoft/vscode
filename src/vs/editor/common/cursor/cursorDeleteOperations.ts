@@ -18,6 +18,10 @@ import { Position } from '../core/position.js';
 export class DeleteOperations {
 
 	public static deleteRight(prevEditOperationType: EditOperationType, config: CursorConfiguration, model: ICursorSimpleModel, selections: Selection[]): [boolean, Array<ICommand | null>] {
+		const fromCore = model.getTextCursorOperations?.()?.deleteRight(prevEditOperationType, config, selections);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		const commands: Array<ICommand | null> = [];
 		let shouldPushStackElementBefore = (prevEditOperationType !== EditOperationType.DeletingRight);
 		for (let i = 0, len = selections.length; i < len; i++) {
@@ -164,6 +168,10 @@ export class DeleteOperations {
 	}
 
 	public static deleteLeft(prevEditOperationType: EditOperationType, config: CursorConfiguration, model: ICursorSimpleModel, selections: Selection[], autoClosedCharacters: Range[]): [boolean, Array<ICommand | null>] {
+		const fromCore = model.getTextCursorOperations?.()?.deleteLeft(prevEditOperationType, config, selections, autoClosedCharacters);
+		if (fromCore !== undefined) {
+			return fromCore;
+		}
 		if (this.isAutoClosingPairDelete(config.autoClosingDelete, config.autoClosingBrackets, config.autoClosingQuotes, config.autoClosingPairs.autoClosingPairsOpenByEnd, model, selections, autoClosedCharacters)) {
 			return this._runAutoClosingPairDelete(config, model, selections);
 		}
