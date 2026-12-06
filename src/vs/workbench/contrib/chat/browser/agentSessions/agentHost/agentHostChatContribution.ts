@@ -53,11 +53,12 @@ import { autoAuthenticateMcpServer, authenticateAgentProtectedResourcesWithToken
 import { AgentHostLanguageModelProvider, agentHostProviderSupportsAutoModel } from './agentHostLanguageModelProvider.js';
 import { AgentHostSessionHandler } from './agentHostSessionHandler.js';
 import { AgentHostPromptCacheNotification } from './agentHostPromptCacheNotification.js';
+import { AgentHostModelCatalogErrorNotification } from './agentHostModelCatalogErrorNotification.js';
 import { IAgentHostActiveClientService } from './agentHostActiveClientService.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { IAgentHostProtectedResourcesService } from './agentHostProtectedResourcesService.js';
 import { AICustomizationManagementSection } from '../../../common/aiCustomizationWorkspaceService.js';
-import { readAgentModelCatalogStatus } from '../../../../../../platform/agentHost/common/agentModelCatalogStatus.js';
+import { readAgentModelCatalogError, readAgentModelCatalogStatus } from '../../../../../../platform/agentHost/common/agentModelCatalogStatus.js';
 import { observableConfigValue, observableContextKey } from '../../../../../../platform/observable/common/platformObservableUtils.js';
 import { BrowserRemoteProxyEnabledSettingId } from '../../../../browserView/common/browserView.js';
 import { IChatViewSessionsListService } from '../../../common/chatViewSessionsListService.js';
@@ -410,6 +411,8 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		const syncProvider = this._activeClientService.getSyncProvider(sessionType);
 		const modelCatalogueStatus = observableFromEvent(this, this._agentHostService.rootState.onDidChange, () =>
 			readAgentModelCatalogStatus(this._agentHostService.rootState.value, agent.provider));
+		store.add(this._instantiationService.createInstance(AgentHostModelCatalogErrorNotification, sessionType, observableFromEvent(this, this._agentHostService.rootState.onDidChange, () =>
+			readAgentModelCatalogError(this._agentHostService.rootState.value, agent.provider))));
 		// The management UI remains ambient while individual sessions use their working-directory scopes.
 		const ambientScope = store.add(this._activeClientService.acquireScope(sessionType, []));
 
