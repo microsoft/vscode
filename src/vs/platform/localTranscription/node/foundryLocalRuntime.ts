@@ -92,8 +92,8 @@ const DOWNLOAD_INACTIVITY_TIMEOUT_MS = 60_000;
  * cached `prebuilds/<target>` directory to use as the SDK's `libraryPath`
  * before constructing a manager.
  *
- * Idempotent: once a version is fully provisioned a per-platform `.complete`
- * marker is written and subsequent calls return without touching the network.
+ * Idempotent: a per-platform `.complete` receipt records the verified archive
+ * hash, and subsequent calls with the same pin return without a download.
  */
 export async function ensureFoundryLocalRuntime(cacheRoot: string, download: IFoundryLocalRuntimeDownload, token: CancellationToken, onProgress?: FoundryLocalRuntimeProgress): Promise<string> {
 	const platformKey = foundryLocalPlatformKey();
@@ -120,7 +120,7 @@ async function doEnsure(overrideDir: string, platformKey: string, download: IFou
 	// The completion marker is per-platform: the shared `<cacheRoot>/<version>`
 	// dir can hold payloads for multiple architectures (e.g. a win32-arm64
 	// machine running x64 VS Code under emulation, then arm64 VS Code).
-	if (await isRuntimeProvisioned(overrideDir, platformKey)) {
+	if (await isRuntimeProvisioned(overrideDir, platformKey, download)) {
 		return foundryPrebuildDir(overrideDir, platformKey);
 	}
 
@@ -141,6 +141,10 @@ function archiveSha256ForTarget(download: IFoundryLocalRuntimeDownload, platform
 		throw new Error(`Missing or invalid dictation runtime SHA-256 integrity data for ${platformKey} in product.dictationRuntime.`);
 	}
 	return archiveSha256;
+}
+
+function runtimeCacheReceipt(download: IFoundryLocalRuntimeDownload, platformKey: string): string {
+	return `v1:${download.version}:${archiveSha256ForTarget(download, platformKey)}\n`;
 }
 
 /**
@@ -168,31 +172,31 @@ export async function provisionRuntime(overrideDir: string, platformKey: string,
 		if (!await hasAllRuntimeFiles(stagingTarget, platformKey)) {
 			throw new Error(`Foundry Local native runtime download from ${url} completed but expected files are missing.`);
 		}
-		await publishRuntime(stagingTarget, overrideDir, platformKey, download.version, token);
+		await publishRuntime(stagingTarget, overrideDir, platformKey, download, token);
 	} finally {
 		await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => { /* best effort */ });
 	}
 
-	if (!await isRuntimeProvisioned(overrideDir, platformKey)) {
+	if (!await isRuntimeProvisioned(overrideDir, platformKey, download)) {
 		throw new Error('Foundry Local native runtime is incomplete after provisioning.');
 	}
 }
 
 /** Publish a staged runtime without replacing a completed concurrent winner. */
-export async function publishRuntime(stagingTarget: string, overrideDir: string, platformKey: string, version: string, token: CancellationToken): Promise<void> {
+export async function publishRuntime(stagingTarget: string, overrideDir: string, platformKey: string, download: IFoundryLocalRuntimeDownload, token: CancellationToken): Promise<void> {
 	await withFilePublishLock(join(overrideDir, `.publish-${platformKey}.lock`), token, async () => {
 		throwIfCancelled(token);
 		const targetDir = foundryPrebuildDir(overrideDir, platformKey);
-		if (await isRuntimeProvisioned(overrideDir, platformKey)) {
+		if (await isRuntimeProvisioned(overrideDir, platformKey, download)) {
 			return;
 		}
-		await fs.promises.rm(foundryMarkerPath(overrideDir, platformKey), { force: true });
+		await fs.promises.rm(foundryMarkerPath(overrideDir, platformKey), { recursive: true, force: true });
 		await fs.promises.rm(targetDir, { recursive: true, force: true });
 		await promoteDir(stagingTarget, targetDir);
 		if (!await hasAllRuntimeFiles(targetDir, platformKey)) {
 			throw new Error('Foundry Local native runtime is incomplete after publication.');
 		}
-		await fs.promises.writeFile(foundryMarkerPath(overrideDir, platformKey), `${version}\n`);
+		await fs.promises.writeFile(foundryMarkerPath(overrideDir, platformKey), runtimeCacheReceipt(download, platformKey));
 	});
 }
 
@@ -208,11 +212,23 @@ function foundryPrebuildDir(overrideDir: string, platformKey: string): string {
 
 /**
  * Whether `<overrideDir>` holds a complete runtime for `platformKey`:
- * the per-platform marker and required native files. Exported for tests.
+ * the per-platform receipt matching the expected archive and required native files. Exported for tests.
  */
-export async function isRuntimeProvisioned(overrideDir: string, platformKey: string): Promise<boolean> {
-	return await fileExists(foundryMarkerPath(overrideDir, platformKey))
-		&& await hasAllRuntimeFiles(foundryPrebuildDir(overrideDir, platformKey), platformKey);
+export async function isRuntimeProvisioned(overrideDir: string, platformKey: string, download: IFoundryLocalRuntimeDownload): Promise<boolean> {
+	const receipt = runtimeCacheReceipt(download, platformKey);
+	const markerPath = foundryMarkerPath(overrideDir, platformKey);
+	try {
+		const marker = await fs.promises.stat(markerPath);
+		if (!marker.isFile() || marker.size !== Buffer.byteLength(receipt) || await fs.promises.readFile(markerPath, 'utf8') !== receipt) {
+			return false;
+		}
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+			return false;
+		}
+		throw err;
+	}
+	return hasAllRuntimeFiles(foundryPrebuildDir(overrideDir, platformKey), platformKey);
 }
 
 /**

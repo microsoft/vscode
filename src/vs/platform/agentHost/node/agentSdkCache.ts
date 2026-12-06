@@ -9,8 +9,9 @@ import { FileOperationResult, IFileService, IFileStatWithMetadata, toFileOperati
 import { ILogService } from '../../log/common/log.js';
 
 /**
- * Written into a cached SDK (`<cacheRoot>/<packageId>/<version>/<sdkTarget>`)
- * once it is fully extracted. Its modification time records the SDK's last use.
+ * Versioned archive-hash receipt written into a cached SDK
+ * (`<cacheRoot>/<packageId>/<version>/<sdkTarget>`) after verification.
+ * Its modification time records the SDK's last use.
  */
 export const AGENT_SDK_CACHE_SENTINEL = '.complete';
 

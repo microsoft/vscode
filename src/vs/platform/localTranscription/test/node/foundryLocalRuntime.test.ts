@@ -16,6 +16,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { flakySuite, getRandomTestPath } from '../../../../base/test/node/testUtils.js';
 import {
 	FOUNDRY_LOCAL_SUPPORTED_PLATFORMS,
+	ensureFoundryLocalRuntime,
 	foundryLocalPlatformKey,
 	isFoundryLocalRuntimeSupported,
 	isRuntimeProvisioned,
@@ -30,6 +31,9 @@ flakySuite('FoundryLocalRuntime', () => {
 
 	let testDir: string;
 	const platformKey = 'linux-x64'; // arbitrary; the cache layout is platform-key agnostic
+	const version = '1.2.3';
+	const archiveSha256 = '0'.repeat(64);
+	const download = { version, urlTemplate: 'http://127.0.0.1:1/{target}.tgz', integrityByTarget: { [platformKey]: archiveSha256 } };
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -48,8 +52,8 @@ flakySuite('FoundryLocalRuntime', () => {
 		}
 	}
 
-	function writeMarker(overrideDir: string, key: string): void {
-		fs.writeFileSync(join(overrideDir, `.complete-${key}`), '1.2.3\n');
+	function writeMarker(overrideDir: string, key: string, receipt = `v1:${version}:${archiveSha256}\n`): void {
+		fs.writeFileSync(join(overrideDir, `.complete-${key}`), receipt);
 	}
 
 	test('platform key reflects the supported-platform set', () => {
@@ -59,26 +63,38 @@ flakySuite('FoundryLocalRuntime', () => {
 	});
 
 	test('isRuntimeProvisioned: false when nothing is present', async () => {
-		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey), false);
+		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey, download), false);
 	});
 
 	test('isRuntimeProvisioned: true only when marker AND payload are present (cache hit)', async () => {
 		writePayload(testDir, platformKey);
-		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey), false);
+		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey, download), false);
 		writeMarker(testDir, platformKey);
-		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey), true);
+		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey, download), true);
+	});
+
+	test('isRuntimeProvisioned: ignores legacy markers and receipts for another archive', async () => {
+		writePayload(testDir, platformKey);
+		writeMarker(testDir, platformKey, `${version}\n`);
+		const legacy = await isRuntimeProvisioned(testDir, platformKey, download);
+		writeMarker(testDir, platformKey);
+		const differentPin = await isRuntimeProvisioned(testDir, platformKey, {
+			...download,
+			integrityByTarget: { [platformKey]: 'f'.repeat(64) },
+		});
+		assert.deepStrictEqual({ legacy, differentPin }, { legacy: false, differentPin: false });
 	});
 
 	test('isRuntimeProvisioned: false when marker present but payload missing (partial cache)', async () => {
 		writeMarker(testDir, platformKey);
-		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey), false);
+		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey, download), false);
 	});
 
 	test('isRuntimeProvisioned: false when one shared library is missing (partial cache)', async () => {
 		writePayload(testDir, platformKey);
 		writeMarker(testDir, platformKey);
 		fs.rmSync(join(testDir, 'prebuilds', platformKey, 'libonnxruntime-genai.so'));
-		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey), false);
+		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey, download), false);
 	});
 
 	test('isRuntimeProvisioned: false when a native file is a directory', async () => {
@@ -87,14 +103,14 @@ flakySuite('FoundryLocalRuntime', () => {
 		const library = join(testDir, 'prebuilds', platformKey, 'libonnxruntime-genai.so');
 		fs.rmSync(library);
 		fs.mkdirSync(library);
-		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey), false);
+		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey, download), false);
 	});
 
 	test('isRuntimeProvisioned: completed payloads are not rehashed', async () => {
 		writePayload(testDir, platformKey);
 		writeMarker(testDir, platformKey);
 		fs.writeFileSync(join(testDir, 'prebuilds', platformKey, 'libonnxruntime-genai.so'), 'changed');
-		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey), true);
+		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey, download), true);
 	});
 
 	test('requiredRuntimeFileNames: includes addons and shared libraries', () => {
@@ -114,7 +130,7 @@ flakySuite('FoundryLocalRuntime', () => {
 		// arch has neither and must not be considered provisioned.
 		writePayload(testDir, 'win32-x64');
 		writeMarker(testDir, 'win32-x64');
-		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey), false);
+		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey, download), false);
 	});
 
 	test('promoteDir: moves a staged dir into place', async () => {
@@ -156,7 +172,7 @@ flakySuite('FoundryLocalRuntime', () => {
 			fs.writeFileSync(join(stagingTarget, name), 'loser');
 		}
 
-		await publishRuntime(stagingTarget, testDir, platformKey, '1.2.3', CancellationToken.None);
+		await publishRuntime(stagingTarget, testDir, platformKey, download, CancellationToken.None);
 
 		assert.deepStrictEqual({
 			winner: fs.readFileSync(join(targetDir, 'winner'), 'utf8'),
@@ -177,9 +193,9 @@ flakySuite('FoundryLocalRuntime', () => {
 		for (const name of requiredRuntimeFileNames(platformKey)) {
 			fs.writeFileSync(join(stagingTarget, name), 'native');
 		}
-		await publishRuntime(stagingTarget, testDir, platformKey, '1.2.3', CancellationToken.None);
+		await publishRuntime(stagingTarget, testDir, platformKey, download, CancellationToken.None);
 		assert.deepStrictEqual({
-			completed: await isRuntimeProvisioned(testDir, platformKey),
+			completed: await isRuntimeProvisioned(testDir, platformKey, download),
 			contents: fs.readFileSync(join(targetDir, 'libonnxruntime-genai.so'), 'utf8'),
 		}, {
 			completed: true,
@@ -187,14 +203,54 @@ flakySuite('FoundryLocalRuntime', () => {
 		});
 	});
 
+	test('publishRuntime: replaces a legacy cached payload', async () => {
+		writePayload(testDir, platformKey);
+		writeMarker(testDir, platformKey, `${version}\n`);
+		const targetDir = join(testDir, 'prebuilds', platformKey);
+		fs.writeFileSync(join(targetDir, 'libonnxruntime-genai.so'), 'unverified');
+		writePayload(join(testDir, 'staging'), platformKey);
+
+		await publishRuntime(join(testDir, 'staging', 'prebuilds', platformKey), testDir, platformKey, download, CancellationToken.None);
+
+		assert.deepStrictEqual({
+			completed: await isRuntimeProvisioned(testDir, platformKey, download),
+			contents: fs.readFileSync(join(targetDir, 'libonnxruntime-genai.so'), 'utf8'),
+		}, {
+			completed: true,
+			contents: 'native',
+		});
+	});
+
+	test('publishRuntime: removes a directory marker while repairing the cache', async () => {
+		writePayload(testDir, platformKey);
+		const targetDir = join(testDir, 'prebuilds', platformKey);
+		fs.writeFileSync(join(targetDir, 'libonnxruntime-genai.so'), 'unverified');
+		const markerPath = join(testDir, `.complete-${platformKey}`);
+		fs.mkdirSync(markerPath);
+		fs.writeFileSync(join(markerPath, 'stale'), 'directory marker');
+		writePayload(join(testDir, 'staging'), platformKey);
+
+		await publishRuntime(join(testDir, 'staging', 'prebuilds', platformKey), testDir, platformKey, download, CancellationToken.None);
+
+		assert.deepStrictEqual({
+			completed: await isRuntimeProvisioned(testDir, platformKey, download),
+			contents: fs.readFileSync(join(targetDir, 'libonnxruntime-genai.so'), 'utf8'),
+			markerIsFile: fs.statSync(markerPath).isFile(),
+		}, {
+			completed: true,
+			contents: 'native',
+			markerIsFile: true,
+		});
+	});
+
 	test('publishRuntime: does not mark an incomplete staged payload as complete', async () => {
 		const stagingTarget = join(testDir, 'staging', 'prebuilds', platformKey);
 		fs.mkdirSync(stagingTarget, { recursive: true });
 		await assert.rejects(
-			publishRuntime(stagingTarget, testDir, platformKey, '1.2.3', CancellationToken.None),
+			publishRuntime(stagingTarget, testDir, platformKey, download, CancellationToken.None),
 			/incomplete after publication/,
 		);
-		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey), false);
+		assert.strictEqual(await isRuntimeProvisioned(testDir, platformKey, download), false);
 	});
 
 	test('resolveProxyUrl: honors scheme-specific vars, ALL_PROXY fallback, and NO_PROXY', () => {
@@ -286,6 +342,38 @@ flakySuite('FoundryLocalRuntime', () => {
 		};
 	}
 
+	test('ensureFoundryLocalRuntime: replaces a legacy cache after verifying the archive', async function () {
+		const hostKey = foundryLocalPlatformKey();
+		if (!hostKey) {
+			this.skip();
+		}
+		const tgz = await makeTarball(hostKey);
+		const server = await startServer({ [`${hostKey}.tgz`]: tgz });
+		try {
+			const download = await makeDownload(server.url, tgz, hostKey);
+			const overrideDir = join(testDir, download.version);
+			writePayload(overrideDir, hostKey);
+			writeMarker(overrideDir, hostKey, `${download.version}\n`);
+			fs.writeFileSync(join(overrideDir, 'prebuilds', hostKey, 'foundry_local_node.node'), 'unverified');
+
+			const restored = await ensureFoundryLocalRuntime(testDir, download, CancellationToken.None);
+			const reused = await ensureFoundryLocalRuntime(testDir, download, CancellationToken.None);
+			assert.deepStrictEqual({
+				restored,
+				reused,
+				requested: server.requested,
+				contents: fs.readFileSync(join(restored, 'foundry_local_node.node'), 'utf8'),
+			}, {
+				restored: join(overrideDir, 'prebuilds', hostKey),
+				reused: restored,
+				requested: [`${hostKey}.tgz`],
+				contents: 'native',
+			});
+		} finally {
+			await server.dispose();
+		}
+	});
+
 	test('provisionRuntime: substitutes {target}, extracts the expected layout, writes the marker', async () => {
 		const tgz = await makeTarball(platformKey);
 		const server = await startServer({ [`${platformKey}.tgz`]: tgz });
@@ -300,7 +388,8 @@ flakySuite('FoundryLocalRuntime', () => {
 			for (const name of requiredRuntimeFileNames(platformKey)) {
 				assert.strictEqual(fs.existsSync(join(overrideDir, 'prebuilds', platformKey, name)), true);
 			}
-			assert.strictEqual(await isRuntimeProvisioned(overrideDir, platformKey), true);
+			assert.strictEqual(fs.readFileSync(join(overrideDir, `.complete-${platformKey}`), 'utf8'), `v1:${download.version}:${download.integrityByTarget[platformKey]}\n`);
+			assert.strictEqual(await isRuntimeProvisioned(overrideDir, platformKey, download), true);
 		} finally {
 			await server.dispose();
 		}
@@ -315,7 +404,7 @@ flakySuite('FoundryLocalRuntime', () => {
 				provisionRuntime(overrideDir, platformKey, download, CancellationToken.None),
 				/status 404/,
 			);
-			assert.strictEqual(await isRuntimeProvisioned(overrideDir, platformKey), false);
+			assert.strictEqual(await isRuntimeProvisioned(overrideDir, platformKey, download), false);
 		} finally {
 			await server.dispose();
 		}
@@ -331,7 +420,7 @@ flakySuite('FoundryLocalRuntime', () => {
 				provisionRuntime(overrideDir, platformKey, download, CancellationToken.None),
 				/expected files are missing/,
 			);
-			assert.strictEqual(await isRuntimeProvisioned(overrideDir, platformKey), false);
+			assert.strictEqual(await isRuntimeProvisioned(overrideDir, platformKey, download), false);
 		} finally {
 			await server.dispose();
 		}
@@ -345,7 +434,7 @@ flakySuite('FoundryLocalRuntime', () => {
 			const substituted = { ...download, integrityByTarget: { [platformKey]: '0'.repeat(64) } };
 			const overrideDir = join(testDir, '1.2.3');
 			await assert.rejects(provisionRuntime(overrideDir, platformKey, substituted, CancellationToken.None), /archive SHA-256/);
-			assert.strictEqual(await isRuntimeProvisioned(overrideDir, platformKey), false);
+			assert.strictEqual(await isRuntimeProvisioned(overrideDir, platformKey, substituted), false);
 		} finally {
 			await server.dispose();
 		}

@@ -325,7 +325,7 @@ suite('AgentSdkDownloader', () => {
 		assert.strictEqual(server.requestCount, 1);
 		const extracted = await fsp.readFile(path.join(root, fixture.innerFile), 'utf8');
 		assert.strictEqual(extracted, fixture.innerContents);
-		assert.ok(fs.existsSync(path.join(root, '.complete')));
+		assert.strictEqual(await fsp.readFile(path.join(root, '.complete'), 'utf8'), `v1:${fixture.archiveSha256}\n`);
 	});
 
 	test('loadSdkRoot: reports monotonic download progress ending at totalBytes', async () => {
@@ -436,6 +436,44 @@ suite('AgentSdkDownloader', () => {
 		}, {
 			requests: 1,
 			downloadConsent: false,
+		});
+	});
+
+	test('loadSdkRoot: replaces a legacy cache without an archive receipt', async () => {
+		const root = await makeDownloader().loadSdkRoot(ClaudeSdkPackage, newToken());
+		await fsp.writeFile(path.join(root, '.complete'), '');
+		await fsp.writeFile(path.join(root, fixture.innerFile), 'unverified');
+
+		const downloader = makeDownloader();
+		const missing = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
+		const repaired = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		assert.deepStrictEqual({
+			missing,
+			repaired,
+			requests: server.requestCount,
+			contents: await fsp.readFile(path.join(repaired, fixture.innerFile), 'utf8'),
+		}, {
+			missing: undefined,
+			repaired: root,
+			requests: 2,
+			contents: fixture.innerContents,
+		});
+	});
+
+	test('loadSdkRoot: a changed pin does not reuse a cache verified against another archive', async () => {
+		const root = await makeDownloader().loadSdkRoot(ClaudeSdkPackage, newToken());
+		const downloader = makeDownloader({ integrityByTarget: { [hostSdkTarget]: '0'.repeat(64) } });
+
+		const missing = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
+		await assert.rejects(() => downloader.loadSdkRoot(ClaudeSdkPackage, newToken()), /archive SHA-256/);
+		assert.deepStrictEqual({
+			missing,
+			requests: server.requestCount,
+			contents: await fsp.readFile(path.join(root, fixture.innerFile), 'utf8'),
+		}, {
+			missing: undefined,
+			requests: 2,
+			contents: fixture.innerContents,
 		});
 	});
 
@@ -643,7 +681,7 @@ suite('AgentSdkDownloader', () => {
 		await fsp.mkdir(target, { recursive: true });
 		await fsp.mkdir(path.dirname(path.join(target, fixture.innerFile)), { recursive: true });
 		await fsp.writeFile(path.join(target, fixture.innerFile), fixture.innerContents);
-		await fsp.writeFile(path.join(target, '.complete'), '');
+		await fsp.writeFile(path.join(target, '.complete'), `v1:${fixture.archiveSha256}\n`);
 
 		// loadSdkRoot should hit the cache first and never invoke the server.
 		const root = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());

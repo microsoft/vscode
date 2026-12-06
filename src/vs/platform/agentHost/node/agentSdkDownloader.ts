@@ -246,6 +246,10 @@ const SDK_CACHE_CLEANUP_DELAY_MS = 30_000;
 /** Minimum gap between refreshes of a cached SDK's last-used time while it keeps being used. */
 const LAST_USED_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 
+function sdkCacheReceipt(archiveSha256: string): string {
+	return `v1:${archiveSha256}\n`;
+}
+
 /**
  * Parses a `Content-Length` header into a positive integer byte count, or
  * `undefined` when the header is absent, an array, or not a clean integer.
@@ -359,9 +363,9 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 		if (!sdkTarget) {
 			return undefined;
 		}
-		this._archiveSha256ForTarget(pkg, sdkTarget);
+		const archiveSha256 = this._archiveSha256ForTarget(pkg, sdkTarget);
 		const root = this._cacheDir(pkg.id, config.version, sdkTarget);
-		return await this._completedCache(root, URI.joinPath(URI.file(root), AGENT_SDK_CACHE_SENTINEL)) ? root : undefined;
+		return await this._completedCache(root, URI.joinPath(URI.file(root), AGENT_SDK_CACHE_SENTINEL), archiveSha256) ? root : undefined;
 	}
 
 	async loadSdkRoot(pkg: IAgentSdkPackage, token: CancellationToken): Promise<string> {
@@ -435,7 +439,7 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 		if (inFlight) {
 			return inFlight;
 		}
-		const cached = await this._completedCache(cacheDir, sentinel);
+		const cached = await this._completedCache(cacheDir, sentinel, archiveSha256);
 		if (cached) {
 			// Logged, not counted: a cache hit happens on every SDK method call
 			// and would drown the download funnel. It matters here because "was
@@ -468,11 +472,15 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 		return archiveSha256;
 	}
 
-	private async _completedCache(cacheDir: string, sentinel: URI): Promise<{ mtime: number } | undefined> {
+	private async _completedCache(cacheDir: string, sentinel: URI, archiveSha256: string): Promise<{ mtime: number } | undefined> {
 		try {
 			const cached = await this._fileService.stat(sentinel);
+			const receipt = sdkCacheReceipt(archiveSha256);
+			if (!cached.isFile || cached.size !== receipt.length || (await this._fileService.readFile(sentinel)).value.toString() !== receipt) {
+				return undefined;
+			}
 			const nodeModules = await this._fileService.stat(URI.joinPath(URI.file(cacheDir), 'node_modules'));
-			return cached.isFile && nodeModules.isDirectory ? cached : undefined;
+			return nodeModules.isDirectory ? cached : undefined;
 		} catch (err) {
 			if (toFileOperationResult(err as Error) === FileOperationResult.FILE_NOT_FOUND) {
 				return undefined;
@@ -562,17 +570,15 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 			}
 			await this._fileService.del(URI.file(tarballPath));
 
-			// Write the `.complete` sentinel inside the tmp dir BEFORE the
-			// move so the move atomically publishes a directory that
-			// already carries its sentinel — a crash between move and
-			// sentinel-write can't leave a wedged cacheDir behind.
+			// Publish the receipt with the verified payload so an interrupted
+			// move cannot leave an unverified cache that looks complete.
 			await this._fileService.writeFile(
 				URI.joinPath(tmpDirUri, AGENT_SDK_CACHE_SENTINEL),
-				VSBuffer.fromString(''),
+				VSBuffer.fromString(sdkCacheReceipt(archiveSha256)),
 			);
 
 			const usedExisting = await withFilePublishLock(`${cacheDir}.publish.lock`, token, async () => {
-				const existing = await this._completedCache(cacheDir, sentinel);
+				const existing = await this._completedCache(cacheDir, sentinel, archiveSha256);
 				if (existing) {
 					await this._recordUse(sentinel, existing.mtime);
 					return true;
@@ -581,7 +587,7 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 				try {
 					await this._fileService.move(tmpDirUri, URI.file(cacheDir));
 				} catch (err) {
-					if (await this._handleRenameLoser(err, cacheDir, sentinel)) {
+					if (await this._handleRenameLoser(err, cacheDir, sentinel, archiveSha256)) {
 						return true;
 					}
 					throw err;
@@ -645,6 +651,7 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 		err: unknown,
 		cacheDir: string,
 		sentinel: URI,
+		archiveSha256: string,
 	): Promise<boolean> {
 		// `IFileService.move` with default (overwrite: false) throws a
 		// FileOperationError with FILE_MOVE_CONFLICT when the target exists.
@@ -652,7 +659,7 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 		if (!(err instanceof FileOperationError) || err.fileOperationResult !== FileOperationResult.FILE_MOVE_CONFLICT) {
 			return false;
 		}
-		if (!(await this._completedCache(cacheDir, sentinel))) {
+		if (!(await this._completedCache(cacheDir, sentinel, archiveSha256))) {
 			return false;
 		}
 		return true;
