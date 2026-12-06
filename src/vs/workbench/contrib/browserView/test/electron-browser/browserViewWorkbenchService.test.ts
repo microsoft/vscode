@@ -62,13 +62,18 @@ suite('BrowserViewWorkbenchService', () => {
 		const windowConfigurations: IBrowserViewWindowConfiguration[] = [];
 		// When set, window configuration updates wait for it, like a slow main process.
 		const publishing: { value: Promise<void> | undefined } = { value: undefined };
+		// When set, creation waits for them before its creation event and before its reply.
+		const creation: { beforeCreated?: Promise<void>; beforeReply?: Promise<void> } = {};
+		const destroyed: string[] = [];
 		class Source {
 			onDynamicBrowserViewEvent(): Event<BrowserViewEvent> { return events.event; }
 			async updateWindowConfiguration(_windowId: number, config: IBrowserViewWindowConfiguration): Promise<void> {
 				windowConfigurations.push(config);
 				await publishing.value;
 			}
-			async destroyBrowserView(): Promise<void> { }
+			async destroyBrowserView(id: string): Promise<void> {
+				destroyed.push(id);
+			}
 			async setBrowserZoomIndex(): Promise<void> { }
 			async getOrCreateBrowserView(id: string, options: IBrowserViewCreateOptions): Promise<IBrowserViewInfo> {
 				creationOptions.push(options);
@@ -77,7 +82,9 @@ suite('BrowserViewWorkbenchService', () => {
 					view.state.session = options.session;
 				}
 				const [serialized, screenshot] = serializeBrowserViewInfo(view);
+				await creation.beforeCreated;
 				events.fire([{ type: 'created', windowId: 1, data: { info: serialized, initialUrl: options.initialUrl } }, [screenshot]]);
+				await creation.beforeReply;
 				return view;
 			}
 			async loadURL(id: string, url: string): Promise<void> {
@@ -118,7 +125,7 @@ suite('BrowserViewWorkbenchService', () => {
 		instantiationService.stub(IBrowserViewWorkbenchService, service);
 		const workspaceTrustService = instantiationService.get(IWorkspaceTrustManagementService);
 		const unattendedRestartService = instantiationService.get(IUnattendedRestartService);
-		return { service, events, creationOptions, loadedUrls, windowConfigurations, configurationService, workspaceTrustService, publishing, unattendedRestartService, instantiationService };
+		return { service, events, creationOptions, loadedUrls, windowConfigurations, configurationService, workspaceTrustService, publishing, unattendedRestartService, instantiationService, creation, destroyed };
 	}
 
 	function info(id: string, presentation = BrowserViewPresentation.Listed): IBrowserViewInfo {
@@ -401,6 +408,56 @@ suite('BrowserViewWorkbenchService', () => {
 		});
 		replacement?.dispose();
 		await Promise.resolve();
+	});
+
+	suite('closing a view during its creation', () => {
+		function setup() {
+			const context = createService();
+			context.events.fire([{ type: 'snapshot', windowId: 1, views: [] }, []]);
+			const created = new DeferredPromise<void>();
+			const replied = new DeferredPromise<void>();
+			context.creation.beforeCreated = created.p;
+			context.creation.beforeReply = replied.p;
+			const closed = store.add(context.service.getOrCreateLazy({ id: 'page', url: 'http://page/' }));
+			const resolved = closed.resolve();
+			return { ...context, closed, resolved, created, replied };
+		}
+
+		test('destroys the view instead of resurrecting the closed input', async () => {
+			const { service, destroyed, closed, resolved, created, replied } = setup();
+			await timeout(0);
+			closed.dispose();
+			created.complete();
+			replied.complete();
+			await assert.rejects(resolved);
+			assert.deepStrictEqual({ known: [...service.getKnownBrowserViews().keys()], destroyed }, { known: [], destroyed: ['page'] });
+		});
+
+		test('keeps the view for a replacement with the same ID opened before the reply', async () => {
+			const { service, destroyed, closed, resolved, created, replied } = setup();
+			await timeout(0);
+			closed.dispose();
+			const replacement = store.add(service.getOrCreateLazy({ id: 'page' }));
+			created.complete();
+			replied.complete();
+			await assert.rejects(resolved);
+			assert.deepStrictEqual({ hasModel: !!replacement.model, destroyed }, { hasModel: true, destroyed: [] });
+		});
+
+		test('hands the view to an unresolved replacement opened after the suppressed creation event', async () => {
+			const { service, destroyed, closed, resolved, created, replied } = setup();
+			await timeout(0);
+			closed.dispose();
+			created.complete();
+			await timeout(0);
+			const replacement = store.add(service.getOrCreateLazy({ id: 'page' }));
+			const hadModel = !!replacement.model;
+			replied.complete();
+			await assert.rejects(resolved);
+			replacement.dispose();
+			await timeout(0);
+			assert.deepStrictEqual({ hadModel, destroyed }, { hadModel: false, destroyed: ['page'] });
+		});
 	});
 
 	test('attaches an unlisted view before starting its initial navigation', async () => {

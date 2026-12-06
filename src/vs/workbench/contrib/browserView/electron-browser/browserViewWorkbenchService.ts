@@ -103,6 +103,8 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 
 	private readonly _browserViewService: IBrowserViewService;
 	private readonly _known = new Map<string, BrowserEditorInput>();
+	/** Number of creation requests awaiting their reply, by browser view ID. */
+	private readonly _pendingCreations = new Map<string, number>();
 	private readonly _remoteEvents = this._register(new DisposableMap<string, IDisposable & { emitters: BrowserViewEventEmitters }>());
 	private readonly _contextualFilters = new Set<IBrowserViewContextualFilter>();
 	private readonly _openHandlers = new Set<IBrowserViewOpenHandler>();
@@ -248,6 +250,9 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 				const e = event.data;
 				if (e.info.presentation === BrowserViewPresentation.Unlisted) {
 					return;
+				}
+				if (this._pendingCreations.has(e.info.id) && !this._known.has(e.info.id)) {
+					return; // Requested by an input closed during creation; the request's reply cleans up the view.
 				}
 				this._createModel(reviveBrowserViewInfo(e.info, screenshots[0]), e.initialUrl ?? this._known.get(e.info.id)?.url);
 				const editor = this._known.get(e.info.id);
@@ -594,8 +599,10 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 					throw new CancellationError();
 				}
 				const hold = network && await this._holdNetworkProxy(network, cancellation.token);
+				let info: IBrowserViewInfo;
+				this._pendingCreations.set(id, (this._pendingCreations.get(id) ?? 0) + 1);
 				try {
-					await this._browserViewService.getOrCreateBrowserView(id, {
+					info = await this._browserViewService.getOrCreateBrowserView(id, {
 						host: {
 							windowId: this._mainWindowId
 						},
@@ -609,6 +616,21 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 					});
 				} finally {
 					hold?.dispose();
+					const pending = this._pendingCreations.get(id)! - 1;
+					if (pending) {
+						this._pendingCreations.set(id, pending);
+					} else {
+						this._pendingCreations.delete(id);
+					}
+				}
+				if (cancellation.token.isCancellationRequested) {
+					// Closed during creation: a replacement with the same ID, even an unresolved one, takes over the view.
+					if (this._known.has(id)) {
+						this._createModel(info);
+					} else {
+						await this._browserViewService.destroyBrowserView(id);
+					}
+					throw new CancellationError();
 				}
 				const model = this._known.get(id)?.model;
 				if (!model) {
