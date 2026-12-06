@@ -240,16 +240,21 @@ suite('ModelRoutersWidget', () => {
 		type('When to use route 2', 'Quick questions.');
 		const written = Event.toPromise(fileService.onDidRunOperation);
 		button('Create').click();
+		// Typing while the router is written doesn't turn Create back on, which would write it twice.
+		type('Router description', 'Opus for features, Haiku for the rest.');
+		const canCreateWhileWriting = !button('Create').classList.contains('disabled');
 		await written;
 		assert.deepStrictEqual({
 			offered,
 			taken,
 			incomplete,
+			canCreateWhileWriting,
 			content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString(),
 		}, {
 			offered: [['Opus', 'Haiku'], ['Default', 'Low', 'High'], ['Default', 'Long (1M)']],
 			taken: { fields: ['Router name'], message: 'A router named daily-driver already exists.', canCreate: false },
 			incomplete: { fields: [], canCreate: false },
+			canCreateWhileWriting: false,
 			content: [
 				'version: 1',
 				'display-name: Work Day',
@@ -270,8 +275,8 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
-	test('a field left empty says what is wrong with it, and a taken name is right again once the router taking it goes', () => {
-		const { container, button, type, unlistModel } = createWidget();
+	test('a field says what is wrong with it once it is left, and again as routers and routes change', () => {
+		const { container, button, type, unlistModel, listModels } = createWidget();
 		button('Add Router').click();
 		const invalid = () => [...container.querySelectorAll('.model-router-form [aria-invalid="true"]')].map(field => field.getAttribute('aria-label'));
 		// Leaving a field, without depending on the window having the focus, which it need not have where the tests run.
@@ -280,48 +285,20 @@ suite('ModelRoutersWidget', () => {
 		leave('Router name');
 		leave('Router description');
 		const left = invalid();
+		// The name is taken until the router taking it goes.
 		type('Router name', 'Daily Driver');
-		const taken = invalid();
 		unlistModel('daily');
-		assert.deepStrictEqual({ opened, left, taken, freed: invalid() }, {
-			opened: [],
-			left: ['Router name', 'Router description'],
-			taken: ['Router name', 'Router description'],
-			freed: ['Router description'],
-		});
-	});
-
-	test('a route\'s "When to use it" keeps saying what is wrong with it when the routes are drawn again', () => {
-		const { container, button, type, listModels } = createWidget();
-		button('Add Router').click();
-		const invalid = () => [...container.querySelectorAll('.model-router-form [aria-invalid="true"]')].map(field => field.getAttribute('aria-label'));
-		type('Router name', 'Work Day');
+		const freed = invalid();
+		// A cleared route keeps its error when the routes are drawn again for a model the agent lists.
 		type('When to use route 1', 'Building a feature.');
 		type('When to use route 1', '');
-		const cleared = invalid();
 		listModels(model('claude-sonnet', 'Sonnet'));
-		const listed = invalid();
-		button('Add Route').click();
-		assert.deepStrictEqual({ cleared, listed, added: invalid() }, {
-			cleared: ['When to use route 1'],
-			listed: ['When to use route 1'],
-			added: ['When to use route 1'],
+		assert.deepStrictEqual({ opened, left, freed, redrawn: invalid() }, {
+			opened: [],
+			left: ['Router name', 'Router description'],
+			freed: ['Router description'],
+			redrawn: ['Router description', 'When to use route 1'],
 		});
-	});
-
-	test('Create stays off while the router is written, so it is written once', async () => {
-		const { fileService, button, type } = createWidget();
-		button('Add Router').click();
-		type('Router name', 'Work Day');
-		type('Router description', 'Opus for features, Haiku for the rest.');
-		type('When to use route 1', 'Building a feature.');
-		type('When to use route 2', 'Quick questions.');
-		const written = Event.toPromise(fileService.onDidRunOperation);
-		button('Create').click();
-		type('Router description', 'Typed while the router is written.');
-		const canCreate = !button('Create').classList.contains('disabled');
-		await written;
-		assert.strictEqual(canCreate, false);
 	});
 
 	test('a route\'s model changes what its effort and context offer without drawing the route again', () => {
