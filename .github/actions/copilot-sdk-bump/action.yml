@@ -1,0 +1,50 @@
+name: Copilot SDK bump
+description: Runs a deterministic step of the Copilot SDK bump agentic workflow (.github/workflows/copilot-sdk-bump.md).
+
+inputs:
+  operation:
+    description: >-
+      `detect` sets `proceed` and the versions when a newer, signed `@microsoft/copilot-sdk` is on npm and no pull request bumps to it yet.
+      `verify` sets `copilotRuntimeVersion` after `pnpm update`, then checks that only the SDK pins and lockfile records changed.
+      `publish` commits the bump on a `copilot-sdk-bump/<version>` branch and opens a labeled draft pull request.
+    required: true
+
+outputs:
+  proceed:
+    description: "For `detect`, 'true' when there's a version to bump to."
+    value: ${{ steps.run.outputs.proceed }}
+  version:
+    description: "For `detect`, the SDK version to bump to."
+    value: ${{ steps.run.outputs.version }}
+  runtime_version:
+    description: "For `detect`, the Copilot runtime version of that SDK."
+    value: ${{ steps.run.outputs.runtime_version }}
+  previous_version:
+    description: "For `detect`, the SDK version that's pinned now."
+    value: ${{ steps.run.outputs.previous_version }}
+  integrities:
+    description: "For `detect`, a JSON object of the integrity of each SDK package whose npm signature verified. `verify` requires exactly these in the lockfiles."
+    value: ${{ steps.run.outputs.integrities }}
+  pr_number:
+    description: "For `publish`, the number of the draft pull request."
+    value: ${{ steps.run.outputs.pr_number }}
+  branch:
+    description: "For `publish`, the branch of the draft pull request."
+    value: ${{ steps.run.outputs.branch }}
+  head_sha:
+    description: "For `publish`, the bump commit at the head of that branch."
+    value: ${{ steps.run.outputs.head_sha }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run ${{ inputs.operation }}
+      id: run
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        OPERATION: ${{ inputs.operation }}
+      with:
+        script: |
+          const { pathToFileURL } = require('url');
+          const { run } = await import(pathToFileURL(process.env.GITHUB_ACTION_PATH + '/copilotSdkBump.ts').href);
+          await run(github, context, core, process.env);
