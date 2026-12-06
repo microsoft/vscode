@@ -182,6 +182,7 @@ pnpmfileChecksum: sha256-RvI1MUtrmmQk7tkmroskFwrMO+nsJ522YtxOLkd6hCs=
 
 patchedDependencies:
   foundry-local-sdk: 144dc233226af4a735d3bbf7e0476ef09c2c7336c8f47d488703c483b013745e
+  vscode-markdown-languageservice@0.5.0: fe4f6cc6989adb3da70bbd97e7bfeaf48eacc323ad0b31ce39776ca837496747
 
 importers:
 
@@ -1537,6 +1538,9 @@ importers:
       vscode-markdown-languageserver:
         specifier: 0.5.0
         version: 0.5.0
+      vscode-markdown-languageservice:
+        specifier: 0.5.0
+        version: 0.5.0(patch_hash=fe4f6cc6989adb3da70bbd97e7bfeaf48eacc323ad0b31ce39776ca837496747)
       vscode-uri:
         specifier: ^3.0.3
         version: 3.1.0
@@ -1586,9 +1590,6 @@ importers:
       vscode-languageserver-types:
         specifier: ^3.17.2
         version: 3.17.5
-      vscode-markdown-languageservice:
-        specifier: 0.5.0
-        version: 0.5.0
       zod:
         specifier: 4.4.3
         version: 4.4.3
@@ -23253,10 +23254,10 @@ snapshots:
       vscode-languageserver: 9.0.1
       vscode-languageserver-textdocument: 1.0.12
       vscode-languageserver-types: 3.17.5
-      vscode-markdown-languageservice: 0.5.0
+      vscode-markdown-languageservice: 0.5.0(patch_hash=fe4f6cc6989adb3da70bbd97e7bfeaf48eacc323ad0b31ce39776ca837496747)
       vscode-uri: 3.1.0
 
-  vscode-markdown-languageservice@0.5.0:
+  vscode-markdown-languageservice@0.5.0(patch_hash=fe4f6cc6989adb3da70bbd97e7bfeaf48eacc323ad0b31ce39776ca837496747):
     dependencies:
       '@vscode/l10n': 0.0.18
       node-html-parser: 6.1.13
