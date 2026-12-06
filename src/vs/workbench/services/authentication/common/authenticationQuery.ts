@@ -3,30 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Event } from '../../../../base/common/event.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { AuthenticationSessionAccount } from './authentication.js';
-
-/**
- * Statistics about authentication usage
- */
-export interface IAuthenticationUsageStats {
-	readonly totalSessions: number;
-	readonly totalAccounts: number;
-	readonly recentActivity: {
-		readonly accountName: string;
-		readonly lastUsed: number;
-		readonly usageCount: number;
-	}[];
-}
-
-/**
- * Information about entities using authentication within a provider
- */
-export interface IActiveEntities {
-	readonly extensions: string[];
-	readonly mcpServers: string[];
-}
 
 /**
  * Base query interface with common properties
@@ -72,11 +50,6 @@ export interface IAccountQuery extends IBaseQuery {
 	 * @returns An account-entities query interface for type-agnostic operations
 	 */
 	entities(): IAccountEntitiesQuery;
-
-	/**
-	 * Remove all authentication data for this account
-	 */
-	remove(): void;
 }
 
 /**
@@ -87,24 +60,11 @@ export interface IAccountExtensionQuery extends IBaseQuery {
 	readonly extensionId: string;
 
 	/**
-	 * Check if this extension is allowed to access this account
-	 * @returns True if allowed, false if denied, undefined if not yet decided
-	 */
-	isAccessAllowed(): boolean | undefined;
-
-	/**
 	 * Set access permission for this extension on this account
 	 * @param allowed True to allow, false to deny access
 	 * @param extensionName Optional extension name for display purposes
 	 */
 	setAccessAllowed(allowed: boolean, extensionName?: string): void;
-
-	/**
-	 * Add usage record for this extension on this account
-	 * @param scopes The scopes that were used
-	 * @param extensionName The extension name for display purposes
-	 */
-	addUsage(scopes: readonly string[], extensionName: string): void;
 
 	/**
 	 * Get usage history for this extension on this account
@@ -116,21 +76,6 @@ export interface IAccountExtensionQuery extends IBaseQuery {
 		readonly scopes: readonly string[];
 		readonly lastUsed: number;
 	}[];
-
-	/**
-	 * Remove all usage data for this extension on this account
-	 */
-	removeUsage(): void;
-
-	/**
-	 * Set this account as the preferred account for this extension
-	 */
-	setAsPreferred(): void;
-
-	/**
-	 * Check if this account is the preferred account for this extension
-	 */
-	isPreferred(): boolean;
 
 	/**
 	 * Check if this extension is trusted (defined in product.json)
@@ -160,13 +105,6 @@ export interface IAccountMcpServerQuery extends IBaseQuery {
 	setAccessAllowed(allowed: boolean, mcpServerName?: string): void;
 
 	/**
-	 * Add usage record for this MCP server on this account
-	 * @param scopes The scopes that were used
-	 * @param mcpServerName The MCP server name for display purposes
-	 */
-	addUsage(scopes: readonly string[], mcpServerName: string): void;
-
-	/**
 	 * Get usage history for this MCP server on this account
 	 * @returns Array of usage records
 	 */
@@ -176,27 +114,6 @@ export interface IAccountMcpServerQuery extends IBaseQuery {
 		readonly scopes: readonly string[];
 		readonly lastUsed: number;
 	}[];
-
-	/**
-	 * Remove all usage data for this MCP server on this account
-	 */
-	removeUsage(): void;
-
-	/**
-	 * Set this account as the preferred account for this MCP server
-	 */
-	setAsPreferred(): void;
-
-	/**
-	 * Check if this account is the preferred account for this MCP server
-	 */
-	isPreferred(): boolean;
-
-	/**
-	 * Check if this MCP server is trusted (defined in product.json)
-	 * @returns True if the MCP server is trusted, false otherwise
-	 */
-	isTrusted(): boolean;
 }
 
 /**
@@ -210,24 +127,6 @@ export interface IAccountExtensionsQuery extends IBaseQuery {
 	 * @returns Array of objects containing extension data including trusted state
 	 */
 	getAllowedExtensions(): { id: string; name: string; allowed?: boolean; lastUsed?: number; trusted?: boolean }[];
-
-	/**
-	 * Grant access to this account for all specified extensions
-	 * @param extensionIds Array of extension IDs to grant access to
-	 */
-	allowAccess(extensionIds: string[]): void;
-
-	/**
-	 * Remove access to this account for all specified extensions
-	 * @param extensionIds Array of extension IDs to remove access from
-	 */
-	removeAccess(extensionIds: string[]): void;
-
-	/**
-	 * Execute a callback for each extension that has used this account
-	 * @param callback Function to execute for each extension
-	 */
-	forEach(callback: (extensionQuery: IAccountExtensionQuery) => void): void;
 }
 
 /**
@@ -241,24 +140,6 @@ export interface IAccountMcpServersQuery extends IBaseQuery {
 	 * @returns Array of objects containing MCP server data including trusted state
 	 */
 	getAllowedMcpServers(): { id: string; name: string; allowed?: boolean; lastUsed?: number; trusted?: boolean; url?: string; agentHost?: { authority: string; label: string } }[];
-
-	/**
-	 * Grant access to this account for all specified MCP servers
-	 * @param mcpServerIds Array of MCP server IDs to grant access to
-	 */
-	allowAccess(mcpServerIds: string[]): void;
-
-	/**
-	 * Remove access to this account for all specified MCP servers
-	 * @param mcpServerIds Array of MCP server IDs to remove access from
-	 */
-	removeAccess(mcpServerIds: string[]): void;
-
-	/**
-	 * Execute a callback for each MCP server that has used this account
-	 * @param callback Function to execute for each MCP server
-	 */
-	forEach(callback: (mcpServerQuery: IAccountMcpServerQuery) => void): void;
 }
 
 /**
@@ -268,27 +149,10 @@ export interface IAccountEntitiesQuery extends IBaseQuery {
 	readonly accountName: string;
 
 	/**
-	 * Check if this account has been used by any entity (extension or MCP server)
-	 * @returns True if the account has been used, false otherwise
-	 */
-	hasAnyUsage(): boolean;
-
-	/**
 	 * Get the total count of entities that have used this account
 	 * @returns Object with counts for extensions and MCP servers
 	 */
 	getEntityCount(): { extensions: number; mcpServers: number; total: number };
-
-	/**
-	 * Remove access to this account for all entities (extensions and MCP servers)
-	 */
-	removeAllAccess(): void;
-
-	/**
-	 * Execute a callback for each entity that has used this account
-	 * @param callback Function to execute for each entity
-	 */
-	forEach(callback: (entityId: string, entityType: 'extension' | 'mcpServer') => void): void;
 }
 
 /**
@@ -308,11 +172,6 @@ export interface IProviderExtensionQuery extends IBaseQuery {
 	 * @param account The account to set as preferred
 	 */
 	setPreferredAccount(account: AuthenticationSessionAccount): void;
-
-	/**
-	 * Remove the account preference for this extension within this provider
-	 */
-	removeAccountPreference(): void;
 }
 
 /**
@@ -320,12 +179,6 @@ export interface IProviderExtensionQuery extends IBaseQuery {
  */
 export interface IProviderMcpServerQuery extends IBaseQuery {
 	readonly mcpServerId: string;
-
-	/**
-	 * Get the last used account for this MCP server within a provider
-	 * @returns The account name, or undefined if no preference is set
-	 */
-	getLastUsedAccount(): Promise<string | undefined>;
 
 	/**
 	 * Get the preferred account for this MCP server within a provider
@@ -338,17 +191,6 @@ export interface IProviderMcpServerQuery extends IBaseQuery {
 	 * @param account The account to set as preferred
 	 */
 	setPreferredAccount(account: AuthenticationSessionAccount): void;
-
-	/**
-	 * Remove the account preference for this MCP server within a provider
-	 */
-	removeAccountPreference(): void;
-
-	/**
-	 * Get all accounts that this MCP server has used within this provider
-	 * @returns Array of account names
-	 */
-	getUsedAccounts(): Promise<string[]>;
 }
 
 /**
@@ -375,30 +217,6 @@ export interface IProviderQuery extends IBaseQuery {
 	 * @returns A provider-MCP server query interface
 	 */
 	mcpServer(mcpServerId: string): IProviderMcpServerQuery;
-
-	/**
-	 * Get information about active entities (extensions and MCP servers) within this provider
-	 * @returns Information about entities that have used authentication
-	 */
-	getActiveEntities(): Promise<IActiveEntities>;
-
-	/**
-	 * Get all account names for this provider
-	 * @returns Array of account names
-	 */
-	getAccountNames(): Promise<string[]>;
-
-	/**
-	 * Get usage statistics for this provider
-	 * @returns Usage statistics
-	 */
-	getUsageStats(): Promise<IAuthenticationUsageStats>;
-
-	/**
-	 * Execute a callback for each account in this provider
-	 * @param callback Function to execute for each account
-	 */
-	forEachAccount(callback: (accountQuery: IAccountQuery) => void): Promise<void>;
 }
 
 /**
@@ -420,13 +238,6 @@ export interface IExtensionQuery {
 	 * @returns Map of provider ID to account name
 	 */
 	getAllAccountPreferences(includeInternal?: boolean): Map<string, string>;
-
-	/**
-	 * Get operations for this extension within a specific provider
-	 * @param providerId The provider ID
-	 * @returns A provider-extension query interface
-	 */
-	provider(providerId: string): IProviderExtensionQuery;
 }
 
 /**
@@ -448,13 +259,6 @@ export interface IMcpServerQuery {
 	 * @returns Map of provider ID to account name
 	 */
 	getAllAccountPreferences(includeInternal?: boolean): Map<string, string>;
-
-	/**
-	 * Get operations for this MCP server within a specific provider
-	 * @param providerId The provider ID
-	 * @returns A provider-MCP server query interface
-	 */
-	provider(providerId: string): IProviderMcpServerQuery;
 }
 
 /**
@@ -463,23 +267,6 @@ export interface IMcpServerQuery {
 export const IAuthenticationQueryService = createDecorator<IAuthenticationQueryService>('IAuthenticationQueryService');
 export interface IAuthenticationQueryService {
 	readonly _serviceBrand: undefined;
-
-	/**
-	 * Fires when authentication preferences change
-	 */
-	readonly onDidChangePreferences: Event<{
-		readonly providerId: string;
-		readonly entityType: 'extension' | 'mcpServer';
-		readonly entityIds: string[];
-	}>;
-
-	/**
-	 * Fires when authentication access permissions change
-	 */
-	readonly onDidChangeAccess: Event<{
-		readonly providerId: string;
-		readonly accountName: string;
-	}>;
 
 	/**
 	 * Get operations for a specific authentication provider
@@ -501,17 +288,4 @@ export interface IAuthenticationQueryService {
 	 * @returns An MCP server query interface
 	 */
 	mcpServer(mcpServerId: string): IMcpServerQuery;
-
-	/**
-	 * Get all available provider IDs
-	 * @returns Array of provider IDs
-	 */
-	getProviderIds(): string[];
-
-	/**
-	 * Clear all authentication data (for testing/debugging purposes)
-	 * @param confirmation Must be 'CLEAR_ALL_AUTH_DATA' to confirm
-	 * @param includeInternal Whether to include internal providers (defaults to true for complete clearing)
-	 */
-	clearAllData(confirmation: 'CLEAR_ALL_AUTH_DATA', includeInternal?: boolean): Promise<void>;
 }
