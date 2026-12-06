@@ -953,8 +953,10 @@ export function getExcludeExceptions(expression: IExpression | undefined): strin
  * Returns the version control folders (such as `.git`) that exclude exceptions do not look into or re-include,
  * unless an exception names the folder, because they are large and rarely contain files to re-include.
  */
-export function getFoldersSkippedByExcludeExceptions(exceptions: readonly string[]): string[] {
-	const namedSegments = new Set(exceptions.flatMap(exception => expandBraces(exception).flatMap(pattern => splitGlobAware(pattern, GLOB_SPLIT))));
+export function getFoldersSkippedByExcludeExceptions(exceptions: readonly string[], ignoreCase = false): string[] {
+	const namedSegments = new Set(exceptions.flatMap(exception =>
+		expandBraces(ignoreCase ? exception.toLowerCase() : exception).flatMap(pattern => splitGlobAware(pattern, GLOB_SPLIT))
+	));
 
 	return VERSION_CONTROL_FOLDERS.filter(folder => !namedSegments.has(folder));
 }
@@ -1044,12 +1046,12 @@ export function parseExcludeExpression(expression: IExpression, options: IGlobOp
 
 	const matchesException = parse(exceptionExpression, exceptionOptions);
 	const exceptionSegments = matchableExceptions.map(exception => parseSegmentMatchers(exception, !!options.ignoreCase));
-	const skippedFolders = new Set(getFoldersSkippedByExcludeExceptions(matchableExceptions));
+	const skippedFolders = new Set(getFoldersSkippedByExcludeExceptions(matchableExceptions, options.ignoreCase));
 	const toSegments = (path: string) => {
 		const trimmed = rtrim(rtrim(path, GLOB_SPLIT), '\\');
 		return trimmed ? trimmed.split(/[/\\]/) : [];
 	};
-	const isInSkippedFolder = (segments: string[]) => segments.some(segment => skippedFolders.has(segment));
+	const isInSkippedFolder = (segments: string[]) => segments.some(segment => skippedFolders.has(options.ignoreCase ? segment.toLowerCase() : segment));
 	const matchesAncestorFallback = (path: string) => {
 		if (!ancestorFallbackMatchers.length) {
 			return false;

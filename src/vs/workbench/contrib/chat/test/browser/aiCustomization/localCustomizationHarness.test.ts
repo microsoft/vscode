@@ -8,7 +8,7 @@ import { timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { constObservable } from '../../../../../../base/common/observable.js';
+import { constObservable, derived } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -34,6 +34,7 @@ suite('LocalCustomizationHarness', () => {
 
 	interface IHarnessOptions {
 		readonly mcpEnablement?: IEnablementModel;
+		readonly pluginEnablement?: IEnablementModel;
 		readonly plugins?: readonly IAgentPlugin[];
 		readonly installService?: IPluginInstallService;
 		readonly marketplaceService?: IPluginMarketplaceService;
@@ -63,7 +64,7 @@ suite('LocalCustomizationHarness', () => {
 		}());
 		instantiationService.stub(IAgentPluginService, new class extends mock<IAgentPluginService>() {
 			override readonly plugins = constObservable(options.plugins ?? []);
-			override readonly enablementModel = disposables.add(new EnablementModel('test.pluginEnablement', disposables.add(new InMemoryStorageService())));
+			override readonly enablementModel = options.pluginEnablement ?? disposables.add(new EnablementModel('test.pluginEnablement', disposables.add(new InMemoryStorageService())));
 		}());
 		instantiationService.stub(IPluginInstallService, options.installService ?? new class extends mock<IPluginInstallService>() { }());
 		instantiationService.stub(IPluginMarketplaceService, options.marketplaceService ?? new class extends mock<IPluginMarketplaceService>() { }());
@@ -101,6 +102,32 @@ suite('LocalCustomizationHarness', () => {
 			afterGlobalDisable: [ContributionEnablementState.DisabledWorkspace, false],
 			afterGlobalEnable: [false, true, ContributionEnablementState.EnabledProfile],
 			scopes: ['global', 'workspace'],
+		});
+	});
+
+	test('enabling a plugin globally that a colliding plugin blocks selects it', async () => {
+		const base = disposables.add(new EnablementModel('test.pluginEnablement', disposables.add(new InMemoryStorageService())));
+		const [first, second] = [URI.file('/plugins/first'), URI.file('/plugins/second')];
+		const group = [first.toString(), second.toString()];
+		const enablementModel = new CollisionEnablementModel(base, constObservable(new Map(group.map(key => [key, group]))));
+		const createPlugin = (uri: URI) => new class extends mock<IAgentPlugin>() {
+			override readonly uri = uri;
+			override readonly label = 'tools';
+			override readonly enablement = derived(reader => enablementModel.readEnabled(uri.toString(), reader));
+		}();
+		const reference = createHarness({ plugins: [createPlugin(first), createPlugin(second)], pluginEnablement: enablementModel }).acquire(URI.parse('vscode-chat-session://local/session'));
+		const plugins = reference.object.plugins.get()!;
+		const describe = () => plugins.plugins.get().items.map(item => ({ global: item.enablement.global, effective: item.enablement.effective }));
+
+		// Both are enabled globally, so the first plugin of the group blocks the second.
+		const before = describe();
+		await plugins.setEnabled(second.toString(), 'global', true);
+		const after = describe();
+		reference.dispose();
+
+		assert.deepStrictEqual({ before, after }, {
+			before: [{ global: true, effective: true }, { global: true, effective: false }],
+			after: [{ global: true, effective: false }, { global: true, effective: true }],
 		});
 	});
 

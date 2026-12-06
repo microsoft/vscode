@@ -128,16 +128,17 @@ registerAction2(class NewSessionWorkspaceAction extends Action2 {
 		// workspace once created.
 		const sessionsPartService = accessor.get(IContextKeyService).getContextKeyValue<boolean>(IsSessionsWindowContext.key) ? accessor.get(ISessionsPartService) : undefined;
 		const view = sessionsPartService?.getActiveSessionView();
-		const session = view?.getSession();
-		// Without a new chat, there is no selection to make
+		// Without a new chat, there is no selection to make. The ID is no other new chat's, and stays as the new chat makes its
+		// drafts, such as its first once its agent host is ready.
 		const selectionId = view?.getWorkspaceSelectionId();
 		const sessionsManagementService = accessor.get(ISessionsManagementService);
 		const input = new SessionWorkspaceEditorInput({ kind: 'new' }, accessor.get(IUriIdentityService).extUri);
 		await accessor.get(IEditorService).openEditor(input, { pinned: true });
 		const workspace = await input.whenClosed();
 		const folderUri = workspace?.folders[0];
-		// Not when the user went to another view or session meanwhile. The new chat keeps a workspace selected meanwhile.
-		if (workspace && folderUri && view && selectionId !== undefined && sessionsPartService?.getActiveSessionView() === view && view.getSession()?.sessionId === session?.sessionId) {
+		// Not when the user went to another view meanwhile. The view showing another session or new chat, or a workspace the
+		// new chat selected meanwhile, keeps its selection: see expectedSelectionId.
+		if (workspace && folderUri && view && selectionId !== undefined && sessionsPartService?.getActiveSessionView() === view) {
 			// As picking it in the new chat's workspace picker does; a view that is not a new chat leaves it unselected
 			view.selectWorkspace(folderUri, {
 				providerId: sessionsManagementService.resolveWorkspace(folderUri)?.providerId,
