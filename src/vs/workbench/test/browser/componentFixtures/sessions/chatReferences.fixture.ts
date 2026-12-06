@@ -21,18 +21,14 @@ import { IOpenerService } from '../../../../../platform/opener/common/opener.js'
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchGitHubService } from '../../../../services/github/common/githubService.js';
-// eslint-disable-next-line local/code-import-patterns
-import { IGitHubService } from '../../../../../sessions/contrib/github/browser/githubService.js';
-// eslint-disable-next-line local/code-import-patterns
-import { GitHubIssueState, GitHubIssueStateReason, GitHubPullRequestState, IGitHubIssue, IGitHubPullRequest } from '../../../../../sessions/contrib/github/common/types.js';
-// eslint-disable-next-line local/code-import-patterns
-import { ISessionArtifact, SessionArtifactKind } from '../../../../../sessions/services/sessions/common/session.js';
-// eslint-disable-next-line local/code-import-patterns
-import { ISessionsService } from '../../../../../sessions/services/sessions/browser/sessionsService.js';
+import { IGitHubService } from '../../../../contrib/sessions/browser/github/githubService.js';
+import { GitHubIssueState, GitHubIssueStateReason, GitHubPullRequestState, IGitHubIssue, IGitHubPullRequest } from '../../../../contrib/sessions/common/github/types.js';
+import { ISessionArtifact, SessionArtifactKind } from '../../../../services/sessions/common/session.js';
+import { ISessionsService } from '../../../../contrib/sessions/browser/sessionsService.js';
 import { ComponentFixtureContext, defineComponentFixture, defineThemedFixtureGroup, registerFixtureHoverService, waitForFixtureCondition, waitForFixtureDomCondition } from '../fixtureUtils.js';
 import { createMockSession, renderPills } from './sessionChatInputToolbar.fixture.js';
 import { createFixtureGitHubService, createFixtureWorkbenchGitHubService } from './githubFixtureUtils.js';
-import { SessionCustomizationKind } from '../../../../contrib/chat/common/sessionChatCustomizations.js';
+import { SessionCustomizationKind } from '../../../../common/sessionChatCustomizations.js';
 
 const pullRequests: readonly IGitHubPullRequest[] = [{
 	number: 335583,
@@ -43,6 +39,7 @@ const pullRequests: readonly IGitHubPullRequest[] = [{
 	headRef: 'feature/reference-previews',
 	headSha: 'abc1234',
 	baseRef: 'main',
+	baseSha: 'base1234',
 	isDraft: false,
 	createdAt: '2026-09-10T12:00:00Z',
 	updatedAt: '2026-09-12T12:00:00Z',
@@ -58,6 +55,7 @@ const pullRequests: readonly IGitHubPullRequest[] = [{
 	headRef: 'feature/reference-categorization',
 	headSha: 'def5678',
 	baseRef: 'main',
+	baseSha: 'base5678',
 	isDraft: true,
 	createdAt: '2026-09-24T12:00:00Z',
 	updatedAt: '2026-09-25T12:00:00Z',
@@ -208,9 +206,7 @@ async function renderReferences(ctx: ComponentFixtureContext, scenario: Scenario
 			},
 			additionalServices: reg => {
 				reg.define(IContextMenuService, ContextMenuService);
-				reg.define(ISessionsService, class extends mock<ISessionsService>() {
-					override setActive(): void { }
-				});
+				reg.define(ISessionsService, class extends mock<ISessionsService>() { });
 				const gitHubService = createFixtureGitHubService(
 					pullRequests.map(pullRequest => ({ owner: 'microsoft', repo: 'vscode', pullRequest })),
 					issues.map(issue => ({ owner: 'microsoft', repo: 'vscode', issue })),
@@ -280,8 +276,9 @@ async function renderReferences(ctx: ComponentFixtureContext, scenario: Scenario
 	toolbar.style.top = referenceList ? '330px' : scenario === 'single' ? '52px' : resourcePreview ? '450px' : dedicatedCollection ? '200px' : `${toolbar.offsetTop}px`;
 	toolbar.style.bottom = 'auto';
 
-	// Icon fonts must be ready before the dropdown measures row widths.
-	await Promise.all(Array.from(dom.getWindow(container).document.fonts, font => font.load()));
+	// Icon fonts must be ready before the dropdown measures row widths. A face whose local
+	// font isn't installed fails to load, and text falls back to the next font in its stack.
+	await Promise.allSettled(Array.from(dom.getWindow(container).document.fonts, font => font.load()));
 	if (referenceList || scenario === 'pullRequests') {
 		const collection = scenario === 'pullRequests' ? 'Pull Requests' : 'References';
 		Array.from(container.querySelectorAll<HTMLElement>('.chat-dropdown-pill-button')).find(button => button.textContent?.includes(collection))!.click();

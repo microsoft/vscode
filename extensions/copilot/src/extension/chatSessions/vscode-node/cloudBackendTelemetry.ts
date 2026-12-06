@@ -6,6 +6,70 @@
 import { GenAiMetrics } from '../../../platform/otel/common/genAiMetrics';
 import { IOTelService } from '../../../platform/otel/common/otelService';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry';
+import { LRUCache } from '../../../util/vs/base/common/map';
+
+type CloudTaskOrigin = 'automation' | 'regular' | 'unknown';
+type CloudTaskEntryPoint = 'automationHistory' | 'sessionsList' | 'other';
+type CloudTaskOutcome = 'attempted' | 'loaded' | 'partial' | 'accepted' | 'failed' | 'cancelled';
+
+interface CloudTaskAttribution {
+	taskOrigin: CloudTaskOrigin;
+	entryPoint: CloudTaskEntryPoint;
+}
+
+/** Window-local attribution for existing tasks. Never publish task keys. */
+export class CloudTaskTelemetry {
+	private readonly tasks = new LRUCache<string, CloudTaskAttribution>(50);
+
+	constructor(private readonly telemetry: ITelemetryService) { }
+
+	clear(): void {
+		this.tasks.clear();
+	}
+
+	forTask(taskId: string | undefined): CloudTaskAttribution {
+		const cached = taskId ? this.tasks.get(taskId) : undefined;
+		if (cached) {
+			return cached;
+		}
+		const attribution: CloudTaskAttribution = { taskOrigin: 'unknown', entryPoint: 'other' };
+		if (taskId) {
+			this.tasks.set(taskId, attribution);
+		}
+		return attribution;
+	}
+
+	begin(taskId: string | undefined, operation: 'open' | 'reply'): (outcome: Exclude<CloudTaskOutcome, 'attempted'>) => void {
+		// Detail reads can fill in origin during the operation, but a subsequent open of the
+		// same task must not relabel this attempt. Cleared/evicted slots stay detached.
+		const attribution = this.forTask(taskId);
+		const { entryPoint } = attribution;
+		const send = (outcome: CloudTaskOutcome) => {
+			/* __GDPR__
+				"copilotcloud.chat.taskOperation" : {
+					"owner": "osortega",
+					"comment": "Measures existing task history loads and text replies handled by the Cloud extension.",
+					"handler": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Implementation serving the conversation (extension)." },
+					"entryPoint": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Last explicitly attributed open in this window: automationHistory, sessionsList, or other (including unknown)." },
+					"taskOrigin": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Automation or regular from a successful task detail read, or unknown." },
+					"operation": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Existing task history load (open) or text steer (reply)." },
+					"outcome": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Attempted, loaded, partial history, accepted steer, failed, or cancelled. Accepted is the write acknowledgement, not subsequent progress." }
+				}
+			*/
+			this.telemetry.sendMSFTTelemetryEvent('copilotcloud.chat.taskOperation', {
+				handler: 'extension', operation, outcome, entryPoint, taskOrigin: attribution.taskOrigin,
+			});
+		};
+		send('attempted');
+		let finished = false;
+		return outcome => {
+			if (!finished) {
+				finished = true;
+				send(outcome);
+			}
+		};
+	}
+}
 
 export type CloudBackendOutcome = 'success' | 'failure';
 
@@ -14,7 +78,6 @@ export type CloudBackendOperation =
 	| 'fetchSessionList'
 	| 'fetchContent'
 	| 'fetchEvents'
-	| 'pollUpdate'
 	| 'followUp'
 	| 'createPullRequest';
 
@@ -22,7 +85,6 @@ const MAX_ERROR_MESSAGE_LENGTH = 300;
 
 export interface ICloudBackendInstrumentation {
 	sessionCreated(outcome: CloudBackendOutcome, durationMs: number, error?: unknown): void;
-	sessionActivated(durationMs: number): void;
 	followUp(outcome: CloudBackendOutcome, error?: unknown): void;
 	operationFailed(operation: CloudBackendOperation, error: unknown, status?: number): void;
 }
@@ -91,18 +153,6 @@ export class CloudBackendInstrumentation implements ICloudBackendInstrumentation
 		GenAiMetrics.recordCloudOperation(this._otelService, 'createSession', outcome === 'success', durationMs);
 	}
 
-	sessionActivated(durationMs: number): void {
-		/* __GDPR__
-			"copilotcloud.chat.sessionActivated" : {
-				"owner": "osortega",
-				"comment": "Cloud agent task started producing output.",
-				"durationMs": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "isMeasurement": true, "comment": "Time in milliseconds from creation to activation." }
-			}
-		*/
-		this._telemetryService.sendMSFTTelemetryEvent('copilotcloud.chat.sessionActivated', {}, { durationMs });
-		GenAiMetrics.recordCloudOperation(this._otelService, 'sessionActivated', true, durationMs);
-	}
-
 	followUp(outcome: CloudBackendOutcome, error?: unknown): void {
 		if (outcome === 'failure') {
 			/* __GDPR__
@@ -156,7 +206,6 @@ export class CloudBackendInstrumentation implements ICloudBackendInstrumentation
 
 export const NullCloudBackendInstrumentation: ICloudBackendInstrumentation = {
 	sessionCreated() { },
-	sessionActivated() { },
 	followUp() { },
 	operationFailed() { },
 };

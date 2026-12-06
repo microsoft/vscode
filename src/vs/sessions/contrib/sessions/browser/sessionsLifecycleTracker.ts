@@ -10,10 +10,10 @@ import { URI } from '../../../../base/common/uri.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY as TOTAL_SESSIONS_KEY } from '../../../../workbench/contrib/chat/common/constants.js';
 import { AgentsWindowUsage } from '../../../../workbench/contrib/chat/common/agentsWindowUsage.js';
-import { getGitHubPullRequestRefs, IGitHubPullRequestRef, ISession, SessionArtifactKind } from '../../../services/sessions/common/session.js';
-import { getPullRequestStatusFromIcon, PullRequestStatus } from '../../github/common/types.js';
-import { linkKey } from '../../../common/sessionLinks.js';
-import { classifySessionWorkspaceTopology, getSessionsTelemetryProviderId, hashSessionIdForTelemetry } from '../../../common/sessionsTelemetry.js';
+import { getGitHubPullRequestRefs, IGitHubPullRequestRef, ISession, SessionArtifactKind } from '../../../../workbench/services/sessions/common/session.js';
+import { getPullRequestStatusFromIcon, PullRequestStatus } from '../../../../workbench/contrib/sessions/common/github/types.js';
+import { linkKey } from '../../../../workbench/contrib/sessions/common/sessionLinks.js';
+import { classifySessionWorkspaceTopology, getSessionsTelemetryProviderId, getSessionWorkspaceKind, hashSessionIdForTelemetry, SessionWorkspaceKind } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
 
 function getResolvedPullRequestStatus(pullRequest: IGitHubPullRequestRef): PullRequestStatus | undefined {
 	const state = pullRequest.liveState ?? pullRequest.state;
@@ -110,6 +110,7 @@ interface IStoredSessionStats {
 	folderCount?: number;
 	gitFolderCount?: number;
 	nonGitFolderCount?: number;
+	workspaceKind?: SessionWorkspaceKind;
 
 	// Origin
 	firstRequestSentInThisClient: boolean;
@@ -201,6 +202,8 @@ export interface ISessionLifecycleSummary {
 	folderCount: number;
 	gitFolderCount: number;
 	nonGitFolderCount: number;
+	/** `unknown` for a session tracked before the field existed. */
+	workspaceKind: SessionWorkspaceKind | 'unknown';
 	doneReason: SessionDoneReason;
 	firstRequestSentInThisClient: boolean;
 	hasWorktreeCreatedTask: boolean | undefined;
@@ -505,7 +508,8 @@ export class SessionsLifecycleTracker extends Disposable {
 	 * tracking started are not what the user ended up working with.
 	 */
 	private _updateWorkspaceTopology(entry: IStoredSessionStats, session: ISession): void {
-		const folders = session.workspace.get()?.folders;
+		const workspace = session.workspace.get();
+		const folders = workspace?.folders;
 		if (!folders || folders.length === 0) {
 			// Keep the last known values rather than reporting an unresolved
 			// or torn-down workspace as an empty one.
@@ -516,6 +520,7 @@ export class SessionsLifecycleTracker extends Disposable {
 		entry.folderCount = topology.folderCount;
 		entry.gitFolderCount = topology.gitFolderCount;
 		entry.nonGitFolderCount = topology.nonGitFolderCount;
+		entry.workspaceKind = getSessionWorkspaceKind(workspace);
 	}
 
 	private _updatePullRequestState(entry: IStoredSessionStats, session: ISession): void {
@@ -696,6 +701,7 @@ function createEntry(session: ISession, appLaunchCount: number): IStoredSessionS
 		folderCount: topology.folderCount,
 		gitFolderCount: topology.gitFolderCount,
 		nonGitFolderCount: topology.nonGitFolderCount,
+		workspaceKind: getSessionWorkspaceKind(workspace),
 		firstRequestSentInThisClient: false,
 		hasWorktreeCreatedTask: undefined,
 		configuredTasksCount: undefined,
@@ -759,6 +765,7 @@ function buildSummary(sessionId: string, entry: IStoredSessionStats, reason: Ses
 		folderCount: entry.folderCount ?? 0,
 		gitFolderCount: entry.gitFolderCount ?? 0,
 		nonGitFolderCount: entry.nonGitFolderCount ?? 0,
+		workspaceKind: entry.workspaceKind ?? 'unknown',
 		doneReason: reason,
 		firstRequestSentInThisClient: entry.firstRequestSentInThisClient,
 		hasWorktreeCreatedTask: entry.hasWorktreeCreatedTask,

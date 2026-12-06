@@ -26,7 +26,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { localize } from '../../../../nls.js';
 
 export class EditorAccessibilityHelpContribution extends Disposable {
-	static ID: 'editorAccessibilityHelpContribution';
+	static readonly ID = 'workbench.contrib.editorAccessibilityHelp';
 	constructor() {
 		super();
 		this._register(AccessibilityHelpAction.addImplementation(90, 'editor', async accessor => {
@@ -83,6 +83,7 @@ class EditorAccessibilityHelpProvider extends Disposable implements IAccessibleV
 		} else {
 			content.push(AccessibilityHelpNLS.defaultWindowTitleExcludingEditorState);
 		}
+		content.push(localize('editor.simpleFileDialogSelectInitialPath', "In the simple file dialog, the pre-filled path is selected when a screen reader is detected, so typing replaces it. Change this with the files.simpleDialog.selectInitialPath setting."));
 		content.push(AccessibilityHelpNLS.toolbar);
 		content.push(localize('editorType.openToSideHelp', "In the Reopen Editor With menu, hold Alt to show alternatives labelled with (Open to the Side) after the editor name. On Windows and Linux, Shift also works. Native menus select the alternative when the menu opens; custom menus update while open. Click an entry or press Enter to run the displayed action. Editors that cannot be split do not offer this alternative for their current type. Switching editor types preserves the selection when supported by the editor."));
 
@@ -112,6 +113,7 @@ class EditorAccessibilityHelpProvider extends Disposable implements IAccessibleV
 		content.push(AccessibilityHelpNLS.toggleSuggestionFocus);
 
 		if (!options.get(EditorOption.readOnly)) {
+			content.push(localize('editor.hideEmptyEditorHint', "In an empty editor, hide the empty editor hint for this file{0}.", '<keybinding:editor.action.hideEmptyEditorHint>'));
 			const dictationInfo = getDictationInfo(this._contextKeyService);
 			if (dictationInfo) {
 				content.push(dictationInfo);

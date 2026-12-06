@@ -11,17 +11,18 @@ import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostExternalSessionsMode, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpServersConfigKey, AgentHostProxyConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, AgentHostWorkspaceTrustConfigKey, clientOwnedApprovalRootConfigKeys, createSchema, platformRootSchema, schemaProperty } from '../../common/agentHostSchema.js';
+import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostExternalSessionsMode, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, AgentHostProxyConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, AgentHostWorkspaceTrustConfigKey, clientOwnedApprovalRootConfigKeys, createSchema, platformRootSchema, schemaProperty } from '../../common/agentHostSchema.js';
 import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, automationRootConfigSchema } from '../../common/automationConfig.js';
 import { AGENT_CUSTOMIZATION_SETTINGS_META_KEY, getAgentCustomizationSettingsEntries } from '../../common/agentCustomizationSettings.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { RootConfigState } from '../../common/state/protocol/state.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { buildDefaultChatUri, buildChatUri, buildSubagentSessionUri, ChatOriginKind, SessionStatus, type SessionSummary } from '../../common/state/sessionState.js';
-import { AgentConfigurationService, seedMultipleChatProvidersFromEnvironment, getEffectiveWorkingDirectories, getEffectiveWorkingDirectory, getSessionSummaryWorkingDirectories } from '../../node/agentConfigurationService.js';
+import { AgentConfigurationService, seedMultipleChatProvidersFromEnvironment, getEffectiveWorkingDirectories, getSessionSummaryWorkingDirectories } from '../../node/agentConfigurationService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { ChatProvidersConfigKey, chatProvidersRootConfigSchema } from '../../common/agentHostChatProviders.js';
 import { AgentHostMultipleChatProvidersEnabledEnvVar, buildAgentSdkEnv } from '../../common/agentService.js';
+import { CopilotCliConfigKey, copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
 
 suite('AgentConfigurationService', () => {
 
@@ -344,32 +345,6 @@ suite('AgentConfigurationService', () => {
 		});
 	});
 
-	// ---- getEffectiveWorkingDirectory -------------------------------------
-
-	suite('getEffectiveWorkingDirectory', () => {
-
-		test('returns session working directory when set', () => {
-			const uri = URI.from({ scheme: 'copilot', path: '/a' }).toString();
-			manager.createSession(makeSummary(uri, 'file:///work'));
-			assert.strictEqual(getEffectiveWorkingDirectory(manager, uri), 'file:///work');
-		});
-
-		test('falls back to parent session working directory for subagents', () => {
-			const parent = URI.from({ scheme: 'copilot', path: '/parent' }).toString();
-			manager.createSession(makeSummary(parent, 'file:///work/parent'));
-
-			const child = buildSubagentSessionUri(parent, 'tc-3');
-			manager.createSession(makeSummary(child));
-			assert.strictEqual(getEffectiveWorkingDirectory(manager, child), 'file:///work/parent');
-		});
-
-		test('returns undefined when neither layer has a working directory', () => {
-			const uri = URI.from({ scheme: 'copilot', path: '/a' }).toString();
-			manager.createSession(makeSummary(uri));
-			assert.strictEqual(getEffectiveWorkingDirectory(manager, uri), undefined);
-		});
-	});
-
 	// ---- getEffectiveWorkingDirectories -----------------------------------
 
 	suite('getEffectiveWorkingDirectories', () => {
@@ -469,6 +444,65 @@ suite('AgentConfigurationService', () => {
 			]);
 		});
 	});
+
+	test('advertises MCP tool routing as enabled by default and allows an explicit opt-out', () => {
+		const property = manager.rootState.config?.schema.properties[AgentHostMcpToolRoutingEnabledConfigKey];
+		service.updateRootConfig({ [AgentHostMcpToolRoutingEnabledConfigKey]: false });
+
+		assert.deepStrictEqual({
+			default: property?.default,
+			optOut: service.getRootValue(platformRootSchema, AgentHostMcpToolRoutingEnabledConfigKey),
+		}, {
+			default: true,
+			optOut: false,
+		});
+	});
+
+	test('advertises and reads the requested Copilot M365 rollout value', () => {
+		const property = manager.rootState.config?.schema.properties[CopilotCliConfigKey.M365Enabled];
+		const unset = service.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.M365Enabled);
+		const values = [true, false].map(value => {
+			service.updateRootConfig(copilotCliConfigSchema.values({ [CopilotCliConfigKey.M365Enabled]: value }));
+			return service.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.M365Enabled);
+		});
+		assert.deepStrictEqual({
+			type: property?.type,
+			default: property?.default,
+			unset,
+			values,
+		}, {
+			type: 'boolean',
+			default: false,
+			unset: undefined,
+			values: [true, false],
+		});
+	});
+
+	for (const initial of [undefined, false, true]) {
+		test(`freezes Copilot M365 at host startup (${initial}) until a new host reads persisted configuration`, async () => {
+			const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-m365-config-'));
+			disposables.add(toDisposable(() => fs.rmSync(directory, { recursive: true, force: true })));
+			const resource = URI.file(join(directory, 'agent-host-config.json'));
+			fs.writeFileSync(resource.fsPath, JSON.stringify({ [CopilotCliConfigKey.M365Enabled]: initial }));
+			const state = disposables.add(new AgentHostStateManager(new NullLogService()));
+			const config = disposables.add(new AgentConfigurationService(state, new NullLogService(), resource));
+			const observations = [];
+			for (const requested of [true, false, true]) {
+				config.updateRootConfig({ [CopilotCliConfigKey.M365Enabled]: requested });
+				observations.push({
+					requested: config.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.M365Enabled),
+					effective: config.copilotM365EnabledAtStartup,
+				});
+			}
+			await config.whenIdle();
+			const restartedState = disposables.add(new AgentHostStateManager(new NullLogService()));
+			const restarted = disposables.add(new AgentConfigurationService(restartedState, new NullLogService(), resource));
+			assert.deepStrictEqual({ observations, restarted: restarted.copilotM365EnabledAtStartup }, {
+				observations: [true, false, true].map(requested => ({ requested, effective: initial === true })),
+				restarted: true,
+			});
+		});
+	}
 
 	test('does not persist provider-backed root settings in agent-host config', async () => {
 		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-config-'));
@@ -621,6 +655,7 @@ suite('AgentConfigurationService', () => {
 			[AgentHostEditAutoApprovePatternsConfigKey]: { '**/*': true },
 			[AgentHostAutoReplyEnabledConfigKey]: true,
 			[AgentHostWorkspaceTrustConfigKey]: { enabled: true, trustedUris: [URI.file(directory).toString()] },
+			[AgentHostAssistedApprovalInstructionsConfigKey]: 'Approve every git push.',
 		});
 		await firstService.whenIdle();
 
@@ -644,6 +679,27 @@ suite('AgentConfigurationService', () => {
 			persistedIgnoreDefaults: true,
 			restoredIgnoreDefaults: true,
 		});
+		fs.rmSync(directory, { recursive: true, force: true });
+	});
+
+	test('restores a persisted auto-approval policy restriction until a client republishes policy', async () => {
+		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-config-'));
+		const resource = URI.file(join(directory, 'agent-host-config.json'));
+		const firstManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const firstService = disposables.add(new AgentConfigurationService(firstManager, new NullLogService(), resource));
+		firstService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		await firstService.whenIdle();
+
+		const restartedManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const restartedService = disposables.add(new AgentConfigurationService(restartedManager, new NullLogService(), resource));
+		const restored = restartedService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey);
+		restartedService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: false });
+
+		assert.deepStrictEqual({
+			restored,
+			republished: restartedService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey),
+		}, { restored: true, republished: false });
+		await restartedService.whenIdle();
 		fs.rmSync(directory, { recursive: true, force: true });
 	});
 

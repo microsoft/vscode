@@ -8,7 +8,7 @@ import { registerColor, editorBackground, contrastBorder, transparent, opaque, o
 import { foreground } from '../../platform/theme/common/colors/baseColors.js';
 import { IColorTheme } from '../../platform/theme/common/themeService.js';
 import { Color } from '../../base/common/color.js';
-import { ColorScheme } from '../../platform/theme/common/theme.js';
+import { ColorScheme, isDark } from '../../platform/theme/common/theme.js';
 
 // < --- Workbench (not customizable) --- >
 
@@ -107,7 +107,7 @@ export const TAB_BORDER = registerColor('tab.border', {
 	hcLight: contrastBorder,
 }, localize('tabBorder', "Border around tabs. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
 
-export const TAB_DIVIDER = registerColor('tab.divider', TAB_BORDER, localize('tabDivider', "Color of dividers between editor tabs."));
+export const TAB_DIVIDER = registerColor('tab.divider', TAB_BORDER, localize('tabDivider', "Color of dividers between tabs."));
 
 export const TAB_LAST_PINNED_BORDER = registerColor('tab.lastPinnedBorder', {
 	dark: treeIndentGuidesStroke,
@@ -225,7 +225,7 @@ export const EDITOR_GROUP_HEADER_TABS_BACKGROUND = registerColor('editorGroupHea
 	hcLight: null
 }, localize('tabsContainerBackground', "Background color of the editor group title header when tabs are enabled. Editor groups are the containers of editors."));
 
-export const EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND = registerColor('editorGroupHeader.connectedTabsBackground', EDITOR_GROUP_HEADER_TABS_BACKGROUND, localize('connectedTabsContainerBackground', "Background color of connected tabs in editor group title headers. Editor groups are the containers of editors."));
+export const EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND = registerColor('editorGroupHeader.connectedTabsBackground', EDITOR_GROUP_HEADER_TABS_BACKGROUND, localize('connectedTabsContainerBackground', "Background color of connected tab strips in editor group and pane headers when the modern UI is enabled."));
 
 export const EDITOR_GROUP_HEADER_TABS_BORDER = registerColor('editorGroupHeader.tabsBorder', null, localize('tabsContainerBorder', "Border color of the editor group title header when tabs are enabled. Editor groups are the containers of editors."));
 
@@ -510,6 +510,8 @@ export const PANEL_TITLE_BORDER = registerColor('panelTitle.border', {
 	hcLight: PANEL_BORDER
 }, localize('panelTitleBorder', "Panel title border color on the bottom, separating the title from the views. Panels are shown below the editor area and contain views like output and integrated terminal."));
 
+export const PANEL_TITLE_CONNECTED_TABS_BORDER = registerColor('panelTitle.connectedTabsBorder', null, localize('panelTitleConnectedTabsBorder', "Border color of connected panel tabs when the modern UI is enabled."));
+
 export const PANEL_ACTIVE_TITLE_FOREGROUND = registerColor('panelTitle.activeForeground', {
 	dark: '#E7E7E7',
 	light: '#424242',
@@ -649,6 +651,8 @@ export const SIDE_BAR_TITLE_BORDER = registerColor('sideBarTitle.border', {
 	hcLight: SIDE_BAR_BORDER
 }, localize('sideBarTitleBorder', "Side bar title border color on the bottom, separating the title from the views. The side bar is the container for views like explorer and search."));
 
+export const SIDE_BAR_TITLE_CONNECTED_TABS_BORDER = registerColor('sideBarTitle.connectedTabsBorder', null, localize('sideBarTitleConnectedTabsBorder', "Border color of connected tabs in the primary and secondary side bars when the modern UI is enabled."));
+
 export const SIDE_BAR_DRAG_AND_DROP_BACKGROUND = registerColor('sideBar.dropBackground', EDITOR_DRAG_AND_DROP_BACKGROUND, localize('sideBarDragAndDropBackground', "Drag and drop feedback color for the side bar sections. The color should have transparency so that the side bar sections can still shine through. The side bar is the container for views like explorer and search. Side bar sections are views nested within the side bar."));
 
 export const SIDE_BAR_SECTION_HEADER_BACKGROUND = registerColor('sideBarSectionHeader.background', {
@@ -696,6 +700,38 @@ export const SURFACE_BORDER = registerColor('surface.border', {
 export const EDITOR_BORDER = registerColor('editor.border', SURFACE_BORDER, localize('editorBorder', "Border color of the editor surface in the modern layout."));
 
 export const MODERN_PANEL_BORDER = registerColor('modernPanel.border', SURFACE_BORDER, localize('modernPanelBorder', "Border color of the panel surface when the modern UI is enabled."));
+
+export const MODERN_SIDE_BAR_BACKGROUND = registerColor('modernSideBar.background', {
+	dark: null,
+	light: null,
+	hcDark: null,
+	hcLight: null
+}, localize('modernSideBarBackground', "Background color of the primary and secondary side bar surfaces when the modern UI is enabled."));
+
+export function getModernSideBarBackground(theme: IColorTheme): Color | undefined {
+	const background = theme.getColor(MODERN_SIDE_BAR_BACKGROUND);
+	if (!background) {
+		return undefined;
+	}
+	const fallback = isDark(theme.type) ? Color.black : Color.white;
+	const editor = (theme.getColor(editorBackground) ?? fallback).makeOpaque(fallback);
+	const sidebar = (theme.getColor(SIDE_BAR_BACKGROUND) ?? editor).makeOpaque(editor);
+	return background.makeOpaque(sidebar);
+}
+
+export const MODERN_SIDE_BAR_FOREGROUND = registerColor('modernSideBar.foreground', {
+	dark: null,
+	light: null,
+	hcDark: null,
+	hcLight: null
+}, localize('modernSideBarForeground', "Foreground color of the primary and secondary side bar surfaces when the modern UI is enabled."));
+
+export const MODERN_SIDE_BAR_BORDER = registerColor('modernSideBar.border', {
+	dark: null,
+	light: null,
+	hcDark: null,
+	hcLight: null
+}, localize('modernSideBarBorder', "Border color of the primary and secondary side bar surfaces when the modern UI is enabled."));
 
 // Dark and light themes use `foreground` at 40% alpha.
 // High contrast themes keep the foreground opaque so the grips stay legible.
@@ -795,6 +831,19 @@ export const TITLE_BAR_INACTIVE_BACKGROUND = registerColor('titleBar.inactiveBac
 export const MODERN_UI_SHELL_BACKGROUND = registerColor('modernUI.shellBackground', TITLE_BAR_ACTIVE_BACKGROUND, localize('modernUIShellBackground', "Background color of the shell visible around floating workbench surfaces when the modern UI is enabled."));
 
 export const MODERN_UI_INACTIVE_SHELL_BACKGROUND = registerColor('modernUI.inactiveShellBackground', TITLE_BAR_INACTIVE_BACKGROUND, localize('modernUIInactiveShellBackground', "Background color of the shell visible around floating workbench surfaces when the window is inactive and the modern UI is enabled."));
+
+/**
+ * Resolves the opaque shell color that the modern UI paints around its floating surfaces.
+ */
+export function getModernUIShellBackground(theme: IColorTheme, isInactive: boolean): Color | undefined {
+	const workbenchBackground = WORKBENCH_BACKGROUND(theme);
+	const resolve = (id: string) => theme.getColor(id)?.makeOpaque(workbenchBackground);
+
+	return resolve(isInactive ? MODERN_UI_INACTIVE_SHELL_BACKGROUND : MODERN_UI_SHELL_BACKGROUND)
+		?? resolve(MODERN_UI_SHELL_BACKGROUND)
+		?? resolve(isInactive ? TITLE_BAR_INACTIVE_BACKGROUND : TITLE_BAR_ACTIVE_BACKGROUND)
+		?? resolve(TITLE_BAR_ACTIVE_BACKGROUND);
+}
 
 export const TITLE_BAR_BORDER = registerColor('titleBar.border', {
 	dark: null,

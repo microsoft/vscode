@@ -18,7 +18,6 @@ export class CopilotAgentStartupConfig {
 		readonly enterpriseHost: string | undefined,
 		readonly systemProxy: boolean,
 		readonly githubMcpServer: boolean,
-		readonly copilotConnectors: boolean,
 		readonly managedSettingsPermissions: IAgentHostManagedSettingsPermissions,
 		readonly localIndexEnabled: boolean,
 		readonly legacyApprovalRestricted = false,
@@ -29,7 +28,22 @@ export class CopilotAgentStartupConfig {
 		readonly executionSubagentModel = DEFAULT_COPILOT_EXECUTION_SUBAGENT_MODEL,
 		/** `chat.agentHost.computerUse.enabled`: built-in plugins can only be registered before any session exists. */
 		readonly computerUse = false,
+		readonly policyHelper: string | undefined = undefined,
+		/** `chat.agentHost.browserUse.enabled`: built-in plugins can only be registered before any session exists. */
+		readonly browserUse = false,
+		/** `chat.copilot.modelRouter.enabled`: routers' model source and tools are registered only when the client starts. */
+		readonly modelRouter = false,
+		/** `clientDecisions.*`: whether clients may ask decision models through the host. */
+		readonly clientDecisions = false,
 	) { }
+
+	/**
+	 * Model routers and client decisions both ask a decision model, which needs the runtime's DECISIONS_API flag. Each is
+	 * still its own field, so turning on routers restarts the client even while client decisions already set the flag.
+	 */
+	get decisionsApi(): boolean {
+		return this.modelRouter || this.clientDecisions;
+	}
 
 	equals(other: CopilotAgentStartupConfig): boolean {
 		return this.changedKeysFrom(other).length === 0;
@@ -42,7 +56,7 @@ export class CopilotAgentStartupConfig {
 	describeChangesFrom(other: CopilotAgentStartupConfig): string {
 		const values = new Map(Object.entries(this));
 		return this.changedKeysFrom(other)
-			.map(key => key === 'managedSettingsPermissions' ? key : `${key}=${String(values.get(key))}`)
+			.map(key => key === 'managedSettingsPermissions' || key === 'policyHelper' ? key : `${key}=${String(values.get(key))}`)
 			.join(', ');
 	}
 

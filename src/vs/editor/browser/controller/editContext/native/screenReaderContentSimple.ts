@@ -5,7 +5,7 @@
 
 import { addDisposableListener, getActiveWindow } from '../../../../../base/browser/dom.js';
 import { FastDomNode } from '../../../../../base/browser/fastDomNode.js';
-import { AccessibilitySupport, IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
+import { AccessibilitySupport } from '../../../../../platform/accessibility/common/accessibility.js';
 import { EditorOption, IComputedEditorOptions } from '../../../../common/config/editorOptions.js';
 import { EndOfLineSequence } from '../../../../common/model.js';
 import { ViewContext } from '../../../../common/viewModel/viewContext.js';
@@ -21,6 +21,7 @@ export class SimpleScreenReaderContent extends Disposable implements IScreenRead
 
 	private readonly _selectionChangeListener = this._register(new MutableDisposable());
 
+	private _accessibilitySupport: AccessibilitySupport = AccessibilitySupport.Unknown;
 	private _accessibilityPageSize: number = 1;
 	private _ignoreSelectionChangeTime: number = 0;
 
@@ -30,8 +31,7 @@ export class SimpleScreenReaderContent extends Disposable implements IScreenRead
 	constructor(
 		private readonly _domNode: FastDomNode<HTMLElement>,
 		private readonly _context: ViewContext,
-		private readonly _viewController: ViewController,
-		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService
+		private readonly _viewController: ViewController
 	) {
 		super();
 		this.onConfigurationChanged(this._context.configuration.options);
@@ -43,8 +43,7 @@ export class SimpleScreenReaderContent extends Disposable implements IScreenRead
 		if (!focusedElement || focusedElement !== domNode) {
 			return;
 		}
-		const isScreenReaderOptimized = this._accessibilityService.isScreenReaderOptimized();
-		if (isScreenReaderOptimized) {
+		if (this._accessibilitySupport === AccessibilitySupport.Enabled) {
 			this._state = this._getScreenReaderContentState(primarySelection);
 			if (domNode.textContent !== this._state.value) {
 				this._setIgnoreSelectionChangeTime('setValue');
@@ -92,6 +91,7 @@ export class SimpleScreenReaderContent extends Disposable implements IScreenRead
 	}
 
 	public onConfigurationChanged(options: IComputedEditorOptions): void {
+		this._accessibilitySupport = options.get(EditorOption.accessibilitySupport);
 		this._accessibilityPageSize = options.get(EditorOption.accessibilityPageSize);
 	}
 
@@ -118,8 +118,7 @@ export class SimpleScreenReaderContent extends Disposable implements IScreenRead
 		// so throttle multiple `selectionchange` events that burst in a short period of time.
 		let previousSelectionChangeEventTime = 0;
 		return addDisposableListener(this._domNode.domNode.ownerDocument, 'selectionchange', () => {
-			const isScreenReaderOptimized = this._accessibilityService.isScreenReaderOptimized();
-			if (!this._state || !isScreenReaderOptimized || !IME.enabled) {
+			if (!this._state || this._accessibilitySupport !== AccessibilitySupport.Enabled || !IME.enabled) {
 				return;
 			}
 			const activeElement = getActiveWindow().document.activeElement;
@@ -162,7 +161,7 @@ export class SimpleScreenReaderContent extends Disposable implements IScreenRead
 			this._context.viewModel,
 			primarySelection,
 			this._accessibilityPageSize,
-			this._accessibilityService.getAccessibilitySupport() === AccessibilitySupport.Unknown
+			this._accessibilitySupport === AccessibilitySupport.Unknown
 		);
 		const endPosition = this._context.viewModel.model.getPositionAt(Infinity);
 		let value = state.value;
