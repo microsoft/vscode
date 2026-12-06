@@ -36,6 +36,10 @@ steps:
         $version = "0.14.0"
         $url = "https://github.com/mozilla/sccache/releases/download/v$version/sccache-v$version-x86_64-pc-windows-msvc.zip"
         Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\sccache.zip" -MaximumRetryCount 5 -RetryIntervalSec 10 -TimeoutSec 300
+        $expectedSha256 = "74a3ffd4207e8e0e62af7747bd03b42deab0f6dabc7ef0a8cdd950f83f1037c8"
+        if ((Get-FileHash -Path "$env:TEMP\sccache.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedSha256) {
+          throw "SHA-256 mismatch for $url"
+        }
         Expand-Archive -Path "$env:TEMP\sccache.zip" -DestinationPath "$env:TEMP\sccache" -Force
         $sccacheDir = Get-ChildItem -Path "$env:TEMP\sccache" -Directory | Select-Object -First 1
         Copy-Item "$($sccacheDir.FullName)\sccache.exe" -Destination "$env:USERPROFILE\.cargo\bin\sccache.exe"
@@ -50,17 +54,25 @@ steps:
         OS=$(uname -s)
         if [ "$OS" = "Darwin" ]; then
           TARGET="aarch64-apple-darwin"
+          EXPECTED_SHA256="a781e8018260ab128e7690d8497736fa231b6ca895d57131d5b5b966ca987594"
         elif [ "$OS" = "Linux" ]; then
           if [ "$ARCH" = "aarch64" ]; then
             TARGET="aarch64-unknown-linux-musl"
+            EXPECTED_SHA256="62a6c942c47c93333bc0174704800cef7edfa0416d08e1356c1d3e39f0b462f2"
           else
             TARGET="x86_64-unknown-linux-musl"
+            EXPECTED_SHA256="8424b38cda4ecce616a1557d81328f3d7c96503a171eab79942fad618b42af44"
           fi
         fi
         FILENAME="sccache-v${SCCACHE_VERSION}-${TARGET}"
         URL="https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${FILENAME}.tar.gz"
         echo "Downloading sccache from $URL"
         curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 "$URL" -o /tmp/sccache.tar.gz
+        if [ "$OS" = "Darwin" ]; then
+          echo "$EXPECTED_SHA256  /tmp/sccache.tar.gz" | shasum -a 256 -c -
+        else
+          echo "$EXPECTED_SHA256  /tmp/sccache.tar.gz" | sha256sum -c -
+        fi
         tar -xzf /tmp/sccache.tar.gz -C /tmp
         sudo cp "/tmp/${FILENAME}/sccache" /usr/local/bin/sccache
         sudo chmod +x /usr/local/bin/sccache
