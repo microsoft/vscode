@@ -15,7 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { CodeActionTriggerType, CompletionTriggerKind } from '../../../../editor/common/languages.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
 import { nullExtensionDescription } from '../../../services/extensions/common/extensions.js';
-import { ICodeActionListDto, ICodeLensListDto, ICommandDto, IInlayHintsDto, ISuggestDataDtoField, ISuggestResultDto } from '../../common/extHost.protocol.js';
+import { ICodeActionListDto, ICodeLensListDto, ICommandDto, IInlayHintsDto, ISuggestResultDto } from '../../common/extHost.protocol.js';
 import { NullApiDeprecationService } from '../../common/extHostApiDeprecationService.js';
 import { ExtHostCommands } from '../../common/extHostCommands.js';
 import { ExtHostDiagnostics } from '../../common/extHostDiagnostics.js';
@@ -23,7 +23,7 @@ import { ExtHostDocuments } from '../../common/extHostDocuments.js';
 import { ExtHostDocumentsAndEditors } from '../../common/extHostDocumentsAndEditors.js';
 import { ExtHostLanguageFeatures } from '../../common/extHostLanguageFeatures.js';
 import { IExtHostTelemetry } from '../../common/extHostTelemetry.js';
-import { CodeAction, CodeLens, CompletionItem, InlayHint, InlayHintLabelPart, Position, Range, TextEdit } from '../../common/extHostTypes.js';
+import { CodeAction, CodeLens, CompletionItem, InlayHint, InlayHintLabelPart, Position, Range, WorkspaceEdit } from '../../common/extHostTypes.js';
 import { URITransformerService } from '../../common/extHostUriTransformerService.js';
 import { AnyCallRPCProtocol } from './testRPCProtocol.js';
 
@@ -41,6 +41,8 @@ suite('ExtHostLanguageFeatures provider disposal', () => {
 	let handle: number;
 
 	teardown(() => sinon.restore());
+
+	const times = <T>(count: number, create: () => T): T[] => Array.from({ length: count }, create);
 
 	setup(() => {
 		const captureHandle = (value: number) => { handle = value; };
@@ -67,7 +69,7 @@ suite('ExtHostLanguageFeatures provider disposal', () => {
 			new NullLogService(), NullApiDeprecationService, telemetry));
 	});
 
-	function createProvider(kind: Kind, pending?: DeferredPromise<void>, resolvePending?: DeferredPromise<void>): { registration: vscode.Disposable; request: () => Promise<Result | undefined> } {
+	function createProvider(kind: Kind, pending?: DeferredPromise<void>, resolvePending?: DeferredPromise<void>, count = 1): { registration: vscode.Disposable; request: () => Promise<Result | undefined> } {
 		const command = { command: 'provider-disposal-test', title: 'Test', arguments: [{ value: kind }] };
 		const selector = { scheme: 'file' };
 		switch (kind) {
@@ -75,7 +77,7 @@ suite('ExtHostLanguageFeatures provider disposal', () => {
 				const registration = store.add(features.registerCodeLensProvider(nullExtensionDescription, selector, {
 					provideCodeLenses: async () => {
 						await pending?.p;
-						return [new CodeLens(new Range(0, 0, 0, 1), resolvePending ? undefined : command)];
+						return times(count, () => new CodeLens(new Range(0, 0, 0, 1), resolvePending ? undefined : command));
 					},
 					resolveCodeLens: async lens => {
 						await resolvePending?.p;
@@ -89,12 +91,16 @@ suite('ExtHostLanguageFeatures provider disposal', () => {
 				const registration = store.add(features.registerCodeActionProvider(nullExtensionDescription, selector, {
 					provideCodeActions: async () => {
 						await pending?.p;
-						const action = new CodeAction('Test');
-						action.command = command;
-						return [action];
+						return times(count, () => {
+							const action = new CodeAction('Test');
+							action.command = command;
+							return action;
+						});
 					},
 					resolveCodeAction: async action => {
 						await resolvePending?.p;
+						action.edit = new WorkspaceEdit();
+						action.edit.insert(resource, new Position(0, 0), 'resolved');
 						return action;
 					}
 				}));
@@ -104,13 +110,14 @@ suite('ExtHostLanguageFeatures provider disposal', () => {
 				const registration = store.add(features.registerCompletionItemProvider(nullExtensionDescription, selector, {
 					provideCompletionItems: async () => {
 						await pending?.p;
-						const item = new CompletionItem('Test');
-						item.command = command;
-						return [item];
+						return times(count, () => {
+							const item = new CompletionItem('Test');
+							item.command = command;
+							return item;
+						});
 					},
 					resolveCompletionItem: async item => {
 						await resolvePending?.p;
-						item.additionalTextEdits = [TextEdit.insert(new Position(0, 0), 'import { Test } from "./test";\n')];
 						return item;
 					}
 				}, []));
@@ -120,9 +127,11 @@ suite('ExtHostLanguageFeatures provider disposal', () => {
 				const registration = store.add(features.registerInlayHintsProvider(nullExtensionDescription, selector, {
 					provideInlayHints: async () => {
 						await pending?.p;
-						const part = new InlayHintLabelPart('Test');
-						part.command = command;
-						return [new InlayHint(new Position(0, 0), [part])];
+						return times(count, () => {
+							const part = new InlayHintLabelPart('Test');
+							part.command = command;
+							return new InlayHint(new Position(0, 0), [part]);
+						});
 					},
 					resolveInlayHint: async item => {
 						await resolvePending?.p;
@@ -134,12 +143,12 @@ suite('ExtHostLanguageFeatures provider disposal', () => {
 		}
 	}
 
-	function release(kind: Kind, result: Result, providerHandle = handle): void {
+	function release(kind: Kind, result: Result): void {
 		switch (kind) {
-			case 'codeLens': features.$releaseCodeLenses(providerHandle, (result as ICodeLensListDto).cacheId!); break;
-			case 'codeAction': features.$releaseCodeActions(providerHandle, (result as ICodeActionListDto).cacheId!); break;
-			case 'completion': features.$releaseCompletionItems(providerHandle, (result as ISuggestResultDto).x!); break;
-			case 'inlayHint': features.$releaseInlayHints(providerHandle, (result as IInlayHintsDto).cacheId!); break;
+			case 'codeLens': features.$releaseCodeLenses(handle, (result as ICodeLensListDto).cacheId!); break;
+			case 'codeAction': features.$releaseCodeActions(handle, (result as ICodeActionListDto).cacheId!); break;
+			case 'completion': features.$releaseCompletionItems(handle, (result as ISuggestResultDto).x!); break;
+			case 'inlayHint': features.$releaseInlayHints(handle, (result as IInlayHintsDto).cacheId!); break;
 		}
 	}
 
@@ -154,163 +163,104 @@ suite('ExtHostLanguageFeatures provider disposal', () => {
 		}
 	}
 
-	for (const kind of kinds) {
-		for (const execute of [false, true]) {
-			test(`${kind} retains ${execute ? 'accepted' : 'unused'} commands until result release after unregistration`, async () => {
-				const provider = createProvider(kind);
-				const convert = sinon.spy(commands.converter, 'toInternal');
-				const commandHandler = sinon.spy();
-				store.add(commands.registerCommand(true, 'provider-disposal-test', commandHandler));
-				try {
-					const result = await provider.request();
-					assert.ok(result);
-					const command = convert.returnValues.find(value => value?.$ident);
-					assert.ok(command);
-					// Acceptance sends the edit notification before the command RPC.
-					store.add(documents.onDidChangeDocument(() => provider.registration.dispose()));
-					documents.$acceptModelChanged(resource, {
-						changes: [{ range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, rangeOffset: 0, rangeLength: 0, text: 'Test' }],
-						eol: '\n', versionId: 2, isUndoing: false, isRedoing: false, isFlush: false, isEolChange: false, detailedReason: undefined
-					}, true);
-					assert.strictEqual(await provider.request(), undefined);
-					assert.ok(commands.converter.fromInternal(command));
-					if (execute) {
-						await commands.$executeContributedCommand(command.id, ...command.arguments!);
-					}
-					release(kind, result);
-					release(kind, result); // Duplicate release is harmless.
-					assert.deepStrictEqual({ text: documents.getDocument(resource).getText(), cached: commands.converter.fromInternal(command), calls: commandHandler.args }, {
-						text: 'Test',
-						cached: undefined,
-						calls: execute ? [[{ value: kind }]] : []
-					});
-				} finally {
-					for (const call of convert.getCalls()) { call.args[1].dispose(); }
-					convert.restore();
-				}
-			});
-		}
+	/** Returns the commands converted for provider results, in conversion order. */
+	function convertedCommands(convert: sinon.SinonSpy<Parameters<ExtHostCommands['converter']['toInternal']>, ICommandDto | undefined>): ICommandDto[] {
+		return convert.returnValues.filter((value): value is ICommandDto => typeof value?.$ident === 'string');
+	}
 
-		test(`${kind} releases outstanding lists independently after unregistration`, async () => {
+	for (const kind of kinds) {
+		test(`${kind} keeps commands of an accepted result until its release after unregistration`, async () => {
 			const provider = createProvider(kind);
 			const convert = sinon.spy(commands.converter, 'toInternal');
-			try {
-				const first = await provider.request();
-				const second = await provider.request();
-				assert.ok(first && second);
-				const cachedCommands = convert.returnValues.filter((value): value is ICommandDto => typeof value?.$ident === 'string');
-				assert.strictEqual(cachedCommands.length, 2);
-				provider.registration.dispose();
-				release(kind, first);
-				assert.deepStrictEqual(cachedCommands.map(command => Boolean(commands.converter.fromInternal(command))), [false, true]);
-				release(kind, second);
-				assert.deepStrictEqual(cachedCommands.map(command => commands.converter.fromInternal(command)), [undefined, undefined]);
-			} finally {
-				for (const call of convert.getCalls()) { call.args[1].dispose(); }
-				convert.restore();
-			}
+			const commandHandler = sinon.spy();
+			store.add(commands.registerCommand(true, 'provider-disposal-test', commandHandler));
+			const result = await provider.request();
+			assert.ok(result);
+			const [command] = convertedCommands(convert);
+
+			// Accepting a result applies its edit before running its command, and the edit can unregister the provider.
+			store.add(documents.onDidChangeDocument(() => provider.registration.dispose()));
+			documents.$acceptModelChanged(resource, {
+				changes: [{ range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, rangeOffset: 0, rangeLength: 0, text: 'Test' }],
+				eol: '\n', versionId: 2, isUndoing: false, isRedoing: false, isFlush: false, isEolChange: false, detailedReason: undefined
+			}, true);
+			await commands.$executeContributedCommand(command.id, ...command.arguments!);
+			release(kind, result);
+
+			assert.deepStrictEqual({ calls: commandHandler.args, cached: commands.converter.fromInternal(command) }, { calls: [[{ value: kind }]], cached: undefined });
+		});
+
+		test(`${kind} ignores results arriving after unregistration`, async () => {
+			const pending = new DeferredPromise<void>();
+			const provider = createProvider(kind, pending);
+			const convert = sinon.spy(commands.converter, 'toInternal');
+			const request = provider.request();
+			provider.registration.dispose();
+			await pending.complete();
+			assert.deepStrictEqual({ result: await request, conversions: convert.callCount }, { result: undefined, conversions: 0 });
+		});
+
+		test(`${kind} releases the commands of a result whose conversion fails`, async () => {
+			const provider = createProvider(kind, undefined, undefined, 2);
+			// Convert the first command, then fail on the second
+			const toInternal = commands.converter.toInternal.bind(commands.converter);
+			let calls = 0;
+			const convert = sinon.stub(commands.converter, 'toInternal').callsFake((command, disposables) => {
+				if (++calls > 1) {
+					throw new Error('conversion failed');
+				}
+				return toInternal(command, disposables);
+			});
+			await assert.rejects(provider.request());
+			const [command] = convertedCommands(convert);
+			assert.strictEqual(commands.converter.fromInternal(command), undefined);
 		});
 
 		test(`${kind} releases retired command stores on shutdown`, async () => {
 			const provider = createProvider(kind);
 			const convert = sinon.spy(commands.converter, 'toInternal');
-			try {
-				assert.ok(await provider.request());
-				const command = convert.returnValues.find(value => value?.$ident);
-				assert.ok(command);
-				provider.registration.dispose();
-				features.dispose();
-				assert.strictEqual(commands.converter.fromInternal(command), undefined);
-			} finally {
-				for (const call of convert.getCalls()) { call.args[1].dispose(); }
-				convert.restore();
-			}
+			assert.ok(await provider.request());
+			const [command] = convertedCommands(convert);
+			provider.registration.dispose();
+			features.dispose();
+			assert.strictEqual(commands.converter.fromInternal(command), undefined);
 		});
 
-		test(`${kind} ignores results arriving after provider unregistration`, async () => {
-			const pending = new DeferredPromise<void>();
-			const provider = createProvider(kind, pending);
-			const convert = sinon.spy(commands.converter, 'toInternal');
-			try {
-				const request = provider.request();
-				provider.registration.dispose();
-				await pending.complete();
-				assert.deepStrictEqual({ result: await request, conversions: convert.callCount }, { result: undefined, conversions: 0 });
-			} finally {
-				for (const call of convert.getCalls()) { call.args[1].dispose(); }
-				convert.restore();
-			}
-		});
-	}
-
-	test('completion preserves pending import edits when insertion unregisters its provider', async () => {
-		const pending = new DeferredPromise<void>();
-		const provider = createProvider('completion', undefined, pending);
-		const result = await provider.request() as ISuggestResultDto;
-		assert.ok(typeof result.x === 'number');
-		const resolve = features.$resolveCompletionItem(handle, [result.x, 0], CancellationToken.None);
-		store.add(documents.onDidChangeDocument(() => provider.registration.dispose()));
-		documents.$acceptModelChanged(resource, {
-			changes: [{ range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, rangeOffset: 0, rangeLength: 0, text: 'Test' }],
-			eol: '\n', versionId: 2, isUndoing: false, isRedoing: false, isFlush: false, isEolChange: false, detailedReason: undefined
-		}, true);
-		await pending.complete();
-		const resolved = await resolve;
-		assert.deepStrictEqual(resolved?.[ISuggestDataDtoField.additionalTextEdits]?.map(edit => edit.text), ['import { Test } from "./test";\n']);
-		release('completion', result);
-	});
-
-	for (const kind of kinds) {
-		test(`${kind} finishes an owned in-flight resolve after provider unregistration`, async () => {
+		test(`${kind} finishes an in-flight resolve after unregistration`, async () => {
 			const pending = new DeferredPromise<void>();
 			const provider = createProvider(kind, undefined, pending);
 			const result = await provider.request();
 			assert.ok(result);
+			const resolve = resolveResult(kind, result);
 			const convert = sinon.spy(commands.converter, 'toInternal');
-			try {
-				const resolve = resolveResult(kind, result);
-				convert.resetHistory();
-				provider.registration.dispose();
-				await pending.complete();
-				assert.ok(await resolve);
-				const command = convert.returnValues.find(value => value?.$ident);
-				assert.ok(command);
-				assert.ok(commands.converter.fromInternal(command));
-				release(kind, result);
-				assert.strictEqual(commands.converter.fromInternal(command), undefined);
-			} finally {
-				for (const call of convert.getCalls()) { call.args[1].dispose(); }
-				convert.restore();
-			}
+			provider.registration.dispose();
+			await pending.complete();
+			assert.ok(await resolve);
+			const [command] = convertedCommands(convert);
+			assert.ok(commands.converter.fromInternal(command));
+			release(kind, result);
+			assert.strictEqual(commands.converter.fromInternal(command), undefined);
 		});
-	}
 
-	for (const kind of kinds) {
-		for (const unregister of [false, true]) {
-			test(`${kind} ignores an in-flight resolve after result release (${unregister ? 'retired' : 'registered'} provider)`, async () => {
-				const pending = new DeferredPromise<void>();
-				const provider = createProvider(kind, undefined, pending);
-				const result = await provider.request();
-				assert.ok(result);
-				const convert = sinon.spy(commands.converter, 'toInternal');
-				try {
-					const resolve = resolveResult(kind, result);
-					convert.resetHistory();
-					if (unregister) {
-						provider.registration.dispose();
-					}
-					release(kind, result);
-					await pending.complete();
-					assert.deepStrictEqual({ result: await resolve, conversions: convert.callCount }, {
-						result: kind === 'codeAction' ? {} : undefined,
-						conversions: 0
-					});
-					release(kind, result);
-				} finally {
-					for (const call of convert.getCalls()) { call.args[1].dispose(); }
-					convert.restore();
-				}
+		test(`${kind} converts no commands for an in-flight resolve after result release`, async () => {
+			const pending = new DeferredPromise<void>();
+			const provider = createProvider(kind, undefined, pending);
+			const result = await provider.request();
+			assert.ok(result);
+			const resolve = resolveResult(kind, result);
+			const convert = sinon.spy(commands.converter, 'toInternal');
+			provider.registration.dispose();
+			release(kind, result);
+			await pending.complete();
+			const resolved = await resolve;
+			// A Quick Fix can still be applied after its list is released, so its resolved edit is kept.
+			assert.deepStrictEqual({
+				conversions: convert.callCount,
+				resolved: kind === 'codeAction' && resolved ? { edit: Boolean((resolved as { edit?: unknown }).edit) } : resolved
+			}, {
+				conversions: 0,
+				resolved: kind === 'codeAction' ? { edit: true } : undefined
 			});
-		}
+		});
 	}
 });

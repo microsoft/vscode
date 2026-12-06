@@ -21,14 +21,20 @@ import { getLanguageModelDisplayNameWithSubscriptionSource } from '../../../../c
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier } from '../../../../common/languageModels.js';
 import { IModelPickerComparison } from './modelPickerComparison.js';
 import { IChatInputPickerOptions } from '../chatInputPickerActionItem.js';
+import { getModelRouterWarning } from './modelPickerItemPrimitives.js';
 import { IModelConfigurationAccess } from './modelPickerModelConfig.js';
 import { IModelPickerOpenOptions, ModelPickerWidget } from './modelPickerWidget.js';
+import { IAgentModelPreferences } from '../../../../common/promptSyntax/languageProviders/promptModelResolver.js';
 
 export interface IModelPickerPresentationOptions {
+	/** Offered models come from a live provider catalog, not the language model startup cache. */
+	readonly hasLiveModelCatalog?: boolean;
 	readonly showManageModelsAction: boolean;
 	readonly showUnavailableFeatured: boolean;
 	readonly showAutoModel: boolean;
 	readonly showModelIcon: boolean;
+	/** Use one labeled trigger for a picker that presents model and configuration together. */
+	readonly singleButton?: boolean;
 }
 
 export interface IModelPickerDelegate {
@@ -51,6 +57,7 @@ export interface IModelPickerDelegate {
 	 */
 	setModelProgrammatically?(model: ILanguageModelChatMetadataAndIdentifier): void;
 	getModels(): ILanguageModelChatMetadataAndIdentifier[];
+	getAgentModelPreferences?(): IAgentModelPreferences | undefined;
 	/**
 	 * Models offered while configuring a comparison. When omitted, comparisons
 	 * use the same model pool as ordinary selection.
@@ -252,8 +259,9 @@ export class ModelPickerActionItem extends BaseActionViewItem {
 		if (selectedModel) {
 			label = localize('chat.modelPicker.selectedModelHover', "{0} • {1}", label, this._pickerWidget.fusionDisplayName ?? getLanguageModelDisplayNameWithSubscriptionSource(selectedModel));
 		}
-		if (statusIcon && tooltip) {
-			label = localize('chat.modelPicker.selectedModelStatusHover', "{0} • {1}", label, tooltip);
+		const status = selectedModel && getModelRouterWarning(selectedModel) || tooltip;
+		if (statusIcon && status) {
+			label = localize('chat.modelPicker.selectedModelStatusHover', "{0} • {1}", label, status);
 		}
 		const organizationDefaultDescription = this._pickerWidget.organizationDefaultDescription;
 		const hover = organizationDefaultDescription

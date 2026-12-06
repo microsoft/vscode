@@ -7,8 +7,8 @@ import type * as vscode from 'vscode';
 import { asArray, coalesce, isFalsyOrEmpty, isNonEmptyArray } from '../../../base/common/arrays.js';
 import { raceCancellationError } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { CancellationToken } from '../../../base/common/cancellation.js';
-import { NotImplementedError, isCancellationError } from '../../../base/common/errors.js';
+import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { CancellationError, NotImplementedError, isCancellationError } from '../../../base/common/errors.js';
 import { IdGenerator } from '../../../base/common/idGenerator.js';
 import { DisposableMap, DisposableStore, Disposable as CoreDisposable } from '../../../base/common/lifecycle.js';
 import { equals, mixin } from '../../../base/common/objects.js';
@@ -103,24 +103,64 @@ class DocumentSymbolAdapter {
 	}
 }
 
+class StructuralDiffAdapter {
+
+	constructor(
+		private readonly _documents: ExtHostDocuments,
+		private readonly _provider: vscode.StructuralDiffProvider,
+	) { }
+
+	async provideStructuralDiff(originalResource: URI, originalVersion: number, modifiedResource: URI, modifiedVersion: number, context: languages.StructuralDiffContext, token: CancellationToken): Promise<languages.StructuralDiff | undefined> {
+		const originalDocument = this._documents.getDocument(originalResource);
+		const modifiedDocument = this._documents.getDocument(modifiedResource);
+		const isStale = () => originalDocument.isClosed || modifiedDocument.isClosed
+			|| originalDocument.version !== originalVersion || modifiedDocument.version !== modifiedVersion;
+		if (token.isCancellationRequested || isStale()) {
+			throw new CancellationError();
+		}
+
+		const disposables = new DisposableStore();
+		const source = disposables.add(new CancellationTokenSource(token));
+		disposables.add(this._documents.onDidChangeDocument(() => {
+			if (isStale()) {
+				source.cancel();
+			}
+		}));
+		disposables.add(this._documents.onDidRemoveDocument(document => {
+			if (document === originalDocument || document === modifiedDocument) {
+				source.cancel();
+			}
+		}));
+		try {
+			const result = await raceCancellationError(Promise.resolve(this._provider.provideStructuralDiff(
+				originalDocument,
+				modifiedDocument,
+				typeConvert.StructuralDiffContext.to(context),
+				source.token,
+			)), source.token);
+			if (source.token.isCancellationRequested || isStale()) {
+				throw new CancellationError();
+			}
+			return result ? typeConvert.StructuralDiff.from(result) : undefined;
+		} finally {
+			disposables.dispose();
+		}
+	}
+}
+
+/**
+ * Command stores of a provider's results, keyed by result cache id.
+ */
 class LanguageFeatureCommandStores extends DisposableMap<number, DisposableStore> {
 
-	private _isRetired = false;
-
-	get isRetired(): boolean {
-		return this._isRetired;
-	}
-
 	/**
-	 * Stops accepting new provider results without disposing existing result stores.
-	 * Their commands and in-flight resolves remain usable until those results are released.
+	 * Set when the provider is unregistered: new results are rejected, while the commands of
+	 * existing results stay usable until the main thread releases those results.
 	 */
-	retire(): void {
-		this._isRetired = true;
-	}
+	isRetired = false;
 
 	override dispose(): void {
-		this.retire();
+		this.isRetired = true;
 		super.dispose();
 	}
 }
@@ -149,24 +189,31 @@ class CodeLensAdapter {
 		const cacheId = this._cache.add(lenses);
 		const disposables = new DisposableStore();
 		this.commandStores.set(cacheId, disposables);
-		const result: extHostProtocol.ICodeLensListDto = {
-			cacheId,
-			lenses: [],
-		};
-		for (let i = 0; i < lenses.length; i++) {
+		try {
+			const result: extHostProtocol.ICodeLensListDto = {
+				cacheId,
+				lenses: [],
+			};
+			for (let i = 0; i < lenses.length; i++) {
 
-			if (!Range.isRange(lenses[i].range)) {
-				console.warn('INVALID code lens, range is not defined', this._extension.identifier.value);
-				continue;
+				if (!Range.isRange(lenses[i].range)) {
+					console.warn('INVALID code lens, range is not defined', this._extension.identifier.value);
+					continue;
+				}
+
+				result.lenses.push({
+					cacheId: [cacheId, i],
+					range: typeConvert.Range.from(lenses[i].range),
+					command: this._commands.toInternal(lenses[i].command, disposables)
+				});
 			}
-
-			result.lenses.push({
-				cacheId: [cacheId, i],
-				range: typeConvert.Range.from(lenses[i].range),
-				command: this._commands.toInternal(lenses[i].command, disposables)
-			});
+			return result;
+		} catch (err) {
+			// The main thread never receives this result, so it never releases it
+			this.commandStores.deleteAndDispose(cacheId);
+			this._cache.delete(cacheId);
+			throw err;
 		}
-		return result;
 	}
 
 	async resolveCodeLens(symbol: extHostProtocol.ICodeLensDto, token: CancellationToken): Promise<extHostProtocol.ICodeLensDto | undefined> {
@@ -518,53 +565,60 @@ class CodeActionAdapter {
 		const cacheId = this._cache.add(commandsOrActions);
 		const disposables = new DisposableStore();
 		this.commandStores.set(cacheId, disposables);
-		const actions: CustomCodeAction[] = [];
-		for (let i = 0; i < commandsOrActions.length; i++) {
-			const candidate = commandsOrActions[i];
-			if (!candidate) {
-				continue;
-			}
-
-			if (CodeActionAdapter._isCommand(candidate) && !(candidate instanceof CodeAction)) {
-				// old school: synthetic code action
-				this._apiDeprecation.report('CodeActionProvider.provideCodeActions - return commands', this._extension,
-					`Return 'CodeAction' instances instead.`);
-
-				actions.push({
-					_isSynthetic: true,
-					title: candidate.title,
-					command: this._commands.toInternal(candidate, disposables),
-				});
-			} else {
-				const toConvert = candidate as vscode.CodeAction;
-
-				// new school: convert code action
-				if (codeActionContext.only) {
-					if (!toConvert.kind) {
-						this._logService.warn(`${this._extension.identifier.value} - Code actions of kind '${codeActionContext.only.value}' requested but returned code action does not have a 'kind'. Code action will be dropped. Please set 'CodeAction.kind'.`);
-					} else if (!codeActionContext.only.contains(toConvert.kind)) {
-						this._logService.warn(`${this._extension.identifier.value} - Code actions of kind '${codeActionContext.only.value}' requested but returned code action is of kind '${toConvert.kind.value}'. Code action will be dropped. Please check 'CodeActionContext.only' to only return requested code actions.`);
-					}
+		try {
+			const actions: CustomCodeAction[] = [];
+			for (let i = 0; i < commandsOrActions.length; i++) {
+				const candidate = commandsOrActions[i];
+				if (!candidate) {
+					continue;
 				}
 
-				// Ensures that this is either a Range[] or an empty array so we don't get Array<Range | undefined>
-				const range = toConvert.ranges ?? [];
+				if (CodeActionAdapter._isCommand(candidate) && !(candidate instanceof CodeAction)) {
+					// old school: synthetic code action
+					this._apiDeprecation.report('CodeActionProvider.provideCodeActions - return commands', this._extension,
+						`Return 'CodeAction' instances instead.`);
 
-				actions.push({
-					cacheId: [cacheId, i],
-					title: toConvert.title,
-					command: toConvert.command && this._commands.toInternal(toConvert.command, disposables),
-					diagnostics: toConvert.diagnostics && toConvert.diagnostics.map(typeConvert.Diagnostic.from),
-					edit: toConvert.edit && typeConvert.WorkspaceEdit.from(toConvert.edit, undefined),
-					kind: toConvert.kind && toConvert.kind.value,
-					isPreferred: toConvert.isPreferred,
-					isAI: isProposedApiEnabled(this._extension, 'codeActionAI') ? toConvert.isAI : false,
-					ranges: isProposedApiEnabled(this._extension, 'codeActionRanges') ? coalesce(range.map(typeConvert.Range.from)) : undefined,
-					disabled: toConvert.disabled?.reason
-				});
+					actions.push({
+						_isSynthetic: true,
+						title: candidate.title,
+						command: this._commands.toInternal(candidate, disposables),
+					});
+				} else {
+					const toConvert = candidate as vscode.CodeAction;
+
+					// new school: convert code action
+					if (codeActionContext.only) {
+						if (!toConvert.kind) {
+							this._logService.warn(`${this._extension.identifier.value} - Code actions of kind '${codeActionContext.only.value}' requested but returned code action does not have a 'kind'. Code action will be dropped. Please set 'CodeAction.kind'.`);
+						} else if (!codeActionContext.only.contains(toConvert.kind)) {
+							this._logService.warn(`${this._extension.identifier.value} - Code actions of kind '${codeActionContext.only.value}' requested but returned code action is of kind '${toConvert.kind.value}'. Code action will be dropped. Please check 'CodeActionContext.only' to only return requested code actions.`);
+						}
+					}
+
+					// Ensures that this is either a Range[] or an empty array so we don't get Array<Range | undefined>
+					const range = toConvert.ranges ?? [];
+
+					actions.push({
+						cacheId: [cacheId, i],
+						title: toConvert.title,
+						command: toConvert.command && this._commands.toInternal(toConvert.command, disposables),
+						diagnostics: toConvert.diagnostics && toConvert.diagnostics.map(typeConvert.Diagnostic.from),
+						edit: toConvert.edit && typeConvert.WorkspaceEdit.from(toConvert.edit, undefined),
+						kind: toConvert.kind && toConvert.kind.value,
+						isPreferred: toConvert.isPreferred,
+						isAI: isProposedApiEnabled(this._extension, 'codeActionAI') ? toConvert.isAI : false,
+						ranges: isProposedApiEnabled(this._extension, 'codeActionRanges') ? coalesce(range.map(typeConvert.Range.from)) : undefined,
+						disabled: toConvert.disabled?.reason
+					});
+				}
 			}
+			return { cacheId, actions };
+		} catch (err) {
+			// The main thread never receives this result, so it never releases it
+			this.commandStores.deleteAndDispose(cacheId);
+			this._cache.delete(cacheId);
+			throw err;
 		}
-		return { cacheId, actions };
 	}
 
 	async resolveCodeAction(id: extHostProtocol.ChainedCacheId, token: CancellationToken): Promise<{ edit?: extHostProtocol.IWorkspaceEditDto; command?: extHostProtocol.ICommandDto }> {
@@ -579,9 +633,6 @@ class CodeActionAdapter {
 
 
 		const resolvedItem = (await this._provider.resolveCodeAction(item, token)) ?? item;
-		if (!this.commandStores.has(sessionId)) {
-			return {};
-		}
 
 		let resolvedEdit: extHostProtocol.IWorkspaceEditDto | undefined;
 		if (resolvedItem.edit) {
@@ -1215,24 +1266,31 @@ class CompletionsAdapter {
 		const pid: number = CompletionsAdapter.supportsResolving(this._provider) ? this._cache.add(list.items) : this._cache.add([]);
 		const disposables = new DisposableStore();
 		this.commandStores.set(pid, disposables);
+		try {
 
-		const completions: extHostProtocol.ISuggestDataDto[] = [];
-		const result: extHostProtocol.ISuggestResultDto = {
-			x: pid,
-			[extHostProtocol.ISuggestResultDtoField.completions]: completions,
-			[extHostProtocol.ISuggestResultDtoField.defaultRanges]: { replace: typeConvert.Range.from(replaceRange), insert: typeConvert.Range.from(insertRange) },
-			[extHostProtocol.ISuggestResultDtoField.isIncomplete]: list.isIncomplete || undefined,
-			[extHostProtocol.ISuggestResultDtoField.duration]: sw.elapsed()
-		};
+			const completions: extHostProtocol.ISuggestDataDto[] = [];
+			const result: extHostProtocol.ISuggestResultDto = {
+				x: pid,
+				[extHostProtocol.ISuggestResultDtoField.completions]: completions,
+				[extHostProtocol.ISuggestResultDtoField.defaultRanges]: { replace: typeConvert.Range.from(replaceRange), insert: typeConvert.Range.from(insertRange) },
+				[extHostProtocol.ISuggestResultDtoField.isIncomplete]: list.isIncomplete || undefined,
+				[extHostProtocol.ISuggestResultDtoField.duration]: sw.elapsed()
+			};
 
-		for (let i = 0; i < list.items.length; i++) {
-			const item = list.items[i];
-			// check for bad completion item first
-			const dto = this._convertCompletionItem(item, [pid, i], insertRange, replaceRange);
-			completions.push(dto);
+			for (let i = 0; i < list.items.length; i++) {
+				const item = list.items[i];
+				// check for bad completion item first
+				const dto = this._convertCompletionItem(item, [pid, i], insertRange, replaceRange);
+				completions.push(dto);
+			}
+
+			return result;
+		} catch (err) {
+			// The main thread never receives this result, so it never releases it
+			this.commandStores.deleteAndDispose(pid);
+			this._cache.delete(pid);
+			throw err;
 		}
-
-		return result;
 	}
 
 	async resolveCompletionItem(id: extHostProtocol.ChainedCacheId, token: CancellationToken): Promise<extHostProtocol.ISuggestDataDto | undefined> {
@@ -1693,14 +1751,21 @@ class InlayHintsAdapter {
 		}
 		const pid = this._cache.add(hints);
 		this.commandStores.set(pid, new DisposableStore());
-		const result: extHostProtocol.IInlayHintsDto = { hints: [], cacheId: pid };
-		for (let i = 0; i < hints.length; i++) {
-			if (this._isValidInlayHint(hints[i], range)) {
-				result.hints.push(this._convertInlayHint(hints[i], [pid, i]));
+		try {
+			const result: extHostProtocol.IInlayHintsDto = { hints: [], cacheId: pid };
+			for (let i = 0; i < hints.length; i++) {
+				if (this._isValidInlayHint(hints[i], range)) {
+					result.hints.push(this._convertInlayHint(hints[i], [pid, i]));
+				}
 			}
+			this._logService.trace(`[InlayHints] ${result.hints.length} inlay hints from '${this._extension.identifier.value}' for range ${JSON.stringify(ran)}`);
+			return result;
+		} catch (err) {
+			// The main thread never receives this result, so it never releases it
+			this.commandStores.deleteAndDispose(pid);
+			this._cache.delete(pid);
+			throw err;
 		}
-		this._logService.trace(`[InlayHints] ${result.hints.length} inlay hints from '${this._extension.identifier.value}' for range ${JSON.stringify(ran)}`);
-		return result;
 	}
 
 	async resolveInlayHint(id: extHostProtocol.ChainedCacheId, token: CancellationToken) {
@@ -2161,7 +2226,7 @@ class DocumentDropEditAdapter {
 	}
 }
 
-type Adapter = DocumentSymbolAdapter | CodeLensAdapter | DefinitionAdapter | HoverAdapter
+type Adapter = DocumentSymbolAdapter | StructuralDiffAdapter | CodeLensAdapter | DefinitionAdapter | HoverAdapter
 	| DocumentHighlightAdapter | MultiDocumentHighlightAdapter | ReferenceAdapter | CodeActionAdapter
 	| DocumentPasteEditProvider | DocumentFormattingAdapter | RangeFormattingAdapter
 	| OnTypeFormattingAdapter | NavigateTypeAdapter | RenameAdapter
@@ -2216,11 +2281,6 @@ export class ExtHostLanguageFeatures extends CoreDisposable implements extHostPr
 		};
 	}
 
-	override dispose(): void {
-		super.dispose();
-		this._adapter.clear();
-	}
-
 	private _transformDocumentSelector(selector: vscode.DocumentSelector, extension: IExtensionDescription): Array<extHostProtocol.IDocumentFilterDto> {
 		return typeConvert.DocumentSelector.from(selector, this._uriTransformer, extension);
 	}
@@ -2229,9 +2289,11 @@ export class ExtHostLanguageFeatures extends CoreDisposable implements extHostPr
 		return new Disposable(() => {
 			this._adapter.delete(handle);
 			const stores = this._commandStores.get(handle);
-			stores?.retire();
-			if (stores?.size === 0) {
-				this._commandStores.deleteAndDispose(handle);
+			if (stores) {
+				stores.isRetired = true;
+				if (stores.size === 0) {
+					this._commandStores.deleteAndDispose(handle);
+				}
 			}
 			this._proxy.$unregister(handle);
 		});
@@ -2317,6 +2379,19 @@ export class ExtHostLanguageFeatures extends CoreDisposable implements extHostPr
 
 	$provideDocumentSymbols(handle: number, resource: UriComponents, token: CancellationToken): Promise<languages.DocumentSymbol[] | undefined> {
 		return this._withAdapter(handle, DocumentSymbolAdapter, adapter => adapter.provideDocumentSymbols(URI.revive(resource), token), undefined, token);
+	}
+
+	// --- structural diff
+
+	registerStructuralDiffProvider(extension: IExtensionDescription, selector: vscode.DocumentSelector, provider: vscode.StructuralDiffProvider): vscode.Disposable {
+		checkProposedApiEnabled(extension, 'structuralDiff');
+		const handle = this._addNewAdapter(new StructuralDiffAdapter(this._documents, provider), extension);
+		this._proxy.$registerStructuralDiffProvider(handle, this._transformDocumentSelector(selector, extension));
+		return this._createDisposable(handle);
+	}
+
+	$provideStructuralDiff(handle: number, originalResource: UriComponents, originalVersion: number, modifiedResource: UriComponents, modifiedVersion: number, context: languages.StructuralDiffContext, token: CancellationToken): Promise<languages.StructuralDiff | undefined> {
+		return this._withAdapter(handle, StructuralDiffAdapter, adapter => adapter.provideStructuralDiff(URI.revive(originalResource), originalVersion, URI.revive(modifiedResource), modifiedVersion, context, token), undefined, token);
 	}
 
 	// --- code lens

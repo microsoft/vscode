@@ -13,21 +13,18 @@ import { Emitter } from '../../../common/event.js';
 import { IDisposable, DisposableStore, Disposable, MutableDisposable } from '../../../common/lifecycle.js';
 import { ThemeIcon } from '../../../common/themables.js';
 import { localize } from '../../../../nls.js';
-import { IMatch } from '../../../common/filters.js';
 import { ScrollbarVisibility } from '../../../common/scrollable.js';
-import { HighlightedLabel } from '../highlightedlabel/highlightedLabel.js';
 import { KeyCode } from '../../../common/keyCodes.js';
 
 export interface IIconSelectBoxOptions {
 	readonly icons: ThemeIcon[];
 	readonly inputBoxStyles: IInputBoxStyles;
-	readonly showIconInfo?: boolean;
+	readonly getIconSearchTerms?: (icon: ThemeIcon) => readonly string[] | undefined;
 }
 
 interface IRenderedIconItem {
 	readonly icon: ThemeIcon;
 	readonly element: HTMLElement;
-	readonly highlightMatches?: IMatch[];
 }
 
 export class IconSelectBox extends Disposable {
@@ -47,9 +44,10 @@ export class IconSelectBox extends Disposable {
 	private dimension: dom.Dimension | undefined;
 
 	protected inputBox: InputBox | undefined;
+	/** The row that holds the search input, so that subclasses can add controls after it. */
+	protected inputContainer: HTMLElement | undefined;
 	private scrollableElement: DomScrollableElement | undefined;
 	private iconsContainer: HTMLElement | undefined;
-	private iconIdElement: HighlightedLabel | undefined;
 	private readonly iconContainerWidth = 36;
 	private readonly iconContainerHeight = 36;
 
@@ -99,7 +97,7 @@ export class IconSelectBox extends Disposable {
 		const iconSelectBoxContainer = dom.append(this.domNode, dom.$('.icon-select-box-container'));
 		iconSelectBoxContainer.style.margin = '10px 15px';
 
-		const iconSelectInputContainer = dom.append(iconSelectBoxContainer, dom.$('.icon-select-input-container'));
+		const iconSelectInputContainer = this.inputContainer = dom.append(iconSelectBoxContainer, dom.$('.icon-select-input-container'));
 		iconSelectInputContainer.style.paddingBottom = '10px';
 		this.inputBox = disposables.add(new InputBox(iconSelectInputContainer, undefined, {
 			placeholder: localize('iconSelect.placeholder', "Search icons"),
@@ -117,24 +115,13 @@ export class IconSelectBox extends Disposable {
 		}));
 		dom.append(iconSelectBoxContainer, this.scrollableElement.getDomNode());
 
-		if (this.options.showIconInfo) {
-			this.iconIdElement = this._register(new HighlightedLabel(dom.append(dom.append(iconSelectBoxContainer, dom.$('.icon-select-id-container')), dom.$('.icon-select-id-label'))));
-		}
-
 		const iconsDisposables = disposables.add(new MutableDisposable());
-		iconsDisposables.value = this.renderIcons(this.options.icons, [], iconsContainer);
+		iconsDisposables.value = this.renderIcons(this.options.icons, iconsContainer);
 		this.scrollableElement.scanDomNode();
 
 		disposables.add(this.inputBox.onDidChange(value => {
-			const icons = [], matches = [];
-			for (const icon of this.options.icons) {
-				const match = this.matchesContiguous(value, icon.id);
-				if (match) {
-					icons.push(icon);
-					matches.push(match);
-				}
-			}
-			iconsDisposables.value = this.renderIcons(icons, matches, iconsContainer);
+			const icons = this.options.icons.filter(icon => this.matchesContiguous(value, icon.id) || this.options.getIconSearchTerms?.(icon)?.some(term => this.matchesContiguous(value, term)));
+			iconsDisposables.value = this.renderIcons(icons, iconsContainer);
 			if (this.dimension) {
 				this.layout(this.dimension);
 			} else {
@@ -151,7 +138,7 @@ export class IconSelectBox extends Disposable {
 		return disposables;
 	}
 
-	private renderIcons(icons: ThemeIcon[], matches: IMatch[][], container: HTMLElement): IDisposable {
+	private renderIcons(icons: ThemeIcon[], container: HTMLElement): IDisposable {
 		const disposables = new DisposableStore();
 		dom.clearNode(container);
 		const focusedIcon = this.renderedIcons[this.focusedItemIndex]?.icon;
@@ -170,7 +157,7 @@ export class IconSelectBox extends Disposable {
 				iconContainer.setAttribute('aria-setsize', `${icons.length}`);
 				iconContainer.setAttribute('aria-posinset', `${index + 1}`);
 				dom.append(iconContainer, dom.$(ThemeIcon.asCSSSelector(icon))).ariaHidden = 'true';
-				renderedIcons.push({ icon, element: iconContainer, highlightMatches: matches[index] });
+				renderedIcons.push({ icon, element: iconContainer });
 
 				disposables.add(dom.addDisposableListener(iconContainer, dom.EventType.CLICK, (e: MouseEvent) => {
 					e.stopPropagation();
@@ -226,16 +213,6 @@ export class IconSelectBox extends Disposable {
 			}
 		}
 
-		if (this.iconIdElement) {
-			if (renderedItem) {
-				const label = localize('iconSelect.iconName', "Icon name: {0}", renderedItem.icon.id);
-				const offset = label.indexOf(renderedItem.icon.id);
-				this.iconIdElement.set(label, renderedItem.highlightMatches?.map(match => ({ start: match.start + offset, end: match.end + offset })));
-			} else {
-				this.iconIdElement.set('');
-			}
-		}
-
 		this.reveal(index);
 	}
 
@@ -259,12 +236,8 @@ export class IconSelectBox extends Disposable {
 		}
 	}
 
-	private matchesContiguous(word: string, wordToMatchAgainst: string): IMatch[] | null {
-		const matchIndex = wordToMatchAgainst.toLowerCase().indexOf(word.toLowerCase());
-		if (matchIndex !== -1) {
-			return [{ start: matchIndex, end: matchIndex + word.length }];
-		}
-		return null;
+	private matchesContiguous(word: string, wordToMatchAgainst: string): boolean {
+		return wordToMatchAgainst.toLowerCase().includes(word.toLowerCase());
 	}
 
 	layout(dimension: dom.Dimension): void {
@@ -291,7 +264,7 @@ export class IconSelectBox extends Disposable {
 		}
 
 		if (this.scrollableElement) {
-			this.scrollableElement.getDomNode().style.height = `${this.iconIdElement ? dimension.height - 80 : dimension.height - 40}px`;
+			this.scrollableElement.getDomNode().style.height = `${dimension.height - 40}px`;
 			this.scrollableElement.scanDomNode();
 		}
 		this.reveal(this.focusedItemIndex);

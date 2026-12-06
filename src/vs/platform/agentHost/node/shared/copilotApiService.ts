@@ -5,6 +5,7 @@
 
 import type Anthropic from '@anthropic-ai/sdk';
 import { CAPIClient, RequestType, type CCAModel, type IExtensionInformation } from '@vscode/copilot-api';
+import { Emitter, type Event } from '../../../../base/common/event.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { getDevDeviceId, getMachineId } from '../../../../base/node/id.js';
@@ -16,6 +17,7 @@ import { IProductService } from '../../../product/common/productService.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import type { IAgentTelemetryContext } from '../../common/agent.js';
 import { IAgentHostGitHubEndpointService } from '../agentHostGitHubEndpointService.js';
+import { toRestrictedTelemetryEndpoint, type IAgentHostRestrictedTelemetryContext } from '../agentHostRestrictedTelemetry.js';
 
 // #region Types
 
@@ -48,35 +50,6 @@ export interface ICopilotApiServiceRequestOptions {
 }
 
 /**
- * One chat message in a {@link ICopilotUtilityChatCompletionRequest}.
- * Mirrors the OpenAI Chat Completions message shape CAPI accepts.
- */
-export interface ICopilotUtilityChatMessage {
-	readonly role: 'system' | 'user' | 'assistant';
-	readonly content: string;
-}
-
-/**
- * Inputs for {@link ICopilotApiService.utilityChatCompletion}.
- *
- * Callers own prompt construction — typically a `'system'` rules message
- * followed by one or more `'user'` messages, matching the Copilot Chat
- * extension's `copilot-utility-small` prompts (see
- * `GitCommitMessagePrompt`'s `SystemMessage` + `UserMessage` pair). This
- * service forwards the messages and returns the assistant text.
- *
- * `temperature` defaults to `0.1` (matching the Copilot Chat extension's
- * default `IConversationOptions.temperature`). `top_p` and the model family
- * are fixed defaults inside the service. Callers may set `maxTokens` when
- * their utility flow has a naturally bounded output.
- */
-export interface ICopilotUtilityChatCompletionRequest {
-	readonly messages: readonly ICopilotUtilityChatMessage[];
-	readonly temperature?: number;
-	readonly maxTokens?: number;
-}
-
-/**
  * Subset of the GitHub `copilot_internal/user` response we care about.
  * Provides CAPI routing and SKU data together with the account metadata used
  * for restricted and internal telemetry.
@@ -97,10 +70,15 @@ interface ICopilotUserResponse {
 	readonly access_type_sku?: string;
 }
 
+/** Reads a response request-id header when it is a short identifier that is safe to report. */
+function readTelemetryRequestId(headers: Headers, name: string): string | undefined {
+	const value = headers.get(name);
+	return value && value.length <= 128 && /^[a-z0-9:-]+$/i.test(value) ? value : undefined;
+}
+
 interface ICachedClient {
 	readonly capiClient: CAPIClient;
 	readonly expiresAt: number;
-	readonly utilityModelIdsByFamily: Map<string, string>;
 	/** The raw Copilot entitlement SKU returned by `/copilot_internal/user`, when present. */
 	readonly copilotSku?: string;
 	/** GitHub login returned by `/copilot_internal/user`, when present. */
@@ -119,11 +97,15 @@ interface ICachedClient {
 interface ICopilotSkuCacheCell {
 	valid: boolean;
 	value?: ICachedClient;
+	/** Account identity outlives endpoint/SKU expiry, but not explicit invalidation or a replacement discovery result. */
+	trackingId?: string;
 }
 
 interface IClientRequest {
 	promise: Promise<ICachedClient> | undefined;
 	discoveryGeneration: number;
+	/** Retains rejection provenance when a transient refresh failure clears the discovery value. */
+	lastPublishedClient: CAPIClient | undefined;
 	readonly skuCell: ICopilotSkuCacheCell;
 	telemetryCaptured: boolean;
 }
@@ -246,32 +228,6 @@ function isAllowedCapiUrlOverride(url: string): boolean {
 		return false;
 	}
 }
-
-/**
- * Default CAPI model family for {@link ICopilotApiService.utilityChatCompletion}.
- * Matches the Copilot Chat extension's `copilot-utility-small` resolver
- * (`CopilotUtilitySmallChatEndpoint.capiFamily === CHAT_MODEL.GPT4OMINI`).
- */
-const UTILITY_DEFAULT_MODEL_FAMILY = 'gpt-4o-mini';
-
-/**
- * Default `temperature` for utility chat completions. Matches the Copilot
- * Chat extension's default `IConversationOptions.temperature`.
- */
-export const UTILITY_DEFAULT_TEMPERATURE = 0.1;
-
-/**
- * Default `top_p` for utility chat completions. Matches the Copilot Chat
- * extension's default `IConversationOptions.topP`.
- */
-export const UTILITY_DEFAULT_TOP_P = 1;
-
-/**
- * `OpenAI-Intent` value for utility chat completions. Matches the extension
- * vocabulary `'conversation-background'` for non-user-initiated utility
- * calls (chat title generation, commit messages, branch names, etc.).
- */
-const UTILITY_INTENT = 'conversation-background';
 
 // #endregion
 
@@ -454,6 +410,23 @@ export interface IRestrictedTelemetryContext {
 	readonly copilotIgnoreEnabled?: boolean;
 }
 
+/** Resolves the cached discovery decision for the producing credential, never a replacement credential. */
+export async function resolveCopilotChatTelemetryContext(api: ICopilotApiService, credentials: { readonly token: string | undefined }): Promise<IAgentHostRestrictedTelemetryContext | undefined> {
+	const token = credentials.token;
+	if (!token) {
+		return undefined;
+	}
+	const context = await api.resolveRestrictedTelemetryContext(token);
+	return credentials.token === token ? {
+		restrictedTelemetryEnabled: context.restrictedTelemetryEnabled,
+		telemetryEndpoint: toRestrictedTelemetryEndpoint(context.telemetryEndpoint),
+		trackingId: context.trackingId,
+		isInternal: context.isInternal === true,
+		isVscodeTeamMember: context.isVscodeTeamMember === true,
+		userName: context.userName,
+	} : undefined;
+}
+
 export interface ICopilotApiService {
 
 	readonly _serviceBrand: undefined;
@@ -525,28 +498,6 @@ export interface ICopilotApiService {
 	): Promise<Response>;
 
 	/**
-	 * Send arbitrary user chat messages through CAPI's `/chat/completions`
-	 * endpoint and return the assistant text.
-	 *
-	 * Uses the supplied GitHub OAuth token directly. This is the same
-	 * credential flow as the other CAPI model endpoints. Uses the `gpt-4o-mini`
-	 * model family with `top_p = 1` and `temperature = 0.1` by default
-	 * (override via `request.temperature`).
-	 *
-	 * Non-streaming. Callers own prompt construction and any
-	 * domain-specific parsing of the returned text.
-	 *
-	 * @throws {@link CopilotApiError} on non-2xx CAPI response.
-	 * @throws plain `Error` when no model in the requested family is
-	 * available or when the response contains no text content.
-	 */
-	utilityChatCompletion(
-		githubToken: string,
-		request: ICopilotUtilityChatCompletionRequest,
-		options?: ICopilotApiServiceRequestOptions,
-	): Promise<string>;
-
-	/**
 	 * Resolve this user's restricted-telemetry context from `/copilot_internal/user`.
 	 * The telemetry endpoint is returned only when restricted telemetry is enabled.
 	 */
@@ -571,16 +522,22 @@ export interface ICopilotApiService {
 	/** Revalidates discovery when a client observes a different SKU for the same analytics account. */
 	refreshCopilotUser?(githubToken: string, trackingId: string, sku: string): Promise<void>;
 
+	/** Publishes the current discovery context, or `undefined` when the token's cache entry is invalidated. */
+	readonly onDidRefreshCopilotUser?: Event<{ readonly githubToken: string; readonly context: IRestrictedTelemetryContext | undefined }>;
+
 	/** Read the SKU only while its account discovery cache entry remains usable. */
 	getCachedCopilotSku?(githubToken: string): string | undefined;
 
-	/** Capture account metadata that is permanently invalidated when this credential's cache is rejected. */
+	/** Capture expiring SKU and credential-scoped identity; both are invalidated when this credential's cache is rejected. */
 	captureCopilotTelemetryContext?(githubToken: string): () => IAgentTelemetryContext | undefined;
 }
 
 export class CopilotApiService extends Disposable implements ICopilotApiService {
 
 	declare readonly _serviceBrand: undefined;
+
+	private readonly _onDidRefreshCopilotUser = this._register(new Emitter<{ readonly githubToken: string; readonly context: IRestrictedTelemetryContext | undefined }>());
+	readonly onDidRefreshCopilotUser = this._onDidRefreshCopilotUser.event;
 
 	private _capiBasePromise: Promise<ICapiBase> | null = null;
 	private readonly _clientsByToken = new Map<string, IClientRequest>();
@@ -711,58 +668,6 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		return response;
 	}
 
-	async utilityChatCompletion(
-		githubToken: string,
-		request: ICopilotUtilityChatCompletionRequest,
-		options?: ICopilotApiServiceRequestOptions,
-	): Promise<string> {
-		const capiClient = await this._getClientForToken(githubToken);
-		const modelId = await this._resolveUtilityModelId(githubToken, UTILITY_DEFAULT_MODEL_FAMILY);
-		const requestId = generateUuid();
-
-		this._logService.debug('[CopilotApiService] POST chat completions', `model=${modelId} requestId=${requestId}`);
-
-		const body = JSON.stringify({
-			model: modelId,
-			messages: request.messages.map(m => ({ role: m.role, content: m.content })),
-			stream: false,
-			temperature: request.temperature ?? UTILITY_DEFAULT_TEMPERATURE,
-			top_p: UTILITY_DEFAULT_TOP_P,
-			max_tokens: request.maxTokens,
-		});
-
-		const response = await capiClient.makeRequest<Response>(
-			{
-				method: 'POST',
-				headers: {
-					...options?.headers,
-					'Content-Type': 'application/json',
-					'Authorization': `Bearer ${githubToken}`,
-					'X-Request-Id': requestId,
-					'OpenAI-Intent': UTILITY_INTENT,
-				},
-				body,
-				signal: options?.signal,
-			},
-			{ type: RequestType.ChatCompletions },
-		);
-
-		if (!response.ok) {
-			if (response.status === 401 || response.status === 403) {
-				this._invalidateClientForToken(githubToken, capiClient);
-			}
-			const text = await response.text().catch(() => '');
-			throw buildCopilotApiHttpError(response.status, response.statusText, text, 'CAPI chat completion request failed');
-		}
-
-		const json = await response.json() as { choices?: ReadonlyArray<{ message?: { content?: unknown } }> };
-		const content = json?.choices?.[0]?.message?.content;
-		if (typeof content !== 'string') {
-			throw new Error('CAPI chat completion returned no text content');
-		}
-		return content;
-	}
-
 	// #endregion
 
 	// #region Lazy Init
@@ -868,9 +773,9 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 					// user-vs-agent turn origin known to `ClaudeAgentSession` is not
 					// plumbed across the SDK subprocess to this proxy, so a hardcoded
 					// value would mislabel most agent-loop traffic. CAPI accepts the
-					// request without it (the `responses()` and `utilityChatCompletion()`
-					// paths already omit it). Thread a real per-turn initiator here if
-					// that signal ever becomes available at the proxy boundary.
+					// request without it (the `responses()` path already omits it).
+					// Thread a real per-turn initiator here if that signal ever
+					// becomes available at the proxy boundary.
 				},
 				suppressIntegrationId: options?.suppressIntegrationId,
 				body,
@@ -906,7 +811,13 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 	}
 
 	async resolveRestrictedTelemetryContext(githubToken: string): Promise<IRestrictedTelemetryContext> {
-		const client = await this._getEntryForToken(githubToken);
+		await this._getEntryForToken(githubToken);
+		const published = this._readCachedClient(this._clientsByToken.get(githubToken)?.skuCell);
+		// An older in-flight response must not restore a grant after an authoritative invalidation.
+		return published ? this._toRestrictedTelemetryContext(published) : { restrictedTelemetryEnabled: false, trackingId: undefined, telemetryEndpoint: undefined };
+	}
+
+	private _toRestrictedTelemetryContext(client: ICachedClient): IRestrictedTelemetryContext {
 		const telemetryEndpoint = client.restrictedTelemetryEnabled
 			? client.telemetryEndpoint
 			: undefined;
@@ -953,7 +864,10 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 			if (this._clientsByToken.get(githubToken) === request && request.skuCell.valid && request.discoveryGeneration === generation) {
 				request.discoveryGeneration++;
 				request.skuCell.value = refreshed;
+				request.skuCell.trackingId = refreshed.trackingId;
+				request.lastPublishedClient = refreshed.capiClient;
 				outcome = 'published';
+				this._onDidRefreshCopilotUser.fire({ githubToken, context: this._toRestrictedTelemetryContext(refreshed) });
 			}
 			this._reportDiscovery(attempt, outcome);
 		}).catch(error => {
@@ -984,10 +898,13 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		request.telemetryCaptured = true;
 		const cell = request.skuCell;
 		return () => {
+			if (!cell.valid) {
+				return undefined;
+			}
 			const entry = this._readCachedClient(cell);
-			return entry ? {
-				copilotSku: entry.copilotSku,
-				...(entry.trackingId ? { copilotTrackingId: entry.trackingId } : {}),
+			return entry || cell.trackingId ? {
+				copilotSku: entry?.copilotSku,
+				...(cell.trackingId ? { copilotTrackingId: cell.trackingId } : {}),
 			} : undefined;
 		};
 	}
@@ -1014,11 +931,15 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 				request.promise = undefined;
 				if (request.discoveryGeneration === generation && !this._entitlementRefreshes.has(request)) {
 					request.skuCell.value = entry;
+					request.skuCell.trackingId = entry.trackingId;
+					request.lastPublishedClient = entry.capiClient;
 					outcome = 'published';
+					this._onDidRefreshCopilotUser.fire({ githubToken, context: this._toRestrictedTelemetryContext(entry) });
 				}
 			}
 			this._reportDiscovery(attempt, outcome);
-			return entry;
+			// A superseding publication is authoritative; never hand out an expired entry.
+			return this._readCachedClient(request.skuCell) ?? entry;
 		}).catch(err => {
 			this._reportDiscovery(attempt, 'failed');
 			if (this._clientsByToken.get(githubToken) === request && request.skuCell.valid) {
@@ -1030,11 +951,10 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 					this._invalidateClientRequest(githubToken, request);
 				} else if (existing && existing.expiresAt > Date.now() / 1000) {
 					request.skuCell.value = existing;
-				} else if (request.telemetryCaptured) {
+				} else if (request.telemetryCaptured || request.skuCell.trackingId !== undefined) {
 					request.skuCell.value = undefined;
 				} else {
-					request.skuCell.valid = false;
-					this._clientsByToken.delete(githubToken);
+					this._invalidateClientRequest(githubToken, request);
 				}
 			}
 			throw err;
@@ -1049,6 +969,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 			request = {
 				promise: undefined,
 				discoveryGeneration: 0,
+				lastPublishedClient: undefined,
 				skuCell: { valid: true },
 				telemetryCaptured: false,
 			};
@@ -1068,7 +989,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 
 	private _invalidateClientForToken(githubToken: string, capiClient: CAPIClient): void {
 		const request = this._clientsByToken.get(githubToken);
-		if (request?.skuCell.value?.capiClient === capiClient) {
+		if (request?.lastPublishedClient === capiClient) {
 			this._invalidateClientRequest(githubToken, request);
 		}
 	}
@@ -1079,14 +1000,19 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		}
 		request.skuCell.valid = false;
 		request.skuCell.value = undefined;
+		request.skuCell.trackingId = undefined;
+		request.lastPublishedClient = undefined;
 		request.promise = undefined;
 		this._clientsByToken.delete(githubToken);
+		this._onDidRefreshCopilotUser.fire({ githubToken, context: undefined });
 	}
 
 	private _clearClients(): void {
 		for (const request of this._clientsByToken.values()) {
 			request.skuCell.valid = false;
 			request.skuCell.value = undefined;
+			request.skuCell.trackingId = undefined;
+			request.lastPublishedClient = undefined;
 			request.promise = undefined;
 		}
 		this._clientsByToken.clear();
@@ -1144,7 +1070,6 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 				return {
 					capiClient,
 					expiresAt: Date.now() / 1000 + CAPI_CONTEXT_TTL_SECONDS,
-					utilityModelIdsByFamily: new Map(),
 					apiEndpoint: overrideApi,
 					restrictedTelemetryEnabled: false,
 					isInternal: false,
@@ -1164,10 +1089,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 			},
 		});
 		attempt.httpStatus = response.status;
-		const gitHubRequestId = response.headers.get('x-github-request-id');
-		if (gitHubRequestId && gitHubRequestId.length <= 128 && /^[a-z0-9:-]+$/i.test(gitHubRequestId)) {
-			attempt.gitHubRequestId = gitHubRequestId;
-		}
+		attempt.gitHubRequestId = readTelemetryRequestId(response.headers, 'x-github-request-id');
 
 		if (!response.ok) {
 			const text = await response.text().catch(() => '');
@@ -1189,10 +1111,12 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 
 		this._logService.debug('[CopilotApiService] CAPI endpoint discovered, api=', envelope.endpoints?.api);
 
+		const isInternal = isInternalAccount(envelope.is_staff, envelope.organization_login_list);
+		const isVscodeTeamMember = internalOrganization === 'vscode';
+
 		return {
 			capiClient,
 			expiresAt: Date.now() / 1000 + CAPI_CONTEXT_TTL_SECONDS,
-			utilityModelIdsByFamily: new Map(),
 			copilotSku,
 			login: envelope.login,
 			telemetryEndpoint: envelope.endpoints?.telemetry,
@@ -1200,31 +1124,9 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 			copilotIgnoreEnabled: envelope.copilotignore_enabled,
 			restrictedTelemetryEnabled: envelope.restricted_telemetry === true,
 			trackingId: attempt.copilotTrackingId,
-			isInternal: isInternalAccount(envelope.is_staff, envelope.organization_login_list),
-			isVscodeTeamMember: internalOrganization === 'vscode',
+			isInternal,
+			isVscodeTeamMember,
 		};
-	}
-
-	/**
-	 * Resolve the concrete CAPI model id for the supplied family (e.g.
-	 * `gpt-4o-mini`). Cached with the per-GitHub-token CAPI client so
-	 * endpoint or authentication invalidation also clears the model id.
-	 */
-	private async _resolveUtilityModelId(githubToken: string, modelFamily: string): Promise<string> {
-		const entry = await this._getEntryForToken(githubToken);
-		const cached = entry.utilityModelIdsByFamily.get(modelFamily);
-		if (cached) {
-			return cached;
-		}
-
-		const models = await this.models(githubToken);
-		const match = models.find(m => m.capabilities?.family === modelFamily);
-		if (!match) {
-			throw new Error(`No CAPI model available for family '${modelFamily}'`);
-		}
-
-		entry.utilityModelIdsByFamily.set(modelFamily, match.id);
-		return match.id;
 	}
 
 	// #endregion

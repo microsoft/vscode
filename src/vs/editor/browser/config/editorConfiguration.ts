@@ -13,12 +13,12 @@ import { ElementSizeObserver } from './elementSizeObserver.js';
 import { FontMeasurements } from './fontMeasurements.js';
 import { migrateOptions } from './migrateOptions.js';
 import { TabFocus } from './tabFocus.js';
-import { ComputeOptionsMemory, ConfigurationChangedEvent, EditorOption, editorOptionsRegistry, FindComputedEditorOptionValueById, IComputedEditorOptions, IEditorOptions, IEnvironmentalOptions } from '../../common/config/editorOptions.js';
+import { ComputeOptionsMemory, ConfigurationChangedEvent, EditorOption, editorGpuAcceleration, editorOptionsRegistry, FindComputedEditorOptionValueById, IComputedEditorOptions, IEditorOptions, IEnvironmentalOptions } from '../../common/config/editorOptions.js';
 import { EditorZoom } from '../../common/config/editorZoom.js';
 import { BareFontInfo, FontInfo, IValidatedEditorOptions } from '../../common/config/fontInfo.js';
 import { createBareFontInfoFromValidatedSettings } from '../../common/config/fontInfoFromSettings.js';
 import { IDimension } from '../../common/core/2d/dimension.js';
-import { IEditorConfiguration } from '../../common/config/editorConfiguration.js';
+import { IEditorConfiguration, IEditorViewBackgrounds } from '../../common/config/editorConfiguration.js';
 import { AccessibilitySupport, IAccessibilityService } from '../../../platform/accessibility/common/accessibility.js';
 import { getWindow, getWindowById } from '../../../base/browser/dom.js';
 import { PixelRatio } from '../../../base/browser/pixelRatio.js';
@@ -47,6 +47,7 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 
 	public readonly isSimpleWidget: boolean;
 	public readonly contextMenuId: MenuId;
+	public readonly editorViewBackgrounds: IEditorViewBackgrounds | undefined;
 	private readonly _containerObserver: ElementSizeObserver;
 
 	private _isDominatedByLongLines: boolean = false;
@@ -75,11 +76,13 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 		contextMenuId: MenuId,
 		options: Readonly<IEditorConstructionOptions>,
 		container: HTMLElement | null,
+		editorViewBackgrounds: IEditorViewBackgrounds | undefined,
 		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService
 	) {
 		super();
 		this.isSimpleWidget = isSimpleWidget;
 		this.contextMenuId = contextMenuId;
+		this.editorViewBackgrounds = editorViewBackgrounds;
 		this._containerObserver = this._register(new ElementSizeObserver(container, options.dimension));
 		this._targetWindowId = getWindow(container).vscodeWindowId;
 
@@ -98,6 +101,10 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 		this._register(PixelRatio.getInstance(getWindow(container)).onDidChange(() => this._recomputeOptions()));
 		this._register(this._accessibilityService.onDidChangeScreenReaderOptimized(() => this._recomputeOptions()));
 		this._register(InputMode.onDidChangeInputMode(() => this._recomputeOptions()));
+		this._register(editorGpuAcceleration.onDidChangeAvailability(() => {
+			this._validatedOptions = EditorOptionsUtil.validateOptions(this._rawOptions);
+			this._recomputeOptions();
+		}));
 	}
 
 	private _recomputeOptions(): void {
@@ -146,12 +153,18 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 			pixelRatio: PixelRatio.getInstance(getWindowById(this._targetWindowId, true).window).value,
 			// eslint-disable-next-line local/code-no-any-casts, @typescript-eslint/no-explicit-any
 			editContextSupported: typeof (globalThis as any).EditContext === 'function',
-			accessibilitySupport: (
-				this._accessibilityService.isScreenReaderOptimized()
-					? AccessibilitySupport.Enabled
-					: this._accessibilityService.getAccessibilitySupport()
-			)
+			accessibilitySupport: this._readAccessibilitySupport()
 		};
+	}
+
+	private _readAccessibilitySupport(): AccessibilitySupport {
+		if (this._accessibilityService.isScreenReaderOptimized()) {
+			return AccessibilitySupport.Enabled;
+		}
+		// A screen reader can be detected while `editor.accessibilitySupport` is `off`.
+		// Report it as disabled so editors that leave the option on `auto` honor that setting.
+		const platformSupport = this._accessibilityService.getAccessibilitySupport();
+		return platformSupport === AccessibilitySupport.Enabled ? AccessibilitySupport.Disabled : platformSupport;
 	}
 
 	protected _readFontInfo(bareFontInfo: BareFontInfo): FontInfo {
