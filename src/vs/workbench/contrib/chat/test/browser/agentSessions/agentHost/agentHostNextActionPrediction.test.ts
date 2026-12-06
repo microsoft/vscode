@@ -353,7 +353,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(host.presence.at(-1)?.[0]?.draft, 'my unsent text');
 		}));
 
-		test('an answer from the suggestion is reported applied before it completes the request', () => {
+		test('an answer from the suggestion is reported accepted, then applied, before it completes the request', () => {
 			const { resource, connection, reports, suggestions, push, fire } = setup();
 			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
 			const submission = { session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', host: 'chatView', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, owner: NAP_OWNER, acceptedChars: 0 } } as const;
@@ -362,7 +362,7 @@ suite('AgentHostNextActionPrediction', () => {
 			suggestions.submit.fire({ ...submission, requestId: 'unrelated' });
 			suggestions.submit.fire({ ...submission, kind: 'planDecision' });
 			suggestions.submit.fire(submission);
-			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }]);
+			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'accepted' }, { suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }]);
 		});
 
 		test('a send from an input the reply was taken into carries its take, whatever it says; one before any take carries none', () => {

@@ -250,6 +250,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (s.kind === 'answer' || s.kind === 'planDecision') {
 				if (reply?.answers && reply.answers.requestId === s.requestId && (reply.answers.request === 'exit_plan_mode') === (s.kind === 'planDecision')) {
 					// Before the answer completes the request (`chat/inputCompleted`), so the host links the two.
+					this._report(entry, { suggestionId: reply.id, action: 'accepted' });
 					this._report(entry, { suggestionId: reply.id, action: 'applied', requestId: reply.answers.requestId }, true);
 				}
 				return;
