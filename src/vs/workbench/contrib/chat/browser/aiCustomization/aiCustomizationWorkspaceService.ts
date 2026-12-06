@@ -15,6 +15,7 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { PromptsType } from '../../common/promptSyntax/promptTypes.js';
 import { isAgentHostSessionResource } from '../../common/chatSessionsService.js';
 import { IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
+import { IActiveChatSessionService } from '../../common/activeChatSessionService.js';
 import {
 	GENERATE_AGENT_COMMAND_ID,
 	GENERATE_HOOK_COMMAND_ID,
@@ -36,6 +37,7 @@ export class AICustomizationWorkspaceService implements IAICustomizationWorkspac
 		@ICommandService private readonly commandService: ICommandService,
 		@IPromptsService private readonly promptsService: IPromptsService,
 		@IAgentHostCustomizationService private readonly agentHostCustomizationService: IAgentHostCustomizationService,
+		@IActiveChatSessionService activeChatSessionService: IActiveChatSessionService,
 	) {
 		const workspaceFolders = observableFromEventOpts(
 			{ owner: this },
@@ -44,7 +46,7 @@ export class AICustomizationWorkspaceService implements IAICustomizationWorkspac
 		);
 		const customizationChanges = observableSignalFromEvent(this, this.agentHostCustomizationService.onDidChangeCustomizations);
 		this.activeProjectRoot = derived(this, reader => {
-			const resource = this.activeSessionResource.read(reader);
+			const resource = this.activeSessionResource.read(reader) ?? activeChatSessionService.activeContext.read(reader)?.sessionResource;
 			if (resource && isAgentHostSessionResource(resource)) {
 				customizationChanges.read(reader);
 				return this.agentHostCustomizationService.getClientWorkingDirectoryUris(resource)[0];

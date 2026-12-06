@@ -47,7 +47,9 @@ import { TestFileService } from '../../../../test/common/workbenchTestServices.j
 import { SASH_GRIPPERS_HIDDEN_ATTRIBUTE, SashGrippersController } from '../../../sash/browser/sash.js';
 import { WebviewThemeDataProvider } from '../../browser/themeing.js';
 import { WebviewElement } from '../../browser/webviewElement.js';
-import { WebviewOptions } from '../../browser/webview.js';
+import { IWebviewService, WebviewOptions } from '../../browser/webview.js';
+import { WebviewUnattendedRestartParticipant } from '../../browser/webviewUnattendedRestart.js';
+import { UnattendedRestartService } from '../../../../services/lifecycle/common/unattendedRestart.js';
 import { FromWebviewMessage, ToWebviewMessage } from '../../browser/webviewMessages.js';
 import { asWebviewUri, WebviewMouseActivity, webviewMouseActivityEvent, webviewRootResourceAuthority } from '../../common/webview.js';
 
@@ -64,6 +66,25 @@ suite('WebviewElement', () => {
 			standard: standard.frame.allow.includes('fullscreen'),
 			delegated: delegated.frame.allow.includes('fullscreen'),
 		}, { standard: false, delegated: true });
+	});
+
+	test('restorable retained editors do not block unattended restarts but other retained webviews do', async () => {
+		const restorable = await createWebview(undefined, 'browser', true, mainWindow, undefined, { retainContextWhenHidden: true, canRestoreOnRestart: true });
+		const retained = await createWebview(undefined, 'browser', true, mainWindow, undefined, { retainContextWhenHidden: true });
+		const regular = await createWebview();
+		const webviews = new Set([restorable.webview, regular.webview]);
+		const service = new UnattendedRestartService(store.add(new NullLogService()));
+		store.add(new WebviewUnattendedRestartParticipant(service, upcastPartial<IWebviewService>({ webviews })));
+		const results = [await service.canRestartUnattended()];
+		webviews.add(retained.webview);
+		results.push(await service.canRestartUnattended());
+		webviews.delete(retained.webview);
+		results.push(await service.canRestartUnattended());
+		assert.deepStrictEqual(results, [
+			{ blockers: [] },
+			{ blockers: ['webview.retainedContext'] },
+			{ blockers: [] },
+		]);
 	});
 
 	async function createWebview(extensionId?: string, platform = 'browser', connect = true, targetWindow = mainWindow, hashParentOrigin?: (parentOrigin: string, defaultHash: () => Promise<string>) => Promise<string>, options: WebviewOptions = {}) {
@@ -213,6 +234,35 @@ suite('WebviewElement', () => {
 			parent: true,
 			sandbox: ['allow-scripts', 'allow-same-origin', 'allow-forms', 'allow-pointer-lock', 'allow-downloads'],
 		});
+	});
+
+	test('a remount before the previous remount attaches the iframe still attaches it to its container', async () => {
+		const { webview, frame, container, remount, activeMountListeners } = await createWebview();
+		webview.reinitializeAfterDismount();
+		await remount();
+		assert.deepStrictEqual({ parent: frame.parentElement === container, listeners: activeMountListeners() }, { parent: true, listeners: 4 });
+	});
+
+	test('hands focus from the mount container to the ready webview only in the foreground', async () => {
+		const { webview, container, frame, createReadyEvent } = await createWebview(undefined, 'browser', false);
+		webview.focus();
+		const heldFocus = document.activeElement === container;
+		// Browser tests run in a focused page; the Electron runner can have a background window.
+		const expectedFocus = document.hasFocus() ? frame : container;
+		mainWindow.dispatchEvent(new MessageEvent('message', createReadyEvent()));
+		assert.deepStrictEqual({ heldFocus, keptWindowFocus: document.activeElement === expectedFocus }, { heldFocus: true, keptWindowFocus: true });
+	});
+
+	test('a webview becoming ready does not take focus back from a newer input', async () => {
+		const { webview, container, createReadyEvent } = await createWebview(undefined, 'browser', false);
+		const input = append(document.body, $<HTMLInputElement>('input'));
+		store.add(toDisposable(() => input.remove()));
+
+		webview.focus();
+		const heldFocus = document.activeElement === container;
+		input.focus();
+		mainWindow.dispatchEvent(new MessageEvent('message', createReadyEvent()));
+		assert.deepStrictEqual([heldFocus, document.activeElement === input], [true, true]);
 	});
 
 	test('repeated remounts replace their DOM listeners and disposal releases them', async () => {

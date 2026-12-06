@@ -27,6 +27,11 @@ import { IContextKeyService } from '../../../../../platform/contextkey/common/co
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IConfirmation, IConfirmationResult, IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { AgentHostOpenOnWebAndMobileSettingId } from '../../../../../platform/agentHost/common/agentService.js';
+import { cloudSandboxTaskResource, cloudSandboxTaskWebUrl } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { OPEN_SESSION_ON_WEB_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/openOn/sessionOpenOn.contribution.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
@@ -45,7 +50,8 @@ import { ChatInteractivity, IChat, ISession, SessionStatus } from '../../../../.
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import type { SessionView } from '../../../../../workbench/contrib/sessions/browser/parts/sessionView.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
-import { SessionsGrouping, SessionsList, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { SessionsList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionsArchiveActionsContribution } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import { SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
 import { SessionsViewGroupingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
@@ -55,8 +61,8 @@ import { ISessionChatMoveTarget, ISessionsManagementService } from '../../../../
 import { SessionMoveRefusedError } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { MOVE_CHAT_TO_SESSION_ACTION_ID, MOVE_SESSION_INTO_SESSION_ACTION_ID, PROMOTE_CHAT_TO_SESSION_ACTION_ID } from '../../browser/sessionsActions.js';
 import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { NEW_SESSION_GROUP_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import '../../../chatWindow/browser/openChatInWindow.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../../chatWindow/common/chatWindows.js';
 import { testGridPanes, stubSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import '../../browser/views/sessionsViewActions.js';
 
@@ -149,6 +155,13 @@ suite('Sessions list context menus', () => {
 				return {
 					onDidChange: Event.None,
 					getActions: () => {
+						// The sessions header's New menu, which empty space offers
+						if (id === Menus.SidebarSessionsNew) {
+							return [
+								['1_new', [new MenuItemAction({ id: NEW_SESSION_ACTION_ID, title: 'New Session' }, undefined, undefined, undefined, undefined, contextKeyService, commandService)]],
+								['3_group', [new MenuItemAction({ id: NEW_SESSION_GROUP_COMMAND_ID, title: 'New Group...' }, undefined, undefined, undefined, undefined, contextKeyService, commandService)]],
+							];
+						}
 						const actions = includeExtensionAction ? [...testMenuActions, extensionAction] : testMenuActions;
 						return isItemMenu && actions.length ? [['navigation', actions]] : [];
 					},
@@ -184,7 +197,7 @@ suite('Sessions list context menus', () => {
 		dispatchContextMenu(listRows);
 
 		assert.deepStrictEqual(snapshotActions(contextMenuService.delegate!.getActions()), {
-			ids: ['sessions.createGroup'],
+			ids: [NEW_SESSION_ACTION_ID, 'vs.actions.separator', 'sessions.createGroup'],
 			disposableIds: [],
 		});
 	});
@@ -531,7 +544,6 @@ suite('Sessions list context menus', () => {
 		const harness = createListHarness(disposables, [session]);
 		const { instantiationService, store } = harness;
 		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
-		await configurationService.setUserConfiguration(CHAT_WINDOWS_ENABLED_SETTING, true);
 		const contextKeyService = store.add(new ContextKeyService(configurationService));
 		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 		IsSessionsWindowContext.bindTo(contextKeyService).set(true);
@@ -562,6 +574,55 @@ suite('Sessions list context menus', () => {
 				{ commandId: isWeb ? 'sessions.openInVSCode' : 'agents.openSessionInVSCode', args: [chatContext] },
 				{ commandId: isWeb ? 'sessions.openInVSCode' : 'agents.openSessionInVSCode', args: [chatContext] },
 			],
+		});
+	});
+
+	test('Open on offers the web and GitHub Mobile for a session with a web page, and opens it on vscode.dev', async () => {
+		const session: ISession = { ...createTestSession('Cloud').session, resource: cloudSandboxTaskResource('task-1'), webUrl: constObservable(cloudSandboxTaskWebUrl('task-1')) };
+		const harness = createListHarness(disposables, [session]);
+		const { instantiationService, store } = harness;
+		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+		await configurationService.setUserConfiguration(AgentHostOpenOnWebAndMobileSettingId, true);
+		const contextKeyService = store.add(new ContextKeyService(configurationService));
+		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+		IsSessionsWindowContext.bindTo(contextKeyService).set(true);
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		const menuService = store.add(instantiationService.createInstance(MenuService));
+		instantiationService.stub(IMenuService, menuService);
+		store.add(instantiationService.createInstance(SessionsArchiveActionsContribution));
+		const opened: string[] = [];
+		instantiationService.stub(IOpenerService, { open: async (resource: URI | string) => { opened.push(resource.toString()); return true; } });
+		instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: 'stable' }));
+		const contextMenuService = new TestContextMenuService();
+		instantiationService.stub(IContextMenuService, contextMenuService);
+		const container = harness.createContainer(400, 500);
+		const list = store.add(instantiationService.createInstance(SessionsList, container, {
+			grouping: () => SessionsGrouping.Workspace,
+			sorting: () => SessionsSorting.Created,
+			onSessionOpen: () => { },
+		}));
+		list.layout(500, 400);
+		await timeout(0);
+		const row = container.querySelector<HTMLElement>('.session-item');
+		assert.ok(row);
+
+		dispatchContextMenu(row);
+		const actions = contextMenuService.delegate!.getActions();
+		const openOn = actions.find((action): action is SubmenuAction => action instanceof SubmenuAction && action.label === 'Continue on');
+		contextMenuService.delegate!.onHide?.(false);
+		await instantiationService.invokeFunction(CommandsRegistry.getCommand(OPEN_SESSION_ON_WEB_COMMAND_ID)!.handler, [session]);
+
+		assert.deepStrictEqual({
+			navigation: actions.slice(0, actions.findIndex(action => action instanceof Separator)).map(action => action.label),
+			openOn: openOn?.actions.map(action => action.label),
+			multiSelection: menuService.getMenuActions(Menus.SessionOpenOn, contextKeyService.createOverlay([['sessionItem.isMultiSelection', true]]))
+				.flatMap(([, actions]) => actions.map(action => ({ label: action.label, enabled: action.enabled }))),
+			opened,
+		}, {
+			navigation: ['Open in', 'Continue on', 'Open Customizations'],
+			openOn: isWeb ? ['Mobile'] : ['Web', 'Mobile'],
+			multiSelection: [...isWeb ? [] : [{ label: 'Web', enabled: false }], { label: 'Mobile', enabled: false }],
+			opened: ['https://vscode.dev/agents/cloud/task-1'],
 		});
 	});
 
@@ -735,7 +796,7 @@ suite('Sessions list context menus', () => {
 		dispatchContextMenu(groupHeader);
 
 		assert.deepStrictEqual(snapshotActions(contextMenuService.delegate!.getActions()), {
-			ids: ['sessions.createSubgroup', 'vs.actions.separator', 'sessions.changeGroupIcon', 'sessions.changeGroupColor', 'sessions.renameGroupAction', 'sessions.deleteGroupAction'],
+			ids: ['sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'sessions.changeGroupIcon', 'sessions.changeGroupColor', 'sessions.renameGroupAction', 'sessions.deleteGroupAction'],
 			disposableIds: [],
 		});
 	});
@@ -811,7 +872,7 @@ suite('Sessions list context menus', () => {
 			moveToGroup: { label: moveToGroup?.label, targets: moveToGroup?.actions.map(action => action.label) },
 			created: harness.createdGroups,
 		}, {
-			groupMenu: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.createSubgroup', 'vs.actions.separator', 'sessions.changeGroupIcon', 'sessions.changeGroupColor', 'sessions.renameGroupAction', 'sessions.deleteGroupAction'],
+			groupMenu: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'sessions.changeGroupIcon', 'sessions.changeGroupColor', 'sessions.renameGroupAction', 'sessions.deleteGroupAction'],
 			moveToGroup: { label: 'Move to Group', targets: ['Release work', 'Release work › Hotfixes › Urgent', 'Triage'] },
 			created: [
 				{ name: 'New Group', sessionIds: [], parentId: hotfixes.id },
@@ -1052,8 +1113,8 @@ suite('Sessions list context menus', () => {
 				grouped,
 				actions: {
 					ids: grouped
-						? ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.createSubgroup', 'vs.actions.separator', 'sessions.changeGroupIcon', 'sessions.changeGroupColor', 'sessions.renameGroupAction', 'sessions.deleteGroupAction']
-						: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.moveSectionToGroup', 'sessions.moveSectionToGroup.target', 'sessions.moveSectionToGroup.group', 'sessions.createGroup', 'vs.actions.separator', 'sessions.changeGroupIcon', 'sessions.changeGroupColor'],
+						? ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'sessions.changeGroupIcon', 'sessions.changeGroupColor', 'sessions.renameGroupAction', 'sessions.deleteGroupAction']
+						: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.moveSectionToGroup', 'sessions.moveSectionToGroup.target', 'sessions.moveSectionToGroup.group', 'sessions.createGroup', 'vs.actions.separator', 'sessions.changeGroupIcon', 'sessions.changeGroupColor'],
 					disposableIds: [],
 				},
 				readSessions: ['Visible', 'Filtered'],

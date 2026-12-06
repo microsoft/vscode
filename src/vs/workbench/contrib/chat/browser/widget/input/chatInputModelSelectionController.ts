@@ -245,13 +245,6 @@ export class ChatInputModelSelectionController extends Disposable {
 		}
 	}
 
-	/** Takes the default and forgets the preference it overrides, which would otherwise come back. */
-	resetToDefault(sessionType = this._runtime.getCurrentSessionType()): void {
-		this._clearPendingProgrammaticSelection();
-		this._remember(undefined);
-		this.selectDefault(sessionType);
-	}
-
 	ensureCurrentModelSupported(): void {
 		const currentModel = this._currentModel.get();
 		const sessionType = this._runtime.getCurrentSessionType();
@@ -263,7 +256,13 @@ export class ChatInputModelSelectionController extends Disposable {
 			willReset,
 		}, willReset ? 'info' : 'debug');
 		if (willReset) {
-			this.selectDefault(sessionType);
+			const equivalent = this._equivalentModel(currentModel, models);
+			if (equivalent) {
+				// The same model as this pool publishes it, so whoever chose it still has.
+				this._applyModel(equivalent, this._selectionReason);
+			} else {
+				this.selectDefault(sessionType);
+			}
 		}
 	}
 
@@ -282,10 +281,15 @@ export class ChatInputModelSelectionController extends Disposable {
 		if (!defaultModel) {
 			return;
 		}
+		// `chat.defaultModel` claims new conversations only. On a conversation with history, a default
+		// shown in place of the model the conversation is meant to run on stands in for it, so that
+		// model is reclaimed. A model the default had already replaced is not.
+		const replaced = this._currentModel.get();
+		const standsIn = !this._runtime.isEmpty() && !!replaced && this._intendedModel?.modelId === replaced.identifier;
 		// A pending request keeps its reason: this default is only standing in until its model lands.
 		const reason = this.hasPendingProgrammaticSelection()
 			? this._selectionReason
-			: (configuredModel ? ModelSelectionReason.ConfiguredDefault : ModelSelectionReason.FirstAvailable);
+			: (configuredModel && !standsIn ? ModelSelectionReason.ConfiguredDefault : ModelSelectionReason.FirstAvailable);
 		this._applyModel(defaultModel, reason);
 	}
 
@@ -342,7 +346,7 @@ export class ChatInputModelSelectionController extends Disposable {
 			return;
 		}
 		const reconciledCurrentModel = this._currentModel.get();
-		const declaredDefault = this._runtime.getDeclaredDefaultModel(models);
+		const declaredDefault = this._declaredDefaultModel(models);
 		if (this._runtime.isEmpty()
 			&& this._selectionReason === ModelSelectionReason.FirstAvailable
 			&& declaredDefault
@@ -505,9 +509,30 @@ export class ChatInputModelSelectionController extends Disposable {
 	 * on offer — but never a billable stand-in for a model the conversation is still awaiting.
 	 */
 	private _defaultModel(models: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelChatMetadataAndIdentifier | undefined {
-		return this._runtime.getDeclaredDefaultModel(models)
+		return this._declaredDefaultModel(models)
 			?? models.find(model => !isByokModel(model.metadata))
 			?? (this.isAwaitingRememberedModel() ? undefined : models[0]);
+	}
+
+	/**
+	 * The default the pool declares. A session type's own pool can declare none, so it takes the
+	 * default regular chat declares, as the pool publishes it, rather than whichever model sorts first.
+	 */
+	private _declaredDefaultModel(models: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelChatMetadataAndIdentifier | undefined {
+		const declaredDefault = this._runtime.getDeclaredDefaultModel(models);
+		if (declaredDefault || !models.some(model => model.metadata.targetChatSessionType)) {
+			return declaredDefault;
+		}
+		const generalModels = this._runtime.getAllModels().filter(model => !model.metadata.targetChatSessionType);
+		return findBestMatchingModel(this._runtime.getDeclaredDefaultModel(generalModels), models);
+	}
+
+	/** `model` as another identifier in `models` publishes it, when this surface can run it. */
+	private _equivalentModel(
+		model: ILanguageModelChatMetadataAndIdentifier | undefined,
+		models: readonly ILanguageModelChatMetadataAndIdentifier[],
+	): ILanguageModelChatMetadataAndIdentifier | undefined {
+		return findBestMatchingModel(model, models.filter(candidate => candidate.identifier !== model?.identifier && this._runtime.isModelSupportedHere(candidate)));
 	}
 
 	/** The models selectable for the bound session right now. */

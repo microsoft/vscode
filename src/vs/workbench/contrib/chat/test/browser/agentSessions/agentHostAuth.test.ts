@@ -11,7 +11,8 @@ import { Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { isObject } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { type ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { ModelSourceStatus, type ModelSource, type ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { MODEL_ROUTER_MODEL_SOURCE_FORMAT } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { AuthenticateTargetKind, type McpServerAuthenticateTarget } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { AuthRequiredReason } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -19,6 +20,8 @@ import { AgentHostMcpOAuthMetadataService, IAgentHostMcpOAuthMetadataService } f
 import { readAgentEntitlementHint } from '../../../../../../platform/agentHost/common/meta/agentEntitlementHintMeta.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import type { IDefaultAccount } from '../../../../../../base/common/defaultAccount.js';
+import { gitHubCopilotResource, gitHubRepoResource } from '../../../../../../platform/agentHost/common/githubEndpoints.js';
+import { deriveGitHubEndpoints } from '../../../../../../platform/github/common/githubEndpoints.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -2384,6 +2387,27 @@ suite('modelRequiresAgentAuthentication', () => {
 			noProtectedResource: false,
 		});
 	});
+
+	test('bypasses it for a registered model source\'s model, but not for a registered model router or a model of the agent\'s own source', () => {
+		const sources: ModelSource[] = [
+			{ id: 'registered', provider: 'copilotcli', displayName: 'Mine', registration: { format: 'example.test/source@1', definition: {} }, state: { kind: ModelSourceStatus.Ready } },
+			// A model router routes to the agent's own models, with a decision the agent's account makes.
+			{ id: 'router', provider: 'copilotcli', displayName: 'Daily', registration: { format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: {} }, state: { kind: ModelSourceStatus.Ready } },
+			// The agent's own sources have no registration.
+			{ id: 'built-in', provider: 'copilotcli', displayName: 'Copilot', state: { kind: ModelSourceStatus.Ready } },
+		];
+		const withSources = { ...agent, provider: 'copilotcli', models: [{ id: 'mine', modelSourceId: 'registered' }, { id: 'routed', modelSourceId: 'router' }, { id: 'own', modelSourceId: 'built-in' }] } as AgentInfo;
+		// A host whose only registered source is a router, and whose sign-in is optional.
+		const onlyRouter = { ...withSources, models: [{ id: 'routed', modelSourceId: 'router' }, { id: 'own', modelSourceId: 'built-in' }], protectedResources: [{ ...requiredResource, required: false }] } as AgentInfo;
+
+		assert.deepStrictEqual({
+			registered: modelRequiresAgentAuthentication(withSources, { id: 'mine' }, sources),
+			router: modelRequiresAgentAuthentication(withSources, { id: 'routed' }, sources),
+			builtIn: modelRequiresAgentAuthentication(withSources, { id: 'own' }, sources),
+			// Listing a router does not make a host's optional sign-in required.
+			onlyRouterNoSelection: modelRequiresAgentAuthentication(onlyRouter, undefined, sources),
+		}, { registered: false, router: true, builtIn: true, onlyRouterNoSelection: false });
+	});
 });
 
 suite('authenticateProtectedResources', () => {
@@ -3376,6 +3400,65 @@ suite('authenticateProtectedResources', () => {
 		});
 	});
 
+	for (const forwardedRemoved of [true, false]) {
+		test(`a window on Microsoft forwards the remaining GitHub account when another is removed (removed account forwarded: ${forwardedRemoved})`, async () => {
+			const copilot = { ...gitHubCopilotResource(deriveGitHubEndpoints(undefined)), required: false };
+			const scopes = copilot.scopes_supported!;
+			const accountA: AuthenticationSession = { id: 'a', scopes, accessToken: 'a-token', account: { id: 'account-a', label: 'A' } };
+			const accountB: AuthenticationSession = { id: 'b', scopes, accessToken: 'b-token', account: { id: 'account-b', label: 'B' } };
+			const authService = createMockAuthService({
+				getOrActivateProviderIdForServer: () => Promise.resolve('github'),
+				getSessions: () => Promise.resolve([accountB]),
+			});
+			const instantiationService = createAuthInstantiationService(disposables, authService);
+			instantiationService.stub(IDefaultAccountService, new class extends mock<IDefaultAccountService>() {
+				override readonly currentDefaultAccount: IDefaultAccount = { sessionId: 'microsoft-session', accountName: 'M', enterprise: false, authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false } };
+			}());
+			const cache = new AgentHostAuthTokenCache();
+			if (forwardedRemoved) {
+				await cache.authenticate(copilot.resource, scopes, accountA.accessToken, async () => { }, accountA.account.id, undefined, undefined, { sessionId: accountA.id, accountId: accountA.account.id });
+			}
+			const tokens: string[] = [];
+			await instantiationService.invokeFunction(revokeAuthenticationForRemovedSessions, [{ protectedResources: [copilot] }] as unknown as readonly AgentInfo[], 'github', [{ id: accountA.id, scopes }], {
+				logPrefix: '[Test]', authTokenCache: cache, authenticate: async request => { tokens.push(request.token); },
+			});
+			assert.deepStrictEqual(tokens, [accountB.accessToken]);
+		});
+	}
+
+	test('a window on Microsoft sends no GitHub Copilot credential on the connect path', async () => {
+		const copilot = { ...gitHubCopilotResource(deriveGitHubEndpoints(undefined)), required: false };
+		const repo = gitHubRepoResource(deriveGitHubEndpoints(undefined));
+		const session = (id: string, scopes: string[]): AuthenticationSession => ({ id, scopes, accessToken: `${id}-token`, account: { id: 'account', label: 'Account' } });
+		const defaultAccount = (provider: string, sessionId: string): IDefaultAccount => ({ sessionId, accountName: 'Account', enterprise: false, authenticationProvider: { id: provider, name: provider, enterprise: false } });
+		const forwardedFor = async (account: IDefaultAccount, sessions: AuthenticationSession[]) => {
+			const authService = createMockAuthService({
+				getOrActivateProviderIdForServer: () => Promise.resolve('github'),
+				getSessions: (_provider, requested) => Promise.resolve(requested ? sessions.filter(s => requested.every(scope => s.scopes.includes(scope))) : sessions),
+			});
+			const instantiationService = createAuthInstantiationService(disposables, authService);
+			instantiationService.stub(IDefaultAccountService, new class extends mock<IDefaultAccountService>() {
+				override readonly currentDefaultAccount = account;
+			}());
+			const resources: string[] = [];
+			await instantiationService.invokeFunction(authenticateProtectedResources, [{ protectedResources: [copilot, repo] }] as unknown as readonly AgentInfo[], {
+				logPrefix: '[Test]', authTokenCache: new AgentHostAuthTokenCache(), authenticate: async request => { resources.push(request.resource); },
+			});
+			return resources;
+		};
+		const wide = session('wide', ['read:user', 'user:email', 'repo']);
+		const narrow = session('narrow', ['read:user', 'user:email']);
+		assert.deepStrictEqual({
+			onMicrosoft: await forwardedFor(defaultAccount('microsoft', 'microsoft-session'), [wide]),
+			onGitHubWithRepo: await forwardedFor(defaultAccount('github', wide.id), [wide]),
+			onGitHubWithoutRepo: await forwardedFor(defaultAccount('github', narrow.id), [narrow]),
+		}, {
+			onMicrosoft: [],
+			onGitHubWithRepo: [copilot.resource, repo.resource],
+			onGitHubWithoutRepo: [copilot.resource],
+		});
+	});
+
 	test('forwards the surviving token instead of revoking when another account remains', async () => {
 		let sharedHostToken: string | undefined = 'removed-account-token';
 		const authService = createMockAuthService({
@@ -3527,9 +3610,8 @@ suite('resolveAuthenticationInteractively', () => {
 			logPrefix: '[Test]', isCurrent: () => true,
 			authenticate: async request => { forwarded.push(request.resource); },
 		};
-		await interactive.request(protectedResource, options);
-		await interactive.request(protectedResource, options);
-		assert.deepStrictEqual({ prompts: commands.calls.length, forwarded }, { prompts: 2, forwarded: [] });
+		const outcomes = [await interactive.request(protectedResource, options), await interactive.request(protectedResource, options)];
+		assert.deepStrictEqual({ prompts: commands.calls.length, forwarded, outcomes }, { prompts: 2, forwarded: [], outcomes: ['dismissed', 'dismissed'] });
 	});
 
 	test('explicit recovery cannot forward credentials after its connection becomes stale', async () => {

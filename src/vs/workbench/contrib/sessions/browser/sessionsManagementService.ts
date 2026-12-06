@@ -157,6 +157,11 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	private readonly _slots = new Set<NewSessionDraftSlot>([this._defaultSlot]);
 	/** Owners of drafts and of accepted requests, by session id. */
 	private readonly _ownership = new Map<string, INewSessionOwnership>();
+	/**
+	 * The drafts whose first request is prepared in the foreground, by session id, and whether their slot let go of them
+	 * meanwhile ({@link _releasePreparingDraft}).
+	 */
+	private readonly _preparingNewSessionRequests = new Map<string, { released: boolean }>();
 
 	private readonly _onDidAcceptNewSessionRequest = this._register(new Emitter<INewSessionRequestAcceptedEvent>());
 	readonly onDidAcceptNewSessionRequest: Event<INewSessionRequestAcceptedEvent> = this._onDidAcceptNewSessionRequest.event;
@@ -333,7 +338,16 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	 * Copilot CLI adoption). Falls back to `resource` when no provider claims it,
 	 * so an unresolvable session still opens the way it does today.
 	 */
-	async resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason): Promise<URI> {
+	async resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason | 'automationHistory'): Promise<URI> {
+		if (reason === 'automationHistory') {
+			for (const provider of this.sessionsProvidersService.getProviders({ includeSessionBackends: true })) {
+				const resolved = await provider.resolveAutomationHistoryResource?.(resource);
+				if (resolved) {
+					return resolved;
+				}
+			}
+			return this.getSession(resource) ? resource : this.resolveSessionResource(resource, 'open');
+		}
 		for (const provider of this.sessionsProvidersService.getProviders({ includeSessionBackends: true })) {
 			if (!provider.resolveSessionResource) {
 				continue;
@@ -442,10 +456,21 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		if (unlistedSession) {
 			return unlistedSession;
 		}
-		return this._getAllSessions().find(s =>
-			this.uriIdentityService.extUri.isEqual(s.resource, resource)
-			|| s.previousIdentities?.some(previous => this.uriIdentityService.extUri.isEqual(previous.resource, resource))
-		);
+		for (const provider of this.sessionsProvidersService.getProviders({ includeSessionBackends: true })) {
+			const session = provider.getSession(resource);
+			if (session) {
+				return session;
+			}
+		}
+		// Providers match resources exactly. Where the scheme's file system ignores path casing, also find a case variant.
+		const extUri = this.uriIdentityService.extUri;
+		if (extUri.ignorePathCasing(resource)) {
+			return this._getAllSessions().find(s =>
+				extUri.isEqual(s.resource, resource)
+				|| s.previousIdentities?.some(previous => extUri.isEqual(previous.resource, resource))
+			);
+		}
+		return undefined;
 	}
 
 	getSessionForChatResource(resource: URI): { session: ISession; chat: IChat } | undefined {
@@ -586,11 +611,36 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		if (session && session.sessionId !== current.sessionId) {
 			return;
 		}
+		const released = this._releasePreparingDraft(slot, current);
 		slot.newSession.set(undefined, undefined);
+		if (released) {
+			return;
+		}
 		this._getProvider(current)?.deleteNewSession(current.sessionId);
 		// The owner stays known while listeners handle the discard.
 		this._onDidDiscardNewSession.fire(current);
 		this._deleteOwnership(current.sessionId, 'draft', slot);
+	}
+
+	/**
+	 * Lets `slot` go of `draft` while the draft's first request is prepared in the foreground, such as when the slot gets
+	 * another draft, discards its draft or is disposed: the request owns the draft already, as a request of the slot
+	 * accepted in the background, and goes on. Only the request then deletes the draft, when it does not start it.
+	 * Returns whether the draft is such a draft.
+	 */
+	private _releasePreparingDraft(slot: NewSessionDraftSlot, draft: ISession): boolean {
+		const preparing = this._preparingNewSessionRequests.get(draft.sessionId);
+		if (!preparing) {
+			return false;
+		}
+		preparing.released = true;
+		const ownership = this._ownership.get(draft.sessionId);
+		if (ownership?.state === 'draft' && ownership.owner === slot) {
+			ownership.state = 'dispatched';
+			ownership.retry = false;
+			this._onDidAcceptNewSessionRequest.fire({ session: draft, owner: slot, background: true });
+		}
+		return true;
 	}
 
 	createNewSessionSlot(options?: ICreateNewSessionSlotOptions): INewSessionDraftSlot & IDisposable {
@@ -618,7 +668,10 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		this._slots.delete(slot);
 	}
 
-	/** Makes `session` the draft of `slot`, replacing (and deleting) the slot's previous draft. */
+	/**
+	 * Makes `session` the draft of `slot`, replacing (and deleting) the slot's previous draft, unless that draft's first
+	 * request is being prepared, which goes on ({@link _releasePreparingDraft}).
+	 */
 	private _setSlotDraft(slot: NewSessionDraftSlot, session: ISession): void {
 		const previousNewSession = slot.newSession.get();
 		this._ownership.set(session.sessionId, { owner: slot, session, state: 'draft', retry: false, removed: false });
@@ -626,7 +679,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		// dispose the one this composer just replaced. Use its own provider
 		// because switching workspace can switch providers. Done after a
 		// successful create so a throw leaves the previous one intact.
-		if (previousNewSession && previousNewSession.sessionId !== session.sessionId) {
+		if (previousNewSession && previousNewSession.sessionId !== session.sessionId && !this._releasePreparingDraft(slot, previousNewSession)) {
 			this._getProvider(previousNewSession)?.deleteNewSession(previousNewSession.sessionId);
 			// Terminal ownership must move before the replacement is published:
 			// publishing eagerly ensures a terminal for the new draft.
@@ -672,6 +725,10 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	 * callers can enforce provider-specific trust without resolving it again.
 	 */
 	private _resolveProviderForNewSession(folderUri: URI, options?: ICreateNewSessionOptions): { provider: ISessionsProvider; sessionTypeId: string; workspace: ISessionWorkspace } {
+		const defaultFolder = options?.folders ? options.folders[0] : options?.workspaceConfig?.folders[0];
+		if ((options?.folders || options?.workspaceConfig) && (!defaultFolder || !this.uriIdentityService.extUri.isEqual(defaultFolder, folderUri))) {
+			throw new Error(`The session folder ${folderUri.toString()} is not the default folder of the session's folders.`);
+		}
 		const providers = this.sessionsProvidersService.getProviders();
 		let provider: ISessionsProvider | undefined;
 		let workspace: ISessionWorkspace | undefined;
@@ -772,6 +829,9 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	 * advertised one. Throws when no capable provider/type can be resolved.
 	 */
 	private _resolveProviderForQuickChat(options?: ICreateNewSessionOptions): { provider: ISessionsProvider; sessionTypeId: string } {
+		if (options?.workspaceConfig || options?.folders) {
+			throw new Error('A quick chat has no folders: it cannot be created in a workspace or in folders.');
+		}
 		const providers = this.sessionsProvidersService.getProviders();
 		let provider: ISessionsProvider | undefined;
 
@@ -870,6 +930,8 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		return {
 			metadata: options?.metadata,
 			...(options?.createdBySession ? { createdBySession: options.createdBySession } : {}),
+			...(options?.workspaceConfig ? { workspaceConfig: options.workspaceConfig } : {}),
+			...(options?.folders ? { folders: options.folders } : {}),
 			...(options?.modelId && options.modelConfiguration ? {
 				modelId: options.modelId,
 				modelConfiguration: options.modelConfiguration,
@@ -991,11 +1053,25 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		let ownership: INewSessionOwnership | undefined;
 		let started: ISession | undefined;
 		let error: unknown;
+		// While its request is prepared, the draft stays its slot's, which shows the preparation; its slot can let go of it meanwhile.
+		const preparing = isNewSessionRequest ? { released: false } : undefined;
+		const draft = session;
+		if (preparing) {
+			this._preparingNewSessionRequests.set(draft.sessionId, preparing);
+		}
 		try {
-			requestActivity.value = provider.startNewSessionRequest?.(session.sessionId);
-			const newSessionConfig = provider.getNewSessionConfig ? await provider.getNewSessionConfig(session.sessionId) : undefined;
-			const draft = session;
-			({ provider, session } = await this._prepareNewSessionForSend(provider, session, requestActivity, true, options.query));
+			let newSessionConfig: ISendRequestSentEvent['newSessionConfig'];
+			try {
+				requestActivity.value = provider.startNewSessionRequest?.(session.sessionId);
+				newSessionConfig = provider.getNewSessionConfig ? await provider.getNewSessionConfig(session.sessionId) : undefined;
+				({ provider, session } = await this._prepareNewSessionForSend(provider, session, requestActivity, true, options.query));
+			} finally {
+				this._preparingNewSessionRequests.delete(draft.sessionId);
+				if (preparing?.released) {
+					// Accepted as its slot let go of the draft; the ownership followed the draft's replacement.
+					ownership = this._ownership.get(session.sessionId);
+				}
+			}
 			if (session !== draft) {
 				inFlightRequest.value = this.trackInFlightNewSessionRequest(session, options);
 			}
@@ -1003,8 +1079,11 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 			// The session is graduating into the list (being sent),
 			// so the provider keeps owning it — just drop the pointer, do not delete.
 			// Clearing the new session recomputes the isNewChatSession context key
-			// via the view service's active-session autorun.
-			ownership = this._acceptNewSessionRequest(draft, session, false);
+			// via the view service's active-session autorun. A request whose slot let go of
+			// its draft leaves the slot's draft alone.
+			if (!preparing?.released) {
+				ownership = this._acceptNewSessionRequest(draft, session, false);
+			}
 
 			// Foreground send: notify listeners that a send is starting. Listeners
 			// (e.g., telemetry) can use this to prewarm caches whose result is
@@ -1032,12 +1111,16 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 			this._onDidSendRequest.fire({ session: updatedSession, chat, isNewSession: true, isNewChat: true, newSessionConfig, options });
 		} catch (e) {
 			error = e;
+			if (preparing?.released) {
+				// No slot takes back a draft it let go of: like a background request, the request deletes its session.
+				provider.deleteNewSession(session.sessionId);
+			}
 			throw e;
 		} finally {
 			requestActivity.dispose();
 			inFlightRequest.dispose();
 			if (ownership) {
-				this._endNewSessionRequest(ownership, false, started, error);
+				this._endNewSessionRequest(ownership, !!preparing?.released, started, error);
 			}
 		}
 	}
@@ -1182,7 +1265,9 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 			await prepared.discard?.();
 			throw new Error(`Sessions provider '${preparedSession.providerId}' not found after preparing the new session`);
 		}
-		if (replaceCurrentDraft && draftSlot.newSession.get()?.sessionId !== originalSession.sessionId) {
+		// The request goes on for a draft its slot let go of; otherwise only while its slot still holds the draft.
+		const released = this._preparingNewSessionRequests.get(originalSession.sessionId)?.released;
+		if (replaceCurrentDraft && !released && draftSlot.newSession.get()?.sessionId !== originalSession.sessionId) {
 			if (prepared.discard) {
 				await prepared.discard();
 			} else {
@@ -1222,9 +1307,11 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	async createAndSendNewChatRequest(folderUri: URI, options: NewSessionRequestOptions, createOptions?: ICreateNewSessionOptions, token: CancellationToken = CancellationToken.None): Promise<ISession | undefined> {
 		const { provider, sessionTypeId, workspace } = this._resolveProviderForNewSession(folderUri, createOptions);
 		if (workspace.requiresWorkspaceTrust) {
-			const trustInfo = await this.workspaceTrustManagementService.getUriTrustInfo(folderUri);
-			if (!trustInfo.trusted) {
-				throw new WorkspaceNotTrustedError();
+			for (const folder of createOptions?.folders ?? createOptions?.workspaceConfig?.folders ?? [folderUri]) {
+				const trustInfo = await this.workspaceTrustManagementService.getUriTrustInfo(folder);
+				if (!trustInfo.trusted) {
+					throw new WorkspaceNotTrustedError();
+				}
 			}
 		}
 		const session = provider.createNewSession(folderUri, sessionTypeId, this._providerCreateSessionOptions(provider, sessionTypeId, createOptions));
@@ -1899,6 +1986,43 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		this._onDidRenameChat.fire(session);
 	}
 
+	async addChatFolder(session: ISession, chatUri: URI, folder: URI): Promise<void> {
+		const provider = this._getProvider(session);
+		if (!provider?.addChatFolder || !session.capabilities.get().supportsChatFolders) {
+			throw new Error(`Session ${session.sessionId} does not support adding folders to a chat.`);
+		}
+		// The chat's agent gets access to the folder, which the session's trusted folders do not vouch for
+		if (session.workspace.get()?.requiresWorkspaceTrust !== false && !(await this.workspaceTrustManagementService.getUriTrustInfo(folder)).trusted) {
+			throw new WorkspaceNotTrustedError();
+		}
+		await provider.addChatFolder(session.sessionId, chatUri, folder);
+	}
+
+	async detachSessionsFromWorkspace(workspaceFiles: readonly URI[]): Promise<void> {
+		if (workspaceFiles.length === 0) {
+			return;
+		}
+		const results = await Promise.allSettled(this.sessionsProvidersService.getProviders({ includeSessionBackends: true }).map(provider => provider.detachSessionsFromWorkspace?.(workspaceFiles)));
+		const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+		if (failures.length) {
+			throw failures.length === 1 ? failures[0].reason : new AggregateError(failures.map(failure => failure.reason), 'Detaching sessions from their workspace failed.');
+		}
+	}
+
+	async removeChatFolder(session: ISession, chatUri: URI, folder: URI): Promise<void> {
+		const provider = this._getProvider(session);
+		if (!provider?.removeChatFolder || !session.capabilities.get().supportsChatFolders) {
+			throw new Error(`Session ${session.sessionId} does not support removing folders from a chat.`);
+		}
+		const extUri = this.uriIdentityService.extUri;
+		const chat = session.chats.get().find(candidate => extUri.isEqual(candidate.resource, chatUri));
+		const defaultFolder = (chat?.workspace.get() ?? session.workspace.get())?.folders[0];
+		if (defaultFolder && (extUri.isEqual(defaultFolder.root, folder) || extUri.isEqual(defaultFolder.workingDirectory, folder))) {
+			throw new Error(`The default folder of chat ${chatUri.toString()} cannot be removed.`);
+		}
+		await provider.removeChatFolder(session.sessionId, chatUri, folder);
+	}
+
 	async renameSession(session: ISession, title: string): Promise<void> {
 		await this._getProvider(session)?.renameSession(session.sessionId, title);
 		this._onDidRenameSession.fire(session);
@@ -1953,6 +2077,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		}
 		const draft = provider.createCanvasDraft();
 		return {
+			sessionId: draft.sessionId,
 			canvases: draft.canvases,
 			open: async canvas => {
 				const instanceId = getCanvasDefinitionInstanceId(canvas);

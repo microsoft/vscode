@@ -186,6 +186,36 @@ function getCustomAgentHooks(md: MarkdownNode): CustomAgentConfig['hooks'] {
 	return hooks.length > 0 ? Object.fromEntries(hooks) : undefined;
 }
 
+const customAgentConfigFields = new Set([
+	'name',
+	'displayName',
+	'description',
+	'prompt',
+	'tools',
+	'model',
+	'reasoningEffort',
+	'skills',
+	'hooks',
+	'infer',
+	'disableModelInvocation',
+]);
+
+/** Forwards frontmatter fields that the host does not explicitly normalize. */
+function getAdditionalCustomAgentConfig(md: MarkdownNode): Record<string, unknown> {
+	if (md.header?.type !== 'map') {
+		return {};
+	}
+
+	const config: [string, unknown][] = [];
+	for (const property of md.header.properties) {
+		const key = property.key.value.replace(/-([a-z])/g, (_match, character: string) => character.toUpperCase());
+		if (!customAgentConfigFields.has(key)) {
+			config.push([key, yamlNodeToValue(property.value)]);
+		}
+	}
+	return Object.fromEntries(config);
+}
+
 /** Whether a custom agent file declares hooks in its frontmatter. */
 export function customAgentFileDeclaresHooks(content: string): boolean {
 	const md = parseFrontMatter(content);
@@ -196,18 +226,7 @@ function customAgentDescription(name: string, description?: string): string {
 	return (description ? `${name}: ${description}` : name).replace(/\s+/g, ' ').trim();
 }
 
-/**
- * Converts parsed plugin agents into the SDK's `customAgents` config.
- *
- * Each agent file is read and (when present) its YAML frontmatter is parsed:
- *  - `name` is derived from the resource URI; `displayName` retains the authored name.
- *  - `description` includes the authored name on one line so the model can discover the agent.
- *  - Extension-qualified `tools` references are translated to their SDK registration names;
- *    an empty / missing array becomes `null` so the SDK grants the agent access to all tools.
- *  - `reasoning-effort` is forwarded when it is a supported runtime value.
- *  - `prompt` is the markdown body that follows the frontmatter (or the
- *    full file content when there is no frontmatter).
- */
+/** Projects plugin agent files into SDK configs, preserving URI-based identity and the markdown prompt. */
 export async function toSdkCustomAgents(
 	agents: readonly ISdkCustomAgentResource[],
 	fileService: IFileService,
@@ -229,6 +248,7 @@ export async function toSdkCustomAgents(
 					prompt: raw,
 				});
 			} else {
+				const additionalConfig = getAdditionalCustomAgentConfig(md);
 				const displayName = md.getStringValue('name')?.trim() || agent.name;
 				const description = md.getStringValue('description');
 				const tools = md.getStringArrayValue('tools');
@@ -243,8 +263,11 @@ export async function toSdkCustomAgents(
 				const prompt = md.body ?? raw;
 				const scalarModel = md.getStringValue('model') || undefined;
 				const models = md.getStringArrayValue('model') ?? undefined;
-				const model = scalarModel ?? models?.find(model => availableModelIds?.has(model)) ?? models?.[0];
+				const model = scalarModel
+					? (!availableModelIds || availableModelIds.has(scalarModel) ? scalarModel : undefined)
+					: models?.find(model => !availableModelIds || availableModelIds.has(model));
 				configs.push({
+					...additionalConfig,
 					name: agent.sdkName ?? getSdkCustomAgentName(agent.uri),
 					displayName,
 					description: customAgentDescription(displayName, description),
@@ -313,6 +336,7 @@ export function toChildCustomizations(plugins: readonly IParsedPlugin[]): ChildC
 		for (const a of plugin.agents) { add(a.customization); }
 		for (const s of plugin.skills) { add(s.customization); }
 		for (const r of plugin.instructions) { add(r.customization); }
+		for (const prompt of plugin.prompts ?? []) { add(prompt); }
 		for (const h of plugin.hooks) { add(h.customization); }
 		for (const m of plugin.mcpServers) { add(m.customization); }
 	}

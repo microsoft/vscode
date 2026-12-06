@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { LanguageModelToolApprovalClassification, LanguageModelToolInvokedClassification, LanguageModelToolInvokedEvent } from '../../telemetry/common/languageModelToolTelemetry.js';
-import { ITelemetryService, normalizeModelRouterTelemetryId } from '../../telemetry/common/telemetry.js';
+import { ITelemetryService, normalizeModelRouterTelemetryId, TelemetryLevel } from '../../telemetry/common/telemetry.js';
 import { TelemetryTrustedValue } from '../../telemetry/common/telemetryUtils.js';
 import { hash } from '../../../base/common/hash.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
@@ -27,13 +27,16 @@ import { getAgentHostChatId, isSubagentSession, type ISessionWithDefaultChat } f
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../common/otel/agentHostOTelService.js';
 import type { ToolInvokedResult } from './agentHostToolCallTracker.js';
 import type { AutomaticTitleGenerationStrategy } from './agentHostSessionTitleController.js';
-import { multiplexProperties, type IAgentHostRestrictedTelemetry, type IAgentHostRestrictedTelemetryContext } from './agentHostRestrictedTelemetry.js';
+import { multiplexProperties, type IAgentHostRestrictedTelemetry, type IAgentHostRestrictedTelemetryContext, type TelemetryMeasurements, type TelemetryProps } from './agentHostRestrictedTelemetry.js';
 import { AgentHostClientType } from '../common/agentHostClientInfo.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, type AgentHostPrewarmSkipReason, type CodexModelProvider, type AgentHostProviderSendStage, type AgentHostTurnFailureStage, type AgentHostTurnSendStage, type IAgentHostClientTelemetryContext, type IAgentProviderTurnTelemetryContext, type ICodexAccountTelemetryContext } from '../common/agentHostTelemetry.js';
 import { isAgentHostTelemetryService } from './agentHostTelemetryService.js';
 import { toCopilotTelemetryData } from './shared/copilotSkuTelemetry.js';
 import { getCodexAccountTelemetryData, type CodexAccountTelemetryClassification } from './codex/codexAccountTelemetry.js';
 import { groupAgentHostProviderTimings, sanitizeAgentHostProviderTiming, type AgentHostProviderTimingMeasurement, type AgentHostProviderTimingMeasurements, type IAgentHostProviderTiming } from '../common/agentHostProviderTiming.js';
+import { redactMcpRoutingProxyToolName, toTelemetryToolId } from './agentHostToolTelemetryId.js';
+
+type ScopedChatTelemetry = () => Promise<IAgentHostRestrictedTelemetryContext | undefined>;
 
 /* __GDPR__
 	"copilot-chat/conversation.messageText": {
@@ -861,7 +864,7 @@ export type IAgentHostTurnHungClassification = IAgentHostEventClassification & C
 	providerSessionState?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The bounded provider session state when the hang watchdog fired.' };
 	initiatorClientConnectionState: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the client that initiated the turn was still connected when the hang watchdog fired, or unknown when the client could not be identified.' };
 	blockedOn: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The kind of outstanding user-blocking session input request, when there is one. Client tool execution is not counted, since it is delegated work rather than a prompt.' };
-	toolId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The identifier of the tool the turn appears to be stuck on. When hangReason is waitingOnUser this is the tool gated by the blocking request, which is exact; when it is runningTool this is the longest-running in-flight tool call, which is a best guess when several are running. Undefined when no tool explains the hang.' };
+	toolId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'A tool name defined by the agent host, its providers or VS Code, or a sha256: hash of any other name. Identifies the blocking tool for waitingOnUser or the longest-running tool for runningTool; undefined when no tool explains the hang.' };
 	toolSourceKind: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the stuck tool is provided by the agent host, an MCP server, or a client.' };
 	inFlightToolCallCount: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Number of tool calls that had started but not completed when the watchdog fired. When hangReason is runningTool, a value above one means toolId is a best guess among several running tools; when it is waitingOnUser, toolId comes from the blocking request and is exact regardless of this count.' };
 	quietTimeMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Time in milliseconds since the last observed turn activity.' };
@@ -892,6 +895,8 @@ export interface IAgentHostTurnHungReport extends IAgentHostTurnAttributedReport
 	blockedOn: SessionInputRequestKind | undefined;
 	toolId: string | undefined;
 	toolSourceKind: string | undefined;
+	/** Configuration source of the stuck MCP tool, used only to decide whether its name can be reported. */
+	mcpSourceKind?: McpServerSource;
 	inFlightToolCallCount: number;
 	quietTimeMs: number;
 	turnElapsedMs: number;
@@ -1195,7 +1200,7 @@ export type IAgentHostToolInvokedEvent = LanguageModelToolInvokedEvent & IAgentH
 };
 
 export type IAgentHostToolInvokedClassification = Omit<LanguageModelToolInvokedClassification, 'provider' | 'chatSessionId' | 'toolId' | 'toolSourceKind' | 'owner' | 'comment'> & IAgentHostEventClassification & IAgentHostSubagentKindClassification & {
-	toolId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The ID of the tool used; for a tool the session does not offer (toolSourceKind unknown), a SHA-256 hash of the requested name.' };
+	toolId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'A tool name defined by the agent host, its providers, VS Code or a bundled MCP server, or a sha256: hash of any other name and of every tool the session does not offer (toolSourceKind unknown).' };
 	toolSourceKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Who provides the tool: agentHost, mcp, client, or unknown (a tool the session does not offer).' };
 	provider: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The Agent Host provider that invoked the tool.' };
 	agentSessionId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The Agent Host session identifier.' };
@@ -1284,7 +1289,7 @@ export type IAgentHostToolCallDetailsClassification = IAgentHostEventClassificat
 	conversationId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The agent host session identifier, retained for compatibility.' };
 	requestId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The identifier of the current turn request.' };
 	responseType: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the turn completed successfully, was cancelled, or failed.' };
-	toolCounts: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The number of times each tool was requested during the turn.' };
+	toolCounts: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The number of times each tool was requested during the turn, keyed by a tool name the agent host, a provider or VS Code defines, or a sha256: hash of any other name.' };
 	model: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The model used for the final model call in the turn, when known.' };
 	numRequests: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of model-call rounds in the turn.' };
 	turnIndex: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The zero-based turn ordinal within the agent host session.' };
@@ -1310,6 +1315,8 @@ export interface IAgentHostToolCallDetailsReport extends IAgentHostTurnAttribute
 	responseType: AgentHostToolCallResponseType;
 	/** Count of invocations keyed by tool name, across all rounds in the turn. */
 	toolCounts: Record<string, number>;
+	/** Counted tool names whose calls came from MCP servers the runtime reports as bundled, used only to report them by name. */
+	bundledMcpToolNames?: readonly string[];
 	/** Names of the tools offered to the model for this turn. */
 	availableTools: readonly string[];
 	/** Number of model-call rounds in the turn, including the final tool-free response round (matches the extension's `toolCallRounds.length`). */
@@ -1330,6 +1337,8 @@ export interface IAgentHostToolApprovalReport extends IAgentHostTurnAttributedRe
 	turnId: string;
 	toolId: string;
 	toolSourceKind: string;
+	/** Configuration source of an MCP tool, used only to decide whether its name can be reported. */
+	mcpSourceKind?: McpServerSource;
 	confirmKind: AgentHostToolApprovalConfirmKind;
 	decisionSource?: string;
 	permissionResult?: string;
@@ -1496,7 +1505,7 @@ export type IAgentHostToolCallStalledClassification = IAgentHostEventClassificat
 	isSubagentSession: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the stalled tool call belongs to a subagent session.' };
 	blockerKind: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the tool call is waiting for confirmation or client execution.' };
 	toolCallId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The tool call identifier, matching agentHost.toolInvoked and the eventual stalled completion event.' };
-	toolId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The identifier of the stalled tool.' };
+	toolId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The stalled tool: a name defined by the agent host, its providers, VS Code or a bundled MCP server, or a sha256: hash of any other name.' };
 	toolSourceKind: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the stalled tool is provided by the agent host, an MCP server, or a client.' };
 	executorClientConnectionState: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the delegated executor client was connected when a client-execution stall was reported; unknown when the client had not been observed and omitted for other blocker kinds.' };
 	stalledTimeMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Time in milliseconds that the tool call has remained blocked.' };
@@ -1514,6 +1523,8 @@ export interface IAgentHostToolCallStalledReport extends IAgentHostTurnAttribute
 	toolCallId: string;
 	toolId: string;
 	toolSourceKind: string;
+	/** Configuration source of an MCP tool, used only to decide whether its name can be reported. */
+	mcpSourceKind?: McpServerSource;
 	executorClientConnectionState: AgentHostExecutorClientConnectionState | undefined;
 	stalledTimeMs: number;
 }
@@ -1539,7 +1550,7 @@ export type IAgentHostStalledToolCallCompletedClassification = IAgentHostEventCl
 	isSubagentSession: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the completed tool call belongs to a subagent session.' };
 	blockerKind: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the tool call had stalled waiting for confirmation or client execution.' };
 	toolCallId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The tool call identifier, matching the originating stall and agentHost.toolInvoked events.' };
-	toolId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The identifier of the completed tool.' };
+	toolId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The completed tool: a name defined by the agent host, its providers, VS Code or a bundled MCP server, or a sha256: hash of any other name.' };
 	toolSourceKind: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the completed tool is provided by the agent host, an MCP server, or a client.' };
 	executorClientConnectionState: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The delegated executor client connection state captured when the client-execution stall was reported; omitted for other blocker kinds.' };
 	result: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the stalled tool call eventually completed successfully, with an error, or through user cancellation.' };
@@ -1559,6 +1570,8 @@ export interface IAgentHostStalledToolCallCompletedReport extends IAgentHostTurn
 	toolCallId: string;
 	toolId: string;
 	toolSourceKind: string;
+	/** Configuration source of an MCP tool, used only to decide whether its name can be reported. */
+	mcpSourceKind?: McpServerSource;
 	executorClientConnectionState: AgentHostExecutorClientConnectionState | undefined;
 	result: ToolInvokedResult;
 	totalTimeMs: number;
@@ -1859,6 +1872,13 @@ export function formatModelMessageTextForTelemetry(content: string, wireReasonin
 export class AgentHostTelemetryReporter {
 
 	declare readonly _serviceBrand: undefined;
+	private _scopedChatTelemetry?: ScopedChatTelemetry;
+
+	static forScopedChat(telemetryService: ITelemetryService, resolveContext: ScopedChatTelemetry): AgentHostTelemetryReporter {
+		const reporter = new AgentHostTelemetryReporter(telemetryService);
+		reporter._scopedChatTelemetry = resolveContext;
+		return reporter;
+	}
 
 	constructor(
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
@@ -1869,6 +1889,26 @@ export class AgentHostTelemetryReporter {
 	private get _restricted(): IAgentHostRestrictedTelemetry | undefined {
 		const ts = this._telemetryService as Partial<IAgentHostRestrictedTelemetry>;
 		return typeof ts.sendEnhancedGHTelemetryEvent === 'function' ? ts as IAgentHostRestrictedTelemetry : undefined;
+	}
+
+	private async _sendRestrictedChatEvent(sender: IAgentHostRestrictedTelemetry, eventName: string, properties: TelemetryProps, measurements?: TelemetryMeasurements, internalEventName?: string): Promise<void> {
+		if (this._scopedChatTelemetry) {
+			if (this._telemetryService.telemetryLevel < TelemetryLevel.USAGE) {
+				return;
+			}
+			const context = await this._scopedChatTelemetry();
+			if (context?.restrictedTelemetryEnabled) {
+				sender.sendEnhancedGHTelemetryEventForContext(context, eventName, properties, measurements);
+			}
+			if (internalEventName && context?.isInternal) {
+				sender.sendInternalMSFTTelemetryEventForContext(context, internalEventName, properties, measurements);
+			}
+		} else {
+			sender.sendEnhancedGHTelemetryEvent(eventName, properties, measurements);
+			if (internalEventName) {
+				sender.sendInternalMSFTTelemetryEvent(internalEventName, properties, measurements);
+			}
+		}
 	}
 
 	private _copilotTelemetryContext(provider: string): IAgentHostCopilotSkuTelemetry {
@@ -2000,7 +2040,7 @@ export class AgentHostTelemetryReporter {
 		if (!restricted || !clientRequestId || tools.length === 0) {
 			return;
 		}
-		restricted.sendEnhancedGHTelemetryEvent('request.options.tools', await multiplexProperties({
+		await this._sendRestrictedChatEvent(restricted, 'request.options.tools', await multiplexProperties({
 			headerRequestId: clientRequestId,
 			...(sdkSessionId ? { sdkSessionId } : {}),
 			conversationId: AgentSession.id(session),
@@ -2038,8 +2078,7 @@ export class AgentHostTelemetryReporter {
 			messageText: content,
 		});
 		const measurements = { messageCharLen: content.length };
-		restricted.sendEnhancedGHTelemetryEvent('conversation.messageText', properties, measurements);
-		restricted.sendInternalMSFTTelemetryEvent('conversation.messageText', properties, measurements);
+		await this._sendRestrictedChatEvent(restricted, 'conversation.messageText', properties, measurements, 'conversation.messageText');
 	}
 
 	/**
@@ -2058,7 +2097,7 @@ export class AgentHostTelemetryReporter {
 	 */
 	async modelMessageText(session: string, chat: string, clientType: AgentHostClientType, content: string, turnIndex: number, clientRequestId: string | undefined, sdkSessionId?: string, reasoningText?: string): Promise<void> {
 		const restricted = this._restricted;
-		if (!restricted || restricted.isRestrictedTelemetryActive === false || (!content && !reasoningText)) {
+		if (!restricted || (!this._scopedChatTelemetry && restricted.isRestrictedTelemetryActive === false) || (!content && !reasoningText)) {
 			return;
 		}
 		await Promise.resolve();
@@ -2074,8 +2113,7 @@ export class AgentHostTelemetryReporter {
 			messageText,
 		});
 		const measurements = { messageCharLen: content.length };
-		restricted.sendEnhancedGHTelemetryEvent('conversation.messageText', properties, measurements);
-		restricted.sendInternalMSFTTelemetryEvent('conversation.messageText', properties, measurements);
+		await this._sendRestrictedChatEvent(restricted, 'conversation.messageText', properties, measurements, 'conversation.messageText');
 	}
 
 	/**
@@ -2088,7 +2126,17 @@ export class AgentHostTelemetryReporter {
 		const session = report.owner;
 		const conversationId = AgentSession.id(session);
 		const chatSessionId = getTelemetryChatSessionId(report.chat);
-		const toolCounts = JSON.stringify(report.toolCounts);
+		// `availableTools` lists the client tools the session offered, so their counted calls are client-contributed.
+		const clientToolNames = new Set(report.availableTools);
+		const bundledMcpToolNames = new Set(report.bundledMcpToolNames);
+		const countTools = (normalize: (toolName: string) => string) => {
+			const counts = new Map<string, number>();
+			for (const [toolName, count] of Object.entries(report.toolCounts)) {
+				const normalized = normalize(toolName);
+				counts.set(normalized, (counts.get(normalized) ?? 0) + count);
+			}
+			return JSON.stringify(Object.fromEntries(counts));
+		};
 		this._telemetryService.publicLog2<IAgentHostToolCallDetailsEvent, IAgentHostToolCallDetailsClassification>('toolCallDetails', {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
@@ -2099,7 +2147,9 @@ export class AgentHostTelemetryReporter {
 			conversationId,
 			requestId: report.turnId,
 			responseType: report.responseType,
-			toolCounts,
+			toolCounts: countTools(toolName => bundledMcpToolNames.has(toolName)
+				? toTelemetryToolId(toolName, 'mcp', 'builtin')
+				: toTelemetryToolId(toolName, clientToolNames.has(toolName) ? 'client' : undefined)),
 			model: report.model,
 			numRequests: report.numRequests,
 			turnIndex: report.turnIndex,
@@ -2124,8 +2174,8 @@ export class AgentHostTelemetryReporter {
 			...toCopilotTelemetryData(report.telemetryContext),
 			responseType: report.responseType,
 			...(report.model ? { model: report.model } : {}),
-			toolCounts,
-			availableTools: JSON.stringify(report.availableTools),
+			toolCounts: countTools(redactMcpRoutingProxyToolName),
+			availableTools: JSON.stringify(report.availableTools.map(redactMcpRoutingProxyToolName)),
 		});
 		const measurements = {
 			numRequests: report.numRequests,
@@ -2137,8 +2187,7 @@ export class AgentHostTelemetryReporter {
 			parallelToolCallRounds: report.parallelToolCallRounds,
 			parallelToolCallsTotal: report.parallelToolCallsTotal,
 		};
-		restricted.sendEnhancedGHTelemetryEvent('toolCallDetailsExternal', properties, measurements);
-		restricted.sendInternalMSFTTelemetryEvent('toolCallDetailsInternal', properties, measurements);
+		await this._sendRestrictedChatEvent(restricted, 'toolCallDetailsExternal', properties, measurements, 'toolCallDetailsInternal');
 	}
 
 	/** Emits the workbench-compatible tool-approval telemetry from the agent host on the standard telemetry channel. */
@@ -2153,7 +2202,7 @@ export class AgentHostTelemetryReporter {
 			isSubagentSession: isSubagentSession(session),
 			chatSessionId: agentSessionId,
 			requestId: report.turnId,
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId, report.toolSourceKind, report.mcpSourceKind),
 			toolExtensionId: undefined,
 			toolSourceKind: report.toolSourceKind,
 			confirmKind: report.confirmKind,
@@ -2170,7 +2219,7 @@ export class AgentHostTelemetryReporter {
 	}
 
 	/** Emits the extension's restricted `automode.routerDecisionRestricted` event from authoritative SDK fields. */
-	autoModeRouterDecision(report: IAgentHostAutoModeRouterDecisionReport): void {
+	async autoModeRouterDecision(report: IAgentHostAutoModeRouterDecisionReport): Promise<void> {
 		const restricted = this._restricted;
 		if (!restricted) {
 			return;
@@ -2208,7 +2257,7 @@ export class AgentHostTelemetryReporter {
 			...(categoryScores.needs_reasoning !== undefined ? { scoreNeedsReasoning: categoryScores.needs_reasoning } : {}),
 			...(categoryScores.no_reasoning !== undefined ? { scoreNoReasoning: categoryScores.no_reasoning } : {}),
 		};
-		restricted.sendEnhancedGHTelemetryEvent('automode.routerDecisionRestricted', properties, measurements);
+		await this._sendRestrictedChatEvent(restricted, 'automode.routerDecisionRestricted', properties, measurements);
 	}
 
 	/**
@@ -2223,7 +2272,7 @@ export class AgentHostTelemetryReporter {
 	 *
 	 * @param report The invoked skill's metadata (from the SDK `skill.invoked` payload).
 	 */
-	skillContentRead(report: IAgentHostSkillContentReadReport): void {
+	async skillContentRead(report: IAgentHostSkillContentReadReport): Promise<void> {
 		const restricted = this._restricted;
 		if (!restricted || !report.name) {
 			return;
@@ -2250,8 +2299,7 @@ export class AgentHostTelemetryReporter {
 			skillStorage,
 			skillContentHash: contentHash,
 		});
-		restricted.sendEnhancedGHTelemetryEvent('skillContentRead', plaintextProps);
-		restricted.sendInternalMSFTTelemetryEvent('skillContentRead', plaintextProps);
+		await this._sendRestrictedChatEvent(restricted, 'skillContentRead', plaintextProps, undefined, 'skillContentRead');
 	}
 
 	/**
@@ -2512,7 +2560,7 @@ export class AgentHostTelemetryReporter {
 			} : {}),
 			initiatorClientConnectionState: report.initiatorClientConnectionState,
 			blockedOn: report.blockedOn,
-			toolId: report.toolId,
+			toolId: report.toolId === undefined ? undefined : toTelemetryToolId(report.toolId, report.toolSourceKind, report.mcpSourceKind),
 			toolSourceKind: report.toolSourceKind,
 			inFlightToolCallCount: report.inFlightToolCallCount,
 			quietTimeMs: report.quietTimeMs,
@@ -2608,12 +2656,13 @@ export class AgentHostTelemetryReporter {
 		// by their chat-channel URI, so normalize it back to the session URI.
 		const session = report.owner;
 		const isSubagent = report.subagentKind !== undefined || isSubagentSession(session);
+		const toolId = toTelemetryToolId(report.toolId, report.toolSourceKind, report.mcpSourceKind);
 		this._telemetryService.publicLog2<IAgentHostLanguageModelToolInvokedEvent, IAgentHostLanguageModelToolInvokedClassification>('languageModelToolInvoked', {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
 			result: report.result,
 			chatSessionId: session,
-			toolId: report.toolId,
+			toolId,
 			toolExtensionId: undefined,
 			toolSourceKind: report.toolSourceKind,
 			...(report.mcpSourceKind ? { mcpSourceKind: report.mcpSourceKind } : {}),
@@ -2632,7 +2681,7 @@ export class AgentHostTelemetryReporter {
 			chatSessionId: getTelemetryChatSessionId(report.session),
 			isSubagentSession: isSubagent,
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),
-			toolId: report.toolId,
+			toolId,
 			toolExtensionId: undefined,
 			toolSourceKind: report.toolSourceKind,
 			...(report.mcpSourceKind ? { mcpSourceKind: report.mcpSourceKind } : {}),
@@ -2680,7 +2729,7 @@ export class AgentHostTelemetryReporter {
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),
 			blockerKind: report.blockerKind,
 			toolCallId: report.toolCallId,
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId, report.toolSourceKind, report.mcpSourceKind),
 			toolSourceKind: report.toolSourceKind,
 			executorClientConnectionState: report.executorClientConnectionState,
 			stalledTimeMs: report.stalledTimeMs,
@@ -2699,7 +2748,7 @@ export class AgentHostTelemetryReporter {
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),
 			blockerKind: report.blockerKind,
 			toolCallId: report.toolCallId,
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId, report.toolSourceKind, report.mcpSourceKind),
 			toolSourceKind: report.toolSourceKind,
 			executorClientConnectionState: report.executorClientConnectionState,
 			result: report.result,

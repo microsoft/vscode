@@ -23,6 +23,7 @@ import { readAgentPluginManifest } from '../../../../../platform/agentPlugins/co
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
+import { isGitObjectId } from '../../../../../platform/git/common/gitObjectId.js';
 import { toRepositoryRef } from '../../../../../platform/github/common/client/routing.js';
 import { GitHubRequestError } from '../../../../../platform/github/common/githubTypes.js';
 import { RequestError, RequestPriority } from '../../../../../platform/github/common/types.js';
@@ -398,6 +399,11 @@ const trustedMarketplacesMemento = observableMemento<readonly string[]>({
 		return Array.isArray(parsed) ? parsed : [];
 	},
 });
+
+function getMarketplaceTrustId(ref: IMarketplaceReference): string {
+	// Legacy Git IDs lost path case and cannot safely identify the repository the user trusted.
+	return ref.kind === MarketplaceReferenceKind.GitUri && !ref.githubRepo ? `case-sensitive:${ref.canonicalId}` : ref.canonicalId;
+}
 
 interface IStoredLastFetchedPlugins {
 	readonly plugins: readonly IMarketplacePlugin[];
@@ -940,7 +946,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		if (allowlist !== undefined) {
 			return isMarketplaceReferenceAllowed(allowlist, ref);
 		}
-		return this._trustedMarketplacesStore.get().includes(ref.canonicalId);
+		return this._trustedMarketplacesStore.get().includes(getMarketplaceTrustId(ref));
 	}
 
 	isStrictMarketplacePolicyActive(): boolean {
@@ -1080,8 +1086,9 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 
 	trustMarketplace(ref: IMarketplaceReference): void {
 		const current = this._trustedMarketplacesStore.get();
-		if (!current.includes(ref.canonicalId)) {
-			this._trustedMarketplacesStore.set([...current, ref.canonicalId], undefined);
+		const trustId = getMarketplaceTrustId(ref);
+		if (!current.includes(trustId)) {
+			this._trustedMarketplacesStore.set([...current, trustId], undefined);
 		}
 	}
 
@@ -1392,7 +1399,7 @@ export function parsePluginSource(
 				return undefined;
 			}
 			if (!isOptionalGitSha(rawSource.sha)) {
-				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source 'sha' must be a full 40-character commit hash when provided`);
+				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source 'sha' must be a full 40 or 64 character commit hash when provided`);
 				return undefined;
 			}
 			if (!isOptionalString(rawSource.path)) {
@@ -1428,7 +1435,7 @@ export function parsePluginSource(
 				return undefined;
 			}
 			if (!isOptionalGitSha(rawSource.sha)) {
-				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': ${rawSource.source} source 'sha' must be a full 40-character commit hash when provided`);
+				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': ${rawSource.source} source 'sha' must be a full 40 or 64 character commit hash when provided`);
 				return undefined;
 			}
 			if (rawSource.source === 'git-subdir') {
@@ -1498,30 +1505,11 @@ function isOptionalString(value: unknown): value is string | undefined {
 }
 
 function isOptionalGitSha(value: unknown): value is string | undefined {
-	return value === undefined || (typeof value === 'string' && /^[0-9a-fA-F]{40}$/.test(value));
+	return value === undefined || (typeof value === 'string' && isGitObjectId(value));
 }
 
 function isValidGitHubRepo(repo: string): boolean {
 	return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) && !!parseMarketplaceReference(repo);
-}
-
-/**
- * Returns a human-readable label for a plugin source descriptor,
- * suitable for error messages and UI display.
- */
-export function getPluginSourceLabel(descriptor: IPluginSourceDescriptor): string {
-	switch (descriptor.kind) {
-		case PluginSourceKind.RelativePath:
-			return descriptor.path || '.';
-		case PluginSourceKind.GitHub:
-			return descriptor.path ? `${descriptor.repo}/${descriptor.path}` : descriptor.repo;
-		case PluginSourceKind.GitUrl:
-			return descriptor.path ? `${descriptor.url}/${descriptor.path}` : descriptor.url;
-		case PluginSourceKind.Npm:
-			return descriptor.version ? `${descriptor.package}@${descriptor.version}` : descriptor.package;
-		case PluginSourceKind.Pip:
-			return descriptor.version ? `${descriptor.package}==${descriptor.version}` : descriptor.package;
-	}
 }
 
 /**

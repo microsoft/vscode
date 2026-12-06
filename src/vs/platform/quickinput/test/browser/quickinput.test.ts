@@ -363,6 +363,41 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		assert.deepStrictEqual({ pressed, released: pick.keyMods.alt }, { pressed: true, released: false });
 	});
 
+	test('a quick pick with hidden input names the focused list from its title unless explicitly labelled', () => {
+		const picker = store.add(controller.createQuickPick());
+		picker.title = 'When to Send';
+		picker.placeholder = 'Filter times';
+		picker.hideInput = true;
+		picker.items = [{ label: 'In 5 Minutes' }];
+		picker.show();
+
+		const list = mainWindow.document.activeElement;
+		const titleLabel = list?.getAttribute('aria-label');
+		picker.ariaLabel = 'Delivery options';
+		assert.deepStrictEqual([list?.getAttribute('role'), titleLabel, list?.getAttribute('aria-label')], ['listbox', 'When to Send', 'Delivery options']);
+	});
+
+	test('opening a picker after quick navigation focuses the caret without selecting the prefix', () => {
+		const navigation = store.add(controller.createQuickPick());
+		navigation.hideInput = true;
+		navigation.show();
+		navigation.hide();
+
+		const input = fixture.querySelector<HTMLInputElement>('.quick-input-box input')!;
+		const selectAll = sinon.spy(input, 'select');
+		const picker = store.add(controller.createQuickPick());
+		picker.value = '>';
+		picker.valueSelection = [1, 1];
+		picker.show();
+
+		// A temporary select-all replaces X11 PRIMARY even if the final selection is collapsed.
+		assert.deepStrictEqual({
+			selectedAll: selectAll.called,
+			focused: mainWindow.document.activeElement === input,
+			selection: picker.valueSelection,
+		}, { selectedAll: false, focused: true, selection: [1, 1] });
+	});
+
 	test('removes its widget from the container when disposed', () => {
 		const pick = store.add(controller.createQuickPick());
 		pick.show();
@@ -1346,7 +1381,8 @@ suite('QuickInput item hover layout', () => {
 				return {
 					getLabel() { return ''; },
 					getAriaLabel() { return ''; },
-					getElectronAccelerator() { return null; },
+					getElectronGlobalShortcutAccelerator() { return null; },
+					getElectronMenuAccelerator() { return null; },
 					getUserSettingsLabel() { return null; },
 					isWYSIWYG() { return false; },
 					hasMultipleChords() { return false; },

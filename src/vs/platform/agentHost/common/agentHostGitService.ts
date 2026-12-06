@@ -87,12 +87,6 @@ export async function resolveDefaultBaseBranchRef(gitService: IAgentHostGitServi
 	return branch?.ref ?? fallbackBranch;
 }
 
-/**
- * The well-known SHA-1 of git's empty tree, used as a fallback when a
- * repository has no commits (no `HEAD` to read into the temp index).
- */
-export const EMPTY_TREE_OBJECT = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-
 /** Options for {@link IAgentHostGitService.computeSessionFileDiffs}. */
 export interface IComputeSessionFileDiffsOptions {
 	/**
@@ -109,6 +103,12 @@ export interface IComputeSessionFileDiffsOptions {
 	 * which surfaces uncommitted work but no committed-on-branch work.
 	 */
 	readonly baseBranch?: string;
+	/**
+	 * What {@link IAgentHostGitService.getBranchDiffFingerprint} returned for the same working directory and
+	 * {@link baseBranch} moments before. The computation then reuses the merge base and the `git status` it read
+	 * instead of running them again.
+	 */
+	readonly fingerprint?: string;
 }
 
 /** Cheap repository facts used to decide whether a branch diff is safe to compute. */
@@ -177,6 +177,14 @@ export class CheckoutBlockedByLocalChangesError extends Error {
 	constructor(message: string, options?: ErrorOptions) {
 		super(message, options);
 		this.name = 'CheckoutBlockedByLocalChangesError';
+	}
+}
+
+/** `git worktree add` failed for a well-known reason, explained in a user-facing message. */
+export class WorktreeAddError extends Error {
+	constructor(message: string, options?: ErrorOptions) {
+		super(message, options);
+		this.name = 'WorktreeAddError';
 	}
 }
 
@@ -292,6 +300,12 @@ export interface IAddWorktreeOptions {
 	readonly onProgress?: (progress: IWorktreeFileProgress) => void;
 }
 
+/** The checkout that `git worktree add` produced. */
+export interface IAddWorktreeResult {
+	/** Git LFS files were checked out as their pointer files, because `git-lfs` could not be run. */
+	readonly gitLfsPointerFiles: boolean;
+}
+
 /** A remote a repository fetches from. */
 export interface IGitRemote {
 	readonly name: string;
@@ -317,10 +331,20 @@ export interface IAgentHostGitService {
 	getBranch(workingDirectory: URI, name: string): Promise<Branch | undefined>;
 	/** Observes exact probe results or a known ancestor root; undefined is unresolved, false is a confirmed non-repository. */
 	hasGitRoot(workingDirectory: URI): IObservable<boolean | undefined>;
-	/** Caches roots and confirmed non-repositories; refreshIfNone retries cached non-repositories, sharing any in-flight probe. */
-	getRepositoryRoot(workingDirectory: URI, options?: { readonly refreshIfNone?: boolean }): Promise<URI | undefined>;
+	/**
+	 * Caches roots and confirmed non-repositories; refreshIfNone retries cached non-repositories, sharing any in-flight
+	 * probe. `fresh` reads the disk whatever is cached, and a folder it finds missing or not in a repository replaces a
+	 * cached root.
+	 */
+	getRepositoryRoot(workingDirectory: URI, options?: { readonly refreshIfNone?: boolean; readonly fresh?: boolean }): Promise<URI | undefined>;
 	/** Returns worktree roots in Git's porcelain order, with the primary worktree first. */
 	getWorktreeRoots(workingDirectory: URI): Promise<URI[]>;
+	/**
+	 * The Git repositories in the immediate subfolders of `folder`: each subfolder with a `.git` entry that Git opens as
+	 * the root of a checkout, in name order, at most `limit`. Reads `folder` once, does not follow symbolic links, and
+	 * does not look deeper or inside the repositories it finds.
+	 */
+	findRepositories?(folder: URI, limit: number): Promise<readonly URI[]>;
 	/** Reads roots and branches in one Git invocation, with unquoted, NUL-delimited paths. Throws if inventory fails. */
 	getWorktrees(workingDirectory: URI): Promise<IAgentHostGitWorktree[]>;
 	/**
@@ -330,7 +354,7 @@ export interface IAgentHostGitService {
 	 * never be called (fast checkouts and git versions that stay silent), so it
 	 * MUST be treated as best-effort.
 	 */
-	addWorktree(repositoryRoot: URI, options: IAddWorktreeOptions): Promise<void>;
+	addWorktree(repositoryRoot: URI, options: IAddWorktreeOptions): Promise<IAddWorktreeResult>;
 	/**
 	 * Copies the git-ignored files matching `patterns` into the worktree.
 	 * `patterns` use `.gitignore` syntax, relative to `repositoryRoot`, and are
@@ -352,7 +376,7 @@ export interface IAgentHostGitService {
 	 * a worktree whose branch was preserved (e.g. unarchiving a session
 	 * whose worktree was previously cleaned up on archive).
 	 */
-	addExistingWorktree(repositoryRoot: URI, worktree: URI, branchName: string): Promise<void>;
+	addExistingWorktree(repositoryRoot: URI, worktree: URI, branchName: string): Promise<IAddWorktreeResult>;
 	/** Whether Git still registers the exact worktree path; registry failures conservatively return true. */
 	isWorktreeRegistered(repositoryRoot: URI, worktree: URI): Promise<boolean>;
 	/** Removes a worktree, preserving Git's dirty-worktree protection unless `force` is explicitly requested. */
@@ -365,16 +389,21 @@ export interface IAgentHostGitService {
 	 * recreating the worktree.
 	 */
 	branchExists(repositoryRoot: URI, branchName: string): Promise<boolean>;
-	/** Creates a new branch and optionally checks it out while preserving the working tree. */
-	createBranch(workingDirectory: URI, branchName: string, options?: { readonly checkout?: boolean }): Promise<void>;
+	/**
+	 * Creates a new branch and optionally checks it out while preserving the working tree. The branch starts at
+	 * `startPoint`, or at `HEAD` without one; with `track`, it tracks `startPoint`, a remote-tracking branch.
+	 */
+	createBranch(workingDirectory: URI, branchName: string, options?: { readonly checkout?: boolean; readonly startPoint?: string; readonly track?: boolean }): Promise<void>;
 	/** Checks out an existing local branch, throwing {@link CheckoutBlockedByLocalChangesError} when local changes would be overwritten. */
 	checkout(workingDirectory: URI, treeish: string): Promise<void>;
 	/**
 	 * Returns true when the working tree has any tracked, staged, or
 	 * untracked changes. Used by archive cleanup to skip removing a
-	 * worktree that still contains uncommitted work.
+	 * worktree that still contains uncommitted work. With `strict`, a
+	 * `git status` that fails counts as changes, and untracked files count
+	 * even where `status.showUntrackedFiles` hides them.
 	 */
-	hasUncommittedChanges(workingDirectory: URI): Promise<boolean>;
+	hasUncommittedChanges(workingDirectory: URI, options?: { readonly strict?: boolean }): Promise<boolean>;
 
 	createStash(workingDirectory: URI, options?: { readonly message?: string; readonly includeUntracked?: boolean; readonly staged?: boolean }): Promise<void>;
 
@@ -478,6 +507,11 @@ export interface IAgentHostGitService {
 	 * Returns `undefined` when {@link workingDirectory} is not a git work
 	 * tree, so callers can fall back to other diff sources.
 	 *
+	 * A changed submodule that is checked out is listed as the files changed
+	 * inside it, diffed against the commit the merge base records for it, so
+	 * the `git-blob:` baselines of those files belong to the submodule (see
+	 * {@link getSubmoduleRoot}).
+	 *
 	 * Each returned {@link ISessionFileDiff} has its `before.content` set to
 	 * a `git-blob:` URI ({@link buildGitBlobUri}); `after.content` is a
 	 * `file:` URI on the working-tree path. Adds and deletes drop the
@@ -486,11 +520,21 @@ export interface IAgentHostGitService {
 	computeSessionFileDiffs(workingDirectory: URI, options: IComputeSessionFileDiffsOptions): Promise<readonly ISessionFileDiff[] | undefined>;
 
 	/**
+	 * Returns the root of the checked-out submodule of the repository of
+	 * {@link workingDirectory} that contains `resource`, the innermost one
+	 * when submodules are nested, or `undefined` when none contains it. Only
+	 * submodules that `.gitmodules` registers inside the repository count, so
+	 * `resource` can't select a repository outside of it.
+	 */
+	getSubmoduleRoot?(workingDirectory: URI, resource: URI): Promise<URI | undefined>;
+
+	/**
 	 * Resolves the commit-ish the **Branch Changes** baseline is measured from:
 	 * the merge-base of `HEAD` and `baseBranch` (used exactly as given, e.g.
 	 * `refs/remotes/origin/main`), falling back to
-	 * `HEAD`, then to the empty-tree object for a repo with no commits. Returns
-	 * `undefined` only when {@link workingDirectory} is not a git work tree.
+	 * `HEAD`, then to the repository's empty tree for a repo with no commits.
+	 * Returns `undefined` when {@link workingDirectory} is not a git work tree
+	 * or git fails.
 	 *
 	 * Shared by {@link computeSessionFileDiffs} (which anchors the Branch Changes
 	 * diff here) and the review service, so both agree on the exact baseline.
@@ -499,7 +543,8 @@ export interface IAgentHostGitService {
 	/**
 	 * Returns a token that is equal across calls exactly while the Branch Changes of `workingDirectory` against
 	 * `baseBranch` stay the same: it covers HEAD, the merge base, and the paths `git status` reports together with their
-	 * on-disk size and modification time, so editing an already modified file changes it. It is much cheaper than
+	 * on-disk size and modification time, so editing an already modified file changes it, and the same for each changed
+	 * submodule. It is much cheaper than
 	 * computing the diff. `undefined` when it cannot be determined, in which case callers must compute the diff.
 	 */
 	getBranchDiffFingerprint?(workingDirectory: URI, baseBranch?: string): Promise<string | undefined>;
@@ -546,17 +591,18 @@ export interface IAgentHostGitService {
 	deleteRefs(repositoryRoot: URI, refs: readonly string[]): Promise<void>;
 
 	/**
-	 * Reports the git read telemetry gathered so far. The host calls this on graceful shutdown,
-	 * before the telemetry collector is unloaded, so the final window is not lost.
-	 */
-	flushTelemetry?(): void;
-
-	/**
 	 * Resolves a ref/object expression to its OID, e.g. `revParse(repo, 'refs/agents/abc/...')`
 	 * or `revParse(repo, '<commit>^{tree}')`. Returns `undefined` when the
 	 * ref does not exist.
 	 */
 	revParse(repositoryRoot: URI, expression: string): Promise<string | undefined>;
+
+	/**
+	 * Returns the ID of the empty tree in the object format of the repository,
+	 * which differs between SHA-1 and SHA-256 repositories. Returns `undefined`
+	 * on git failure.
+	 */
+	getEmptyTree(repositoryRoot: URI): Promise<string | undefined>;
 
 	/**
 	 * Lists refs matching `pattern` (a `git for-each-ref` glob such as

@@ -973,7 +973,7 @@
             "localization": {
                 "description": {
                     "key": "chat.useHooks.description",
-                    "value": "Controls whether chat hooks are executed at strategic points during an agent's workflow. The Local agent harness loads hooks from the files configured in `#chat.hookFilesLocations#`. In Copilot sessions, turning this off stops repository hooks and hooks in custom agents from the next message, while hooks in `~/.copilot` and in plugins still run. Copilot sessions use this setting from user settings or policy, not from workspace settings."
+                    "value": "Controls whether chat hooks are executed at strategic points during an agent's workflow. The Local agent harness loads hooks from the files configured in `#chat.hookFilesLocations#`. In Copilot sessions, turning this off stops repository hooks, user hooks in `~/.copilot`, plugin hooks and hooks in custom agents from the next message. Hooks set by your organization's policy, and hooks of plugins it requires, still run. Copilot sessions use this setting from user settings or policy, not from workspace settings."
                 }
             },
             "type": "boolean",
@@ -1240,6 +1240,27 @@
             "agentHost": {
                 "status": "notEnforced"
             }
+        },
+        {
+            "key": "sessions.list.needsYou.enabled",
+            "name": "ChatSessionsDecisionModels",
+            "category": "InteractiveSession",
+            "minimumVersion": "1.150",
+            "localization": {
+                "description": {
+                    "key": "sessions.list.decisionModels.policy",
+                    "value": "Controls whether the sessions list may ask Copilot decision models about sessions in the background: whether a finished session needs the user (`sessions.list.needsYou.enabled`) and which of the user's Inbox priorities a session matches (`sessions.list.inboxPriorities.enabled`). Asking sends session titles, the agents' last messages and the user's priorities to a decision model with the user's Copilot account."
+                }
+            },
+            "type": "boolean",
+            "default": false,
+            "included": true,
+            "agentHost": {
+                "status": "enforced"
+            },
+            "referencedSettings": [
+                "sessions.list.inboxPriorities.enabled"
+            ]
         },
         {
             "key": "telemetry.feedback.enabled",

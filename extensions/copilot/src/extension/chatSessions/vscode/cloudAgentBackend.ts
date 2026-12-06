@@ -58,6 +58,12 @@ export interface TaskContent {
 	readonly pullArtifact?: PullArtifactRef;
 }
 
+export interface TaskEventRead {
+	readonly events: readonly AgentTaskSessionEvent[];
+	/** False when a page failed or pagination stopped before the reported total. */
+	readonly complete: boolean;
+}
+
 export interface CloudAgentBackend {
 	fetchSession(taskId: string): Promise<CloudSessionData>;
 
@@ -70,7 +76,10 @@ export interface CloudAgentBackend {
 
 	fetchTaskContent(taskId: string): Promise<TaskContent | undefined>;
 
-	fetchTaskEvents(taskId: string): Promise<readonly AgentTaskSessionEvent[]>;
+	/** History only. Undefined for ordinary tasks; empty when an automation's display prompt is unavailable. */
+	getInitialAutomationPrompt(task: AgentTaskGetResponse): Promise<string | undefined>;
+
+	fetchTaskEvents(taskId: string): Promise<TaskEventRead>;
 
 	sendFollowUpToTask(taskId: string, prompt: string): Promise<boolean>;
 

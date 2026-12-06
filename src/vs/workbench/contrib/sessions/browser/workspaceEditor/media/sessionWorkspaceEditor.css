@@ -1,0 +1,434 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* The Workspace editor, laid out as the Profiles editor lays out a profile: rows of a label and a control */
+
+.session-workspace-editor-pane,
+.session-workspace-editor {
+	height: 100%;
+}
+
+.session-workspace-editor-body {
+	max-width: 900px;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size280) var(--vscode-spacing-size160);
+	box-sizing: border-box;
+}
+
+.session-workspace-editor-row {
+	padding: var(--vscode-spacing-size120) 0;
+}
+
+/* A row's label, with the row's actions at the end of its line */
+.session-workspace-editor-row-header {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	padding-bottom: var(--vscode-spacing-size40);
+}
+
+.session-workspace-editor-label {
+	flex: 1;
+	min-width: 0;
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+/* What a new workspace needs */
+.session-workspace-editor-required {
+	margin-left: var(--vscode-spacing-size20);
+	color: var(--vscode-errorForeground);
+}
+
+/* A workspace whose file is missing: what is wrong, and how to repair it */
+.session-workspace-editor-missing {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	margin-top: var(--vscode-spacing-size120);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	border: var(--vscode-strokeThickness) solid var(--vscode-inputValidation-warningBorder);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-inputValidation-warningBackground);
+	color: var(--vscode-inputValidation-warningForeground);
+
+	&[hidden] {
+		display: none;
+	}
+
+	> .codicon {
+		color: var(--vscode-problemsWarningIcon-foreground);
+	}
+}
+
+.session-workspace-editor-missing-message {
+	flex: 1;
+	min-width: 0;
+}
+
+.session-workspace-editor-missing-actions {
+	display: flex;
+	gap: var(--vscode-spacing-size80);
+
+	> .monaco-button {
+		width: auto;
+		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+
+		/* Recreate File, for a file that cannot be read */
+		&[hidden] {
+			display: none;
+		}
+	}
+}
+
+/* Name: the icon button, then the name, in one field with the input's border, focus ring and error border */
+.monaco-inputbox.session-workspace-editor-name-field {
+	display: flex;
+
+	> .ibwrapper {
+		flex: 1;
+		min-width: 0;
+	}
+}
+
+/* Icon and Color: squares at the start of the Name field, each with a line after it. Each is 24px square inside its line, a text field's height inside its border, as aspect-ratio cannot follow the height the row stretches it to */
+.session-workspace-editor-icon,
+.session-workspace-editor-color-button {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	align-self: stretch;
+	box-sizing: border-box;
+	width: calc(var(--vscode-spacing-size240) + var(--vscode-strokeThickness));
+	min-height: var(--vscode-spacing-size240);
+	border-inline-end: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, var(--vscode-menu-separatorBackground, transparent)));
+	cursor: pointer;
+
+	&:not([aria-disabled='true']):hover,
+	&[aria-expanded='true'] {
+		background-color: var(--vscode-toolbar-hoverBackground);
+	}
+
+	/* While Create or Save writes, as a disabled button is */
+	&[aria-disabled='true'] {
+		opacity: 0.4;
+		cursor: default;
+	}
+
+	&:focus-visible {
+		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		outline-offset: calc(-1 * var(--vscode-strokeThickness));
+	}
+}
+
+.session-workspace-editor-icon {
+	border-start-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+	border-end-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+}
+
+/* The color button, and the popup of the colors while it is open */
+.session-workspace-editor-color-anchor {
+	display: flex;
+	flex-shrink: 0;
+	align-self: stretch;
+}
+
+.session-workspace-editor-colors {
+	padding: var(--vscode-spacing-size60);
+	border: var(--vscode-strokeThickness) solid var(--vscode-menu-border, var(--vscode-widget-border, transparent));
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-menu-background);
+	color: var(--vscode-menu-foreground);
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow);
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-colors {
+	border-color: var(--vscode-contrastBorder);
+	box-shadow: none;
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) :is(.session-workspace-editor-icon, .session-workspace-editor-color-button):not(:focus-visible, [aria-expanded='true'], [aria-disabled='true']):hover {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-color-button:not(:focus-visible)[aria-expanded='true'] {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+/* Color: the swatches, the custom color last among them */
+.session-workspace-editor-color {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+}
+
+.session-workspace-editor-swatches {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+}
+
+/* Selected, hovered and focused are separate states: the selection keeps the toggle's palette, focus its own ring */
+.session-workspace-editor-swatch {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--vscode-spacing-size240);
+	height: var(--vscode-spacing-size240);
+	border: var(--vscode-strokeThickness) solid transparent;
+	border-radius: var(--vscode-cornerRadius-small);
+	cursor: pointer;
+
+	&[hidden] {
+		display: none;
+	}
+
+	&:hover {
+		background-color: var(--vscode-toolbar-hoverBackground);
+	}
+
+	&[aria-checked='true'] {
+		background-color: var(--vscode-inputOption-activeBackground);
+		border-color: var(--vscode-inputOption-activeBorder);
+	}
+
+	&:focus-visible {
+		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		outline-offset: var(--vscode-strokeThickness);
+	}
+}
+
+/* A custom color's dot, on its swatch and on the color button, ringed so that any color shows */
+.session-workspace-editor-custom-dot {
+	box-sizing: border-box;
+	width: 8px;
+	height: 8px;
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-descriptionForeground));
+	border-radius: var(--vscode-cornerRadius-circle);
+}
+
+/* The custom color, a split button: one box around its dot, a swatch, and the palette, with a line between them */
+.session-workspace-editor-custom-split {
+	display: inline-flex;
+	box-sizing: border-box;
+	height: var(--vscode-spacing-size240);
+	border: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, var(--vscode-menu-separatorBackground, transparent)));
+	border-radius: var(--vscode-cornerRadius-small);
+
+	> :is(.session-workspace-editor-swatch.custom, .session-workspace-editor-custom-palette) {
+		width: calc(var(--vscode-spacing-size240) - 2 * var(--vscode-strokeThickness));
+		height: 100%;
+		box-sizing: border-box;
+	}
+
+	> .session-workspace-editor-swatch.custom {
+		border-start-end-radius: 0;
+		border-end-end-radius: 0;
+	}
+
+	> .session-workspace-editor-custom-palette {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		border-radius: var(--vscode-cornerRadius-small);
+		cursor: pointer;
+
+		&:hover {
+			background-color: var(--vscode-toolbar-hoverBackground);
+		}
+
+		&:focus-visible {
+			outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+			outline-offset: calc(-1 * var(--vscode-strokeThickness));
+		}
+	}
+
+	/* After the dot: the line between the parts, and square where they meet */
+	> .session-workspace-editor-swatch.custom:not([hidden]) + .session-workspace-editor-custom-palette {
+		border-inline-start: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, var(--vscode-menu-separatorBackground, transparent)));
+		border-start-start-radius: 0;
+		border-end-start-radius: 0;
+	}
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-custom-palette:not(:focus-visible):hover {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-swatch:not(:focus-visible, [aria-checked='true']):hover {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.session-workspace-editor-color-input-container {
+	position: relative;
+
+	/* Opens the system's color panel; never shown */
+	.session-workspace-editor-color-input {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		padding: 0;
+		border: none;
+		opacity: 0;
+		pointer-events: none;
+	}
+}
+
+/* Folders: Add Folder at the end of their label's line, then a table of their Name and Path, as the Profiles editor's Folders & Workspaces */
+.session-workspace-editor-folders-table {
+	position: relative;
+	margin-top: var(--vscode-spacing-size40);
+
+	.monaco-table-th {
+		background-color: var(--vscode-keybindingTable-headerBackground);
+	}
+
+	/* No folders yet: in place of the rows, under the headers */
+	.session-workspace-editor-folders-empty {
+		display: none;
+		position: absolute;
+		left: 0;
+		right: 0;
+		align-items: center;
+		padding: 0 var(--vscode-spacing-size40);
+		color: var(--vscode-descriptionForeground);
+	}
+
+	/* An empty table keeps a row's height (24px) for it */
+	&.empty {
+		padding-bottom: var(--vscode-spacing-size240);
+
+		.session-workspace-editor-folders-empty {
+			display: flex;
+		}
+	}
+
+	/* Laid out as a row's actions, unseen, to measure the actions column by */
+	.session-workspace-editor-folder-actions-probe {
+		position: absolute;
+		top: 0;
+		left: 0;
+		visibility: hidden;
+		pointer-events: none;
+
+		.actions-container {
+			gap: var(--vscode-spacing-size40);
+		}
+	}
+
+	/* The actions column has no header and a fixed width: no column line before it, also while the table shows its lines on hover */
+	.monaco-table > .monaco-split-view2 .sash-container .monaco-sash.vertical:last-child::before {
+		border-color: transparent;
+	}
+
+	.monaco-table-th,
+	.monaco-table-td {
+		padding: 0 var(--vscode-spacing-size40);
+	}
+
+	.monaco-table-td {
+		display: flex;
+		align-items: center;
+		overflow: hidden;
+	}
+
+	.session-workspace-editor-name-label,
+	.session-workspace-editor-path-label {
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	:is(.session-workspace-editor-name, .session-workspace-editor-path) {
+		display: flex;
+		align-items: center;
+		gap: var(--vscode-spacing-size80);
+		min-width: 0;
+	}
+
+	/* The default folder's tag, right after the name: a badge, as the Call Stack view shows a session's state */
+	.session-workspace-editor-default-tag {
+		flex-shrink: 0;
+		font-size: var(--vscode-fontSize-label3);
+		text-transform: uppercase;
+		color: var(--vscode-foreground);
+		background-color: color-mix(in srgb, var(--vscode-foreground) 15%, transparent);
+
+		&[hidden] {
+			display: none;
+		}
+	}
+
+	/* A row's actions, as the Profiles editor's: shown on hover, and while the row or one of its actions has the keyboard */
+	.session-workspace-editor-folder-actions {
+		display: none;
+		width: 100%;
+		justify-content: flex-end;
+
+		.actions-container {
+			gap: var(--vscode-spacing-size40);
+		}
+	}
+
+	.monaco-list-row:is(:hover, .focused, :focus-within) .session-workspace-editor-folder-actions {
+		display: flex;
+	}
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-default-tag {
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder);
+}
+
+/* Add Folder: the New Folder icon, then its label */
+.session-workspace-editor-add-folder {
+	flex-shrink: 0;
+
+	.monaco-action-bar .action-label {
+		align-items: center;
+		gap: var(--vscode-spacing-size40);
+		padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+		font-size: inherit;
+		color: var(--vscode-foreground);
+	}
+}
+
+/* Add Folder keeps its keyboard focus ring while the pointer is over it: this outranks the toolbars' hover outline, which would replace it */
+.monaco-workbench .session-workspace-editor .session-workspace-editor-add-folder .monaco-action-bar:not(.vertical) .action-item .action-label:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+/* The buttons under the fields, in view while the fields scroll: Cancel, and Create for a new workspace or group or Save for an existing one. The fields' bottom padding is the space above them */
+.session-workspace-editor-footer {
+	position: relative;
+
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--vscode-spacing-size80);
+	max-width: 900px;
+	padding: 0 var(--vscode-spacing-size280) var(--vscode-spacing-size160);
+	box-sizing: border-box;
+
+	> .monaco-button {
+		width: auto;
+		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+	}
+}
+
+/* Why Create or Save is disabled: read by screen readers, never shown */
+.session-workspace-editor-submit-reason {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
