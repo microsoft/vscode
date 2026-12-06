@@ -25,6 +25,7 @@ export interface ILinkDescriptor {
 }
 
 export interface ILinkOptions {
+	readonly role?: 'button' | 'link';
 	readonly opener?: (href: string) => void;
 	readonly hoverDelegate?: IHoverDelegate;
 	readonly textLinkForeground?: string;
@@ -98,13 +99,16 @@ export class Link extends Disposable {
 		this.hoverDelegate = options.hoverDelegate ?? getDefaultHoverDelegate('mouse');
 		this.setTooltip(_link.title);
 
-		this.el.setAttribute('role', 'button');
+		const isButton = options.role !== 'link';
+		if (isButton) {
+			this.el.setAttribute('role', 'button');
+		}
 
 		const onClickEmitter = this._register(new DomEmitter(this.el, 'click'));
 		const onKeyDown = this._register(new DomEmitter(this.el, 'keydown'));
 		const onKeyActivate = Event.chain(onKeyDown.event, $ =>
 			$.map(e => new StandardKeyboardEvent(e))
-				.filter(e => e.keyCode === KeyCode.Enter || e.keyCode === KeyCode.Space)
+				.filter(e => e.keyCode === KeyCode.Enter || (isButton && e.keyCode === KeyCode.Space))
 		);
 		const onTap = this._register(new DomEmitter(this.el, TouchEventType.Tap)).event;
 		this._register(Gesture.addTarget(this.el));

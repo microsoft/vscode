@@ -15,6 +15,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
 import { KeybindingsRegistry } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { IListService, ListService, WorkbenchListFocusContextKey } from '../../../../../platform/list/browser/listService.js';
 import { IMarker, MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
@@ -39,6 +41,14 @@ suite('MarkersTable', () => {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IContextKeyService, store.add(instantiationService.createInstance(ContextKeyService)));
 		instantiationService.stub(IListService, store.add(new ListService()));
+		const hovers = new Map<HTMLElement, unknown>();
+		instantiationService.stub(IHoverService, {
+			...NullHoverService,
+			setupManagedHover(delegate, element, content, options) {
+				hovers.set(element, content);
+				return { ...NullHoverService.setupManagedHover(delegate, element, content, options), update: content => { hovers.set(element, content); } };
+			}
+		});
 		const opened: string[] = [];
 		instantiationService.stub(IOpenerService, { ...NullOpenerService, open: async href => { opened.push(href.toString()); return true; } });
 		const resource = URI.file('/test.cs');
@@ -60,14 +70,17 @@ suite('MarkersTable', () => {
 		const table = store.add(instantiationService.createInstance(MarkersTable, container, viewModel, [], filter, { accessibilityProvider }));
 		table.layout(200, 800);
 		table.reset([resourceMarkers]);
-		return { table, opened, instantiationService, quickFixAction: viewModel.getViewModel(marker)!.quickFixAction };
+		return { table, hovers, opened, instantiationService, quickFixAction: viewModel.getViewModel(marker)!.quickFixAction };
 	}
 
 	for (const code of ['IDE0270', linkedCode]) {
 		for (const source of [undefined, 'C#']) {
 			test(`shows and announces ${typeof code === 'string' ? 'plain' : 'linked'} diagnostic code ${source ? 'with' : 'without'} a source`, () => {
-				const { table } = createTable(code, source);
+				const { table, hovers } = createTable(code, source);
 				const column = table.getHTMLElement().querySelector<HTMLElement>('.code')!;
+				if (typeof code !== 'string') {
+					assert.strictEqual(hovers.get(column.querySelector('a')!), source ? 'C# (IDE0270)' : 'IDE0270');
+				}
 				assert.deepStrictEqual({
 					text: column.textContent,
 					title: column.title,
@@ -149,8 +162,11 @@ suite('MarkersTable', () => {
 		table.setMarkerSelection();
 		table.domFocus();
 		await pressKey('Tab');
+		const codeLink = table.getHTMLElement().querySelector('.code a');
+		assert.ok(codeLink?.matches('a[href]:not([role])'));
+		assert.strictEqual(document.activeElement, codeLink);
 		await pressKey('Enter');
-		assert.deepStrictEqual({ opened, rowOpens, selection: table.getSelection().map(marker => marker.id) }, {
+		assert.deepStrictEqual({ opened, rowOpens, selection: table.getSelection().map(marker => marker?.id) }, {
 			opened: [target.toString(true)], rowOpens: [], selection: ['marker'],
 		});
 	});

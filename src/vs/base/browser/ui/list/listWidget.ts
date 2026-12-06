@@ -689,7 +689,7 @@ class DOMFocusController<T> implements IDisposable {
 		// point keeps positive tab stops before it, including those inside the row.
 		const previousTabIndex = focusedDomElement.getAttribute('tabindex');
 		focusedDomElement.tabIndex = 0;
-		focusedDomElement.focus({ preventScroll: true });
+		this.view.focusRowForTab(focusedDomElement);
 		getWindow(focusedDomElement).setTimeout(() => {
 			// A later keybinding may have canceled Tab or moved focus itself.
 			if (e.browserEvent.defaultPrevented && isActiveElement(focusedDomElement)) {
@@ -1139,6 +1139,7 @@ export interface IListOptions<T> extends IListOptionsUpdate {
 	readonly mouseSupport?: boolean;
 	readonly userSelection?: boolean;
 	readonly horizontalScrolling?: boolean;
+	readonly scrollToActiveElement?: boolean;
 	readonly scrollByPage?: boolean;
 	readonly transformOptimization?: boolean;
 	readonly smoothScrolling?: boolean;

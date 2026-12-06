@@ -17,10 +17,14 @@ suite('ListWidget', function () {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createListWithRows(...rows: HTMLElement[][]): List<number> {
-		const container = document.body.appendChild($('div'));
+		return createList(rows);
+	}
+
+	function createList(rows: HTMLElement[][], rowHeight = 20, scrollToActiveElement = false): List<number> {
+		const container = document.body.appendChild($('div', { style: 'height: 100px; width: 400px' }));
 		store.add(toDisposable(() => container.remove()));
 		const delegate: IListVirtualDelegate<number> = {
-			getHeight: () => 20,
+			getHeight: () => rowHeight,
 			getTemplateId: () => 'row'
 		};
 		const renderer: IListRenderer<number, HTMLElement> = {
@@ -29,12 +33,33 @@ suite('ListWidget', function () {
 			renderElement(element, index, container) { container.replaceChildren(...rows[element]); },
 			disposeTemplate() { }
 		};
-		const list = store.add(new List('test', container, delegate, [renderer]));
+		const list = store.add(new List('test', container, delegate, [renderer], { scrollToActiveElement }));
 		list.layout(100, 400);
 		list.splice(0, 0, range(rows.length));
 		list.focusFirst();
 		return list;
 	}
+
+	testWithNativeKeys('Tab into a long row keeps a visible control in view', async pressKey => {
+		const input = $('input');
+		const list = createList([[$('div', { style: 'height: 150px' }), input]], 400, true);
+		list.domFocus();
+		list.scrollTop = 140;
+		const positions: number[] = [];
+		store.add(addDisposableListener(list.getHTMLElement(), 'focus', () => positions.push(list.scrollTop), true));
+		await pressKey('Tab');
+		assert.strictEqual(document.activeElement, input);
+		assert.ok(positions.length > 0);
+		assert.ok(positions.every(top => top === 140), positions.join(', '));
+
+		list.domFocus();
+		list.scrollTop = 240;
+		await pressKey('Tab');
+		assert.strictEqual(document.activeElement, input);
+		const viewport = list.getHTMLElement().getBoundingClientRect();
+		const control = input.getBoundingClientRect();
+		assert.ok(control.top >= viewport.top && control.bottom <= viewport.bottom);
+	});
 
 	testWithNativeKeys('Tab enters the focused row in native order and continues past the list', async pressKey => {
 		const hidden = $('div', { hidden: true }, $('button', { tabindex: 0 }));

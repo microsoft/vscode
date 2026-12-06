@@ -148,7 +148,7 @@ class MarkerCodeColumnRenderer implements ITableRenderer<MarkerTableItem, IMarke
 		const codeLabel = templateDisposables.add(new HighlightedLabel(codeColumn));
 		codeLabel.element.classList.add('code-label');
 
-		const codeLink = templateDisposables.add(new Link(codeColumn, { href: '', label: '' }, {}, this.hoverService, this.openerService));
+		const codeLink = templateDisposables.add(new Link(codeColumn, { href: '', label: '' }, { role: 'link' }, this.hoverService, this.openerService));
 
 		return { codeColumn, sourceLabel, codeLabel, codeLink, templateDisposables, elementDisposables };
 	}
@@ -173,7 +173,7 @@ class MarkerCodeColumnRenderer implements ITableRenderer<MarkerTableItem, IMarke
 
 				templateData.codeLink.link = {
 					href: element.marker.code.target.toString(true),
-					title: element.marker.code.target.toString(true),
+					title: templateData.codeColumn.title,
 					label: codeLinkLabel.element,
 				};
 			}
