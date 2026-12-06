@@ -8,7 +8,6 @@ import { Event } from '../../base/common/event.js';
 import { IPosition } from './core/position.js';
 import { IRange, Range } from './core/range.js';
 import { ClosingBracketKind, OpeningBracketKind } from './languages/supports/languageBracketsConfiguration.js';
-import { PairAstNode } from './model/bracketPairsTextModelPart/bracketPairsTree/ast.js';
 
 export interface IBracketPairsTextModelPart {
 	/**
@@ -87,6 +86,14 @@ export class BracketInfo {
 	) { }
 }
 
+/**
+ * The brackets of a bracket pair, as a {@link BracketPairInfo} reads them: a node of the bracket pairs tree.
+ */
+export interface IBracketPairNode {
+	readonly openingBracket: { readonly bracketInfo: OpeningBracketKind | ClosingBracketKind };
+	readonly closingBracket: { readonly bracketInfo: OpeningBracketKind | ClosingBracketKind } | null;
+}
+
 export class BracketPairInfo {
 	constructor(
 		public readonly range: Range,
@@ -95,7 +102,7 @@ export class BracketPairInfo {
 		/** 0-based */
 		public readonly nestingLevel: number,
 		public readonly nestingLevelOfEqualBracketType: number,
-		private readonly bracketPairNode: PairAstNode,
+		private readonly bracketPairNode: IBracketPairNode,
 
 	) {
 	}
@@ -119,7 +126,7 @@ export class BracketPairWithMinIndentationInfo extends BracketPairInfo {
 		*/
 		nestingLevel: number,
 		nestingLevelOfEqualBracketType: number,
-		bracketPairNode: PairAstNode,
+		bracketPairNode: IBracketPairNode,
 		/**
 		 * -1 if not requested, otherwise the size of the minimum indentation in the bracket pair in terms of visible columns.
 		*/

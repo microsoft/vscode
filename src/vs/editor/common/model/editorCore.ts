@@ -8,11 +8,13 @@ import { IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { WrappingIndent } from '../config/editorOptions.js';
 import { FontInfo } from '../config/fontInfo.js';
 import { ILanguageIdCodec } from '../languages.js';
+import { ResolvedLanguageConfiguration } from '../languages/languageConfigurationRegistry.js';
 import { DefaultEndOfLine, ITextBuffer, ITextBufferBuilder, ITextModel } from '../model.js';
 import { ILineBreaksComputerFactory } from '../modelLineProjectionData.js';
 import { ContiguousTokensStore, IContiguousTokensStore } from '../tokens/contiguousTokensStore.js';
 import { ISparseTokensStore, SparseTokensStore } from '../tokens/sparseTokensStore.js';
 import { IViewModelLines } from '../viewModel/viewModelLines.js';
+import { IBracketPairsTree } from './bracketPairsTextModelPart/bracketPairsTree/bracketPairsTree.js';
 import { DecorationsTrees, IDecorationsTrees } from './decorationsTrees.js';
 import { PieceTreeTextBuffer } from './pieceTreeTextBuffer/pieceTreeTextBuffer.js';
 import { PieceTreeTextBufferBuilder } from './pieceTreeTextBuffer/pieceTreeTextBufferBuilder.js';
@@ -39,6 +41,11 @@ export interface IEditorCore {
 	createTreeSitterTokenStore?(textModel: ITextModel): ITokenStore;
 	/** A view's vertical layout; without it, VS Code's own lays out the lines. */
 	createLinesLayout?(lineCount: number, defaultLineHeight: number, paddingTop: number, paddingBottom: number, customLineHeightData: CustomLineHeightData[]): ILinesLayout;
+	/**
+	 * The bracket pairs of `textModel`, or `undefined` if its text buffer is not this core's; without it,
+	 * VS Code's own tree holds them.
+	 */
+	createBracketPairsTree?(textModel: ITextModel, languageIdCodec: ILanguageIdCodec, getLanguageConfiguration: (languageId: string) => ResolvedLanguageConfiguration): IBracketPairsTree | undefined;
 }
 
 export const typeScriptEditorCore: IEditorCore = {

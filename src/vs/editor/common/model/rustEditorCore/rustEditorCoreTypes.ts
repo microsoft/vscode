@@ -26,6 +26,64 @@ export interface RustEditorCore {
 	createTreeSitterTokenStore?(valueLength: number): RustTreeSitterTokenStore;
 	/** A view's vertical layout (`LinesLayout`); absent from builds without it. */
 	createLinesLayout?(lineCount: number, defaultLineHeight: number, paddingTop: number, paddingBottom: number, customLineHeights: readonly RustCustomLineHeight[]): RustLinesLayout;
+	/** The bracket pair tree of the model whose buffer is `textBuffer`; absent from builds without it. */
+	createBracketPairsTree?(textBuffer: RustTextBuffer, host: RustBracketPairsHost, options: RustBracketPairsTreeOptions): RustBracketPairsTree;
+}
+
+export type RustBracketPairsConfiguration = readonly (readonly [string, string])[];
+
+export interface RustBracketPairsHost {
+	/** `tokenization.getLineTokens(lineNumber)`'s packed tokens. */
+	getLineTokens(lineNumber: number): Uint32Array;
+	/** A language's `brackets` and `colorizedBracketPairs` (each `undefined` if not configured), by encoded language id. */
+	getLanguageBrackets(languageId: number): { readonly brackets: RustBracketPairsConfiguration | undefined; readonly colorizedBracketPairs: RustBracketPairsConfiguration | undefined } | undefined;
+}
+
+export interface RustBracketPairsTreeOptions {
+	/** The model's encoded language id. */
+	readonly languageId: number;
+	readonly tabSize: number;
+	readonly hasTokens: boolean;
+	readonly backgroundTokenizationCompleted: boolean;
+}
+
+/** A bracket kind: its encoded language id and its index in `openingBrackets` or `closingBrackets` of the language's `bracketsNew`. */
+export interface RustBracketKind {
+	readonly languageId: number;
+	readonly isOpeningBracket: boolean;
+	readonly index: number;
+}
+
+/** `BracketPairsTree`, reading the text of the buffer each call passes. */
+export interface RustBracketPairsTree {
+	didLanguageChange(languageId: number): boolean;
+	handleContentChanged(changes: readonly { readonly range: RustTextRange; readonly text: string }[]): void;
+	/** Returns whether the tree changed. */
+	handleDidChangeTokens(ranges: readonly { readonly fromLineNumber: number; readonly toLineNumber: number }[]): boolean;
+	/** Returns whether the tree changed. */
+	handleDidChangeBackgroundTokenizationState(completed: boolean): boolean;
+	getBracketsInRange(textBuffer: RustTextBuffer, range: RustTextRange, onlyColorizedBrackets: boolean): { readonly range: RustTextRange; readonly nestingLevel: number; readonly nestingLevelOfEqualBracketType: number; readonly isInvalid: boolean }[];
+	getBracketPairsInRange(textBuffer: RustTextBuffer, range: RustTextRange, includeMinIndentation: boolean): RustBracketPair[];
+	hasUnmatchedClosingBracketAfter(textBuffer: RustTextBuffer, position: { readonly lineNumber: number; readonly column: number }, languageId: number, openingBracket: string, hasAccurateTokensForLastLine: boolean): boolean;
+	getFirstBracketAfter(textBuffer: RustTextBuffer, position: { readonly lineNumber: number; readonly column: number }): RustFoundBracket | null;
+	getFirstBracketBefore(textBuffer: RustTextBuffer, position: { readonly lineNumber: number; readonly column: number }): RustFoundBracket | null;
+	dispose(): void;
+}
+
+export interface RustBracketPair {
+	readonly range: RustTextRange;
+	readonly openingBracketRange: RustTextRange;
+	readonly closingBracketRange: RustTextRange | undefined;
+	readonly nestingLevel: number;
+	readonly nestingLevelOfEqualBracketType: number;
+	readonly minVisibleColumnIndentation: number;
+	readonly openingBracket: RustBracketKind;
+	readonly closingBracket: RustBracketKind | undefined;
+}
+
+export interface RustFoundBracket {
+	readonly range: RustTextRange;
+	readonly bracket: RustBracketKind;
 }
 
 export interface RustCustomLineHeight {
@@ -114,6 +172,8 @@ export interface RustContiguousTokensStore {
 	readonly hasTokens: boolean;
 	flush(): void;
 	getTokens(lineIndex: number): Uint32Array | undefined;
+	/** Empty for an empty line, `undefined` when never tokenized; absent from older builds. */
+	getRawLineTokens?(lineIndex: number): Uint32Array | undefined;
 	setTokens(languageId: number, lineIndex: number, lineLength: number, tokens: Uint32Array | undefined, checkEquality: boolean): boolean;
 	acceptEdit(startLineNumber: number, startColumn: number, endLineNumber: number, endColumn: number, eolCount: number, firstLineLength: number): void;
 	dispose(): void;

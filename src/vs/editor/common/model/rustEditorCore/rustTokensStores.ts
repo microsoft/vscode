@@ -78,7 +78,7 @@ export class RustContiguousTokensStore implements IContiguousTokensStore {
 	}
 
 	public getRawLineTokens(lineIndex: number): Uint32Array | ArrayBuffer | null {
-		return this._store.getTokens(lineIndex) ?? null;
+		return (this._store.getRawLineTokens ?? this._store.getTokens).call(this._store, lineIndex) ?? null;
 	}
 }
 

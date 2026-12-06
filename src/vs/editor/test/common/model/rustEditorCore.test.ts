@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { Emitter } from '../../../../base/common/event.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { equals } from '../../../../base/common/objects.js';
 import { env } from '../../../../base/common/process.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -18,9 +18,11 @@ import { FontInfo } from '../../../common/config/fontInfo.js';
 import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
 import { Selection } from '../../../common/core/selection.js';
-import { MetadataConsts } from '../../../common/encodedTokenAttributes.js';
+import { MetadataConsts, StandardTokenType } from '../../../common/encodedTokenAttributes.js';
+import { EncodedTokenizationResult, IState, ITokenizationSupport, TokenizationRegistry } from '../../../common/languages.js';
 import { ILanguageService } from '../../../common/languages/language.js';
 import { ILanguageConfigurationService } from '../../../common/languages/languageConfigurationRegistry.js';
+import { ClosingBracketKind, OpeningBracketKind } from '../../../common/languages/supports/languageBracketsConfiguration.js';
 import { EndOfLinePreference, EndOfLineSequence, IIdentifiedSingleEditOperation, IModelDecorationOptions, IModelDeltaDecoration, InjectedTextCursorStops, InjectedTextOptions, ITextModel, PositionAffinity, TrackedRangeStickiness } from '../../../common/model.js';
 import { getEditorCore, IEditorCore, setEditorCore, typeScriptEditorCore } from '../../../common/model/editorCore.js';
 import { loadRustEditorCore } from '../../../common/model/rustEditorCore/rustEditorCore.js';
@@ -30,6 +32,8 @@ import { ITokenStore, LeafNode, ListNode, TokenQuality, TokenStore, TokenUpdate 
 import { CustomLineHeightData } from '../../../common/viewLayout/lineHeights.js';
 import { ILinesLayout, LinesLayout } from '../../../common/viewLayout/linesLayout.js';
 import { HorizontalGuidesState } from '../../../common/textModelGuides.js';
+import { IFoundBracket } from '../../../common/textModelBracketPairs.js';
+import { BackgroundTokenizationState } from '../../../common/tokenizationTextModelPart.js';
 import { IViewLineTokens, TokenArray, TokenInfo } from '../../../common/tokens/lineTokens.js';
 import { SparseMultilineTokens } from '../../../common/tokens/sparseMultilineTokens.js';
 import { IViewWhitespaceViewportData, ViewLineData } from '../../../common/viewModel.js';
@@ -262,6 +266,89 @@ function randomSemanticTokens(random: Random, model: TextModel): number[] {
 		}
 	}
 	return quads;
+}
+
+const BRACKET_TEXTS = ['', 'x', ' ', '\t', '\n', '\r\n', '\n\t', '{', '}', '(', ')', '[', ']', '<', '>', '{\n\t', '\n}', '"', '//', '/*', '*/', '`', 'begin', 'END', 'f(a[1])', '😀'];
+
+/**
+ * Tokens for the bracket pair tests: brackets in strings (`"…"`), line comments and block comments, which span
+ * lines, do not count; text between backticks is the inner language. Background tokenization finishes when the
+ * test calls the model's `finish`.
+ */
+function bracketsTokenizationSupport(outerLanguageId: number, innerLanguageId: number, finish: Map<ITextModel, () => void>): ITokenizationSupport {
+	class State implements IState {
+		constructor(public readonly inComment: boolean) { }
+		clone(): IState {
+			return this;
+		}
+		equals(other: IState): boolean {
+			return other instanceof State && other.inComment === this.inComment;
+		}
+	}
+	const metadata = (languageId: number, type: StandardTokenType) => (languageId << MetadataConsts.LANGUAGEID_OFFSET) | (type << MetadataConsts.TOKEN_TYPE_OFFSET) | MetadataConsts.BALANCED_BRACKETS_MASK;
+	return {
+		getInitialState: () => new State(false),
+		tokenize: () => { throw new Error('Method not implemented.'); },
+		tokenizeEncoded: (line: string, _hasEOL: boolean, state: IState): EncodedTokenizationResult => {
+			let inComment = (state as State).inComment;
+			const tokens: number[] = [];
+			let i = 0;
+			while (i < line.length) {
+				const start = i;
+				let languageId = outerLanguageId;
+				let type = StandardTokenType.Other;
+				if (inComment || line.startsWith('/*', i)) {
+					const end = line.indexOf('*/', inComment ? i : i + 2);
+					inComment = end < 0;
+					i = end < 0 ? line.length : end + 2;
+					type = StandardTokenType.Comment;
+				} else if (line.startsWith('//', i)) {
+					i = line.length;
+					type = StandardTokenType.Comment;
+				} else if (line[i] === '"' || line[i] === '`') {
+					const end = line.indexOf(line[i], i + 1);
+					i = end < 0 ? line.length : end + 1;
+					if (line[start] === '"') {
+						type = StandardTokenType.String;
+					} else {
+						languageId = innerLanguageId;
+					}
+				} else {
+					while (i < line.length && line[i] !== '"' && line[i] !== '`' && !line.startsWith('//', i) && !line.startsWith('/*', i)) {
+						i++;
+					}
+				}
+				tokens.push(start, metadata(languageId, type));
+			}
+			return new EncodedTokenizationResult(new Uint32Array(tokens), [], new State(inComment));
+		},
+		createBackgroundTokenizer: (textModel, store) => {
+			finish.set(textModel, () => store.backgroundTokenizationFinished());
+			return { dispose: () => finish.delete(textModel), requestTokens: () => { } };
+		},
+	};
+}
+
+/** Everything the bracket pairs part answers about a model. */
+function observeBrackets(model: TextModel, random: Random) {
+	const kind = (k: OpeningBracketKind | ClosingBracketKind | undefined) => k && `${k.languageId}:${k.bracketText}:${k.isOpeningBracket}`;
+	const found = (f: IFoundBracket | null) => f && `${f.range} ${kind(f.bracketInfo)}`;
+	const range = randomRange(random, model);
+	const position = randomRange(random, model).getStartPosition();
+	return {
+		tokens: Array.from({ length: model.getLineCount() }, (_, i) => model.tokenization.getLineTokens(i + 1)).map(describeTokens),
+		brackets: model.bracketPairs.getBracketsInRange(model.getFullModelRange(), random.chance(0.5))
+			.map(b => `${b.range} ${b.nestingLevel} ${b.nestingLevelOfEqualBracketType} ${b.isInvalid}`).toArray(),
+		pairs: model.bracketPairs.getBracketPairsInRangeWithMinIndentation(range)
+			.map(p => `${p.range} ${p.openingBracketRange} ${p.closingBracketRange} ${p.nestingLevel} ${p.nestingLevelOfEqualBracketType} ${p.minVisibleColumnIndentation} ${kind(p.openingBracketInfo)} ${kind(p.closingBracketInfo)} ${p.closingBracketInfo?.closes(p.openingBracketInfo)}`).toArray(),
+		match: String(model.bracketPairs.matchBracket(position)),
+		matchUp: String(model.bracketPairs.findMatchingBracketUp(random.pick(['}', ')', 'end']), position)),
+		previous: found(model.bracketPairs.findPrevBracket(position)),
+		next: found(model.bracketPairs.findNextBracket(position)),
+		enclosing: String(model.bracketPairs.findEnclosingBrackets(position)),
+		unmatched: model.bracketPairs.hasUnmatchedClosingBracketAfter(position, random.pick(['{', '(', 'begin'])),
+		guides: JSON.stringify(model.guides.getLinesBracketGuides(1, model.getLineCount(), position, { highlightActive: true, horizontalGuides: HorizontalGuidesState.Enabled, includeInactive: true })),
+	};
 }
 
 function describeTokens(tokens: IViewLineTokens): string {
@@ -764,5 +851,145 @@ suite('Rust editor core', () => {
 				actual.dispose?.();
 			}
 		}
+	});
+
+	test('a model keeps the tokens of its empty lines when it switches editor core', () => {
+		const store = new DisposableStore();
+		try {
+			const instantiationService = createModelServices(store);
+			const languageService = instantiationService.get(ILanguageService);
+			store.add(languageService.registerLanguage({ id: 'rustTokensEmptyLines' }));
+			const languageId = languageService.languageIdCodec.encodeLanguageId('rustTokensEmptyLines');
+			store.add(TokenizationRegistry.register('rustTokensEmptyLines', bracketsTokenizationSupport(languageId, languageId, new Map())));
+			const model = store.add(instantiateTextModel(instantiationService, '\nx', 'rustTokensEmptyLines'));
+			// Only the empty first line has tokens.
+			model.tokenization.forceTokenization(1);
+			assert.strictEqual(model.tokenization.hasTokens, true);
+			for (const target of [core!, core!, typeScriptEditorCore]) {
+				model.switchEditorCore(target);
+				assert.strictEqual(model.tokenization.hasTokens, true, `after moving to ${target.id}`);
+			}
+		} finally {
+			store.dispose();
+		}
+	});
+
+	test('bracket pairs match VS Code\'s through random edits, tokens and configuration changes', function () {
+		const createBracketPairsTree = core!.createBracketPairsTree;
+		if (!createBracketPairsTree) {
+			this.skip();
+		}
+		const seen = { brackets: 0, innerLanguage: 0, invalid: 0, completed: 0, rustTrees: 0 };
+		const rustCore: IEditorCore = {
+			...core!,
+			createBracketPairsTree: (...args) => {
+				const tree = createBracketPairsTree(...args);
+				seen.rustTrees += tree ? 1 : 0;
+				return tree;
+			},
+		};
+		for (let seed = 1; seed <= 50; seed++) {
+			const store = new DisposableStore();
+			try {
+				const random = createRandom(seed);
+				const instantiationService = createModelServices(store);
+				const languageService = instantiationService.get(ILanguageService);
+				const languageConfigurationService = instantiationService.get(ILanguageConfigurationService);
+				const [outer, inner] = ['rustBracketsOuter', 'rustBracketsInner'];
+				store.add(languageService.registerLanguage({ id: outer }));
+				store.add(languageService.registerLanguage({ id: inner }));
+				const codec = languageService.languageIdCodec;
+				const finish = new Map<ITextModel, () => void>();
+				store.add(TokenizationRegistry.register(outer, bracketsTokenizationSupport(codec.encodeLanguageId(outer), codec.encodeLanguageId(inner), finish)));
+				const outerConfiguration = store.add(new MutableDisposable());
+				const configureOuter = () => outerConfiguration.value = languageConfigurationService.register(outer, {
+					brackets: [['{', '}'], ['(', ')'], ['[', ']'], ['<', '>']],
+					colorizedBracketPairs: random.chance(0.5) ? undefined : random.pick([[['{', '}']], [['(', ')'], ['<', '>']], []] as [string, string][][]),
+				});
+				configureOuter();
+				store.add(languageConfigurationService.register(inner, { brackets: [['begin', 'end'], ['(', ')']] }));
+
+				const text = Array.from({ length: 2 + random.int(20) }, () => random.pick(BRACKET_TEXTS)).join('');
+				const models = [0, 1].map(() => store.add(instantiateTextModel(instantiationService, text, outer)));
+				const cores = [typeScriptEditorCore, rustCore];
+				const switchCores = () => models.forEach((model, i) => model.switchEditorCore(cores[i]));
+				switchCores();
+				const changes = [0, 0];
+				models.forEach((model, i) => store.add(model.bracketPairs.onDidChange(() => changes[i]++)));
+				// Edited lines get their tokens again, as the tokenizer gives them soon after an edit: VS Code's
+				// stores can leave tokens of edited lines shorter than their text, which its bracket tokenizer never
+				// gets past (an empty line that gains text keeps `EMPTY_LINE_TOKENS`).
+				const lastChangedLine = [0, 0];
+				const lineBreaks = (text: string) => text.split(/\r\n|\r|\n/).length - 1;
+				models.forEach((model, i) => store.add(model.onDidChangeContent(e => {
+					if (!e.isFlush) {
+						const growth = e.changes.reduce((sum, c) => sum + Math.max(0, lineBreaks(c.text) - (c.range.endLineNumber - c.range.startLineNumber)), 0);
+						const last = Math.max(...e.changes.map(c => Math.max(c.range.endLineNumber, c.range.startLineNumber + lineBreaks(c.text))));
+						lastChangedLine[i] = Math.max(lastChangedLine[i], last + growth);
+					}
+				})));
+				const log: string[] = [];
+				const both = (action: (model: TextModel) => void) => models.forEach(action);
+
+				for (let step = 0; step < 40; step++) {
+					const action = random.int(10);
+					log.push(`${step}: action ${action}`);
+					if (action <= 2) {
+						const edits = randomEdits(random, models[0], BRACKET_TEXTS);
+						let rejected = false;
+						try {
+							models[0].applyEdits(edits);
+						} catch {
+							// Validation can move random ranges onto each other (off surrogate pairs).
+							rejected = true;
+						}
+						if (!rejected) {
+							models[1].applyEdits(edits);
+						}
+					} else if (action === 3) {
+						const lineNumber = 1 + random.int(models[0].getLineCount());
+						both(model => model.tokenization.forceTokenization(lineNumber));
+					} else if (action === 4) {
+						both(model => finish.get(model)?.());
+					} else if (action === 5) {
+						const quads = randomSemanticTokens(random, models[0]);
+						both(model => model.tokenization.setSemanticTokens(quads.length ? [SparseMultilineTokens.create(1, new Uint32Array(quads))] : null, true));
+					} else if (action === 6) {
+						const tabSize = 1 + random.int(8);
+						both(model => model.updateOptions({ tabSize }));
+					} else if (action === 7) {
+						configureOuter();
+					} else if (action === 8) {
+						const which = random.int(3);
+						const newText = Array.from({ length: 2 + random.int(20) }, () => random.pick(BRACKET_TEXTS)).join('');
+						both(model => which === 0 ? model.undo() : which === 1 ? model.redo() : model.setValue(newText));
+						// A new value comes in a buffer of the active core; move each model back to its core.
+						switchCores();
+					} else {
+						// A round trip through the other core rebuilds each tree.
+						models.forEach((model, i) => model.switchEditorCore(cores[1 - i]));
+						switchCores();
+					}
+					models.forEach((model, i) => {
+						if (lastChangedLine[i] > 0) {
+							model.tokenization.forceTokenization(Math.min(lastChangedLine[i], model.getLineCount()));
+							lastChangedLine[i] = 0;
+						}
+					});
+					const seedOf = random.int(1 << 30);
+					const [expected, actual] = models.map(model => observeBrackets(model, createRandom(seedOf)));
+					const at = `seed ${seed}, step ${step}\n${log.slice(-6).join('\n')}`;
+					assert.deepStrictEqual(actual, expected, at);
+					assert.strictEqual(changes[1], changes[0], at);
+					seen.brackets += actual.brackets.length;
+					seen.innerLanguage += actual.pairs.filter(p => p.includes(`${inner}:`)).length;
+					seen.invalid += actual.brackets.filter(b => b.endsWith('true')).length;
+					seen.completed += models[1].tokenization.backgroundTokenizationState === BackgroundTokenizationState.Completed ? 1 : 0;
+				}
+			} finally {
+				store.dispose();
+			}
+		}
+		assert.ok(seen.brackets > 0 && seen.innerLanguage > 0 && seen.invalid > 0 && seen.completed > 0 && seen.rustTrees > 0, JSON.stringify(seen));
 	});
 });

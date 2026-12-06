@@ -5,6 +5,7 @@
 
 import { resolveAmdNodeModulePath } from '../../../../amdX.js';
 import { IEditorCore, typeScriptEditorCore } from '../editorCore.js';
+import { RustBracketPairsTree } from './rustBracketPairsTree.js';
 import { RustDecorationsTrees } from './rustDecorationsTrees.js';
 import { RustEditorCore, RustEditorCoreModule } from './rustEditorCoreTypes.js';
 import { RustMonospaceLineBreaksComputerFactory } from './rustLineBreaks.js';
@@ -22,6 +23,7 @@ export function createRustEditorCore(core: RustEditorCore): IEditorCore {
 	const createViewModelLines: IEditorCore['createViewModelLines'] = core.createViewModelLines && ((...args) => new RustViewModelLines(core, ...args));
 	const createTreeSitterTokenStore = core.createTreeSitterTokenStore?.bind(core);
 	const createLinesLayout = core.createLinesLayout?.bind(core);
+	const createBracketPairsTree = core.createBracketPairsTree?.bind(core);
 	return {
 		...typeScriptEditorCore,
 		id: 'rust',
@@ -34,6 +36,11 @@ export function createRustEditorCore(core: RustEditorCore): IEditorCore {
 		createViewModelLines,
 		...(createTreeSitterTokenStore ? { createTreeSitterTokenStore: textModel => new RustTreeSitterTokenStore(createTreeSitterTokenStore(textModel.getValueLength()), textModel) } : {}),
 		...(createLinesLayout ? { createLinesLayout: (...args) => new RustLinesLayout({ createLinesLayout }, ...args) } : {}),
+		...(createBracketPairsTree ? {
+			createBracketPairsTree: (textModel, languageIdCodec, getLanguageConfiguration) => textModel.getTextBuffer() instanceof RustTextBuffer
+				? new RustBracketPairsTree({ createBracketPairsTree }, textModel, languageIdCodec, getLanguageConfiguration)
+				: undefined
+		} : {}),
 	};
 }
 

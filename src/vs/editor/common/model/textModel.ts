@@ -355,7 +355,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 			this._languageSelectionListener.value = languageIdOrSelection.onDidChange(() => this._setLanguage(languageIdOrSelection.languageId));
 		}
 
-		this._bracketPairs = this._register(new BracketPairsTextModelPart(this, this._languageConfigurationService));
+		this._bracketPairs = this._register(new BracketPairsTextModelPart(this, this._languageConfigurationService, this._languageService.languageIdCodec));
 		this._guidesTextModelPart = this._register(new GuidesTextModelPart(this, this._languageConfigurationService));
 		this._decorationProvider = this._register(new ColorizedBracketPairsDecorationProvider(this));
 		this._tokenizationTextModelPart = this.instantiationService.createInstance(TokenizationTextModelPart,
@@ -494,6 +494,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		oldDecorationsTree.dispose();
 
 		this._tokenizationTextModelPart.switchEditorCore(core);
+		this._bracketPairs.handleDidChangeEditorCore(core);
 		for (const viewModel of this._viewModels) {
 			viewModel.switchEditorCore?.(core);
 		}
