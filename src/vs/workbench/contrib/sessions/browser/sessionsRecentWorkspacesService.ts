@@ -61,6 +61,8 @@ export interface IRecentWorkspace {
 	readonly checked: boolean;
 	/** The workspace this folder was picked as the default folder of, when it is the checked entry. */
 	readonly sessionWorkspaceUri?: URI;
+	/** The folders the user added to the session of this folder, besides it and its workspace's folders, when it is the checked entry. */
+	readonly addedSessionFolders?: readonly URI[];
 	readonly source: 'agents' | 'vscode' | 'vscodeWorkspace';
 }
 
@@ -69,6 +71,7 @@ interface IStoredRecentWorkspace {
 	readonly providerId?: string;
 	readonly checked: boolean;
 	readonly sessionWorkspace?: UriComponents;
+	readonly addedSessionFolders?: readonly UriComponents[];
 }
 
 /** A `.code-workspace` file recently opened in VS Code, as read from the file. */
@@ -116,9 +119,10 @@ export interface ISessionsRecentWorkspacesService {
 
 	/**
 	 * Records `folderUri` as most-recently used; `checked` un-checks every other entry. A checked entry also keeps the
-	 * workspace `sessionWorkspaceUri` the folder was picked for, so the picker can restore the workspace, not only its folder.
+	 * workspace `sessionWorkspaceUri` the folder was picked for and the folders the user added to its session, so the
+	 * picker can restore the workspace and those folders, not only its folder.
 	 */
-	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI): void;
+	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI, addedSessionFolders?: readonly URI[]): void;
 
 	/** Removes `folderUri` from the recent list, wherever it came from (own history or VS Code's recents). */
 	removeRecentWorkspace(folderUri: URI, removeCollapsedWorktrees?: boolean): void;
@@ -252,13 +256,14 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			const resolved = this._resolveWorkspace(folderUri, entry.providerId, resolveMetadata);
 			if (resolved && !this.isWorkspaceDismissed(resolved.workspace.folders[0]?.root ?? resolved.workspace.uri)) {
 				const sessionWorkspaceUri = entry.checked && entry.sessionWorkspace ? URI.revive(entry.sessionWorkspace) : undefined;
-				recents.push({ workspace: resolved.workspace, providerId: resolved.providerId, checked: entry.checked, ...(sessionWorkspaceUri ? { sessionWorkspaceUri } : {}), source });
+				const addedSessionFolders = entry.checked && entry.addedSessionFolders?.length ? entry.addedSessionFolders.map(folder => URI.revive(folder)) : undefined;
+				recents.push({ workspace: resolved.workspace, providerId: resolved.providerId, checked: entry.checked, ...(sessionWorkspaceUri ? { sessionWorkspaceUri } : {}), ...(addedSessionFolders ? { addedSessionFolders } : {}), source });
 			}
 		}
 		return recents;
 	}
 
-	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI): void {
+	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI, addedSessionFolders?: readonly URI[]): void {
 		this._updateExcludedVSCodeFolders([folderUri], false);
 		const recents = this._getStoredRecentWorkspaces();
 		const filtered = recents.map(p => {
@@ -273,7 +278,11 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			return p;
 		}).filter((p): p is IStoredRecentWorkspace => p !== undefined);
 
-		const entry: IStoredRecentWorkspace = { uri: folderUri.toJSON(), providerId, checked, ...(checked && sessionWorkspaceUri ? { sessionWorkspace: sessionWorkspaceUri.toJSON() } : {}) };
+		const entry: IStoredRecentWorkspace = {
+			uri: folderUri.toJSON(), providerId, checked,
+			...(checked && sessionWorkspaceUri ? { sessionWorkspace: sessionWorkspaceUri.toJSON() } : {}),
+			...(checked && addedSessionFolders?.length ? { addedSessionFolders: addedSessionFolders.map(folder => folder.toJSON()) } : {}),
+		};
 		const updated = [entry, ...filtered].slice(0, MAX_RECENT_WORKSPACES);
 		if (checked) {
 			this.storageService.remove(STORAGE_KEY_NO_WORKSPACE_CHECKED, StorageScope.PROFILE);
