@@ -210,7 +210,7 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('the form writes a new router to the user\'s folder', async () => {
-		const { container, fileService, button, type, shows } = createWidget();
+		const { container, fileService, button, type } = createWidget();
 		button('Add Router').click();
 		// Routes can run on the agent's models, not on ones that route themselves.
 		const selects = () => [...container.querySelector('.model-router-form-route')!.querySelectorAll('select')];
@@ -225,29 +225,36 @@ suite('ModelRoutersWidget', () => {
 		type('Guidance for route 1', 'Plan first.\nThen run the tests.');
 		type('Router name', 'Daily Driver');
 		type('Router description', 'Opus for features, Haiku for the rest.');
-		button('Create').click();
-		await shows(() => !!container.querySelector('.model-router-form .mcp-config-form-error')!.textContent);
-		const taken = container.querySelector('.model-router-form .mcp-config-form-error')!.textContent;
+		// A field says what is wrong with it once it is typed in, and the router can't be created until every field is right.
+		const problems = () => ({
+			fields: [...container.querySelectorAll('.model-router-form [aria-invalid="true"]')].map(field => field.getAttribute('aria-label')),
+			message: [...mainWindow.document.querySelectorAll('.monaco-inputbox-message')].at(-1)?.textContent,
+			canCreate: !button('Create').classList.contains('disabled'),
+		});
+		const taken = problems();
 		type('Router name', 'Work Day');
 		type('Router description', 'Opus for features, Haiku for the rest.');
 		type('Route 1 name', 'Feature');
 		type('When to use route 1', 'Building a feature.');
-		button('Create').click();
-		await shows(() => !!container.querySelector('.model-router-form .mcp-config-form-error')!.textContent);
-		const incomplete = container.querySelector('.model-router-form .mcp-config-form-error')!.textContent;
+		const incomplete = { fields: problems().fields, canCreate: problems().canCreate };
 		type('When to use route 2', 'Quick questions.');
 		const written = Event.toPromise(fileService.onDidRunOperation);
 		button('Create').click();
+		// Typing while the router is written doesn't turn Create back on, which would write it twice.
+		type('Router description', 'Opus for features, Haiku for the rest.');
+		const canCreateWhileWriting = !button('Create').classList.contains('disabled');
 		await written;
 		assert.deepStrictEqual({
 			offered,
 			taken,
 			incomplete,
+			canCreateWhileWriting,
 			content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString(),
 		}, {
 			offered: [['Opus', 'Haiku'], ['Default', 'Low', 'High'], ['Default', 'Long (1M)']],
-			taken: 'A router named daily-driver already exists.',
-			incomplete: 'Say when to use each route.',
+			taken: { fields: ['Router name'], message: 'A router named daily-driver already exists.', canCreate: false },
+			incomplete: { fields: [], canCreate: false },
+			canCreateWhileWriting: false,
 			content: [
 				'version: 1',
 				'display-name: Work Day',
@@ -265,6 +272,32 @@ suite('ModelRoutersWidget', () => {
 				'    when: Quick questions.',
 				'',
 			].join('\n'),
+		});
+	});
+
+	test('a field says what is wrong with it once it is left, and again as routers and routes change', () => {
+		const { container, button, type, unlistModel, listModels } = createWidget();
+		button('Add Router').click();
+		const invalid = () => [...container.querySelectorAll('.model-router-form [aria-invalid="true"]')].map(field => field.getAttribute('aria-label'));
+		// Leaving a field, without depending on the window having the focus, which it need not have where the tests run.
+		const leave = (ariaLabel: string) => container.querySelector(`[aria-label="${ariaLabel}"]`)!.dispatchEvent(new FocusEvent('blur'));
+		const opened = invalid();
+		leave('Router name');
+		leave('Router description');
+		const left = invalid();
+		// The name is taken until the router taking it goes.
+		type('Router name', 'Daily Driver');
+		unlistModel('daily');
+		const freed = invalid();
+		// A cleared route keeps its error when the routes are drawn again for a model the agent lists.
+		type('When to use route 1', 'Building a feature.');
+		type('When to use route 1', '');
+		listModels(model('claude-sonnet', 'Sonnet'));
+		assert.deepStrictEqual({ opened, left, freed, redrawn: invalid() }, {
+			opened: [],
+			left: ['Router name', 'Router description'],
+			freed: ['Router description'],
+			redrawn: ['Router description', 'When to use route 1'],
 		});
 	});
 
