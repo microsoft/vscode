@@ -195,9 +195,14 @@
 
 .chat-rich-link[data-chat-rich-link-status='warning'] .chat-rich-link-primary-status,
 .chat-rich-link[data-chat-rich-link-secondary-status='warning'] .chat-rich-link-secondary-status,
-.chat-rich-link[data-chat-rich-link-status='pending'] .chat-rich-link-primary-status,
-.chat-rich-link[data-chat-rich-link-secondary-status='pending'] .chat-rich-link-secondary-status {
+.chat-rich-link:not([data-chat-rich-link-kind='session'], [data-chat-rich-link-kind='chat'])[data-chat-rich-link-status='pending'] .chat-rich-link-primary-status,
+.chat-rich-link:not([data-chat-rich-link-kind='session'], [data-chat-rich-link-kind='chat'])[data-chat-rich-link-secondary-status='pending'] .chat-rich-link-secondary-status {
 	color: var(--vscode-editorWarning-foreground);
+}
+
+.chat-rich-link:is([data-chat-rich-link-kind='session'], [data-chat-rich-link-kind='chat'])[data-chat-rich-link-status='pending'] .chat-rich-link-primary-status,
+.chat-rich-link:is([data-chat-rich-link-kind='session'], [data-chat-rich-link-kind='chat'])[data-chat-rich-link-secondary-status='pending'] .chat-rich-link-secondary-status {
+	color: var(--vscode-textLink-foreground);
 }
 
 .chat-rich-link[data-chat-rich-link-status='error'] .chat-rich-link-primary-status,
