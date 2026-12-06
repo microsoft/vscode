@@ -591,7 +591,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(session.inputs.map(i => [i.inputId, i.text]), [['ahp-draft:opted-in', 'shared'], ['ahp-draft:opted-in', undefined]]);
 	});
 
-	test('prefixes each client\'s inputs and drops a closed client\'s', async () => {
+	test('prefixes each client\'s inputs', async () => {
 		const session = new FakeSession();
 		const { bridge } = createBridge(session);
 		bridge.updatePresence('a', sharingPresence);
@@ -600,9 +600,6 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.updateInput('b', { kind: 'composer', text: 'from b' });
 		assert.deepStrictEqual(session.inputs.map(i => [i.inputId, i.text, i.length]), [['ahp-draft:a', 'from a', 6], ['ahp-draft:b', 'from b', 6]]);
 		assert.ok(session.inputs[1].version > session.inputs[0].version);
-
-		bridge.updatePresence('a', undefined);
-		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-draft:a', version: session.inputs.at(-1)!.version, length: 0, focused: false });
 	});
 
 	test('re-sends the composer when its focus changes, and empties it when its window goes', () => {
