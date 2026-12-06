@@ -216,10 +216,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 	}
 
-	/**
-	 * Drops what the session's inputs show now: an input keeps an inline completion that is still
-	 * valid (forward stability), so a replaced suggestion would otherwise stay until the user types.
-	 */
 	private clearShown(session: URI): void {
 		for (const w of this.chatWidgetService.getAllWidgets()) {
 			if (isEqual(w.viewModel?.sessionResource, session)) {

@@ -7889,7 +7889,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		};
 		store.add(autorun(reader => {
 			const state = inputModel.state.read(reader);
-			// Next Action Prediction reads the unsent input at the runtime's 0.4 s debounce (CLIENTS.md 3.10).
 			const delay = agentHostNextActionPredictionRegistry.isServed(sessionResource, this._config.connection) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
 			delayer.trigger(() => syncDraft(state), delay).catch(() => { /* delayer disposed */ });
 		}));

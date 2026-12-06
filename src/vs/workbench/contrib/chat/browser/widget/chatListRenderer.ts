@@ -2329,7 +2329,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 
 		const isSystemInitiatedRequest = isRequestVM(element) && !!element.isSystemInitiated;
-		// A steer the user's assistant applied is never edited or resent as the user's own message (CLIENTS.md 4.4).
+		// A steer the user's assistant applied is never edited or resent as the user's own message.
 		const isAssistantSteer = isRequestVM(element) && isNextActionPredictionSteerMessage(element.agentHostMetadata);
 
 		// A chat answered by another agent than its session type's presents that agent, which is not the session type's.

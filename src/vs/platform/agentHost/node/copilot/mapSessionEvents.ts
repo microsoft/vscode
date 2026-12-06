@@ -1468,7 +1468,7 @@ function makeToolCallPart(
 		};
 	}
 	const toolOutput = d.error?.message ?? d.result?.content;
-	// An answer Next Action Prediction gave carries a note for the model, never shown (CLIENTS.md 4.5).
+	// An answer Next Action Prediction gave carries a note for the model, never shown.
 	const resultText = getSdkToolResultText(d.result);
 	const displayOutput = d.error?.message ?? (info.toolName === CopilotToolName.AskUser && resultText !== undefined ? withoutModelNote(resultText) : resultText);
 	const content: ToolResultContent[] = [];

@@ -1572,7 +1572,6 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		}
 	}
 
-	/** Sets output verbosity after session creation. */
 	private async _askForNextActionPrediction(session: CopilotSessionWrapper['session'], sessionId: string): Promise<NextActionPredictionOptions | undefined> {
 		const rpc = nextActionPredictionRpc(session);
 		if (!rpc) {
@@ -1590,6 +1589,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		return undefined;
 	}
 
+	/** Sets output verbosity after session creation. */
 	private async _applyVerbosity(session: CopilotSessionWrapper['session'], verbosity: Verbosity, sessionId: string): Promise<void> {
 		try {
 			await session.rpc.options.update({

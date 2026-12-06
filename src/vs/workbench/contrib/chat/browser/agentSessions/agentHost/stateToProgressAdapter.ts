@@ -135,7 +135,6 @@ function shouldHideCompletedAgentHostAskUserTool(toolCall: ToolCallState): boole
 		return false;
 	}
 	if (toolCall.status === ToolCallStatus.Completed) {
-		// The question's own part shows the answer.
 		return toolCall.success;
 	}
 	return toolCall.status === ToolCallStatus.Cancelled && toolCall.reason === ToolCallCancellationReason.Skipped;

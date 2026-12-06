@@ -82,7 +82,7 @@ suite('AgentHostNextActionPrediction', () => {
 	});
 
 	suite('outcomes → reports', () => {
-		test('N3, the steer', () => {
+		test('the steer', () => {
 			const draft = { id: 's' };
 			assert.deepStrictEqual(reportForDraftState(draft, 'shown'), { suggestionId: 's', action: 'shown' });
 			assert.deepStrictEqual(reportForDraftState(draft, 'editing'), { suggestionId: 's', action: 'accepted' });
@@ -247,7 +247,7 @@ suite('AgentHostNextActionPrediction', () => {
 			return { feeder, ...host, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, setComposer, connections, focusAnswer };
 		}
 
-		test('renders the reply and reports each N2 outcome once', () => {
+		test('renders the reply and reports each outcome once', () => {
 			const { resource, connection, reports, suggestions, push, fire } = setup();
 			push([suggestion('r1')]);
 			assert.deepStrictEqual(suggestions.set.map(s => s?.text), ['text r1']);
@@ -330,7 +330,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests'), undefined);
 		});
 
-		test('renders the steer and marks the session with its text, notifies of it, and reports each N3 outcome', async () => {
+		test('renders the steer and marks the session with its text, notifies of it, and reports each outcome', async () => {
 			const { resource, connection, reports, drafts, notifications, push } = setup();
 			push([suggestion('s1', { kind: 'steer' })]);
 			const [draft] = drafts.getDrafts(resource);

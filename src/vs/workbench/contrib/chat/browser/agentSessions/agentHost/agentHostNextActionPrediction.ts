@@ -133,7 +133,6 @@ class ChatEntry {
 			this.served = snapshot.served;
 			this.notifier = snapshot.notifier;
 		}
-		// section 3.2 against the runtime's pair; the host's counter only orders its republishes of the same pair.
 		const newer = snapshot.epoch > this.epoch || (snapshot.epoch === this.epoch && (snapshot.revision > this.revision || (snapshot.revision === this.revision && seq > this.seq)));
 		if (newer) {
 			this.epoch = snapshot.epoch;
@@ -162,7 +161,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	private readonly _entries = new Map<string, ChatEntry>();
 	private readonly _connections = this._register(new DisposableMap<IAgentConnection>());
-	/** Reported once per suggestion id for the window's lifetime, so a resume's re-offer isn't counted twice (CLIENTS.md 3.2). */
 	private readonly _reported = new Set<string>();
 	private readonly _submissions: ISubmission[] = [];
 	private readonly _lastPresence = new Map<IAgentConnection, { readonly key: string; readonly sent: Promise<void> }>();
@@ -330,8 +328,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		const store = new DisposableStore();
 		store.add(connection.nextActionPrediction.onDidChange(snapshot => this._onSnapshot(connection, snapshot, 'push')));
-		// A new connection (an initialize, or a reconnect): the host dropped this window's presence and drafts, so send
-		// them again, the drafts with new versions, and re-read (CLIENTS.md 3.14).
 		store.add(autorun(reader => {
 			const initialized = connection.initializeResult.read(reader);
 			const available = connection.connectionAvailable?.read(reader) !== false;
@@ -472,8 +468,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const reply = bound ? entry.reply : undefined;
 		const steer = bound ? entry.steer : undefined;
 
-		// N2, the reply. The runtime kept what the user typed before it offered it (RUNTIME.md D-017); a republish of the
-		// same reply with the host's request ids now linked sets it again.
+		// A republish of the same reply, with the host's request ids now linked, sets it again.
 		const replySuggestion = reply && { ...toInputSuggestion(reply), id: entry.localId(reply.id) };
 		const replyKey = replySuggestion && JSON.stringify(replySuggestion);
 		if (reply && replySuggestion && (reply.id !== entry.replyId || replyKey !== entry.replyKey)) {
@@ -506,8 +501,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		this._updateMark(resource);
 
-		// N6: one notification of a steer the runtime didn't apply, the first time this client sees it, from the window that
-		// speaks for the chat (CLIENTS.md 3.7, 3.17).
+		// One notification per unapplied steer, the first time this client sees it, from the window that speaks for the chat.
 		if (steer && (!entry.notifier || entry.notifier === entry.connection.clientId) && this._notifiedSteers()[resource.toString()] !== steer.id) {
 			this._setNotifiedSteer(resource, steer.id);
 			void this._notify(resource, steer);
@@ -614,8 +608,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const focused = this._hostService.hasFocus;
 		for (const entry of this._entries.values()) {
 			const resource = agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat)?.resource;
-			// Every chat the runtime runs Next Action Prediction for: the host picks the window that speaks for it from these
-			// (CLIENTS.md 3.17), and reads the composer's focus for its input (3.10).
+			// Every chat the runtime serves: the host picks the window that speaks for it from these, and reads the composer's focus.
 			if (!this._aiFeaturesEnabled() || !this._supports(entry.connection) || !resource) {
 				continue;
 			}

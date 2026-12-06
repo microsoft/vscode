@@ -268,7 +268,7 @@ suite('chatSessionObserver', () => {
 	});
 
 	test('input suggestions: a new one always replaces the last; it shows only over input it continues', async () => {
-		// The runtime keeps what the user typed before it offers a reply (RUNTIME.md D-017); the service only renders.
+		// The runtime keeps what the user typed before it offers a reply; the service only renders.
 		const session = URI.parse('agent-host-copilotcli:/s5');
 		const { service, provide, input } = suggestionHarness(session);
 		service.setSuggestion(session, { id: 'r1', text: 'Commit it, but don\'t push yet.' });

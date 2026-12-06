@@ -1149,7 +1149,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			&& transport.relayClientId === undefined && !transport.relayPassive;
 	}
 
-	/** Next Action Prediction is VS Code's own carrier (CLIENTS.md 6.5 B): direct clients only, until AHP carries it. */
+	/** Next Action Prediction is VS Code's own carrier: direct clients only, until AHP carries it. */
 	private _servesNextActionPrediction(transport: IProtocolTransport): boolean {
 		return !!this._agentService.nextActionPrediction && !this._config.relayRoots && !this._config.relayRootMeta
 			&& transport.relayClientId === undefined && !transport.relayPassive;
