@@ -6,9 +6,13 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { autorun } from '../../../../../../base/common/observable.js';
+import { Emitter } from '../../../../../../base/common/event.js';
+import { mock } from '../../../../../../base/test/common/mock.js';
+import { IAgentHostConnectionInfo, IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { InMemoryStorageService, StorageScope } from '../../../../../../platform/storage/common/storage.js';
 import { AgentHostToolSetEnablementService, AGENT_HOST_COPILOT_CLI_SESSION_TYPE, countEnabledCustomizationTools, getToolSetTriState, isCopilotCliSessionType, isToolEnabledInSet } from '../../../browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
 import { COPILOT_CLI_BUILTIN_TOOL_SET_ID, getCopilotCliBuiltinToolSet, getCustomizationToolSets } from '../../../browser/agentSessions/agentHost/copilotCliBuiltinToolSet.js';
+import { COPILOT_AGENT_HOST_ONLY_TOOL_TAG } from '../../../browser/agentSessions/agentHost/agentHostToolUtils.js';
 import { TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
 import { createTestProfile, createTestProfileService, SharedApplicationStorageDatabase, TestWindowStorageService } from '../../common/testSharedApplicationStorage.js';
 
@@ -20,8 +24,24 @@ suite('AgentHostToolSetEnablementService', () => {
 	const SET = 'setA';
 	const TOOLS = ['t1', 't2', 't3'];
 
-	function createSut(storageService = store.add(new InMemoryStorageService())) {
-		return { storageService, sut: store.add(new AgentHostToolSetEnablementService(storageService, new TestUserDataProfileService())) };
+	class TestConnectionsService extends mock<IAgentHostConnectionsService>() {
+		private readonly _onDidChangeSessionResolution = store.add(new Emitter<void>());
+		override readonly onDidChangeSessionResolution = this._onDidChangeSessionResolution.event;
+		override connections: readonly IAgentHostConnectionInfo[] = [];
+
+		constructor(authorities: readonly string[]) {
+			super();
+			this.setAuthorities(authorities);
+		}
+
+		setAuthorities(authorities: readonly string[]): void {
+			this.connections = authorities.map(authority => ({ authority, address: authority, name: authority, isAmbient: false, connection: undefined }));
+			this._onDidChangeSessionResolution.fire();
+		}
+	}
+
+	function createSut(storageService = store.add(new InMemoryStorageService()), connections = new TestConnectionsService(['devbox', 'my-dash-box'])) {
+		return { storageService, sut: store.add(new AgentHostToolSetEnablementService(storageService, new TestUserDataProfileService(), connections)) };
 	}
 
 	test('isCopilotCliSessionType matches local and remote Copilot CLI harnesses', () => {
@@ -88,23 +108,55 @@ suite('AgentHostToolSetEnablementService', () => {
 			{ id: SET, getTools: () => TOOLS.map(id => ({ id })) },
 			{ id: 'dep', deprecated: true, getTools: () => [{ id: 'x' }] },
 		];
-		assert.strictEqual(countEnabledCustomizationTools(toolSets, sut.getState(SESSION)), 1);
+		assert.strictEqual(countEnabledCustomizationTools(toolSets, sut.getState(SESSION), SESSION), 1);
 	});
 
-	test('customization tool sets include the read-only Copilot built-ins in the enabled count', () => {
+	test('countEnabledCustomizationTools counts Copilot-only tools for Copilot sessions only', () => {
+		const { sut } = createSut();
+		const toolSets = [{ id: SET, getTools: () => [{ id: 't1' }, { id: 'connector', tags: [COPILOT_AGENT_HOST_ONLY_TOOL_TAG] }] }];
+		assert.deepStrictEqual(
+			[SESSION, 'remote-devbox-copilotcli', 'agent-host-claude', 'remote-devbox-acphub'].map(sessionType => countEnabledCustomizationTools(toolSets, sut.getState(sessionType), sessionType)),
+			[2, 2, 1, 1]);
+	});
+
+	test('customization tool sets include the read-only Copilot built-ins in the enabled count for Copilot CLI only', () => {
 		const { sut } = createSut();
 		sut.setToolSetEnabled(SESSION, SET, TOOLS, false);
 		const copilotToolCount = [...getCopilotCliBuiltinToolSet().getTools()].length;
-		const toolSets = getCustomizationToolSets([{ id: SET, getTools: () => TOOLS.map(id => ({ id })) }]);
+		const registered = [{ id: SET, getTools: () => TOOLS.map(id => ({ id })) }];
+		const toolSets = getCustomizationToolSets(registered, SESSION);
 		assert.deepStrictEqual(
-			{ ids: toolSets.map(ts => ts.id), count: countEnabledCustomizationTools(toolSets, sut.getState(SESSION)) },
-			{ ids: [SET, COPILOT_CLI_BUILTIN_TOOL_SET_ID], count: copilotToolCount });
+			{ ids: toolSets.map(ts => ts.id), count: countEnabledCustomizationTools(toolSets, sut.getState(SESSION), SESSION), claudeIds: getCustomizationToolSets(registered, 'agent-host-claude').map(ts => ts.id) },
+			{ ids: [SET, COPILOT_CLI_BUILTIN_TOOL_SET_ID], count: copilotToolCount, claudeIds: [SET] });
 	});
 
 	test('enablement is isolated per session type', () => {
 		const { sut } = createSut();
 		sut.setToolSetEnabled(SESSION, SET, TOOLS, false);
 		assert.strictEqual(getToolSetTriState(sut.getState('other'), SET, TOOLS), true);
+	});
+
+	test('a remote session type shares the state of the local session type for its harness', () => {
+		const { sut } = createSut();
+		sut.setToolSetEnabled(SESSION, SET, TOOLS, false);
+		sut.setToolEnabled('remote-my-dash-box-copilotcli', SET, 't1', true);
+		assert.deepStrictEqual(
+			[SESSION, 'remote-devbox-copilotcli', 'remote-my-dash-box-copilotcli', 'remote-devbox-claude', 'agent-host-claude']
+				.map(sessionType => getToolSetTriState(sut.observe(sessionType).get(), SET, TOOLS)),
+			['mixed', 'mixed', 'mixed', true, true]);
+	});
+
+	test('a remote session type with a dashed provider resolves its harness through the connection authority', () => {
+		const connections = new TestConnectionsService([]);
+		const { sut } = createSut(undefined, connections);
+		sut.setToolSetEnabled('agent-host-other-agent', SET, TOOLS, false);
+		const remote = sut.observe('remote-devbox-other-agent');
+		const seen: (boolean | 'mixed')[] = [];
+		store.add(autorun(reader => {
+			seen.push(getToolSetTriState(remote.read(reader), SET, TOOLS));
+		}));
+		connections.setAuthorities(['devbox']);
+		assert.deepStrictEqual(seen, [true, false]);
 	});
 
 	test('state persists across instances backed by the same storage', () => {
@@ -126,8 +178,8 @@ suite('AgentHostToolSetEnablementService', () => {
 		const shared = new SharedApplicationStorageDatabase();
 		const editorStorage = await store.add(new TestWindowStorageService(shared)).init();
 		const agentsStorage = await store.add(new TestWindowStorageService(shared)).init();
-		const editor = store.add(new AgentHostToolSetEnablementService(editorStorage, createTestProfileService(createTestProfile('__default__profile__', { isDefault: true }))));
-		const agents = store.add(new AgentHostToolSetEnablementService(agentsStorage, createTestProfileService(createTestProfile('agents'))));
+		const editor = store.add(new AgentHostToolSetEnablementService(editorStorage, createTestProfileService(createTestProfile('__default__profile__', { isDefault: true })), new TestConnectionsService([])));
+		const agents = store.add(new AgentHostToolSetEnablementService(agentsStorage, createTestProfileService(createTestProfile('agents')), new TestConnectionsService([])));
 		const seenInAgentsWindow: (boolean | 'mixed')[] = [];
 		store.add(autorun(reader => {
 			const triState = getToolSetTriState(agents.observe(SESSION).read(reader), SET, TOOLS);

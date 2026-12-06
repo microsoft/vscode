@@ -4,20 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
-import { derived, IObservable, IReader, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
-import { parseRemoteAgentHostHarness } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { derived, IObservable, IReader, ISettableObservable, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
+import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { findRemoteAgentHostSessionTypeAuthority, isRemoteAgentHostSessionType, parseRemoteAgentHostHarness, toLocalAgentHostSessionType } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IUserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfile.js';
 import { AGENT_HOST_TOOL_SET_ENABLEMENT_STORAGE_KEY, migrateCustomizationEnablementToApplicationStorage } from '../../../common/customizationEnablementStorage.js';
+import { isClientToolForSessionType } from './agentHostToolUtils.js';
 
 export const IAgentHostToolSetEnablementService = createDecorator<IAgentHostToolSetEnablementService>('agentHostToolSetEnablementService');
 
-/**
- * The Copilot CLI agent-host session type. Tool enablement is scoped per session type; this is the
- * only target for the Chat Customizations → Tools section today.
- */
+/** The Copilot CLI agent-host session type. */
 export const AGENT_HOST_COPILOT_CLI_SESSION_TYPE = 'agent-host-copilotcli';
 
 /**
@@ -66,18 +65,18 @@ export function getToolSetTriState(state: IToolEnablementState, toolSetId: strin
 export interface ICountableToolSet {
 	readonly id: string;
 	readonly deprecated?: boolean;
-	getTools(reader?: IReader): Iterable<{ readonly id: string }>;
+	getTools(reader?: IReader): Iterable<{ readonly id: string; readonly tags?: readonly string[] }>;
 }
 
-/** Counts the enabled tools across the non-deprecated tool sets surfaced in Chat Customizations → Tools. */
-export function countEnabledCustomizationTools(toolSets: Iterable<ICountableToolSet>, state: IToolEnablementState, reader?: IReader): number {
+/** Counts the enabled tools that sessions of `sessionType` can receive across the non-deprecated tool sets surfaced in Chat Customizations → Tools. */
+export function countEnabledCustomizationTools(toolSets: Iterable<ICountableToolSet>, state: IToolEnablementState, sessionType: string, reader?: IReader): number {
 	const enabled = new Set<string>();
 	for (const ts of toolSets) {
 		if (ts.deprecated) {
 			continue;
 		}
 		for (const tool of ts.getTools(reader)) {
-			if (isToolEnabledInSet(state, ts.id, tool.id)) {
+			if (isClientToolForSessionType(tool, sessionType) && isToolEnabledInSet(state, ts.id, tool.id)) {
 				enabled.add(tool.id);
 			}
 		}
@@ -87,8 +86,10 @@ export function countEnabledCustomizationTools(toolSets: Iterable<ICountableTool
 
 /**
  * Per-session-type tool / tool-set enablement for the Chat Customizations → Tools section,
- * persisted in application storage so every window and profile shares it. Settings are consumed by the agent host (the only target for Tools
- * customizations today).
+ * persisted in application storage so every window and profile shares it. Each agent host harness
+ * has its own switches, which decide the client tools its sessions receive. A remote agent host
+ * session type (`remote-{authority}-{provider}`) shares the state of the local session type for the
+ * same harness (`agent-host-{provider}`).
  */
 export interface IAgentHostToolSetEnablementService {
 	readonly _serviceBrand: undefined;
@@ -120,14 +121,17 @@ export class AgentHostToolSetEnablementService extends Disposable implements IAg
 	declare readonly _serviceBrand: undefined;
 
 	private readonly _state: ISettableObservable<ReadonlyMap<string, IToolEnablementState>>;
+	private readonly _sessionResolution: IObservable<void>;
 
 	constructor(
 		@IStorageService private readonly _storageService: IStorageService,
 		@IUserDataProfileService userDataProfileService: IUserDataProfileService,
+		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
 	) {
 		super();
 		migrateCustomizationEnablementToApplicationStorage(this._storageService, userDataProfileService.currentProfile);
 		this._state = observableValue('agentHostToolSetEnablement', this._load());
+		this._sessionResolution = observableSignalFromEvent(this, this._connectionsService.onDidChangeSessionResolution);
 		const storeForListener = this._register(new DisposableStore());
 		this._register(this._storageService.onDidChangeValue(StorageScope.APPLICATION, STORAGE_KEY, storeForListener)(() => {
 			this._state.set(this._load(), undefined);
@@ -135,11 +139,29 @@ export class AgentHostToolSetEnablementService extends Disposable implements IAg
 	}
 
 	observe(sessionType: string): IObservable<IToolEnablementState> {
-		return derived(reader => this._state.read(reader).get(sessionType) ?? EMPTY_STATE);
+		return derived(reader => {
+			this._sessionResolution.read(reader);
+			return this._state.read(reader).get(this._getEnablementSessionType(sessionType)) ?? EMPTY_STATE;
+		});
 	}
 
 	getState(sessionType: string): IToolEnablementState {
-		return this._state.get().get(sessionType) ?? EMPTY_STATE;
+		return this._state.get().get(this._getEnablementSessionType(sessionType)) ?? EMPTY_STATE;
+	}
+
+	/**
+	 * The session type whose state applies to `sessionType`. The same harness keeps one set of
+	 * switches wherever its host runs, e.g. the Agents window reaches an editor window's own agent
+	 * host as a remote agent host. Authorities and providers may both contain `-`, so a remote
+	 * session type is split using the authority of a known connection.
+	 */
+	private _getEnablementSessionType(sessionType: string): string {
+		if (!isRemoteAgentHostSessionType(sessionType)) {
+			return sessionType;
+		}
+		const authorities = this._connectionsService.connections.filter(c => !c.isAmbient).map(c => c.authority);
+		const authority = findRemoteAgentHostSessionTypeAuthority(sessionType, authorities);
+		return (authority && toLocalAgentHostSessionType(sessionType, authority)) || sessionType;
 	}
 
 	setToolSetEnabled(sessionType: string, toolSetId: string, toolIds: readonly string[], enabled: boolean): void {
@@ -173,11 +195,12 @@ export class AgentHostToolSetEnablementService extends Disposable implements IAg
 	}
 
 	private _setState(sessionType: string, next: IToolEnablementState): void {
+		const key = this._getEnablementSessionType(sessionType);
 		const current = new Map(this._state.get());
 		if (next.toolSets.size === 0 && next.tools.size === 0) {
-			current.delete(sessionType);
+			current.delete(key);
 		} else {
-			current.set(sessionType, { toolSets: new Map(next.toolSets), tools: new Map(next.tools) });
+			current.set(key, { toolSets: new Map(next.toolSets), tools: new Map(next.tools) });
 		}
 		this._state.set(current, undefined);
 		this._save(current);
