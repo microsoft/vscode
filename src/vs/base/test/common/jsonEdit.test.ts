@@ -107,6 +107,32 @@ suite('JSON - edits', () => {
 		assertEdit(content, edits, '{\n  "foo": [\n    "bar"\n  ]\n} //comment');
 	});
 
+	test('insert after an item which has a comment on its line', () => {
+		let content = '{\n  "a": 1 // a\n}';
+		let edits = setProperty(content, ['b'], 2, formatterOptions);
+		assertEdit(content, edits, '{\n  "a": 1, // a\n  "b": 2\n}');
+
+		content = '{\n  "a": 1, // a\n}';
+		edits = setProperty(content, ['b'], 2, formatterOptions);
+		assertEdit(content, edits, '{\n  "a": 1, // a\n  "b": 2,\n}');
+
+		content = '{\n  "a": 1 /* a */\n}';
+		edits = setProperty(content, ['b'], 2, formatterOptions);
+		assertEdit(content, edits, '{\n  "a": 1, /* a */\n  "b": 2\n}');
+
+		content = '{\n  "a": 1 /* a */, // also a\n  "c": 3\n}';
+		edits = setProperty(content, ['b'], 2, formatterOptions, () => 1);
+		assertEdit(content, edits, '{\n  "a": 1, /* a */ // also a\n  "b": 2,\n  "c": 3\n}');
+
+		content = '{\n  "a": 1\n  // not about a\n}';
+		edits = setProperty(content, ['b'], 2, formatterOptions);
+		assertEdit(content, edits, '{\n  "a": 1,\n  "b": 2\n  // not about a\n}');
+
+		content = '[\n  1 // one\n]';
+		edits = setProperty(content, [1], 2, formatterOptions);
+		assertEdit(content, edits, '[\n  1, // one\n  2\n]');
+	});
+
 	test('remove property', () => {
 		let content = '{\n  "x": "y"\n}';
 		let edits = removeProperty(content, ['x'], formatterOptions);
@@ -211,6 +237,15 @@ suite('JSON - edits', () => {
 		const content = '[1,2]';
 		const edits = setProperty(content, [1], undefined, formatterOptions);
 		assertEdit(content, edits, '[\n  1\n]');
+	});
+
+	test('insert property after trailing comment when eol is omitted', () => {
+		const optionsWithoutEol = { tabSize: 2, insertSpaces: true };
+		const lfContent = '{\n  "a": 1 // comment\n}';
+		assertEdit(lfContent, setProperty(lfContent, ['b'], 2, optionsWithoutEol), '{\n  "a": 1, // comment\n  "b": 2\n}');
+
+		const crlfContent = '{\r\n  "a": 1 /* comment */\r\n}';
+		assertEdit(crlfContent, setProperty(crlfContent, ['b'], 2, optionsWithoutEol), '{\r\n  "a": 1, /* comment */\r\n  "b": 2\r\n}');
 	});
 
 });
