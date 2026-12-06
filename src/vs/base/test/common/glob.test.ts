@@ -1301,8 +1301,11 @@ suite('Glob', () => {
 		// Relative pattern with oversized wildcard
 		const parsedRelative = glob.parse({ base: '/workspace', pattern: longWildcard });
 
-		// Exclude exception with oversized wildcard segment
+		// Exclude exceptions with oversized wildcard segments (including after a leading globstar)
 		const oversizedException = glob.parseExcludeExpression({ '**/*': true, ['!' + 'a'.repeat(9000) + '*']: true });
+		const oversizedAfterGlobstar = glob.parseExcludeExpression({ 'node_modules': true, ['!**/' + 'a'.repeat(9000) + '*']: true });
+		const expandedAfterGlobstar = glob.parseExcludeExpression({ 'node_modules': true, ['!**/' + 'a/'.repeat(1800) + '*.go']: true });
+		const mixedExceptions = glob.parseExcludeExpression({ 'node_modules': true, '!node_modules/@types': true, ['!**/' + 'a'.repeat(9000) + '*']: true });
 
 		// Valid wildcard pattern well within limit still works
 		const validWildcard = 'a/'.repeat(20) + '*.go';
@@ -1318,6 +1321,10 @@ suite('Glob', () => {
 			relativeEmpty: glob.isEmptyPattern(parsedRelative),
 			relativeMatches: parsedRelative('/workspace/' + 'a/'.repeat(5000) + 'main.go'),
 			exceptionBeneath: oversizedException.couldExceptionMatchBeneath('a'),
+			globstarExceptionBeneath: oversizedAfterGlobstar.couldExceptionMatchBeneath('node_modules/react'),
+			expandedGlobstarExceptionBeneath: expandedAfterGlobstar.couldExceptionMatchBeneath('node_modules/react'),
+			mixedValidBeneath: mixedExceptions.couldExceptionMatchBeneath('node_modules'),
+			mixedUnrelatedBeneath: mixedExceptions.couldExceptionMatchBeneath('node_modules/react'),
 			validMatches: glob.match(validWildcard, 'a/'.repeat(20) + 'main.go'),
 		}, {
 			longEmpty: true,
@@ -1330,6 +1337,10 @@ suite('Glob', () => {
 			relativeEmpty: true,
 			relativeMatches: false,
 			exceptionBeneath: false,
+			globstarExceptionBeneath: false,
+			expandedGlobstarExceptionBeneath: false,
+			mixedValidBeneath: true,
+			mixedUnrelatedBeneath: false,
 			validMatches: true,
 		});
 	});

@@ -862,15 +862,37 @@ export function parseExcludeExpression(expression: IExpression, options: IGlobOp
 		};
 	}
 
+	const exceptionOptions = { ...options, trimForExclusions: false };
 	const exceptionExpression: IExpression = Object.create(null);
+	const matchableExceptions: string[] = [];
 	for (const exception of exceptions) {
-		exceptionExpression[exception] = true;
-		exceptionExpression[`${exception}${GLOB_SPLIT}${GLOBSTAR}`] = true;
+		const subPathException = `${exception}${GLOB_SPLIT}${GLOBSTAR}`;
+		const hasDirectMatch = parsePattern(exception, exceptionOptions, exception) !== NULL;
+		const hasSubPathMatch = parsePattern(subPathException, exceptionOptions, subPathException) !== NULL;
+		if (hasDirectMatch) {
+			exceptionExpression[exception] = true;
+		}
+		if (hasSubPathMatch) {
+			exceptionExpression[subPathException] = true;
+		}
+		if (hasDirectMatch || hasSubPathMatch) {
+			matchableExceptions.push(exception);
+		}
 	}
 
-	const matchesException = parse(exceptionExpression, { ...options, trimForExclusions: false });
-	const exceptionSegments = exceptions.map(exception => parseSegmentMatchers(exception, !!options.ignoreCase));
-	const skippedFolders = new Set(getFoldersSkippedByExcludeExceptions(exceptions));
+	if (!matchableExceptions.length) {
+		return {
+			matches: matchesExclude,
+			matchesExclude,
+			exceptions,
+			isExcepted: () => false,
+			couldExceptionMatchBeneath: () => false
+		};
+	}
+
+	const matchesException = parse(exceptionExpression, exceptionOptions);
+	const exceptionSegments = matchableExceptions.map(exception => parseSegmentMatchers(exception, !!options.ignoreCase));
+	const skippedFolders = new Set(getFoldersSkippedByExcludeExceptions(matchableExceptions));
 	const toSegments = (path: string) => {
 		const trimmed = rtrim(rtrim(path, GLOB_SPLIT), '\\');
 		return trimmed ? trimmed.split(/[/\\]/) : [];
