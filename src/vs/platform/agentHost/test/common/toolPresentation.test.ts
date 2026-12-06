@@ -127,6 +127,18 @@ suite('Copilot app tool presentation compatibility', () => {
 		});
 	});
 
+	test('reuses the presentation of an unchanged tool call state', () => {
+		const calls = [call('grep', { toolInput: '{"pattern":"auth"}' }), call('bash', { toolInput: '{"command":"npm test"}' })];
+		const first = calls.map(value => readToolCallPresentation(value));
+		assert.deepStrictEqual({
+			reused: calls.map((value, index) => readToolCallPresentation(value) === first[index]),
+			changed: text(readToolCallPresentation({ ...calls[0], toolInput: '{"pattern":"token"}' }).pastTenseMessage),
+		}, {
+			reused: [true, true],
+			changed: 'Searched `token`',
+		});
+	});
+
 	test('explicit VS Code metadata, permissions, contributors and MCP Apps never acquire a name fallback', () => {
 		const external = [
 			call('grep', { _meta: { toolKind: 'read' } }),
