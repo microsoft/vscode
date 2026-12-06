@@ -400,6 +400,14 @@ suite('Tests for Emmet actions on html tags', () => {
 		});
 	});
 
+	test('merge lines preserves siblings after the closing tag', () => {
+		return withRandomFileEditor('<div>\n  Hi\n</div><span>Next</span>', 'html', async (editor, doc) => {
+			editor.selection = new Selection(0, 2, 0, 2);
+			await mergeLines();
+			assert.strictEqual(doc.getText(), '<div>Hi</div><span>Next</span>');
+		});
+	});
+
 	test('merge lines of tag with children when full node selection', () => {
 		const expectedContents = `
 	<div class="hello">
