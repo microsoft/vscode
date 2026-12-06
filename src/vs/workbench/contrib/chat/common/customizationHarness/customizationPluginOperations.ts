@@ -55,8 +55,11 @@ export interface ICustomizationPluginOperations {
 	 * the user declines. The new plugin appears in {@link plugins}.
 	 */
 	install(source: CustomizationPluginInstallSource, token: CancellationToken): Promise<void>;
-	/** Updates one plugin, or every plugin with an update when no ID is given. Absent when the harness cannot update plugins. */
-	update?(pluginId?: string): Promise<void>;
+	/**
+	 * Updates one plugin, or every plugin with an update when no ID is given, and resolves with the labels of the
+	 * plugins that changed. Absent when the harness cannot update plugins.
+	 */
+	update?(pluginId?: string): Promise<readonly string[]>;
 	uninstall(pluginId: string): Promise<void>;
 	/** Sets enablement at one level. `null` removes the override so the level inherits; `global` requires a boolean. */
 	setEnabled(pluginId: string, scope: CustomizationEnablementScope, enabled: boolean | null): Promise<void>;

@@ -273,8 +273,8 @@ export interface IHarnessDescriptor {
 	/** Supplies authoritative marketplace inventory and mutations for this harness. */
 	readonly marketplaceManagementProvider?: ICustomizationMarketplaceManagementProvider;
 	/**
-	 * The harness's customization operations. They will replace the operation
-	 * providers above once the management UI consumes them.
+	 * The harness's customization operations. The Plugins section uses them for installed plugins; they will
+	 * replace the operation providers above as the other sections move to them.
 	 */
 	readonly operations?: ICustomizationHarness;
 }
