@@ -5,12 +5,16 @@
 
 import './chatFindWidget.css';
 import * as dom from '../../../../../../base/browser/dom.js';
-import { Delayer } from '../../../../../../base/common/async.js';
+import { DeferredPromise, Delayer, raceCancellation } from '../../../../../../base/common/async.js';
+import { cancelOnDispose } from '../../../../../../base/common/cancellation.js';
 import { createRegExp } from '../../../../../../base/common/strings.js';
 import { isDefined } from '../../../../../../base/common/types.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { MutableDisposable } from '../../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../../base/common/uri.js';
+import { DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
+import { IObservable, runOnChange } from '../../../../../../base/common/observable.js';
 import { Range as EditorRange } from '../../../../../../editor/common/core/range.js';
+import { EditorOption } from '../../../../../../editor/common/config/editorOptions.js';
 import { IEditorDecorationsCollection } from '../../../../../../editor/common/editorCommon.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -18,29 +22,54 @@ import { IContextKey, IContextKeyService } from '../../../../../../platform/cont
 import { IContextViewService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
-import { SimpleFindWidget } from '../../../../codeEditor/browser/find/simpleFindWidget.js';
+import { localize } from '../../../../../../nls.js';
+import { ISimpleFindResultCount, SimpleFindWidget } from '../../../../codeEditor/browser/find/simpleFindWidget.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
-import { ChatTreeItem, IChatFindController } from '../../chat.js';
+import { IChatModel } from '../../../common/model/chatModel.js';
+import { ChatTreeItem, IChatCodeBlockInfo, IChatFindController } from '../../chat.js';
 import { IChatListItemTemplate } from '../chatListRenderer.js';
 import { CodeBlockPart } from '../chatContentParts/codeBlockPart.js';
 import { ChatFindCommandId } from './chatFindCommandIds.js';
 import { getChatFindHighlightRegistry, supportsCssHighlightApi } from './chatFindHighlights.js';
-import { ChatFindModel, IChatFindMatch } from './chatFindModel.js';
+import { ChatFindModel, IChatFindMatch, MAX_FIND_MATCHES } from './chatFindModel.js';
 
 export interface IChatFindHost {
 	readonly transcriptDomNode: HTMLElement;
+	readonly activeModel?: IObservable<IChatModel | undefined>;
+	readonly transcriptVisible?: IObservable<boolean>;
 	getItems(): readonly ChatTreeItem[];
 	readonly onDidChangeContent: Event<void>;
+	hasElement?(item: ChatTreeItem): boolean;
 	reveal(item: ChatTreeItem, relativeTop?: number): void;
 	getTemplateDataForRequestId(requestId: string | undefined): IChatListItemTemplate | undefined;
 	readonly onDidRerenderRow: Event<IChatListItemTemplate>;
 	editorsInUse(): Iterable<CodeBlockPart>;
+	getCodeBlockInfoForEditor(uri: URI): IChatCodeBlockInfo | undefined;
+	/** Scroll offset of the transcript, in list content space. */
+	getScrollTop(): number;
+	setScrollTop(scrollTop: number): void;
+	/** Height of the transcript's visible area. */
+	getRenderHeight(): number;
+	/** Id of the last item intersecting the viewport, used to start Find from what is on screen. */
+	getViewportAnchorItemId(): string | undefined;
 }
 
 /** Upper bound on the number of DOM ranges highlighted at once (only ever the currently mounted/visible rows). */
 const MAX_VISIBLE_HIGHLIGHTS = 500;
 
 const CHAT_FIND_WIDGET_INITIAL_WIDTH = 350;
+
+/**
+ * How long typing settles before Find searches. Searching per keystroke publishes a count for
+ * every prefix, so the label counts up and down while the user is still typing.
+ */
+const SEARCH_DEBOUNCE_DELAY = 150;
+
+/**
+ * Bounds how many times the result count waits for a fresh search to supersede the one it was
+ * waiting on, so continuous typing can't keep the label pending forever.
+ */
+const MAX_SETTLE_WAITS = 20;
 
 const CURRENT_MATCH_HIGHLIGHT_NAME = 'chat-find-current-match';
 const OTHER_MATCH_HIGHLIGHT_NAME = 'chat-find-other-match';
@@ -61,6 +90,10 @@ function nearestBlock(node: Node, root: HTMLElement): Element {
 }
 
 export function findMatchRangesInDom(root: HTMLElement, regex: RegExp, limit: number, excludedRoots: readonly HTMLElement[] = []): Range[] {
+	if (root.hasAttribute('data-chat-find-ignore')) {
+		return [];
+	}
+	const ignoredRoots: Element[] = [...excludedRoots];
 	const ownerDocument = root.ownerDocument;
 	const nodes: { node: Text; start: number; end: number }[] = [];
 	let buffer = '';
@@ -69,12 +102,18 @@ export function findMatchRangesInDom(root: HTMLElement, regex: RegExp, limit: nu
 	const walker = ownerDocument.createTreeWalker(root, 5 /* NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT */);
 	let current: Node | null;
 	while ((current = walker.nextNode())) {
-		if (excludedRoots.some(candidate => candidate.contains(current))) {
+		if (ignoredRoots.some(candidate => candidate.contains(current))) {
 			separatorPending = true;
 			continue;
 		}
 		if (current.nodeType !== 3 /* Node.TEXT_NODE */) {
-			separatorPending ||= (current as Element).tagName === 'BR';
+			const element = current as Element;
+			if (element.hasAttribute('data-chat-find-ignore')) {
+				ignoredRoots.push(element);
+				separatorPending = true;
+			} else {
+				separatorPending ||= element.tagName === 'BR';
+			}
 			continue;
 		}
 		const text = current.textContent;
@@ -155,6 +194,27 @@ export function rangesEqual(a: Range, b: Range): boolean {
 		&& a.endContainer === b.endContainer && a.endOffset === b.endOffset;
 }
 
+/** Breathing room kept between a revealed match and the edge of the transcript viewport. */
+const MATCH_REVEAL_PADDING = 30;
+
+/**
+ * The scroll offset that brings a match spanning `top`..`bottom` (measured from the top of the
+ * viewport) into view, or `undefined` when it is already comfortably visible. Moves by the least
+ * amount that clears the padding, and aligns the top of a match too tall to fit.
+ */
+export function computeRevealScrollTop(scrollTop: number, renderHeight: number, top: number, bottom: number): number | undefined {
+	const alignTop = () => Math.max(0, scrollTop + top - MATCH_REVEAL_PADDING);
+	if (top < MATCH_REVEAL_PADDING) {
+		return alignTop();
+	}
+	if (bottom > renderHeight - MATCH_REVEAL_PADDING) {
+		return bottom - top > renderHeight - 2 * MATCH_REVEAL_PADDING
+			? alignTop()
+			: Math.max(0, scrollTop + bottom - renderHeight + MATCH_REVEAL_PADDING);
+	}
+	return undefined;
+}
+
 interface ILocatedCodeMatch {
 	readonly codeBlock: CodeBlockPart;
 	readonly range: EditorRange;
@@ -203,14 +263,29 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	private readonly _repaintScheduler = this._register(new MutableDisposable());
 	private readonly _revealScheduler = this._register(new MutableDisposable());
 	private readonly _recomputeDelayer = this._register(new Delayer<void>(200));
+	private readonly _searchDelayer = this._register(new Delayer<void>(SEARCH_DEBOUNCE_DELAY));
 	private readonly _codeDecorations = new Map<CodeBlockPart, IEditorDecorationsCollection>();
+	private readonly _historyInterest = this._register(new MutableDisposable<DisposableStore>());
+	private readonly _historyListeners = this._register(new DisposableStore());
+	private _historyReadFailed = false;
+	private _pendingTreeReveal: IChatFindMatch | undefined;
 
 	private _lastFocusedElement: HTMLElement | undefined;
 	private _lastNavigationWasPrevious = false;
 	private _unlocatableSkips = 0;
+	private _pendingSearch: Promise<void> | undefined;
+	/** Pending while the active match is still being located, which can drop unreachable matches. */
+	private _settleBarrier: DeferredPromise<void> | undefined;
 
 	/** Bounds the skip walk so a query whose matches are all unlocatable cannot spin. */
 	private static readonly MAX_UNLOCATABLE_SKIPS = 50;
+
+	/**
+	 * Frames to wait for a revealed row to mount before treating a match as unreachable. The list
+	 * mounts and re-measures rows over several frames after a long scroll, so a single frame is
+	 * not enough to tell "not there yet" from "not there".
+	 */
+	private static readonly MAX_LOCATE_ATTEMPTS = 4;
 
 	constructor(
 		private readonly host: IChatFindHost,
@@ -223,7 +298,9 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	) {
 		super({
 			showCommonFindToggles: true,
+			checkImeCompletionState: true,
 			showResultCount: true,
+			matchesLimit: MAX_FIND_MATCHES,
 			initialWidth: CHAT_FIND_WIDGET_INITIAL_WIDTH,
 			enableSash: true,
 			appendCaseSensitiveActionId: ChatFindCommandId.ToggleFindCaseSensitive,
@@ -240,20 +317,37 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 		this._findWidgetFocusedKey = ChatContextKeys.findWidgetFocused.bindTo(contextKeyService);
 		this._findInputFocusedKey = ChatContextKeys.findInputFocused.bindTo(contextKeyService);
 
-		this._model = this._register(new ChatFindModel(() => this.host.getItems()));
+		this._model = this._register(new ChatFindModel(() => this.host.getItems(), () => this.host.getViewportAnchorItemId()));
 		this._register(this._model.onDidChangeMatches(() => this._onMatchesChanged()));
 
+		if (host.activeModel) {
+			this._register(runOnChange(host.activeModel, () => {
+				if (this.visible) {
+					this._close(false);
+				}
+				this._model.clear();
+			}));
+		}
+		if (host.transcriptVisible) {
+			this._register(runOnChange(host.transcriptVisible, visible => {
+				if (!visible) {
+					this._cancelSearchInterest();
+					this._searchDelayer.cancel();
+					this._pendingSearch = undefined;
+				} else if (this._isModelStale()) {
+					this._scheduleSearch();
+				} else {
+					this._scheduleRecompute();
+				}
+			}));
+		}
 		this._register(this.host.onDidChangeContent(() => {
-			if (this.isVisible()) {
-				this._recomputeDelayer.trigger(() => {
-					this._model.recompute();
-					// The row usually rerenders before this debounced pass, so its repaint ran
-					// against the previous match set; repaint again now the new matches exist.
-					this._scheduleRepaint();
-				}).catch(() => { });
-			}
+			this._scheduleRecompute();
 		}));
-		this._register(this.host.onDidRerenderRow(() => {
+		this._register(this.host.onDidRerenderRow(template => {
+			if (template.currentElement && this._model.invalidateRenderedRow(template.currentElement)) {
+				this._scheduleRecompute();
+			}
 			if (this.isVisible()) {
 				this._scheduleRepaint();
 			}
@@ -267,32 +361,95 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	}
 
 	override show(seedText?: string, focus: boolean = true): void {
+		if (this.host.transcriptVisible?.get() === false || (this.host.activeModel && !this.host.activeModel.get())) {
+			return;
+		}
 		if (shouldCaptureFocusBeforeShow(this.isVisible())) {
 			this._lastFocusedElement = this._targetWindow.document.activeElement as HTMLElement | undefined;
+			const model = this.host.activeModel?.get();
+			if (model?.olderHistoryCursor) {
+				this._historyListeners.add(runOnChange(model.olderHistoryCursor, () => {
+					this._historyReadFailed = false;
+					this._scheduleRecompute();
+				}));
+			}
+			if (model?.olderHistoryUnavailable) {
+				this._historyListeners.add(runOnChange(model.olderHistoryUnavailable, unavailable => {
+					if (unavailable) {
+						this._historyInterest.clear();
+					}
+					this._scheduleRecompute();
+				}));
+			}
 		}
 		this._findWidgetVisibleKey.set(true);
+		// Opening reads the count before the seed text reaches the model, reporting "No results".
+		this._beginSettle();
 		if (focus) {
 			super.reveal(seedText);
 		} else {
 			super.show(seedText);
 		}
-		this._model.setQuery(this.inputValue, this._currentFindOptions());
-		this._navigateToActive();
+		this.findFirst();
 	}
 
 	override hide(): void {
+		this._close(true);
+	}
+
+	private _close(restoreFocus: boolean): void {
 		super.hide();
 		this._findWidgetVisibleKey.reset();
-		this._recomputeDelayer.cancel();
+		this._historyListeners.clear();
+		this._cancelSearchInterest();
+		this._searchDelayer.cancel();
+		this._pendingSearch = undefined;
 		this._clearHighlights();
-		this._model.clear();
-		this._restoreFocus();
+		if (restoreFocus) {
+			this._restoreFocus();
+		} else {
+			this._lastFocusedElement = undefined;
+		}
 	}
 
 	find(previous: boolean): void {
+		if (!this.visible || this.host.transcriptVisible?.get() === false) {
+			return;
+		}
 		this._lastNavigationWasPrevious = previous;
 		this._unlocatableSkips = 0;
+		if (this._flushPendingSearch()) {
+			// The query was not searched yet, so Enter lands on its first match, not its second.
+			return;
+		}
+		if (this._recomputeDelayer.isTriggered()) {
+			// A page from another reader can arrive before the debounced content refresh.
+			this._recomputeDelayer.cancel();
+			if (this._refreshLoadedMatches()) {
+				return;
+			}
+		}
+		const { matches, activeIndex } = this._model;
+		const atBoundary = !matches.length || (previous ? activeIndex === 0 : activeIndex === matches.length - 1);
+		if (atBoundary && matches.length < MAX_FIND_MATCHES && this._seekOlder(matches.at(-1), previous)) {
+			return;
+		}
+		this._historyInterest.clear();
 		this._advanceActiveMatch(previous);
+	}
+
+	/**
+	 * Runs a debounced search now, if one is still waiting. Returns whether it ran, so navigation
+	 * acts on the query the user actually typed rather than the previous one.
+	 */
+	private _flushPendingSearch(): boolean {
+		if (!this._pendingSearch) {
+			return false;
+		}
+		this._searchDelayer.cancel();
+		this._pendingSearch = undefined;
+		this._search();
+		return true;
 	}
 
 	private _advanceActiveMatch(previous: boolean): void {
@@ -306,12 +463,14 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	}
 
 	/**
-	 * Moves past a match the DOM cannot produce, so navigation never appears to do nothing. The
-	 * index predicts where the renderer will put content, and a part nested in a lazily-built
-	 * container has no DOM node to land on; rather than stall, continue in the same direction.
+	 * Steps past a match the DOM cannot produce, so navigation never appears to do nothing. The
+	 * index predicts where the renderer puts content, and a prediction can still be wrong for
+	 * content whose placement is decided at render time; rather than stall, keep going the same
+	 * way. Bounded so a query whose matches are all unlocatable cannot spin.
 	 */
 	private _skipUnlocatableMatch(): void {
 		if (this._unlocatableSkips >= ChatFindWidget.MAX_UNLOCATABLE_SKIPS) {
+			this._completeSettle();
 			return;
 		}
 		this._unlocatableSkips++;
@@ -319,15 +478,27 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	}
 
 	findFirst(): void {
-		this._model.setQuery(this.inputValue, this._currentFindOptions());
-		this._navigateToActive();
+		if (!this.visible) {
+			return;
+		}
+		this._unlocatableSkips = 0;
+		// Toggling an option supersedes a keystroke still waiting out the debounce.
+		this._searchDelayer.cancel();
+		this._pendingSearch = undefined;
+		this._search();
 	}
 
 	next(): void {
+		if (!this.visible) {
+			this.show(undefined, false);
+		}
 		this.find(false);
 	}
 
 	previous(): void {
+		if (!this.visible) {
+			this.show(undefined, false);
+		}
 		this.find(true);
 	}
 
@@ -348,16 +519,207 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	}
 
 	protected _onInputChanged(): boolean {
-		this._model.setQuery(this.inputValue, this._currentFindOptions());
-		this._navigateToActive();
+		this._unlocatableSkips = 0;
+		this._scheduleSearch();
+		// Optimistic: keeps the buttons usable until `updateResultCount` corrects the label.
 		return this._model.matches.length > 0;
 	}
 
-	protected async _getResultCount(): Promise<{ resultIndex: number; resultCount: number } | undefined> {
+	/** Whether the widget's query or options have moved on from what the model last searched. */
+	private _isModelStale(): boolean {
+		const options = this._currentFindOptions();
+		const current = this._model.options;
+		return this.inputValue !== this._model.query
+			|| options.isRegex !== current.isRegex
+			|| options.matchCase !== current.matchCase
+			|| options.wholeWord !== current.wholeWord;
+	}
+
+	/**
+	 * Runs the search once typing pauses. Searching per keystroke would publish a count for every
+	 * prefix, and each of those counts can then shed unreachable matches, so the label ends up
+	 * ticking up and down before landing on the real number.
+	 */
+	private _scheduleSearch(): void {
+		// An option toggle also reaches here via `findFirst`; a duplicate would swallow Enter.
+		if (!this.visible || this.host.transcriptVisible?.get() === false || (!this._isModelStale() && !this._pendingSearch)) {
+			return;
+		}
+		this._cancelSearchInterest();
+		const search = this._searchDelayer.trigger(() => this._search());
+		this._pendingSearch = search;
+		search.catch(() => { }).finally(() => {
+			if (this._pendingSearch === search) {
+				this._pendingSearch = undefined;
+			}
+		});
+	}
+
+	private _cancelSearchInterest(): void {
+		this._pendingTreeReveal = undefined;
+		this._historyInterest.clear();
+		this._historyReadFailed = false;
+		this._recomputeDelayer.cancel();
+		this._revealScheduler.clear();
+		this._repaintScheduler.clear();
+		this._completeSettle();
+	}
+
+	private _search(): void {
+		this._cancelSearchInterest();
+		this._model.setQuery(this.inputValue, this._currentFindOptions());
+		this._navigateToActive();
+		if (!this._model.activeMatch) {
+			this._seekOlder();
+		}
+	}
+
+	private _scheduleRecompute(): void {
+		if (!this.visible || this.host.transcriptVisible?.get() === false || this._isModelStale()) {
+			return;
+		}
+		this._recomputeDelayer.trigger(() => {
+			if (!this._refreshLoadedMatches()) {
+				this._scheduleRepaint();
+			}
+			if (!this._model.activeMatch && !this._historyReadFailed) {
+				this._seekOlder();
+			}
+		}).catch(() => { });
+	}
+
+	/** Returns whether newly available text already satisfied the search for its first hit. */
+	private _refreshLoadedMatches(): boolean {
+		const hadMatch = !!this._model.activeMatch;
+		this._model.recompute();
+		if (!hadMatch && this._model.activeMatch) {
+			this._historyInterest.clear();
+			this._navigateToActive();
+			void this.updateResultCount();
+			return true;
+		}
+		if (this._pendingTreeReveal && this._model.isActiveOccurrence(this._pendingTreeReveal)) {
+			this._navigateToActive();
+		} else {
+			this._pendingTreeReveal = undefined;
+		}
+		return false;
+	}
+
+	/** A pending provider read is shared with the transcript; only this widget's interest is cancelled. */
+	private _seekOlder(boundary?: IChatFindMatch, previous = false): boolean {
+		if (this._historyInterest.value) {
+			return true;
+		}
+		const model = this.host.activeModel?.get();
+		const cursor = model?.olderHistoryCursor?.get();
+		if (!this.visible || this.host.transcriptVisible?.get() === false || !this._model.query || this._model.isInvalidRegex || !model?.loadOlderHistory || cursor === undefined || model.olderHistoryUnavailable?.get()) {
+			return false;
+		}
+		this._recomputeDelayer.cancel();
+		this._revealScheduler.clear();
+		this._completeSettle();
+		void this._readUntilMatch(model, cursor, boundary, previous);
+		return true;
+	}
+
+	private async _readUntilMatch(model: IChatModel, cursor: string, boundary: IChatFindMatch | undefined, previous: boolean): Promise<void> {
+		const token = cancelOnDispose(this._historyInterest.value = new DisposableStore());
+		this._historyReadFailed = false;
+		void this.updateResultCount();
+		const visited = new Set<string>();
+		try {
+			while (!token.isCancellationRequested && model.loadOlderHistory) {
+				visited.add(cursor);
+				try {
+					await raceCancellation(model.loadOlderHistory(), token);
+				} catch {
+					if (token.isCancellationRequested) {
+						return;
+					}
+					this._historyReadFailed = true;
+				}
+				if (token.isCancellationRequested || this._isModelStale()) {
+					return;
+				}
+				this._recomputeDelayer.cancel();
+				this._model.recompute();
+				const next = model.olderHistoryCursor?.get();
+				this._historyReadFailed ||= !model.olderHistoryCursor || !model.loadOlderHistory || (next !== undefined && visited.has(next));
+				if (boundary ? this._model.selectOlderThan(boundary, previous) : this._model.activeMatch) {
+					this._navigateToActive();
+					return;
+				}
+				if (this._historyReadFailed || next === undefined || this._model.matches.length >= MAX_FIND_MATCHES) {
+					if (boundary) {
+						this._advanceActiveMatch(previous);
+					}
+					return;
+				}
+				cursor = next;
+			}
+		} finally {
+			if (!token.isCancellationRequested) {
+				this._historyInterest.clear();
+				void this.updateResultCount();
+			}
+		}
+	}
+
+	/** Marks the start of locating an active match, if one is not already in progress. */
+	private _beginSettle(): void {
+		this._settleBarrier ??= new DeferredPromise<void>();
+	}
+
+	/** Marks the active match as located, dropped, or given up on, releasing the result count. */
+	private _completeSettle(): void {
+		const barrier = this._settleBarrier;
+		this._settleBarrier = undefined;
+		void barrier?.complete();
+	}
+
+	/**
+	 * Waits for the query to be searched and its active match to be located. Locating can drop
+	 * matches that turn out to be unreachable, so reading the count before then reports a total
+	 * that is about to change.
+	 */
+	private async _whenSettled(): Promise<void> {
+		// `FindInput.onDidChange` reads the count before `onInput` schedules the search.
+		await Promise.resolve();
+		for (let attempt = 0; attempt < MAX_SETTLE_WAITS; attempt++) {
+			const pending = [this._pendingSearch, this._settleBarrier?.p].filter(isDefined);
+			if (!pending.length) {
+				return;
+			}
+			// A newer search may have started while awaiting, so re-check rather than assume.
+			await Promise.all(pending).catch(() => { });
+		}
+	}
+
+	protected async _getResultCount(): Promise<ISimpleFindResultCount | undefined> {
+		await this._whenSettled();
 		if (this._model.isInvalidRegex) {
 			return undefined;
 		}
-		return { resultIndex: this._model.activeIndex, resultCount: this._model.matches.length };
+		const model = this.host.activeModel?.get();
+		const cursor = model?.olderHistoryCursor;
+		const hasOlder = cursor?.get() !== undefined;
+		const unavailable = model?.olderHistoryUnavailable?.get();
+		const searching = !!this._historyInterest.value;
+		const incomplete = !!this._model.query && (searching || this._historyReadFailed || !!unavailable || hasOlder || (!!model?.loadOlderHistory && !cursor));
+		const resultCount = this._model.matches.length;
+		let status: string | undefined;
+		if (searching) {
+			status = localize('chat.find.searchingHistory', "Searching…");
+		} else if (this._historyReadFailed && resultCount) {
+			status = localize('chat.find.partialAfterFailure', "{0} of {1}+ (search incomplete)", this._model.activeIndex + 1, resultCount);
+		} else if (!resultCount && incomplete) {
+			status = localize('chat.find.searchIncomplete', "Search incomplete");
+		}
+		return {
+			resultIndex: this._model.activeIndex, resultCount, incomplete, status,
+			canRetry: !searching && !unavailable && hasOlder && !!model?.loadOlderHistory,
+		};
 	}
 
 	protected _onFocusTrackerFocus(): void {
@@ -381,38 +743,72 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	}
 
 	private _onMatchesChanged(): void {
-		void this.updateResultCount();
+		if (!this._historyInterest.value) {
+			void this.updateResultCount();
+		}
 	}
 
 	private _navigateToActive(): void {
+		this._pendingTreeReveal = undefined;
+		this._revealScheduler.clear();
 		const match = this._model.activeMatch;
 		this._clearHighlights();
+		this._beginSettle();
 
 		if (!match) {
+			this._completeSettle();
 			return;
 		}
 
-		const item = this._findItemForMatch(match);
-		if (item) {
-			this.host.reveal(item);
+		const item = this._getRevealableItem(match);
+		if (!item) {
+			return;
 		}
-
+		this.host.reveal(item);
 		this._revealScheduler.value = dom.scheduleAtNextAnimationFrame(this._targetWindow, () => this._revealActiveMatch(match));
 	}
 
-	private _revealActiveMatch(match: IChatFindMatch): void {
+	private _getRevealableItem(match: IChatFindMatch): ChatTreeItem | undefined {
+		if (this._model.isActiveOccurrence(match)) {
+			const item = this._findItemForMatch(match);
+			if (item && this.host.hasElement?.(item) !== false) {
+				return item;
+			}
+			// The view model can contain a prepended page before the list refreshes.
+			this._pendingTreeReveal = item ? match : undefined;
+		}
+		this._completeSettle();
+		return undefined;
+	}
+
+	private _revealActiveMatch(match: IChatFindMatch, attempt: number = 0): void {
+		const item = this._getRevealableItem(match);
+		if (!item) {
+			return;
+		}
 		const locatedMatch = this._locateMatch(match);
 		if (!locatedMatch) {
+			// A long jump outruns the list, which mounts and re-measures rows over later frames.
+			if (attempt < ChatFindWidget.MAX_LOCATE_ATTEMPTS) {
+				this.host.reveal(item);
+				this._revealScheduler.value = dom.scheduleAtNextAnimationFrame(this._targetWindow, () => this._revealActiveMatch(match, attempt + 1));
+				return;
+			}
 			this._repaintVisibleHighlights();
 			this._skipUnlocatableMatch();
 			return;
 		}
 		if (isCodeMatch(locatedMatch)) {
+			const uri = locatedMatch.codeBlock.uri;
+			const sourceRevealed = uri ? this.host.getCodeBlockInfoForEditor(uri)?.reveal?.() : false;
 			const revealCodeMatch = () => {
 				locatedMatch.codeBlock.editor.revealRangeInCenter(locatedMatch.range);
 				this._repaintVisibleHighlights();
+				this._revealRect(this._codeMatchRect(locatedMatch));
+				this._completeSettle();
 			};
-			if (openAncestorDisclosures(this.host.transcriptDomNode, locatedMatch.codeBlock.element)) {
+			const disclosureOpened = openAncestorDisclosures(this.host.transcriptDomNode, locatedMatch.codeBlock.element);
+			if (sourceRevealed || disclosureOpened) {
 				this._revealScheduler.value = dom.scheduleAtNextAnimationFrame(this._targetWindow, revealCodeMatch);
 			} else {
 				revealCodeMatch();
@@ -424,15 +820,76 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 		const opened = this._openAncestorDisclosures(range);
 		this._repaintVisibleHighlights();
 		if (opened) {
-			this._revealScheduler.value = dom.scheduleAtNextAnimationFrame(this._targetWindow, () => this._scrollRangeIntoView(range));
+			this._revealScheduler.value = dom.scheduleAtNextAnimationFrame(this._targetWindow, () => {
+				this._revealRect(this._rangeRect(range));
+				this._completeSettle();
+			});
 		} else {
-			this._scrollRangeIntoView(range);
+			this._revealRect(this._rangeRect(range));
+			this._completeSettle();
 		}
 	}
 
-	private _scrollRangeIntoView(range: Range | undefined): void {
-		const container = range && (range.startContainer.nodeType === this._targetWindow.Node.ELEMENT_NODE ? range.startContainer as Element : range.startContainer.parentElement);
-		container?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+	/**
+	 * Scrolls the transcript so `rect` is in view, in either direction, and reports whether it
+	 * moved.
+	 *
+	 * Deliberately not `Element.scrollIntoView`: the chat list picks up native scrolling by
+	 * reading the container's `scrollTop` and resetting it to `0` (see `scrollToActiveElement` in
+	 * `listView.ts`), so the browser can only ever hand it a downward delta. Scrolling up — which
+	 * is now the common direction, since matches run newest first — would silently do nothing.
+	 */
+	private _scrollRectIntoView(rect: { readonly top: number; readonly bottom: number } | undefined): boolean {
+		if (!rect) {
+			return false;
+		}
+		const viewportTop = this.host.transcriptDomNode.getBoundingClientRect().top;
+		const scrollTop = computeRevealScrollTop(
+			this.host.getScrollTop(),
+			this.host.getRenderHeight(),
+			rect.top - viewportTop,
+			rect.bottom - viewportTop
+		);
+		if (scrollTop === undefined) {
+			return false;
+		}
+		this.host.setScrollTop(scrollTop);
+		return true;
+	}
+
+	/** Scrolls to a match and repaints once the rows the scroll brought into view have mounted. */
+	private _revealRect(rect: { readonly top: number; readonly bottom: number } | undefined): void {
+		if (this._scrollRectIntoView(rect)) {
+			this._scheduleRepaint();
+		}
+	}
+
+	/** The match's own rectangle, falling back to its element for ranges that measure as empty. */
+	private _rangeRect(range: Range): { readonly top: number; readonly bottom: number } | undefined {
+		const rect = range.getBoundingClientRect();
+		if (rect.height > 0) {
+			return rect;
+		}
+		const element = range.startContainer.nodeType === this._targetWindow.Node.ELEMENT_NODE
+			? range.startContainer as Element
+			: range.startContainer.parentElement;
+		return element?.getBoundingClientRect();
+	}
+
+	/**
+	 * The matched line's rectangle inside an embedded editor. Only visible lines exist in the DOM,
+	 * so the position is derived from the editor's layout rather than looked up as a node.
+	 */
+	private _codeMatchRect(codeMatch: ILocatedCodeMatch): { readonly top: number; readonly bottom: number } | undefined {
+		const editor = codeMatch.codeBlock.editor;
+		const editorDomNode = editor.getDomNode();
+		if (!editorDomNode) {
+			return undefined;
+		}
+		const lineTop = editorDomNode.getBoundingClientRect().top
+			+ editor.getTopForLineNumber(codeMatch.range.startLineNumber)
+			- editor.getScrollTop();
+		return { top: lineTop, bottom: lineTop + editor.getOption(EditorOption.lineHeight) };
 	}
 
 	private _findItemForMatch(match: IChatFindMatch): ChatTreeItem | undefined {
@@ -620,6 +1077,7 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	}
 
 	override dispose(): void {
+		this._completeSettle();
 		this._clearHighlights();
 		super.dispose();
 	}

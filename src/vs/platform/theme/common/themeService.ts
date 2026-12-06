@@ -51,8 +51,9 @@ export interface IColorTheme {
 	 * specify the color, the default color is returned unless <code>useDefault</code> is set to false.
 	 * @param color the id of the color
 	 * @param useDefault specifies if the default color should be used. If not set, the default is used.
+	 * @param ignoreOverrides ignores user and transient overrides for this color.
 	 */
-	getColor(color: ColorIdentifier, useDefault?: boolean): Color | undefined;
+	getColor(color: ColorIdentifier, useDefault?: boolean, ignoreOverrides?: boolean): Color | undefined;
 
 	/**
 	 * Returns whether the theme defines a value for the color. If not, that means the
@@ -226,16 +227,27 @@ export interface IPartsSplash {
 		foreground: string | undefined;
 		editorBackground: string | undefined;
 		titleBarBackground: string | undefined;
+		titleBarInactiveBackground?: string;
 		titleBarBorder: string | undefined;
 		activityBarBackground: string | undefined;
 		activityBarBorder: string | undefined;
+		modernActivityBarBackground: string | undefined;
+		modernActivityBarInactiveBackground: string | undefined;
+		modernActivityBarBorder: string | undefined;
+		modernPanelBorder: string | undefined;
+		modernUIShellBackground: string | undefined;
+		modernUIInactiveShellBackground: string | undefined;
 		sideBarBackground: string | undefined;
 		sideBarBorder: string | undefined;
 		panelBackground: string | undefined;
 		editorGroupBorder: string | undefined;
+		editorBorder: string | undefined;
+		surfaceBackground: string | undefined;
+		surfaceBorder: string | undefined;
 		agentsPanelBackground: string | undefined;
 		agentsPanelBorder: string | undefined;
 		statusBarBackground: string | undefined;
+		statusBarInactiveBackground: string | undefined;
 		statusBarBorder: string | undefined;
 		statusBarNoFolderBackground: string | undefined;
 		windowBorder: string | undefined;
@@ -251,11 +263,28 @@ export interface IPartsSplash {
 		windowBorder: boolean;
 		windowBorderRadius: string | undefined;
 		modernUI: boolean;
+		modernUICompact: boolean;
+		panelSpacing?: number;
 		partBounds: {
-			sideBar: { top: number; left: number; width: number; height: number } | undefined;
-			auxiliaryBar: { top: number; left: number; width: number; height: number } | undefined;
-			panel: { top: number; left: number; width: number; height: number } | undefined;
-			editor: { top: number; left: number; width: number; height: number } | undefined;
+			activityBar?: IPartsSplashPartBounds;
+			sideBar: IPartsSplashPartBounds | undefined;
+			auxiliaryBar: IPartsSplashPartBounds | undefined;
+			panel: IPartsSplashPartBounds | undefined;
+			editor: IPartsSplashPartBounds | undefined;
 		} | undefined;
 	} | undefined;
+}
+
+export interface IPartsSplashPartBounds {
+	top: number;
+	left: number;
+	width: number;
+	height: number;
+	cornerRadius?: number;
+	outerEdges?: {
+		left: boolean;
+		right: boolean;
+		top: boolean;
+		bottom: boolean;
+	};
 }

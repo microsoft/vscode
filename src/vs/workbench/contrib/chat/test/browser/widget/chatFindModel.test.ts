@@ -5,9 +5,12 @@
 
 import assert from 'assert';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
+import { URI } from '../../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ChatFindModel } from '../../../browser/widget/chatFind/chatFindModel.js';
 import { ChatTreeItem } from '../../../browser/chat.js';
+import { IChatRequestViewModel } from '../../../common/model/chatViewModel.js';
 
 /** Builds a minimal fake request item satisfying `isRequestVM` (`'message' in item`). */
 function fakeRequest(id: string, messageText: string): ChatTreeItem {
@@ -15,7 +18,7 @@ function fakeRequest(id: string, messageText: string): ChatTreeItem {
 }
 
 /** Builds a minimal fake response item satisfying `isResponseVM` (`typeof item.setVote !== 'undefined'`). */
-function fakeResponse(id: string, value: unknown[], errorDetails?: { message: string }, codeCitations?: unknown[]): ChatTreeItem {
+function fakeResponse(id: string, value: unknown[], errorDetails?: { message: string; responseIsFiltered?: boolean }, codeCitations?: unknown[]): ChatTreeItem {
 	const response = { value };
 	return {
 		id,
@@ -33,6 +36,10 @@ function markdown(text: string) {
 	return { kind: 'markdownContent', content: new MarkdownString(text) };
 }
 
+function inlineReference(path: string) {
+	return { kind: 'inlineReference', inlineReference: URI.file(path) };
+}
+
 function thinking(text: string) {
 	return { kind: 'thinking', value: text };
 }
@@ -42,7 +49,60 @@ function toolInvocation(invocationMessage: string, pastTenseMessage?: string, is
 }
 
 suite('ChatFindModel', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a strict prepend reads each completed row only once for the same query and options', () => {
+		const reads: string[] = [];
+		function row(id: string) {
+			return upcastPartial<IChatRequestViewModel>({
+				id, dataId: id, isComplete: true, message: { text: '', parts: [] },
+				get messageText() { reads.push(id); return 'needle'; },
+			});
+		}
+		const items = [row('3')];
+		const model = store.add(new ChatFindModel(() => items));
+		const options = { isRegex: false, matchCase: false, wholeWord: false };
+		model.setQuery('needle', options);
+		items.unshift(row('2'));
+		model.recompute();
+		items.unshift(row('1'));
+		model.recompute();
+		assert.deepStrictEqual({ reads, matches: model.matches.map(m => m.itemId) }, { reads: ['3', '2', '1'], matches: ['3', '2', '1'] });
+	});
+
+	test('rescans live, versioned, replaced and renderer-invalidated rows and changed options', () => {
+		let version = 0;
+		let complete = false;
+		let text = 'Needle';
+		const row = () => upcastPartial<IChatRequestViewModel>({
+			id: 'row', message: { text: '', parts: [] },
+			get dataId() { return String(version); },
+			get isComplete() { return complete; },
+			get messageText() { return text; },
+		});
+		let item = row();
+		const model = store.add(new ChatFindModel(() => [item]));
+		const options = { isRegex: false, matchCase: true, wholeWord: false };
+		model.setQuery('needle', options);
+		const counts = [model.matches.length];
+		const refresh = () => { model.recompute(); counts.push(model.matches.length); };
+		text = 'needle';
+		refresh();
+		complete = true;
+		refresh();
+		text = 'Needle';
+		version++;
+		refresh();
+		text = 'needle needle';
+		item = row();
+		refresh();
+		text = 'Needle Needle';
+		model.invalidateRenderedRow(item);
+		refresh();
+		model.setQuery('needle', { ...options, matchCase: false });
+		counts.push(model.matches.length);
+		assert.deepStrictEqual(counts, [0, 1, 1, 0, 2, 0, 2]);
+	});
 
 	test('finds matches across a user request and response markdown', () => {
 		const items = [
@@ -52,11 +112,13 @@ suite('ChatFindModel', () => {
 		const model = new ChatFindModel(() => items);
 		model.setQuery('array', { isRegex: false, matchCase: false, wholeWord: false });
 
-		// One "array" in the request, two in the response markdown text.
-		assert.strictEqual(model.matches.length, 3);
-		assert.strictEqual(model.matches[0].itemId, 'req1');
-		assert.strictEqual(model.matches[1].itemId, 'resp1');
-		assert.strictEqual(model.matches[2].itemId, 'resp1');
+		// One "array" in the request, two in the response markdown text. Navigation runs newest
+		// first, so the response's matches come before the request's, in reverse order.
+		assert.deepStrictEqual(model.matches.map(match => ({ itemId: match.itemId, occurrenceIndex: match.occurrenceIndex })), [
+			{ itemId: 'resp1', occurrenceIndex: 1 },
+			{ itemId: 'resp1', occurrenceIndex: 0 },
+			{ itemId: 'req1', occurrenceIndex: 0 },
+		]);
 		model.dispose();
 	});
 
@@ -111,8 +173,9 @@ suite('ChatFindModel', () => {
 		}
 	});
 
-	test('caps the total match count across segments', () => {
-		// Two segments that each exceed the cap on their own: the total must still be bounded.
+	test('caps the total match count, keeping the newest', () => {
+		// Two segments that each exceed the cap on their own: the total must still be bounded,
+		// and truncation must drop the oldest rather than the most recent.
 		const many = new Array(9000).fill('needle').join(' ');
 		const items = [
 			fakeResponse('resp1', [markdown(many)]),
@@ -122,6 +185,80 @@ suite('ChatFindModel', () => {
 		model.setQuery('needle', { isRegex: false, matchCase: false, wholeWord: false });
 
 		assert.strictEqual(model.matches.length, 9999);
+		assert.strictEqual(model.matches[0].itemId, 'resp2', 'navigation starts at the newest match');
+		assert.strictEqual(model.matches[0].occurrenceIndex, 8999, 'and at that response\'s newest occurrence');
+		model.dispose();
+	});
+
+	test('a single over-limit segment keeps its newest occurrences', () => {
+		// Truncating a segment from the front would retain occurrences 0..9998 and drop the very
+		// matches navigation reaches first.
+		const items = [fakeResponse('resp1', [markdown(new Array(10_500).fill('needle').join(' '))])];
+		const model = new ChatFindModel(() => items);
+		model.setQuery('needle', { isRegex: false, matchCase: false, wholeWord: false });
+
+		assert.deepStrictEqual({
+			total: model.matches.length,
+			newest: model.matches[0].occurrenceIndex,
+			oldest: model.matches[model.matches.length - 1].occurrenceIndex,
+		}, {
+			total: 9999,
+			newest: 10_499,
+			oldest: 501,
+		});
+		model.dispose();
+	});
+
+	test('starts at the match nearest the viewport rather than the end of the transcript', () => {
+		// Most of a chat is in the past, so Find starts from what the user is looking at.
+		const items = [
+			fakeResponse('resp1', [markdown('needle one')]),
+			fakeResponse('resp2', [markdown('needle two')]),
+			fakeResponse('resp3', [markdown('needle three')]),
+		];
+		const model = new ChatFindModel(() => items, () => 'resp2');
+		model.setQuery('needle', { isRegex: false, matchCase: false, wholeWord: false });
+
+		assert.deepStrictEqual({
+			order: model.matches.map(match => match.itemId),
+			activeIndex: model.activeIndex,
+			activeItemId: model.activeMatch?.itemId,
+		}, {
+			order: ['resp3', 'resp2', 'resp1'],
+			activeIndex: 1,
+			activeItemId: 'resp2',
+		});
+		model.dispose();
+	});
+
+	test('falls back to the newest match when every match is below the viewport', () => {
+		const items = [
+			fakeResponse('resp1', [markdown('no match here')]),
+			fakeResponse('resp2', [markdown('needle two')]),
+			fakeResponse('resp3', [markdown('needle three')]),
+		];
+		const model = new ChatFindModel(() => items, () => 'resp1');
+		model.setQuery('needle', { isRegex: false, matchCase: false, wholeWord: false });
+
+		assert.strictEqual(model.activeMatch?.itemId, 'resp3');
+		model.dispose();
+	});
+
+	test('re-seeds from the viewport when a new query has no surviving anchor', () => {
+		let anchorItemId = 'resp3';
+		const items = [
+			fakeResponse('resp1', [markdown('alpha beta')]),
+			fakeResponse('resp2', [markdown('alpha beta')]),
+			fakeResponse('resp3', [markdown('alpha beta')]),
+		];
+		const model = new ChatFindModel(() => items, () => anchorItemId);
+
+		model.setQuery('alpha', { isRegex: false, matchCase: false, wholeWord: false });
+		assert.strictEqual(model.activeMatch?.itemId, 'resp3');
+
+		anchorItemId = 'resp1';
+		model.setQuery('beta', { isRegex: false, matchCase: false, wholeWord: false });
+		assert.strictEqual(model.activeMatch?.itemId, 'resp1', 'the new query starts from the moved viewport');
 		model.dispose();
 	});
 
@@ -134,8 +271,102 @@ suite('ChatFindModel', () => {
 			partIndex: match.partIndex,
 			occurrenceIndex: match.occurrenceIndex,
 		})), [
-			{ partIndex: 1, occurrenceIndex: 0 },
 			{ partIndex: 1, occurrenceIndex: 1 },
+			{ partIndex: 1, occurrenceIndex: 0 },
+		]);
+		model.dispose();
+	});
+
+	test('does not index markdown link targets, which never render as text', () => {
+		// Reproduces a real transcript: a response listing edited files as markdown links whose
+		// targets repeat the branch name. Only the link label is rendered, so counting the target
+		// inflates the total with matches navigation can never reach.
+		const items = [
+			fakeRequest('req1', 'Change port to 1242'),
+			fakeResponse('resp1', [markdown([
+				'Changes include:',
+				'',
+				'- Added [src/](/Users/me/simple-server.worktrees/change-port-to-1242/src)',
+				'- Added [index.html](/Users/me/simple-server.worktrees/change-port-to-1242/index.html)',
+				'- Added [dist/](/Users/me/simple-server.worktrees/change-port-to-1242/.gitignore)',
+			].join('\n'))]),
+		];
+		const model = new ChatFindModel(() => items);
+		model.setQuery('chang', { isRegex: false, matchCase: false, wholeWord: false });
+
+		// "Change port to 1242" and "Changes include:" — not the three link targets.
+		assert.deepStrictEqual(model.matches.map(match => match.itemId), ['resp1', 'req1']);
+		model.dispose();
+	});
+
+	test('still indexes the visible label of a link inside a list item', () => {
+		const items = [fakeResponse('resp1', [markdown('- Added [needle.ts](/some/path/needle.ts)')])];
+		const model = new ChatFindModel(() => items);
+		model.setQuery('needle', { isRegex: false, matchCase: false, wholeWord: false });
+
+		assert.strictEqual(model.matches.length, 1, 'the label renders, so it stays findable');
+		model.dispose();
+	});
+
+	test('does not fuse parts the renderer merges into one block', () => {
+		// An inline reference splits the surrounding markdown into three parts that render as one
+		// line. Concatenating their trimmed text would index `Seefoo.tsfor details`, hiding the
+		// sentence that is actually on screen.
+		const items = [fakeResponse('resp1', [
+			markdown('See '),
+			inlineReference('/repo/foo.ts'),
+			markdown(' for details'),
+		])];
+		const model = new ChatFindModel(() => items);
+
+		model.setQuery('See foo.ts for details', { isRegex: false, matchCase: false, wholeWord: false });
+		assert.strictEqual(model.matches.length, 1, 'the rendered sentence is findable');
+
+		model.setQuery('foo.tsfor', { isRegex: false, matchCase: false, wholeWord: false });
+		assert.strictEqual(model.matches.length, 0, 'the fused text never existed on screen');
+		model.dispose();
+	});
+
+	test('keeps a paragraph break between parts that render as separate blocks', () => {
+		const items = [fakeResponse('resp1', [markdown('first para\n\n'), markdown('second para')])];
+		const model = new ChatFindModel(() => items);
+
+		model.setQuery('para second', { isRegex: false, matchCase: false, wholeWord: false });
+		assert.strictEqual(model.matches.length, 0, 'a block boundary is not a space');
+		model.dispose();
+	});
+
+	test('does not index a filtered response, whose content the renderer drops', () => {
+		// A filtered response renders only its error message; the references slot, the body and
+		// the citations are all dropped, so indexing the body counts unreachable matches.
+		const items = [fakeResponse(
+			'resp1',
+			[markdown('needle in the body')],
+			{ message: 'Sorry, the response was filtered', responseIsFiltered: true },
+		)];
+		const model = new ChatFindModel(() => items);
+
+		model.setQuery('needle', { isRegex: false, matchCase: false, wholeWord: false });
+		assert.strictEqual(model.matches.length, 0);
+		model.dispose();
+	});
+
+	test('still indexes the error message of a filtered response, which does render', () => {
+		const items = [fakeResponse(
+			'resp1',
+			[markdown('needle in the body')],
+			{ message: 'Sorry, the needle was filtered', responseIsFiltered: true },
+		)];
+		const model = new ChatFindModel(() => items);
+
+		model.setQuery('needle', { isRegex: false, matchCase: false, wholeWord: false });
+
+		assert.deepStrictEqual(model.matches.map(match => ({
+			partIndex: match.partIndex,
+			scopeStartPartIndex: match.scopeStartPartIndex,
+		})), [
+			// Row-level text starts at 0: nothing of the response body precedes it.
+			{ partIndex: -1, scopeStartPartIndex: 0 },
 		]);
 		model.dispose();
 	});
@@ -237,8 +468,8 @@ suite('ChatFindModel', () => {
 			scopeStartPartIndex: match.scopeStartPartIndex,
 			occurrenceIndex: match.occurrenceIndex,
 		})), [
-			{ partIndex: 1, scopeStartPartIndex: undefined, occurrenceIndex: 0 },
 			{ partIndex: -1, scopeStartPartIndex: 3, occurrenceIndex: 0 },
+			{ partIndex: 1, scopeStartPartIndex: undefined, occurrenceIndex: 0 },
 		]);
 		model.dispose();
 	});

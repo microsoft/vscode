@@ -4,21 +4,27 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { IAgentHostStartupPerformance, NullAgentHostStartupPerformance } from '../../../node/agentHostStartupPerformance.js';
 import { Event } from '../../../../../base/common/event.js';
 import type { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { INativeEnvironmentService } from '../../../../../platform/environment/common/environment.js';
-import { CodexSessionConfigKey, collaborationModeKind, getCodexAutonomousSessionConfig, migrateCodexPermissionValues, narrowAdditionalDirectories, narrowApprovalPolicy, narrowBoolean, narrowCodexPermissionsPreset, narrowPersonality, narrowReasoningEffort, narrowReasoningSummary, narrowSandboxMode, narrowWebSearchMode, presetForResolvedPermissions, resolveCodexPermissions, resolveCodexPermissionsPreset } from '../../../node/codex/codexSessionConfigKeys.js';
+import { CodexSessionConfigKey, collaborationModeKind, getCodexAutonomousSessionConfig, migrateCodexPermissionValues, narrowAdditionalDirectories, narrowApprovalPolicy, narrowBoolean, narrowCodexPermissionsPreset, narrowPersonality, narrowReasoningEffort, narrowReasoningSummary, narrowSandboxMode, narrowWebSearchMode, presetForResolvedPermissions, resolveCodexPermissions, resolveCodexPermissionsPreset, restrictCodexPermissions } from '../../../node/codex/codexSessionConfigKeys.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { ITelemetryService } from '../../../../telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../telemetry/common/telemetryUtils.js';
 import { ISessionDataService } from '../../../common/sessionDataService.js';
+import { AgentHostFileEditCoordinator, IAgentHostFileEditCoordinator } from '../../../node/agentHostFileEditCoordinator.js';
 import { CodexAgent } from '../../../node/codex/codexAgent.js';
 import { ICodexProxyService } from '../../../node/codex/codexProxyService.js';
 import { IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
+import { IAgentHostWorktreeIsolation, NullAgentHostWorktreeIsolation } from '../../../node/shared/worktreeIsolation.js';
 import { IAgentHostCustomizationEnablementService } from '../../../node/agentHostCustomizationEnablementService.js';
 import { IAgentSdkDownloader } from '../../../node/agentSdkDownloader.js';
+import { RecordingAgentSdkDownloader } from '../testAgentSdkDownloader.js';
 import { IAgentHostCheckpointService, NULL_CHECKPOINT_SERVICE } from '../../../common/agentHostCheckpointService.js';
 import { ICopilotApiService } from '../../../node/shared/copilotApiService.js';
 import { SessionConfigKey } from '../../../common/sessionConfigKeys.js';
@@ -26,28 +32,36 @@ import { IAgentHostOTelService } from '../../../common/otel/agentHostOTelService
 import { IAgentHostSessionTitleSignal } from '../../../node/agentHostSessionTitleSignal.js';
 import { createNoopCustomizationEnablementService } from '../testCustomizationEnablementService.js';
 import { IAgentHostGitHubEndpointService } from '../../../node/agentHostGitHubEndpointService.js';
+import { IAgentHostProxyResolver } from '../../../node/agentHostProxyResolver.js';
 import { createTestGitHubEndpointService } from '../testGitHubEndpointService.js';
+import { createTestAgentHostProxyResolver } from '../agentServiceTestUtils.js';
 
 function createAgent(disposables: Pick<DisposableStore, 'add'>): CodexAgent {
 	const instantiationService = new TestInstantiationService();
 	const logService = new NullLogService();
 	instantiationService.stub(ISessionDataService, { _serviceBrand: undefined });
+	instantiationService.stub(IAgentHostFileEditCoordinator, disposables.add(new AgentHostFileEditCoordinator()));
 	instantiationService.stub(ICopilotApiService, { _serviceBrand: undefined });
 	instantiationService.stub(ICodexProxyService, { _serviceBrand: undefined });
 	instantiationService.stub(IAgentConfigurationService, {
 		_serviceBrand: undefined,
 		onDidRootConfigChange: Event.None,
+		onDidChatConfigChange: Event.None,
 		getRootValue: () => undefined,
 	});
+	instantiationService.stub(IAgentHostWorktreeIsolation, new NullAgentHostWorktreeIsolation());
+	instantiationService.stub(IAgentHostStartupPerformance, NullAgentHostStartupPerformance);
 	instantiationService.stub(IAgentHostCustomizationEnablementService, createNoopCustomizationEnablementService());
-	instantiationService.stub(IAgentSdkDownloader, { _serviceBrand: undefined });
+	instantiationService.stub(IAgentSdkDownloader, new RecordingAgentSdkDownloader());
 	instantiationService.stub(IAgentHostCheckpointService, NULL_CHECKPOINT_SERVICE);
 	instantiationService.stub(IAgentHostOTelService, { _serviceBrand: undefined, getNativeSdkTelemetryConfig: async () => undefined });
 	instantiationService.stub(IAgentHostSessionTitleSignal, { _serviceBrand: undefined, onDidChangeSessionTitle: Event.None });
 	instantiationService.stub(IAgentHostGitHubEndpointService, createTestGitHubEndpointService());
+	instantiationService.stub(IAgentHostProxyResolver, createTestAgentHostProxyResolver());
 	instantiationService.stub(IProductService, { _serviceBrand: undefined, version: '1.0.0-test' } as IProductService);
 	instantiationService.stub(INativeEnvironmentService, { userHome: URI.file('/tmp') });
 	instantiationService.stub(ILogService, logService);
+	instantiationService.stub(ITelemetryService, NullTelemetryService);
 	return disposables.add(instantiationService.createInstance(CodexAgent));
 }
 
@@ -117,6 +131,23 @@ suite('codexSessionConfigKeys', () => {
 		});
 	});
 
+	test('managed auto-approval restriction downgrades elevated permissions and preserves stricter ones', () => {
+		const restrict = (resolved: ReturnType<typeof resolveCodexPermissionsPreset>) => restrictCodexPermissions(resolved, true);
+		assert.deepStrictEqual({
+			unrestricted: restrictCodexPermissions(resolveCodexPermissionsPreset('full-access'), false),
+			fullAccess: restrict(resolveCodexPermissionsPreset('full-access')),
+			autoReview: restrict(resolveCodexPermissionsPreset('auto-review')),
+			readOnlyNever: restrict({ approvalPolicy: 'never', sandboxMode: 'read-only', approvalsReviewer: 'user' }),
+			untrusted: restrict({ approvalPolicy: 'untrusted', sandboxMode: 'danger-full-access', approvalsReviewer: 'auto_review' }),
+		}, {
+			unrestricted: { approvalPolicy: 'never', sandboxMode: 'danger-full-access', approvalsReviewer: 'user' },
+			fullAccess: { approvalPolicy: 'on-request', sandboxMode: 'workspace-write', approvalsReviewer: 'user' },
+			autoReview: { approvalPolicy: 'on-request', sandboxMode: 'workspace-write', approvalsReviewer: 'user' },
+			readOnlyNever: { approvalPolicy: 'never', sandboxMode: 'read-only', approvalsReviewer: 'user' },
+			untrusted: { approvalPolicy: 'untrusted', sandboxMode: 'workspace-write', approvalsReviewer: 'user' },
+		});
+	});
+
 	test('resolveChatConfig exposes a single permissions-preset chip', async () => {
 		const agent = createAgent(disposables);
 
@@ -124,7 +155,8 @@ suite('codexSessionConfigKeys', () => {
 		const fullAccess = await agent.resolveChatConfig({ config: { [CodexSessionConfigKey.PermissionsPreset]: 'full-access' } });
 
 		assert.deepStrictEqual({
-			// The visible schema is reduced to Mode + one permissions preset + Permissions.
+			// The visible schema is reduced to Mode + one permissions preset + Permissions,
+			// plus platform-owned transient config hidden from the picker.
 			schemaProperties: Object.keys(defaulted.schema.properties).sort(),
 			// Codex drops "Autopilot" (no native equivalent — it would duplicate
 			// "Interactive"), so the Mode picker offers only interactive + plan.
@@ -136,11 +168,32 @@ suite('codexSessionConfigKeys', () => {
 			// The preset is session-mutable and echoed back unchanged.
 			fullAccessPreset: fullAccess.values[CodexSessionConfigKey.PermissionsPreset],
 		}, {
-			schemaProperties: [SessionConfigKey.Mode, CodexSessionConfigKey.PermissionsPreset, SessionConfigKey.Permissions].sort(),
+			schemaProperties: [SessionConfigKey.Mode, CodexSessionConfigKey.PermissionsPreset, SessionConfigKey.Permissions, SessionConfigKey.SensitiveEditLocations].sort(),
 			modeEnum: ['interactive', 'plan'],
 			defaultedValues: { mode: 'interactive', preset: 'default' },
 			fullAccessPreset: 'full-access',
 		});
+	});
+
+	test('a chat may set its own mode, permissions preset and tool permissions', async () => {
+		const agent = createAgent(disposables);
+		const { schema } = await agent.resolveChatConfig({ config: {} });
+		assert.deepStrictEqual(Object.keys(schema.properties).filter(key => schema.properties[key].chatMutable).sort(), [SessionConfigKey.Mode, CodexSessionConfigKey.PermissionsPreset, SessionConfigKey.Permissions].sort());
+	});
+
+	test('resolveChatConfig describes workspace-scoped default permissions', async () => {
+		const agent = createAgent(disposables);
+		const { schema } = await agent.resolveChatConfig({ config: {} });
+		const permissions = schema.properties[CodexSessionConfigKey.PermissionsPreset];
+
+		assert.deepStrictEqual(permissions.enum?.map((value, index) => ({
+			value,
+			description: permissions.enumDescriptions?.[index],
+		})), [
+			{ value: 'default', description: 'Codex can read and edit workspace files and run routine local commands under the platform sandbox. It asks before using the internet or requesting broader access.' },
+			{ value: 'auto-review', description: 'Same sandboxed access as Default, but approval requests are routed through the auto-reviewer instead of prompting you.' },
+			{ value: 'full-access', description: 'Codex can edit files outside the workspace and use the internet without asking. Use only when you want full machine access.' },
+		]);
 	});
 
 	test('inverts presets and migrates legacy axes without escalating', () => {

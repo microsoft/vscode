@@ -8,6 +8,7 @@ import { URI, UriComponents, UriDto } from '../../../../base/common/uri.js';
 import { ExtensionIdentifier, IExtensionDescription } from '../../../../platform/extensions/common/extensions.js';
 import { ILoggerResource, LogLevel } from '../../../../platform/log/common/log.js';
 import { IRemoteConnectionData } from '../../../../platform/remote/common/remoteAuthorityResolver.js';
+import { WorkbenchMode } from '../../../../platform/workspace/common/workspace.js';
 
 export interface IExtensionDescriptionSnapshot {
 	readonly versionId: number;
@@ -57,12 +58,6 @@ export interface IExtensionHostInitData {
 	uiKind: UIKind;
 	messagePorts?: ReadonlyMap<string, MessagePortLike>;
 	handle?: string;
-	/**
-	 * The value of the `extensionEnabledApiProposalsFallback`-experiment: a comma-separated list of
-	 * `publisher.extension:proposalName` entries that are granted proposed API access even when the
-	 * extension has not declared the proposal. Only set on `stable` builds.
-	 */
-	enabledApiProposalsFallback?: string;
 }
 
 export interface IEnvironment {
@@ -90,6 +85,11 @@ export interface IStaticWorkspaceData {
 	transient?: boolean;
 	configuration?: UriComponents | null;
 	isUntitled?: boolean | null;
+	/**
+	 * The mode of the workbench when the extension host starts. Absent, as without workspace data, means {@link WorkbenchMode.Editor}
+	 * until `$initializeWorkspace` sends the window's actual mode.
+	 */
+	mode?: WorkbenchMode;
 }
 
 export interface MessagePortLike {

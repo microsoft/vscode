@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { createDecorator } from '../../instantiation/common/instantiation.js';
+import { ISandboxNetworkRestrictions } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
+import type { IBrowserViewNetwork } from './browserView.js';
 
 export const IPlaywrightService = createDecorator<IPlaywrightService>('playwrightService');
 
@@ -12,6 +14,8 @@ export const IPlaywrightService = createDecorator<IPlaywrightService>('playwrigh
  */
 export interface IPlaywrightServiceInitializeOptions {
 	readonly windowId: number;
+	/** Whether Playwright groups isolate Agent storage by their session ID. */
+	readonly useSessionStorageAffinity: boolean;
 }
 
 export interface IInvokeFunctionResult {
@@ -31,15 +35,17 @@ export interface IInvokeFunctionResult {
  * session can interact with.
  */
 export interface IPlaywrightService {
+	setSessionNetworkRestrictions(sessionId: string, restrictions: ISandboxNetworkRestrictions): Promise<void>;
+	/**
+	 * Set the remote network of pages Playwright creates for a session, or
+	 * `undefined` for the local network. A change closes the session's
+	 * Playwright connection so new pages use the new network.
+	 */
+	setSessionNetwork(sessionId: string, network: IBrowserViewNetwork | undefined): Promise<void>;
 	readonly _serviceBrand: undefined;
 
-	/**
-	 * Opens a new page in the browser and returns its associated view ID.
-	 * @param sessionId Identifies the session making the request.
-	 * @param url The URL to open in the new page.
-	 * @returns An object containing the new page's view ID and a summary of its initial state.
-	 */
-	openPage(sessionId: string, url: string): Promise<{ pageId: string; summary: string }>;
+	/** Waits for a newly created browser view to become available and returns its initial summary. */
+	waitForPageAndGetSummary(sessionId: string, pageId: string, expectedUrl: string, discoveryTimeoutMs: number): Promise<string>;
 
 	/**
 	 * Gets a summary of the page's current state, including its DOM and visual representation.

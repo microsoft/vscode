@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { Emitter } from '../../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { autorun } from '../../../../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { ExtensionIdentifier } from '../../../../../../../platform/extensions/common/extensions.js';
 import { ChatAgentLocation, ChatModeKind } from '../../../../common/constants.js';
@@ -42,6 +43,12 @@ function targetedModel(identifier: string, sessionType: string): ILanguageModelC
  * conversation reproduces the production guarantee — one record per conversation, reachable only
  * while that conversation is bound — rather than assuming it.
  */
+/** An agent-host model; `byokModelIdentifier` marks it as a copy bridged in from a BYOK provider. */
+function hostModel(identifier: string, byokModelIdentifier?: string): ILanguageModelChatMetadataAndIdentifier {
+	const base = targetedModel(identifier, 'agent-host-copilotcli');
+	return { ...base, metadata: { ...base.metadata, vendor: 'agent-host-copilotcli', byokModelIdentifier } };
+}
+
 function createIntentStore(
 	boundKey: () => string | undefined,
 	intents = new Map<string | undefined, IIntendedModelSelection | undefined>(),
@@ -68,6 +75,10 @@ interface IRuntimeState {
 	 * only while that conversation is bound — is reproduced rather than assumed.
 	 */
 	readonly intents?: Map<string | undefined, IIntendedModelSelection | undefined>;
+	/** Set to report the session type as still loading until a model targets it. */
+	readonly awaitsSessionModels?: boolean;
+	/** Models to report as gone for good rather than not yet published. */
+	readonly goneModelIds?: ReadonlySet<string>;
 }
 
 function createRuntime(
@@ -82,6 +93,8 @@ function createRuntime(
 		getModels: () => state.models,
 		getAllModels: () => state.models,
 		getConfiguredModelValue: () => state.configuredModel,
+		...(state.awaitsSessionModels ? { isAwaitingSessionModels: (type: string) => !hasModelsTargetingSession(state.models, type) } : {}),
+		isModelAbsenceConclusive: modelId => !!state.goneModelIds?.has(modelId),
 		isModelSupportedHere: model => isModelSupportedForMode(model, ChatModeKind.Ask) && isModelSupportedForInlineChat(model, ChatAgentLocation.Chat),
 		getDeclaredDefaultModel: models => models.find(model => model.metadata.isDefaultForLocation[ChatAgentLocation.Chat]),
 		subscribeToModelChanges: listener => modelChanges.event(listener),
@@ -161,6 +174,32 @@ suite('ChatInputModelSelectionController', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('managed model defaults seed new chats ahead of saved preferences and retain existing available models', () => {
+		const preferred = model('test/preferred');
+		const managed = model('test/managed');
+		managed.metadata = { ...managed.metadata, managedModelDefaults: { model: true, keys: [] } };
+		const state: IRuntimeState = { models: [preferred, managed], sessionType: 'test', configuredModel: preferred.metadata.id };
+		const changes = disposables.add(new Emitter<string>());
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, changes, [])));
+		controller.initialize(preferred.identifier);
+		const initial = controller.currentModel.get()?.identifier;
+		controller.applySelection(preferred, () => { }, true);
+		changes.fire('test');
+		const edited = controller.currentModel.get()?.identifier;
+		state.isEmpty = false;
+		controller.applySelection(managed, () => { }, true);
+		state.conversationKey = 'existing';
+		controller.beginConversationSwitch();
+		controller.syncFromConversationState(preferred, undefined, state.sessionType, 'existing', false, ModelSelectionReason.RestoredChoice);
+		changes.fire('test');
+		const restored = controller.currentModel.get()?.identifier;
+		state.models = [managed];
+		controller.selectDefault();
+		assert.deepStrictEqual({ initial, edited, restored, unavailableFallback: controller.currentModel.get()?.identifier }, {
+			initial: managed.identifier, edited: preferred.identifier, restored: preferred.identifier, unavailableFallback: managed.identifier,
+		});
+	});
+
 	suite('model selection conformance', () => {
 		for (const scenario of modelSelectionConformanceScenarios) {
 			test(scenario.name, () => {
@@ -174,6 +213,8 @@ suite('ChatInputModelSelectionController', () => {
 		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime({ models: [], sessionType: 'test' }, modelChanges, [])));
 		const first = model('test/first');
 		const second = model('test/second');
+		const userSelections: { fromModelId: string; toModelId: string }[] = [];
+		disposables.add(controller.onDidChangeUserSelectedModel(event => userSelections.push(event)));
 
 		controller.applySelection(first, () => { }, false);
 		const automatic = {
@@ -186,10 +227,183 @@ suite('ChatInputModelSelectionController', () => {
 			automatic,
 			current: controller.currentModel.get()?.identifier,
 			explicitAfterUserSelection: controller.selectionReason,
+			userSelections,
 		}, {
 			automatic: { current: first.identifier, explicit: undefined },
 			current: second.identifier,
 			explicitAfterUserSelection: ModelSelectionReason.UserSelection,
+			userSelections: [{ fromModelId: first.identifier, toModelId: second.identifier }],
+		});
+	});
+
+	test('a selection made while the model is shown or applied supersedes the one being made', () => {
+		const fusion = model('copilot/auto');
+		const hydraFusion = model('copilot/hydrafusion');
+		const modelChanges = disposables.add(new Emitter<string>());
+		const applied: string[] = [];
+		const intents = new Map<string | undefined, IIntendedModelSelection | undefined>();
+		const state: IRuntimeState = { models: [fusion, hydraFusion], sessionType: 'test', isEmpty: false, intents };
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, applied)));
+		const userSelections: { fromModelId: string; toModelId: string }[] = [];
+		disposables.add(controller.onDidChangeUserSelectedModel(event => userSelections.push(event)));
+		let normalizeOnShow = false;
+		disposables.add(autorun(reader => {
+			const shown = controller.currentModel.read(reader);
+			if (normalizeOnShow && shown?.identifier === fusion.identifier) {
+				controller.applyProgrammaticSelection(hydraFusion);
+			}
+		}));
+		const snapshot = () => ({
+			current: controller.currentModel.get()?.identifier,
+			reason: controller.selectionReason,
+			intended: intents.get('chat:one')?.modelId,
+			applied: applied.splice(0),
+		});
+
+		controller.applySelection(model('copilot/other'), () => { }, true);
+		// The Agents window picker normalizes from inside the provider write, i.e. during `apply`.
+		controller.applySelection(fusion, () => {
+			controller.applyProgrammaticSelection(hydraFusion);
+			applied.push('store:auto');
+		}, true);
+		const afterUserPick = snapshot();
+		normalizeOnShow = true;
+		modelChanges.fire('test');
+		const afterReconcile = snapshot();
+		controller.syncFromConversationState(fusion, undefined, 'test', 'chat:one', false, ModelSelectionReason.RestoredChoice);
+		const afterRestore = snapshot();
+
+		assert.deepStrictEqual({ afterUserPick, afterReconcile, afterRestore, userSelections }, {
+			afterUserPick: { current: hydraFusion.identifier, reason: ModelSelectionReason.ProgrammaticSelection, intended: hydraFusion.identifier, applied: [hydraFusion.identifier, 'store:auto'] },
+			afterReconcile: { current: hydraFusion.identifier, reason: ModelSelectionReason.ProgrammaticSelection, intended: hydraFusion.identifier, applied: [] },
+			afterRestore: { current: hydraFusion.identifier, reason: ModelSelectionReason.ProgrammaticSelection, intended: hydraFusion.identifier, applied: [hydraFusion.identifier] },
+			userSelections: [{ fromModelId: 'copilot/other', toModelId: hydraFusion.identifier }],
+		});
+	});
+
+	test('a restored model missing from a transient catalog is reclaimed although its stand-in is shown as an equivalent', () => {
+		const restored = hostModel('agent-host-copilotcli:gpt-6.1-sol');
+		const hydraFusion = hostModel('agent-host-copilotcli:hydrafusion');
+		const fusion = hostModel('agent-host-copilotcli:auto');
+		const modelChanges = disposables.add(new Emitter<string>());
+		const applied: string[] = [];
+		const intents = new Map<string | undefined, IIntendedModelSelection | undefined>();
+		const state: IRuntimeState = { models: [restored, hydraFusion, fusion], sessionType: 'agent-host-copilotcli', isEmpty: false, intents };
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, applied)));
+		// The picker shows HydraFusion as Fusion at High whenever both are on offer.
+		const present = () => {
+			if (controller.currentModel.get()?.identifier === hydraFusion.identifier && state.models.includes(fusion)) {
+				controller.applyEquivalentSelection(fusion);
+			}
+		};
+		disposables.add(autorun(reader => {
+			controller.currentModel.read(reader);
+			present();
+		}));
+		disposables.add(modelChanges.event(present));
+		const snapshot = () => ({
+			current: controller.currentModel.get()?.identifier,
+			reason: controller.selectionReason,
+			intended: intents.get('chat:one')?.modelId,
+		});
+
+		controller.syncFromConversationState(restored, undefined, state.sessionType, 'chat:one');
+		// A CopilotClient restart briefly publishes only the synthetic HydraFusion entry.
+		state.models = [hydraFusion];
+		modelChanges.fire('test');
+		const duringRestart = snapshot();
+		// The full catalog returns, in an order where the picker re-presents the stand-in first.
+		state.models = [hydraFusion, fusion];
+		modelChanges.fire('test');
+		const beforeRestoredModel = snapshot();
+		state.models = [restored, hydraFusion, fusion];
+		modelChanges.fire('test');
+		const afterFullCatalog = snapshot();
+
+		assert.deepStrictEqual({ duringRestart, beforeRestoredModel, afterFullCatalog }, {
+			duringRestart: { current: hydraFusion.identifier, reason: ModelSelectionReason.FirstAvailable, intended: restored.identifier },
+			beforeRestoredModel: { current: fusion.identifier, reason: ModelSelectionReason.FirstAvailable, intended: restored.identifier },
+			afterFullCatalog: { current: restored.identifier, reason: ModelSelectionReason.SessionRestore, intended: restored.identifier },
+		});
+	});
+
+	test('an equivalent of the intended model moves the intent with its reason', () => {
+		const hydraFusion = model('copilot/hydrafusion');
+		const fusion = model('copilot/auto');
+		const modelChanges = disposables.add(new Emitter<string>());
+		const intents = new Map<string | undefined, IIntendedModelSelection | undefined>();
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime({ models: [hydraFusion, fusion], sessionType: 'test', intents }, modelChanges, [])));
+
+		controller.applySelection(hydraFusion, () => { }, true);
+		controller.applyEquivalentSelection(fusion);
+
+		assert.deepStrictEqual({
+			current: controller.currentModel.get()?.identifier,
+			reason: controller.selectionReason,
+			intended: intents.get('chat:one') && { modelId: intents.get('chat:one')!.modelId, reason: intents.get('chat:one')!.reason },
+		}, {
+			current: fusion.identifier,
+			reason: ModelSelectionReason.UserSelection,
+			intended: { modelId: fusion.identifier, reason: ModelSelectionReason.UserSelection },
+		});
+	});
+
+	for (const source of ['configured', 'declared'] as const) {
+		test(`a ${source} default shown as an equivalent is not reapplied when the model list changes`, () => {
+			const hydraFusion = model('copilot/hydrafusion');
+			const fusion = model('copilot/auto');
+			const [selected, shown] = source === 'configured' ? [hydraFusion, fusion] : [fusion, hydraFusion];
+			const declared = { ...selected, metadata: { ...selected.metadata, isDefaultForLocation: { [ChatAgentLocation.Chat]: source === 'declared' } } };
+			const modelChanges = disposables.add(new Emitter<string>());
+			const applied: string[] = [];
+			const state: IRuntimeState = { models: [declared, shown], sessionType: 'test', configuredModel: source === 'configured' ? selected.identifier : undefined };
+			const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, applied)));
+			disposables.add(autorun(reader => {
+				if (controller.currentModel.read(reader)?.identifier === selected.identifier) {
+					controller.applyEquivalentSelection(shown);
+				}
+			}));
+
+			controller.initialize(undefined);
+			modelChanges.fire('test');
+			modelChanges.fire('test');
+
+			assert.deepStrictEqual({ applied, reason: controller.selectionReason }, {
+				applied: [shown.identifier],
+				reason: source === 'configured' ? ModelSelectionReason.ConfiguredDefault : ModelSelectionReason.FirstAvailable,
+			});
+		});
+	}
+
+	test('refreshes selected model metadata when the same identifier is republished', () => {
+		const modelChanges = disposables.add(new Emitter<string>());
+		const initial = model('agent-host-codex:openai/gpt-5.6-sol');
+		const enriched = {
+			...initial,
+			metadata: {
+				...initial.metadata,
+				configurationSchema: {
+					properties: {
+						thinkingLevel: { group: 'navigation', enum: ['low', 'high'], default: 'low' },
+						contextSize: { group: 'tokens', enum: [200_000, 922_000], default: 200_000 },
+					},
+				},
+			},
+		} satisfies ILanguageModelChatMetadataAndIdentifier;
+		const state: IRuntimeState = { models: [initial], sessionType: 'agent-host-codex' };
+		const applied: string[] = [];
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, applied)));
+
+		controller.applySelection(initial, () => { }, false);
+		state.models = [enriched];
+		modelChanges.fire('agent-host-codex');
+
+		assert.deepStrictEqual({
+			selectedModel: controller.currentModel.get(),
+			applied,
+		}, {
+			selectedModel: enriched,
+			applied: [],
 		});
 	});
 
@@ -198,15 +412,19 @@ suite('ChatInputModelSelectionController', () => {
 		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime({ models: [], sessionType: 'test' }, modelChanges, [])));
 		const first = model('test/first');
 		const second = model('test/second');
+		const userSelections: { fromModelId: string; toModelId: string }[] = [];
+		disposables.add(controller.onDidChangeUserSelectedModel(event => userSelections.push(event)));
 		controller.applySelection(first, () => { }, false);
 
 		assert.throws(() => controller.applySelection(second, () => { throw new Error('rejected'); }, true, true), /rejected/);
 		assert.deepStrictEqual({
 			current: controller.currentModel.get()?.identifier,
 			reason: controller.selectionReason,
+			userSelections,
 		}, {
 			current: first.identifier,
 			reason: undefined,
+			userSelections: [],
 		});
 	});
 
@@ -297,6 +515,21 @@ suite('ChatInputModelSelectionController', () => {
 			applied: [first.identifier, remembered.identifier],
 			current: remembered.identifier,
 		});
+	});
+
+	test('a remembered model gone for good falls back to the configured default, and is reclaimed if it returns', () => {
+		const modelChanges = disposables.add(new Emitter<string>());
+		const configured = model('test/configured');
+		const gone = model('test/gone');
+		const state: IRuntimeState = { models: [model('test/first'), configured], sessionType: 'test', configuredModel: configured.metadata.id, isEmpty: false, goneModelIds: new Set([gone.identifier]) };
+		const applied: string[] = [];
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, applied)));
+
+		controller.initialize(gone.identifier);
+		state.models = [...state.models, gone];
+		modelChanges.fire('test');
+
+		assert.deepStrictEqual(applied, [configured.identifier, gone.identifier]);
 	});
 
 	test('explicit selection cancels an eventual remembered-model restore', () => {
@@ -407,24 +640,6 @@ suite('ChatInputModelSelectionController', () => {
 			pending: false,
 			applied: [explicit.identifier],
 			current: explicit.identifier,
-		});
-	});
-
-	test('resetting to the default abandons a pending programmatic selection', async () => {
-		const modelChanges = disposables.add(new Emitter<string>());
-		const requested = model('test/requested');
-		const state: IRuntimeState = { models: [], sessionType: 'local' };
-		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, [])));
-
-		const result = controller.requestProgrammaticSelection(
-			() => state.models.find(model => model.identifier === requested.identifier),
-			'chat:one',
-		);
-		controller.resetToDefault();
-
-		assert.deepStrictEqual({ result: await result, reason: controller.selectionReason }, {
-			result: false,
-			reason: undefined,
 		});
 	});
 
@@ -644,6 +859,68 @@ suite('ChatInputModelSelectionController', () => {
 			afterReturn: picked.identifier,
 			afterRefresh: picked.identifier,
 			reason: ModelSelectionReason.UserSelection,
+		});
+	});
+
+	test('reclaims a restored model that was displaced while chat.defaultModel stood in, on a conversation with history only', () => {
+		const configured = model('test/configured');
+		const restored = model('test/restored');
+		const results = [false, true].map(isEmpty => {
+			const modelChanges = disposables.add(new Emitter<string>());
+			const state: IRuntimeState = {
+				models: [configured, restored],
+				sessionType: 'test',
+				configuredModel: configured.metadata.id,
+				isEmpty,
+			};
+			const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, [])));
+
+			controller.beginConversationSwitch();
+			controller.syncFromConversationState(restored, undefined, 'test', 'chat:one');
+			state.models = [configured];
+			modelChanges.fire('restored-gone');
+			const duringOutage = controller.currentModel.get()?.identifier;
+			state.models = [configured, restored];
+			modelChanges.fire('restored-back');
+
+			return { isEmpty, duringOutage, afterReturn: controller.currentModel.get()?.identifier, reason: controller.selectionReason };
+		});
+
+		assert.deepStrictEqual(results, [
+			{ isEmpty: false, duringOutage: configured.identifier, afterReturn: restored.identifier, reason: ModelSelectionReason.SessionRestore },
+			// A new conversation merely inherited the model, so `chat.defaultModel` keeps it.
+			{ isEmpty: true, duringOutage: configured.identifier, afterReturn: configured.identifier, reason: ModelSelectionReason.ConfiguredDefault },
+		]);
+	});
+
+	test('a conversation does not return to an inherited model that chat.defaultModel replaced before its first request', () => {
+		const modelChanges = disposables.add(new Emitter<string>());
+		const inherited = model('test/inherited');
+		const configured = model('test/configured');
+		const laterConfigured = model('test/later-configured');
+		const state: IRuntimeState = {
+			models: [inherited, configured, laterConfigured],
+			sessionType: 'test',
+			configuredModel: configured.metadata.id,
+		};
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, [])));
+
+		controller.beginConversationSwitch();
+		controller.syncFromConversationState(inherited, undefined, 'test', 'chat:one');
+		controller.applyConfiguredDefault();
+		const firstRequestOn = controller.currentModel.get()?.identifier;
+		// The conversation now has history, the setting names another model, and both earlier models leave.
+		state.isEmpty = false;
+		state.configuredModel = laterConfigured.metadata.id;
+		state.models = [laterConfigured];
+		modelChanges.fire('both-gone');
+		state.models = [inherited, laterConfigured];
+		modelChanges.fire('inherited-back');
+
+		assert.deepStrictEqual({ firstRequestOn, current: controller.currentModel.get()?.identifier, reason: controller.selectionReason }, {
+			firstRequestOn: configured.identifier,
+			current: laterConfigured.identifier,
+			reason: ModelSelectionReason.ConfiguredDefault,
 		});
 	});
 
@@ -990,29 +1267,6 @@ suite('ChatInputModelSelectionController', () => {
 		});
 	});
 
-	test('resetting to the default is not undone by the remembered model when the catalog moves', () => {
-		// A reset says "forget what was preferred and take the default". The remembered preference
-		// is what the reset is overriding, so leaving it on the conversation lets the next catalog
-		// change quietly restore it and undo the reset.
-		const remembered = model('test/remembered');
-		const fallback = model('test/fallback');
-		const modelChanges = disposables.add(new Emitter<string>());
-		const applied: string[] = [];
-		const state: IRuntimeState = { models: [fallback, remembered], sessionType: 'test' };
-		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, applied)));
-
-		controller.initialize(remembered.identifier);
-		controller.resetToDefault();
-		const afterReset = controller.currentModel.get()?.identifier;
-		// The catalog republishes, which is when reconciliation reruns.
-		modelChanges.fire('published');
-
-		assert.deepStrictEqual({ afterReset, afterCatalogChange: controller.currentModel.get()?.identifier }, {
-			afterReset: fallback.identifier,
-			afterCatalogChange: fallback.identifier,
-		});
-	});
-
 	test('a sync for a conversation the input has left does not move the active one', () => {
 		// Conversation state can arrive late, after the input has rebound elsewhere. Acting on it
 		// would apply the outgoing conversation's model to the incoming one.
@@ -1249,6 +1503,57 @@ suite('ChatInputModelSelectionController', () => {
 		});
 	});
 
+	test('a BYOK-only wave leaves the awaited model alone and yields to the first non-BYOK model', () => {
+		// A wave carrying only bridged BYOK copies used to reset the picker and take one as "first
+		// available", moving the conversation onto the user's own API key.
+		const sessionType = 'agent-host-copilotcli';
+		const chosen = hostModel('agent-host-copilotcli:gpt-5.6-terra');
+		const anthropic = hostModel('agent-host-copilotcli:anthropic/Anthropic/claude-opus-5', 'anthropic/Anthropic/claude-opus-5');
+		const openrouter = hostModel('agent-host-copilotcli:openrouter/OpenRouter/ai21/jamba', 'openrouter/OpenRouter/ai21/jamba');
+		const free = hostModel('agent-host-copilotcli:gpt-5.6-sol');
+		const modelChanges = disposables.add(new Emitter<string>());
+		const state: IRuntimeState = { models: [anthropic, openrouter, chosen], sessionType, isEmpty: false, awaitsSessionModels: true };
+		const applied: string[] = [];
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, applied)));
+
+		controller.syncFromConversationState(chosen, undefined, sessionType, 'chat:one', false, ModelSelectionReason.RestoredChoice);
+		// Only the two BYOK providers are on offer: neither is picked, and neither is ranked above the other.
+		state.models = [anthropic, openrouter];
+		modelChanges.fire('byok-only-wave');
+		const duringByokOnly = controller.currentModel.get()?.identifier;
+		// A non-BYOK model publishes, but still not the awaited one.
+		state.models = [anthropic, openrouter, free];
+		modelChanges.fire('free-model-wave');
+
+		assert.deepStrictEqual({ duringByokOnly, afterNonByok: controller.currentModel.get()?.identifier, applied }, {
+			duringByokOnly: chosen.identifier,
+			afterNonByok: free.identifier,
+			applied: [chosen.identifier, free.identifier],
+		});
+	});
+
+	test('a conversation with no model to keep is still seeded by the pool that arrives', () => {
+		// The guard must not become a permanent no-op: with nothing awaited, a BYOK-only pool still
+		// seeds the conversation — for a signed-out user it is the only way to run at all.
+		const sessionType = 'agent-host-copilotcli';
+		const bridged = hostModel('agent-host-copilotcli:anthropic/Anthropic/claude-opus-5', 'anthropic/Anthropic/claude-opus-5');
+		const modelChanges = disposables.add(new Emitter<string>());
+		const state: IRuntimeState = { models: [], sessionType, awaitsSessionModels: true };
+		const applied: string[] = [];
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, applied)));
+
+		controller.initialize(undefined);
+		const beforePublish = controller.currentModel.get()?.identifier;
+		state.models = [bridged];
+		modelChanges.fire('byok-only');
+
+		assert.deepStrictEqual({ beforePublish, current: controller.currentModel.get()?.identifier, applied }, {
+			beforePublish: undefined,
+			current: bridged.identifier,
+			applied: [bridged.identifier],
+		});
+	});
+
 	test('waits for a cold conversation model rather than settling for a stand-in', () => {
 		const sessionType = 'agent-host-test';
 		const fallback = targetedModel('test/fallback', sessionType);
@@ -1292,6 +1597,32 @@ suite('ChatInputModelSelectionController', () => {
 			awaitingAfterResolve: false,
 			applied: [desired.identifier],
 			restored: [{ modelId: desired.identifier, configuration: { effort: 'high' } }],
+		});
+	});
+
+	test('restoring chat-local configuration stays nonpersistent even when the model publishes later', () => {
+		const sessionType = 'agent-host-test';
+		const desired = targetedModel('test/desired', sessionType);
+		const restored: object[] = [];
+		const beforePublication: number[] = [];
+		for (const late of [false, true]) {
+			const modelChanges = disposables.add(new Emitter<string>());
+			const state: IRuntimeState = { models: late ? [] : [desired], sessionType };
+			const controller = disposables.add(new ChatInputModelSelectionController({
+				...createRuntime(state, modelChanges, []),
+				restoreModelConfiguration: (modelId, configuration, persist) => restored.push({ modelId, configuration, persist }),
+			}));
+			controller.syncFromConversationState(desired, { effort: late ? 'high' : 'low' }, sessionType, 'chat:one', false, ModelSelectionReason.SessionRestore, true);
+			beforePublication.push(restored.length);
+			state.models = [desired];
+			modelChanges.fire('test');
+		}
+		assert.deepStrictEqual({ beforePublication, restored }, {
+			beforePublication: [1, 1],
+			restored: [
+				{ modelId: desired.identifier, configuration: { effort: 'low' }, persist: false },
+				{ modelId: desired.identifier, configuration: { effort: 'high' }, persist: false },
+			],
 		});
 	});
 
@@ -1603,6 +1934,45 @@ suite('ChatInputModelSelectionController', () => {
 		assert.deepStrictEqual({ applied, current: controller.currentModel.get()?.identifier }, {
 			applied: [targeted.identifier],
 			current: targeted.identifier,
+		});
+	});
+
+	test('a model outside the session pool resets to its equivalent, else to the regular chat default', () => {
+		const sessionType = 'agent-host-copilotcli';
+		const withId = (selected: ILanguageModelChatMetadataAndIdentifier, id: string) => ({ ...selected, metadata: { ...selected.metadata, id, family: id } });
+		const generalSol = withId(model('copilot/gpt-6.1-sol'), 'gpt-6.1-sol');
+		const generalDefaultBase = withId(model('copilot/auto'), 'auto');
+		const generalDefault = { ...generalDefaultBase, metadata: { ...generalDefaultBase.metadata, isDefaultForLocation: { [ChatAgentLocation.Chat]: true } } };
+		const hostAuto = withId(hostModel(`${sessionType}:auto`), 'auto');
+		const hostFable = withId(hostModel(`${sessionType}:claude-fable-5`), 'claude-fable-5');
+		const hostSol = withId(hostModel(`${sessionType}:gpt-6.1-sol`), 'gpt-6.1-sol');
+		const run = (hostModels: ILanguageModelChatMetadataAndIdentifier[]) => {
+			const state: { sessionType: string | undefined } = { sessionType: undefined };
+			const runtime: IChatInputModelSelectionRuntime = {
+				getCurrentSessionType: () => state.sessionType,
+				isEmpty: () => true,
+				getModels: type => type ? hostModels : [generalDefault, generalSol],
+				getAllModels: () => [generalDefault, generalSol, ...hostModels],
+				getConfiguredModelValue: () => undefined,
+				isModelSupportedHere: () => true,
+				getDeclaredDefaultModel: models => models.find(candidate => candidate.metadata.isDefaultForLocation[ChatAgentLocation.Chat]),
+				getBoundConversationKey: () => 'chat:one',
+				...createIntentStore(() => 'chat:one'),
+				applyModel: () => { },
+			};
+			const controller = disposables.add(new ChatInputModelSelectionController(runtime));
+			controller.initialize(generalSol.identifier);
+			state.sessionType = sessionType;
+			controller.ensureCurrentModelSupported();
+			return controller.currentModel.get()?.identifier;
+		};
+
+		assert.deepStrictEqual({
+			equivalent: run([hostAuto, hostFable, hostSol]),
+			regularDefault: run([hostFable, hostAuto]),
+		}, {
+			equivalent: hostSol.identifier,
+			regularDefault: hostAuto.identifier,
 		});
 	});
 

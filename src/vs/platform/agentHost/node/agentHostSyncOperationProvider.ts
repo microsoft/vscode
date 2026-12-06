@@ -13,8 +13,6 @@ import { AgentHostSyncOperationHandler } from './agentHostSyncOperationHandler.j
 
 export class AgentHostSyncOperationContribution extends Disposable implements IChangesetOperationContribution {
 
-	private _registry: IChangesetOperationRegistry | undefined;
-
 	constructor(
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
@@ -23,12 +21,10 @@ export class AgentHostSyncOperationContribution extends Disposable implements IC
 	}
 
 	registerHandlers(registry: IChangesetOperationRegistry): IDisposable {
-		this._registry = registry;
 		const store = new DisposableStore();
 		const getSessionState = (sessionKey: string) => this._stateManager.getSessionState(sessionKey);
-		const handler = this._instantiationService.createInstance(AgentHostSyncOperationHandler, getSessionState, (sessionKey: string) => this._onSynced(sessionKey));
+		const handler = this._instantiationService.createInstance(AgentHostSyncOperationHandler, getSessionState);
 		store.add(registry.registerChangesetOperationHandler(AgentHostSyncOperationHandler.OPERATION_SYNC, handler));
-		store.add({ dispose: () => { this._registry = undefined; } });
 		return store;
 	}
 
@@ -39,23 +35,31 @@ export class AgentHostSyncOperationContribution extends Disposable implements IC
 			return undefined;
 		}
 
-		// No upstream branch or no outgoing changes
-		if (!gitState?.upstreamBranchName || (gitState?.outgoingChanges ?? 0) === 0) {
+		// No upstream branch
+		if (!gitState?.upstreamBranchName) {
 			return undefined;
 		}
 
+		// No incoming/outgoing changes
+		const incomingChanges = gitState?.incomingChanges ?? 0;
+		const outgoingChanges = gitState?.outgoingChanges ?? 0;
+		if (incomingChanges === 0 && outgoingChanges === 0) {
+			return undefined;
+		}
+
+		const label = incomingChanges > 0
+			? outgoingChanges > 0
+				? localize('agentHost.changeset.syncIncomingOutgoing', "Sync Changes {0}↓ {1}↑", incomingChanges, outgoingChanges)
+				: localize('agentHost.changeset.syncIncoming', "Sync Changes {0}↓", incomingChanges)
+			: localize('agentHost.changeset.sync', "Sync Changes {0}↑", outgoingChanges);
+
 		return [{
 			id: AgentHostSyncOperationHandler.OPERATION_SYNC,
-			label: localize('agentHost.changeset.sync', "Sync Changes {0}↑", gitState.outgoingChanges),
+			label,
 			icon: 'sync',
 			group: 'sync',
 			scopes: [ChangesetOperationScope.Changeset],
 			status: ChangesetOperationStatus.Idle,
 		} satisfies ChangesetOperation];
-	}
-
-	private async _onSynced(sessionKey: string): Promise<void> {
-		this._registry?.onDidChangeOperations(sessionKey);
-		await this._registry?.refreshSessionGitState(sessionKey);
 	}
 }

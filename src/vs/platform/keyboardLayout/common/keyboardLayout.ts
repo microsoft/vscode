@@ -80,7 +80,12 @@ export interface IKeyboardLayoutService {
 	getCurrentKeyboardLayout(): IKeyboardLayoutInfo | null;
 	getAllKeyboardLayouts(): IKeyboardLayoutInfo[];
 	getKeyboardMapper(): IKeyboardMapper;
-	validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): void;
+	/**
+	 * Checks a key press against the current keyboard layout, and switches the layout when the key press shows
+	 * that another one is active. Returns whether it switched before returning: the caller should then resolve
+	 * the key press with the new keyboard mapper.
+	 */
+	validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): boolean;
 }
 
 export function areKeyboardLayoutsEqual(a: IKeyboardLayoutInfo | null, b: IKeyboardLayoutInfo | null): boolean {

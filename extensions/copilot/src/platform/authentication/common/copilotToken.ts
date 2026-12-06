@@ -102,6 +102,18 @@ export class CopilotToken {
 		return this._info.organization_list || [];
 	}
 
+	/** Returns the legacy CLS experiment user kind, preserving the known-organization precedence. */
+	get userKind(): string {
+		// Do not add org mapping.
+		const knownOrganizations = [
+			'a5db0bcaae94032fe715fb34a5e4bce2',
+			'7184f66dfcee98cb5f08a1cb936d5225',
+			'faef89d9169d5eacf1d8c8dde3412e37',
+			'4535c7beffc844b46bb1ed4aa04d759a',
+		];
+		return knownOrganizations.find(org => this.organizationList.includes(org)) ?? '';
+	}
+
 	/**
 	 * Returns the list of organization logins that provide Copilot access to the user.
 	 * These are the organizations through which the user has a Copilot subscription (Business/Enterprise).
@@ -112,6 +124,17 @@ export class CopilotToken {
 
 	get enterpriseList(): number[] {
 		return this._info.enterprise_list || [];
+	}
+
+	/**
+	 * Who pays for the user's Copilot, as a universal key such as `ea:dotcom:42`, from `copilot_internal/user`.
+	 * Undefined unless the server sends both the key and the account type.
+	 */
+	get billableOwnerUniversalKey(): string | undefined {
+		// The user info response is not validated, so check the shape here.
+		const key: unknown = this._info.billable_owner?.universal_key;
+		const accountType: unknown = this._info.billable_owner?.account_type;
+		return typeof key === 'string' && key && typeof accountType === 'string' && accountType ? key : undefined;
 	}
 
 	get endpoints(): Endpoints | undefined {
@@ -145,6 +168,10 @@ export class CopilotToken {
 
 	get isUsageBasedBilling(): boolean {
 		return this._info.token_based_billing === true;
+	}
+
+	get restrictedTelemetryEnabled(): boolean {
+		return this._info.restricted_telemetry === true;
 	}
 
 	get isChatQuotaExceeded(): boolean {
@@ -269,22 +296,15 @@ export class CopilotToken {
 	isSn(): boolean {
 		return this.tokenMap.get('sn') === '1';
 	}
-}
 
-/**
- * Details of the user's telemetry consent status we get from the server during token retrieval.
- *
- * `unconfigured` is a transitional state for pre-GA that indicates the user is in the Technical Preview
- * and needs to be asked about telemetry consent client-side. It can be removed post-GA as the server
- * will never return it again.
- *
- * `enabled` indicates that they agreed to full telemetry.
- *
- * `disabled` indicates that they opted out of full telemetry so we can only send the core messages
- * that users cannot opt-out of.
- *
- */
-export type UserTelemetryChoice = 'enabled' | 'disabled';
+	/**
+	 * Whether the token stamp identifies a Proxima (data-residency) deployment
+	 */
+	isProxima(): boolean {
+		const stamp = this.tokenMap.get('st');
+		return !!stamp && stamp !== 'dotcom';
+	}
+}
 
 /**
  * A notification we get from the server during token retrieval. Needs to be presented to the user.
@@ -503,10 +523,6 @@ export function validateTokenEnvelope(obj: unknown): TokenValidationResult {
 	};
 }
 
-export function isTokenEnvelope(obj: unknown): obj is TokenEnvelope {
-	return validateTokenEnvelope(obj).valid;
-}
-
 export function isErrorEnvelope(obj: unknown): obj is ErrorEnvelope {
 	return errorEnvelopeValidator.validate(obj).error === undefined;
 }
@@ -517,12 +533,6 @@ export function isStandardErrorEnvelope(obj: unknown): obj is StandardErrorEnvel
 
 //#endregion
 
-
-/**
- * Combined response type from the /copilot_internal/v2/token endpoint.
- * Can be either a success (TokenEnvelope) or error (ErrorEnvelope) response.
- */
-export type CopilotTokenResponse = TokenEnvelope | ErrorEnvelope | StandardErrorEnvelope;
 
 /**
  * A server response containing the user info for the copilot user from the /copilot_internal/user endpoint
@@ -540,6 +550,9 @@ export interface CopilotUserInfo extends CopilotUserQuotaInfo {
 	}>;
 	codex_agent_enabled?: boolean;
 	token_based_billing?: boolean;
+	restricted_telemetry?: boolean;
+	/** Who pays for the user's Copilot (enterprise, organization or the user), when the server sends it. */
+	billable_owner?: { universal_key: string; account_type: string } | null;
 }
 
 /**
@@ -550,7 +563,7 @@ export type ExtendedTokenInfo = TokenEnvelope & {
 	// Extended fields added by client
 	username: string;
 	isVscodeTeamMember: boolean;
-} & Pick<CopilotUserInfo, 'copilot_plan' | 'quota_snapshots' | 'quota_reset_date' | 'codex_agent_enabled' | 'organization_login_list' | 'token_based_billing'>;
+} & Pick<CopilotUserInfo, 'copilot_plan' | 'quota_snapshots' | 'quota_reset_date' | 'codex_agent_enabled' | 'organization_login_list' | 'token_based_billing' | 'restricted_telemetry' | 'billable_owner'>;
 
 /**
  * Creates a minimal ExtendedTokenInfo for testing purposes.
@@ -620,19 +633,10 @@ export const enum TokenErrorNotificationId {
 	ServerError = 'server_error'
 }
 
-/**
- * Notification IDs that appear in user_notification on success responses.
- */
-export type SuccessNotificationId =
-	| 'subscription_trial_ending'
-	| 'subscription_trial_ended'
-	| 'subscription_ending'
-	| 'free_over_limits'
-	| 'codespaces_demo_welcome'
-	| `copilot_seat_added_${number}`;
-
 export type TokenError = {
 	reason: TokenErrorReason;
+	/** Milliseconds the caller should wait before retrying a rate-limited request. */
+	retryAfterMs?: number;
 	notification_id?: TokenErrorNotificationId | string;
 	message?: string;
 	/** URL for action button to help user resolve the error. */
