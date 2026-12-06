@@ -108,6 +108,7 @@ export type AgentFusionProgressStatus = 'selected' | 'completed' | 'failed' | 'c
 const fusionStatuses: ReadonlySet<string> = new Set(['selected', 'completed', 'failed', 'cancelled', 'degraded']);
 const VSCODE_FUSION_MODEL_META_KEY = 'vscode.chat.fusionModel';
 const VSCODE_FUSION_FALLBACK_MODEL_META_KEY = 'vscode.chat.fusionFallbackModel';
+const VSCODE_MODEL_ROUTER_DECISION_META_KEY = 'vscode.chat.modelRouterDecision';
 
 const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.FusionProgress,
@@ -168,7 +169,7 @@ export function readAgentSystemNotificationMeta(source: IHasSystemNotificationMe
 	const fusionModel = meta[VSCODE_FUSION_MODEL_META_KEY];
 	const fusionFallbackModel = meta[VSCODE_FUSION_FALLBACK_MODEL_META_KEY];
 	const hook = readHookMeta(meta.hook);
-	const modelRouterDecision = readModelRouterDecisionMeta(meta.modelRouterDecision);
+	const modelRouterDecision = readModelRouterDecisionMeta(meta[VSCODE_MODEL_ROUTER_DECISION_META_KEY]);
 	return {
 		kind: typeof kind === 'string' && knownKinds.has(kind) ? kind as AgentSystemNotificationKind : undefined,
 		severity: meta.severity === AgentSystemNotificationSeverity.Warning || meta.severity === AgentSystemNotificationSeverity.Error ? meta.severity : undefined,
@@ -218,11 +219,12 @@ function readHookMeta(value: unknown): IAgentSystemNotificationHookMeta | undefi
 
 /** Serializes Agent Host system-notification metadata for the open protocol bag. */
 export function toAgentSystemNotificationMeta(meta: IAgentSystemNotificationMeta): Record<string, unknown> {
-	const { fusionModel, fusionFallbackModel, ...rest } = meta;
+	const { fusionModel, fusionFallbackModel, modelRouterDecision, ...rest } = meta;
 	return {
 		...rest,
 		...(fusionModel !== undefined ? { [VSCODE_FUSION_MODEL_META_KEY]: fusionModel } : {}),
 		...(fusionFallbackModel !== undefined ? { [VSCODE_FUSION_FALLBACK_MODEL_META_KEY]: fusionFallbackModel } : {}),
+		...(modelRouterDecision !== undefined ? { [VSCODE_MODEL_ROUTER_DECISION_META_KEY]: modelRouterDecision } : {}),
 	};
 }
 
