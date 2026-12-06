@@ -140,6 +140,21 @@ suite('MarkersTable', () => {
 		assert.deepStrictEqual(rowOpens, ['next']);
 	});
 
+	testWithNativeKeys('Enter opens a focused diagnostic link once without opening its row', async pressKey => {
+		const panel = document.body.appendChild($('.markers-panel'));
+		store.add(toDisposable(() => panel.remove()));
+		const { table, opened } = createTable(linkedCode, undefined, panel.appendChild($('.markers-table-container')));
+		const rowOpens: (string | undefined)[] = [];
+		store.add(table.onDidOpen(e => rowOpens.push(e.element?.id)));
+		table.setMarkerSelection();
+		table.domFocus();
+		await pressKey('Tab');
+		await pressKey('Enter');
+		assert.deepStrictEqual({ opened, rowOpens, selection: table.getSelection().map(marker => marker.id) }, {
+			opened: [target.toString(true)], rowOpens: [], selection: ['marker'],
+		});
+	});
+
 	testWithNativeKeys('Down from a focused diagnostic link moves focus to the next problem', async pressKey => {
 		const panel = document.body.appendChild($('.markers-panel'));
 		store.add(toDisposable(() => panel.remove()));
