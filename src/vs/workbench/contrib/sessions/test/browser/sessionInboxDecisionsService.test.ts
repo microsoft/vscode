@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import type { InitializeResult } from '../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import assert from 'assert';
@@ -20,9 +20,9 @@ import { IAgentHostService } from '../../../../../platform/agentHost/common/agen
 import { TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileChangesEvent, IFileContent, IFileService, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
-import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
-import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
 import { IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { IChatModelReference, IChatService } from '../../../chat/common/chatService/chatService.js';
@@ -84,7 +84,29 @@ suite('SessionInboxDecisionsService', () => {
 		(session.session.chats as ISettableObservable<readonly IChat[]>).set([session.session.mainChat.get(), peer], undefined);
 	}
 
-	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[]; ready?: boolean } = { needsYou: true, priorities: true }) {
+	function createWindowStorage(shared: InMemoryStorageService) {
+		const storage = store.add(new InMemoryStorageService());
+		const listeners = store.add(new DisposableStore());
+		let connected = true;
+		storage.storeAll(shared.keys(StorageScope.PROFILE, StorageTarget.MACHINE).map(key => ({
+			key, value: shared.get(key, StorageScope.PROFILE), scope: StorageScope.PROFILE, target: StorageTarget.MACHINE,
+		})), true);
+		listeners.add(shared.onDidChangeValue(StorageScope.PROFILE, undefined, listeners)(event => {
+			if (connected) {
+				storage.storeAll([{
+					key: event.key, value: shared.get(event.key, StorageScope.PROFILE), scope: StorageScope.PROFILE, target: StorageTarget.MACHINE,
+				}], true);
+			}
+		}));
+		listeners.add(storage.onDidChangeValue(StorageScope.PROFILE, undefined, listeners)(event => {
+			if (connected && !event.external) {
+				shared.store(event.key, storage.get(event.key, StorageScope.PROFILE), StorageScope.PROFILE, StorageTarget.MACHINE);
+			}
+		}));
+		return { storage, disconnect: () => { connected = false; } };
+	}
+
+	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[]; ready?: boolean; entitlement?: ChatEntitlement; storage?: IStorageService } = { needsYou: true, priorities: true }) {
 		// The decision settings are what experiments assign; Inbox Mode is the user's own choice.
 		const configuration = new TestExperimentConfigurationService({
 			[SESSIONS_LIST_NEEDS_YOU_SETTING]: settings.needsYou,
@@ -109,6 +131,7 @@ suite('SessionInboxDecisionsService', () => {
 		const fileChanged = store.add(new Emitter<FileChangesEvent>());
 		const requests = observableValue<readonly IAgentDecisionsRequest[]>('requests', []);
 		const ready = observableValue('ready', settings.ready ?? true);
+		const entitlement = observableValue('entitlement', settings.entitlement ?? ChatEntitlement.Free);
 		const attentionLeases = observableValue('attentionLeases', 0);
 		const service = store.add(new SessionInboxDecisionsService(
 			upcastPartial<IAgentHostService>({
@@ -152,20 +175,76 @@ suite('SessionInboxDecisionsService', () => {
 				createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: fileChanged.event, dispose: () => { } }),
 			}),
 			upcastPartial<ICopilotHomeService>({ home: URI.file('/home/.copilot') }),
-			store.add(new InMemoryStorageService()),
+			settings.storage ?? store.add(new InMemoryStorageService()),
 			new NullLogService(),
 			telemetry,
-			upcastPartial<IChatEntitlementService>({ sentimentObs: observableValue('sentiment', {}) }),
+			upcastPartial<IChatEntitlementService>({ sentimentObs: observableValue('sentiment', {}), entitlementObs: entitlement }),
 			configuration,
 		));
 		return {
-			service, requests, sessionsChanged, telemetry, ready, attentionLeases, configuration,
+			service, requests, sessionsChanged, telemetry, ready, entitlement, attentionLeases, configuration,
 			setInboxFile(text: string | undefined) {
 				file.text = text;
 				fileChanged.fire(upcastPartial<FileChangesEvent>({ affects: () => true }));
 			},
 		};
 	}
+
+	test('coordinates history loads and asks across windows, then shares the answer', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const shared = store.add(new InMemoryStorageService());
+		const session = createSession('a', undefined);
+		session.load = new DeferredPromise<void>();
+		const answer = new DeferredPromise<IAgentDecisionsResult>();
+		const first = createFixture([session], '## Keyboard navigation', () => answer.p,
+			{ needsYou: true, priorities: true, storage: createWindowStorage(shared).storage });
+		await timeout(10);
+		const second = createFixture([createSession('a', 'Which option?')], '## Keyboard navigation', () => answer.p,
+			{ needsYou: true, priorities: true, storage: createWindowStorage(shared).storage });
+		await timeout(10);
+		const loading = [first.requests.get().length, second.requests.get().length];
+		session.lastMessage = 'Which option?';
+		session.load.complete();
+		await waitForState(first.requests, requests => requests.length === 1);
+		await timeout(10);
+		const deciding = [first.requests.get().length, second.requests.get().length];
+		answer.complete({
+			model: 'm',
+			answers: [
+				{ kind: 'boolean', name: 'needsYou', probability: 0.9 },
+				{ kind: 'choice', name: 'focusArea', value: '0', tied: false, confidence: 0.9, probabilities: [] },
+			],
+		});
+		await waitForState(second.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({
+			loading, deciding,
+			asked: [first.requests.get().length, second.requests.get().length],
+			decisions: [first.service.decisions.get().get('a'), second.service.decisions.get().get('a')],
+		}, {
+			loading: [0, 0], deciding: [1, 0], asked: [1, 0],
+			decisions: [{ needsYou: true, focusArea: 'Keyboard navigation' }, { needsYou: true, focusArea: 'Keyboard navigation' }],
+		});
+	}));
+
+	test('a crashed window claim expires so another window can ask', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const shared = store.add(new InMemoryStorageService());
+		const firstStorage = createWindowStorage(shared);
+		const first = createFixture([createSession('a', 'Which option?')], undefined, () => new Promise<IAgentDecisionsResult>(() => { }),
+			{ needsYou: true, priorities: false, storage: firstStorage.storage });
+		await waitForState(first.requests, requests => requests.length === 1);
+		const second = createFixture([createSession('a', 'Which option?')], undefined,
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
+			{ needsYou: true, priorities: false, storage: createWindowStorage(shared).storage });
+		firstStorage.disconnect();
+		first.service.dispose();
+		await timeout(89_000);
+		const beforeExpiry = second.requests.get().length;
+		await waitForState(second.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ beforeExpiry, asked: second.requests.get().length, decision: second.service.decisions.get().get('a') }, {
+			beforeExpiry: 0, asked: 1, decision: { needsYou: true },
+		});
+	}));
 
 	test('asks once per finished session and activity, with inbox.md priorities, and raises confident answers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const question = createSession('question', 'Should I also handle Home and End?');
@@ -383,6 +462,24 @@ suite('SessionInboxDecisionsService', () => {
 		assert.deepStrictEqual({ beforeReady, after: fixture.requests.get().length }, { beforeReady: 0, after: 1 });
 	}));
 
+	test('waits for a signed-in entitlement without changing experiment triggers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const fixture = createFixture([createSession('a', 'Which option?')], '## Keyboard navigation',
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
+			{ needsYou: true, priorities: true, entitlement: ChatEntitlement.Unknown });
+		await timeout(5 * 60_000);
+		const signedOut = fixture.requests.get().length;
+		fixture.entitlement.set(ChatEntitlement.Unresolved, undefined);
+		await timeout(10);
+		const unresolved = fixture.requests.get().length;
+		fixture.entitlement.set(ChatEntitlement.Free, undefined);
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ signedOut, unresolved, signedIn: fixture.requests.get().length, triggers: fixture.telemetry.triggers }, {
+			signedOut: 0, unresolved: 0, signedIn: 1,
+			triggers: [`config.${SESSIONS_LIST_NEEDS_YOU_SETTING}`, `config.${SESSIONS_LIST_INBOX_PRIORITIES_SETTING}`],
+		});
+	}));
+
 	test('asks about the latest chat of listed sessions whose history has settled', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const multiChat = createSession('multi', 'Done.');
 		addPeerChat(multiChat, 'Which branch should I use?');
@@ -416,6 +513,48 @@ suite('SessionInboxDecisionsService', () => {
 		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
 
 		assert.deepStrictEqual(fixture.requests.get().map(request => request.questions.map(question => question.name)), [['needsYou']]);
+	}));
+
+	test('does not ask or cache an answer for a session hidden while its history loads', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const session = createSession('a', undefined);
+		session.load = new DeferredPromise<void>();
+		const fixture = createFixture([session], '## Keyboard navigation',
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }));
+		await timeout(10);
+		session.hidden = true;
+		fixture.sessionsChanged.fire({ added: [], removed: [], changed: [session.session] });
+		session.lastMessage = 'Which option?';
+		session.load.complete();
+		await timeout(10);
+		const hidden = fixture.requests.get().length;
+		session.hidden = false;
+		fixture.sessionsChanged.fire({ added: [], removed: [], changed: [session.session] });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ hidden, listed: fixture.requests.get().length, decision: fixture.service.decisions.get().get('a') }, {
+			hidden: 0, listed: 1, decision: { needsYou: true },
+		});
+	}));
+
+	test('drops needs-you but still asks priorities when a session starts working while history loads', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const session = createSession('a', undefined);
+		session.load = new DeferredPromise<void>();
+		const fixture = createFixture([session], '## Keyboard navigation', async () => ({
+			model: 'm',
+			answers: [{ kind: 'choice', name: 'focusArea', value: '0', tied: false, confidence: 0.9, probabilities: [] }],
+		}));
+		await timeout(10);
+		(session.session.status as ISettableObservable<SessionStatus>).set(SessionStatus.InProgress, undefined);
+		session.lastMessage = 'Working on keyboard navigation.';
+		session.load.complete();
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({
+			asked: fixture.requests.get().map(request => request.questions.map(question => question.name)),
+			decision: fixture.service.decisions.get().get('a'),
+		}, {
+			asked: [['focusArea']], decision: { needsYou: false, focusArea: 'Keyboard navigation' },
+		});
 	}));
 
 	test('tracks notifications while it asks whether sessions need the user, also without Inbox', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

@@ -11,6 +11,7 @@ import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '..
 import { autorun, derived, IObservable, IReader, IReaderWithStore, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { agentDecisionErrorData } from '../../../../platform/agentHost/common/agentDecisions.js';
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -20,7 +21,7 @@ import { observableConfigValue } from '../../../../platform/observable/common/pl
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
-import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { ICopilotHomeService } from '../../../services/environment/common/copilotHomeService.js';
 import { IChat, ISession, SessionStatus } from '../../../services/sessions/common/session.js';
 import { IChatService } from '../../chat/common/chatService/chatService.js';
@@ -34,6 +35,7 @@ import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { ISessionsListModelService } from './sessionsListModelService.js';
 
 const ANSWERS_STORAGE_KEY = 'sessions.inboxDecisions.answers';
+const CLAIMS_STORAGE_KEY = 'sessions.inboxDecisions.claims';
 const MAX_STORED_ANSWERS = 200;
 /** The most recently updated sessions each question asks about, so a long list doesn't spend many requests. */
 const MAX_ASKED_PER_QUESTION = 30;
@@ -43,6 +45,7 @@ const HISTORY_RETRY_MS = 60_000;
 /** How long to wait for a session's chat history or a decision: one that never comes would stop every other session being asked. */
 const HISTORY_LOAD_TIMEOUT_MS = 15_000;
 const DECISIONS_TIMEOUT_MS = 60_000;
+const CLAIM_TIMEOUT_MS = HISTORY_LOAD_TIMEOUT_MS + DECISIONS_TIMEOUT_MS + 15_000;
 const MIN_RETRY_MS = 1_000;
 const PRIORITIES_HINT_DISMISSED_STORAGE_KEY = 'sessions.inboxDecisions.prioritiesHintDismissed';
 const INBOX_FILE_MAX_BYTES = 32 * 1024;
@@ -66,6 +69,11 @@ interface IFocusAreas {
 	readonly key: string;
 }
 
+interface IStoredClaim {
+	readonly windowId: string;
+	readonly expiresAt: number;
+}
+
 interface ICandidate {
 	readonly session: ISession;
 	/** Finished and untriaged without a notification, so only its last message can tell whether it needs the user. */
@@ -77,7 +85,8 @@ interface ICandidate {
  * its own experiment-controlled setting: whether a finished session without a notification needs the user, in any
  * grouping of the sessions list, until its activity changes; and, with Inbox, which of the user's `inbox.md` priorities a
  * session in any Inbox section matches, until its title or the priorities change. A failure pauses asking for as long as
- * the service asks, so a user without decisions doesn't send a request per session.
+ * the service asks, so a user without decisions doesn't send a request per session. Nothing is asked while signed out,
+ * and windows of a profile claim a session in storage while asking about it, so they don't ask about it at the same time.
  */
 export class SessionInboxDecisionsService extends Disposable implements ISessionInboxDecisionsService {
 	declare readonly _serviceBrand: undefined;
@@ -87,6 +96,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	readonly prioritiesHintDismissed: IObservable<boolean>;
 
 	private readonly _answers = observableValue<ReadonlyMap<string, IStoredAnswer>>(this, new Map());
+	private readonly _windowId = generateUuid();
+	private readonly _claims: IObservable<ReadonlyMap<string, IStoredClaim>>;
 	/** Undefined until `inbox.md` has been read, so sessions are not asked about twice at startup. */
 	private readonly _focusAreas = observableValue<IFocusAreas | undefined>(this, undefined);
 	private readonly _asking = observableValue<string | undefined>(this, undefined);
@@ -101,6 +112,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	/** Which questions may be asked now; read again after loading a session's history, as they can change meanwhile. */
 	private readonly _needsYouEnabled: IObservable<boolean>;
 	private readonly _prioritiesAvailable: IObservable<boolean>;
+	private readonly _available: IObservable<boolean>;
+	private readonly _ready: IObservable<boolean>;
 	/** Increments with each read of `inbox.md`, so a slower, older read doesn't replace a newer one. */
 	private _focusAreasRead = 0;
 
@@ -126,6 +139,18 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				this._answers.set(new Map([...this._answers.get(), ...this.loadAnswers()]), undefined);
 			}
 		}));
+		this._claims = observableFromEvent(this,
+			this.storageService.onDidChangeValue(StorageScope.PROFILE, CLAIMS_STORAGE_KEY, this._store),
+			() => this.loadClaims());
+		this._register(autorun(reader => {
+			const claims = this._claims.read(reader);
+			if (claims.size) {
+				const expiresAt = Math.min(...Array.from(claims.values(), claim => claim.expiresAt));
+				reader.store.add(disposableTimeout(() => {
+					this.storeClaims(new Map([...this.loadClaims()].filter(([, claim]) => claim.expiresAt > Date.now())));
+				}, Math.max(0, expiresAt - Date.now())));
+			}
+		}));
 		this.hasPriorities = derived(this, reader => {
 			const focus = this._focusAreas.read(reader);
 			return focus && focus.areas.length > 0;
@@ -138,11 +163,15 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		const prioritiesEnabled = observableConfigValue(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, false, configurationService);
 		// Independent of the experiment settings, so their triggers fire the same way in every arm. Whether a session needs the
 		// user shows in any grouping of the list; priorities only order Inbox.
-		const available = derived(this, reader => !chatEntitlementService.sentimentObs.read(reader).hidden && !!this.agentHostService.askDecisions);
+		const available = this._available = derived(this, reader => !chatEntitlementService.sentimentObs.read(reader).hidden && !!this.agentHostService.askDecisions);
 		const inboxAvailable = derived(this, reader => available.read(reader) && inboxEnabled.read(reader));
 		this._prioritiesAvailable = derived(this, reader => inboxAvailable.read(reader) && prioritiesEnabled.read(reader));
 		// Asking before the host has connected and signed in fails, which would pause both questions; wait until it has.
-		const ready = derived(this, reader => this.agentHostService.initializeResult.read(reader) !== undefined && !this.agentHostService.authenticationPending.read(reader));
+		const ready = this._ready = derived(this, reader => {
+			const entitlement = chatEntitlementService.entitlementObs.read(reader);
+			return entitlement !== ChatEntitlement.Unknown && entitlement !== ChatEntitlement.Unresolved
+				&& this.agentHostService.initializeResult.read(reader) !== undefined && !this.agentHostService.authenticationPending.read(reader);
+		});
 		const sessionsChanged = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSessions);
 		const candidates = derived(this, reader => {
 			if (!available.read(reader)) {
@@ -241,11 +270,16 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			const askNeedsYou = needsYouEnabled.read(reader);
 			const areas = inbox && prioritiesEnabled.read(reader) ? focus.areas : [];
 			const answers = this._answers.read(reader);
+			const claims = this._claims.read(reader);
 			this._historyRetryDue.read(reader);
 			const historyRetries = this._historyRetries.read(reader);
 			const now = Date.now();
 			const pools = asked.read(reader);
 			for (const { session, canNeedYou } of candidates.read(reader)) {
+				const claim = claims.get(session.sessionId);
+				if (claim && claim.windowId !== this._windowId && claim.expiresAt > now) {
+					continue;
+				}
 				const askNeedsYouHere = askNeedsYou && canNeedYou && pools.needsYou.has(session.sessionId);
 				const askPrioritiesHere = pools.priorities.has(session.sessionId);
 				if ((!askNeedsYouHere && !askPrioritiesHere) || (historyRetries.get(session.sessionId) ?? 0) > now) {
@@ -271,7 +305,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	 * A session that any Inbox section lists, so its priorities can order it there, working and triaged ones included. Only a
 	 * finished, untriaged one can need the user.
 	 */
-	private getCandidate(session: ISession, reader: IReader): ICandidate | undefined {
+	private getCandidate(session: ISession, reader?: IReader): ICandidate | undefined {
 		const status = session.status.read(reader);
 		// Hidden sessions, such as automation runs the list doesn't show, would only take requests from listed ones.
 		if (session.isArchived.read(reader) || status === SessionStatus.Untitled || !this.sessionsListModelService.isSessionListed(session, reader)) {
@@ -297,6 +331,13 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				: { areas: previous?.areas ?? '', ...(previous?.focusTitle !== undefined ? { focusTitle: previous.focusTitle } : {}), ...(previous?.focusArea !== undefined ? { focusArea: previous.focusArea } : {}) }),
 		});
 		try {
+			const claims = new Map(this.loadClaims());
+			claims.set(session.sessionId, {
+				windowId: this._windowId,
+				expiresAt: Date.now() + CLAIM_TIMEOUT_MS,
+			});
+			// Profile writes are eventually consistent, so simultaneous claims can still race into a duplicate ask.
+			this.storeClaims(claims);
 			let lastMessage: string | undefined;
 			try {
 				lastMessage = await this.readLastMessage(session);
@@ -307,11 +348,18 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				return;
 			}
 			this.clearHistoryRetry(session.sessionId);
-			// The settings or priorities can change while the history loads; send only what may still be asked.
+			const candidate = this.getCandidate(session);
+			if (!candidate || !this._available.get() || !this._ready.get()) {
+				return;
+			}
+			// Eligibility, settings and priorities can change while history loads; send only what may still be asked.
 			questions = {
-				needsYou: questions.needsYou && this._needsYouEnabled.get(),
+				needsYou: questions.needsYou && candidate.canNeedYou && this._needsYouEnabled.get(),
 				areas: this._prioritiesAvailable.get() && this._focusAreas.get()?.key === areasKey ? questions.areas : [],
 			};
+			if (!questions.needsYou && !questions.areas.length) {
+				return;
+			}
 			// Without a last message, such as a working session's first turn, its title can still match a priority.
 			const request = buildInboxDecisionsRequest({ title, lastMessage: lastMessage ?? '' }, { needsYou: questions.needsYou && !!lastMessage, areas: questions.areas });
 			if (!request) {
@@ -335,6 +383,11 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			this._paused.set(true, undefined);
 			this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), retryMs);
 		} finally {
+			const claims = new Map(this.loadClaims());
+			if (claims.get(session.sessionId)?.windowId === this._windowId) {
+				claims.delete(session.sessionId);
+				this.storeClaims(claims);
+			}
 			if (!this._store.isDisposed) {
 				this._asking.set(undefined, undefined);
 			}
@@ -462,6 +515,19 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			return new Map();
 		}
 	}
+
+	private storeClaims(claims: ReadonlyMap<string, IStoredClaim>): void {
+		this.storageService.store(CLAIMS_STORAGE_KEY, JSON.stringify([...claims]), StorageScope.PROFILE, StorageTarget.MACHINE);
+	}
+
+	private loadClaims(): ReadonlyMap<string, IStoredClaim> {
+		try {
+			const stored: unknown = JSON.parse(this.storageService.get(CLAIMS_STORAGE_KEY, StorageScope.PROFILE, '[]'));
+			return new Map(Array.isArray(stored) ? stored.filter(isStoredClaimEntry) : []);
+		} catch {
+			return new Map();
+		}
+	}
 }
 
 /** In a session with several chats, the latest activity, and so the message that may need the user, can be in any of them. */
@@ -501,4 +567,12 @@ function isStoredAnswerEntry(entry: unknown): entry is [string, IStoredAnswer] {
 	return typeof answer === 'object' && answer !== null && typeof answer.activity === 'string' && typeof answer.askedNeedsYou === 'boolean' && typeof answer.areas === 'string'
 		&& typeof answer.needsYou === 'boolean' && (answer.focusArea === undefined || typeof answer.focusArea === 'string')
 		&& (answer.focusTitle === undefined || typeof answer.focusTitle === 'string');
+}
+
+function isStoredClaimEntry(entry: unknown): entry is [string, IStoredClaim] {
+	if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string') {
+		return false;
+	}
+	const claim = entry[1] as Partial<IStoredClaim> | null;
+	return typeof claim === 'object' && claim !== null && typeof claim.windowId === 'string' && typeof claim.expiresAt === 'number' && Number.isFinite(claim.expiresAt);
 }
