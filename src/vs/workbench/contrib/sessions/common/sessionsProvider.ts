@@ -101,6 +101,11 @@ export interface ISessionChangesetOperationInvokedEvent {
 	readonly operationId: string;
 	/** The operation-specific request metadata the operation was invoked with. */
 	readonly metadata?: Record<string, unknown>;
+	/**
+	 * Whether the operation ran on one repository's own changeset (see `ISession.getRepositoryChangeset`) rather than the
+	 * session's, which spans all its repositories.
+	 */
+	readonly isRepositoryChangeset?: boolean;
 }
 
 /**

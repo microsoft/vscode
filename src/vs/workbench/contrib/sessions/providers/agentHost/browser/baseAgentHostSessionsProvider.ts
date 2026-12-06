@@ -987,8 +987,10 @@ export interface IAgentHostAdapterOptions {
 	/**
 	 * Reports that the user invoked a changeset operation of this adapter's
 	 * session, once any confirmation it requires was accepted and before it runs.
+	 * `isRepositoryChangeset` is set when it ran on one repository's own changeset
+	 * (see `ISession.getRepositoryChangeset`).
 	 */
-	readonly onDidInvokeChangesetOperation?: (operationId: string, metadata: Record<string, unknown> | undefined) => void;
+	readonly onDidInvokeChangesetOperation?: (operationId: string, metadata: Record<string, unknown> | undefined, isRepositoryChangeset?: boolean) => void;
 	/**
 	 * Asks the user to sign in to protected resources the host requires for an operation they started, such as
 	 * repository access to create a pull request, and hands the credentials to the host.
@@ -2053,7 +2055,8 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			const owner = buildFolderChangesetOwnerUri(this.backendUri.toString(), scopeId);
 			// As the chats' changes: while a window shows the session, or a presentation outside one observes its changes
 			const subscribed = derived(this, reader => this.isActiveSessionObs.read(reader) || this._externalChangesObservers.read(reader) > 0);
-			changeset = createChangesets(this.backendUri, this._options, subscribed, [{
+			const options: IAgentHostAdapterOptions = { ...this._options, onDidInvokeChangesetOperation: (operationId, metadata) => this._options.onDidInvokeChangesetOperation?.(operationId, metadata, true) };
+			changeset = createChangesets(this.backendUri, options, subscribed, [{
 				changeKind: ChangesetKind.Branch,
 				label: localize('repositoryBranchChanges', "Branch Changes"),
 				uriTemplate: buildBranchChangesetUri(owner),
@@ -5549,7 +5552,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			getBackendDefaultChat: (backendSession, reader) => this._backendDefaultChat(backendSession, reader),
 			connectionStatus: this.remoteConnectionStatus,
 			// Operations only run on the changesets of the adapter created below.
-			onDidInvokeChangesetOperation: (operationId, metadata) => this._onDidInvokeChangesetOperation.fire({ session: adapter, operationId, metadata }),
+			onDidInvokeChangesetOperation: (operationId, metadata, isRepositoryChangeset) => this._onDidInvokeChangesetOperation.fire({ session: adapter, operationId, metadata, isRepositoryChangeset }),
 			signIn: resources => this._signInForOperation(resources),
 			...this._adapterOptions(provider),
 		} satisfies IAgentHostAdapterOptions;
@@ -6458,7 +6461,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				getBackendDefaultChat: (backendSession, reader) => this._backendDefaultChat(backendSession, reader),
 				connectionStatus: this.remoteConnectionStatus,
 				// Operations only run on the changesets of the draft created here.
-				onDidInvokeChangesetOperation: (operationId, metadata) => this._onDidInvokeChangesetOperation.fire({ session: newSession.session, operationId, metadata }),
+				onDidInvokeChangesetOperation: (operationId, metadata, isRepositoryChangeset) => this._onDidInvokeChangesetOperation.fire({ session: newSession.session, operationId, metadata, isRepositoryChangeset }),
 				signIn: resources => this._signInForOperation(resources),
 				...this._adapterOptions(sessionType.id),
 			} satisfies IAgentHostAdapterOptions);

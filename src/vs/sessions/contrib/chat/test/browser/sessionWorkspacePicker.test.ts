@@ -1337,6 +1337,7 @@ suite('WorkspacePicker - Dev Container sample telemetry', () => {
 						optionIdAfter: undefined,
 						optionLabelBefore: undefined,
 						optionLabelAfter: undefined,
+						selectionKind: 'devContainer',
 					},
 				})),
 			});
@@ -1395,6 +1396,76 @@ suite('WorkspacePicker - Dev Container sample telemetry', () => {
 		providersService.setProviders([provider]);
 		await picker.dispatchFolder(devContainerSampleUri(devContainerSamples[0]), provider.id);
 		assert.deepStrictEqual(sampleEvents(), []);
+	});
+});
+
+suite('WorkspacePicker - selection kind telemetry', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('reports what kind of choice the user picked, without its folder, workspace or label', async () => {
+		const events: { name: string; data: object | undefined }[] = [];
+		const telemetryService = new class extends mock<ITelemetryService>() {
+			override publicLog2(name: string, data?: object): void {
+				events.push({ name, data });
+			}
+		}();
+		const providersService = store.add(new MockSessionsProvidersService());
+		// A browse action that picks a repository to work in, and one that only picks an issue to attach as context
+		const browseActions = [
+			makeBrowseAction('local-agent-host', SESSION_WORKSPACE_GROUP_GITHUB, 'Repository...'),
+			{ ...makeBrowseAction('local-agent-host', SESSION_WORKSPACE_GROUP_GITHUB, 'Issue...'), attachesContext: true },
+		];
+		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL, browseActions }), supportsLocalWorkspaces: true }]);
+		const workspaces: IRecentSessionWorkspace[] = [
+			{ uri: URI.file('/ws/product.code-workspace'), name: 'Product', folders: [URI.file('/agent-host/app')], owned: true },
+			{ uri: URI.file('/ws/gone.code-workspace'), name: 'Gone', folders: [URI.file('/agent-host/docs')], owned: true, missing: true },
+		];
+		const picker = createTestPicker(store, providersService, undefined, undefined, DispatchingWorkspacePicker, undefined, undefined, undefined, {
+			restoreFromSessions: false,
+			getNoWorkspaceOption: () => ({ description: 'No workspace', isSelected: false, select: () => { } }),
+			telemetryService,
+			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true },
+			sessionWorkspacesService: {
+				workspaces: constObservable(workspaces),
+				getWorkspace: uri => workspaces.find(workspace => extUri.isEqual(workspace.uri, uri)),
+				touchWorkspace: () => { },
+			},
+		});
+		assert.ok(picker instanceof DispatchingWorkspacePicker);
+		const pick = (matches: (item: IWorkspacePickerItem, label: string | undefined) => boolean) => {
+			const item = picker.getItems().find(entry => entry.item && matches(entry.item, entry.label))?.item;
+			assert.ok(item);
+			return picker.dispatchItem(item);
+		};
+
+		await pick(item => item.sessionWorkspaceUri !== undefined);
+		await pick(item => item.id !== undefined && item.id.startsWith('workspacePicker.sessionWorkspace.') && !item.folderUri);
+		await picker.dispatchFolder(URI.file('/agent-host/docs'), 'local-agent-host');
+		await pick(item => item.id === 'workspacePicker.chat');
+		await pick((item, label) => item.browseActionIndex !== undefined && label === 'Repository');
+		await pick((item, label) => item.browseActionIndex !== undefined && label === 'Issue');
+
+		const closed = (selectionKind: string) => ({
+			name: 'newChatPickerClosed',
+			data: {
+				id: 'NewChatWorkspacePicker',
+				name: 'NewChatWorkspacePicker',
+				selectionChanged: true,
+				optionIdBefore: undefined,
+				optionIdAfter: undefined,
+				optionLabelBefore: undefined,
+				optionLabelAfter: undefined,
+				selectionKind,
+			},
+		});
+		assert.deepStrictEqual(events.filter(event => event.name === 'newChatPickerClosed'), [
+			closed('workspace'),
+			closed('missingWorkspace'),
+			closed('folder'),
+			closed('noWorkspace'),
+			closed('browse'),
+			closed('browseAsContext'),
+		]);
 	});
 });
 
