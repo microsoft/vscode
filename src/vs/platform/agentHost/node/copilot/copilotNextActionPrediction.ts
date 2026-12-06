@@ -19,10 +19,6 @@ import { MessageKind, ResponsePartKind, type Message, type ResponsePart } from '
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionEnabledDefault, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
 import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionSuggestion, IAgentHostNextActionSuggestionAnswerRequest } from '../../common/agentHostNextActionPrediction.js';
 
-export interface ICopilotNextActionPredictionSession {
-	readonly rpc: INextActionPredictionSessionRpc;
-}
-
 /** A root `user.message` that is a steer Next Action Prediction applied: the runtime's only agent-authored `autopilot` message. */
 export function isNextActionPredictionSteer(event: { readonly type: string; readonly agentId?: string; readonly data?: unknown }): boolean {
 	const data = event.type === 'user.message' ? event.data as { readonly source?: unknown; readonly agentAuthored?: unknown } | undefined : undefined;
@@ -111,7 +107,7 @@ interface IPresenceEntry {
 	readonly reportedAt: number;
 }
 
-export function pickNextActionNotifier(entries: ReadonlyMap<string, IPresenceEntry>, focusedAt: (clientId: string) => number | undefined = () => undefined): string | undefined {
+function pickNextActionNotifier(entries: ReadonlyMap<string, IPresenceEntry>, focusedAt: (clientId: string) => number | undefined): string | undefined {
 	let best: [string, number] | undefined;
 	for (const [clientId, entry] of entries) {
 		if (entry.focusedWithChatAt > 0 && (!best || entry.focusedWithChatAt > best[1])) {
@@ -189,7 +185,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	constructor(
 		readonly chat: URI,
-		private readonly _session: ICopilotNextActionPredictionSession,
+		private readonly _rpc: INextActionPredictionSessionRpc,
 		onChanged: Event<NextActionPredictionChangedData>,
 		private _shareClientData: boolean,
 		private readonly _logService: ILogService,
@@ -217,7 +213,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			}
 			if (this._reportedSessions) {
 				this._reportedSessions = false;
-				void this._session.rpc.nextActionPrediction.reportSessions({ sessions: [] })
+				void this._rpc.nextActionPrediction.reportSessions({ sessions: [] })
 					.catch(error => this._logService.trace('[NAP] reportSessions dropped', error));
 			}
 		}
@@ -233,7 +229,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	async updateOptions(nextActionPrediction: NextActionPredictionOptions): Promise<boolean> {
 		try {
-			const { success } = await this._session.rpc.options.update({ execution: { nextActionPrediction } });
+			const { success } = await this._rpc.options.update({ execution: { nextActionPrediction } });
 			if (!success) {
 				this._logService.warn('[NAP] runtime did not apply options.update');
 			} else {
@@ -247,20 +243,16 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
-	snapshot(): IAgentNextActionPredictionChange {
-		return this._project();
-	}
-
 	setFocusTimes(focusedAt: (clientId: string) => number | undefined): void {
 		this._focusedAt = focusedAt;
 	}
 
 	private _publish(): void {
 		this._seq = ++publishSeq;
-		this._onDidChange.fire(this._project());
+		this._onDidChange.fire(this.snapshot());
 	}
 
-	private _project(): IAgentNextActionPredictionChange {
+	snapshot(): IAgentNextActionPredictionChange {
 		const notifier = pickNextActionNotifier(this._presence, this._focusedAt);
 		return {
 			chat: this.chat.toString(),
@@ -325,7 +317,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	private _reportInteraction(request: NextActionPredictionReportInteractionRequest): Promise<unknown> {
-		return this._session.rpc.nextActionPrediction.reportInteraction(request)
+		return this._rpc.nextActionPrediction.reportInteraction(request)
 			.catch(error => this._logService.trace(`[NAP] report ${request.action} dropped`, error));
 	}
 
@@ -446,11 +438,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		} else {
 			this._inputs.delete(inputId);
 		}
-		this._updateInput(request);
-	}
-
-	private _updateInput(request: NextActionPredictionUpdateInputRequest): void {
-		void this._session.rpc.nextActionPrediction.updateInput(request)
+		void this._rpc.nextActionPrediction.updateInput(request)
 			.catch(error => this._logService.trace('[NAP] updateInput dropped', error));
 	}
 
@@ -470,10 +458,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
-	clientDisconnected(clientId: string): void {
-		this.updatePresence(clientId, undefined);
-	}
-
 	reportSessions(read: () => Promise<readonly IAgentHostNextActionReportedSession[]>): void {
 		this._readSessions = read;
 		void this._reportSessions();
@@ -484,7 +468,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		const sessions = this.served ? await this._readSessions?.().catch(() => undefined) : undefined;
 		if (sessions && read === this._sessionsRead && this.served) {
 			this._reportedSessions = sessions.length > 0;
-			await this._session.rpc.nextActionPrediction.reportSessions({ sessions: [...sessions] })
+			await this._rpc.nextActionPrediction.reportSessions({ sessions: [...sessions] })
 				.catch(error => this._logService.trace('[NAP] reportSessions dropped', error));
 		}
 	}
@@ -542,10 +526,6 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 				this._onDidChange.fire(released);
 			}
 		});
-	}
-
-	bridgeFor(chat: URI): CopilotNextActionPredictionBridge | undefined {
-		return this._bridges.get(chat);
 	}
 
 	snapshots(): IAgentNextActionPredictionChange[] {
@@ -644,7 +624,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 			}
 		}
 		for (const bridge of this._bridges.values()) {
-			bridge.clientDisconnected(clientId);
+			bridge.updatePresence(clientId, undefined);
 		}
 	}
 }

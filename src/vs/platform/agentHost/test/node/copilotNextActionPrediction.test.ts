@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { NextActionPredictionChangedData, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '../../node/copilot/copilotNextActionPredictionContract.js';
+import type { INextActionPredictionSessionRpc, NextActionPredictionChangedData, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '../../node/copilot/copilotNextActionPredictionContract.js';
 import assert from 'assert';
 import { useFakeTimers } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
@@ -27,7 +27,7 @@ import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershi
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
 import { AgentServiceNextActionPrediction, type IAgentServiceNextActionPredictionSessions } from '../../node/agentServiceNextActionPrediction.js';
 import { answerText, NextActionPredictionContribution } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
-import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, ATTRIBUTION_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
+import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, ATTRIBUTION_REPORT_TIMEOUT_MS } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const sharingPresence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
@@ -57,7 +57,7 @@ function suggestion(id: string, overrides: Partial<NextActionSuggestion> = {}): 
 	return { id, kind: 'reply', text: `text ${id}`, ...overrides };
 }
 
-class FakeSession implements ICopilotNextActionPredictionSession {
+class FakeSession {
 	readonly reports: NextActionPredictionReportInteractionRequest[] = [];
 	readonly inputs: NextActionPredictionUpdateInputRequest[] = [];
 	readonly sessions: unknown[] = [];
@@ -65,7 +65,7 @@ class FakeSession implements ICopilotNextActionPredictionSession {
 	reportResult: Promise<void> = Promise.resolve();
 	updateResult = Promise.resolve({ success: true });
 
-	readonly rpc: ICopilotNextActionPredictionSession['rpc'] = {
+	readonly rpc: INextActionPredictionSessionRpc = {
 		nextActionPrediction: {
 			reportInteraction: async r => { this.reports.push(r); return this.reportResult; },
 			updateInput: async r => { this.inputs.push(r); },
@@ -80,7 +80,7 @@ suite('CopilotNextActionPrediction', () => {
 
 	function createBridge(session: FakeSession, options: { shareClientData?: boolean; chat?: URI } = {}) {
 		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
-		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, session, changed.event, options.shareClientData ?? true, new NullLogService()));
+		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, session.rpc, changed.event, options.shareClientData ?? true, new NullLogService()));
 		const published: IAgentNextActionPredictionChange[] = [];
 		disposables.add(bridge.onDidChange(c => published.push(c)));
 		return { bridge, changed, published };
@@ -239,7 +239,7 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.updateInput('w', { kind: 'composer', text: 'typing more' });
 		await write.complete({ success: false });
 		assert.strictEqual(await updating, false);
-		bridge.clientDisconnected('w');
+		bridge.updatePresence('w', undefined);
 		assert.strictEqual(session.inputs.length, count);
 	});
 
@@ -601,7 +601,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(session.inputs.map(i => [i.inputId, i.text, i.length]), [['ahp-draft:a', 'from a', 6], ['ahp-draft:b', 'from b', 6]]);
 		assert.ok(session.inputs[1].version > session.inputs[0].version);
 
-		bridge.clientDisconnected('a');
+		bridge.updatePresence('a', undefined);
 		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-draft:a', version: session.inputs.at(-1)!.version, length: 0, focused: false });
 	});
 
@@ -613,7 +613,7 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.updateInput('a', { kind: 'composer', text: 'hi' });
 		bridge.updatePresence('a', visible);
 		bridge.updatePresence('a', { ...visible, inputFocused: true });
-		bridge.clientDisconnected('a');
+		bridge.updatePresence('a', undefined);
 		assert.deepStrictEqual(session.inputs.map(i => [i.focused, i.length]), [[false, 2], [true, 2], [false, 0]]);
 	});
 

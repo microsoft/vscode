@@ -182,7 +182,6 @@ import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
 import { appliedSteerMessage, automaticAnswerNotification, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
 import { readNextActionSuggestion, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
-import type { IAgentHostNextActionSuggestionAnswerRequest } from '../../common/agentHostNextActionPrediction.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
 import { getCopilotSkillTelemetry } from './copilotSkillTelemetry.js';
@@ -8734,7 +8733,7 @@ export class CopilotAgentSession extends Disposable {
 		}
 		const bridge = this._wrapperDisposables.add(new CopilotNextActionPredictionBridge(
 			this._chatChannelUri,
-			{ rpc },
+			rpc,
 			wrapper.onNextActionPredictionChanged,
 			this._nextActionPredictionOptionsNow().enabled === true,
 			this._logService,
@@ -8751,7 +8750,7 @@ export class CopilotAgentSession extends Disposable {
 		}));
 		this._nextActionPrediction = bridge;
 		bridge.start(launched);
-		void this._syncNextActionPredictionOptions();
+		this._syncNextActionPredictionOptions();
 	}
 
 	private _beginAppliedSteerTurn(e: SessionEventPayload<'user.message'>): void {
@@ -8773,23 +8772,14 @@ export class CopilotAgentSession extends Disposable {
 		turn.completeEventId(e.id);
 	}
 
-	private _linkInputRequest(runtimeRequestId: string | undefined, ahpRequestId: string, request: IAgentHostNextActionSuggestionAnswerRequest, questionIds: readonly string[]): void {
-		this._nextActionPrediction?.linkRequest(runtimeRequestId, ahpRequestId, request, questionIds);
-	}
-
-	private _settleInputRequest(runtimeRequestId: string | undefined): void {
-		this._nextActionPrediction?.settleRequest(runtimeRequestId);
-	}
-
 	/**
 	 * On a change of the mirrored settings, writes each one the user changed, with its value, to the live SDK session.
 	 * Changes apply in order; one that fails stays unapplied, so the next change retries it.
 	 */
-	private _syncNextActionPredictionOptions(): Promise<void> {
+	private _syncNextActionPredictionOptions(): void {
 		// Revocation must not wait for a queued SDK update or depend on its success.
 		this._nextActionPrediction?.setShareClientData(this._nextActionPredictionOptionsNow().enabled === true);
 		this._nextActionPredictionSync = this._nextActionPredictionSync.then(() => this._applyNextActionPredictionOptions());
-		return this._nextActionPredictionSync;
 	}
 
 	private async _applyNextActionPredictionOptions(): Promise<void> {
@@ -10418,7 +10408,7 @@ export class CopilotAgentSession extends Disposable {
 
 	private _subscribeToPermissionConfigChanges(): void {
 		this._register(this._configurationService.onDidRootConfigChange(() => {
-			void this._syncNextActionPredictionOptions();
+			this._syncNextActionPredictionOptions();
 			void this._syncPermissionModeAfterConfigChange();
 			void this._syncAssistedApprovalInstructionsAfterConfigChange();
 			void this._syncImageGenerationAfterConfigChange();
@@ -11528,7 +11518,7 @@ export class CopilotAgentSession extends Disposable {
 			this._logService.info(`[Copilot:${this.sessionId}] User input request: requestId=${requestId}, question="${questionPreview}"`);
 
 			const pendingInput = this._pendingUserInputs.register(requestId, { questionId });
-			this._linkInputRequest(request.requestId, requestId, 'user_input', [questionId]);
+			this._nextActionPrediction?.linkRequest(request.requestId, requestId, 'user_input', [questionId]);
 
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
@@ -11536,7 +11526,7 @@ export class CopilotAgentSession extends Disposable {
 			});
 
 			const result = await pendingInput;
-			this._settleInputRequest(request.requestId);
+			this._nextActionPrediction?.settleRequest(request.requestId);
 			this._logService.info(`[Copilot:${this.sessionId}] User input response: requestId=${requestId}, response=${result.response}`);
 
 			// The SDK's user-input reply cannot carry a dismissal, so a person's dismissal is their empty answer.
@@ -11625,7 +11615,7 @@ export class CopilotAgentSession extends Disposable {
 
 			const pendingElicitation = this._pendingElicitations.register(requestId, { schema });
 			const questionIds = questions?.map(question => question.id) ?? ['answer'];
-			this._linkInputRequest(context.requestId, requestId, 'elicitation', questionIds);
+			this._nextActionPrediction?.linkRequest(context.requestId, requestId, 'elicitation', questionIds);
 
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
@@ -11633,7 +11623,7 @@ export class CopilotAgentSession extends Disposable {
 			});
 
 			const result = await pendingElicitation;
-			this._settleInputRequest(context.requestId);
+			this._nextActionPrediction?.settleRequest(context.requestId);
 			this._logService.info(`[Copilot:${this.sessionId}] Elicitation response: requestId=${requestId}, response=${result.response}`);
 
 			const attribute = (response: ElicitationHandlerResult) => attributePromptResult(response, result.responseSource);
@@ -14811,7 +14801,7 @@ export class CopilotAgentSession extends Disposable {
 			recommendedAction: data.recommendedAction,
 			questionId,
 		});
-		this._linkInputRequest(data.requestId, requestId, 'exit_plan_mode', [questionId]);
+		this._nextActionPrediction?.linkRequest(data.requestId, requestId, 'exit_plan_mode', [questionId]);
 
 		this._onDidSessionProgress.fire({
 			kind: 'action',
@@ -14824,7 +14814,7 @@ export class CopilotAgentSession extends Disposable {
 
 		try {
 			const decision = await pendingPlanReview;
-			this._settleInputRequest(data.requestId);
+			this._nextActionPrediction?.settleRequest(data.requestId);
 			return decision;
 		} catch (err) {
 			this._logService.error(err, `[Copilot:${this.sessionId}] exitPlanMode.request handler failed: rpcId=${requestId}`);
