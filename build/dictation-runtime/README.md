@@ -1,0 +1,5 @@
+# Dictation runtime integrity
+
+Packaged builds stamp `product.dictationRuntime` with the per-target archive and extracted-tree SHA-256 values in `build/checksums/dictation-runtime.txt`. The runtime verifies the archive before extraction and the cached native tree before loading it. Publish builds compare their newly produced archive and tree with the pins before upload; non-publish builds stamp the same reviewed pins without rebuilding the native payload.
+
+When bumping `foundry-local-sdk`, review its native dependencies and update the root dependency and lockfile together. With access to the configured NuGet feed, build each supported target using `node build/dictation-runtime/package.ts --target=<target> --out=<directory>`; the command prints both hashes. Update all five `version/target.tgz archiveSha256 treeSha256` entries in the checksum file in the same reviewed change. Do not derive the shipped values from the runtime download or silently replace a pin when a build differs: investigate the input or packaging drift first. The publish step fails if its output no longer matches the manifest.

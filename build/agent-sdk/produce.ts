@@ -153,7 +153,13 @@ async function produceOne(
 		tgzPath: built.tgzPath,
 		sha256: built.sha256,
 	});
-	return { version: built.sdkVersion, urlTemplate: buildCdnUrlTemplate(sdk, built.sdkVersion) };
+	return {
+		version: built.sdkVersion,
+		urlTemplate: buildCdnUrlTemplate(sdk, built.sdkVersion),
+		integrityByTarget: {
+			[sdkTarget]: { archiveSha256: built.sha256, treeSha256: built.treeSha256 },
+		},
+	};
 }
 
 main().catch(err => {

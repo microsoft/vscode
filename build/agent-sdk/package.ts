@@ -40,6 +40,7 @@ import * as path from 'path';
 import * as tar from 'tar';
 import { pathToFileURL } from 'url';
 import { findMissingNativeOptionalDep } from '../azure-pipelines/common/checkNativeOptionalDeps.ts';
+import { sha256OfDirectory } from '../../src/vs/base/node/directoryHash.ts';
 import { getAgentDir, getAgentMeta, parseFlags, type Sdk, sha256OfFile } from './common.ts';
 
 const SCRIPT = 'package.ts';
@@ -47,6 +48,7 @@ const SCRIPT = 'package.ts';
 export interface IBuildResult {
 	readonly tgzPath: string;
 	readonly sha256: string;
+	readonly treeSha256: string;
 	readonly sdkVersion: string;
 	readonly sizeBytes: number;
 }
@@ -120,6 +122,7 @@ export async function buildOne(args: IBuildArgs): Promise<IBuildResult> {
 		// Runs last, so it inspects the tree exactly as `buildTarball` will
 		// collect it, including the executable bits just set above.
 		verifyStagedTree(args.sdk, stagingDir, args.sdkTarget, sdkVersion);
+		const treeSha256 = await sha256OfDirectory(nodeModulesDir);
 
 		fs.mkdirSync(args.outDir, { recursive: true });
 		const tgzPath = path.join(args.outDir, `${args.sdk}-${sdkVersion}-${args.sdkTarget}.tgz`);
@@ -129,7 +132,7 @@ export async function buildOne(args: IBuildArgs): Promise<IBuildResult> {
 		const sizeBytes = fs.statSync(tgzPath).size;
 
 		console.log(`[${SCRIPT}] Wrote ${tgzPath} (${sizeBytes} bytes, sha256=${sha256})`);
-		return { tgzPath, sha256, sdkVersion, sizeBytes };
+		return { tgzPath, sha256, treeSha256, sdkVersion, sizeBytes };
 	} finally {
 		for (const dir of cleanUp) {
 			fs.rmSync(dir, { recursive: true, force: true });

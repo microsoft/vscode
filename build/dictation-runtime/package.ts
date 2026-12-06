@@ -28,6 +28,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as tar from 'tar';
+import { sha256OfDirectory } from '../../src/vs/base/node/directoryHash.ts';
 import { getRuntimeVersion, parseFlags, resolveSdkPackageRoot, SDK_PACKAGE_NAME, sha256OfFile, SUPPORTED_TARGETS } from './common.ts';
 import { fetchDependencyLibraries, getStandardArtifacts, type IFoundryDependencyVersions, normalizeOrtLibraryName, requiredDependencyLibraryNames } from './nuget.ts';
 
@@ -38,6 +39,7 @@ const SDK_ROOT = resolveSdkPackageRoot();
 export interface IBuildResult {
 	readonly tgzPath: string;
 	readonly sha256: string;
+	readonly treeSha256: string;
 	readonly version: string;
 	readonly sizeBytes: number;
 }
@@ -64,6 +66,7 @@ export async function buildOne(args: IBuildArgs): Promise<IBuildResult> {
 
 		await stageSdkNativeFiles(stagingDir, args.target);
 		await stageDependencyLibraries(stagingDir, args.target);
+		const treeSha256 = await sha256OfDirectory(path.join(stagingDir, 'prebuilds', args.target));
 
 		fs.mkdirSync(args.outDir, { recursive: true });
 		const tgzPath = path.join(args.outDir, `${args.target}.tgz`);
@@ -72,8 +75,8 @@ export async function buildOne(args: IBuildArgs): Promise<IBuildResult> {
 		const sha256 = await sha256OfFile(tgzPath);
 		const sizeBytes = fs.statSync(tgzPath).size;
 
-		console.log(`[${SCRIPT}] Wrote ${tgzPath} (${sizeBytes} bytes, sha256=${sha256})`);
-		return { tgzPath, sha256, version, sizeBytes };
+		console.log(`[${SCRIPT}] Wrote ${tgzPath} (${sizeBytes} bytes, sha256=${sha256}, treeSha256=${treeSha256})`);
+		return { tgzPath, sha256, treeSha256, version, sizeBytes };
 	} finally {
 		fs.rmSync(stagingDir, { recursive: true, force: true });
 	}
