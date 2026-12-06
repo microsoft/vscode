@@ -39,7 +39,7 @@ import { ITextFileService } from '../../../../../services/textfile/common/textfi
 import { IChatPlanApprovalAction, IChatPlanReview, IChatPlanReviewResult } from '../../../common/chatService/chatService.js';
 import { IPlanReviewFeedbackItem, IPlanReviewFeedbackService } from '../../planReviewFeedback/planReviewFeedbackService.js';
 import { ChatPlanReviewData } from '../../../common/model/chatProgressTypes/chatPlanReviewData.js';
-import { IChatInputAnswerSurface, IChatInputSuggestionService } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatInputAnswerSurface, IChatInputSuggestionService, optionalService } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
 import { ChatTreeItem } from '../../chat.js';
 import { IChatContentPart } from './chatContentParts.js';
@@ -115,13 +115,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 	) {
 		super();
 
-		const suggestions = (() => {
-			try {
-				return instantiationService.invokeFunction(accessor => accessor.get(IChatInputSuggestionService));
-			} catch {
-				return undefined;
-			}
-		})();
+		const suggestions = optionalService(instantiationService, IChatInputSuggestionService);
 
 		this._selectedAction = review.actions.find(a => a.default) ?? review.actions[0];
 

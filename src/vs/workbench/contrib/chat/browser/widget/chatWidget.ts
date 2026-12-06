@@ -86,7 +86,7 @@ import { IChatTodoListService } from '../../common/tools/chatTodoListService.js'
 import { recoverAttachmentMentions } from '../../common/attachments/chatInlineAttachments.js';
 import { ChatRequestVariableSet, ChatSessionReferenceVariableId, IChatRequestTranscriptContextVariableEntry, IChatRequestVariableEntry, isPastedTextArtifact, isPromptFileVariableEntry, isPromptTextVariableEntry, isWorkspaceVariableEntry, PromptFileVariableKind, toPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { ChatViewModel, IChatResponseViewModel, IChatScheduledRequestEditing, IChatScheduledRequestViewModel, IChatViewModelChangeEvent, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
-import { IChatDraftRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatDraftRequestService, optionalService } from '../../common/sessionObserver/chatSessionObserver.js';
 import { ChatMessageRole, IChatMessage } from '../../common/languageModels.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, CONTINUE_CHAT_IN_COPILOT_ACTION_ID, getAgentHostSessionResource, IResolvedNewChatSessionType, isLocalChatSessionSubjectToManagedPolicy, managedPolicyRequiresAgentHostMessage, ThinkingDisplayMode } from '../../common/constants.js';
 import { IManagedSettingsService, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
@@ -543,13 +543,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private draftRequests?: IChatDraftRequestService;
 
 	private bindDraftRequests(viewModel: ChatViewModel, session: URI): void {
-		let drafts: IChatDraftRequestService | undefined;
-		try {
-			drafts = this.instantiationService.invokeFunction(accessor => accessor.get(IChatDraftRequestService));
-		} catch {
-			return;
-		}
-		// Builds without Next Action Prediction's session observer (mobile, component fixtures) have no draft service.
+		const drafts = optionalService(this.instantiationService, IChatDraftRequestService);
 		if (!drafts) {
 			return;
 		}

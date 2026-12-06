@@ -25,7 +25,7 @@ import type { ICodeEditor } from '../../../../../../editor/browser/editorBrowser
 import { ICodeEditorService } from '../../../../../../editor/browser/services/codeEditorService.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, optionalService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService } from '../../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { agentHostNextActionPredictionRegistry, nextActionChatKey } from './agentHostNextActionPredictionRegistry.js';
@@ -163,6 +163,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	/** Counts each connection's (re)connects: a read's reply from before the latest one is stale. */
 	private readonly _generations = new Map<IAgentConnection, number>();
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(), PRESENCE_DEBOUNCE_MS));
+	private readonly _connectionsService: IAgentHostConnectionsService | undefined;
 
 	constructor(
 		@IChatInputSuggestionService private readonly _suggestions: IChatInputSuggestionService,
@@ -196,6 +197,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			this._watchConnection(binding.connection);
 			void this._fetch(binding.connection, binding.chat);
 		}));
+		this._connectionsService = optionalService(this._instantiationService, IAgentHostConnectionsService);
 		const ambient = this._connectionsService?.ambientConnection;
 		if (ambient) {
 			this._watchConnection(ambient);
@@ -279,19 +281,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				this._sendPresence();
 			}
 		}));
-	}
-
-	private _connectionsServiceValue: IAgentHostConnectionsService | null | undefined;
-	/** Looked up lazily: entry points and tests without agent hosts don't register the service. */
-	private get _connectionsService(): IAgentHostConnectionsService | undefined {
-		if (this._connectionsServiceValue === undefined) {
-			try {
-				this._connectionsServiceValue = this._instantiationService.invokeFunction(accessor => accessor.get(IAgentHostConnectionsService));
-			} catch {
-				this._connectionsServiceValue = null;
-			}
-		}
-		return this._connectionsServiceValue ?? undefined;
 	}
 
 	private _supports(connection: IAgentConnection): boolean {
