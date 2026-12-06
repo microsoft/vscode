@@ -215,7 +215,7 @@ export interface IAgentSdkDownloader {
 	 * cache is cold (a fetch would be required), and false when neither an
 	 * override nor product config is configured.
 	 *
-	 * Checks the completed cache's tree hash (once per process) and never downloads.
+	 * Checks the completed cache's tree hash and never downloads.
 	 * Eager / background callers (e.g. a provider listing its sessions at
 	 * startup) use this to avoid kicking off a multi-second cold download
 	 * before the user has asked for anything.
@@ -274,8 +274,6 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 	 * cacheDirs differ.
 	 */
 	private readonly _pendingDownloads = new Map<string, Promise<string>>();
-	/** Cache trees hashed in this process; the product's expected hash is immutable. */
-	private readonly _verifiedCacheDirs = new Set<string>();
 	/** Refcounted user-initiated progress interest, keyed by package id. */
 	private readonly _explicitProgressInterest = new Map<string, number>();
 
@@ -481,21 +479,18 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 			}
 			throw err;
 		}
-		if (!this._verifiedCacheDirs.has(cacheDir)) {
-			let actual: string;
-			try {
-				actual = await sha256OfDirectory(path.join(cacheDir, 'node_modules'));
-			} catch (err) {
-				if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-					throw err;
-				}
-				return undefined;
+		let actual: string;
+		try {
+			actual = await sha256OfDirectory(path.join(cacheDir, 'node_modules'));
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+				throw err;
 			}
-			if (actual !== integrity.treeSha256) {
-				this._logService.warn(`[AgentSdkDownloader] cached SDK at ${cacheDir} failed SHA-256 verification`);
-				return undefined;
-			}
-			this._verifiedCacheDirs.add(cacheDir);
+			return undefined;
+		}
+		if (actual !== integrity.treeSha256) {
+			this._logService.warn(`[AgentSdkDownloader] cached SDK at ${cacheDir} failed SHA-256 verification`);
+			return undefined;
 		}
 		return cached;
 	}
@@ -587,7 +582,6 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 			);
 
 			const usedExisting = await withFilePublishLock(`${cacheDir}.publish.lock`, token, async () => {
-				this._verifiedCacheDirs.delete(cacheDir);
 				const existing = await this._verifiedCache(cacheDir, sentinel, integrity);
 				if (existing) {
 					await this._recordUse(sentinel, existing.mtime);
@@ -602,7 +596,6 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 					}
 					throw err;
 				}
-				this._verifiedCacheDirs.add(cacheDir);
 				return false;
 			});
 			if (usedExisting) {

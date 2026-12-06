@@ -8,48 +8,91 @@ import { timeout } from '../common/async.js';
 import { CancellationToken } from '../common/cancellation.js';
 import { CancellationError } from '../common/errors.js';
 import { dirname } from '../common/path.js';
+import { generateUuid } from '../common/uuid.js';
 
 const LOCK_RETRY_MS = 100;
 const INVALID_LOCK_STALE_MS = 30_000;
+const LOCK_GUARD_WAIT_MS = 30_000;
 
 /** Serialize publication to a shared cache path across processes. */
 export async function withFilePublishLock<T>(lockPath: string, token: CancellationToken, publish: () => Promise<T>): Promise<T> {
 	await fs.promises.mkdir(dirname(lockPath), { recursive: true });
-	const handle = await acquireLock(lockPath, token);
+	const owner = `${process.pid}:${generateUuid()}\n`;
+	const handle = await acquireLock(lockPath, owner, token);
 	try {
 		return await publish();
 	} finally {
 		await handle.close();
-		await removeFileIfExists(lockPath);
+		await withLockGuard(lockPath, CancellationToken.None, async () => {
+			if (await fs.promises.readFile(lockPath, 'utf8') !== owner) {
+				throw new Error(`Publication lock ownership changed: ${lockPath}`);
+			}
+			await fs.promises.unlink(lockPath);
+		});
 	}
 }
 
-async function acquireLock(lockPath: string, token: CancellationToken): Promise<fs.promises.FileHandle> {
+async function acquireLock(lockPath: string, owner: string, token: CancellationToken): Promise<fs.promises.FileHandle> {
+	while (true) {
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
+		const acquired = await withLockGuard(lockPath, token, async () => {
+			let handle: fs.promises.FileHandle | undefined;
+			try {
+				handle = await fs.promises.open(lockPath, 'wx');
+			} catch (err) {
+				if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+					throw err;
+				}
+			}
+			if (handle) {
+				try {
+					await handle.writeFile(owner);
+				} catch (err) {
+					await handle.close();
+					await removeFileIfExists(lockPath);
+					throw err;
+				}
+				return handle;
+			}
+			if (await isStaleLock(lockPath)) {
+				await removeFileIfExists(lockPath);
+			}
+			return undefined;
+		});
+		if (acquired) {
+			return acquired;
+		}
+		await timeout(LOCK_RETRY_MS);
+	}
+}
+
+/** Serialize lock creation, stale reclamation, and release without reclaiming the guard itself. */
+async function withLockGuard<T>(lockPath: string, token: CancellationToken, action: () => Promise<T>): Promise<T> {
+	const guardPath = `${lockPath}.guard`;
+	const started = Date.now();
 	while (true) {
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
 		try {
-			const handle = await fs.promises.open(lockPath, 'wx');
-			try {
-				await handle.writeFile(`${process.pid}\n`);
-				return handle;
-			} catch (err) {
-				await handle.close();
-				await removeFileIfExists(lockPath);
-				throw err;
-			}
+			await fs.promises.mkdir(guardPath);
+			break;
 		} catch (err) {
 			if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
 				throw err;
 			}
+			if (Date.now() - started >= LOCK_GUARD_WAIT_MS) {
+				throw new Error(`Could not acquire publication lock guard ${guardPath}; refusing to remove a potentially live lock.`);
+			}
+			await timeout(LOCK_RETRY_MS);
 		}
-
-		if (await isStaleLock(lockPath)) {
-			await removeFileIfExists(lockPath);
-			continue;
-		}
-		await timeout(LOCK_RETRY_MS);
+	}
+	try {
+		return await action();
+	} finally {
+		await fs.promises.rmdir(guardPath);
 	}
 }
 

@@ -458,17 +458,43 @@ suite('AgentSdkDownloader', () => {
 	});
 
 	test('loadSdkRoot: rejects a changed cached file and repairs it from the verified archive', async () => {
+		const root = await makeDownloader().loadSdkRoot(ClaudeSdkPackage, newToken());
 		const downloader = makeDownloader();
-		const root = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		const initiallyVerified = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
 		await fsp.writeFile(path.join(root, fixture.innerFile), 'tampered');
 
-		const restarted = makeDownloader();
-		assert.strictEqual(await restarted.resolveInstalledSdkRoot(ClaudeSdkPackage), undefined);
-		const repaired = await restarted.loadSdkRoot(ClaudeSdkPackage, newToken());
+		const invalid = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
+		const repaired = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
 		assert.deepStrictEqual({
+			initiallyVerified,
+			invalid,
 			requests: server.requestCount,
 			contents: await fsp.readFile(path.join(repaired, fixture.innerFile), 'utf8'),
 		}, {
+			initiallyVerified: root,
+			invalid: undefined,
+			requests: 2,
+			contents: fixture.innerContents,
+		});
+	});
+
+	test('loadSdkRoot: a recreated cache does not inherit a previous verification', async () => {
+		const downloader = makeDownloader();
+		const root = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		await fsp.rm(root, { recursive: true, force: true });
+		const missing = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
+
+		await fsp.mkdir(path.dirname(path.join(root, fixture.innerFile)), { recursive: true });
+		await fsp.writeFile(path.join(root, fixture.innerFile), 'tampered');
+		await fsp.writeFile(path.join(root, '.complete'), '');
+
+		const repaired = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		assert.deepStrictEqual({
+			missing,
+			requests: server.requestCount,
+			contents: await fsp.readFile(path.join(repaired, fixture.innerFile), 'utf8'),
+		}, {
+			missing: undefined,
 			requests: 2,
 			contents: fixture.innerContents,
 		});
