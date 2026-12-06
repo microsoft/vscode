@@ -21,7 +21,7 @@ import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { InlineCompletionsController } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
-import { ActiveChatSessionHost, ChatInputSuggestionState, IChatDraftRequestService, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionService, IChatRequestSubmission, IChatSessionObserverService, suggestedAnswerForQuestion } from '../../common/sessionObserver/chatSessionObserver.js';
+import { ChatInputSuggestionState, IChatDraftRequestService, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionService, IChatRequestSubmission, suggestedAnswerForQuestion } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { chatInputInlineCompletionsSetting } from '../widget/input/editor/chatInputInlineSuggestions.js';
@@ -47,16 +47,14 @@ const HIDDEN_PLACEHOLDER = ' ';
 interface IEntry {
 	readonly suggestion: IChatInputSuggestion;
 	shown: boolean;
-	accepted?: { chars: number; text: string };
+	accepted?: true;
 	dismissed?: boolean;
 }
 
 interface ISuggestionItem extends InlineCompletion {
 	readonly entry: IEntry;
 	readonly session: URI;
-	readonly text: string;
 	readonly answerRequestId?: string;
-	readonly questionIndex?: number;
 }
 
 interface ISuggestionList extends InlineCompletions<ISuggestionItem> {
@@ -72,10 +70,6 @@ function suggestionText(s: IChatInputSuggestion): string {
 	const a = s.answer;
 	const line = (q: { readonly selectedOptions?: readonly string[]; readonly freeform?: string }) => [q.selectedOptions?.join(', '), q.freeform].filter(Boolean).join(' — ');
 	return a ? (a.questions ? a.questions.map(line).filter(Boolean).join('\n') : line(a)) : '';
-}
-
-function answerWords(a: IChatInputSuggestion['answer']): string {
-	return a?.questions ? a.questions.map(q => q.freeform).filter(Boolean).join('\n') : a?.freeform ?? '';
 }
 
 function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: string): boolean {
@@ -100,7 +94,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		@ILanguageFeaturesService languageFeaturesService: ILanguageFeaturesService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 		@IChatService chatService: IChatService,
-		@IChatSessionObserverService private readonly observer: IChatSessionObserverService,
 		@IChatDraftRequestService private readonly drafts: IChatDraftRequestService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
@@ -111,8 +104,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			onDidChangeInlineCompletions: Event.map(this._onDidChangeSuggestions.event, () => undefined),
 			provideInlineCompletions: (model, position, context, token) => this.provide(model, position, context, token),
 			handleItemDidShow: (_list, item) => this.onShown(item),
-			// The editor counts the accepted length from the start of the item's range, the whole input.
-			handlePartialAccept: (_list, item, _chars, info) => this.onAccepted(item, info.acceptedLength, true),
+			handlePartialAccept: (_list, item) => this.onAccepted(item),
 			handleEndOfLifetime: (_list, item, reason) => this.onEnd(item, reason),
 			disposeInlineCompletions: () => { },
 		};
@@ -161,10 +153,10 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			const draft = e.suggestedDraftId === undefined ? undefined : this.drafts.dispatchingDraft(e.suggestedDraftId);
 			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
 			// Sent from an input Tab or a word-accept took the suggestion into: the runtime decides whether it counts.
-			const fromSuggestion = entry?.accepted ? { id: entry.suggestion.id, acceptedChars: entry.accepted.chars } : undefined;
+			const fromSuggestion = entry?.accepted ? { id: entry.suggestion.id } : undefined;
 			const requestId = generateUuid();
 			this._onDidSubmitRequest.fire({
-				session, requestId, text: e.text, kind, host: this.hostFor(session),
+				session, requestId, text: e.text, kind,
 				...(fromSuggestion ? { fromSuggestion } : {}), ...(draft ? { fromDraft: { id: draft.id } } : {}),
 			});
 			if (draft) {
@@ -279,19 +271,11 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 	}
 
-	private hostFor(session: URI): ActiveChatSessionHost {
-		return this.observer.activeSessions.find(a => a.resource.toString() === session.toString())?.host ?? 'chatView';
-	}
-
 	private widgetFor(model: ITextModel): IChatWidget | undefined {
 		return this.chatWidgetService.getAllWidgets().find(w => w.inputEditor.getModel() === model);
 	}
 
 	setSuggestion(session: URI, suggestion: IChatInputSuggestion | undefined): void {
-		const prev = this.entries.get(session);
-		if (prev && (!suggestion || prev.suggestion.id !== suggestion.id)) {
-			this.fire(session, prev, suggestion ? 'superseded' : 'invalidated');
-		}
 		if (suggestion) {
 			this.entries.set(session, { suggestion, shown: false });
 		} else {
@@ -366,10 +350,10 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return {
 			get answer() { return entryForSurface()?.suggestion.answer; },
 			onDidChangeAnswer,
-			reportInteraction: (state, acceptedChars, questionIndex) => {
+			reportInteraction: state => {
 				const entry = entryForSurface();
 				if (entry) {
-					this.reportAnswerInteraction(session, entry, state, acceptedChars, questionIndex);
+					this.reportAnswerInteraction(session, entry, state);
 				}
 			},
 			submit: (selected, words) => {
@@ -380,8 +364,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				const used = entry && answerUsesSuggestion(entry, selected, words) ? entry : undefined;
 				dispose();
 				this._onDidSubmitRequest.fire({
-					session, requestId: requestId ?? generateUuid(), text: [selected.join(', '), words].filter(Boolean).join(' — '), kind, host: this.hostFor(session),
-					...(used ? { fromSuggestion: { id: used.suggestion.id, acceptedChars: used.accepted?.chars ?? 0 } } : {}),
+					session, requestId: requestId ?? generateUuid(), text: [selected.join(', '), words].filter(Boolean).join(' — '), kind,
+					...(used ? { fromSuggestion: { id: used.suggestion.id } } : {}),
 				});
 				if (entry && this.entries.get(session) === entry) {
 					this.entries.delete(session);
@@ -392,30 +376,20 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		};
 	}
 
-	private reportAnswerInteraction(session: URI, e: IEntry, state: 'shown' | 'accepted', acceptedChars?: number, questionIndex?: number): void {
-		const page = questionIndex !== undefined ? { questionIndex } : {};
+	private reportAnswerInteraction(session: URI, e: IEntry, state: 'shown' | 'accepted'): void {
 		if (state === 'shown') {
 			if (!e.shown) {
 				e.shown = true;
-				this.fire(session, e, 'shown', page);
+				this.fire(session, e, 'shown');
 			}
 			return;
 		}
-		const words = answerWords(e.suggestion.answer);
-		const chars = acceptedChars ?? words.length;
-		e.accepted = { chars, text: words.slice(0, chars) };
-		this.fire(session, e, 'accepted', { acceptedChars: chars, ...page });
+		e.accepted = true;
+		this.fire(session, e, 'accepted');
 	}
 
-	reportState(session: URI, id: string, state: ChatInputSuggestionState, host: ActiveChatSessionHost, details?: { acceptedChars?: number; reason?: string }): void {
-		const e = this.composerEntry(session);
-		if (e && e.suggestion.id === id) {
-			this._onDidChangeSuggestionState.fire({ id, session, state, host, ...details });
-		}
-	}
-
-	private fire(session: URI, e: IEntry, state: ChatInputSuggestionState, details?: { acceptedChars?: number; reason?: string; selectedOptions?: readonly string[]; questionIndex?: number }): void {
-		this._onDidChangeSuggestionState.fire({ id: e.suggestion.id, session, state, host: this.hostFor(session), ...details });
+	private fire(session: URI, e: IEntry, state: ChatInputSuggestionState): void {
+		this._onDidChangeSuggestionState.fire({ id: e.suggestion.id, session, state });
 	}
 
 	private provide(model: ITextModel, position: Position, _context: InlineCompletionContext, _token: CancellationToken): ISuggestionList | undefined {
@@ -451,9 +425,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 		// Shown only on an empty input, or one holding a prefix of the suggestion; never over other text.
 		if (current.trim() && !norm(text).startsWith(norm(current))) {
-			if (!entry.shown) {
-				this.fire(session, entry, 'hidden', { reason: 'userTypedFirst' });
-			}
 			return undefined;
 		}
 		const insertText = current && text.toLowerCase().startsWith(current.toLowerCase()) ? current + text.slice(current.length) : text;
@@ -462,8 +433,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			range: new Range(1, 1, end.lineNumber, end.column),
 			entry,
 			session,
-			text,
-			...(question ? { answerRequestId: question.requestId, questionIndex: question.index } : {}),
+			...(question ? { answerRequestId: question.requestId } : {}),
 		};
 		return { items: [item], enableForwardStability: true };
 	}
@@ -490,17 +460,15 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 		if (!e.shown) {
 			e.shown = true;
-			this.fire(item.session, e, 'shown', item.questionIndex !== undefined ? { questionIndex: item.questionIndex } : undefined);
+			this.fire(item.session, e, 'shown');
 		}
 	}
 
-	/** `chars`: how many of the suggestion's first characters the input holds after the accept, what it held before included. */
-	private onAccepted(item: ISuggestionItem, chars: number, partial: boolean): void {
+	private onAccepted(item: ISuggestionItem): void {
 		const e = this.currentEntry(item);
 		if (e) {
-			const accepted = Math.min(item.text.length, Math.max(0, chars));
-			e.accepted = { chars: accepted, text: item.text.slice(0, accepted) };
-			this.fire(item.session, e, partial ? 'partiallyAccepted' : 'accepted', { acceptedChars: accepted, ...(item.questionIndex !== undefined ? { questionIndex: item.questionIndex } : {}) });
+			e.accepted = true;
+			this.fire(item.session, e, 'accepted');
 		}
 	}
 
@@ -513,7 +481,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			this.markShown(item.session, false);
 		}
 		if (reason.kind === InlineCompletionEndOfLifeReasonKind.Accepted) {
-			this.onAccepted(item, item.text.length, false);
+			this.onAccepted(item);
 		} else if (reason.kind === InlineCompletionEndOfLifeReasonKind.Rejected) {
 			e.dismissed = true;
 			this.fire(item.session, e, 'rejected');
@@ -521,8 +489,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				this._onDidChangeSuggestions.fire(item.session);
 			}
 			this.restore(item.session);
-		} else if (reason.userTypingDisagreed && e.shown) {
-			this.fire(item.session, e, 'hidden', { reason: 'userTypingDisagreed' });
 		}
 	}
 }

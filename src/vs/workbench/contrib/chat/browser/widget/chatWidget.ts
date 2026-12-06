@@ -86,7 +86,7 @@ import { IChatTodoListService } from '../../common/tools/chatTodoListService.js'
 import { recoverAttachmentMentions } from '../../common/attachments/chatInlineAttachments.js';
 import { ChatRequestVariableSet, ChatSessionReferenceVariableId, IChatRequestTranscriptContextVariableEntry, IChatRequestVariableEntry, isPastedTextArtifact, isPromptFileVariableEntry, isPromptTextVariableEntry, isWorkspaceVariableEntry, PromptFileVariableKind, toPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { ChatViewModel, IChatResponseViewModel, IChatScheduledRequestEditing, IChatScheduledRequestViewModel, IChatViewModelChangeEvent, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
-import { ActiveChatSessionHost, IChatDraftRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatDraftRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
 import { ChatMessageRole, IChatMessage } from '../../common/languageModels.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, CONTINUE_CHAT_IN_COPILOT_ACTION_ID, getAgentHostSessionResource, IResolvedNewChatSessionType, isLocalChatSessionSubjectToManagedPolicy, managedPolicyRequiresAgentHostMessage, ThinkingDisplayMode } from '../../common/constants.js';
 import { IManagedSettingsService, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
@@ -540,10 +540,6 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private readonly _visible = observableValue(this, false);
 	get visible() { return this._visible.get(); }
 
-	private get draftHost(): ActiveChatSessionHost {
-		return this.viewOptions.isSessionsWindow ? 'agentsWindow' : isIChatViewViewContext(this.viewContext) ? 'chatView' : isIChatResourceViewContext(this.viewContext) && this.viewContext.isQuickChat ? 'quickChat' : 'chatEditor';
-	}
-
 	private draftRequests?: IChatDraftRequestService;
 
 	private bindDraftRequests(viewModel: ChatViewModel, session: URI): void {
@@ -559,7 +555,6 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 		this.draftRequests = drafts;
 		viewModel.setDraftSource(drafts);
-		const host = this.draftHost;
 		const announced = new Set<string>();
 		const report = () => {
 			const current = drafts.getDrafts(session);
@@ -572,7 +567,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			// A session with no turn yet (a new-session composer) shows no transcript, so no drafts.
 			if (this._visible.get() && viewModel.model.hasRequests) {
 				for (const d of current) {
-					drafts.reportDraftState(d.id, 'shown', host);
+					drafts.reportDraftState(d.id, 'shown');
 				}
 				const newDraft = current.findLast(draft => !announced.has(draft.id));
 				if (newDraft && dom.isAncestorOfActiveElement(this.domNode)) {
@@ -2806,7 +2801,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			|| this.viewModel?.editing || this._scheduledRequestEdit || this.getInput() || this.input.attachmentModel.attachments.length) {
 			return;
 		}
-		if (drafts.takeForEditing(id, this.draftHost, this.input.inputUri)) {
+		if (drafts.takeForEditing(id, this.input.inputUri)) {
 			this.input.setValue(draft.text, false);
 			this.refreshParsedInput();
 			this.focusInput();

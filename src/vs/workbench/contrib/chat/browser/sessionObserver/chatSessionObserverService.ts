@@ -6,11 +6,10 @@
 import { Emitter } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
-import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { ChatAgentLocation } from '../../common/constants.js';
-import { ActiveChatSessionHost, IActiveChatSession, IChatSessionObserverService } from '../../common/sessionObserver/chatSessionObserver.js';
-import { IChatWidget, IChatWidgetService, isIChatResourceViewContext, isIChatViewViewContext } from '../chat.js';
+import { IActiveChatSession, IChatSessionObserverService } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatWidgetService } from '../chat.js';
 
 export class ChatSessionObserverService extends Disposable implements IChatSessionObserverService {
 	declare readonly _serviceBrand: undefined;
@@ -23,7 +22,6 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 	constructor(
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 		@IHostService private readonly hostService: IHostService,
-		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 		this._register(this.chatWidgetService.onDidAddWidget(() => this.updateActive()));
@@ -35,20 +33,6 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 
 	get activeSessions(): readonly IActiveChatSession[] {
 		return this._active;
-	}
-
-	private hostOf(widget: IChatWidget): ActiveChatSessionHost {
-		if (this.environmentService.isSessionsWindow) {
-			return 'agentsWindow';
-		}
-		const ctx = widget.viewContext;
-		if (isIChatViewViewContext(ctx)) {
-			return 'chatView';
-		}
-		if (isIChatResourceViewContext(ctx) && ctx.isQuickChat) {
-			return 'quickChat';
-		}
-		return 'chatEditor';
 	}
 
 	private updateActive(): void {
@@ -67,7 +51,7 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 				continue;
 			}
 			seen.set(resource, true);
-			out.push({ resource, host: this.hostOf(w), windowKind: this.environmentService.isSessionsWindow ? 'agents' : 'editor', windowFocused: focused && w === last, inputFocused: focused && w.inputEditor.hasTextFocus() });
+			out.push({ resource, windowFocused: focused && w === last, inputFocused: focused && w.inputEditor.hasTextFocus() });
 		}
 		out.sort((a, b) => Number(b.windowFocused) - Number(a.windowFocused));
 		if (JSON.stringify(out) !== JSON.stringify(this._active)) {

@@ -573,7 +573,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return;
 		}
 		const answers = entry.suggestions.find(s => s.id === id)?.answers;
-		if (!answers && entry.replyId === id && (e.state === 'accepted' || e.state === 'partiallyAccepted')) {
+		if (!answers && entry.replyId === id && e.state === 'accepted') {
 			entry.takenReply = { id };
 		}
 		const report = reportForSuggestionState({ ...e, id });

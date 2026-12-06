@@ -1465,7 +1465,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			const current = listItem.getAttribute('aria-label') ?? label;
 			listItem.setAttribute('aria-label', localize('chat.questionCarousel.suggestedAria', "{0} (suggested)", current));
 			if (!this._isCollapsed) {
-				this._answerClaim.value?.reportInteraction('shown', undefined, this.carousel.questions.indexOf(question));
+				this._answerClaim.value?.reportInteraction('shown');
 			}
 		}
 	}

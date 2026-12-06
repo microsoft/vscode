@@ -10,12 +10,8 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 
-export type ActiveChatSessionHost = 'chatView' | 'chatEditor' | 'quickChat' | 'agentsWindow';
-
 export interface IActiveChatSession {
 	readonly resource: URI;
-	readonly host: ActiveChatSessionHost;
-	readonly windowKind: 'editor' | 'agents';
 	readonly windowFocused: boolean;
 	readonly inputFocused: boolean;
 }
@@ -62,18 +58,12 @@ export function suggestedAnswerForQuestion(answer: IChatInputSuggestion['answer'
 	return { selectedOptions: answer.selectedOptions, ...(count <= 1 ? { freeform: answer.freeform } : {}) };
 }
 
-export type ChatInputSuggestionState = 'shown' | 'hidden' | 'accepted' | 'partiallyAccepted' | 'rejected' | 'superseded' | 'invalidated';
+export type ChatInputSuggestionState = 'shown' | 'accepted' | 'rejected';
 
 export interface IChatInputSuggestionEvent {
 	readonly id: string;
 	readonly session: URI;
 	readonly state: ChatInputSuggestionState;
-	/** For a take: how many of the suggestion's first characters the input holds from it, a prefix typed before included. */
-	readonly acceptedChars?: number;
-	readonly selectedOptions?: readonly string[];
-	readonly questionIndex?: number;
-	readonly host: ActiveChatSessionHost;
-	readonly reason?: string;
 }
 
 export interface IChatRequestSubmission {
@@ -81,15 +71,14 @@ export interface IChatRequestSubmission {
 	readonly requestId: string;
 	readonly text: string;
 	readonly kind: 'send' | 'steer' | 'queue' | 'answer' | 'planDecision';
-	readonly host: ActiveChatSessionHost;
-	readonly fromSuggestion?: { readonly id: string; readonly acceptedChars: number };
+	readonly fromSuggestion?: { readonly id: string };
 	readonly fromDraft?: { readonly id: string };
 }
 
 export interface IChatInputAnswerSurface extends IDisposable {
 	readonly answer: IChatInputSuggestion['answer'];
 	readonly onDidChangeAnswer: Event<void>;
-	reportInteraction(state: 'shown' | 'accepted', acceptedChars?: number, questionIndex?: number): void;
+	reportInteraction(state: 'shown' | 'accepted'): void;
 	submit(selected: readonly string[], text: string): void;
 }
 
@@ -102,7 +91,6 @@ export interface IChatInputSuggestionService {
 	readonly onDidChangeSuggestions: Event<URI>;
 	readonly onDidChangeSuggestionState: Event<IChatInputSuggestionEvent>;
 	readonly onDidSubmitRequest: Event<IChatRequestSubmission>;
-	reportState(session: URI, id: string, state: ChatInputSuggestionState, host: ActiveChatSessionHost, details?: { acceptedChars?: number; reason?: string }): void;
 	claimAnswerSurface(session: URI, kind: 'answer' | 'planDecision', requestId: string | undefined): IChatInputAnswerSurface;
 }
 
@@ -180,10 +168,10 @@ export interface IChatDraftRequestService {
 	beginDispatch(draft: IChatDraftRequest): IDisposable | undefined;
 	dispatchingDraft(id: string): IChatDraftRequest | undefined;
 	readonly onDidChangeDrafts: Event<URI>;
-	readonly onDidChangeDraftState: Event<{ readonly draft: IChatDraftRequest; readonly state: 'shown' | 'hidden' | 'editing'; readonly host: ActiveChatSessionHost }>;
+	readonly onDidChangeDraftState: Event<{ readonly draft: IChatDraftRequest; readonly state: 'shown' | 'hidden' | 'editing' }>;
 	readonly onDidResolveDraft: Event<IChatDraftResolution>;
-	reportDraftState(id: string, state: 'shown' | 'hidden', host: ActiveChatSessionHost): void;
-	takeForEditing(id: string, host: ActiveChatSessionHost, inputUri: URI): IChatDraftRequest | undefined;
+	reportDraftState(id: string, state: 'shown' | 'hidden'): void;
+	takeForEditing(id: string, inputUri: URI): IChatDraftRequest | undefined;
 	releaseInput(inputUri: URI): void;
 	editingDraft(session: URI, inputUri?: URI): IChatDraftRequest | undefined;
 }

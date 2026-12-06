@@ -8,7 +8,7 @@ import { Disposable, IDisposable, toDisposable } from '../../../../../base/commo
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { ActiveChatSessionHost, ChatDraftOutcome, IChatDraftRequest, IChatDraftRequestService, IChatDraftResolution } from '../../common/sessionObserver/chatSessionObserver.js';
+import { ChatDraftOutcome, IChatDraftRequest, IChatDraftRequestService, IChatDraftResolution } from '../../common/sessionObserver/chatSessionObserver.js';
 
 interface IDraftDispatch {
 	readonly draft: IChatDraftRequest;
@@ -25,7 +25,7 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 
 	private readonly _onDidChangeDrafts = this._register(new Emitter<URI>());
 	readonly onDidChangeDrafts = this._onDidChangeDrafts.event;
-	private readonly _onDidChangeDraftState = this._register(new Emitter<{ draft: IChatDraftRequest; state: 'shown' | 'hidden' | 'editing'; host: ActiveChatSessionHost }>());
+	private readonly _onDidChangeDraftState = this._register(new Emitter<{ draft: IChatDraftRequest; state: 'shown' | 'hidden' | 'editing' }>());
 	readonly onDidChangeDraftState = this._onDidChangeDraftState.event;
 	private readonly _onDidResolveDraft = this._register(new Emitter<IChatDraftResolution>());
 	readonly onDidResolveDraft = this._onDidResolveDraft.event;
@@ -95,16 +95,16 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 		return this.dispatching.get(id)?.draft;
 	}
 
-	reportDraftState(id: string, state: 'shown' | 'hidden', host: ActiveChatSessionHost): void {
+	reportDraftState(id: string, state: 'shown' | 'hidden'): void {
 		const d = this.byId.get(id);
 		if (!d || this.states.get(id) === state) {
 			return;
 		}
 		this.states.set(id, state);
-		this._onDidChangeDraftState.fire({ draft: d, state, host });
+		this._onDidChangeDraftState.fire({ draft: d, state });
 	}
 
-	takeForEditing(id: string, host: ActiveChatSessionHost, inputUri: URI): IChatDraftRequest | undefined {
+	takeForEditing(id: string, inputUri: URI): IChatDraftRequest | undefined {
 		const draft = this.byId.get(id);
 		if (!draft || this.dispatching.has(id) || this.editing.has(draft.session)) {
 			return undefined;
@@ -112,7 +112,7 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 		this.byId.delete(id);
 		this.editing.set(draft.session, { draft, inputUri });
 		this._onDidChangeDrafts.fire(draft.session);
-		this._onDidChangeDraftState.fire({ draft, state: 'editing', host });
+		this._onDidChangeDraftState.fire({ draft, state: 'editing' });
 		return draft;
 	}
 

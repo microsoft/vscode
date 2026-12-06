@@ -233,7 +233,7 @@ suite('AgentHostNextActionPrediction', () => {
 				viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: resource }),
 				inputEditor: upcastPartial<IChatWidget['inputEditor']>({ getModel: () => upcastPartial<ITextModel>({ getValue: () => text }) }),
 			}));
-			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'state'>) => suggestions.state.fire({ session: resource, host: 'chatView', id: suggestions.getSuggestion(e.session ?? resource)!.id, ...e });
+			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'state'>) => suggestions.state.fire({ session: resource, id: suggestions.getSuggestion(e.session ?? resource)!.id, ...e });
 			const setEnabled = async (value: boolean | undefined) => {
 				await configuration.setUserConfiguration(NextActionPredictionEnabledSettingId, value);
 				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: id => id === NextActionPredictionEnabledSettingId }));
@@ -255,10 +255,8 @@ suite('AgentHostNextActionPrediction', () => {
 
 			fire({ state: 'shown' });
 			fire({ state: 'shown' });
-			fire({ state: 'hidden', reason: 'userTypingDisagreed' });
-			fire({ state: 'partiallyAccepted', acceptedChars: 4 });
+			fire({ state: 'accepted' });
 			fire({ state: 'rejected' });
-			fire({ state: 'superseded' });
 			fire({ id: 'other', state: 'shown' });
 			assert.deepStrictEqual(reports, [
 				{ suggestionId: 'r1', action: 'shown' },
@@ -278,7 +276,7 @@ suite('AgentHostNextActionPrediction', () => {
 			await timeout(80);
 			assert.strictEqual(host.presence.at(-1)?.[0]?.shareClientData, true);
 			const [draft] = host.drafts.getDrafts(host.resource);
-			host.drafts.takeForEditing(draft.id, 'chatView', URI.parse('vscode-chat-input:composer'));
+			host.drafts.takeForEditing(draft.id, URI.parse('vscode-chat-input:composer'));
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(host.resource, host.connection), true);
 
 			await host.setAIDisabled(true);
@@ -306,7 +304,7 @@ suite('AgentHostNextActionPrediction', () => {
 		test('an answer from the suggestion is reported accepted, then applied, before it completes the request', () => {
 			const { resource, connection, reports, suggestions, push, fire } = setup();
 			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
-			const submission = { session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', host: 'chatView', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, acceptedChars: 0 } } as const;
+			const submission = { session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id } } as const;
 			fire({ state: 'accepted' });
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'unrelated', 'queue'), undefined);
 			suggestions.submit.fire({ ...submission, requestId: 'unrelated' });
@@ -319,14 +317,14 @@ suite('AgentHostNextActionPrediction', () => {
 			const { resource, connection, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'queue'), undefined);
-			fire({ state: 'partiallyAccepted', acceptedChars: 4 });
-			suggestions.submit.fire({ session: resource, requestId: 'other-question', text: 'Blue', kind: 'answer', host: 'chatView' });
+			fire({ state: 'accepted' });
+			suggestions.submit.fire({ session: resource, requestId: 'other-question', text: 'Blue', kind: 'answer' });
 			// A queued message is built before the chat service accepts it: from the services' state. The runtime decides.
 			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'run the tests please', 'queue'), { id: 'r' });
 			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'something else', 'queue'), { id: 'r' });
-			fire({ state: 'accepted', acceptedChars: 13 });
+			fire({ state: 'accepted' });
 			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'queue'), { id: 'r' });
-			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests', kind: 'send', host: 'chatView', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, acceptedChars: 13 } });
+			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests', kind: 'send', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id } });
 			suggestions.current.delete(resource);
 			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'send'), { id: 'r' });
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'send'), undefined);
@@ -342,8 +340,8 @@ suite('AgentHostNextActionPrediction', () => {
 			// The body is the steer's text; the title is the session's own, which the notifier adds.
 			assert.deepStrictEqual(notifications, [{ body: 'text s1' }]);
 
-			drafts.reportDraftState(draft.id, 'shown', 'chatView');
-			drafts.takeForEditing(draft.id, 'chatView', URI.parse('vscode-chat-input:composer'));
+			drafts.reportDraftState(draft.id, 'shown');
+			drafts.takeForEditing(draft.id, URI.parse('vscode-chat-input:composer'));
 			assert.deepStrictEqual(reports.slice(-2), [{ suggestionId: 's1', action: 'shown' }, { suggestionId: 's1', action: 'accepted' }]);
 			// The runtime withdraws an edited steer from every client; here it stays the input's, with its id.
 			push([]);
@@ -390,7 +388,7 @@ suite('AgentHostNextActionPrediction', () => {
 			push([steer('s1')]);
 			await timeout(0);
 			// The session is on screen in a focused window.
-			activeSessions.push({ resource, host: 'chatView', windowKind: 'editor', windowFocused: true, inputFocused: false });
+			activeSessions.push({ resource, windowFocused: true, inputFocused: false });
 			push([steer('s2')]);
 			await timeout(0);
 			activeSessions.length = 0;
@@ -403,7 +401,7 @@ suite('AgentHostNextActionPrediction', () => {
 		test('reports presence for the chats it shows, with the answer box that has focus', async () => {
 			const { resource, chat, presence, activeSessions, activeChanged, push, focusAnswer } = setup();
 			push([]);
-			activeSessions.push({ resource, host: 'agentsWindow', windowKind: 'agents', windowFocused: true, inputFocused: true });
+			activeSessions.push({ resource, windowFocused: true, inputFocused: true });
 			activeChanged.fire(activeSessions);
 			await timeout(80);
 			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat), { chat, clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true });
@@ -427,7 +425,7 @@ suite('AgentHostNextActionPrediction', () => {
 				local.setComposer(host.resource, `composer ${i}`);
 				host.push([suggestion('reply', { text: `reply ${i}` }), suggestion('steer', { kind: 'steer', text: `steer ${i}` })]);
 			}
-			local.activeSessions.push({ resource: local.resource, host: 'chatView', windowKind: 'editor', windowFocused: true, inputFocused: true });
+			local.activeSessions.push({ resource: local.resource, windowFocused: true, inputFocused: true });
 			await timeout(80);
 
 			assert.deepStrictEqual(hosts.map(host => ({
@@ -444,7 +442,7 @@ suite('AgentHostNextActionPrediction', () => {
 				local.fire({ state: 'shown', session: host.resource });
 			}
 			local.fire({ state: 'accepted' });
-			local.drafts.takeForEditing(local.drafts.getDrafts(remote.resource)[0].id, 'chatView', URI.parse('vscode-chat-input:composer'));
+			local.drafts.takeForEditing(local.drafts.getDrafts(remote.resource)[0].id, URI.parse('vscode-chat-input:composer'));
 			assert.deepStrictEqual(hosts.map(host => host.reports.map(r => [r.suggestionId, r.action])), [
 				[['reply', 'shown']],
 				[['reply', 'shown'], ['steer', 'accepted']],
