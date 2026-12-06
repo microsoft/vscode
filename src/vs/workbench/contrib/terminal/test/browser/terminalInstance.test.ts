@@ -24,10 +24,11 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { IQuickInputHideEvent, IQuickInputService, IQuickPick, IQuickPickDidAcceptEvent, IQuickPickItem, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
 import { TerminalCapability, type ICwdDetectionCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
+import { CwdDetectionCapability } from '../../../../../platform/terminal/common/capabilities/cwdDetectionCapability.js';
 import { PromptInputState } from '../../../../../platform/terminal/common/capabilities/commandDetection/promptInputModel.js';
 import { TerminalCapabilityStore } from '../../../../../platform/terminal/common/capabilities/terminalCapabilityStore.js';
 import { GeneralShellType, ITerminalChildProcess, ITerminalProfile, PosixShellType, remoteResolverTerminal, TitleEventSource, type IShellLaunchConfig, type ITerminalBackend, type ITerminalProcessOptions } from '../../../../../platform/terminal/common/terminal.js';
-import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFolder, toWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IViewDescriptorService } from '../../../../common/views.js';
@@ -1102,6 +1103,32 @@ suite('Workbench - TerminalInstance', () => {
 			const terminalLabelComputer = createLabelComputer({ terminal: { integrated: { tabs: { separator: ' - ', title: '${process}', description: '${cwd}', allowAgentCliTitle: false } } } });
 			terminalLabelComputer.refreshLabel(createInstance({ capabilities, shellType: GeneralShellType.Copilot, sequence: 'Copilot Agent', processName: 'copilot' }));
 			strictEqual(terminalLabelComputer.title, 'copilot');
+		});
+		for (const { os, folder, root, child, expectedChild } of [
+			{ os: OperatingSystem.Linux, folder: URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+Ubuntu', path: '/home/user/work' }), root: '/home/user/work/', child: '/home/user/work/src\\test', expectedChild: 'src\\test' },
+			{ os: OperatingSystem.Windows, folder: URI.from({ scheme: Schemas.file, authority: 'server', path: '/share/work' }), root: '//server/share/work/', child: '\\\\server\\share\\work\\src', expectedChild: 'src' },
+		]) {
+			test(`should compute cwdFolder in the terminal's path format for ${folder.toString()}`, () => {
+				capabilities.add(TerminalCapability.CwdDetection, store.add(new CwdDetectionCapability()));
+				const computer = createLabelComputer({ terminal: { integrated: { tabs: { title: '${process}', description: '${cwdFolder}' } } } });
+				const workspaceFolder = toWorkspaceFolder(folder);
+				const labels = [root, child].map(cwd => {
+					computer.refreshLabel(createInstance({ capabilities, workspaceFolder, cwd, os }));
+					return computer.description;
+				});
+				deepStrictEqual(labels, ['', expectedChild]);
+			});
+		}
+		test('should abbreviate the POSIX home folder with and without a trailing slash', () => {
+			capabilities.add(TerminalCapability.CwdDetection, store.add(new CwdDetectionCapability()));
+			const computer = createLabelComputer({ terminal: { integrated: { tabs: { title: '${cwd}', description: '${cwdFolder}' } } } });
+			const home = URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+Ubuntu', path: '/home/user' });
+			const workspaceFolder = toWorkspaceFolder(home.with({ path: '/work' }));
+			const labels = [home.path, home.path + '/'].map(cwd => {
+				computer.refreshLabel(createInstance({ capabilities, workspaceFolder, cwd, os: OperatingSystem.Linux, userHome: home.fsPath }));
+				return [computer.title, computer.description];
+			});
+			deepStrictEqual(labels, [['~', '~'], ['~/', '~']]);
 		});
 		test('should provide cwdFolder for all cwds only when in multi-root', () => {
 			const terminalLabelComputer = createLabelComputer({ terminal: { integrated: { tabs: { separator: ' ~ ', title: '${process}${separator}${cwdFolder}', description: '${cwdFolder}' } } } });
