@@ -34,6 +34,7 @@ import { MockContextKeyService } from '../../../../../platform/keybinding/test/c
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { CHAT_WIDGET_VIEW_STATE_CACHE_LIMIT } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { getCompactCodicon } from '../../../../../workbench/contrib/chat/browser/chatIcons.js';
 import { IChatRequestTranscriptContextVariableEntry } from '../../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
@@ -75,7 +76,8 @@ import { ISessionsChatBackground, ISessionsChatBackgroundService } from '../../.
 import { DefaultChatViewFactory } from '../../../../../workbench/contrib/sessions/browser/chat/defaultChatViewFactory.js';
 import { defaultNewSessionPresentation } from '../../../../../workbench/contrib/sessions/browser/chat/defaultNewSessionPresentation.js';
 import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../../../../workbench/contrib/sessions/common/layoutConstants.js';
-import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, shouldRenderRunningSessionSecondaryToolbar, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
+import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, observeTranslucentSessionViewBackground, shouldRenderRunningSessionSecondaryToolbar, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress, TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
+import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../../../workbench/contrib/sessions/common/theme.js';
 import { SessionsChatViewStateService } from '../../../../../workbench/contrib/sessions/browser/chat/chatViewStateService.js';
 import { NewChatInSessionWidget } from '../../../../../workbench/contrib/sessions/browser/chat/newChatInSessionWidget.js';
 import { NestedChatWorkspaceControls } from '../../../../../workbench/contrib/sessions/browser/chat/nestedChatWorkspacePicker.js';
@@ -4166,6 +4168,56 @@ suite('Sessions - Chat View', () => {
 			selectedPendingDivider: 'rgb(255, 0, 0)',
 			highContrastSelectedResponse: 'rgb(255, 0, 0)',
 		});
+	});
+
+	test('keeps the chat rows transparent over a translucent session view background', () => {
+		const workbench = dom.$('.monaco-workbench.vs-dark.agent-sessions-workbench');
+		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
+		const appendRows = (translucentBackground: boolean) => {
+			const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
+			chatView.classList.toggle(TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS, translucentBackground);
+			const list = dom.append(dom.append(chatView, dom.$('.interactive-list')), dom.$('.monaco-list.list_id_translucent_test'));
+			return dom.append(dom.append(list, dom.$('.monaco-scrollable-element')), dom.$('.monaco-list-rows'));
+		};
+		const opaqueRows = appendRows(false);
+		const translucentRows = appendRows(true);
+		const targetDocument = dom.getWindow(workbench).document;
+		// Styles the rows as the list does.
+		const listStyle = dom.append(targetDocument.head, dom.$('style'));
+		listStyle.textContent = '.monaco-list.list_id_translucent_test .monaco-list-rows { background: rgba(38, 64, 96, 0.5); }';
+		targetDocument.body.appendChild(workbench);
+		disposables.add(toDisposable(() => {
+			workbench.remove();
+			listStyle.remove();
+		}));
+
+		assert.deepStrictEqual({
+			rows: dom.getWindow(opaqueRows).getComputedStyle(opaqueRows).backgroundColor,
+			translucentRows: dom.getWindow(translucentRows).getComputedStyle(translucentRows).backgroundColor,
+		}, {
+			rows: 'rgba(38, 64, 96, 0.5)',
+			translucentRows: 'rgba(0, 0, 0, 0)',
+		});
+	});
+
+	test('tracks a translucent session view background when color customizations change the current theme', () => {
+		const colors: { [id: string]: string } = { [activeSessionViewBackground]: '#264060', [inactiveSessionViewBackground]: '#26406080' };
+		const themeService = new TestThemeService(new TestColorTheme(colors));
+		const active = observableValue('active', true);
+		const translucent = observeTranslucentSessionViewBackground(themeService, active);
+		const values: boolean[] = [];
+		disposables.add(autorun(reader => {
+			values.push(translucent.read(reader));
+		}));
+
+		active.set(false, undefined);
+		// A color customization change updates the current theme in place and fires the same theme again.
+		colors[inactiveSessionViewBackground] = '#264060';
+		themeService.fireThemeChange();
+		colors[inactiveSessionViewBackground] = '#26406080';
+		themeService.fireThemeChange();
+
+		assert.deepStrictEqual(values, [false, true, false, true]);
 	});
 
 	test('reserves space for persistent controls over chat backgrounds', () => {

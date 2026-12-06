@@ -2143,9 +2143,10 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 			}
 			assert.deepStrictEqual(results, [
 				{ name: 'enabled', model: undefined, toolSearch: { enabled: true, deferThreshold: 1 }, client: true, server: true, configured: true },
-				...['disabled', 'filtered', 'app-tool', 'unsupported-family'].map(name => ({
+				...['disabled', 'filtered', 'app-tool'].map(name => ({
 					name, model: undefined, toolSearch: { enabled: false }, client: false, server: false, configured: false,
 				})),
+				{ name: 'unsupported-family', model: undefined, toolSearch: { enabled: true, deferThreshold: 1 }, client: true, server: true, configured: true },
 			]);
 		});
 
@@ -2173,7 +2174,7 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 			}
 			assert.deepStrictEqual(results, [
 				{ model: sourceModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: 'none' },
-				{ model: 'gpt-5', toolSearch: { enabled: false }, reasoningSummary: undefined },
+				{ model: 'gpt-5', toolSearch: { enabled: true, deferThreshold: 1 }, reasoningSummary: undefined },
 			]);
 		});
 
@@ -4514,7 +4515,7 @@ suite('CopilotSessionLauncher resume config', () => {
 		snapshot: CopilotSessionLaunchPlan['snapshot'] = { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
 		createClientSdkTools: ICopilotSessionRuntime['createClientSdkTools'] = () => [],
 		runtimeOverrides: Partial<ICopilotSessionRuntime> = {},
-		planOverrides: Pick<CopilotSessionLaunchPlan, 'isEphemeral' | 'additionalDirectories'> = {},
+		planOverrides: Pick<CopilotSessionLaunchPlan, 'isEphemeral' | 'additionalDirectories' | 'availableModels' | 'modelCatalogIsAuthoritative'> = {},
 	): Promise<ResumeSessionOptions> {
 		const plan = {
 			kind: 'resume',
@@ -4546,6 +4547,38 @@ suite('CopilotSessionLauncher resume config', () => {
 			availableTools: disabledWorkflowTools,
 			excludedTools: ['mcp:*', ...defaultDisabledTools, `builtin:${SEMANTIC_SEARCH_TOOL_NAME}`],
 		});
+	});
+
+	test('filters custom-agent models only when the Copilot model catalog is authoritative', async () => {
+		const store = disposables.add(new DisposableStore());
+		const uri = URI.file('/workspace/.github/agents/local-model.md');
+		const snapshot: CopilotSessionLaunchPlan['snapshot'] = {
+			discoveredAgents: [toParsedAgent({ uri, name: 'local-model' })],
+			additionalRootInstructions: [],
+			tools: [],
+			plugins: [],
+			mcpServers: {},
+		};
+		const launcher = createLauncher(store, {}, [
+			'---',
+			'name: local-model',
+			'model: vscode-local-model',
+			'---',
+			'Body.',
+		].join('\n'));
+		const configs = await Promise.all([false, true].map(modelCatalogIsAuthoritative => buildResumeConfig(
+			launcher,
+			undefined,
+			snapshot,
+			undefined,
+			{},
+			{
+				availableModels: () => [],
+				modelCatalogIsAuthoritative: () => modelCatalogIsAuthoritative,
+			},
+		)));
+
+		assert.deepStrictEqual(configs.map(config => config.agents?.definitions?.find(agent => agent.displayName === 'local-model')?.model), ['vscode-local-model', undefined]);
 	});
 
 	test('live client tools retain host tools and launch-time description overrides', async () => {
@@ -5226,7 +5259,7 @@ suite('CopilotSessionLauncher resume config', () => {
 		store.dispose();
 	});
 
-	test('tool search gates on the forwarded toolSearch tool, model support, and the family alias', async () => {
+	test('tool search follows the forwarded toolSearch tool, whatever the model', async () => {
 		const store = new DisposableStore();
 		const snapshotWith = (tools: IActiveClientSnapshot['tools']) => ({ discoveredAgents: [], additionalRootInstructions: [], tools, plugins: [], mcpServers: {} });
 		const searchSnapshot = snapshotWith([{ name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, description: 'Search tools', inputSchema: { type: 'object' as const, properties: {} } }]);
@@ -5235,21 +5268,16 @@ suite('CopilotSessionLauncher resume config', () => {
 
 		assert.deepStrictEqual(
 			[
-				// toolSearch turned off in Chat Customizations → disabled even on a supported model
+				// toolSearch turned off in Chat Customizations → disabled
 				await toolSearchOf({}, { id: 'claude-opus-4.8' }, snapshotWith([])),
-				// unsupported model → disabled even with toolSearch forwarded
+				// the runtime decides per request for the serving model, so a model the host does not know still
+				// enables it: `enabled: false` would also disable it for subagents on models that support it
 				await toolSearchOf({}, { id: 'preview-model-x' }),
-				// supported future Claude and GPT-6 families enable tool search directly
-				await toolSearchOf({}, { id: 'claude-opus-5.5' }),
+				await toolSearchOf({}, { id: 'gemini-4-hydrogen' }),
 				await toolSearchOf({}, { id: 'gpt-6-luna' }),
-				await toolSearchOf({}, { id: 'hydrafusion' }),
-				// a family alias makes an unsupported preview model tool-search-capable
-				await toolSearchOf({ modelCapabilityOverrides: { 'preview-model-x': { family: 'claude-opus-4.8' } } }, { id: 'preview-model-x' }),
 			],
 			[
 				{ enabled: false },
-				{ enabled: false },
-				{ enabled: true, deferThreshold: 1 },
 				{ enabled: true, deferThreshold: 1 },
 				{ enabled: true, deferThreshold: 1 },
 				{ enabled: true, deferThreshold: 1 },

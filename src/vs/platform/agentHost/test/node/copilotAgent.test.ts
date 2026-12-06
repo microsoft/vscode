@@ -93,6 +93,7 @@ import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri
 import { buildDefaultChatUri, buildChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputResponseKind, buildSubagentChatUri, buildSubagentSessionUri, CustomizationLoadStatus, MessageKind, readSessionEhcliAdoptable, readSessionWorkspaceless, ResponsePartKind, ToolCallCancellationReason, ToolCallStatus, ToolResultContentType, TurnState, customizationId, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_EHCLI_LAST_TURN_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, type ClientPluginCustomization, type Customization, type PluginCustomization, type ToolCallResult, type Turn, RuleCustomization } from '../../common/state/sessionState.js';
 import { ChatInteractivity, ChatOriginKind, CustomizationEnablementKind, CustomizationType, McpServerStatus, SessionStatus, ToolCallContributorKind, type AgentSelection, type McpServerCustomization, type ModelSelection, type ProtectedResourceMetadata, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { readChatInputState } from '../../common/meta/agentHostChatInputState.js';
+import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import { ActionType, AuthRequiredReason, type ChatAction, type SessionAction } from '../../common/state/sessionActions.js';
 
 import { AgentConfigurationService, IAgentConfigurationService } from '../../node/agentConfigurationService.js';
@@ -25078,7 +25079,7 @@ suite('CopilotAgent', () => {
 				}, reportPrewarmSkipped: reason => prewarm.push(`skipped:${reason}`)
 			};
 			return {
-				agent, client, chat, context, sendContext, sdkSessions, launchConfigs, materialized, resolvedWorkingDirectory: result.resolvedWorkingDirectory, warmSteps,
+				agent, client, chat, context, sendContext, sdkSessions, launchConfigs, materialized, resolvedWorkingDirectory: result.resolvedWorkingDirectory, warmSteps, sessionDataService,
 				/** What each send that used a warm launch reported about it, without the time it became ready. */
 				claims: () => claims.map(({ launchCount, warmUpComplete }) => ({ launchCount, warmUpComplete })),
 				sdkSessionId: () => chatBackings(agent).get(chat.toString())?.sdkSessionId,
@@ -25099,12 +25100,12 @@ suite('CopilotAgent', () => {
 				`    guidance: ${guidance}`,
 				'',
 			].join('\n');
-			async function createRoutedAgent(name: string, modelListGate?: Promise<void>, models?: readonly { readonly id: string; readonly name: string }[]) {
+			async function createRoutedAgent(name: string, modelListGate?: Promise<void>, models?: readonly { readonly id: string; readonly name: string }[], options?: { readonly model?: ModelSelection; readonly onSdkSession?: (sdkSession: MockCopilotSession) => void }) {
 				const fileService = createInMemoryFileService(disposables, Schemas.file);
 				const routers = joinPath(userHome, '.agents', 'model-routers');
 				await fileService.writeFile(joinPath(routers, 'team.model-router.yaml'), VSBuffer.fromString(routerFile('Plan first.')));
 				await fileService.writeFile(joinPath(routers, 'solo.model-router.yaml'), VSBuffer.fromString(routerFile('Review first.')));
-				const h = await createWarmableAgent(name, undefined, { model: { id: 'claude-sonnet' }, rootConfig: { [ModelRouterEnabledConfigKey]: true }, userHome, fileService, modelListGate, models });
+				const h = await createWarmableAgent(name, undefined, { model: options?.model ?? { id: 'claude-sonnet' }, rootConfig: { [ModelRouterEnabledConfigKey]: true }, userHome, fileService, modelListGate, models, onSdkSession: options?.onSdkSession });
 				afterTest(() => disposeAgent(h.agent));
 				// A chat that has started work is relaunched by resuming its session.
 				const resumeConfigs: Parameters<ITestCopilotClient['resumeSession']>[1][] = [];
@@ -25123,6 +25124,9 @@ suite('CopilotAgent', () => {
 					const resolution = router
 						? await h.agent.resolveTurnModel(h.chat, { turnId, selection: { id: `model-router:${router}` }, text: 'build it', previousTurns }, h.context, CancellationToken.None)
 						: undefined;
+					if (resolution?.selection) {
+						await h.agent.chats.changeModel(h.chat, resolution.selection, h.context);
+					}
 					await h.agent.chats.sendMessage(h.chat, 'build it', [workingDirectory], undefined, turnId, undefined, h.sendContext);
 					const note = reachesAgent ? /<model_router_guidance>[^]*<\/model_router_guidance>/.exec(chatEntriesBySdkId(h.agent).get(h.sdkSessionId()!)!.chatSession.handleUserPromptSubmitted()?.additionalContext ?? '')?.[0] : undefined;
 					if (reachesAgent) {
@@ -25260,6 +25264,83 @@ suite('CopilotAgent', () => {
 				});
 			});
 
+			test('a turn that picks from a router a client registered keeps that pick when the client replaces the router meanwhile, and the next turn picks from the new one', async () => {
+				const decision = new DeferredPromise<void>();
+				// The chat is on the model the replaced router names, so that only the pick puts it on another.
+				const h = await createRoutedAgent('router-registered-replaced', undefined, [{ id: 'claude-sonnet', name: 'Claude Sonnet' }, { id: 'gpt-5', name: 'GPT-5' }], { model: { id: 'gpt-5' } });
+				h.client.decisionsGate = decision.p;
+				await h.agent.chats.warmChat!(h.chat, h.context);
+				// Two routes, so that routing a turn waits for a decision.
+				const content = `${routerFile('Plan on the laptop.')}  - name: review\n    model: gpt-5\n    when: Reviewing.\n`;
+				const source = { id: 'laptop/team', format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'team.model-router.yaml', content } };
+				const modelId = modelRouterFileModelId({ name: 'team', modelSourceId: source.id });
+				const route = (turnId: string) => h.agent.resolveTurnModel(h.chat, { turnId, selection: { id: modelId }, text: 'build it', previousTurns: [] }, h.context, CancellationToken.None);
+				h.agent.setModelSources([source]);
+				const picking = h.send('turn-1', modelId.slice('model-router:'.length));
+				await h.client.waitForCalls(() => h.client.decisionRequests.length > 0);
+				// The user saved the router with one route, on another model and with other guidance, while the turn is being routed.
+				const replaced = routerFile('Review on the laptop.').replace('claude-sonnet', 'gpt-5');
+				h.agent.setModelSources([{ ...source, definition: { fileName: 'team.model-router.yaml', content: replaced } }]);
+				decision.complete();
+				const picked = await picking;
+				const next = await route('turn-2');
+				assert.deepStrictEqual({
+					told: picked.told, launchedOn: h.launchConfigs.map(config => config?.model),
+					next: { model: next.selection?.id, route: next.routed?.routeName },
+				}, {
+					// The first turn runs as the router said when it was read: its first route's guidance, on that route's model.
+					told: 'Plan on the laptop.', launchedOn: ['gpt-5', 'claude-sonnet'],
+					next: { model: 'gpt-5', route: 'feature' },
+				});
+			});
+
+			test('a turn the host sends on a router a client registered runs on the model the router picks and not on the chat\'s', async () => {
+				// The chat is on a model that is not one of the router's.
+				const sent = new DeferredPromise<void>();
+				const h = await createRoutedAgent('router-full-send', undefined, [{ id: 'claude-sonnet', name: 'Claude Sonnet' }, { id: 'gpt-5', name: 'GPT-5' }], {
+					onSdkSession: sdkSession => {
+						sdkSession.send = async () => {
+							sent.complete();
+							return '';
+						};
+					},
+				});
+				// The host keeps each session's data in files.
+				disposables.add(h.fileService.registerProvider('test', disposables.add(new InMemoryFileSystemProvider())));
+				const host = disposables.add(createTestAgentService(new NullLogService(), h.fileService, h.sessionDataService, TEST_PRODUCT_SERVICE, new TestAgentHostGitService()));
+				registerTestAgentProvider(host, h.agent);
+				const state = getTestAgentStateManager(host);
+				const session = await host.createSession({ legacyChatUris: false, provider: h.agent.id, model: { id: 'gpt-5' }, workingDirectories: [workingDirectory] });
+				const chat = state.getSessionState(session.toString())!.defaultChat!;
+				const modelSourceId = 'vscode.model-router/copilotcli/team';
+				host.dispatchModelSourceAction({
+					type: ActionType.RootModelSourceRegisterRequested, modelSourceId, provider: h.agent.id, displayName: 'team',
+					registration: { format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'team.model-router.yaml', content: routerFile('Plan on the laptop.') } },
+				}, 'client-1', 1);
+				const modelId = modelRouterFileModelId({ name: 'team', modelSourceId });
+				// A client picks the router from the agent's models.
+				const listed = () => state.rootState.agents.some(agent => agent.models.some(model => model.id === modelId));
+				if (!listed()) {
+					await Event.toPromise(Event.filter(state.onDidEmitEnvelope, listed));
+				}
+
+				host.dispatchAction(chat, {
+					type: ActionType.ChatTurnStarted, turnId: 'turn-1', startedAt: '2025-01-01T00:00:00.000Z',
+					message: { text: 'build it', origin: { kind: MessageKind.User }, model: { id: modelId } },
+				}, 'client-1', 2);
+				await sent.p;
+
+				const routed = readUsageInfoMeta(state.getChatState(chat)?.activeTurn?.usage).modelRouted;
+				assert.deepStrictEqual({
+					launchedOn: h.launchConfigs.map(config => config?.model),
+					routed: routed && { router: routed.routerLabel, model: routed.chosenModel, route: routed.routeName },
+				}, {
+					// The chat's own model never started a session.
+					launchedOn: ['claude-sonnet'],
+					routed: { router: 'team', model: 'claude-sonnet', route: 'feature' },
+				});
+			});
+
 			test('a router a client registered that is gone fails a turn before the models are listed, and one that leaves meanwhile fails it afterwards', async () => {
 				const modelsListed = new DeferredPromise<void>();
 				const h = await createRoutedAgent('router-registered-leaves', modelsListed.p);
@@ -25283,12 +25364,13 @@ suite('CopilotAgent', () => {
 				const source = { id: 'laptop/team', format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'team.model-router.yaml', content: routerFile('Plan on the laptop.') } };
 				h.agent.setModelSources([source]);
 				// A client's own credential, whose models are listed for it. This turn is not cancelled; the listing it waits for is.
-				const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'caller-token', expiresAt: undefined, revision: 1 }) };
-				const route = (turnId: string, id: string) => {
-					h.client.modelListErrors.push(new CancellationError());
-					return h.agent.resolveTurnModel(h.chat, { turnId, selection: { id }, text: 'build it', previousTurns: [] }, { ...h.context, credentials }, CancellationToken.None)
-						.then(() => 'routed', (error: Error) => getErrorCode(error) ?? (isCancellationError(error) ? 'cancelled' : 'failed'));
-				};
+				const callerToken = 'caller-token';
+				const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: callerToken, expiresAt: undefined, revision: 1 }) };
+				const modelList = stub(h.client.rpc.models, 'list').callThrough();
+				disposables.add(toDisposable(() => modelList.restore()));
+				modelList.withArgs({ gitHubToken: callerToken }).rejects(new CancellationError());
+				const route = (turnId: string, id: string) => h.agent.resolveTurnModel(h.chat, { turnId, selection: { id }, text: 'build it', previousTurns: [] }, { ...h.context, credentials }, CancellationToken.None)
+					.then(() => 'routed', (error: Error) => getErrorCode(error) ?? (isCancellationError(error) ? 'cancelled' : 'failed'));
 				assert.deepStrictEqual({
 					registered: await route('turn-1', modelRouterFileModelId({ name: 'team', modelSourceId: source.id })),
 					host: await route('turn-2', 'model-router:team'),

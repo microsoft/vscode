@@ -106,7 +106,7 @@ suite('ChangesRepositoryPicker', () => {
 		}();
 		const scope: IChangesSessionScope = { session: constObservable(new class extends mock<ISession>() { }()), chat: constObservable(undefined), changes, isMainWindow: false };
 		const action = new MenuItemAction({ id: 'test.repositoryPicker', title: 'Repository', icon: Codicon.repo }, undefined, undefined, undefined, undefined, contextKeyService, new class extends mock<ICommandService>() { }());
-		const item = disposables.add(instantiationService.createInstance(ChangesRepositoryPickerActionItem, action, scope));
+		const item = disposables.add(instantiationService.createInstance(ChangesRepositoryPickerActionItem, action, scope, false));
 		item.render(document.createElement('div'));
 		const show = () => {
 			item.show();

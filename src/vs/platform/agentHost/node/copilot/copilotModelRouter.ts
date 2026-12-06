@@ -13,7 +13,8 @@ import { modelContextSizes, modelContextSizeTokens, modelDefaultContextSize, mod
 import { describeModelRouterModel, describeModelRouterSituation, modelRouterSituationFor, type IModelRouterSituation } from '../../common/modelRouterSituation.js';
 import { isReasoningEffortLevel, ReasoningEffortConfigKey, reasoningEffortLevels } from '../../common/reasoningEffort.js';
 import { ResponsePartKind, ToolCallStatus, type IModelRoutedInfo, type ModelSelection, type Turn } from '../../common/state/sessionState.js';
-import { firstModelRouterError, type IModelRouterFile } from './copilotModelRouterCatalog.js';
+import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
+import { firstModelRouterError } from './copilotModelRouterCatalog.js';
 import { describeModelRouterDecision } from './copilotModelRouterDecision.js';
 
 // ---- The decision picker -------------------------------------------------------

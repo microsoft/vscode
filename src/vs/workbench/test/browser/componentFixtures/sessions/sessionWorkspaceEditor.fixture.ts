@@ -121,7 +121,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'openColors', '#ff8800'),
 	}),
-	// The name cleared: its error under the field, which says that the workspace keeps its saved name
+	// The name cleared: no error, and Save disabled, as Create is for a new workspace without a name
 	EditEmptyName: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'clearName'),
@@ -272,7 +272,7 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 	const input = disposableStore.add(new SessionWorkspaceEditorInput(target, extUri));
 	titleLabel.textContent = input.getName();
 	if (interaction === 'newReady') {
-		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .monaco-button')?.click();
+		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')?.click();
 		await new Promise(resolve => setTimeout(resolve, 0));
 		await widget.flush();
 	} else if (interaction === 'clearName') {

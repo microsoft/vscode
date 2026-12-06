@@ -48,7 +48,6 @@ export type AgentSessionTarget = AgentSessionProviders | (string & {});
 
 export function isBuiltInAgentSessionProvider(provider: AgentSessionTarget): boolean {
 	return provider === AgentSessionProviders.Local ||
-		provider === AgentSessionProviders.Background ||
 		provider === AgentSessionProviders.Cloud;
 }
 

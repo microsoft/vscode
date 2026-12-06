@@ -28,14 +28,15 @@ import { AgentHostClientProxyCapabilityMetaKey } from '../../common/meta/agentHo
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, LookupClientProxyKerberosAuthorizationExtensionMethod, ResolveClientProxyExtensionMethod, type IAgentHostClientProxyProvider } from '../../common/clientProxyProtocol.js';
 import { ClientForwardingDataNotification, ClientGitConfigExtensionMethod, ClientGitCredentialExtensionMethod, ClientGpgKeysExtensionMethod, DescribeClientForwardingExtensionMethod, OpenClientForwardingExtensionMethod, type IAgentHostClientForwardingProvider } from '../../common/clientForwardingProtocol.js';
 import { AgentHostClientForwardingCapabilityMetaKey } from '../../common/meta/agentHostClientForwardingMeta.js';
+import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../../common/meta/agentHostClientRecentFoldersMeta.js';
 import { WebPubSubRelayTransport, type IWebSocketLike } from '../../browser/webPubSubRelayTransport.js';
-import { AgentHostSessionMoveUnsupportedError, DevContainerConnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerRelayMessageNotification, DevContainerRelaySendExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, getAgentHostExtensionInitializeResultMeta, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, type IAgentHostMcpAuthenticationRequest, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, GitHubEnvironmentChangedNotification } from '../../common/agentHostExtensionProtocol.js';
+import { AgentHostSessionMoveUnsupportedError, DevContainerConnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerRelayMessageNotification, DevContainerRelaySendExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, getAgentHostExtensionInitializeResultMeta, ListClientRecentFoldersExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, type IAgentHostMcpAuthenticationRequest, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, GitHubEnvironmentChangedNotification } from '../../common/agentHostExtensionProtocol.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { McpAuthRequiredReason } from '../../common/state/protocol/channels-session/state.js';
 import { AgentPolicyError, AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
 import { readAgentSandboxCertificate, withAgentSandboxCertificate, type IAgentSandboxCertificateStatus } from '../../common/meta/agentSandboxCertificate.js';
 import { getAgentHostArtifactIntegrationsCapability } from '../../common/meta/agentHostArtifactIntegrationMeta.js';
-import { AGENT_HOST_SCHEME, agentHostAuthority, createEditorRemoteAgentHostResourceUriMapper, LOCAL_AGENT_HOST_AUTHORITY, registerLocalAgentHostWindowScheme, toAgentHostUri } from '../../common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, agentHostAuthority, createAgentHostResourceUriMapper, createEditorRemoteAgentHostResourceUriMapper, LOCAL_AGENT_HOST_AUTHORITY, registerLocalAgentHostWindowScheme, toAgentHostUri } from '../../common/agentHostUri.js';
 import { AgentHostFileSystemProvider } from '../../common/agentHostFileSystemProvider.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from '../../common/agentHostChatProviders.js';
 import { agentHostStateReceiveLimits } from '../../common/agentHostChannel.js';
@@ -1886,6 +1887,7 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual((initialize.params as { _meta?: Record<string, unknown> })._meta, {
 			[AgentHostSessionUrisCapabilityMetaKey]: true,
 			[AgentHostChatUrisCapabilityMetaKey]: true,
+			[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 			'vscode.clientConnectionKind': AgentHostClientConnectionKind.RemoteExtensionHost,
 			'vscode.telemetryLevel': 'all',
 			'vscode.clientMachineId': 'client-machine-id',
@@ -1906,6 +1908,7 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual((noTelemetryInitialize.params as { _meta?: Record<string, unknown> })._meta, {
 			[AgentHostSessionUrisCapabilityMetaKey]: true,
 			[AgentHostChatUrisCapabilityMetaKey]: true,
+			[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 			'vscode.telemetryLevel': 'off',
 		});
 		noTelemetryTransport.fireMessage({
@@ -2267,6 +2270,17 @@ suite('AgentHostProtocolClient', () => {
 				return { client, transport };
 			}
 
+			test(`lists the registered recent folders once each in host space, without folders elsewhere (${kind.name})`, async () => {
+				const { client, transport } = createMappedClient();
+				const folder = URI.file('/work/vscode');
+				const other = URI.file('/work/other');
+				disposables.add(client.registerRecentFoldersProvider(() => [kind.toClient(folder), URI.parse('https://github.com/microsoft/vscode')]));
+				disposables.add(client.registerRecentFoldersProvider(() => [kind.toClient(other), kind.toClient(folder)]));
+				transport.fireExtensionRequest(81, ListClientRecentFoldersExtensionMethod, {});
+				await flushMicrotasks();
+				assert.deepStrictEqual(transport.sentMessages.at(-1), { jsonrpc: '2.0', id: 81, result: { folders: [folder.toString(), other.toString()] } });
+			});
+
 			test(`createSession maps working directories but retains client customization URIs and implicit grants (${kind.name})`, async () => {
 				const granted = new Set<string>();
 				const reads: string[] = [];
@@ -2348,6 +2362,29 @@ suite('AgentHostProtocolClient', () => {
 				]);
 			});
 		}
+
+		test('lists the client\'s own files as recent folders only for a local host', async () => {
+			const own = URI.file('/client/vscode');
+			const listed: Record<string, unknown> = {};
+			for (const [name, resourceUris] of [
+				['local', createAgentHostResourceUriMapper(LOCAL_AGENT_HOST_AUTHORITY)],
+				['remote agent host', createAgentHostResourceUriMapper('remote-test')],
+				['editor remote', createEditorRemoteAgentHostResourceUriMapper('ssh-remote+test', 'editor-remote-test')],
+			] as const) {
+				const transport = disposables.add(new TestProtocolTransport());
+				const trust = createWorkspaceTrustServices();
+				const client = disposables.add(new AgentHostProtocolClient('vscode-remote://ssh-remote+test', transport, { resourceUris }, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request));
+				disposables.add(client.registerRecentFoldersProvider(() => [own]));
+				transport.fireExtensionRequest(81, ListClientRecentFoldersExtensionMethod, {});
+				await flushMicrotasks();
+				listed[name] = transport.sentMessages.at(-1);
+			}
+			assert.deepStrictEqual(listed, {
+				'local': { jsonrpc: '2.0', id: 81, result: { folders: [own.toString()] } },
+				'remote agent host': { jsonrpc: '2.0', id: 81, result: { folders: [] } },
+				'editor remote': { jsonrpc: '2.0', id: 81, result: { folders: [] } },
+			});
+		});
 	});
 
 	for (const identity of [LOCAL_AGENT_HOST_RESOURCE_IDENTITY, 'test.example:1234'] as const) {
@@ -3901,6 +3938,7 @@ suite('AgentHostProtocolClient', () => {
 			_meta: {
 				[AgentHostSessionUrisCapabilityMetaKey]: true,
 				[AgentHostChatUrisCapabilityMetaKey]: true,
+				[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 				'vscode.clientConnectionKind': 'dev_tunnel',
 				'vscode.telemetryLevel': 'all',
 				'vscode.clientMachineId': 'client-machine-id',
@@ -3958,6 +3996,7 @@ suite('AgentHostProtocolClient', () => {
 			'vscode.telemetryLevel': 'off',
 			[AgentHostSessionUrisCapabilityMetaKey]: true,
 			[AgentHostChatUrisCapabilityMetaKey]: true,
+			[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 		});
 		transport.fireMessage({
 			jsonrpc: '2.0',
@@ -9606,7 +9645,7 @@ suite('AgentHostProtocolClient', () => {
 				clientId: client.clientId,
 				lastSeenServerSeq: 5,
 				subscriptions: [ROOT_STATE_URI],
-				_meta: { 'vscode.telemetryLevel': 'off', [AgentHostSessionUrisCapabilityMetaKey]: true, [AgentHostChatUrisCapabilityMetaKey]: true },
+				_meta: { 'vscode.telemetryLevel': 'off', [AgentHostSessionUrisCapabilityMetaKey]: true, [AgentHostChatUrisCapabilityMetaKey]: true, [AgentHostClientRecentFoldersCapabilityMetaKey]: true },
 			});
 			transport.fireMessage({
 				jsonrpc: '2.0', id: request.id,
@@ -9801,6 +9840,7 @@ suite('AgentHostProtocolClient', () => {
 			assert.deepStrictEqual((reconnect.params as { _meta?: Record<string, unknown> })._meta, {
 				[AgentHostSessionUrisCapabilityMetaKey]: true,
 				[AgentHostChatUrisCapabilityMetaKey]: true,
+				[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 				'vscode.telemetryLevel': 'all',
 				'vscode.clientMachineId': 'client-machine-id',
 				'vscode.clientDevDeviceId': 'client-dev-device-id',
@@ -9822,6 +9862,7 @@ suite('AgentHostProtocolClient', () => {
 				meta: {
 					[AgentHostSessionUrisCapabilityMetaKey]: true,
 					[AgentHostChatUrisCapabilityMetaKey]: true,
+					[AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 					'vscode.telemetryLevel': 'all',
 					'vscode.clientMachineId': 'client-machine-id',
 					'vscode.clientDevDeviceId': 'client-dev-device-id',

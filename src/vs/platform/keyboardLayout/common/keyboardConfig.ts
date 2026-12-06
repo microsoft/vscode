@@ -57,7 +57,7 @@ const keyboardConfiguration: IConfigurationNode = {
 			experiment: {
 				mode: 'startup'
 			},
-			markdownDescription: nls.localize('waylandKeymap', "Controls whether the keyboard layout is read from the Wayland compositor, when one is available, instead of from the X server. Changes take effect after a restart."),
+			markdownDescription: nls.localize('waylandKeymap', "Controls whether the keyboard layout is read from the Wayland compositor, when one is available, instead of from the X server. When the keymap has several layouts, the active one is told from the keys you press. Changes take effect after a restart."),
 			included: OS === OperatingSystem.Linux
 		}
 	}

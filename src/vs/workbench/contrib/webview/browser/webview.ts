@@ -108,6 +108,12 @@ export interface WebviewOptions {
 
 	readonly tryRestoreScrollPosition?: boolean;
 	readonly retainContextWhenHidden?: boolean;
+	/**
+	 * Intended for use with `retainContextWhenHidden`. When `true`, indicates that the host can
+	 * restore the webview's state on restart, so retaining context should not block unattended
+	 * restarts.
+	 */
+	readonly canRestoreOnRestart?: boolean;
 	/** Enable the Fullscreen API for host-owned content. Defaults to false. */
 	readonly allowFullscreen?: boolean;
 	transformCssVariables?(styles: WebviewStyles): WebviewStyles;
