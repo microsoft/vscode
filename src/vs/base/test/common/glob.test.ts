@@ -1283,6 +1283,58 @@ suite('Glob', () => {
 			longLiteralSelf: true,
 			longLiteralOther: false,
 		});
+
+		// Cache keys for ignoreCase must not collide between ASCII 'k' and Kelvin sign '\u212A'
+		glob.parse('/k/cache-probe.go', { ignoreCase: true });
+		assert.deepStrictEqual({
+			kelvinAfterCachedK: glob.match('/\u212A/cache-probe.go', '/k/cache-probe.go', { ignoreCase: true }),
+			kelvinSelf: glob.match('/\u212A/cache-probe.go', '/\u212A/cache-probe.go', { ignoreCase: true }),
+		}, {
+			kelvinAfterCachedK: false,
+			kelvinSelf: true,
+		});
+	});
+
+	test('literal brace groups match large path lists without regex limits', () => {
+		const manyPaths = Array.from({ length: 200 }, (_, i) => `src/vs/workbench/contrib/chat/browser/tools/usagesFile${i}.ts`);
+		const largeBracePattern = `{${manyPaths.join(',')}}`;
+		const parsedLarge = glob.parse({ [largeBracePattern]: true });
+
+		assert.deepStrictEqual({
+			exceedsRegexCap: largeBracePattern.length > 8192,
+			firstMatch: !!parsedLarge(manyPaths[0]),
+			lastMatch: !!parsedLarge(manyPaths[manyPaths.length - 1]),
+			backslashMatch: !!parsedLarge(manyPaths[42].replace(/\//g, '\\')),
+			miss: !!parsedLarge('src/vs/workbench/contrib/chat/browser/tools/other.ts'),
+			emptyBraceMatchesEmpty: glob.match('{}', ''),
+			emptyBraceMissesChar: glob.match('{}', 'a'),
+			trailingCommaDropsEmpty: glob.match('{a,}', ''),
+			leadingCommaMatchesEmpty: glob.match('{,a}', ''),
+			trailingSlashNormalized: glob.match('{a/b/,c/d}', 'a\\b'),
+			backslashExact: glob.match('{a\\b,c/d}', 'a\\b'),
+			backslashNoSlash: glob.match('{a\\b,c/d}', 'a/b'),
+			ignoreCaseSigma: glob.match('{Σ/file.go,\u212A/file.go}', 'ς\\file.go', { ignoreCase: true }),
+			ignoreCaseKelvin: glob.match('{Σ/file.go,\u212A/file.go}', 'k/file.go', { ignoreCase: true }),
+			ignoreCaseBackslashSigma: glob.match('{Σ\\file.go,\u212A/file.go}', 'ς\\file.go', { ignoreCase: true }),
+			ignoreCaseBackslashNoSlash: glob.match('{Σ\\file.go,\u212A/file.go}', 'ς/file.go', { ignoreCase: true }),
+		}, {
+			exceedsRegexCap: true,
+			firstMatch: true,
+			lastMatch: true,
+			backslashMatch: true,
+			miss: false,
+			emptyBraceMatchesEmpty: true,
+			emptyBraceMissesChar: false,
+			trailingCommaDropsEmpty: false,
+			leadingCommaMatchesEmpty: true,
+			trailingSlashNormalized: true,
+			backslashExact: true,
+			backslashNoSlash: false,
+			ignoreCaseSigma: true,
+			ignoreCaseKelvin: false,
+			ignoreCaseBackslashSigma: true,
+			ignoreCaseBackslashNoSlash: false,
+		});
 	});
 
 	test('oversized wildcard patterns fail safe without throwing', () => {
@@ -1294,12 +1346,15 @@ suite('Glob', () => {
 		const expandedWildcard = 'a/'.repeat(1800) + '*.go';
 		const parsedExpanded = glob.parse(expandedWildcard);
 
-		// Brace expansion under MAX_REGEX_LENGTH (7,091 chars) pushing compiled regex over limit (>8,192 chars)
-		const longBraces = '{' + Array.from({ length: 600 }, (_, i) => `pkg${i}/file`).join(',') + '}';
-		const parsedBraces = glob.parse(longBraces);
+		// Wildcard brace expansion under MAX_REGEX_LENGTH (5,891 chars) pushing compiled regex over limit (>8,192 chars)
+		const longWildcardBraces = '{' + Array.from({ length: 500 }, (_, i) => `pkg${i}/*.go`).join(',') + '}';
+		const parsedBraces = glob.parse(longWildcardBraces);
 
 		// Relative pattern with oversized wildcard
 		const parsedRelative = glob.parse({ base: '/workspace', pattern: longWildcard });
+
+		// Untrimmed expression key padded past MAX_REGEX_LENGTH still matches
+		const paddedKey = ' '.repeat(9000) + 'src/*.js';
 
 		// Exclude exceptions with oversized wildcard segments (including after a leading globstar)
 		const oversizedException = glob.parseExcludeExpression({ '**/*': true, ['!' + 'a'.repeat(9000) + '*']: true });
@@ -1315,11 +1370,15 @@ suite('Glob', () => {
 			longMatches: parsedLong('a/'.repeat(5000) + 'main.go'),
 			expandedEmpty: glob.isEmptyPattern(parsedExpanded),
 			expandedMatches: parsedExpanded('a/'.repeat(1800) + 'main.go'),
-			bracesInputUnderLimit: longBraces.length <= 8192,
+			bracesInputUnderLimit: longWildcardBraces.length <= 8192,
 			bracesEmpty: glob.isEmptyPattern(parsedBraces),
-			bracesMatches: parsedBraces('pkg0/file'),
+			bracesMatches: parsedBraces('pkg0/main.go'),
 			relativeEmpty: glob.isEmptyPattern(parsedRelative),
 			relativeMatches: parsedRelative('/workspace/' + 'a/'.repeat(5000) + 'main.go'),
+			paddedExpressionMatches: glob.match({ [paddedKey]: true }, 'src/app.js'),
+			oversizedExceptionsList: oversizedException.exceptions,
+			globstarExceptionsList: oversizedAfterGlobstar.exceptions,
+			mixedExceptionsList: mixedExceptions.exceptions,
 			exceptionBeneath: oversizedException.couldExceptionMatchBeneath('a'),
 			globstarExceptionBeneath: oversizedAfterGlobstar.couldExceptionMatchBeneath('node_modules/react'),
 			expandedGlobstarExceptionBeneath: expandedAfterGlobstar.couldExceptionMatchBeneath('node_modules/react'),
@@ -1336,12 +1395,56 @@ suite('Glob', () => {
 			bracesMatches: false,
 			relativeEmpty: true,
 			relativeMatches: false,
+			paddedExpressionMatches: 'src/*.js',
+			oversizedExceptionsList: [],
+			globstarExceptionsList: [],
+			mixedExceptionsList: ['node_modules/@types'],
 			exceptionBeneath: false,
 			globstarExceptionBeneath: false,
 			expandedGlobstarExceptionBeneath: false,
 			mixedValidBeneath: true,
 			mixedUnrelatedBeneath: false,
 			validMatches: true,
+		});
+	});
+
+	test('accepted exclude exceptions preserve descendant coverage when subpath glob exceeds regex limit', () => {
+		const largeBraceException = '{' + Array.from({ length: 510 }, (_, i) => `group${String(i).padStart(3, '0')}/ok`).join(',') + '}';
+		const braceParsed = glob.parseExcludeExpression({ '**': true, [`!${largeBraceException}`]: true });
+
+		const boundaryException = 'src/' + 'a/'.repeat(1360) + 'pkg*';
+		const boundaryParsed = glob.parseExcludeExpression({ '**': true, [`!${boundaryException}`]: true });
+		const matchingDir = 'src/' + 'a/'.repeat(1360) + 'pkg1';
+		const siblingDir = 'src/' + 'a/'.repeat(1360) + 'other';
+
+		assert.deepStrictEqual({
+			braceDirectAccepted: !glob.isEmptyPattern(glob.parse(largeBraceException)),
+			braceSubpathOverLimit: glob.isEmptyPattern(glob.parse(`${largeBraceException}/**`)),
+			braceDirExcluded: !!braceParsed.matches('group000/ok'),
+			braceChildExcluded: !!braceParsed.matches('group000/ok/index.js'),
+			braceBackslashChildExcluded: !!braceParsed.matches('group000\\ok\\nested\\index.js'),
+			braceSiblingExcluded: !!braceParsed.matches('group000/other/index.js'),
+			braceGitSkipped: !!braceParsed.matches('group000/ok/.git/config'),
+			boundaryDirectAccepted: !glob.isEmptyPattern(glob.parse(boundaryException)),
+			boundarySubpathOverLimit: glob.isEmptyPattern(glob.parse(`${boundaryException}/**`)),
+			boundaryDirExcluded: !!boundaryParsed.matches(matchingDir),
+			boundaryChildExcluded: !!boundaryParsed.matches(`${matchingDir}/index.js`),
+			boundarySiblingExcluded: !!boundaryParsed.matches(`${siblingDir}/index.js`),
+			boundaryExceptions: boundaryParsed.exceptions,
+		}, {
+			braceDirectAccepted: true,
+			braceSubpathOverLimit: true,
+			braceDirExcluded: false,
+			braceChildExcluded: false,
+			braceBackslashChildExcluded: false,
+			braceSiblingExcluded: true,
+			braceGitSkipped: true,
+			boundaryDirectAccepted: true,
+			boundarySubpathOverLimit: true,
+			boundaryDirExcluded: false,
+			boundaryChildExcluded: false,
+			boundarySiblingExcluded: true,
+			boundaryExceptions: [boundaryException],
 		});
 	});
 
