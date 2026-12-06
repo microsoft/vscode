@@ -551,6 +551,27 @@ suite('pluginListWidget', () => {
 		});
 	});
 
+	test('updates Browse results without showing them as loading again when the installed plugins change', async () => {
+		const shown: string[] = [];
+		const widget = Object.assign(Object.create(PluginListWidget.prototype), {
+			configurationService: new TestConfigurationService({ [CustomizationMarketplaceConfiguration.MarketplaceEnabled]: false }),
+			searchQuery: '',
+			browseMode: true,
+			emptyText: { textContent: '' },
+			emptySubtext: { textContent: '' },
+			showEmptySurface: () => shown.push('loading'),
+			pluginMarketplaceService: { fetchMarketplacePlugins: async () => [] },
+			updateMarketplaceList: () => shown.push('results'),
+		});
+		const queryMarketplace = Reflect.get(PluginListWidget.prototype, 'queryMarketplace') as (this: object, options?: { readonly quiet?: boolean }) => Promise<void>;
+
+		await queryMarketplace.call(widget);
+		await queryMarketplace.call(widget, { quiet: true });
+		widget.marketplaceCts?.dispose();
+
+		assert.deepStrictEqual(shown, ['loading', 'results', 'results']);
+	});
+
 	test('keeps collapsed groups collapsed when the plugin list changes', () => {
 		const createItem = (name: string, workspace: boolean | null) => createHarnessItem(name, { enablement: { workspace } });
 

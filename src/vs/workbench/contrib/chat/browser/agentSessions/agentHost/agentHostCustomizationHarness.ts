@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
-import { CancellationError, getErrorMessage } from '../../../../../../base/common/errors.js';
+import { CancellationError, getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { structuralEquals } from '../../../../../../base/common/equals.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -22,7 +22,7 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
-import { readPluginContents } from '../../../common/plugins/pluginContentsReader.js';
+import { readPluginHooksAndAutomations } from '../../../common/plugins/pluginContentsReader.js';
 import { AICustomizationScopes } from '../../../common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessOperations } from '../../../common/customizationHarness/customizationHarness.js';
 import { CustomizationHarnessBase } from '../../../common/customizationHarness/customizationHarnessBase.js';
@@ -312,10 +312,11 @@ class AgentHostPluginOperations extends Disposable implements ICustomizationPlug
 			return undefined;
 		}
 		try {
-			const { hooks, automations } = await readPluginContents(resource, this._fileService, await this._pathService.userHome(), this._logService);
-			return token.isCancellationRequested ? undefined : { hooks, automations };
+			return await readPluginHooksAndAutomations(resource, this._fileService, await this._pathService.userHome(), this._logService, token);
 		} catch (error) {
-			this._logService.trace(`[AgentHostCustomizationHarness] Could not read the hooks and automations of the plugin at '${resource.toString()}': ${getErrorMessage(error)}`);
+			if (!isCancellationError(error)) {
+				this._logService.trace(`[AgentHostCustomizationHarness] Could not read the hooks and automations of the plugin at '${resource.toString()}': ${getErrorMessage(error)}`);
+			}
 			return undefined;
 		}
 	}

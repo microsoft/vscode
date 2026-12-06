@@ -672,7 +672,8 @@ registerAction2(class extends Action2 {
 		const input = AICustomizationManagementEditorInput.getOrCreate();
 		const pane = await editorService.openEditor(input, { pinned: true });
 		if (pane instanceof AICustomizationManagementEditor) {
-			await pane.showPluginDetail(pluginUri, basename(pluginUri));
+			const pluginLabel = typeof context === 'object' && !URI.isUri(context) && typeof context.pluginLabel === 'string' ? context.pluginLabel : undefined;
+			await pane.showPluginDetail(pluginUri, pluginLabel ?? basename(pluginUri));
 		}
 	}
 });
