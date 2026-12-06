@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { AsyncIterableSource, DeferredPromise } from '../../../base/common/async.js';
+import { AsyncIterableEmitter, AsyncIterableProducer, DeferredPromise } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
@@ -48,6 +48,103 @@ class RequestCancellationTokenSource extends Disposable {
 	}
 }
 
+type ChatResponseChunk = IChatResponsePart | IChatResponsePart[];
+
+/** A single-reader RPC response. Failures take precedence over unread chunks. */
+class ChatResponseStream {
+
+	readonly result = new DeferredPromise<unknown>();
+
+	private readonly _onChange = new Emitter<void>();
+	private readonly _initialChunks: ChatResponseChunk[] = [];
+	private _writer: AsyncIterableEmitter<ChatResponseChunk> | undefined;
+	// Counts unread chunks in the producer. The inner next() dequeues synchronously.
+	private _queued = 0;
+	private readonly _iterator: AsyncIterator<ChatResponseChunk, void, void>;
+
+	readonly stream: AsyncIterable<ChatResponseChunk> = {
+		[Symbol.asyncIterator]: () => ({
+			next: () => this._next(),
+			return: async () => ({ done: true, value: undefined }),
+		}),
+	};
+
+	constructor() {
+		// The producer closes for either outcome. Stream readers get the original error
+		// from result, whose rejection is observed even when callers only read the stream.
+		const finished = this.result.p.then(() => undefined, () => undefined);
+		this._iterator = new AsyncIterableProducer<ChatResponseChunk>(writer => {
+			writer.emitMany(this._initialChunks);
+			this._queued = this._initialChunks.length;
+			this._initialChunks.length = 0;
+			if (!this.result.isSettled) {
+				this._writer = writer;
+				this._onChange.fire();
+			}
+			return finished;
+		})[Symbol.asyncIterator]();
+	}
+
+	emit(chunk: ChatResponseChunk): void {
+		if (this.result.isSettled) {
+			return;
+		}
+		if (this._writer) {
+			this._writer.emitOne(chunk);
+			this._queued++;
+			if (this._queued === 1) {
+				this._onChange.fire();
+			}
+		} else {
+			this._initialChunks.push(chunk);
+		}
+	}
+
+	complete(): void {
+		if (!this.result.isSettled) {
+			this.result.complete(undefined);
+			this._finish();
+		}
+	}
+
+	reject(error: unknown): void {
+		if (!this.result.isSettled) {
+			this._initialChunks.length = 0;
+			while (this._queued > 0) {
+				this._queued--;
+				void this._iterator.next(); // Each read removes an already queued value synchronously.
+			}
+			this.result.error(error);
+			this._finish();
+		}
+	}
+
+	private _finish(): void {
+		this._writer = undefined;
+		this._onChange.fire();
+		this._onChange.dispose();
+	}
+
+	private async _next(): Promise<IteratorResult<ChatResponseChunk, void>> {
+		// The constructor already queued the executor. Let it transfer staged chunks
+		// before a read can reach the producer, even if success was reported early.
+		if (this._initialChunks.length > 0) {
+			await Promise.resolve();
+		}
+		// Wait outside the producer so a failure can still preempt delivery after wakeup.
+		while (!this.result.isSettled && this._queued === 0) {
+			await Event.toPromise(this._onChange.event);
+		}
+		if (this.result.isRejected) {
+			await this.result.p;
+		}
+		if (this._queued > 0) {
+			this._queued--;
+		}
+		return this._iterator.next();
+	}
+}
+
 @extHostNamedCustomer(MainContext.MainThreadLanguageModels)
 export class MainThreadLanguageModels implements MainThreadLanguageModelsShape {
 
@@ -55,7 +152,7 @@ export class MainThreadLanguageModels implements MainThreadLanguageModelsShape {
 	private readonly _store = new DisposableStore();
 	private readonly _providerRegistrations = new DisposableMap<string>();
 	private readonly _lmProviderChange = new Emitter<{ vendor: string }>();
-	private readonly _pendingProgress = new Map<number, { defer: DeferredPromise<unknown>; stream: AsyncIterableSource<IChatResponsePart | IChatResponsePart[]> }>();
+	private readonly _pendingProgress = new Map<number, ChatResponseStream>();
 	private readonly _pendingCancelCTS = new DisposableMap<number, RequestCancellationTokenSource>();
 	private readonly _ignoredFileProviderRegistrations = new DisposableMap<number>();
 
@@ -117,17 +214,10 @@ export class MainThreadLanguageModels implements MainThreadLanguageModelsShape {
 				},
 				sendChatRequest: async (modelId, messages, from, options, token) => {
 					const requestId = (Math.random() * 1e6) | 0;
-					const defer = new DeferredPromise<unknown>();
-					// `result` mirrors the stream's terminal status and is rejected together with the
-					// stream on error (see `$reportResponseDone`). Consumers that read the stream let the
-					// for-await throw and never reach `await response.result`, leaving its rejection (e.g.
-					// an expected `ChatQuotaExceeded`) unobserved. Attach a no-op handler so it cannot
-					// surface as an unhandled rejection; real awaiters of `result` still see the error.
-					defer.p.catch(() => { });
-					const stream = new AsyncIterableSource<IChatResponsePart | IChatResponsePart[]>();
+					const request = new ChatResponseStream();
 
 					try {
-						this._pendingProgress.set(requestId, { defer, stream });
+						this._pendingProgress.set(requestId, request);
 
 						const cts = new RequestCancellationTokenSource(token, () => {
 							this._proxy.$cancelLanguageModelChatRequest(requestId);
@@ -144,24 +234,20 @@ export class MainThreadLanguageModels implements MainThreadLanguageModelsShape {
 						if (token.isCancellationRequested) {
 							this._pendingProgress.delete(requestId);
 							this._pendingCancelCTS.deleteAndDispose(requestId);
-							const err = new CancellationError();
-							stream.reject(err);
-							defer.error(err);
-							return {
-								result: defer.p,
-								stream: stream.asyncIterable
-							} satisfies ILanguageModelChatResponse;
+							request.reject(new CancellationError());
+						} else {
+							await this._proxy.$startChatRequest(modelId, requestId, from, new SerializableObjectWithBuffers(messages), options, cts.token);
 						}
-						await this._proxy.$startChatRequest(modelId, requestId, from, new SerializableObjectWithBuffers(messages), options, cts.token);
 					} catch (err) {
 						this._pendingProgress.delete(requestId);
 						this._pendingCancelCTS.deleteAndDispose(requestId);
+						request.reject(err);
 						throw err;
 					}
 
 					return {
-						result: defer.p,
-						stream: stream.asyncIterable
+						result: request.result.p,
+						stream: request.stream
 					} satisfies ILanguageModelChatResponse;
 				},
 				provideTokenCount: (modelId, str, token) => {
@@ -183,7 +269,7 @@ export class MainThreadLanguageModels implements MainThreadLanguageModelsShape {
 		const data = this._pendingProgress.get(requestId);
 		this._logService.trace('[LM] report response PART', Boolean(data), requestId, chunk);
 		if (data) {
-			data.stream.emitOne(chunk.value);
+			data.emit(chunk.value);
 		}
 	}
 
@@ -195,11 +281,9 @@ export class MainThreadLanguageModels implements MainThreadLanguageModelsShape {
 			this._pendingCancelCTS.deleteAndDispose(requestId);
 			if (err) {
 				const error = LanguageModelError.tryDeserialize(err) ?? transformErrorFromSerialization(err);
-				data.stream.reject(error);
-				data.defer.error(error);
+				data.reject(error);
 			} else {
-				data.stream.resolve();
-				data.defer.complete(undefined);
+				data.complete();
 			}
 		}
 	}
