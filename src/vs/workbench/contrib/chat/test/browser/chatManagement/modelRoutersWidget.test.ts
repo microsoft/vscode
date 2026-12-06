@@ -270,6 +270,42 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
+	test('a field left empty says what is wrong with it, and a taken name is right again once the router taking it goes', () => {
+		const { container, button, type, unlistModel } = createWidget();
+		button('Add Router').click();
+		const invalid = () => [...container.querySelectorAll('.model-router-form [aria-invalid="true"]')].map(field => field.getAttribute('aria-label'));
+		const focus = (ariaLabel: string) => container.querySelector<HTMLElement>(`[aria-label="${ariaLabel}"]`)!.focus();
+		const opened = invalid();
+		focus('Router name');
+		focus('Router description');
+		focus('When to use route 1');
+		const left = invalid();
+		type('Router name', 'Daily Driver');
+		const taken = invalid();
+		unlistModel('daily');
+		assert.deepStrictEqual({ opened, left, taken, freed: invalid() }, {
+			opened: [],
+			left: ['Router name', 'Router description'],
+			taken: ['Router name', 'Router description'],
+			freed: ['Router description'],
+		});
+	});
+
+	test('Create stays off while the router is written, so it is written once', async () => {
+		const { fileService, button, type } = createWidget();
+		button('Add Router').click();
+		type('Router name', 'Work Day');
+		type('Router description', 'Opus for features, Haiku for the rest.');
+		type('When to use route 1', 'Building a feature.');
+		type('When to use route 2', 'Quick questions.');
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		button('Create').click();
+		type('Router description', 'Typed while the router is written.');
+		const canCreate = !button('Create').classList.contains('disabled');
+		await written;
+		assert.strictEqual(canCreate, false);
+	});
+
 	test('a route\'s model changes what its effort and context offer without drawing the route again', () => {
 		const { container, button } = createWidget();
 		button('Add Router').click();

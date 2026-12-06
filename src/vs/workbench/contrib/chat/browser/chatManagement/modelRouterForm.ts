@@ -91,6 +91,8 @@ export class ModelRouterForm extends Disposable {
 	private readonly initialRoutes: readonly IModelRouterFormRoute[];
 	/** What the form held when it opened, once it has been drawn. */
 	private initialInput: IModelRouterFormInput | undefined;
+	/** Whether the router is being written, which it can't be again until it is. */
+	private saving = false;
 
 	constructor(
 		parent: HTMLElement,
@@ -141,7 +143,10 @@ export class ModelRouterForm extends Disposable {
 		this.renderRoutes();
 		// The agent can list its models after the form opens, and change them while it is open.
 		this._register(viewModel.onDidChange(() => {
-			// A router that is added or removed changes which names are taken.
+			// A router that is added or removed changes which names are taken. An empty name is wrong whatever routers there are.
+			if (this.nameInput.value) {
+				this.nameInput.validate();
+			}
 			this.updateChanged();
 			const models = viewModel.getRoutableModels();
 			if (equals(models, this.models)) {
@@ -182,7 +187,7 @@ export class ModelRouterForm extends Disposable {
 	private updateChanged(): void {
 		if (this.initialInput !== undefined) {
 			this.changedContext.set(JSON.stringify(this.getInput()) !== JSON.stringify(this.initialInput));
-			this.saveButton.enabled = this.isValid();
+			this.saveButton.enabled = !this.saving && this.isValid();
 		}
 	}
 
@@ -218,10 +223,11 @@ export class ModelRouterForm extends Disposable {
 
 	/**
 	 * An input for text a file can write over several lines is `multiline`, and grows with what it holds.
-	 * `getProblem` says what is wrong with what it holds, which the input then shows as it is typed in.
+	 * `getProblem` says what is wrong with what it holds, which the input then shows as it is typed in, and once it is left
+	 * without being typed in, as an empty field is never typed in.
 	 */
 	private appendInput(parent: HTMLElement, placeholder: string, ariaLabel: string, store: DisposableStore = this._store, multiline = false, getProblem?: (value: string) => string | undefined): InputBox {
-		return store.add(new InputBox(parent, this.contextViewService, {
+		const input = store.add(new InputBox(parent, this.contextViewService, {
 			placeholder,
 			ariaLabel,
 			inputBoxStyles: formInputBoxStyles,
@@ -235,6 +241,10 @@ export class ModelRouterForm extends Disposable {
 				},
 			} : {}),
 		}));
+		if (getProblem) {
+			store.add(DOM.addDisposableListener(input.inputElement, DOM.EventType.BLUR, () => input.validate()));
+		}
+		return input;
 	}
 
 	private updateFileHint(): void {
@@ -389,9 +399,10 @@ export class ModelRouterForm extends Disposable {
 
 	private async save(): Promise<void> {
 		this.setError(undefined);
-		if (!this.isValid()) {
+		if (this.saving || !this.isValid()) {
 			return;
 		}
+		this.saving = true;
 		this.saveButton.enabled = false;
 		const input = this.getInput();
 		let file: URI;
@@ -406,6 +417,7 @@ export class ModelRouterForm extends Disposable {
 			this.setError(getErrorMessage(error));
 			return;
 		} finally {
+			this.saving = false;
 			this.saveButton.enabled = this.isValid();
 		}
 		this._onDidSave.fire(file);
