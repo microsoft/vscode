@@ -493,7 +493,10 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 	}
 
 	/** Reports the decision, so a suggestion it matches counts as accepted. */
-	private reportDecision(selected: string[], text: string | undefined): void {
+	private reportDecision(selected: string[], text: string | undefined, suggested = false): void {
+		if (suggested) {
+			this._answerClaim.value?.reportInteraction('accepted');
+		}
 		this._answerClaim.value?.submit(selected, text ?? '');
 		this._answerClaim.clear();
 	}
@@ -878,7 +881,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			// Only the textarea-only flow (no planUri) attaches a draft to the action click.
 			const ridesAlong = !this.review.planUri;
 			const textareaFeedback = ridesAlong ? this.getOverallFeedback() : undefined;
-			this.reportDecision([action.label], textareaFeedback);
+			this.reportDecision([action.label], textareaFeedback, this.isSuggestedAction(action.label, action === this.primaryAction ? 'Approve' : undefined));
 			this._options.onSubmit({
 				action: action.label,
 				...(action.id ? { actionId: action.id } : {}),
@@ -907,7 +910,8 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			}
 			const ridesAlong = !this.review.planUri;
 			const textareaFeedback = ridesAlong ? this.getOverallFeedback() : undefined;
-			this.reportDecision([localize('chat.planReview.reject', 'Reject')], textareaFeedback);
+			const reject = localize('chat.planReview.reject', 'Reject');
+			this.reportDecision([reject], textareaFeedback, this.isSuggestedAction(reject, 'Request changes'));
 			this._options.onSubmit({
 				rejected: true,
 				...(textareaFeedback ? { feedback: textareaFeedback, feedbackOverall: textareaFeedback } : {}),

@@ -1369,6 +1369,7 @@ suite('ChatPlanReviewPart', () => {
 			assert.deepStrictEqual(starred(), ['Implement Plan']);
 			getFooterButtons(widget).find(b => b.textContent?.trim() === 'Implement Plan')!.click();
 			assert.deepStrictEqual(lastSubmitResult, { action: 'Implement Plan', actionId: 'interactive', rejected: false });
+			assert.strictEqual(s.interactions.at(-1), 'accepted');
 		});
 
 		test('without a suggestion to approve, the agent\'s recommendation stays the primary action', () => {

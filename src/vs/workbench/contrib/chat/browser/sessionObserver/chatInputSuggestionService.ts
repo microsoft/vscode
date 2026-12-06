@@ -85,6 +85,11 @@ function answerWords(a: IChatInputSuggestion['answer']): string {
 	return a?.questions ? a.questions.map(q => q.freeform).filter(Boolean).join('\n') : a?.freeform ?? '';
 }
 
+function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: string): boolean {
+	const parts = [e.suggestion.answer, ...e.suggestion.answer?.questions ?? []];
+	return !!e.accepted || parts.some(q => q?.selectedOptions?.some(p => selected.some(s => s === p || s.startsWith(`${p} - `))) || (!!q?.freeform?.trim() && words.includes(q.freeform.trim())));
+}
+
 type AnswerKind = 'answer' | 'planDecision';
 
 /**
@@ -392,10 +397,11 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 					return;
 				}
 				const entry = entryForSurface();
+				const used = entry && answerUsesSuggestion(entry, selected, words) ? entry : undefined;
 				dispose();
 				this._onDidSubmitRequest.fire({
 					session, requestId: requestId ?? generateUuid(), text: [selected.join(', '), words].filter(Boolean).join(' — '), kind, host: this.hostFor(session),
-					...(entry ? { fromSuggestion: { id: entry.suggestion.id, owner: entry.owner, acceptedChars: entry.accepted?.chars ?? 0 } } : {}),
+					...(used ? { fromSuggestion: { id: used.suggestion.id, owner: used.owner, acceptedChars: used.accepted?.chars ?? 0 } } : {}),
 				});
 				if (entry && this.entries.get(session) === entry) {
 					this.entries.delete(session);

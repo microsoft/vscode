@@ -168,6 +168,10 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(states.map(s => [s.state, s.host]), [['shown', 'agentsWindow']]);
 		assert.deepStrictEqual(submissions.map(s => [s.kind, s.text, s.fromSuggestion?.id, s.fromSuggestion?.acceptedChars]), [['answer', 'vitest', 'a1', 0]]);
 		assert.strictEqual(service.getSuggestion(session), undefined);
+
+		service.setSuggestion('ext', session, { id: 'a2', answer: { questionId: 'q2', selectedOptions: ['vitest'], freeform: 'with coverage' } });
+		store.add(service.claimAnswerSurface(session, 'answer', 'q2')).submit(['mocha'], 'no coverage');
+		assert.strictEqual(submissions[1].fromSuggestion, undefined, 'an answer that takes nothing of the suggestion is the user\'s own');
 	});
 
 	test('answer surfaces: each question\'s answer box gets its own words, and a multi-question answer goes with its suggestion', async () => {
