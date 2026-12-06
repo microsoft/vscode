@@ -186,9 +186,10 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 	}
 });
 
-// Zoom with Ctrl or Cmd and the mouse wheel, which is also what pinching on a trackpad sends
+// Like the PDF viewer of Chrome, zoom with Ctrl and the mouse wheel, which is also what pinching on a
+// trackpad sends
 container.addEventListener('wheel', event => {
-	if (event.ctrlKey || event.metaKey) {
+	if (event.ctrlKey) {
 		event.preventDefault();
 		viewer.updateScale({ scaleFactor: Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100), origin: [event.clientX, event.clientY], drawingDelay: 400 });
 	}
