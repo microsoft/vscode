@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-97WXP4i2DCe9NvOvmdswZ6mW9H6FFmvxaldj0ljQcrs=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-710MCRBZi8sPDf/CIk/GvSCKPqjJsEgifY4K1iShhao=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -28,6 +28,17 @@
 			navigator.userAgent &&
 			navigator.userAgent.indexOf('Firefox') >= 0
 		);
+
+		const touchOnly = window.matchMedia('(hover: none) and (pointer: coarse)');
+
+		/**
+		 * Timestamp of the last keydown that requests a context menu (the
+		 * ContextMenu key or Shift+F10). A keyboard-invoked `contextmenu`
+		 * carries the same `pointerType` and `button` as a touch
+		 * selection-handle release, so the `contextmenu` handler below uses
+		 * this to tell them apart.
+		 */
+		let lastKeyboardContextMenuRequest = 0;
 
 		const searchParams = new URL(location.toString()).searchParams;
 		const ID = searchParams.get('id');
@@ -607,6 +618,14 @@
 		 * @param {KeyboardEvent} e
 		 */
 		const handleInnerKeydown = (e) => {
+			if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+				// Remember keyboard-invoked context menu requests. The
+				// `contextmenu` event they trigger looks identical to a touch
+				// selection-handle release, so the handler below checks this
+				// timestamp to keep the workbench menu for keyboard input.
+				lastKeyboardContextMenuRequest = Date.now();
+			}
+
 			// If the keypress would trigger a browser event, such as copy or paste,
 			// make sure we block the browser from dispatching it. Instead VS Code
 			// handles these events and will dispatch a copy/paste back to the webview
@@ -1267,8 +1286,38 @@
 					contentWindow.addEventListener('mousemove', handleMouseMove, true);
 					contentWindow.addEventListener('contextmenu', e => {
 						if (e.defaultPrevented) {
-							// Extension code has already handled this event
+							// Extension code has already handled this event.
+							// Forget a pending keyboard request too, so a touch
+							// handle release that follows is not mistaken for
+							// keyboard input.
+							lastKeyboardContextMenuRequest = 0;
 							return;
+						}
+
+						const isKeyboardContextMenu = Date.now() - lastKeyboardContextMenuRequest < 1000;
+						if (e.pointerType === 'touch' || (!isKeyboardContextMenu && touchOnly.matches && e.button !== 2)) {
+							// Keep the platform's native text-selection menu on touch devices.
+							// `pointerType === 'touch'` covers a long-press, and it wins over
+							// a recent keyboard request: a keyboard-invoked menu never reports
+							// touch input. The media query check also covers the second
+							// `contextmenu` Chrome for Android fires when a dragged selection
+							// handle is released: it reports `pointerType: 'mouse'` and
+							// `button: -1`, so the event itself carries no touch information.
+							// `button !== 2` keeps the workbench menu for a real right-click
+							// from a mouse attached to a touch device, and a recent
+							// ContextMenu-key / Shift+F10 keydown keeps it for
+							// keyboard-invoked menus, which look the same as a handle release.
+							// A genuine touch event also forgets a pending keyboard request:
+							// the request's own `contextmenu` arrives ~1ms after the keydown,
+							// so a touch gesture means it is stale, and leaving it set would
+							// misclassify the handle release that follows as keyboard input.
+							lastKeyboardContextMenuRequest = 0;
+							return;
+						}
+						if (isKeyboardContextMenu) {
+							// The keyboard request has been served; forget it so a touch
+							// gesture that follows is not mistaken for keyboard input.
+							lastKeyboardContextMenuRequest = 0;
 						}
 
 						e.preventDefault();
