@@ -3,18 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
+import { ChatConfiguration } from './constants.js';
 
-export type ChatCustomizationsLocation = 'auto' | 'sidebar' | 'sessionsHeader' | 'chatToolbar' | 'chatInput';
+export type ChatCustomizationsLocation = 'sidebar' | 'sessionsHeader' | 'chatToolbar' | 'chatInput';
 
-export const ChatCustomizationsLocationContext = new RawContextKey<Exclude<ChatCustomizationsLocation, 'auto'>>('chatCustomizationsLocation', 'chatToolbar');
-
-export function resolveChatCustomizationsLocation(location: ChatCustomizationsLocation, isSessionsWindow: boolean, separateNavigation: boolean): Exclude<ChatCustomizationsLocation, 'auto'> {
-	if (!isSessionsWindow) {
-		return location === 'chatInput' ? 'chatInput' : 'chatToolbar';
-	}
-	if (location === 'auto') {
-		return separateNavigation ? 'sessionsHeader' : 'sidebar';
-	}
-	return location;
-}
+export const ChatCustomizationsInChatInputContext = ContextKeyExpr.equals(`config.${ChatConfiguration.ChatCustomizationsShowInChatInput}`, true);

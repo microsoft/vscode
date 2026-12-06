@@ -10,10 +10,12 @@ import { isAbsolute } from '../../../base/common/path.js';
 import { OperatingSystem, OS } from '../../../base/common/platform.js';
 import { URI, uriToFsPath } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
+import { hasKey } from '../../../base/common/types.js';
 import type { IValidator } from '../../../base/common/validation.js';
 import { ILogService } from '../../log/common/log.js';
-import { DevContainerCloseConnectionNotification, DevContainerConnectExtensionMethod, devContainerConnectParamsValidator, devContainerConnectionParamsValidator, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerSandboxSupportNotification, DevContainerRelayCloseNotification, DevContainerRelayMessageNotification, devContainerRelayMessageValidator, DevContainerRelaySendExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, DevContainerUserStateNotification, devContainerWorkspaceParamsValidator, type IAgentHostExtensionNotificationMap } from '../common/agentHostExtensionProtocol.js';
-import { IDevContainerAgentHostMainService, type IDevContainerAgentHostWorkspaceConfig, type IDevContainerAgentHostConnectResult } from '../common/devContainerAgentHost.js';
+import { DevContainerCloseConnectionNotification, DevContainerConnectEnvironmentExtensionMethod, devContainerConnectEnvironmentParamsValidator, DevContainerConnectExtensionMethod, DevContainerConnectFailureNotification, devContainerConnectParamsValidator, devContainerConnectionParamsValidator, DevContainerDisconnectExtensionMethod, devContainerEnvironmentParamsValidator, DevContainerGetEnginesExtensionMethod, devContainerGetEnginesParamsValidator, DevContainerIsDockerAvailableExtensionMethod, DevContainerListFolderContainersExtensionMethod, DevContainerOutputNotification, DevContainerSandboxSupportNotification, DevContainerRelayCloseNotification, DevContainerRelayMessageNotification, devContainerRelayMessageValidator, DevContainerRelaySendExtensionMethod, DevContainerRemoveEnvironmentExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, DevContainerUserStateNotification, devContainerWorkspaceParamsValidator, type IAgentHostExtensionNotificationMap } from '../common/agentHostExtensionProtocol.js';
+import { getDevContainerEngines, IDevContainerAgentHostMainService, isValidDevContainerConnectionName, type IDevContainerAgentHostConfig, type IDevContainerAgentHostConnectResult } from '../common/devContainerAgentHost.js';
+import { devContainerEnvironmentImages, isDevContainerEnvironmentId } from '../common/devContainerEnvironments.js';
 import { AhpErrorCodes, JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 
 interface IConnection {
@@ -54,6 +56,9 @@ export class DevContainerAgentHostProtocol extends Disposable {
 		if (_service.onDidReportUserState) {
 			this._register(_service.onDidReportUserState(event => this._forward(DevContainerUserStateNotification, event)));
 		}
+		if (_service.onDidFailConnect) {
+			this._register(_service.onDidFailConnect(event => this._forward(DevContainerConnectFailureNotification, event)));
+		}
 		this._register(_service.onDidRelayClose(id => this._forward(DevContainerRelayCloseNotification, { connectionId: id })));
 		this._register(_service.onDidCloseConnection(id => {
 			this._forward(DevContainerCloseConnectionNotification, { connectionId: id });
@@ -67,10 +72,14 @@ export class DevContainerAgentHostProtocol extends Disposable {
 	handleRequest(method: string, params: unknown): Promise<unknown> | undefined {
 		switch (method) {
 			case DevContainerIsDockerAvailableExtensionMethod:
+			case DevContainerListFolderContainersExtensionMethod:
+			case DevContainerGetEnginesExtensionMethod:
 			case DevContainerConnectExtensionMethod:
+			case DevContainerConnectEnvironmentExtensionMethod:
 			case DevContainerDisconnectExtensionMethod:
 			case DevContainerStopExtensionMethod:
 			case DevContainerRemoveExtensionMethod:
+			case DevContainerRemoveEnvironmentExtensionMethod:
 			case DevContainerRelaySendExtensionMethod:
 				return this._handleRequest(method, params);
 			default:
@@ -88,13 +97,50 @@ export class DevContainerAgentHostProtocol extends Disposable {
 					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'isDockerAvailable does not accept params');
 				}
 				return this._service.isDockerAvailable();
+			case DevContainerListFolderContainersExtensionMethod:
+				if (params !== undefined && params !== null) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'listFolderContainers does not accept params');
+				}
+				// Listing reads container labels only, so like Docker availability it needs no workspace trust.
+				return this._service.listFolderContainers?.() ?? [];
+			case DevContainerGetEnginesExtensionMethod: {
+				const result = devContainerGetEnginesParamsValidator.validate(params ?? {});
+				if (result.error) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, result.error.message);
+				}
+				const { workspaceFolder, environmentId } = result.content;
+				if (workspaceFolder !== undefined && environmentId !== undefined) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Only one of workspaceFolder and environmentId may be given');
+				}
+				if (environmentId !== undefined) {
+					if (!isDevContainerEnvironmentId(environmentId)) {
+						throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'environmentId must be a valid identifier');
+					}
+					return getDevContainerEngines(this._service, { environmentId });
+				}
+				return getDevContainerEngines(this._service, workspaceFolder !== undefined ? this._validateWorkspace({ workspaceFolder }).workspaceFolder : undefined);
+			}
 			case DevContainerConnectExtensionMethod: {
 				const config = this._validate(devContainerConnectParamsValidator, params);
 				const workspaceFolder = normalizeDevContainerWorkspaceFolder(config.workspaceFolder, OS);
-				if (!isAbsolute(workspaceFolder) || workspaceFolder.includes('\0') || !config.name.trim() || config.name.includes('\0')) {
+				if (!isAbsolute(workspaceFolder) || workspaceFolder.includes('\0') || !isValidDevContainerConnectionName(config.name)) {
 					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'workspaceFolder must be an absolute host path and name must be non-empty');
 				}
-				return this._connect({ connectionId: config.connectionId, name: config.name, ...(config.resume !== undefined ? { resume: config.resume } : {}), ...(config.sandboxEnabled !== undefined ? { sandboxEnabled: config.sandboxEnabled } : {}), ...(config.persistUserState !== undefined ? { persistUserState: config.persistUserState } : {}), workspaceFolder });
+				return this._connect({ connectionId: config.connectionId, name: config.name, ...(config.resume !== undefined ? { resume: config.resume } : {}), ...(config.sandboxEnabled !== undefined ? { sandboxEnabled: config.sandboxEnabled } : {}), ...(config.persistUserState !== undefined ? { persistUserState: config.persistUserState } : {}), ...(config.requireRunning !== undefined ? { requireRunning: config.requireRunning } : {}), ...(config.engine !== undefined ? { engine: config.engine } : {}), workspaceFolder });
+			}
+			case DevContainerConnectEnvironmentExtensionMethod: {
+				const config = this._validate(devContainerConnectEnvironmentParamsValidator, params);
+				if (!isDevContainerEnvironmentId(config.environmentId) || !devContainerEnvironmentImages.includes(config.image) || !isValidDevContainerConnectionName(config.name)) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'environmentId must be a valid identifier, image must be supported, and name must be non-empty');
+				}
+				return this._connect({ connectionId: config.connectionId, name: config.name, ...(config.resume !== undefined ? { resume: config.resume } : {}), ...(config.sandboxEnabled !== undefined ? { sandboxEnabled: config.sandboxEnabled } : {}), ...(config.persistUserState !== undefined ? { persistUserState: config.persistUserState } : {}), ...(config.engine !== undefined ? { engine: config.engine } : {}), environmentId: config.environmentId, image: config.image });
+			}
+			case DevContainerRemoveEnvironmentExtensionMethod: {
+				const result = devContainerEnvironmentParamsValidator.validate(params);
+				if (result.error || !isDevContainerEnvironmentId(result.content.environmentId)) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, result.error?.message ?? 'environmentId must be a valid identifier');
+				}
+				return this._service.removeContainer({ environmentId: result.content.environmentId });
 			}
 			case DevContainerDisconnectExtensionMethod: {
 				const { connectionId } = this._validate(devContainerConnectionParamsValidator, params);
@@ -159,7 +205,7 @@ export class DevContainerAgentHostProtocol extends Disposable {
 		return connection;
 	}
 
-	private async _connect(config: IDevContainerAgentHostWorkspaceConfig): Promise<IDevContainerAgentHostConnectResult> {
+	private async _connect(config: IDevContainerAgentHostConfig): Promise<IDevContainerAgentHostConnectResult> {
 		if (this._connections.has(config.connectionId)) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Dev Container connectionId is already in use');
 		}
@@ -167,7 +213,8 @@ export class DevContainerAgentHostProtocol extends Disposable {
 		this._connections.set(connection.clientId, connection);
 		this._connectionsById.set(connection.id, connection);
 		try {
-			if (!await this._requestTrust(config.workspaceFolder)) {
+			// Environments start from a supported image and have no host folder to trust.
+			if (hasKey(config, { workspaceFolder: true }) && !await this._requestTrust(config.workspaceFolder)) {
 				throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Workspace trust is required to start a Dev Container');
 			}
 			this._checkCurrent(connection);

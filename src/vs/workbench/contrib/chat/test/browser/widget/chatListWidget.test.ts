@@ -8,34 +8,41 @@ import * as sinon from 'sinon';
 import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { OverlayLayoutElement } from '../../../../../../base/browser/overlayLayoutElement.js';
+import { IPixelRatioMonitor } from '../../../../../../base/browser/pixelRatio.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { ObjectTree } from '../../../../../../base/browser/ui/tree/objectTree.js';
 import { IObjectTreeElement } from '../../../../../../base/browser/ui/tree/tree.js';
+import { toAction } from '../../../../../../base/common/actions.js';
 import { DeferredPromise, retry, timeout } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
-import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
 import { isMacintosh } from '../../../../../../base/common/platform.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
+import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetRange.js';
 import { EditSuggestionId } from '../../../../../../editor/common/textModelEditSource.js';
+import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
+import { createCodeEditorServices } from '../../../../../../editor/test/browser/testCodeEditor.js';
+import { instantiateTextModel } from '../../../../../../editor/test/common/testTextModel.js';
 import { IAccessibleViewService } from '../../../../../../platform/accessibility/browser/accessibleView.js';
 import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
-import { IMenuService, MenuId } from '../../../../../../platform/actions/common/actions.js';
+import { Action2, IMenuService, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../../platform/actions/common/menuService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
@@ -46,6 +53,7 @@ import { IViewDescriptorService } from '../../../../../common/views.js';
 import { IEditorResolverService, RegisteredEditorPriority } from '../../../../../services/editor/common/editorResolverService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { TestFileService, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IChatAccessibilityService, IChatWidgetService, isChatContextMenuActionContext } from '../../../browser/chat.js';
 import { IWebviewElement, IWebviewService } from '../../../../webview/browser/webview.js';
 import { IChatOutputRendererService } from '../../../browser/chatOutputItemRenderer.js';
@@ -57,7 +65,8 @@ import { IChatResponseFileChangesService } from '../../../browser/chatResponseFi
 import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetRegistry } from '../../../browser/attachments/chatAttachmentWidgetRegistry.js';
 import { computeScrollDownState, getAnchoredScrollTop, AutoScrollHolds, UserToggleResizeState, ChatListWidget, IChatListWidgetOptions, getChatContextMenuTargetContext, isChatBackgroundContextMenuTarget, shouldShowChatLinkOpenWith } from '../../../browser/widget/chatListWidget.js';
 import { ChatEditorOptions } from '../../../browser/widget/chatOptions.js';
-import { ChatListItemRenderer } from '../../../browser/widget/chatListRenderer.js';
+import { ChatListItemRenderer, IChatListItemTemplate } from '../../../browser/widget/chatListRenderer.js';
+import { registerPersistentChatResponseFooterCommand } from '../../../browser/widget/chatResponseFooterActions.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { ChatRequestQueueKind, IChatService } from '../../../common/chatService/chatService.js';
 import { IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
@@ -65,7 +74,7 @@ import { IChatSideChatService } from '../../../common/chatSideChatService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity, ThinkingDisplayMode } from '../../../common/constants.js';
 import { ChatModel, ChatRequestModel } from '../../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
-import { ChatViewModel, isRequestVM, isResponseVM } from '../../../common/model/chatViewModel.js';
+import { ChatViewModel, IChatScheduledRequestEditing, IChatScheduledRequestViewModel, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../../common/model/chatViewModel.js';
 import { ChatAgentService, IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { ChatRequestTextPart } from '../../../common/requestParser/chatParserTypes.js';
 import { ILanguageModelToolsService, ToolDataSource, ToolInvocationPresentation } from '../../../common/tools/languageModelToolsService.js';
@@ -83,6 +92,7 @@ import { katexContainerClassName } from '../../../../markdown/common/markedKatex
 import { REVEAL_IN_EXPLORER_COMMAND_ID } from '../../../../files/browser/fileConstants.js';
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import '../../../../files/browser/fileActions.contribution.js';
+import '../../../browser/promptTimeline/media/promptTimeline.css';
 import '../../../browser/widget/media/chat.css';
 
 class TestChatListWidget extends ChatListWidget {
@@ -169,6 +179,313 @@ suite('ChatListWidget', () => {
 			},
 			scrollbar: false,
 			missing: false,
+		});
+	});
+
+	for (const persistent of [false, true]) {
+		test(`names the last complete response that shows its toolbar, and keeps that toolbar visible while it has a persistent action (persistent=${persistent})`, async () => {
+			// The footer's menu needs to evaluate the context of each row.
+			const { model, viewModel, container, widget, contextKeyService } = createWidget({}, (_configurationService, instantiationService) => {
+				instantiationService.stub(IContextKeyService, store.add(instantiationService.createInstance(ContextKeyService)));
+				instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
+			});
+			// Like the setting that turns Continue on on and off.
+			const enabled = contextKeyService.createKey<boolean>('test.persistentFooterActionEnabled', true);
+			if (persistent) {
+				// Like Continue on Web, offered only on the last complete response.
+				store.add(registerAction2(class extends Action2 {
+					constructor() {
+						super({ id: 'test.persistentFooterAction', title: 'Persistent', icon: Codicon.globe, menu: { id: MenuId.ChatMessageFooter, group: 'navigation', when: ContextKeyExpr.and(ContextKeyExpr.has('test.persistentFooterActionEnabled'), ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastCompleteResponseId.key)) } });
+					}
+					run() { }
+				}));
+				store.add(registerPersistentChatResponseFooterCommand('test.persistentFooterAction'));
+			}
+			const addRequest = (text: string) => model.addRequest({ text, parts: [] }, { variables: [] }, 0);
+			const responseOf = (request: ChatRequestModel) => viewModel.getItems().filter(isResponseVM).find(response => response.requestId === request.id)!;
+			const requestOf = (responseId: string | undefined) => {
+				const response = viewModel.getItems().filter(isResponseVM).find(response => response.id === responseId);
+				return model.getRequests().find(request => request.id === response?.requestId)?.message.text;
+			};
+			const state = async () => {
+				// The toolbars update their menus after a delay.
+				await timeout(100);
+				const [id] = contextKeyService.getContextKeyValue<string[]>(ChatContextKeys.lastCompleteResponseId.key) ?? [];
+				// The responses whose toolbar shows without hover or focus, see chat.css.
+				const visible = Array.from(container.querySelectorAll<HTMLElement>('.interactive-response:is(.chat-most-recent-response, .chat-persistent-footer):not(.chat-response-loading):not(.chat-system-notification-response)'))
+					.map(row => row.textContent?.includes('Working') ? 'Running' : row.textContent?.includes('Done') ? 'Answer' : row.textContent);
+				return { key: requestOf(id), visible };
+			};
+			const states: { key: string | undefined; visible: (string | null | undefined)[] }[] = [];
+			widget.layout(500, 500);
+
+			const answer = addRequest('Answer');
+			model.acceptResponseProgress(answer, { kind: 'markdownContent', content: new MarkdownString('Done') });
+			answer.response!.complete();
+			widget.refresh();
+			states.push(await state());
+
+			const running = addRequest('Running');
+			model.acceptResponseProgress(running, { kind: 'markdownContent', content: new MarkdownString('Working') });
+			widget.refresh();
+			states.push(await state());
+
+			// Completing a response changes only that response.
+			running.response!.complete();
+			widget.refresh([{ kind: 'changeResponse', response: responseOf(running) }]);
+			states.push(await state());
+
+			const notification = addRequest('Notification');
+			model.acceptResponseProgress(notification, { kind: 'systemNotification', content: new MarkdownString('Agent Merge started'), icon: Codicon.gitMerge, renderInlineTiming: true });
+			notification.response!.complete();
+			viewModel.setScheduledRequests([{ id: 'later', text: 'Scheduled', description: 'Tomorrow', attachments: [], actions: [] }]);
+			widget.refresh();
+			states.push(await state());
+
+			// The rendered response follows its toolbar's menu, without a refresh of the list.
+			enabled.set(false);
+			states.push(await state());
+			enabled.set(true);
+			states.push(await state());
+
+			// Without a persistent action, only the last row's toolbar shows.
+			assert.deepStrictEqual(states, [
+				{ key: 'Answer', visible: ['Answer'] },
+				{ key: 'Answer', visible: persistent ? ['Answer'] : [] },
+				{ key: 'Running', visible: ['Running'] },
+				{ key: 'Running', visible: persistent ? ['Running'] : [] },
+				{ key: 'Running', visible: [] },
+				{ key: 'Running', visible: persistent ? ['Running'] : [] },
+			]);
+		});
+	}
+	test('scheduled messages expose their inline actions in the context menu', async () => {
+		let contextMenuDelegate: IContextMenuDelegate | IContextMenuMenuDelegate | undefined;
+		const contextMenuService: IContextMenuService = {
+			_serviceBrand: undefined,
+			onDidShowContextMenu: Event.None,
+			onDidHideContextMenu: Event.None,
+			showContextMenu: delegate => contextMenuDelegate = delegate,
+		};
+		const { viewModel, container, widget } = createWidget({}, undefined, false, contextMenuService);
+		let edits = 0;
+		let timeAnchor: HTMLElement | undefined;
+		const edit = toAction({ id: 'edit', label: 'Edit', run: async () => { edits++; } });
+		const reschedule = toAction({ id: 'reschedule', label: 'Reschedule', run: async (anchor?: HTMLElement) => { timeAnchor = anchor; } });
+		viewModel.setScheduledRequests([{ id: 'later', text: 'Scheduled', description: 'Tomorrow', attachments: [], actions: [edit, reschedule], editAction: edit }]);
+		widget.refresh();
+		widget.layout(300, 500);
+		await waitForStableLayout(widget);
+		const content = container.querySelector('.scheduled-request-text');
+		assert.ok(content);
+		content.dispatchEvent(new mainWindow.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+		const actions = contextMenuDelegate?.getActions?.();
+		await actions?.[0].run();
+		await actions?.[1].run(contextMenuDelegate?.getActionsContext?.());
+		assert.deepStrictEqual({
+			ids: actions?.map(action => action.id), edits, anchored: timeAnchor === content.closest('.rendered-markdown'),
+		}, { ids: ['edit', 'reschedule'], edits: 1, anchored: true });
+	});
+
+	test('scheduled message toolbar buttons remain fully hittable above the session tree row', async () => {
+		const { disposables, viewModel, container, widget } = createWidget({}, undefined, true);
+		container.classList.add('interactive-list');
+		const host = dom.append(mainWindow.document.body, dom.$('.part.sessionspart', undefined,
+			dom.$('.sessions-chat', undefined, container.parentElement!)));
+		disposables.add(toDisposable(() => host.remove()));
+		const clicked: string[] = [];
+		const anchored: boolean[] = [];
+		const actions = [
+			{ id: 'edit', label: 'Edit', icon: Codicon.edit },
+			{ id: 'sendNow', label: 'Send Now', icon: Codicon.newLine },
+			{ id: 'reschedule', label: 'Reschedule', icon: Codicon.clock },
+			{ id: 'cancel', label: 'Cancel Schedule', icon: Codicon.closeSmall },
+		].map(({ id, label, icon }) => toAction({
+			id, label, class: ThemeIcon.asClassName(icon), run: async (anchor?: HTMLElement) => {
+				clicked.push(id);
+				if (id === 'reschedule') {
+					anchored.push(anchor === container.querySelector('.scheduled-request .rendered-markdown'));
+				}
+			},
+		}));
+		viewModel.setScheduledRequests([{ id: 'later', text: 'Scheduled message', description: 'Tomorrow', attachments: [], actions }]);
+		widget.refresh();
+		for (const width of [300, 700, 300]) {
+			container.style.width = `${width}px`;
+			widget.layout(300, width);
+			await waitForStableLayout(widget);
+			container.querySelector<HTMLElement>('.scheduled-request .rendered-markdown')!.focus();
+			const buttons = container.querySelectorAll<HTMLElement>('.scheduled-request-actions .action-label');
+			const requestRow = container.querySelector('.scheduled-request')?.closest('.monaco-list-row')?.classList.contains('request');
+			const hittable = Array.from(buttons, button => {
+				const bounds = button.getBoundingClientRect();
+				const hit = mainWindow.document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + 2);
+				const visible = !!hit && button.contains(hit);
+				hit?.dispatchEvent(new mainWindow.MouseEvent('click', { bubbles: true, cancelable: true }));
+				return visible;
+			});
+			assert.deepStrictEqual({ width, requestRow, hittable, clicked: clicked.splice(0), anchored: anchored.splice(0) }, {
+				width, requestRow: true, hittable: [true, true, true, true], clicked: actions.map(action => action.id), anchored: [true],
+			});
+		}
+	});
+
+	test('scheduled hover toolbars only receive pointer input while visible', async () => {
+		const { disposables, viewModel, container, widget } = createWidget({}, undefined, true);
+		container.classList.add('interactive-list');
+		const host = dom.append(mainWindow.document.body, dom.$('.part.sessionspart', undefined,
+			dom.$('.sessions-chat', undefined, container.parentElement!)));
+		disposables.add(toDisposable(() => host.remove()));
+		viewModel.setScheduledRequests([
+			{
+				id: 'editing', text: 'Editing', description: 'Tomorrow', attachments: [], actions: [],
+				editing: {
+					text: 'Editing', runAt: '2099-01-15T10:00:00Z', description: 'Tomorrow',
+					selectTime: toAction({ id: 'time', label: 'Time', run: () => { } }),
+					save: async () => { }, cancel: () => { },
+				},
+			},
+			{
+				id: 'following', text: 'Next message', description: 'Tomorrow', attachments: [],
+				actions: [toAction({ id: 'edit', label: 'Edit', class: ThemeIcon.asClassName(Codicon.edit), run: () => { } })],
+			},
+		]);
+		widget.refresh();
+		for (const width of [300, 700]) {
+			container.style.width = `${width}px`;
+			widget.layout(300, width);
+			await waitForStableLayout(widget);
+			const time = container.querySelector<HTMLElement>('.scheduled-request-edit-time')!;
+			const toolbar = container.querySelector<HTMLElement>('.scheduled-request-actions')!;
+			const receivesPointer = () => {
+				const bounds = toolbar.getBoundingClientRect();
+				return toolbar.contains(mainWindow.document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2));
+			};
+			time.focus();
+			const resting = receivesPointer();
+			toolbar.querySelector<HTMLElement>('.action-label')!.focus();
+			assert.deepStrictEqual({ width, resting, focused: receivesPointer() }, { width, resting: false, focused: true });
+		}
+	});
+
+	test('scheduled message editing retains the edit state across time changes and cancellation', async () => {
+		const { viewModel, container, widget } = createWidget({}, undefined, true);
+		const request = { id: 'later', text: 'Original', description: 'Tomorrow', attachments: [], actions: [] };
+		const finish = () => {
+			viewModel.setScheduledRequests([request]);
+			widget.refresh();
+		};
+		const editing = {
+			text: request.text, runAt: '2099-01-15T10:00:00Z', description: request.description,
+			selectTime: toAction({
+				id: 'time', label: 'Time', run: async () => {
+					editing.description = 'Next week';
+					viewModel.setScheduledRequests([{ ...request, editing }]);
+					widget.refresh();
+				}
+			}),
+			save: async () => finish(),
+			cancel: finish,
+		};
+		viewModel.setScheduledRequests([{ ...request, editing }]);
+		widget.refresh();
+		widget.layout(300, 500);
+		await waitForStableLayout(widget);
+		editing.text = 'Unsaved change';
+		const time = container.querySelector<HTMLElement>('.scheduled-request-edit-time')!;
+		time.focus();
+		time.click();
+		await waitForStableLayout(widget);
+		const retained = viewModel.getItems().find(isScheduledRequestVM)?.editing === editing;
+		[...container.querySelectorAll<HTMLElement>('.scheduled-request-editing .monaco-button')].find(button => button.textContent === 'Cancel')!.click();
+		await waitForStableLayout(widget);
+		assert.deepStrictEqual({
+			retained, text: editing.text, description: editing.description, editing: !!container.querySelector('.scheduled-request-editing'),
+		}, { retained: true, text: 'Unsaved change', description: 'Next week', editing: false });
+	});
+
+	test('revealing a virtualized scheduled edit focuses its inline editor and preserves the main composer draft', async () => {
+		const { disposables, model, viewModel, container, widget } = createWidget({}, undefined, true);
+		container.style.position = 'fixed';
+		for (let index = 0; index < 12; index++) {
+			const text = `Earlier question ${index}`;
+			const request = model.addRequest({
+				text, parts: [new ChatRequestTextPart(new OffsetRange(0, text.length), new Range(1, 1, 1, text.length + 1), text)],
+			}, { variables: [] }, 0);
+			model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('Earlier response') });
+			request.response!.complete();
+		}
+		const request = { id: 'later', text: 'Scheduled message', description: 'Tomorrow', attachments: [], actions: [] };
+		const following = { ...request, id: 'following', text: 'A different scheduled message' };
+		viewModel.setScheduledRequests([request, following]);
+		widget.refresh();
+		widget.layout(300, 500);
+		await waitForStableLayout(widget);
+		widget.scrollTop = 0;
+		await waitForStableLayout(widget);
+		assert.strictEqual(container.querySelector('.scheduled-request'), null, 'The scheduled rows must start outside the virtualized viewport');
+
+		const editorServices = createCodeEditorServices(disposables);
+		const createEditor = (element: HTMLElement, text: string) => {
+			const editor = disposables.add(editorServices.createInstance(CodeEditorWidget, element, { dimension: { width: 450, height: 80 } }, { isSimpleWidget: true, contributions: [] }));
+			editor.setModel(disposables.add(instantiateTextModel(editorServices, text)));
+			return editor;
+		};
+		const composerElement = dom.append(mainWindow.document.body, dom.$('div', { style: 'position:fixed;top:320px;width:450px;height:80px' }));
+		disposables.add(toDisposable(() => composerElement.remove()));
+		const composer = createEditor(composerElement, 'Unrelated composer draft');
+		const inputContainer = dom.$('.chat-edit-input-container');
+		const editor = createEditor(dom.append(inputContainer, dom.$('div')), '');
+		const attachments: IChatRequestVariableEntry[] = [];
+		const input = {
+			inputEditor: editor, onDidChangeDraft: Event.None,
+			attachmentModel: { attachments, onDidChange: Event.None, addContext: (...entries: IChatRequestVariableEntry[]) => attachments.push(...entries) },
+			setValue: (text: string) => editor.setValue(text),
+			focus: () => editor.focus(),
+		};
+		const chatWidget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
+			_viewModel: viewModel, listWidget: widget, inputContainer,
+			_editingDisposables: disposables.add(new MutableDisposable<DisposableStore>()),
+			_editingAutoScrollHold: disposables.add(new MutableDisposable<IDisposable>()),
+			getContrib: () => undefined,
+			createInlineInput: (item: IChatListItemTemplate) => item.requestTimestampContainer.before(inputContainer),
+		});
+		Object.defineProperties(chatWidget, {
+			inlineInputPart: { value: input },
+			inputPart: {
+				value: {
+					inputEditor: composer, focus: () => composer.focus(), setValue: (text: string) => composer.setValue(text),
+					toggleChatInputOverlay: () => { }, dnd: { setDisabledOverlay: () => { } }, onDidClickOverlay: Event.None,
+				}
+			},
+		});
+		const render = Reflect.get(ChatWidget.prototype, 'renderScheduledRequestInput') as (this: ChatWidget, item: IChatListItemTemplate, request: IChatScheduledRequestViewModel) => void;
+		disposables.add(widget.onDidRerender(item => {
+			if (isScheduledRequestVM(item.currentElement) && item.currentElement.editing) {
+				render.call(chatWidget, item, item.currentElement);
+			}
+		}));
+		const editing: IChatScheduledRequestEditing = {
+			text: request.text, runAt: '2099-01-15T10:00:00Z', description: request.description,
+			selectTime: toAction({ id: 'time', label: 'Time', run: () => { } }),
+			save: async () => { }, cancel: () => { },
+		};
+		// Do not refresh here: ChatWidget must flush the batched model change before revealing.
+		viewModel.setScheduledRequests([{ ...request, editing }, following]);
+		chatWidget.revealScheduledRequest(request.id);
+		await waitForStableLayout(widget);
+		const row = widget.getTemplateDataForRequestId('scheduled:later');
+		assert.ok(row?.rowContainer.contains(editor.getDomNode()!) && editor.hasTextFocus());
+		editor.setValue('Unsaved scheduled edit');
+		composer.focus();
+		chatWidget.revealScheduledRequest(request.id);
+		await waitForStableLayout(widget);
+		assert.deepStrictEqual({
+			scrolled: widget.scrollTop > 0, inlineFocused: editor.hasTextFocus(),
+			inline: editor.getValue(), editing: editing.text, composer: composer.getValue(),
+		}, {
+			scrolled: true, inlineFocused: true,
+			inline: 'Unsaved scheduled edit', editing: 'Unsaved scheduled edit', composer: 'Unrelated composer draft',
 		});
 	});
 
@@ -375,7 +692,7 @@ suite('ChatListWidget', () => {
 		});
 	}
 
-	function createWidget(options: IChatListWidgetOptions = {}, configure?: (configurationService: TestConfigurationService) => void, isSessionsWindow = false, contextMenuService?: IContextMenuService, editorResolverService?: IEditorResolverService, sessionResource?: URI) {
+	function createWidget(options: IChatListWidgetOptions = {}, configure?: (configurationService: TestConfigurationService, instantiationService: TestInstantiationService) => void, isSessionsWindow = false, contextMenuService?: IContextMenuService, editorResolverService?: IEditorResolverService, sessionResource?: URI) {
 		const disposables = store.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		const configurationService = new TestConfigurationService();
@@ -389,8 +706,8 @@ suite('ChatListWidget', () => {
 		configurationService.setUserConfiguration('chat.checkpoints.enabled', false);
 		configurationService.setUserConfiguration('chat.checkpoints.showFileChanges', false);
 		configurationService.setUserConfiguration(ChatConfiguration.Verbose, false);
-		configure?.(configurationService);
 		instantiationService.stub(IConfigurationService, configurationService);
+		configure?.(configurationService, instantiationService);
 		instantiationService.stub(IChatService, new MockChatService());
 		instantiationService.stub(ILanguageModelToolsService, disposables.add(new MockLanguageModelToolsService()));
 		instantiationService.stub(IChatSessionsService, new MockChatSessionsService());
@@ -1340,6 +1657,74 @@ suite('ChatListWidget', () => {
 			dataIdAfterRemove: firstDataId,
 			remainingRequestId: firstRequest.id,
 		});
+	});
+
+	test('loads older history from the focused short list, coalescing gestures and discarding stale navigation', async () => {
+		const { model, viewModel, container, widget } = createWidget();
+		const page = new DeferredPromise<void>();
+		let loads = 0;
+		model.loadOlderHistory = () => { loads++; return page.p; };
+		model.addRequest({ text: 'Recent', parts: [] }, { variables: [] }, 0).response!.complete();
+		widget.layout(300, 500);
+		widget.refresh();
+		widget.focusItem(viewModel.getItems()[0]);
+		const tree = container.querySelector<HTMLElement>('.monaco-list')!;
+		const wheel = (deltaY: number) => tree.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true }));
+		wheel(10);
+		await nextFrame();
+		const before = { loads, scrollable: widget.scrollHeight > widget.renderHeight };
+		const event = new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true });
+		Object.defineProperty(event, 'keyCode', { get: () => 38 });
+		tree.dispatchEvent(event);
+		await nextFrame();
+		const keyboardLoads = loads;
+		wheel(-10);
+		await nextFrame();
+		const whileLoading = loads;
+		await page.complete();
+		await nextFrame();
+		wheel(-10);
+		widget.setViewModel(undefined);
+		await nextFrame();
+		assert.deepStrictEqual({ before, keyboardLoads, whileLoading, final: loads }, {
+			before: { loads: 0, scrollable: false }, keyboardLoads: 1, whileLoading: 1, final: 1,
+		});
+	});
+
+	test('loads older history by wheel without losing the reading row or tree focus', async () => {
+		const { model, viewModel, widget, container } = createWidget();
+		const question = model.addRequest({ text: 'Recent', parts: [] }, { variables: [] }, 0);
+		model.acceptResponseProgress(question, { kind: 'markdownContent', content: new MarkdownString('Recent paragraph\n\n'.repeat(30)) });
+		question.response!.complete();
+		widget.layout(300, 500);
+		widget.refresh();
+		const focused = viewModel.getItems()[1];
+		widget.focusItem(focused);
+		const page = new DeferredPromise<void>();
+		let loads = 0;
+		model.loadOlderHistory = () => { loads++; return page.p; };
+		const tree = container.querySelector<HTMLElement>('.monaco-list')!;
+		widget.scrollToEnd();
+		tree.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true }));
+		await nextFrame();
+		const awayFromTop = loads;
+		widget.scrollTop = widget.getElementTop(focused)! + 12;
+		tree.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true }));
+		await nextFrame();
+		// The user continues reading while the request is in flight.
+		widget.scrollTop = widget.getElementTop(focused)! + 32;
+		const anchor = widget.getScrollAnchor();
+		const insertion: Parameters<ChatModel['addRequest']> = [{ text: 'Older', parts: [] }, { variables: [] }, 0];
+		insertion[24] = { index: 0 };
+		const older = model.addRequest(...insertion);
+		model.acceptResponseProgress(older, { kind: 'markdownContent', content: new MarkdownString('Older paragraph\n\n'.repeat(30)) });
+		older.response!.complete();
+		widget.refresh();
+		await page.complete();
+		await waitForStableLayout(widget);
+		assert.deepStrictEqual({
+			awayFromTop, loads, anchor: widget.getScrollAnchor(), focused: widget.getFocus()[0] === focused && widget.isDOMFocused(),
+		}, { awayFromTop: 0, loads: 1, anchor, focused: true });
 	});
 
 	test('restores the row at the top of the viewport after switching to another chat and back', async () => {
@@ -2702,6 +3087,41 @@ suite('ChatListWidget', () => {
 				newStickyRequest: container.querySelector('.monaco-tree-sticky-row')?.textContent?.includes(text),
 			}, { retained: true, anchored: true, requests: 2, updated: true, newStickyRequest: true });
 		});
+
+		test('clamps a pinned request that starts with a Markdown block like plain text', async () => {
+			const text = 'Keep this request visible while its response changes and the transcript is resized. '.repeat(3).trim();
+			const code = Array.from({ length: 8 }, (_, index) => `const value${index} = ${index};`);
+			const pin = async (request: string) => {
+				const { container, bubble } = await createTranscript(request);
+				container.style.setProperty('--vscode-spacing-size40', '4px');
+				return bubble;
+			};
+			const plainHeight = (await pin(text)).getBoundingClientRect().height;
+			// How much taller the pinned request is than one with plain text, which is clamped to two lines.
+			const extraHeight = async (request: string) => Math.round((await pin(request)).getBoundingClientRect().height - plainHeight) || 0;
+			const blockHeight = async (request: string) => (await pin(request)).firstElementChild!.getBoundingClientRect().height;
+			const continuedList = await pin('- first\n- second\n\nand more');
+
+			assert.deepStrictEqual({
+				list: await extraHeight(`- ${text}\n- ${text}`),
+				quote: await extraHeight(`> ${text}`),
+				codeBlock: await extraHeight(['```', ...code, '```', text].join('\n')),
+				table: await extraHeight(['| first | second |', '| --- | --- |', '| 1 | 2 |', '| 3 | 4 |', '| 5 | 6 |'].join('\n')),
+				listWithCodeBlock: await extraHeight(['- first', '  ```', ...code.map(line => `  ${line}`), '  ```', '- second'].join('\n')),
+				headingLines: Math.round(await blockHeight(`# ${text}`) / await blockHeight('# short')),
+				continuation: mainWindow.getComputedStyle(continuedList.querySelector('li:last-child')!, '::after').content,
+			}, {
+				// A list keeps the margins of its items: 4px above and below its two lines.
+				list: 8,
+				quote: 0,
+				codeBlock: 0,
+				table: 0,
+				// The code block is hidden, which leaves two items with another 4px between them.
+				listWithCodeBlock: 12,
+				headingLines: 2,
+				continuation: '"…"',
+			});
+		});
 	});
 
 	test('does not create an empty sticky row for an attachment-only request', async () => {
@@ -2933,12 +3353,9 @@ suite('ChatListWidget', () => {
 		disposables.dispose();
 	});
 
-	// Regression test for the completed-response disclosure ("Completed N steps in ..."): expanding
-	// a collapsible while the transcript is scrolled to the very bottom used to auto-scroll to the
-	// new end, so the revealed content grew *upwards* and pushed the summary off the top of the
-	// viewport. The summary must stay put and the content must grow downwards instead.
-	test('expanding a collapsible at the bottom of the transcript keeps its header anchored', async () => {
-		const { disposables, model, container, widget } = createWidget({}, configurationService => {
+	/** A transcript scrolled to the bottom, whose last response ends in a collapsed completed-response disclosure. */
+	async function createCompletedDisclosureAtBottom(options: IChatListWidgetOptions = {}) {
+		const { disposables, model, container, widget } = createWidget(options, configurationService => {
 			configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Off);
 		});
 
@@ -2980,6 +3397,15 @@ suite('ChatListWidget', () => {
 		assert.ok(disclosure, 'expected the last response to render a completed-response disclosure');
 		const summary = disclosure.querySelector<HTMLElement>('.completed-response-summary');
 		assert.ok(summary);
+		return { disposables, container, widget, disclosure, summary };
+	}
+
+	// Regression test for the completed-response disclosure ("Completed N steps in ..."): expanding
+	// a collapsible while the transcript is scrolled to the very bottom used to auto-scroll to the
+	// new end, so the revealed content grew *upwards* and pushed the summary off the top of the
+	// viewport. The summary must stay put and the content must grow downwards instead.
+	test('expanding a collapsible at the bottom of the transcript keeps its header anchored', async () => {
+		const { disposables, widget, disclosure, summary } = await createCompletedDisclosureAtBottom();
 
 		const wasAtBottom = widget.isScrolledToBottom;
 		const summaryTopBefore = summary.getBoundingClientRect().top;
@@ -2996,6 +3422,50 @@ suite('ChatListWidget', () => {
 			expanded: true,
 			summaryStayedAnchored: true,
 		}, `summary moved by ${summaryMovedBy}px`);
+
+		disposables.dispose();
+	});
+
+	test('expanding a collapsible at the bottom keeps its header anchored at a fractional device pixel ratio', async () => {
+		const pixelRatio = 1.5;
+		const { disposables, container, widget, disclosure, summary } = await createCompletedDisclosureAtBottom({ pixelRatio: { value: pixelRatio, onDidChange: Event.None } });
+		container.classList.add('interactive-list');
+		const rows = container.querySelector<HTMLElement>('.monaco-list-rows');
+		assert.ok(rows);
+		const scrollToEnd = async (height: number) => {
+			container.style.height = `${height}px`;
+			widget.layout(height, 500);
+			widget.scrollToEnd();
+			await waitForStableLayout(widget);
+		};
+		await scrollToEnd(300);
+		// At this ratio the list only moves its rows at an odd scroll position, as an even one is a
+		// whole number of device pixels. A viewport that is a pixel taller ends on the other.
+		if (widget.scrollTop % 2 === 0) {
+			await scrollToEnd(301);
+		}
+
+		const wasAtBottom = widget.isScrolledToBottom;
+		const rowsAlignment = Number.parseFloat(mainWindow.getComputedStyle(rows).marginTop);
+		const scrollTopBefore = widget.scrollTop;
+		const summaryTopBefore = summary.getBoundingClientRect().top;
+		summary.click();
+		await waitForStableLayout(widget);
+		const summaryMovedBy = summary.getBoundingClientRect().top - summaryTopBefore;
+
+		assert.deepStrictEqual({
+			wasAtBottom,
+			rowsWereMoved: rowsAlignment !== 0,
+			expanded: disclosure.open,
+			// The rows are only moved while the list is at the bottom, so the summary shifts by as much
+			// when the expansion takes it off the bottom. That is under a device pixel.
+			summaryStayedAnchored: Math.abs(summaryMovedBy) < 1 / pixelRatio,
+		}, {
+			wasAtBottom: true,
+			rowsWereMoved: true,
+			expanded: true,
+			summaryStayedAnchored: true,
+		}, `summary moved by ${summaryMovedBy}px, scrolled by ${widget.scrollTop - scrollTopBefore}px, rows were moved by ${rowsAlignment}px`);
 
 		disposables.dispose();
 	});
@@ -3061,7 +3531,7 @@ suite('ChatListWidget', () => {
 	});
 
 	suite('sticky progress', () => {
-		async function createTranscript({ pills = false, floating = true, incremental = false, stickyScroll = false, options = {} }: { pills?: boolean; floating?: boolean; incremental?: boolean; stickyScroll?: boolean; options?: IChatListWidgetOptions } = {}) {
+		async function createTranscript({ pills = false, floating = true, incremental = false, stickyScroll = false, gutter = false, options = {} }: { pills?: boolean; floating?: boolean; incremental?: boolean; stickyScroll?: boolean; gutter?: boolean; options?: IChatListWidgetOptions } = {}) {
 			const result = createWidget({ stickyProgress: true, paddingBottom: 32, ...options }, configuration => {
 				configuration.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Draw);
 				configuration.setUserConfiguration(ChatConfiguration.IncrementalRendering, incremental);
@@ -3081,6 +3551,9 @@ suite('ChatListWidget', () => {
 				session.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
 			}
 			session.classList.toggle('chat-floating-persistent-content', floating);
+			// The prompt timeline marks its host this way while its gutter rail is mounted.
+			session.classList.toggle('prompt-timeline-host', gutter);
+			session.classList.toggle('prompt-timeline-with-gutter', gutter);
 			container.classList.add('interactive-list');
 			const inputPart = dom.append(session, dom.$('.interactive-input-part'));
 			inputPart.style.cssText = 'position: absolute; top: 300px; width: 500px; margin: 0;';
@@ -3209,6 +3682,23 @@ suite('ChatListWidget', () => {
 					});
 				});
 			}
+		}
+
+		for (const floating of [false, true]) {
+			test(`pinned progress lines up with its inline position beside the prompt timeline gutter (floating=${floating})`, async () => {
+				const { session, inputPart, widget, progress, sticky } = await createTranscript({ floating, gutter: true });
+				// The pinned progress is inset from the input part, which keeps its margin here.
+				inputPart.style.cssText = 'position: absolute; top: 300px; left: 0; right: 0;';
+				await waitForStableLayout(widget);
+				const left = () => progress.getBoundingClientRect().left - session.getBoundingClientRect().left;
+				const inline = { left: left(), inline: !!progress.closest('.chat-working-progress-anchor') };
+				widget.scrollTop = 0;
+				await waitForStableLayout(widget);
+				assert.deepStrictEqual({ inline, pinned: { left: left(), pinned: progress.parentElement === sticky } }, {
+					inline: { left: 24, inline: true },
+					pinned: { left: 24, pinned: true },
+				});
+			});
 		}
 
 		for (const layout of ['pills', 'no pills', 'regular input'] as const) {
@@ -3667,8 +4157,8 @@ suite('ChatListWidget', () => {
 	});
 
 	suite('persistent progress streaming', () => {
-		async function createStreamingProgress(fontSize: number, incrementalRendering: boolean, pendingKind?: ChatRequestQueueKind) {
-			const { disposables, model, viewModel, container, widget } = createWidget({ paddingBottom: 32 }, configurationService => {
+		async function createStreamingProgress(fontSize: number, incrementalRendering: boolean, pendingKind?: ChatRequestQueueKind, pixelRatio?: IPixelRatioMonitor) {
+			const { disposables, model, viewModel, container, widget } = createWidget({ paddingBottom: 32, pixelRatio }, configurationService => {
 				configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Draw);
 				configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, incrementalRendering);
 				configurationService.setUserConfiguration(ChatConfiguration.IncrementalRenderingBuffering, 'paragraph');
@@ -3937,6 +4427,45 @@ suite('ChatListWidget', () => {
 				progressRemoved: true,
 				renderingFinished: true,
 				finalText: true,
+			});
+		});
+
+		test('keeps the bottom progress on whole device pixels at a fractional device pixel ratio', async () => {
+			const pixelRatio = 1.5;
+			const { model, container, widget, request, progress, measure } = await createStreamingProgress(13, false, undefined, { value: pixelRatio, onDidChange: Event.None });
+			const rows = container.querySelector<HTMLElement>('.monaco-list-rows');
+			assert.ok(rows);
+			// Layout places an offset on a grid of 1/64 of a pixel.
+			const isWhole = (value: number) => Math.abs(value - Math.round(value)) < 1 / 32;
+			const before = measure();
+			const samples = [];
+			for (let index = 0; index < 6; index++) {
+				const text = `Streamed paragraph ${index}.`;
+				model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString(`\n\n${text}\n\n`) });
+				widget.refresh();
+				await retry(async () => assert.ok(container.textContent?.includes(text)), 10, 100);
+				await waitForStableLayout(widget);
+				const style = dom.getWindow(progress).getComputedStyle(progress);
+				samples.push({
+					scrolledToWholeDevicePixels: isWhole(widget.scrollTop * pixelRatio),
+					rowsOnWholeDevicePixels: isWhole((rows.getBoundingClientRect().top - container.getBoundingClientRect().top) * pixelRatio),
+					progressMoved: Math.abs(measure().progress - before.progress) >= 1 / 32,
+					// A transform is snapped to device pixels apart from the position it corrects.
+					progressTransformed: style.translate !== 'none' || style.transform !== 'none',
+				});
+			}
+			assert.deepStrictEqual({
+				scrolledBetweenDevicePixels: samples.some(sample => !sample.scrolledToWholeDevicePixels),
+				rowsOnWholeDevicePixels: samples.every(sample => sample.rowsOnWholeDevicePixels),
+				progressMoved: samples.some(sample => sample.progressMoved),
+				progressTransformed: samples.some(sample => sample.progressTransformed),
+				atBottom: widget.isScrolledToBottom,
+			}, {
+				scrolledBetweenDevicePixels: true,
+				rowsOnWholeDevicePixels: true,
+				progressMoved: false,
+				progressTransformed: false,
+				atBottom: true,
 			});
 		});
 	});

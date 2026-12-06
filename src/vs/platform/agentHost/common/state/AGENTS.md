@@ -27,13 +27,16 @@ The generated protocol includes the Changesets model:
 3. If VS Code consumers need short aliases or type guards, update the wrapper files in this directory after the sync.
 4. Compile. The generated registry catches missing action/notification version map entries.
 
-### Current targeted backport
+### Current targeted backports
 
-The generated copy intentionally carries the optional `CreateChatParams.title` on top of the `.ahp-version` source commit `6eec1b91`. Until the recorded pin advances to an AHP commit containing this field, preserve or reapply this generated delta when syncing. Neither titles nor initial messages require an additional capability; source-based creation still uses the existing `fork` and `sideChat` capabilities.
+The generated copy uses the `.ahp-version` source commit `1928cd4e` plus these targeted source backports. Preserve them when syncing until the recorded pin includes them:
 
-A reproducible sync from `6eec1b91` must also retain the existing VS Code-only
-compatibility deltas: deprecated `SessionChatSummary.archived` and
-`ChatIsReadChanged` introduced in `0.10.0`.
+- Optional `AuthenticateParams.idToken`, matching the merged [microsoft/agent-host-protocol#631](https://github.com/microsoft/agent-host-protocol/pull/631) at `c6388ccce7c78066f8f9982fcaef0e62bd20bd01`.
+- The model source registry: `RootState.modelSources`, the `root/modelSourceRegisterRequested`, `root/modelSourceSet` and `root/modelSourceRemoved` actions, the `modelSource` authentication target, `AhpErrorCodes.ModelSourceUnavailable`, and `ErrorInfo.errorCode`. It matches the merged [microsoft/agent-host-protocol#543](https://github.com/microsoft/agent-host-protocol/pull/543) at `745899da841764f19a2c27934f6b37fc4aaef1fc` and [microsoft/agent-host-protocol#627](https://github.com/microsoft/agent-host-protocol/pull/627) at `5c4fd945574cb980b34579400ad94d2edfacf9d7`: apply `git diff 745899da^1 745899da -- types/` and then `git diff c6388ccc 5c4fd945 -- types/` with `git apply -3`. In `types/common/state.ts`, keep only the `AhpErrorCode` import; the `SearchState` import belongs to the search channel, which this pin doesn't have.
+
+The older `CreateChatParams.title`, deprecated `SessionChatSummary.archived`, and `ChatIsReadChanged` compatibility deltas are already present in this pin.
+
+For a narrow sync, set `AHP_PROTOCOL_REPO` to an isolated protocol source worktree at the recorded pin with those source backports applied, then run the normal sync script. Do not copy unrelated upstream changes or edit generated files to recover the existing deltas.
 
 ### Initial-message transport delta
 

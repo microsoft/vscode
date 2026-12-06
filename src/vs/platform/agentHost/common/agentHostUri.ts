@@ -41,6 +41,8 @@ export const AGENT_HOST_SCHEME = 'vscode-agent-host';
  * Maps resource URIs between the Agent Host and its client.
  */
 export interface IAgentHostResourceUriMapper {
+	/** Authority used for wrapped client resources, absent for identity mappings. */
+	readonly connectionAuthority?: string;
 	fromAgentHost(resource: URI): URI;
 	toAgentHost(resource: URI): URI;
 }
@@ -184,6 +186,23 @@ export function isAgentHostContentRefUri(agentHostUri: URI): boolean {
 }
 
 /**
+ * Whether the URI represents a host filesystem path under {@link AGENT_HOST_SCHEME}
+ * (either bare/normalized without `_ah` metadata, or wrapping a `file:` URI at the
+ * same path without a separate authority or `contentRef` marker).
+ */
+export function isAgentHostFileUri(agentHostUri: URI): boolean {
+	if (agentHostUri.scheme !== AGENT_HOST_SCHEME) {
+		return false;
+	}
+	const encoded = agentHostUri.query ? new URLSearchParams(agentHostUri.query).get(AGENT_HOST_META_PARAM) : null;
+	if (!encoded) {
+		return true;
+	}
+	const meta = readAgentHostUriMeta(agentHostUri);
+	return !!meta && !meta.contentRef && meta.scheme === Schemas.file && !meta.authority && meta.path === undefined;
+}
+
+/**
  * Extracts the original URI from a {@link AGENT_HOST_SCHEME} URI.
  *
  * The inverse of {@link toAgentHostUri}.
@@ -212,6 +231,7 @@ export function fromAgentHostUri(agentHostUri: URI): URI {
 
 export function createAgentHostResourceUriMapper(connectionAuthority: string): IAgentHostResourceUriMapper {
 	return {
+		connectionAuthority,
 		fromAgentHost: resource => toAgentHostUri(resource, connectionAuthority),
 		toAgentHost: resource => unwrapOwnAgentHostUri(resource, connectionAuthority),
 	};
@@ -228,6 +248,7 @@ function unwrapOwnAgentHostUri(resource: URI, connectionAuthority: string): URI 
 export function createEditorRemoteAgentHostResourceUriMapper(remoteAuthority: string, connectionAuthority: string): IAgentHostResourceUriMapper {
 	const transformer = createURITransformer(remoteAuthority);
 	return {
+		connectionAuthority,
 		toAgentHost: resource => resource.scheme === Schemas.vscodeRemote && isEqualAuthority(resource.authority, remoteAuthority)
 			? URI.revive(transformer.transformIncoming(resource))
 			: unwrapOwnAgentHostUri(resource, connectionAuthority),

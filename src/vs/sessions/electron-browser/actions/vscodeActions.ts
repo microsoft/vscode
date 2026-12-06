@@ -39,7 +39,9 @@ import { INativeHostService } from '../../../platform/native/common/native.js';
 import { IFolderToOpen, IOpenedMainWindow } from '../../../platform/window/common/window.js';
 import { ILabelService, Verbosity } from '../../../platform/label/common/label.js';
 import { OPEN_VSCODE_WINDOW_COMMAND_ID, RETURN_TO_VSCODE_EDITOR_COMMAND_ID, SHOULD_SHOW_RETURN_TO_VSCODE_EDITOR_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
-import { IChat, ISession, isSessionCreated } from '../../../workbench/services/sessions/common/session.js';
+import { IChat, ISession, ISessionWorkspaceConfig, isSessionCreated } from '../../../workbench/services/sessions/common/session.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 
 export class OpenSessionInVSCodeAction extends Action2 {
 	static readonly ID = 'agents.openSessionInVSCode';
@@ -79,8 +81,10 @@ export async function openSessionInVSCode(accessor: ServicesAccessor, session: I
 	const tunnelAgentHostService = accessor.get(ITunnelAgentHostService);
 	const notificationService = accessor.get(INotificationService);
 	const labelService = accessor.get(ILabelService);
+	const sessionWorkspacesService = accessor.get(ISessionWorkspacesService);
 
-	const folders = (chat ?? session?.mainChat.get())?.workspace.get()?.folders;
+	const workspace = (chat ?? session?.mainChat.get())?.workspace.get();
+	const folders = workspace?.folders;
 	if (!session || !folders?.length) {
 		const remoteAuthority = session && resolveRemoteAuthority(session.providerId, sessionsProvidersService, remoteAgentHostService);
 		return nativeHostService.openWindow(remoteAuthority ? { remoteAuthority } : undefined);
@@ -103,7 +107,31 @@ export async function openSessionInVSCode(accessor: ServicesAccessor, session: I
 	if (typeof editorChatSession === 'string') {
 		notifyEditorWindowSessionUnsupported(notificationService, editorChatSession);
 	}
-	return nativeHostService.openWindow(foldersToOpen, { forceNewWindow: true, chatSessionToOpen: URI.isUri(editorChatSession) ? editorChatSession : undefined });
+	// Even with forceNewWindow, an editor window that already shows the workspace or folder is focused instead
+	const workspaceFile = workspace?.workspaceConfig && await getWorkspaceFileToOpen(workspace.workspaceConfig, foldersToOpen.map(folder => folder.folderUri), sessionWorkspacesService);
+	return nativeHostService.openWindow(workspaceFile ? [{ workspaceUri: workspaceFile }] : foldersToOpen, { forceNewWindow: true, chatSessionToOpen: URI.isUri(editorChatSession) ? editorChatSession : undefined });
+}
+
+/**
+ * The workspace file a session was created in, under its current name, when its folders now are the ones to open for the
+ * session. A workspace file that has other folders, or that the Agents window no longer knows or can't read, is not.
+ */
+async function getWorkspaceFileToOpen(workspaceConfig: ISessionWorkspaceConfig, folders: readonly URI[], sessionWorkspacesService: ISessionWorkspacesService): Promise<URI | undefined> {
+	const known = sessionWorkspacesService.getWorkspace(workspaceConfig.uri);
+	if (!known) {
+		return undefined;
+	}
+	let current: IRecentSessionWorkspace;
+	try {
+		// The catalogue can be behind the file, and does not follow it at all while workspaces are disabled
+		current = await sessionWorkspacesService.resolveWorkspaceFile(known.uri);
+	} catch {
+		return undefined;
+	}
+	if (current.folders.length !== folders.length) {
+		return undefined;
+	}
+	return folders.every(folder => current.folders.some(currentFolder => extUriBiasedIgnorePathCase.isEqual(currentFolder, folder))) ? current.uri : undefined;
 }
 
 /**

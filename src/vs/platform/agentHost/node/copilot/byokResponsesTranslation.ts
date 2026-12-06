@@ -15,6 +15,7 @@ import {
 	IByokLmStreamDeltaBody,
 	IByokLmTool,
 } from '../../common/agentHostByokLm.js';
+import { OPENAI_COMPATIBLE_MAX_TOOLS } from './toolSearchDeferral.js';
 
 interface IResponsesContentPart {
 	readonly type?: string;
@@ -56,6 +57,9 @@ interface IResponsesInputItem {
 	readonly arguments?: string;
 	readonly input?: string;
 	readonly output?: string | IResponsesContentPart[];
+	readonly reasoning?: {
+		readonly effort?: string;
+	};
 }
 
 interface IResponsesTool {
@@ -244,13 +248,35 @@ function toBridgeTools(tools: IResponsesTool[] | undefined): IByokLmTool[] | und
 	});
 }
 
+/**
+ * The reasoning effort in force for the response to {@link body}. The Copilot
+ * runtime changes effort mid-conversation by replaying a `configuration_update`
+ * input item where the change happened, and leaves the request-level
+ * `reasoning.effort` at its original value so the prompt prefix stays
+ * cacheable. An update applies until a later one overrides it.
+ */
+export function effectiveReasoningEffort(body: IResponsesRequest): string | undefined {
+	let effort = body.reasoning?.effort;
+	if (Array.isArray(body.input)) {
+		for (const item of body.input) {
+			if (item.type === 'configuration_update' && typeof item.reasoning?.effort === 'string') {
+				effort = item.reasoning.effort;
+			}
+		}
+	}
+	return effort;
+}
+
 export function responsesRequestToBridge(vendor: string, body: IResponsesRequest): IByokLmChatRequest {
 	const modelId = requiredString(body.model, 'model');
 	let input: IByokLmInputItem[];
 	if (typeof body.input === 'string') {
 		input = [{ type: 'message', role: 'user', content: [{ type: 'text', text: body.input }] }];
 	} else if (Array.isArray(body.input)) {
-		input = body.input.map(toBridgeInputItem);
+		// A `configuration_update` carries request settings rather than
+		// conversation content, so it is applied through
+		// `effectiveReasoningEffort` and left out of the model's history.
+		input = body.input.flatMap((item, index) => item.type === 'configuration_update' ? [] : [toBridgeInputItem(item, index)]);
 	} else {
 		input = [];
 	}
@@ -273,7 +299,7 @@ export function responsesRequestToBridge(vendor: string, body: IResponsesRequest
 		input,
 		tools: toBridgeTools(body.tools),
 		previousResponseId: body.previous_response_id,
-		reasoningEffort: body.reasoning?.effort,
+		reasoningEffort: effectiveReasoningEffort(body),
 		modelOptions: Object.keys(modelOptions).length ? modelOptions : undefined,
 	};
 }
@@ -283,7 +309,7 @@ export function responsesRequestToBridge(vendor: string, body: IResponsesRequest
  * requests with more, and the Copilot SDK runtime only defers tools behind
  * tool search for models it serves natively, so BYOK requests are capped here.
  */
-export const BYOK_MAX_TOOLS = 128;
+export const BYOK_MAX_TOOLS = OPENAI_COMPATIBLE_MAX_TOOLS;
 
 /**
  * Trims {@link IByokLmChatRequest.tools} to at most {@link maxTools}. Tools the
@@ -510,7 +536,7 @@ function usageEnvelope(result: IByokLmChatResult) {
 	const outputTokens = result.usage?.outputTokens ?? 0;
 	return {
 		input_tokens: inputTokens,
-		input_tokens_details: { cached_tokens: 0 },
+		input_tokens_details: { cached_tokens: result.usage?.cachedTokens ?? 0 },
 		output_tokens: outputTokens,
 		output_tokens_details: { reasoning_tokens: result.usage?.reasoningTokens ?? 0 },
 		total_tokens: inputTokens + outputTokens,

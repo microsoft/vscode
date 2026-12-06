@@ -194,6 +194,7 @@ function toActionItems(property: string, items: readonly IConfigPickerItem[], cu
 			label: sandboxToggle.label,
 			group: { title: '', icon: Codicon.shield },
 			standaloneToggle: sandboxToggle,
+			hover: sandboxToggle.title ? { content: sandboxToggle.title } : undefined,
 			item: { value: '__sandboxToggle', label: sandboxToggle.label, checked: false },
 		});
 	}
@@ -276,7 +277,7 @@ export function getConfigPickerTriggerHover(property: string, schema: SessionCon
 		hover = localize('agentHostChatInputPicker.approvalsLevelHoverReadOnly', "{0} Read-only.", hover);
 	}
 	if (sandboxed) {
-		hover = localize('agentHostChatInputPicker.approvalsLevelHoverSandboxed', "{0} Terminal commands are sandboxed.", hover);
+		hover = localize('agentHostChatInputPicker.approvalsLevelHoverSandboxed', "{0} Sandbox is on.", hover);
 	}
 	return hover;
 }
@@ -1275,7 +1276,7 @@ export class AgentHostChatInputPicker extends Disposable {
 				}
 				previousToggle = standaloneToggle;
 				this._actionWidgetService.updateItems(actionItems.map(item => item.standaloneToggle
-					? { ...item, standaloneToggle }
+					? { ...item, standaloneToggle, hover: standaloneToggle?.title ? { content: standaloneToggle.title } : undefined }
 					: item));
 			}));
 		}

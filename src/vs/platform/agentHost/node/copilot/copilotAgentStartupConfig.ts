@@ -18,7 +18,6 @@ export class CopilotAgentStartupConfig {
 		readonly enterpriseHost: string | undefined,
 		readonly systemProxy: boolean,
 		readonly githubMcpServer: boolean,
-		readonly copilotConnectors: boolean,
 		readonly managedSettingsPermissions: IAgentHostManagedSettingsPermissions,
 		readonly localIndexEnabled: boolean,
 		readonly legacyApprovalRestricted = false,
@@ -32,9 +31,19 @@ export class CopilotAgentStartupConfig {
 		readonly policyHelper: string | undefined = undefined,
 		/** `chat.agentHost.browserUse.enabled`: built-in plugins can only be registered before any session exists. */
 		readonly browserUse = false,
-		/** `chat.copilot.modelRouter.enabled`: routers ask a decision model, which needs the runtime's DECISIONS_API flag. */
-		readonly decisionsApi = false,
+		/** `chat.copilot.modelRouter.enabled`: routers' model source and tools are registered only when the client starts. */
+		readonly modelRouter = false,
+		/** `clientDecisions.*`: whether clients may ask decision models through the host. */
+		readonly clientDecisions = false,
 	) { }
+
+	/**
+	 * Model routers and client decisions both ask a decision model, which needs the runtime's DECISIONS_API flag. Each is
+	 * still its own field, so turning on routers restarts the client even while client decisions already set the flag.
+	 */
+	get decisionsApi(): boolean {
+		return this.modelRouter || this.clientDecisions;
+	}
 
 	equals(other: CopilotAgentStartupConfig): boolean {
 		return this.changedKeysFrom(other).length === 0;

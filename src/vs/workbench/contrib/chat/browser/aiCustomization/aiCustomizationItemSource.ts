@@ -16,6 +16,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { hasReadableCustomizationContent } from '../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
+import { CustomizationDisabledReason } from '../../../../../platform/agentHost/common/customizationEnablement.js';
 import { ICustomizationMarketplaceResource } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
@@ -24,7 +25,7 @@ import { IProductService } from '../../../../../platform/product/common/productS
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { AICustomizationScope, AICustomizationScopes, AICustomizationSources, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
 import { RecordedCustomizationMarketplaceInstallState } from '../../common/customizationMarketplaceInstallService.js';
-import { ICustomizationItem, ICustomizationItemProvider, ICustomizationOrganizationControl, ICustomizationSourceFolder, isLegacyDeliveryGroupKey } from '../../common/customizationHarnessService.js';
+import { ICustomizationItem, ICustomizationItemProvider, ICustomizationOrganizationControl, ICustomizationSectionNotice, ICustomizationSourceFolder, isLegacyDeliveryGroupKey } from '../../common/customizationHarnessService.js';
 import { parseHooksFromFile } from '../../common/promptSyntax/hookCompatibility.js';
 import { formatHookCommandLabel } from '../../common/promptSyntax/hookSchema.js';
 import { HOOK_METADATA } from '../../common/promptSyntax/hookTypes.js';
@@ -58,6 +59,9 @@ export interface ICustomizationHookItem extends ICustomizationItem {
 	readonly isHookAction?: boolean;
 }
 
+/** Prefix of the item keys of hooks declared in a custom agent file, which are edited in that file rather than deleted. */
+export const CUSTOM_AGENT_HOOK_ITEM_KEY_PREFIX = 'agent-hook:';
+
 /**
  * Identifies who supplied a customization within its scope.
  * Items sharing an origin `id` are shown together under one separator.
@@ -82,6 +86,7 @@ export interface IAICustomizationListItem {
 	readonly source: AICustomizationSource;
 	readonly promptType: PromptsType;
 	readonly disabled: boolean;
+	readonly disabledReason?: CustomizationDisabledReason;
 	/** When set, overrides `source` for display grouping purposes. */
 	readonly groupKey?: string;
 	/** Who this customization applies to; the primary display grouping. Derived from `source` when omitted. */
@@ -109,6 +114,8 @@ export interface IAICustomizationListItem {
 	readonly status?: 'loading' | 'loaded' | 'degraded' | 'error';
 	/** Human-readable status detail (e.g. error message or warning). */
 	readonly statusMessage?: string;
+	/** True when this hook file uses the deprecated Local hook format; {@link statusMessage} explains what to do. */
+	readonly localFormatHook?: boolean;
 	/** Set when the user's organization manages this item. */
 	readonly organizationControl?: ICustomizationOrganizationControl;
 	/** When true, this item can be selected for syncing to a remote harness. */
@@ -131,6 +138,7 @@ export interface IAICustomizationItemSource extends IDisposable {
 	fetchProviderItems(): Promise<readonly ICustomizationItem[]>;
 	fetchAICustomizationItems(promptType: PromptsType): Promise<IAICustomizationListItem[]>;
 	fetchSourceFolders(promptType: PromptsType): Promise<readonly ICustomizationSourceFolder[]>;
+	fetchSectionNotices(promptType: PromptsType): Promise<readonly ICustomizationSectionNotice[]>;
 }
 
 // #endregion
@@ -223,6 +231,8 @@ export async function expandHookFileItems(
 							pluginLabel: item.pluginLabel,
 							status: item.status,
 							statusMessage: item.statusMessage,
+							badge: item.badge,
+							badgeTooltip: item.badgeTooltip,
 							disabledReason: item.disabledReason,
 							organizationControl: item.organizationControl,
 							userInvocable: item.userInvocable,
@@ -284,6 +294,7 @@ export class AICustomizationItemNormalizer {
 			origin: this.inferOrigin(item, source, scope, pluginUri, extensionId),
 			promptType,
 			disabled: item.enabled === false,
+			disabledReason: item.disabledReason,
 			groupKey,
 			pluginUri,
 			skillBundle: item.skillBundle,
@@ -459,6 +470,10 @@ export class ItemProviderItemSource extends Disposable implements IAICustomizati
 		return (await this.itemProvider.provideSourceFolders(this.sessionResource, promptType, CancellationToken.None)) ?? [];
 	}
 
+	async fetchSectionNotices(promptType: PromptsType): Promise<readonly ICustomizationSectionNotice[]> {
+		return (await this.itemProvider.provideSectionNotices?.(this.sessionResource, promptType, CancellationToken.None)) ?? [];
+	}
+
 	/**
 	 * Merges built-in skills (bundled with the app under `vs/sessions/skills/`)
 	 * into the provider's items. The provider may re-discover the bundled
@@ -561,6 +576,10 @@ export class EmptyItemProviderItemSource extends Disposable implements IAICustom
 	fetchSourceFolders(_promptType: PromptsType): Promise<readonly ICustomizationSourceFolder[]> {
 		return Promise.resolve([]);
 	}
+
+	fetchSectionNotices(_promptType: PromptsType): Promise<readonly ICustomizationSectionNotice[]> {
+		return Promise.resolve([]);
+	}
 }
 
 export class PureItemProviderItemSource extends Disposable implements IAICustomizationItemSource {
@@ -619,7 +638,9 @@ export class PureItemProviderItemSource extends Disposable implements IAICustomi
 		return (await this.itemProvider.provideSourceFolders(this.sessionResource, promptType, CancellationToken.None)) ?? [];
 	}
 
-
+	async fetchSectionNotices(promptType: PromptsType): Promise<readonly ICustomizationSectionNotice[]> {
+		return (await this.itemProvider.provideSectionNotices?.(this.sessionResource, promptType, CancellationToken.None)) ?? [];
+	}
 }
 
 

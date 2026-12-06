@@ -42,6 +42,7 @@ export enum NotificationTelemetryId {
 	PluginManagedRetryComplete = 'plugins.managed.retry.complete',
 	PluginManagedRetryError = 'plugins.managed.retry.error',
 	CustomizationMigration = 'customizations.migration',
+	ComputerUseTurnOn = 'computerUse.turnOn',
 	DictationModelPrepare = 'dictation.model.prepare',
 	DictationModelImport = 'dictation.model.import',
 	FileSaveParticipants = 'files.saveParticipants',

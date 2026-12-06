@@ -36,8 +36,8 @@ import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/c
 import { createUSLayoutResolvedKeybinding } from '../../../../../platform/keybinding/test/common/keybindingsTestUtils.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
-import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
-import { IAICustomizationItemsModel } from '../../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationItemsModel.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { IAICustomizationItemsModel, ItemsModelSection } from '../../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationItemsModel.js';
 import { CustomizationMigrationCategoryId } from '../../../../../workbench/contrib/chat/browser/aiCustomization/customizationMigrationCategories.js';
 import { getCustomizationMigrationGroupIgnoreKey, storeIgnoredCustomizationMigrationGroupKeys } from '../../../../../workbench/contrib/chat/browser/aiCustomization/customizationMigrationIgnoredGroups.js';
 import { IAgentHostToolSetEnablementService } from '../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
@@ -49,7 +49,7 @@ import { CustomizationMigrationType, ICustomizationMigrationHint, ICustomization
 import { PromptsStorage } from '../../../../../workbench/contrib/chat/common/promptSyntax/service/promptsService.js';
 import { ILanguageModelToolsService, IToolData, IToolSet } from '../../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import { IAICustomizationMcpServerCountService } from '../../../../../workbench/contrib/sessions/browser/customizationMcpServerCount.js';
-import { CustomizationLinkViewItem, CustomizationsToolbarContribution } from '../../browser/customizationsToolbar.contribution.js';
+import { CustomizationLinkViewItem, CustomizationsMoreViewItem, CustomizationsToolbarContribution, SHOW_LESS_CUSTOMIZATIONS_COMMAND_ID, SHOW_MORE_CUSTOMIZATIONS_COMMAND_ID } from '../../browser/customizationsToolbar.contribution.js';
 import { CUSTOMIZATION_ITEMS, readCustomizationCount } from '../../../../../workbench/contrib/sessions/browser/customizationItems.js';
 import { VIEWLET_ID as EXTENSIONS_VIEWLET_ID } from '../../../../../workbench/contrib/extensions/common/extensions.js';
 import { CustomizationsNavigationState } from '../../../../../workbench/contrib/sessions/browser/customizationsNavigationState.js';
@@ -59,10 +59,18 @@ import { focusedSessionHostServiceOf, ITestSessionWithChat } from '../../../../.
 import { IFocusedSessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { ChatCustomizationsTelemetry } from '../../../../../workbench/contrib/chat/browser/aiCustomization/chatCustomizationsTelemetry.js';
+import { ChatCustomizationsHover } from '../../../../../workbench/contrib/chat/browser/aiCustomization/chatCustomizationsHover.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { OPEN_AI_CUSTOMIZATIONS_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/customizationsConstants.js';
 import { AICustomizationManagementEditorInput } from '../../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
 import { aiCustomizationManagementSectionRegistry } from '../../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagementSectionRegistry.js';
+import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
+import { SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsSidebarCustomizationsCategories } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
+import { IsPhoneLayoutContext, SessionIdContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { ChatAgentLocation, ChatConfiguration } from '../../../../../workbench/contrib/chat/common/constants.js';
+import { IActiveChatSessionService } from '../../../../../workbench/contrib/chat/common/activeChatSessionService.js';
 
 suite('Customizations toolbar', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -70,6 +78,7 @@ suite('Customizations toolbar', () => {
 
 	function telemetryInstantiationService(onActivation: () => void = () => { }) {
 		const instantiationService = workbenchInstantiationService({}, disposables);
+		instantiationService.stub(IActiveChatSessionService, { activeContext: constObservable(undefined) });
 		instantiationService.stubInstance(ChatCustomizationsTelemetry, new class extends mock<ChatCustomizationsTelemetry>() {
 			override logInteraction() { onActivation(); }
 		});
@@ -80,15 +89,17 @@ suite('Customizations toolbar', () => {
 		assert.ok(CUSTOMIZATION_ITEMS.every(item => item.id !== 'sessions.customization.remotes'));
 	});
 
-	test('opens the modal with complete new-session target labels', async () => {
+	test('opens desktop customizations with target labels and rejects phone shortcuts before opening', async () => {
 		const instantiationService = telemetryInstantiationService();
 		const descriptions: (string | undefined)[] = [];
 		const targeted: (URI | undefined)[] = [];
 		const descriptor = upcastPartial<IHarnessDescriptor>({ id: 'copilot', label: 'Copilot', icon: Codicon.copilot });
 		const harnessService = new class extends mock<ICustomizationHarnessService>() {
+			override readonly activeSessionResource = constObservable(URI.parse('copilot:/session'));
 			override readonly activeHarness = constObservable('copilot');
 			override readonly availableHarnesses = constObservable([descriptor]);
 			override getActiveDescriptor() { return descriptor; }
+			override bindSession() { return toDisposable(() => { }); }
 		};
 		const workspaceService = new class extends mock<IAICustomizationWorkspaceService>() {
 			override readonly activeProjectLabel = constObservable('vscode');
@@ -113,15 +124,122 @@ suite('Customizations toolbar', () => {
 			instantiationService,
 			harnessService,
 			disposables.add(new MockContextKeyService()),
-			new TestConfigurationService(),
+			disposables.add(new InMemoryStorageService()),
 		));
+
+		const targetStates: { visible: boolean; enabled: boolean }[][] = [];
+		const placements = [true, false].map(showInChatInput => {
+			const values = new Map<string, boolean | string>([
+				[ChatContextKeys.enabled.key, true],
+				[ChatContextKeys.location.key, ChatAgentLocation.Chat],
+				[`config.${ChatConfiguration.ChatCustomizationsShowInChatInput}`, showInChatInput],
+			]);
+			const context: IContext = { getValue: <T>(key: string) => values.get(key) as T | undefined };
+			if (showInChatInput) {
+				const skills = CUSTOMIZATION_ITEMS.find(item => item.section === AICustomizationManagementSection.Skills)!;
+				values.set(`sessionsCustomizationSectionVisible.${AICustomizationManagementSection.Skills}`, true);
+				const entries = [
+					[MenuId.ChatExecute, 'sessions.openCustomizationsAtLocation'],
+					[Menus.SidebarCustomizationsEntryPoint, 'sessions.openCustomizationsAtLocation'],
+					[Menus.SidebarCustomizations, OPEN_AI_CUSTOMIZATIONS_COMMAND_ID],
+					[Menus.SidebarCustomizations, skills.id],
+				] as const;
+				for (const sessionId of ['', 'bound-draft', '']) {
+					values.set(SessionIdContext.key, sessionId);
+					targetStates.push(entries.map(([menu, id]) => {
+						const item = MenuRegistry.getMenuItems(menu).filter(isIMenuItem).find(item => item.command.id === id)!;
+						return { visible: !item.when || item.when.evaluate(context), enabled: !item.command.precondition || item.command.precondition.evaluate(context) };
+					}));
+				}
+			}
+			return [MenuId.ChatExecute, Menus.SidebarCustomizationsEntryPoint, Menus.SessionBarToolbar, Menus.NewSessionGlobalToolbar].map(menu =>
+				MenuRegistry.getMenuItems(menu).filter(isIMenuItem)
+					.some(item => item.command.id === 'sessions.openCustomizationsAtLocation' && item.when?.evaluate(context)));
+		});
+		assert.deepStrictEqual(placements, [[true, true, false, false], [false, true, false, false]]);
+		assert.deepStrictEqual(targetStates, [
+			Array(4).fill({ visible: true, enabled: false }),
+			Array(4).fill({ visible: true, enabled: true }),
+			Array(4).fill({ visible: true, enabled: false }),
+		]);
 
 		await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_AI_CUSTOMIZATIONS_COMMAND_ID)!.handler(accessor));
 
-		assert.deepStrictEqual({ descriptions, targeted }, {
-			descriptions: ['(Copilot · vscode · Cloud)'],
-			targeted: [undefined],
+		const container = mainWindow.document.createElement('div');
+		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({ mainContainer: container }));
+		const discovery = new DeferredPromise<ICustomizationMigrationHint | undefined>();
+		const resource = URI.parse('copilot:/session');
+		instantiationService.stub(IActiveChatSessionService, { activeContext: constObservable({ sessionResource: resource }), getContext: target => ({ sessionResource: target }) });
+		instantiationService.stubInstance(ChatCustomizationsHover, {
+			getExplicitSessionResource: () => undefined,
+			getSessionResource: () => resource,
+			getProjectRoot: () => undefined,
 		});
+		instantiationService.stub(ISessionsManagementService, { getSession: () => undefined, getSessionForChatResource: () => undefined });
+		instantiationService.stub(ICustomizationMigrationService, { computeMigrationHint: () => discovery.p });
+		const pending = assert.rejects(async () => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand('sessions.openCustomizationsAtLocation')!.handler(accessor)), /not available in the phone layout/);
+		container.classList.add('phone-layout');
+		await discovery.complete(undefined);
+		await pending;
+
+		const skills = CUSTOMIZATION_ITEMS.find(item => item.section === AICustomizationManagementSection.Skills)!;
+		for (const id of [OPEN_AI_CUSTOMIZATIONS_COMMAND_ID, 'sessions.openCustomizationsAtLocation', skills.id]) {
+			await assert.rejects(async () => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(id)!.handler(accessor)), /not available in the phone layout/);
+		}
+		const phoneContext = new Map([
+			[ChatContextKeys.enabled.key, true],
+			[IsPhoneLayoutContext.key, true],
+			[`sessionsCustomizationSectionVisible.${AICustomizationManagementSection.Skills}`, true],
+		]);
+		const context: IContext = { getValue: <T>(key: string) => phoneContext.get(key) as T | undefined };
+		const visibleShortcuts = MenuRegistry.getMenuItems(Menus.SidebarCustomizations).filter(isIMenuItem)
+			.filter(item => [OPEN_AI_CUSTOMIZATIONS_COMMAND_ID, skills.id].includes(item.command.id) && item.when?.evaluate(context))
+			.map(item => item.command.id);
+
+		assert.deepStrictEqual({ descriptions, targeted, visibleShortcuts }, {
+			descriptions: ['(Copilot · vscode · Cloud)'],
+			targeted: [resource],
+			visibleShortcuts: [],
+		});
+	});
+
+	test('unbound customization shortcuts reject before changing targets, computing migrations or opening an editor', async () => {
+		const instantiationService = telemetryInstantiationService();
+		const effects: string[] = [];
+		const descriptor = { id: 'remote-host-copilotcli', label: 'Copilot [Remote Host]', icon: Codicon.remote };
+		const harnessService = new class extends mock<ICustomizationHarnessService>() {
+			override readonly activeHarness = constObservable(descriptor.id);
+			override readonly availableHarnesses = constObservable([descriptor]);
+			override getActiveDescriptor() { return descriptor; }
+			override bindSession() { effects.push('harness'); return toDisposable(() => { }); }
+		}();
+		instantiationService.stub(ICustomizationHarnessService, harnessService);
+		instantiationService.stub(IFocusedSessionHostService, focusedSessionHostServiceOf(constObservable(undefined)));
+		instantiationService.stub(IAICustomizationWorkspaceService, {
+			activeProjectLabel: constObservable(undefined),
+			activeTargetLabels: constObservable({ harness: 'Copilot', environment: 'Remote Host' }),
+			ensureCustomizationTarget: () => false,
+			setActiveSessionResource: () => effects.push('workspace'),
+		});
+		instantiationService.stub(ISessionsManagementService, { getSession: () => undefined, getSessionForChatResource: () => undefined });
+		instantiationService.stub(IEditorService, { openEditor: async () => { effects.push('editor'); return undefined; } });
+		instantiationService.stubInstance(ChatCustomizationsHover, {
+			getExplicitSessionResource: () => undefined,
+			getSessionResource: () => URI.parse('vscode-chat-session://local/stale'),
+		});
+		instantiationService.stub(ICustomizationMigrationService, { computeMigrationHint: async () => { effects.push('migration'); return undefined; } });
+		disposables.add(new CustomizationsToolbarContribution(
+			new class extends mock<IActionViewItemService>() {
+				override register() { return toDisposable(() => { }); }
+			}(),
+			instantiationService, harnessService,
+			disposables.add(new MockContextKeyService()), disposables.add(new InMemoryStorageService()),
+		));
+		const sectionIds = CUSTOMIZATION_ITEMS.filter(item => item.section === AICustomizationManagementSection.Plugins || item.section === AICustomizationManagementSection.McpServers).map(item => item.id);
+		for (const id of [OPEN_AI_CUSTOMIZATIONS_COMMAND_ID, 'sessions.openCustomizationsAtLocation', ...sectionIds]) {
+			await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(id)!.handler(accessor));
+		}
+		assert.deepStrictEqual(effects, []);
 	});
 
 	test('includes enabled Tools in customization totals', () => {
@@ -209,7 +327,7 @@ suite('Customizations toolbar', () => {
 				override getActiveDescriptor() { return upcastPartial<IHarnessDescriptor>({ hiddenSections: [] }); }
 			},
 			disposables.add(new MockContextKeyService()),
-			new TestConfigurationService(),
+			disposables.add(new InMemoryStorageService()),
 		));
 		const palette = MenuRegistry.getMenuItems(MenuId.CommandPalette).filter(isIMenuItem).find(item => item.command.id === EXTENSIONS_VIEWLET_ID);
 		const keybinding = keybindingsOnLoad[0];
@@ -218,6 +336,7 @@ suite('Customizations toolbar', () => {
 			const context: IContext = {
 				getValue: <T>(key: string) => ({
 					[ChatContextKeys.enabled.key]: values.chatEnabled,
+					[SessionIdContext.key]: 'bound-session',
 					[`sessionsCustomizationSectionVisible.${AICustomizationManagementSection.Extensions}`]: values.sectionVisible,
 					[`config.${EXTENSIONS_AGENTS_WINDOW_MANAGEMENT}`]: values.managementEnabled,
 				}[key] as T | undefined),
@@ -254,6 +373,7 @@ suite('Customizations toolbar', () => {
 		const contextKeyService = disposables.add(new ContextKeyService(configurationService));
 		const chatEnabled = ChatContextKeys.enabled.bindTo(contextKeyService);
 		chatEnabled.set(true);
+		SessionIdContext.bindTo(contextKeyService).set('bound-session');
 		const activeHarness = observableValue<string>(disposables, 'vscode');
 		disposables.add(new CustomizationsToolbarContribution(
 			new class extends mock<IActionViewItemService>() {
@@ -266,7 +386,7 @@ suite('Customizations toolbar', () => {
 				override getActiveDescriptor() { return upcastPartial<IHarnessDescriptor>({ hiddenSections: activeHarness.get() === 'vscode' ? [] : [AICustomizationManagementSection.Extensions] }); }
 			},
 			contextKeyService,
-			configurationService,
+			disposables.add(new InMemoryStorageService()),
 		));
 
 		// As the Keyboard Shortcuts editor of editor windows writes them, scoped to the Extensions view container's enablement like the default keybinding there.
@@ -455,7 +575,7 @@ suite('Customizations toolbar', () => {
 		});
 	});
 
-	test('renders one focus target and runs its action once', async () => {
+	test('renders one focus target and prevents activation while disabled with an accessible explanation', async () => {
 		let runCount = 0;
 		let activationCount = 0;
 		const action = disposables.add(new Action('test.customization', 'Customization', undefined, true, () => {
@@ -477,17 +597,25 @@ suite('Customizations toolbar', () => {
 		const button = container.querySelector<HTMLElement>('.customization-link-button');
 		button?.click();
 		await Promise.resolve();
+		action.enabled = false;
+		button?.click();
+		const disabled = { state: button?.getAttribute('aria-disabled'), label: button?.getAttribute('aria-label') };
+		action.enabled = true;
 
 		assert.deepStrictEqual({
 			buttonCount: container.querySelectorAll('.customization-link-button').length,
 			focusableCount: container.querySelectorAll('a, button').length,
 			runCount,
 			activationCount,
+			disabled,
+			restored: { state: button?.getAttribute('aria-disabled'), label: button?.getAttribute('aria-label') },
 		}, {
 			buttonCount: 1,
 			focusableCount: 1,
 			runCount: 1,
 			activationCount: 1,
+			disabled: { state: 'true', label: 'Customization. Choose a workspace or a chat before managing customizations.' },
+			restored: { state: 'false', label: null },
 		});
 	});
 
@@ -545,6 +673,143 @@ suite('Customizations toolbar', () => {
 			shown: { visible: true, ariaLabel: 'Skills to review.', hovers: ['Skills to review.'] },
 			hidden: { visible: false, ariaLabel: null, hovers: [] },
 			cleared: { visible: false, ariaLabel: null, hovers: [] },
+		});
+	});
+
+	test('shows the categories that the reduced section hides with More, hides them with Less, and remembers which was used last', async () => {
+		const configurationService = new TestConfigurationService({
+			[SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING]: SessionsSidebarCustomizationsCategories.All,
+			[EXTENSIONS_AGENTS_WINDOW_MANAGEMENT]: true,
+		});
+		const instantiationService = workbenchInstantiationService({}, disposables);
+		const storageService = instantiationService.get(IStorageService);
+		// Each window, or restart, has its own context.
+		const createWindow = () => {
+			const contextKeyService = new ContextKeyService(configurationService);
+			ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+			const contribution = new CustomizationsToolbarContribution(
+				new class extends mock<IActionViewItemService>() {
+					override register() { return toDisposable(() => { }); }
+				},
+				new class extends mock<IInstantiationService>() { },
+				new class extends mock<ICustomizationHarnessService>() {
+					override readonly activeHarness = constObservable('vscode');
+					override readonly availableHarnesses = constObservable<readonly IHarnessDescriptor[]>([]);
+					override getActiveDescriptor() { return upcastPartial<IHarnessDescriptor>({ hiddenSections: [] }); }
+				},
+				contextKeyService,
+				storageService,
+			);
+			return {
+				offered: () => MenuRegistry.getMenuItems(Menus.SidebarCustomizations)
+					.filter(item => contextKeyService.contextMatchesRules(item.when))
+					.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+					.map(item => isIMenuItem(item) ? item.command.id : item.submenu.id),
+				dispose: () => {
+					contribution.dispose();
+					contextKeyService.dispose();
+				},
+			};
+		};
+		const run = (id: string) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(id)!.handler(accessor));
+
+		let window = createWindow();
+		const all = window.offered();
+		configurationService.setUserConfiguration(SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsSidebarCustomizationsCategories.Reduced);
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectedKeys: new Set([SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING]), affectsConfiguration: key => key === SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING }));
+		const reduced = window.offered();
+		await run(SHOW_MORE_CUSTOMIZATIONS_COMMAND_ID);
+		const more = window.offered();
+		window.dispose();
+		window = createWindow();
+		const moreAfterRestart = window.offered();
+		await run(SHOW_LESS_CUSTOMIZATIONS_COMMAND_ID);
+		const less = window.offered();
+		window.dispose();
+		window = createWindow();
+		const lessAfterRestart = window.offered();
+		window.dispose();
+
+		const kept = [
+			OPEN_AI_CUSTOMIZATIONS_COMMAND_ID,
+			'sessions.customization.plugins',
+			'sessions.customization.mcpServers',
+			'sessions.customization.skills',
+			'sessions.customization.instructions',
+		];
+		const hidden = [
+			'sessions.customization.agents',
+			'sessions.customization.hooks',
+			'sessions.customization.tools',
+			EXTENSIONS_VIEWLET_ID,
+		];
+		assert.deepStrictEqual({ all, reduced, more, moreAfterRestart, less, lessAfterRestart }, {
+			all: [...kept, ...hidden],
+			reduced: [...kept, SHOW_MORE_CUSTOMIZATIONS_COMMAND_ID],
+			more: [...kept, ...hidden, SHOW_LESS_CUSTOMIZATIONS_COMMAND_ID],
+			moreAfterRestart: [...kept, ...hidden, SHOW_LESS_CUSTOMIZATIONS_COMMAND_ID],
+			less: [...kept, SHOW_MORE_CUSTOMIZATIONS_COMMAND_ID],
+			lessAfterRestart: [...kept, SHOW_MORE_CUSTOMIZATIONS_COMMAND_ID],
+		});
+	});
+
+	test('counts and badges the categories that More shows, and tells whether they are shown', async () => {
+		const badge = observableValue<string | undefined>(disposables, undefined);
+		disposables.add(aiCustomizationManagementSectionRegistry.registerBadge(AICustomizationManagementSection.Hooks, () => badge));
+		const instantiationService = telemetryInstantiationService();
+		instantiationService.stub(ICustomizationHarnessService, new class extends mock<ICustomizationHarnessService>() {
+			override readonly activeHarness = constObservable('test');
+			override readonly availableHarnesses = constObservable([upcastPartial<IHarnessDescriptor>({ id: 'test', hiddenSections: [] })]);
+			override findHarnessById(id: string) {
+				return this.availableHarnesses.get().find(harness => harness.id === id);
+			}
+		});
+		instantiationService.stub(IAICustomizationWorkspaceService, new class extends mock<IAICustomizationWorkspaceService>() {
+			override readonly managementSections = [AICustomizationManagementSection.Skills, AICustomizationManagementSection.Agents, AICustomizationManagementSection.Hooks];
+		});
+		instantiationService.stub(IAICustomizationItemsModel, new class extends mock<IAICustomizationItemsModel>() {
+			override getCount(section: ItemsModelSection) {
+				return constObservable(section === AICustomizationManagementSection.Agents ? 2 : section === AICustomizationManagementSection.Hooks ? 3 : 30);
+			}
+		});
+		instantiationService.stub(IAICustomizationMcpServerCountService, new class extends mock<IAICustomizationMcpServerCountService>() { });
+		instantiationService.stub(ILanguageModelToolsService, new class extends mock<ILanguageModelToolsService>() { });
+		instantiationService.stub(IAgentHostToolSetEnablementService, new class extends mock<IAgentHostToolSetEnablementService>() { });
+		instantiationService.stub(IHoverService, NullHoverService);
+		const moreConfigs = CUSTOMIZATION_ITEMS.filter(config => config.section === AICustomizationManagementSection.Agents || config.section === AICustomizationManagementSection.Hooks);
+		const runs: string[] = [];
+		const render = (expanded: boolean) => {
+			const label = expanded ? 'Less' : 'More';
+			const action = disposables.add(new Action(label, label, undefined, true, () => { runs.push(label); }));
+			const item = disposables.add(instantiationService.createInstance(CustomizationsMoreViewItem, action, {}, expanded, moreConfigs));
+			const container = mainWindow.document.createElement('div');
+			item.render(container);
+			return container.querySelector<HTMLElement>('.customization-link-button');
+		};
+		const more = render(false);
+		const less = render(true);
+		const readState = () => [more, less].map(button => ({
+			count: button?.querySelector('.customization-link-counts')?.textContent,
+			badge: button?.querySelector('.ai-customization-suggestion-badge:not(.hidden)')?.getAttribute('aria-label'),
+			expanded: button?.getAttribute('aria-expanded'),
+		}));
+
+		const withoutBadge = readState();
+		badge.set('Hooks to review.', undefined);
+		more?.click();
+		less?.click();
+		await Promise.resolve();
+
+		assert.deepStrictEqual({ withoutBadge, withBadge: readState(), runs }, {
+			withoutBadge: [
+				{ count: '5', badge: undefined, expanded: 'false' },
+				{ count: '', badge: undefined, expanded: 'true' },
+			],
+			withBadge: [
+				{ count: '5', badge: 'Hooks to review.', expanded: 'false' },
+				{ count: '', badge: undefined, expanded: 'true' },
+			],
+			runs: ['More', 'Less'],
 		});
 	});
 
