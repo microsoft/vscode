@@ -468,14 +468,12 @@ suite('SessionInboxDecisionsService', () => {
 			{ needsYou: true, priorities: true, entitlement: ChatEntitlement.Unknown });
 		await timeout(5 * 60_000);
 		const signedOut = fixture.requests.get().length;
+		// Signed in, but the plan lookup hasn't resolved (or failed): the host authenticates with the token, so ask.
 		fixture.entitlement.set(ChatEntitlement.Unresolved, undefined);
-		await timeout(10);
-		const unresolved = fixture.requests.get().length;
-		fixture.entitlement.set(ChatEntitlement.Free, undefined);
 		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
 
-		assert.deepStrictEqual({ signedOut, unresolved, signedIn: fixture.requests.get().length, triggers: fixture.telemetry.triggers }, {
-			signedOut: 0, unresolved: 0, signedIn: 1,
+		assert.deepStrictEqual({ signedOut, signedIn: fixture.requests.get().length, triggers: fixture.telemetry.triggers }, {
+			signedOut: 0, signedIn: 1,
 			triggers: [`config.${SESSIONS_LIST_NEEDS_YOU_SETTING}`, `config.${SESSIONS_LIST_INBOX_PRIORITIES_SETTING}`],
 		});
 	}));

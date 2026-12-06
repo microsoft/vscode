@@ -166,12 +166,10 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		const available = this._available = derived(this, reader => !chatEntitlementService.sentimentObs.read(reader).hidden && !!this.agentHostService.askDecisions);
 		const inboxAvailable = derived(this, reader => available.read(reader) && inboxEnabled.read(reader));
 		this._prioritiesAvailable = derived(this, reader => inboxAvailable.read(reader) && prioritiesEnabled.read(reader));
-		// Asking before the host has connected and signed in fails, which would pause both questions; wait until it has.
-		const ready = this._ready = derived(this, reader => {
-			const entitlement = chatEntitlementService.entitlementObs.read(reader);
-			return entitlement !== ChatEntitlement.Unknown && entitlement !== ChatEntitlement.Unresolved
-				&& this.agentHostService.initializeResult.read(reader) !== undefined && !this.agentHostService.authenticationPending.read(reader);
-		});
+		// Asking before the host has connected and signed in fails, which would pause both questions; wait until it has. A
+		// signed-in account whose plan is not resolved yet can still ask, as the host authenticates with its token.
+		const ready = this._ready = derived(this, reader => chatEntitlementService.entitlementObs.read(reader) !== ChatEntitlement.Unknown
+			&& this.agentHostService.initializeResult.read(reader) !== undefined && !this.agentHostService.authenticationPending.read(reader));
 		const sessionsChanged = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSessions);
 		const candidates = derived(this, reader => {
 			if (!available.read(reader)) {
