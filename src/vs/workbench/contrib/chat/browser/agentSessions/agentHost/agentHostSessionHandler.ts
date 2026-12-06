@@ -2688,11 +2688,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private readonly _nextActionSuggestionByPendingId = new Map<string, INextActionSuggestionTake | null>();
 
 	/** Only a message this window is queueing now is attributed here; one the host already has keeps its own. */
-	private _withNextActionSuggestion(sessionResource: URI, pendingId: string, text: string, kind: 'steer' | 'queue', known: boolean, metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+	private _withNextActionSuggestion(sessionResource: URI, pendingId: string, text: string, known: boolean, metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
 		const key = JSON.stringify([sessionResource.toString(), pendingId]);
 		let take = this._nextActionSuggestionByPendingId.get(key);
 		if (take === undefined) {
-			take = readNextActionSuggestion(metadata) ?? (known ? undefined : agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, sessionResource, text, kind)) ?? null;
+			take = readNextActionSuggestion(metadata) ?? (known ? undefined : agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, sessionResource, text)) ?? null;
 			this._nextActionSuggestionByPendingId.set(key, take);
 			if (this._nextActionSuggestionByPendingId.size > 256) {
 				this._nextActionSuggestionByPendingId.delete(this._nextActionSuggestionByPendingId.keys().next().value!);
@@ -2733,7 +2733,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const model = this._createModelSelection(p.sendOptions.userSelectedModelId, p.sendOptions.userSelectedModelConfiguration);
 			const previousMessage = previousMessages.get(p.request.id);
 			const isSystemInitiated = p.request.isSystemInitiated ?? p.sendOptions.isSystemInitiated;
-			const metadata = this._withNextActionSuggestion(sessionResource, p.request.id, p.request.message.text, p.kind === ChatRequestQueueKind.Steering ? 'steer' : 'queue', isSystemInitiated || !!previousMessage, p.sendOptions.metadata ?? previousMessage?._meta);
+			const metadata = this._withNextActionSuggestion(sessionResource, p.request.id, p.request.message.text, isSystemInitiated || !!previousMessage, p.sendOptions.metadata ?? previousMessage?._meta);
 			const roundTripMetadata = previousMessage && previousMessage.text !== p.request.message.text ? withoutAgentMessageDelegationMeta(metadata) : metadata;
 			// Requests projected from another client carry no mode, so they keep the agent the host already has.
 			const modeInfo = p.request.modeInfo ?? p.sendOptions.modeInfo;
@@ -4056,7 +4056,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// Dispatch session/turnStarted — the server will call sendMessage on
 		// the provider as a side effect.
 		const metadata = request.isSystemInitiated || readNextActionSuggestion(request.metadata) ? request.metadata
-			: withNextActionSuggestion(request.metadata, agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, request.sessionResource, request.message, 'send'));
+			: withNextActionSuggestion(request.metadata, agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, request.sessionResource, request.message));
 		const turnAction: ChatTurnStartedAction = {
 			type: ActionType.ChatTurnStarted,
 			turnId,

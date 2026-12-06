@@ -25,7 +25,7 @@ export interface IAgentServiceNextActionPredictionSessions {
 	readTurns(session: URI): Promise<readonly Turn[]>;
 }
 
-export function reportedTurns(turns: readonly Turn[]): IAgentHostNextActionReportedTurn[] {
+function reportedTurns(turns: readonly Turn[]): IAgentHostNextActionReportedTurn[] {
 	const result: IAgentHostNextActionReportedTurn[] = [];
 	for (const { message, responseParts, startedAt } of turns) {
 		if (message.origin?.kind === MessageKind.User && !isMessageHiddenFromTranscript(message) && !isMessageRequestHiddenFromTranscript(message)) {

@@ -134,11 +134,11 @@ function pickNextActionNotifier(entries: ReadonlyMap<string, IPresenceEntry>, fo
 	return best?.[0];
 }
 
-export function composerInputId(clientId: string): string {
+function composerInputId(clientId: string): string {
 	return `ahp-draft:${clientId}`;
 }
 
-export function answerInputId(clientId: string, runtimeRequestId: string, questionId: string): string {
+function answerInputId(clientId: string, runtimeRequestId: string, questionId: string): string {
 	return `ahp-answer:${clientId}:${runtimeRequestId}:${questionId}`;
 }
 

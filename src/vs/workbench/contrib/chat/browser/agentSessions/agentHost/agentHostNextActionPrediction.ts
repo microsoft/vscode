@@ -25,10 +25,10 @@ import type { ICodeEditor } from '../../../../../../editor/browser/editorBrowser
 import { ICodeEditorService } from '../../../../../../editor/browser/services/codeEditorService.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService } from '../../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
-import { agentHostNextActionPredictionRegistry, nextActionChatKey, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
+import { agentHostNextActionPredictionRegistry, nextActionChatKey } from './agentHostNextActionPredictionRegistry.js';
 
 
 const PRESENCE_DEBOUNCE_MS = 50;
@@ -93,13 +93,6 @@ export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 
 	return resolution.outcome === 'discarded'
 		? { suggestionId: resolution.draft.id, action: 'dismissed', ...(isNextActionInteractionReason(resolution.reason) ? { reason: resolution.reason } : {}) }
 		: undefined;
-}
-
-export function presenceFor(chat: string, active: IActiveChatSession | undefined, windowFocused: boolean): IAgentHostNextActionPredictionPresence {
-	if (!active) {
-		return { chat, clientFocused: windowFocused, sessionVisible: false, inputFocused: false };
-	}
-	return { chat, clientFocused: active.windowFocused, sessionVisible: true, inputFocused: active.inputFocused };
 }
 
 class ChatEntry {
@@ -172,7 +165,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	/** Reported once per suggestion id for the window's lifetime, so a resume's re-offer isn't counted twice (CLIENTS.md 3.2). */
 	private readonly _reported = new Set<string>();
 	private readonly _submissions: ISubmission[] = [];
-	private readonly _lastPresence = new Map<IAgentConnection, { readonly key: string; readonly sent: Promise<boolean> }>();
+	private readonly _lastPresence = new Map<IAgentConnection, { readonly key: string; readonly sent: Promise<void> }>();
 	/** Counts each connection's (re)connects: a read's reply from before the latest one is stale. */
 	private readonly _generations = new Map<IAgentConnection, number>();
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(), PRESENCE_DEBOUNCE_MS));
@@ -192,7 +185,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	) {
 		super();
 		const registry = agentHostNextActionPredictionRegistry;
-		this._register(registry.registerAttribution((resource, text, kind) => this.attributionFor(resource, text, kind)));
+		this._register(registry.registerAttribution((resource, text) => this.attributionFor(resource, text)));
 		this._register(registry.onDidUnbind(({ connection, chat, resource }) => {
 			const entry = this._entries.get(nextActionChatKey(connection, chat));
 			if (entry) {
@@ -474,10 +467,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 	}
 
-	private _speaksFor(entry: ChatEntry): boolean {
-		return !entry.notifier || entry.notifier === entry.connection.clientId;
-	}
-
 	private _render(entry: ChatEntry, resource: URI): void {
 		const bound = this._aiFeaturesEnabled() && !!agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat);
 		const reply = bound ? entry.reply : undefined;
@@ -519,7 +508,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 		// N6: one notification of a steer the runtime didn't apply, the first time this client sees it, from the window that
 		// speaks for the chat (CLIENTS.md 3.7, 3.17).
-		if (steer && this._speaksFor(entry) && this._notifiedSteers()[resource.toString()] !== steer.id) {
+		if (steer && (!entry.notifier || entry.notifier === entry.connection.clientId) && this._notifiedSteers()[resource.toString()] !== steer.id) {
 			this._setNotifiedSteer(resource, steer.id);
 			void this._notify(resource, steer);
 		}
@@ -597,7 +586,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			.catch(error => this._logService.trace(`[NAP] report ${report.action} dropped`, error));
 	}
 
-	attributionFor(resource: URI, text: string, _kind: AgentHostNextActionPredictionSendKind): INextActionSuggestionTake | undefined {
+	attributionFor(resource: URI, text: string): INextActionSuggestionTake | undefined {
 		if (!this._aiFeaturesEnabled()) {
 			return undefined;
 		}
@@ -638,7 +627,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (shareClientData) {
 				entry.resendDraft = false;
 			}
-			list.push({ ...presenceFor(entry.chat, active, focused), ...(focusedAnswer ? { focusedAnswer } : {}), ...(shareClientData ? { shareClientData: true } : {}), ...(draft ? { draft } : {}) });
+			list.push({ chat: entry.chat, clientFocused: active ? active.windowFocused : focused, sessionVisible: !!active, inputFocused: !!active?.inputFocused, ...(focusedAnswer ? { focusedAnswer } : {}), ...(shareClientData ? { shareClientData: true } : {}), ...(draft ? { draft } : {}) });
 			byConnection.set(entry.connection, list);
 		}
 		for (const connection of this._lastPresence.keys()) {
@@ -651,12 +640,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (connection !== forceConnection && this._lastPresence.get(connection)?.key === key) {
 				continue;
 			}
-			const sent: Promise<boolean> = connection.nextActionPrediction!.updatePresence(presence).then(() => true, error => {
+			const sent: Promise<void> = connection.nextActionPrediction!.updatePresence(presence).catch(error => {
 				if (this._lastPresence.get(connection)?.sent === sent) {
 					this._lastPresence.delete(connection);
 				}
 				this._logService.trace('[NAP] presence dropped', error);
-				return false;
 			});
 			this._lastPresence.set(connection, { key, sent });
 		}

@@ -17,8 +17,6 @@ export interface IAgentHostNextActionPredictionBinding {
 	readonly connection: IAgentConnection;
 }
 
-export type AgentHostNextActionPredictionSendKind = 'send' | 'steer' | 'queue';
-
 let nextConnectionId = 0;
 const connectionIds = new WeakCachedFunction<IAgentConnection, number>(() => ++nextConnectionId);
 
@@ -31,7 +29,7 @@ class AgentHostNextActionPredictionRegistry {
 	private readonly byResource = new ResourceMap<IAgentHostNextActionPredictionBinding>();
 	private readonly byChat = new Map<string, IAgentHostNextActionPredictionBinding>();
 	private readonly served = new ResourceMap<IAgentHostNextActionPredictionBinding>();
-	private attribution: ((resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind) => INextActionSuggestionTake | undefined) | undefined;
+	private attribution: ((resource: URI, text: string) => INextActionSuggestionTake | undefined) | undefined;
 
 	private readonly _onDidBind = new Emitter<IAgentHostNextActionPredictionBinding>();
 	readonly onDidBind = this._onDidBind.event;
@@ -104,7 +102,7 @@ class AgentHostNextActionPredictionRegistry {
 		this._onDidChangeServed.fire(resource);
 	}
 
-	registerAttribution(attribution: (resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind) => INextActionSuggestionTake | undefined): IDisposable {
+	registerAttribution(attribution: (resource: URI, text: string) => INextActionSuggestionTake | undefined): IDisposable {
 		this.attribution = attribution;
 		return toDisposable(() => {
 			if (this.attribution === attribution) {
@@ -113,8 +111,8 @@ class AgentHostNextActionPredictionRegistry {
 		});
 	}
 
-	attributionFor(connection: IAgentConnection, resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind): INextActionSuggestionTake | undefined {
-		return this.byResource.get(resource)?.connection === connection ? this.attribution?.(resource, text, kind) : undefined;
+	attributionFor(connection: IAgentConnection, resource: URI, text: string): INextActionSuggestionTake | undefined {
+		return this.byResource.get(resource)?.connection === connection ? this.attribution?.(resource, text) : undefined;
 	}
 }
 

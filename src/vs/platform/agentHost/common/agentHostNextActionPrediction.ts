@@ -31,7 +31,6 @@ const suggestionValidator = vObj({
 
 export type IAgentHostNextActionSuggestion = ValidatorType<typeof suggestionValidator>;
 export type IAgentHostNextActionSuggestionAnswerRequest = ValidatorType<typeof answerRequestValidator>;
-export type IAgentHostNextActionSuggestionAnswerField = ValidatorType<typeof answerFieldValidator>;
 
 export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	session: vString(),
@@ -52,13 +51,13 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 export type IAgentHostNextActionPredictionSnapshot = ValidatorType<typeof agentHostNextActionPredictionSnapshotValidator>;
 
 const reasonValidator = vEnum('escape', 'wrong', 'not_now', 'already_handled', 'too_pushy');
-export type AgentHostNextActionInteractionReason = ValidatorType<typeof reasonValidator>;
+type AgentHostNextActionInteractionReason = ValidatorType<typeof reasonValidator>;
 
 export function isNextActionInteractionReason(reason: string | undefined): reason is AgentHostNextActionInteractionReason {
 	return !reasonValidator.validate(reason).error;
 }
 
-export const agentHostNextActionPredictionReportValidator = vObj({
+const agentHostNextActionPredictionReportValidator = vObj({
 	suggestionId: vString(),
 	/** `applied` only with `requestId`: the host reports a message's own once the runtime recorded it. */
 	action: vEnum('shown', 'accepted', 'dismissed', 'applied'),
@@ -68,7 +67,7 @@ export const agentHostNextActionPredictionReportValidator = vObj({
 
 export type IAgentHostNextActionPredictionReport = ValidatorType<typeof agentHostNextActionPredictionReportValidator>;
 
-export const agentHostNextActionPredictionPresenceValidator = vObj({
+const agentHostNextActionPredictionPresenceValidator = vObj({
 	chat: vString(),
 	clientFocused: vBoolean(),
 	sessionVisible: vBoolean(),
