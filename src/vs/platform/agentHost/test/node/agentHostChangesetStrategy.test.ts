@@ -157,18 +157,20 @@ suite('AgentHostChangesetStrategy', () => {
 		class TestChangesetService extends AgentHostChangesetService {
 			protected override _createDiffComputeService() { return diff; }
 		}
+		const openDatabase = (resource: URI) => {
+			databaseCalls.push(resource.toString());
+			if (resource.toString() === options.unavailableDatabase) {
+				throw new Error('Database unavailable');
+			}
+			return options.peer?.resource === resource.toString() && peerData
+				? peerData.openDatabase(resource)
+				: data.openDatabase(resource);
+		};
 		const service = disposables.add(new TestChangesetService(
 			state, new NullLogService(), {
 			...data,
-			openDatabase: resource => {
-				databaseCalls.push(resource.toString());
-				if (resource.toString() === options.unavailableDatabase) {
-					throw new Error('Database unavailable');
-				}
-				return options.peer?.resource === resource.toString() && peerData
-					? peerData.openDatabase(resource)
-					: data.openDatabase(resource);
-			},
+			openDatabase,
+			tryOpenDatabase: async resource => openDatabase(resource),
 		},
 			git, checkpoints, configuration, operations, subscriptionService,
 			NULL_REVIEW_SERVICE, NullTelemetryService, {
