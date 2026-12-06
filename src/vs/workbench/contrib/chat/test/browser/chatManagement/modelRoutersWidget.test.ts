@@ -23,6 +23,7 @@ import { FileSystemProviderCapabilities, IFileDeleteOptions } from '../../../../
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { parseModelRouter } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { ITextFileService } from '../../../../../services/textfile/common/textfiles.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
@@ -113,6 +114,7 @@ suite('ModelRoutersWidget', () => {
 		const onDidError = store.add(new Emitter<string>());
 		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
 			override error(message: string) { onDidError.fire(message); }
+			override info() { }
 		}());
 		const onDidShowMenu = store.add(new Emitter<string[]>());
 		/** The action the next menu is left with, as a click on it does. */
@@ -385,12 +387,41 @@ suite('ModelRoutersWidget', () => {
 		await fileService.writeFile(router('daily-driver'), VSBuffer.fromString(content('Daily Driver')));
 		await fileService.writeFile(router('broken'), VSBuffer.fromString(content('Broken')));
 		const openedName = () => container.querySelector<HTMLInputElement>('[aria-label="Router name"]')?.value;
-		await widget.openRouterOfFile(router('unlisted'));
+		const results = [await widget.openRouterOfFile(router('unlisted'))];
 		const unlisted = openedName();
-		await widget.openRouterOfFile(router('daily-driver'));
+		results.push(await widget.openRouterOfFile(router('daily-driver')));
 		const opened = openedName();
-		await widget.openRouterOfFile(router('broken'));
-		assert.deepStrictEqual({ unlisted, opened, whileAFormShows: openedName() }, { unlisted: undefined, opened: 'Daily Driver', whileAFormShows: 'Daily Driver' });
+		results.push(await widget.openRouterOfFile(router('broken')), await widget.openRouterOfFile(router('daily-driver')));
+		assert.deepStrictEqual({ unlisted, opened, whileAFormShows: openedName(), results }, {
+			unlisted: undefined, opened: 'Daily Driver', whileAFormShows: 'Daily Driver',
+			results: [
+				{ kind: 'blocked', reason: 'unlisted.model-router.yaml is not one of the model routers listed here.' },
+				{ kind: 'form' },
+				{ kind: 'blocked', reason: 'Save or cancel the model router that is open first.' },
+				{ kind: 'form' },
+			],
+		});
+	});
+
+	test('a router opened with text for a route has it at the end of that route\'s wording, as a change that is not saved', async () => {
+		const { widget, container, contextKeyService } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		const content = 'version: 1\ndescription: Two models.\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n  - model: claude-haiku\n    when: Quick questions.\n';
+		const result = widget.openRouterWithAddition({ file, router: parseModelRouter(content, 'daily-driver.model-router.yaml').router!, content }, { route: 1, text: 'what does this flag do' });
+		const wording = [...container.querySelectorAll<HTMLTextAreaElement>('[aria-label^="When to use route"]')];
+		assert.deepStrictEqual({
+			result,
+			wording: wording.map(input => input.value),
+			focused: wording.indexOf(mainWindow.document.activeElement as HTMLTextAreaElement),
+			hints: [...container.querySelectorAll('.model-router-form-route')].map(route => route.querySelector('.mcp-config-form-hint')?.textContent),
+			changed: contextKeyService.getContextKeyValue(ModelRouterFormChangedContext.key),
+		}, {
+			result: { kind: 'form' },
+			wording: ['Building a feature.', 'Quick questions. For example: what does this flag do'],
+			focused: 1,
+			hints: [undefined, 'This wording is shown in Model Routers and sent with each message the router decides on.'],
+			changed: true,
+		});
 	});
 
 	test('a form follows the agent\'s models as they are listed, without taking the focus from the field being typed in', () => {

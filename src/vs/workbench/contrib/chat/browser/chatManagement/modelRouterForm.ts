@@ -28,6 +28,7 @@ import { hasNativeContextMenu } from '../../../../../platform/window/common/wind
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { defaultButtonStyles, defaultSelectBoxStyles, getInputBoxStyle } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { settingsTextInputBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
+import type { IModelRouteAddition } from './modelRoutersEditorInput.js';
 import { IOpenedModelRouter, IRoutableModel, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
 const $ = DOM.$;
@@ -86,6 +87,10 @@ export class ModelRouterForm extends Disposable {
 	private routeNameInputs: InputBox[] = [];
 	/** The fields of the routes that take text, in the order they are drawn. */
 	private routeInputs: InputBox[] = [];
+	/** The field that says when to use a route, for each route. */
+	private routeWhenInputs: InputBox[] = [];
+	/** The route the form opened with text added to. */
+	private addedRoute: IModelRouterFormRoute | undefined;
 	private readonly changedContext: IContextKey<boolean>;
 	/** The routes the form opened with, which can be given a model when the agent lists its models. */
 	private readonly initialRoutes: readonly IModelRouterFormRoute[];
@@ -97,6 +102,8 @@ export class ModelRouterForm extends Disposable {
 		private readonly viewModel: ModelRoutersViewModel,
 		/** The router to change. Without one the form is for a new router. */
 		private readonly existing: IOpenedModelRouter | undefined,
+		/** Text the form opens with at the end of a route's wording, as a change that is not saved yet. */
+		addition: IModelRouteAddition | undefined,
 		@IContextViewService private readonly contextViewService: IContextViewService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ILabelService private readonly labelService: ILabelService,
@@ -173,6 +180,11 @@ export class ModelRouterForm extends Disposable {
 		// What is typed changes the form's fields: its selects and routes say so where they change.
 		this._register(DOM.addDisposableListener(this.element, DOM.EventType.INPUT, () => this.updateChanged()));
 		this.initialInput = this.getInput();
+		const added = this.addedRoute = addition && this.routes[addition.route];
+		if (added) {
+			added.when = added.when.trim() ? localize('modelRouterForm.route.added', "{0} For example: {1}", added.when.trim(), addition.text) : addition.text;
+			this.renderRoutes();
+		}
 		this.updateChanged();
 	}
 
@@ -184,7 +196,14 @@ export class ModelRouterForm extends Disposable {
 	}
 
 	focus(): void {
-		this.nameInput.focus();
+		const added = this.addedRoute && this.routeWhenInputs[this.routes.indexOf(this.addedRoute)];
+		if (!added) {
+			this.nameInput.focus();
+			return;
+		}
+		added.focus();
+		added.inputElement.setSelectionRange(added.value.length, added.value.length);
+		added.element.scrollIntoView({ block: 'center' });
 	}
 
 	/** The first model no route is on yet, as routes without a name can't share one. The first model when every model has a route. */
@@ -249,6 +268,7 @@ export class ModelRouterForm extends Disposable {
 		DOM.clearNode(this.routesElement);
 		this.routeNameInputs = [];
 		this.routeInputs = [];
+		this.routeWhenInputs = [];
 		this.addRouteButton.enabled = this.routes.length < MODEL_ROUTER_MAX_ROUTES;
 		this.routes.forEach((route, index) => this.renderRoute(route, index));
 		this.layout();
@@ -337,10 +357,15 @@ export class ModelRouterForm extends Disposable {
 		});
 		updateModelSettings();
 
-		const whenInput = this.appendInput(this.appendRouteField(card, localize('modelRouterForm.route.when', "When to use it")), localize('modelRouterForm.route.when.placeholder', "Building a feature or fixing a bug"), localize('modelRouterForm.route.when.aria', "When to use route {0}", position), this.routeDisposables, true);
+		const whenField = this.appendRouteField(card, localize('modelRouterForm.route.when', "When to use it"));
+		const whenInput = this.appendInput(whenField, localize('modelRouterForm.route.when.placeholder', "Building a feature or fixing a bug"), localize('modelRouterForm.route.when.aria', "When to use route {0}", position), this.routeDisposables, true);
 		whenInput.value = route.when;
 		this.routeDisposables.add(whenInput.onDidChange(value => route.when = value));
 		this.routeInputs.push(whenInput);
+		this.routeWhenInputs.push(whenInput);
+		if (route === this.addedRoute) {
+			DOM.append(whenField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.route.addedHint', "This wording is shown in Model Routers and sent with each message the router decides on.")));
+		}
 
 		const guidanceInput = this.appendInput(this.appendRouteField(card, localize('modelRouterForm.route.guidance', "Guidance"), true), localize('modelRouterForm.route.guidance.placeholder', "How you want this work done, such as: Plan first, then run the tests"), localize('modelRouterForm.route.guidance.aria', "Guidance for route {0}", position), this.routeDisposables, true);
 		guidanceInput.value = route.guidance;
