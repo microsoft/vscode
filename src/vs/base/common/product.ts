@@ -101,8 +101,6 @@ export type ExtensionVirtualWorkspaceSupport = {
 export interface IRuntimePayloadIntegrity {
 	/** SHA-256 of the CDN tarball, checked before extraction. */
 	readonly archiveSha256: string;
-	/** SHA-256 of the complete extracted payload, including file names and symlink targets. */
-	readonly treeSha256: string;
 }
 
 export interface IAgentSdkProductConfig {

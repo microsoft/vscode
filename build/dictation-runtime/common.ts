@@ -20,7 +20,7 @@
  *
  * There is exactly ONE runtime (unlike the multi-SDK agent-sdk pipeline), so
  * `product.dictationRuntime` is one object with a version, URL template and
- * per-target integrity hashes. The version is the pinned `foundry-local-sdk`
+ * per-target archive hashes. The version is the pinned `foundry-local-sdk`
  * dependency in the repo-root `package.json` — the same package the runtime
  * loads — so the shipped types and the CDN payload stay in lockstep.
  */
@@ -102,20 +102,19 @@ export const SUPPORTED_TARGETS: ReadonlySet<string> = new Set([
 
 export interface IRuntimeArtifactIntegrity {
 	readonly archiveSha256: string;
-	readonly treeSha256: string;
 }
 
 export function getPinnedRuntimeIntegrityByTarget(): Readonly<Record<string, IRuntimeArtifactIntegrity>> {
 	const checksumFile = path.join(THIS_DIR, '..', 'checksums', 'dictation-runtime.txt');
 	const entries: Record<string, IRuntimeArtifactIntegrity> = {};
 	for (const line of fs.readFileSync(checksumFile, 'utf8').trim().split(/\r?\n/)) {
-		const [artifact, archiveSha256, treeSha256, extra] = line.trim().split(/\s+/);
+		const [artifact, archiveSha256, extra] = line.trim().split(/\s+/);
 		const match = /^([^/]+)\/([a-z0-9-]+)\.tgz$/.exec(artifact);
 		if (!match || match[1] !== getRuntimeVersion() || !SUPPORTED_TARGETS.has(match[2]) || entries[match[2]] || extra
-			|| !/^[a-f0-9]{64}$/.test(archiveSha256) || !/^[a-f0-9]{64}$/.test(treeSha256)) {
+			|| !/^[a-f0-9]{64}$/.test(archiveSha256)) {
 			throw new Error(`Invalid or outdated dictation runtime checksum: ${line}`);
 		}
-		entries[match[2]] = { archiveSha256, treeSha256 };
+		entries[match[2]] = { archiveSha256 };
 	}
 	if (Object.keys(entries).length !== SUPPORTED_TARGETS.size) {
 		throw new Error(`Missing dictation runtime checksums in ${checksumFile}.`);

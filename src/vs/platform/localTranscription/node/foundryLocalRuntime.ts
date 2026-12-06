@@ -11,7 +11,7 @@ import { format2 } from '../../../base/common/strings.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { CancellationError } from '../../../base/common/errors.js';
 import { Promises } from '../../../base/node/pfs.js';
-import { sha256OfDirectory, sha256OfFile } from '../../../base/node/directoryHash.js';
+import { sha256OfFile } from '../../../base/node/fileHash.js';
 import { withFilePublishLock } from '../../../base/node/filePublishLock.js';
 
 /**
@@ -94,8 +94,7 @@ const DOWNLOAD_INACTIVITY_TIMEOUT_MS = 60_000;
  * before constructing a manager.
  *
  * Idempotent: once a version is fully provisioned a per-platform `.complete`
- * marker is written and subsequent calls return immediately (after verifying the
- * payload) without touching the network.
+ * marker is written and subsequent calls return without touching the network.
  */
 export async function ensureFoundryLocalRuntime(cacheRoot: string, download: IFoundryLocalRuntimeDownload, token: CancellationToken, onProgress?: FoundryLocalRuntimeProgress): Promise<string> {
 	const platformKey = foundryLocalPlatformKey();
@@ -119,14 +118,10 @@ export async function ensureFoundryLocalRuntime(cacheRoot: string, download: IFo
 }
 
 async function doEnsure(overrideDir: string, platformKey: string, download: IFoundryLocalRuntimeDownload, token: CancellationToken, onProgress?: FoundryLocalRuntimeProgress): Promise<string> {
-	const integrity = integrityForTarget(download, platformKey);
 	// The completion marker is per-platform: the shared `<cacheRoot>/<version>`
 	// dir can hold payloads for multiple architectures (e.g. a win32-arm64
-	// machine running x64 VS Code under emulation, then arm64 VS Code). Verify
-	// the target-specific payload as well as the marker, so a different arch's
-	// marker never short-circuits this arch's provisioning and a stale/partially
-	// deleted cache is repaired rather than trusted.
-	if (await isRuntimeProvisioned(overrideDir, platformKey, integrity.treeSha256)) {
+	// machine running x64 VS Code under emulation, then arm64 VS Code).
+	if (await isRuntimeProvisioned(overrideDir, platformKey)) {
 		return foundryPrebuildDir(overrideDir, platformKey);
 	}
 
@@ -143,7 +138,7 @@ async function doEnsure(overrideDir: string, platformKey: string, download: IFou
 
 function integrityForTarget(download: IFoundryLocalRuntimeDownload, platformKey: string): IRuntimePayloadIntegrity {
 	const integrity = download.integrityByTarget?.[platformKey];
-	if (!integrity || !/^[a-f0-9]{64}$/.test(integrity.archiveSha256) || !/^[a-f0-9]{64}$/.test(integrity.treeSha256)) {
+	if (!integrity || !/^[a-f0-9]{64}$/.test(integrity.archiveSha256)) {
 		throw new Error(`Missing or invalid dictation runtime SHA-256 integrity data for ${platformKey} in product.dictationRuntime.`);
 	}
 	return integrity;
@@ -151,13 +146,12 @@ function integrityForTarget(download: IFoundryLocalRuntimeDownload, platformKey:
 
 /**
  * Download the `{target}`-substituted CDN tarball for `platformKey` into
- * `overrideDir`, extract + verify + atomically promote its payload, and write the
+ * `overrideDir`, verify the archive, extract + atomically promote its payload, and write the
  * per-platform completion marker. Host-independent (does NOT run the glibc
  * loadability gate); exported for tests. Callers that provision for the running
  * host should use `ensureFoundryLocalRuntime`, which gates and de-dupes.
  */
 export async function provisionRuntime(overrideDir: string, platformKey: string, download: IFoundryLocalRuntimeDownload, token: CancellationToken): Promise<void> {
-	const targetDir = foundryPrebuildDir(overrideDir, platformKey);
 	const integrity = integrityForTarget(download, platformKey);
 
 	// The cache is shared by the utility processes of every open VS Code window,
@@ -175,33 +169,31 @@ export async function provisionRuntime(overrideDir: string, platformKey: string,
 		if (!await hasAllRuntimeFiles(stagingTarget, platformKey)) {
 			throw new Error(`Foundry Local native runtime download from ${url} completed but expected files are missing.`);
 		}
-		if (await sha256OfDirectory(stagingTarget) !== integrity.treeSha256) {
-			throw new Error(`Foundry Local native runtime download from ${url} failed extracted-tree SHA-256 verification.`);
-		}
-
-		await publishRuntime(stagingTarget, overrideDir, platformKey, integrity.treeSha256, token);
+		await publishRuntime(stagingTarget, overrideDir, platformKey, download.version, token);
 	} finally {
 		await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => { /* best effort */ });
 	}
 
-	// Verify the published payload — ours or a concurrent winner's — is complete.
-	if (!await hasVerifiedRuntime(targetDir, platformKey, integrity.treeSha256)) {
-		throw new Error('Foundry Local native runtime failed SHA-256 verification after provisioning.');
+	if (!await isRuntimeProvisioned(overrideDir, platformKey)) {
+		throw new Error('Foundry Local native runtime is incomplete after provisioning.');
 	}
-
-	await fs.promises.writeFile(foundryMarkerPath(overrideDir, platformKey), `${download.version}\n`).catch(() => { /* best effort marker */ });
 }
 
-/** Publish a staged runtime without replacing a verified concurrent winner. */
-export async function publishRuntime(stagingTarget: string, overrideDir: string, platformKey: string, expectedTreeSha256: string, token: CancellationToken): Promise<void> {
+/** Publish a staged runtime without replacing a completed concurrent winner. */
+export async function publishRuntime(stagingTarget: string, overrideDir: string, platformKey: string, version: string, token: CancellationToken): Promise<void> {
 	await withFilePublishLock(join(overrideDir, `.publish-${platformKey}.lock`), token, async () => {
 		throwIfCancelled(token);
 		const targetDir = foundryPrebuildDir(overrideDir, platformKey);
-		if (await hasVerifiedRuntime(targetDir, platformKey, expectedTreeSha256)) {
+		if (await isRuntimeProvisioned(overrideDir, platformKey)) {
 			return;
 		}
+		await fs.promises.rm(foundryMarkerPath(overrideDir, platformKey), { force: true });
 		await fs.promises.rm(targetDir, { recursive: true, force: true });
 		await promoteDir(stagingTarget, targetDir);
+		if (!await hasAllRuntimeFiles(targetDir, platformKey)) {
+			throw new Error('Foundry Local native runtime is incomplete after publication.');
+		}
+		await fs.promises.writeFile(foundryMarkerPath(overrideDir, platformKey), `${version}\n`);
 	});
 }
 
@@ -216,18 +208,18 @@ function foundryPrebuildDir(overrideDir: string, platformKey: string): string {
 }
 
 /**
- * Whether `<overrideDir>` holds a complete, verified runtime for `platformKey`:
- * the per-platform marker and matching native payload hash. Exported for tests.
+ * Whether `<overrideDir>` holds a complete runtime for `platformKey`:
+ * the per-platform marker and required native files. Exported for tests.
  */
-export async function isRuntimeProvisioned(overrideDir: string, platformKey: string, expectedTreeSha256: string): Promise<boolean> {
+export async function isRuntimeProvisioned(overrideDir: string, platformKey: string): Promise<boolean> {
 	return await fileExists(foundryMarkerPath(overrideDir, platformKey))
-		&& await hasVerifiedRuntime(foundryPrebuildDir(overrideDir, platformKey), platformKey, expectedTreeSha256);
+		&& await hasAllRuntimeFiles(foundryPrebuildDir(overrideDir, platformKey), platformKey);
 }
 
 /**
  * Atomically move the fully-staged directory `from` to `to`. If another process
  * already promoted the same payload (the destination exists), keep the existing
- * copy — the caller re-verifies completeness afterwards. Exported for tests.
+ * copy — the caller checks completeness afterwards. Exported for tests.
  */
 export async function promoteDir(from: string, to: string): Promise<void> {
 	await fs.promises.mkdir(dirname(to), { recursive: true });
@@ -330,24 +322,9 @@ async function hasAllRuntimeFiles(targetDir: string, platformKey: string): Promi
 	return (await Promise.all(requiredRuntimeFileNames(platformKey).map(name => fileExists(join(targetDir, name))))).every(Boolean);
 }
 
-async function hasVerifiedRuntime(targetDir: string, platformKey: string, expectedTreeSha256: string): Promise<boolean> {
-	if (!await hasAllRuntimeFiles(targetDir, platformKey)) {
-		return false;
-	}
-	try {
-		return await sha256OfDirectory(targetDir) === expectedTreeSha256;
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-			return false;
-		}
-		throw err;
-	}
-}
-
 async function fileExists(filePath: string): Promise<boolean> {
 	try {
-		await fs.promises.stat(filePath);
-		return true;
+		return (await fs.promises.stat(filePath)).isFile();
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
 			return false;

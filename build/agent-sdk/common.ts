@@ -221,9 +221,8 @@ export function parseFlags(argv: readonly string[]): Map<string, string> {
  * `src/vs/base/common/product.ts` so the values can be dropped straight
  * into `product.agentSdks`.
  *
- * Each platform job records the SHA-256 of its own archive and extracted
- * tree. The macOS Universal merger combines the two target entries into
- * its shared `product.json`.
+ * Each platform job records the SHA-256 of its archive. The macOS Universal
+ * merger combines the two target entries into its shared `product.json`.
  */
 export interface IAgentSdkResults {
 	[packageId: string]: {
@@ -231,7 +230,6 @@ export interface IAgentSdkResults {
 		readonly urlTemplate: string;
 		readonly integrityByTarget: Readonly<Record<string, {
 			readonly archiveSha256: string;
-			readonly treeSha256: string;
 		}>>;
 	};
 }

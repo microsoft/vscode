@@ -104,7 +104,7 @@ export function reconcileAgentSdkIntegrity(x64ProductPath: string, arm64ProductP
 		const arm64Integrity = arm64.integrityByTarget?.['darwin-arm64'];
 		if (x64.version !== arm64.version || x64.urlTemplate !== arm64.urlTemplate
 			|| !x64Integrity || !arm64Integrity
-			|| ![x64Integrity.archiveSha256, x64Integrity.treeSha256, arm64Integrity.archiveSha256, arm64Integrity.treeSha256]
+			|| ![x64Integrity.archiveSha256, arm64Integrity.archiveSha256]
 				.every(hash => /^[a-f0-9]{64}$/.test(hash))) {
 			throw new Error(`The macOS builds have incompatible integrity data for the ${sdk} SDK.`);
 		}

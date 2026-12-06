@@ -1,8 +1,8 @@
 # build/agent-sdk
 
-Per-platform agent SDK production. Each VS Code build (`darwin-arm64`, `linux-x64`, Alpine REH, etc.) uploads its own platform's SDK tarballs to `main.vscode-cdn.net` and stamps `agentSdks` into the shipped `product.json` with a `{version, urlTemplate, integrityByTarget}` per SDK. Each target entry pins the SHA-256 of the archive and the extracted `node_modules` tree. The macOS Universal merger combines the x64 and arm64 target entries in both product files before merging the app, so the runtime can select and verify the correct payload on either architecture.
+Per-platform agent SDK production. Each VS Code build (`darwin-arm64`, `linux-x64`, Alpine REH, etc.) uploads its own platform's SDK tarballs to `main.vscode-cdn.net` and stamps `agentSdks` into the shipped `product.json` with a `{version, urlTemplate, integrityByTarget}` per SDK. Each target entry pins the SHA-256 of the archive. The macOS Universal merger combines the x64 and arm64 target entries in both product files before merging the app, so the runtime can select and verify the correct download on either architecture.
 
-The runtime side (`src/vs/platform/agentHost/`) verifies the archive before extraction and the extracted or cached tree before use. Missing or mismatched integrity data fails the download; the explicit local SDK override remains available for development. See `IAgentSdkProductConfig` in `src/vs/base/common/product.ts` for the contract.
+The runtime side (`src/vs/platform/agentHost/`) verifies the archive before extracting it into a fresh directory and atomically publishing it with a completion marker. Cache hits check the marker and `node_modules` directory, not the files' hashes; local modifications after publication are outside the download integrity guarantee. Missing or mismatched archive integrity data fails the download; the explicit local SDK override remains available for development. See `IAgentSdkProductConfig` in `src/vs/base/common/product.ts` for the contract.
 
 ## How the pipeline uses this
 
@@ -23,7 +23,7 @@ arch, sdk)` via `getSdkTargetForBuild`, runs `buildOne` for each in parallel, an
 
 `produce.ts` reads the pipeline variable `VSCODE_PUBLISH` from env (Azure auto-injects all non-secret pipeline variables) to decide whether to hit the CDN:
 
-- **`VSCODE_PUBLISH=true` (real release builds)** — the AzureCLI@2 step inside the template fetches CDN credentials, `produce.ts` calls `uploadOne` for every tarball (HEAD-then-decide idempotent), writes the per-target archive and tree hashes to the results JSON, and emits `##vso[task.setvariable variable=AGENT_SDK_RESULTS_FILE]<path>`. The downstream gulp packaging step then stamps `product.agentSdks` via `readAgentSdkResults()`.
+- **`VSCODE_PUBLISH=true` (real release builds)** — the AzureCLI@2 step inside the template fetches CDN credentials, `produce.ts` calls `uploadOne` for every tarball (HEAD-then-decide idempotent), writes the per-target archive hashes to the results JSON, and emits `##vso[task.setvariable variable=AGENT_SDK_RESULTS_FILE]<path>`. The downstream gulp packaging step then stamps `product.agentSdks` via `readAgentSdkResults()`.
 
 - **`VSCODE_PUBLISH` unset or not `'true'`** (PR runs, CI runs, manual test runs with the publish toggle off) — the AzureCLI credential step is skipped, the upload is skipped, no results file is written, and `task.setvariable` is not emitted. The tarballs are still produced and published as a pipeline artifact named `agent_sdk_<vscodePlatform>_<arch>_tarballs` so you can download and inspect them. product.json ships without `agentSdks` — same shape as a local dev build, so the runtime falls back to the per-provider env-var override.
 
