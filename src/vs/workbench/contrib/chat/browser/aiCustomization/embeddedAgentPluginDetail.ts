@@ -12,6 +12,7 @@ import { disposableTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
+import { jsonStringifyEquals } from '../../../../../base/common/equals.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
@@ -53,6 +54,7 @@ import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHa
 
 const $ = DOM.$;
 const INSTALL_REGISTRATION_TIMEOUT = 10_000;
+const emptyPluginContents: ICustomizationPluginContents = { agents: [], skills: [], commands: [], instructions: [], hooks: [], mcpServers: [], automations: [] };
 
 export interface IPluginReadme {
 	readonly content: string;
@@ -386,6 +388,11 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 			if (!previous || !isEqual(previous.contentUri, this.installedPlugin.contentUri)) {
 				this.renderItem();
 			} else {
+				// What the page read of the plugin is out of date when the plugin's content changed, but not when only its
+				// enablement did, or when the harness reports its contents for the first time.
+				if (previous.version !== this.installedPlugin.version || previous.contents && !jsonStringifyEquals(previous.contents, this.installedPlugin.contents)) {
+					this.loadInstalledPluginContentDetails(input, this.installedPlugin);
+				}
 				this.updateInstalledPlugin(input, this.installedPlugin);
 			}
 		});
@@ -805,7 +812,8 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private renderInstalledPluginContributions(plugin: ICustomizationPlugin): void {
 		const disposables = new DisposableStore();
 		this.contributionDisposables.value = disposables;
-		const contents = plugin.contents && this.installedPluginContentDetails ? { ...plugin.contents, ...this.installedPluginContentDetails } : plugin.contents;
+		// What the page read is shown also while the harness hasn't reported the plugin's other contents.
+		const contents = this.installedPluginContentDetails ? { ...(plugin.contents ?? emptyPluginContents), ...this.installedPluginContentDetails } : plugin.contents;
 		// Only an active plugin's customizations are listed in their sections, so only those can be opened.
 		this.renderContributionEntries(getPluginContributionEntries(contents), plugin.enablement.effective, disposables);
 	}

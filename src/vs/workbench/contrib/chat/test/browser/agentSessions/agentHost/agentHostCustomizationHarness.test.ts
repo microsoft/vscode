@@ -162,7 +162,7 @@ suite('AgentHostCustomizationHarness', () => {
 		const management = new class extends mock<IAgentHostCustomizationManagement>() {
 			override readonly onDidChange = Event.None;
 			override async listPluginInstallations() {
-				return [{ ...inheritedPlugin, resource: pluginUri }, managedPlugin];
+				return [{ ...inheritedPlugin, resource: pluginUri }, managedPlugin, { ...inheritedPlugin, name: 'unreadable', resource: URI.from({ scheme: Schemas.inMemory, path: '/plugins/unreadable' }) }];
 			}
 		}();
 		const instantiationService = disposables.add(new TestInstantiationService());
@@ -192,13 +192,17 @@ suite('AgentHostCustomizationHarness', () => {
 
 		const docs = await plugins.resolveContentDetails!('docs@awesome', CancellationToken.None);
 		const withoutContent = await plugins.resolveContentDetails!('policy@corp', CancellationToken.None);
+		// A folder that can't be read, for example on a disconnected remote, isn't a plugin without hooks and automations.
+		const unreadable = await plugins.resolveContentDetails!('unreadable@awesome', CancellationToken.None);
 		reference.dispose();
 
-		assert.deepStrictEqual({ docs: docs && { hooks: docs.hooks.map(({ name, commandCount }) => ({ name, commandCount })), automations: docs.automations.map(({ name }) => name) }, withoutContent }, {
+		assert.deepStrictEqual({ docs: docs && { hooks: docs.hooks.map(({ name, commandCount }) => ({ name, commandCount })), automations: docs.automations.map(({ name }) => name) }, withoutContent, unreadable }, {
 			docs: { hooks: [{ name: 'sessionStart', commandCount: 2 }], automations: ['Nightly triage'] },
 			withoutContent: undefined,
+			unreadable: undefined,
 		});
 	});
+
 	test('offers plugin operations once the host advertises them, and routes enablement scopes to the runtime', async () => {
 		const calls: [string, boolean | null, 'global' | 'repository'][] = [];
 		const management = new class extends mock<IAgentHostCustomizationManagement>() {

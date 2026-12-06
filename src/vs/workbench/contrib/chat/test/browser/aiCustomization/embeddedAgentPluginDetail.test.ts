@@ -33,7 +33,6 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { IMarkdownRendererService } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
-import { IWorkspaceContextService, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 import { AICustomizationScopes } from '../../../common/aiCustomizationWorkspaceService.js';
 import { ICustomizationEnablement, ICustomizationInventory } from '../../../common/customizationHarness/customizationHarnessTypes.js';
 import { ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
@@ -91,6 +90,40 @@ function createPluginOperations(plugins: IObservable<ICustomizationInventory<ICu
 	return new class extends mock<ICustomizationPluginOperations>() {
 		override readonly plugins = plugins;
 	}();
+}
+
+function toHarnessOperations(pluginOperations: ICustomizationPluginOperations): ICustomizationHarnessOperations {
+	return { sessionResource: URI.parse('session:/one'), plugins: constObservable(pluginOperations), marketplaces: constObservable(undefined), mcpServers: constObservable(undefined), catalog: constObservable(undefined) };
+}
+
+/** A detail page whose active harness has `operations`, and that reads files, such as the README, with `readFile`. */
+function createInstalledPluginDetail(disposables: Pick<DisposableStore, 'add'>, operations: ICustomizationPluginOperations, readFile: (uri: URI) => Promise<IFileContent>) {
+	const activeOperations = observableValue<ICustomizationHarnessOperations | undefined>('activeOperations', toHarnessOperations(operations));
+	const instantiationService = disposables.add(new TestInstantiationService());
+	instantiationService.stub(ICustomizationHarnessService, { activeOperations });
+	instantiationService.stub(IHoverService, NullHoverService);
+	instantiationService.stub(INotificationService, new TestNotificationService());
+	instantiationService.stub(ILabelService, { getUriLabel: (uri: URI) => uri.path });
+	instantiationService.stub(IFileService, { readFile });
+	instantiationService.stub(IMarkdownRendererService, {
+		render: markdown => {
+			const element = $('div');
+			element.textContent = markdown.value;
+			return { element, dispose: () => { } };
+		},
+	});
+	const container = $('div');
+	const detail = disposables.add(instantiationService.createInstance(EmbeddedAgentPluginDetail, container));
+	return { container, detail, activeOperations };
+}
+
+/** The Contains section: each group's title with its items' names and descriptions. */
+function getContainsSection(container: HTMLElement) {
+	const text = (element: Element | null) => element?.textContent ?? undefined;
+	return [...container.querySelectorAll('.plugin-detail-contribution-section')].map(section => ({
+		title: text(section.querySelector('.plugin-detail-contribution-title-label')),
+		items: [...section.querySelectorAll('.plugin-detail-contribution-row')].map(row => [text(row.querySelector('.plugin-detail-contribution-name')), text(row.querySelector('.plugin-detail-contribution-description'))].filter(part => part !== undefined).join(': ')),
+	}));
 }
 
 suite('embeddedAgentPluginDetail', () => {
@@ -204,31 +237,10 @@ suite('embeddedAgentPluginDetail', () => {
 			}
 		}();
 		const readmeReads: string[] = [];
-		const toHarnessOperations = (pluginOperations: ICustomizationPluginOperations): ICustomizationHarnessOperations => ({
-			sessionResource: URI.parse('session:/one'), plugins: constObservable(pluginOperations), marketplaces: constObservable(undefined), mcpServers: constObservable(undefined), catalog: constObservable(undefined),
+		const { container, detail, activeOperations } = createInstalledPluginDetail(disposables, operations, async uri => {
+			readmeReads.push(uri.toString());
+			return new class extends mock<IFileContent>() { override readonly value = VSBuffer.fromString('# Docs'); }();
 		});
-		const activeOperations = observableValue<ICustomizationHarnessOperations | undefined>('activeOperations', toHarnessOperations(operations));
-		const instantiationService = disposables.add(new TestInstantiationService());
-		instantiationService.stub(ICustomizationHarnessService, { activeOperations });
-		instantiationService.stub(IHoverService, NullHoverService);
-		instantiationService.stub(INotificationService, new TestNotificationService());
-		instantiationService.stub(ILabelService, { getUriLabel: (uri: URI) => uri.path });
-		instantiationService.stub(IWorkspaceContextService, { getWorkbenchState: () => WorkbenchState.EMPTY });
-		instantiationService.stub(IFileService, {
-			readFile: async (uri: URI) => {
-				readmeReads.push(uri.toString());
-				return new class extends mock<IFileContent>() { override readonly value = VSBuffer.fromString('# Docs'); }();
-			},
-		});
-		instantiationService.stub(IMarkdownRendererService, {
-			render: markdown => {
-				const element = $('div');
-				element.textContent = markdown.value;
-				return { element, dispose: () => { } };
-			},
-		});
-		const container = $('div');
-		const detail = disposables.add(instantiationService.createInstance(EmbeddedAgentPluginDetail, container));
 		let uninstalled = 0;
 		disposables.add(detail.onDidUninstall(() => uninstalled++));
 		let unavailable = 0;
@@ -244,10 +256,7 @@ suite('embeddedAgentPluginDetail', () => {
 			facts: [...container.querySelectorAll<HTMLElement>('.embedded-detail-fact-row')].filter(isShown)
 				.map(row => `${text(row.querySelector('.embedded-detail-fact-label'))}: ${text(row.querySelector('.embedded-detail-fact-value'))}`),
 			locationActions: container.querySelectorAll('.embedded-detail-copy-button').length,
-			contains: [...container.querySelectorAll('.plugin-detail-contribution-section')].map(section => ({
-				title: text(section.querySelector('.plugin-detail-contribution-title-label')),
-				items: [...section.querySelectorAll('.plugin-detail-contribution-row')].map(row => [text(row.querySelector('.plugin-detail-contribution-name')), text(row.querySelector('.plugin-detail-contribution-description'))].filter(part => part !== undefined).join(': ')),
-			})),
+			contains: getContainsSection(container),
 			links: [...container.querySelectorAll('.plugin-detail-contribution-link')].map(link => link.textContent),
 			readme: text(container.querySelector('.plugin-detail-readme-content')),
 		});
@@ -294,6 +303,45 @@ suite('embeddedAgentPluginDetail', () => {
 			unavailable: [0, 1, 2],
 			// Enablement changes keep the README that was read from the plugin's content folder.
 			readmeReads: [URI.joinPath(contentUri, 'README.md').toString()],
+		});
+	});
+
+	test('shows what it read of an installed plugin\'s hooks and automations, and reads them again when the plugin\'s content changes', async () => {
+		// An Agent Host harness doesn't know what a plugin contains until the plugin's session publishes it.
+		const plugin = createHarnessPlugin({ id: 'docs@awesome', version: '1.0.0' });
+		const inventory = observableValue<ICustomizationInventory<ICustomizationPlugin>>('plugins', { resolved: true, items: [plugin] });
+		const reads: (string | undefined)[] = [];
+		const operations = new class extends mock<ICustomizationPluginOperations>() {
+			override readonly plugins = inventory;
+			override readonly enablementScopes = ['global'] as const;
+			override async resolveContentDetails() {
+				const version = inventory.get().items[0].version;
+				reads.push(version);
+				return { hooks: [{ name: `sessionStart ${version}`, commandCount: 1 }], automations: [] };
+			}
+		}();
+		const { container, detail } = createInstalledPluginDetail(disposables, operations, async () => {
+			throw new FileOperationError('missing', FileOperationResult.FILE_NOT_FOUND);
+		});
+		const update = async (changes: Partial<ICustomizationPlugin>) => {
+			inventory.set({ resolved: true, items: [{ ...inventory.get().items[0], ...changes }] }, undefined);
+			await timeout(0);
+			return getContainsSection(container);
+		};
+
+		detail.setInput({ plugin, operations });
+		await timeout(0);
+		const beforeContentsReported = getContainsSection(container);
+		const afterContentsReported = await update({ contents: { agents: [], skills: [{ name: 'review' }], commands: [], instructions: [], hooks: [{ name: 'hooks.json' }], mcpServers: [], automations: [] } });
+		const afterEnablementChange = await update({ enablement: { effective: false, global: false } });
+		const afterUpdate = await update({ version: '2.0.0' });
+
+		assert.deepStrictEqual({ beforeContentsReported, afterContentsReported, afterEnablementChange, afterUpdate, reads }, {
+			beforeContentsReported: [{ title: 'Hooks', items: ['sessionStart 1.0.0: 1 commands'] }],
+			afterContentsReported: [{ title: 'Skills', items: ['review'] }, { title: 'Hooks', items: ['sessionStart 1.0.0: 1 commands'] }],
+			afterEnablementChange: [{ title: 'Skills', items: ['review'] }, { title: 'Hooks', items: ['sessionStart 1.0.0: 1 commands'] }],
+			afterUpdate: [{ title: 'Skills', items: ['review'] }, { title: 'Hooks', items: ['sessionStart 2.0.0: 1 commands'] }],
+			reads: ['1.0.0', '2.0.0'],
 		});
 	});
 

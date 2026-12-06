@@ -33,10 +33,14 @@ export async function readPluginContents(pluginUri: URI, fileService: IFileServi
 }
 
 /**
- * Reads only the hooks and automations of the plugin in the folder `pluginUri`. Rejects with a cancellation error
- * when `token` is cancelled.
+ * Reads only the hooks and automations of the plugin in the folder `pluginUri`. Rejects when the folder can't be read,
+ * and with a cancellation error when `token` is cancelled.
  */
 export async function readPluginHooksAndAutomations(pluginUri: URI, fileService: IFileService, userHome: URI, logService: Pick<ILogService, 'warn'>, token: CancellationToken): Promise<Pick<ICustomizationPluginContents, 'hooks' | 'automations'>> {
+	// The component readers treat files they can't read as absent, so a folder that can't be read, for example on a
+	// disconnected remote, would otherwise look like a plugin without hooks and automations.
+	await fileService.stat(pluginUri);
+	throwIfCancelled(token);
 	const { format, manifest } = await readFormatAndManifest(pluginUri, fileService);
 	throwIfCancelled(token);
 	const [hooks, automations] = await Promise.all([
