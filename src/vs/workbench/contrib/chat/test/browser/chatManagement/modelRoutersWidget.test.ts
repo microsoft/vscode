@@ -28,6 +28,7 @@ import { INotificationService } from '../../../../../../platform/notification/co
 import { ITextFileService } from '../../../../../services/textfile/common/textfiles.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { ModelRouterFormChangedContext } from '../../../browser/chatManagement/modelRouterForm.js';
+import { modelRouteExampleOf } from '../../../browser/chatManagement/modelRouterDecisionActions.js';
 import { isModelRouterListed } from '../../../browser/chatManagement/modelRoutersViewModel.js';
 import { ModelRoutersWidget } from '../../../browser/chatManagement/modelRoutersWidget.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
@@ -435,6 +436,19 @@ suite('ModelRoutersWidget', () => {
 				{ kind: 'blocked', reason: 'Save or cancel the model router that is open first.' },
 				{ kind: 'form' },
 			],
+		});
+	});
+
+	test('a message added to a route is one short line, cut between characters', () => {
+		assert.deepStrictEqual({
+			lines: modelRouteExampleOf('  fix the\n\tflaky test  '),
+			long: modelRouteExampleOf(`${'a '.repeat(149)}bc and more`),
+			// An emoji takes two code units, and the cut would fall between them.
+			emoji: modelRouteExampleOf(`${'a'.repeat(299)}\u{1F600} and more`),
+		}, {
+			lines: 'fix the flaky test',
+			long: `${'a '.repeat(149)}bc…`,
+			emoji: `${'a'.repeat(299)}…`,
 		});
 	});
 

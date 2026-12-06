@@ -6,6 +6,7 @@
 import { getErrorMessage } from '../../../../../base/common/errors.js';
 import { DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
+import { isHighSurrogate } from '../../../../../base/common/strings.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ModelRouterEnabledSettingId } from '../../../../../platform/agentHost/common/modelRouterConfig.js';
@@ -77,6 +78,20 @@ async function editDecisionModelRouter(accessor: ServicesAccessor, target: IMode
 /** The most of a message that is added to a route's wording. */
 const MAX_ADDED_TEXT_LENGTH = 300;
 
+/**
+ * A message as an example request of a route: one line of the route's wording, however it was typed, and a
+ * short one, as the wording is sent with every decision.
+ */
+export function modelRouteExampleOf(message: string): string {
+	const line = message.replace(/\s+/g, ' ').trim();
+	if (line.length <= MAX_ADDED_TEXT_LENGTH) {
+		return line;
+	}
+	// Not half of a character that takes two code units.
+	const end = isHighSurrogate(line.charCodeAt(MAX_ADDED_TEXT_LENGTH - 1)) ? MAX_ADDED_TEXT_LENGTH - 1 : MAX_ADDED_TEXT_LENGTH;
+	return `${line.slice(0, end).trimEnd()}…`;
+}
+
 interface IRoutePickItem extends IQuickPickItem {
 	readonly route: number;
 }
@@ -127,15 +142,12 @@ async function addDecisionToModelRoute(accessor: ServicesAccessor, target: IMode
 		if (!picked) {
 			return;
 		}
-		// A message is one line of a route's wording, however it was typed, and a short one: the wording is sent with every decision.
-		const line = target.text.replace(/\s+/g, ' ').trim();
-		const text = line.length > MAX_ADDED_TEXT_LENGTH ? `${line.slice(0, MAX_ADDED_TEXT_LENGTH).trimEnd()}…` : line;
 		const editor = await openModelRoutersEditor(commandService);
 		if (!editor) {
 			notificationService.info(localize('modelRouterDecision.noEditor', "Model Routers could not be opened."));
 			return;
 		}
-		editor.openRouterWithAddition(read, { route: picked.route, text });
+		editor.openRouterWithAddition(read, { route: picked.route, text: modelRouteExampleOf(target.text) });
 	} catch (error) {
 		notificationService.error(localize('modelRouterDecision.addFailed', "The message could not be added to {0}. {1}", router.name, getErrorMessage(error)));
 	} finally {
