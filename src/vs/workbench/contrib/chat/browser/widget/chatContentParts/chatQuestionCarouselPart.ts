@@ -515,6 +515,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._isCollapsed = !this._isCollapsed;
 		this.persistDraftState();
 		this.updateCollapsedPresentation();
+		if (!this._isCollapsed && this.suggestionFor(this.carousel.questions[this._currentIndex])) {
+			// Collapsed, the suggestion was neither reported shown nor offered as ghost text.
+			this.renderCurrentQuestion();
+		}
 		this._onDidChangeHeight.fire();
 	}
 
@@ -1468,7 +1472,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			listItem.appendChild(marker);
 			const current = listItem.getAttribute('aria-label') ?? label;
 			listItem.setAttribute('aria-label', localize('chat.questionCarousel.suggestedAria', "{0} (suggested)", current));
-			this._answerClaim.value?.reportInteraction('shown', undefined, this.carousel.questions.indexOf(question));
+			if (!this._isCollapsed) {
+				this._answerClaim.value?.reportInteraction('shown', undefined, this.carousel.questions.indexOf(question));
+			}
 		}
 	}
 
@@ -1522,7 +1528,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._inputBoxes.add(editor.onDidPressEnter(() => this.handleNextOrSubmit()));
 		// A pick-one question takes an option or a custom answer, not both: beside a suggested pick, no words are offered.
 		const suggestion = this.suggestionFor(question);
-		if (suggestion?.freeform && !(question.type === 'singleSelect' && suggestion.selectedOptions?.length)) {
+		if (suggestion?.freeform && !this._isCollapsed && !(question.type === 'singleSelect' && suggestion.selectedOptions?.length)) {
 			// Shown at once, not only on focus, so a suggested answer of NAP's own words is seen like a suggested pick.
 			editor.enableSuggestions({ showUnfocused: true });
 		}

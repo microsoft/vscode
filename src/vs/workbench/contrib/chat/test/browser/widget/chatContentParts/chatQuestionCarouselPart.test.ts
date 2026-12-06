@@ -2843,6 +2843,17 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.strictEqual(s.claims(), 0, 'released once answered');
 		});
 
+		test('a suggestion that comes while the carousel is collapsed is reported shown once it is expanded', () => {
+			const s = stubSuggestions({});
+			createWidget(createPendingCarousel([runner()]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const toggle = widget.domNode.querySelector<HTMLElement>('.chat-question-collapse-toggle')!;
+			toggle.click();
+			s.suggest({ selectedOptions: ['vitest'] });
+			assert.deepStrictEqual(s.interactions, []);
+			toggle.click();
+			assert.deepStrictEqual(s.interactions, ['shown']);
+		});
+
 		test('an answer in the user\'s own words selects no option, not even the agent\'s default, and submitting as is sends the words', () => {
 			const s = stubSuggestions({ freeform: 'jest, as the other repos use' });
 			createWidget(createPendingCarousel([runner()]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
