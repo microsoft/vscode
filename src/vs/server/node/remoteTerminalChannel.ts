@@ -146,7 +146,7 @@ export class RemoteTerminalChannel extends Disposable implements IServerChannel<
 			case RemoteTerminalChannelRequest.GetDefaultSystemShell: return this._getDefaultSystemShell.apply(this, args);
 			case RemoteTerminalChannelRequest.GetProfiles: return this._getProfiles.apply(this, args);
 			case RemoteTerminalChannelRequest.GetEnvironment: return this._getEnvironment();
-			case RemoteTerminalChannelRequest.GetWslPath: return this._getWslPath(args[0], args[1]);
+			case RemoteTerminalChannelRequest.GetWslPath: return this._getWslPath(args[0], args[1], args[2]);
 			case RemoteTerminalChannelRequest.GetTerminalLayoutInfo: return this._ptyHostService.getTerminalLayoutInfo(<IGetTerminalLayoutInfoArgs>args);
 			case RemoteTerminalChannelRequest.SetTerminalLayoutInfo: return this._ptyHostService.setTerminalLayoutInfo(<ISetTerminalLayoutInfoArgs>args);
 			case RemoteTerminalChannelRequest.SerializeTerminalState: return this._ptyHostService.serializeTerminalState.apply(this._ptyHostService, args);
@@ -338,8 +338,8 @@ export class RemoteTerminalChannel extends Disposable implements IServerChannel<
 		return { ...process.env };
 	}
 
-	private _getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix'): Promise<string> {
-		return this._ptyHostService.getWslPath(original, direction);
+	private _getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix', distro?: string): Promise<string> {
+		return this._ptyHostService.getWslPath(original, direction, distro);
 	}
 
 

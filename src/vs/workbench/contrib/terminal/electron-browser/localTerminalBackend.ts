@@ -311,8 +311,8 @@ export class LocalTerminalBackend extends BaseTerminalBackend implements ITermin
 		return env;
 	}
 
-	async getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix'): Promise<string> {
-		return this._proxy.getWslPath(original, direction);
+	async getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix', distro?: string): Promise<string> {
+		return this._proxy.getWslPath(original, direction, distro);
 	}
 
 	async setTerminalLayoutInfo(layoutInfo?: ITerminalsLayoutInfoById): Promise<void> {
