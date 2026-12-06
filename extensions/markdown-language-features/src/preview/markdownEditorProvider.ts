@@ -23,7 +23,7 @@ import {
 } from '../markdownExtensions';
 import { generateUuid } from '../util/uuid';
 import { MarkdownEditorRichLinkController } from './markdownEditorRichLinks';
-import { clampMarkdownEditorZoomPercent, codeBlockEditorPresentation, DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT, MARKDOWN_EDITOR_ZOOM_STEP_PERCENT, markdownEditorHost, markdownEditorRenderer, mergeCodeBlockEditorPresentation, stepMarkdownEditorZoomDelta, type CodeBlockEditorProviderDefinition, type MarkdownEditorConfiguration, type ResolvedCodeBlockEditor } from './markdownEditorProtocol';
+import { clampMarkdownEditorZoomPercent, codeBlockEditorPresentation, DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT, MARKDOWN_EDITOR_ZOOM_STEP_PERCENT, markdownEditorHost, markdownEditorRenderer, markdownMathMacros, mergeCodeBlockEditorPresentation, stepMarkdownEditorZoomDelta, type CodeBlockEditorProviderDefinition, type MarkdownEditorConfiguration, type ResolvedCodeBlockEditor } from './markdownEditorProtocol';
 import { createMarkdownEditorRpcConnection, MarkdownEditorRpcTransport } from './markdownEditorRpc';
 import { MarkdownEditorRename, renameApi } from './markdownEditorRename';
 import { completionApi, MarkdownEditorLanguageFeatures } from './markdownEditorLanguageFeatures';
@@ -1402,6 +1402,8 @@ const markdownEditorConfigurationSettings: readonly string[] = [
 	'markdown.editor.highlightActiveBlock',
 	'markdown.editor.renderWhitespace',
 	'markdown.editor.zoom',
+	'markdown.math.enabled',
+	'markdown.math.macros',
 	'markdown.preview.fontFamily',
 	'markdown.preview.fontSize',
 	'markdown.preview.lineHeight',
@@ -1409,6 +1411,7 @@ const markdownEditorConfigurationSettings: readonly string[] = [
 
 export function getMarkdownEditorConfiguration(document: vscode.TextDocument, documentReadonly: boolean, zoomDelta = 0): MarkdownEditorConfiguration {
 	const config = vscode.workspace.getConfiguration('markdown.editor', document.uri);
+	const mathConfig = vscode.workspace.getConfiguration('markdown.math', document.uri);
 	const previewConfig = vscode.workspace.getConfiguration('markdown.preview', document.uri);
 	const rawFontSize = previewConfig.get<unknown>('fontSize');
 	const rawLineHeight = previewConfig.get<unknown>('lineHeight');
@@ -1416,6 +1419,8 @@ export function getMarkdownEditorConfiguration(document: vscode.TextDocument, do
 	return {
 		highlightActiveBlock: config.get<boolean>('highlightActiveBlock', true),
 		renderWhitespace: config.get<boolean>('renderWhitespace', false),
+		mathEnabled: mathConfig.get('enabled') !== false,
+		mathMacros: markdownMathMacros.safeParse(mathConfig.get('macros')).data ?? {},
 		lineBreak: vsCodeLineBreak(document),
 		zoomPercent: clampMarkdownEditorZoomPercent(config.get<number>('zoom', DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT) + zoomDelta),
 		documentReadonly,
