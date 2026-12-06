@@ -183,6 +183,7 @@ suite('CopilotModelRouter', () => {
 		assert.deepStrictEqual([
 			await marked(scores(0.1, 0.9)),
 			await marked(scores(0.3, 0.2)),
+			await marked(scores(0.5, 0.5, { model: '' })),
 			await marked(noAnswer),
 			await marked(scores(0.9, 0.1, { carriesOn: { route: 'opus', probability: 0.9 } }), onOpus),
 			await marked(scores(0.1, 0.9, { carriesOn: { route: 'haiku', probability: 0.9 } }), onOpus),
@@ -196,6 +197,7 @@ suite('CopilotModelRouter', () => {
 		], [
 			'model-router:daily opus: picked, freshPick. opus fit best.',
 			'model-router:daily haiku: usedFirst, noClearFit. No route was a clear fit.',
+			'model-router:daily haiku: usedFirst, noRouteWon. No route stood out.',
 			'model-router:daily haiku: usedFirst, noAnswer. decider gave no answer after 1ms.',
 			'model-router:daily opus: stayed, carriedOn. Carries on with the opus work.',
 			'model-router:daily haiku: moved, wentBack. Carries on with earlier haiku work.',
