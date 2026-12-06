@@ -3,10 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { disposableTimeout, raceCancellationError, timeout } from '../../../../base/common/async.js';
+import { disposableTimeout, raceCancellationError } from '../../../../base/common/async.js';
 import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
-import { Event } from '../../../../base/common/event.js';
 import { hash } from '../../../../base/common/hash.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, IReader, IReaderWithStore, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
@@ -24,6 +23,7 @@ import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/te
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { ICopilotHomeService } from '../../../services/environment/common/copilotHomeService.js';
+import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 import { IChat, ISession, SessionStatus } from '../../../services/sessions/common/session.js';
 import { IChatService } from '../../chat/common/chatService/chatService.js';
 import { ChatAgentLocation } from '../../chat/common/constants.js';
@@ -36,8 +36,7 @@ import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { ISessionsListModelService } from './sessionsListModelService.js';
 
 const ANSWERS_STORAGE_KEY = 'sessions.inboxDecisions.answers';
-/** Each session's claim has its own key, so a window writing its claim can't erase another session's. */
-const CLAIM_STORAGE_KEY_PREFIX = 'sessions.inboxDecisions.claim.';
+const CLAIM_STORAGE_KEY_PREFIX = 'sessions.inboxDecisions.claims.';
 const MAX_STORED_ANSWERS = 200;
 /** The most recently updated sessions each question asks about, so a long list doesn't spend many requests. */
 const MAX_ASKED_PER_QUESTION = 30;
@@ -50,11 +49,8 @@ const HISTORY_RETRY_MS = 60_000;
 const HISTORY_LOAD_TIMEOUT_MS = 15_000;
 const DECISIONS_TIMEOUT_MS = 60_000;
 const CLAIM_TIMEOUT_MS = HISTORY_LOAD_TIMEOUT_MS + DECISIONS_TIMEOUT_MS + 15_000;
-/**
- * How long a window waits after claiming a session before asking. Profile storage reaches every window within a few
- * hundred milliseconds, and the last write wins, so windows that claimed at the same moment all see one winner by then.
- */
-const CLAIM_SETTLE_MS = 1_000;
+/** Profile answers fan out to peer windows separately from the atomic claim; keep the lease while they catch up. */
+const CLAIM_RESULT_PROPAGATION_MS = 500;
 const MIN_RETRY_MS = 1_000;
 const PRIORITIES_HINT_DISMISSED_STORAGE_KEY = 'sessions.inboxDecisions.prioritiesHintDismissed';
 const INBOX_FILE_MAX_BYTES = 32 * 1024;
@@ -106,7 +102,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 
 	private readonly _answers = observableValue<ReadonlyMap<string, IStoredAnswer>>(this, new Map());
 	private readonly _windowId = generateUuid();
-	private readonly _claims: IObservable<ReadonlyMap<string, IStoredClaim>>;
+	private readonly _claims = observableValue<ReadonlyMap<string, IStoredClaim>>(this, new Map());
 	/** Undefined until `inbox.md` has been read, so sessions are not asked about twice at startup. */
 	private readonly _focusAreas = observableValue<IFocusAreas | undefined>(this, undefined);
 	private readonly _asking = observableValue<string | undefined>(this, undefined);
@@ -135,6 +131,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		@IFileService private readonly fileService: IFileService,
 		@ICopilotHomeService private readonly copilotHomeService: ICopilotHomeService,
 		@IStorageService private readonly storageService: IStorageService,
+		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService,
 		@ILogService private readonly logService: ILogService,
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
@@ -148,20 +145,20 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				this._answers.set(new Map([...this._answers.get(), ...this.loadAnswers()]), undefined);
 			}
 		}));
-		this._claims = observableFromEvent(this,
-			Event.filter(this.storageService.onDidChangeValue(StorageScope.PROFILE, undefined, this._store), event => event.key.startsWith(CLAIM_STORAGE_KEY_PREFIX)),
-			() => this.loadClaims());
-		// Removes the claims of windows that closed or crashed while asking.
+		this._claims.set(this.loadClaims(), undefined);
+		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION_SHARED, undefined, this._store)(event => {
+			if (event.key === this.getClaimsStorageKey()) {
+				this._claims.set(this.loadClaims(), undefined);
+			}
+		}));
+		this._register(this.userDataProfileService.onDidChangeCurrentProfile(() => this._claims.set(this.loadClaims(), undefined)));
+		// Removes expired claims left by windows that closed or crashed while asking.
 		this._register(autorun(reader => {
 			const claims = this._claims.read(reader);
 			if (claims.size) {
 				const expiresAt = Math.min(...Array.from(claims.values(), claim => claim.expiresAt));
 				reader.store.add(disposableTimeout(() => {
-					for (const [sessionId, claim] of this.loadClaims()) {
-						if (claim.expiresAt <= Date.now()) {
-							this.storageService.remove(CLAIM_STORAGE_KEY_PREFIX + sessionId, StorageScope.PROFILE);
-						}
-					}
+					void this.removeExpiredClaims().catch(error => this.logService.error('[SessionInboxDecisions] Failed to remove expired claims', error));
 				}, Math.max(0, expiresAt - Date.now())));
 			}
 		}));
@@ -286,6 +283,10 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			this._historyRetryDue.read(reader);
 			const historyRetries = this._historyRetries.read(reader);
 			const now = Date.now();
+			// Serialize asks across windows of a profile so peer windows can receive the owner's answer before asking next.
+			if (Array.from(claims.values()).some(claim => claim.expiresAt > now)) {
+				return;
+			}
 			const pools = asked.read(reader);
 			for (const { session, canNeedYou } of candidates.read(reader)) {
 				const claim = claims.get(session.sessionId);
@@ -337,17 +338,31 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		this._asking.set(session.sessionId, undefined);
 		// Keeps what the stored answer has for the question that isn't asked.
 		const previous = this._answers.get().get(session.sessionId);
-		const record = (needsYou: boolean, focusArea: string | undefined) => this.setAnswer(session.sessionId, {
-			...(questions.needsYou ? { activity, askedNeedsYou: true, needsYou } : { activity: previous?.activity ?? '', askedNeedsYou: previous?.askedNeedsYou ?? false, needsYou: previous?.needsYou ?? false }),
-			...(questions.areas.length ? { areas: areasKey, focusTitle: title, ...(focusArea !== undefined ? { focusArea } : {}) }
-				: { areas: previous?.areas ?? '', ...(previous?.focusTitle !== undefined ? { focusTitle: previous.focusTitle } : {}), ...(previous?.focusArea !== undefined ? { focusArea: previous.focusArea } : {}) }),
-		});
-		const claimKey = CLAIM_STORAGE_KEY_PREFIX + session.sessionId;
+		let answerRecorded = false;
+		const record = (needsYou: boolean, focusArea: string | undefined) => {
+			this.setAnswer(session.sessionId, {
+				...(questions.needsYou ? { activity, askedNeedsYou: true, needsYou } : { activity: previous?.activity ?? '', askedNeedsYou: previous?.askedNeedsYou ?? false, needsYou: previous?.needsYou ?? false }),
+				...(questions.areas.length ? { areas: areasKey, focusTitle: title, ...(focusArea !== undefined ? { focusArea } : {}) }
+					: { areas: previous?.areas ?? '', ...(previous?.focusTitle !== undefined ? { focusTitle: previous.focusTitle } : {}), ...(previous?.focusArea !== undefined ? { focusArea: previous.focusArea } : {}) }),
+			});
+			answerRecorded = true;
+		};
+		let claimed = false;
+		const claimStorageKey = this.getClaimsStorageKey();
 		try {
-			this.storageService.store(claimKey, JSON.stringify({ windowId: this._windowId, expiresAt: Date.now() + CLAIM_TIMEOUT_MS } satisfies IStoredClaim), StorageScope.PROFILE, StorageTarget.MACHINE);
+			try {
+				claimed = await this.tryAcquireClaim(session.sessionId, claimStorageKey);
+			} catch (error) {
+				this.logService.error(`[SessionInboxDecisions] Failed to acquire claim for ${session.sessionId}`, error);
+				return;
+			}
+			if (!claimed) {
+				this.logService.trace(`[SessionInboxDecisions] Another window is asking about ${session.sessionId}`);
+				return;
+			}
 			let lastMessage: string | undefined;
 			try {
-				[lastMessage] = await Promise.all([this.readLastMessage(session), timeout(CLAIM_SETTLE_MS, this._token)]);
+				lastMessage = await this.readLastMessage(session);
 			} catch (error) {
 				if (!this._store.isDisposed && !isCancellationError(error)) {
 					this.retryHistoryLater(session.sessionId, error);
@@ -355,11 +370,6 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				return;
 			}
 			this.clearHistoryRetry(session.sessionId);
-			// Another window claimed the session at the same moment, and its claim won.
-			if (this.loadClaims().get(session.sessionId)?.windowId !== this._windowId) {
-				this.logService.trace(`[SessionInboxDecisions] Another window is asking about ${session.sessionId}`);
-				return;
-			}
 			const candidate = this.getCandidate(session);
 			if (!candidate || !this._available.get() || !this._ready.get()) {
 				return;
@@ -395,8 +405,15 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			this._paused.set(true, undefined);
 			this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), retryMs);
 		} finally {
-			if (this.loadClaims().get(session.sessionId)?.windowId === this._windowId) {
-				this.storageService.remove(claimKey, StorageScope.PROFILE);
+			if (claimed) {
+				try {
+					if (answerRecorded) {
+						await new Promise<void>(resolve => this._store.add(disposableTimeout(resolve, CLAIM_RESULT_PROPAGATION_MS)));
+					}
+					await this.releaseClaim(session.sessionId, claimStorageKey);
+				} catch (error) {
+					this.logService.error(`[SessionInboxDecisions] Failed to release claim for ${session.sessionId}`, error);
+				}
 			}
 			if (!this._store.isDisposed) {
 				this._asking.set(undefined, undefined);
@@ -527,20 +544,76 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	}
 
 	private loadClaims(): ReadonlyMap<string, IStoredClaim> {
-		const claims = new Map<string, IStoredClaim>();
-		for (const key of this.storageService.keys(StorageScope.PROFILE, StorageTarget.MACHINE)) {
-			if (key.startsWith(CLAIM_STORAGE_KEY_PREFIX)) {
-				try {
-					const claim: unknown = JSON.parse(this.storageService.get(key, StorageScope.PROFILE, ''));
-					if (isStoredClaim(claim)) {
-						claims.set(key.slice(CLAIM_STORAGE_KEY_PREFIX.length), claim);
-					}
-				} catch {
-					// An unreadable claim doesn't stop asking.
+		return parseStoredClaims(this.storageService.get(this.getClaimsStorageKey(), StorageScope.APPLICATION_SHARED, '[]'));
+	}
+
+	private getClaimsStorageKey(): string {
+		return `${CLAIM_STORAGE_KEY_PREFIX}${this.userDataProfileService.currentProfile.id}`;
+	}
+
+	private async tryAcquireClaim(sessionId: string, claimsStorageKey: string): Promise<boolean> {
+		while (!this._store.isDisposed) {
+			const stored = await this.storageService.readApplicationSharedValue(claimsStorageKey);
+			const claims = new Map(parseStoredClaims(stored));
+			const current = claims.get(sessionId);
+			if (current && current.expiresAt > Date.now()) {
+				return false;
+			}
+			for (const [id, claim] of claims) {
+				if (claim.expiresAt <= Date.now()) {
+					claims.delete(id);
 				}
 			}
+			claims.set(sessionId, { windowId: this._windowId, expiresAt: Date.now() + CLAIM_TIMEOUT_MS });
+			const result = await this.storageService.compareAndSwapApplicationSharedValue(claimsStorageKey, stored, JSON.stringify([...claims]));
+			if (result.swapped) {
+				this._claims.set(claims, undefined);
+				return true;
+			}
+			this._claims.set(parseStoredClaims(result.currentValue), undefined);
 		}
-		return claims;
+		return false;
+	}
+
+	private async releaseClaim(sessionId: string, claimsStorageKey: string): Promise<void> {
+		while (true) {
+			const stored = await this.storageService.readApplicationSharedValue(claimsStorageKey);
+			const claims = new Map(parseStoredClaims(stored));
+			if (claims.get(sessionId)?.windowId !== this._windowId) {
+				return;
+			}
+			claims.delete(sessionId);
+			const result = await this.storageService.compareAndSwapApplicationSharedValue(claimsStorageKey, stored, JSON.stringify([...claims]));
+			if (result.swapped) {
+				this._claims.set(claims, undefined);
+				return;
+			}
+			this._claims.set(parseStoredClaims(result.currentValue), undefined);
+		}
+	}
+
+	private async removeExpiredClaims(): Promise<void> {
+		while (!this._store.isDisposed) {
+			const claimsStorageKey = this.getClaimsStorageKey();
+			const stored = await this.storageService.readApplicationSharedValue(claimsStorageKey);
+			const claims = new Map(parseStoredClaims(stored));
+			const now = Date.now();
+			const originalSize = claims.size;
+			for (const [sessionId, claim] of claims) {
+				if (claim.expiresAt <= now) {
+					claims.delete(sessionId);
+				}
+			}
+			if (stored === undefined || claims.size === originalSize) {
+				return;
+			}
+			const result = await this.storageService.compareAndSwapApplicationSharedValue(claimsStorageKey, stored, JSON.stringify([...claims]));
+			if (result.swapped) {
+				this._claims.set(claims, undefined);
+				return;
+			}
+			this._claims.set(parseStoredClaims(result.currentValue), undefined);
+		}
 	}
 }
 
@@ -583,7 +656,19 @@ function isStoredAnswerEntry(entry: unknown): entry is [string, IStoredAnswer] {
 		&& (answer.focusTitle === undefined || typeof answer.focusTitle === 'string');
 }
 
-function isStoredClaim(value: unknown): value is IStoredClaim {
-	const claim = value as Partial<IStoredClaim> | null;
+function parseStoredClaims(value: string | undefined): ReadonlyMap<string, IStoredClaim> {
+	try {
+		const stored: unknown = JSON.parse(value ?? '[]');
+		return new Map(Array.isArray(stored) ? stored.filter(isStoredClaimEntry) : []);
+	} catch {
+		return new Map();
+	}
+}
+
+function isStoredClaimEntry(entry: unknown): entry is [string, IStoredClaim] {
+	if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string') {
+		return false;
+	}
+	const claim = entry[1] as Partial<IStoredClaim> | null;
 	return typeof claim === 'object' && claim !== null && typeof claim.windowId === 'string' && typeof claim.expiresAt === 'number' && Number.isFinite(claim.expiresAt);
 }

@@ -9,7 +9,7 @@ import { IConfigurationChangeEvent } from '../../../../../platform/configuration
 import assert from 'assert';
 import { DeferredPromise, disposableTimeout, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { constObservable, derived, ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -21,6 +21,7 @@ import { TestExperimentConfigurationService } from '../../../../../platform/conf
 import { FileChangesEvent, IFileContent, IFileService, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { IUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
@@ -34,6 +35,7 @@ import { SessionsSorting } from '../../browser/views/sessionsListCommon.js';
 import { IInboxSessionAttention, InboxNotificationPriority, ISessionAttentionService } from '../../common/sessionAttentionService.js';
 import { InboxPriorityOrder, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../../common/sessionConfig.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 
 suite('SessionInboxDecisionsService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -84,39 +86,48 @@ suite('SessionInboxDecisionsService', () => {
 		(session.session.chats as ISettableObservable<readonly IChat[]>).set([session.session.mainChat.get(), peer], undefined);
 	}
 
-	/**
-	 * A window's profile storage. With a delay, like real profile storage, a write reaches the shared store and other
-	 * windows later, and each window then takes the shared store's latest value, so the last write wins everywhere.
-	 */
+	/** Profile answers and application-shared claims propagate to each window after the requested delay. */
 	function createWindowStorage(shared: InMemoryStorageService, delayMs = 0) {
-		const storage = store.add(new InMemoryStorageService());
+		class WindowStorageService extends InMemoryStorageService {
+			override readApplicationSharedValue(key: string): Promise<string | undefined> {
+				return shared.readApplicationSharedValue(key);
+			}
+
+			override compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				return shared.compareAndSwapApplicationSharedValue(key, expectedValue, newValue);
+			}
+		}
+		const storage = store.add(new WindowStorageService());
 		const listeners = store.add(new DisposableStore());
-		let connected = true;
 		const later = (callback: () => void) => delayMs ? listeners.add(disposableTimeout(callback, delayMs)) : callback();
+		storage.storeAll(shared.keys(StorageScope.APPLICATION_SHARED).map(key => ({
+			key, value: shared.get(key, StorageScope.APPLICATION_SHARED), scope: StorageScope.APPLICATION_SHARED, target: StorageTarget.MACHINE,
+		})), true);
 		storage.storeAll(shared.keys(StorageScope.PROFILE, StorageTarget.MACHINE).map(key => ({
 			key, value: shared.get(key, StorageScope.PROFILE), scope: StorageScope.PROFILE, target: StorageTarget.MACHINE,
 		})), true);
+		listeners.add(shared.onDidChangeValue(StorageScope.APPLICATION_SHARED, undefined, listeners)(event => later(() => {
+			storage.storeAll([{
+				key: event.key, value: shared.get(event.key, StorageScope.APPLICATION_SHARED), scope: StorageScope.APPLICATION_SHARED, target: StorageTarget.MACHINE,
+			}], true);
+		})));
 		listeners.add(shared.onDidChangeValue(StorageScope.PROFILE, undefined, listeners)(event => later(() => {
-			if (connected) {
-				storage.storeAll([{
-					key: event.key, value: shared.get(event.key, StorageScope.PROFILE), scope: StorageScope.PROFILE, target: StorageTarget.MACHINE,
-				}], true);
-			}
+			storage.storeAll([{
+				key: event.key, value: shared.get(event.key, StorageScope.PROFILE), scope: StorageScope.PROFILE, target: StorageTarget.MACHINE,
+			}], true);
 		})));
 		listeners.add(storage.onDidChangeValue(StorageScope.PROFILE, undefined, listeners)(event => {
 			if (!event.external) {
 				const value = storage.get(event.key, StorageScope.PROFILE);
 				later(() => {
-					if (connected) {
-						shared.store(event.key, value, StorageScope.PROFILE, StorageTarget.MACHINE);
-					}
+					shared.store(event.key, value, StorageScope.PROFILE, StorageTarget.MACHINE);
 				});
 			}
 		}));
-		return { storage, disconnect: () => { connected = false; } };
+		return { storage };
 	}
 
-	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[]; ready?: boolean; entitlement?: ChatEntitlement; storage?: IStorageService } = { needsYou: true, priorities: true }) {
+	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[]; ready?: boolean; entitlement?: ChatEntitlement; storage?: IStorageService; profileId?: string } = { needsYou: true, priorities: true }) {
 		// The decision settings are what experiments assign; Inbox Mode is the user's own choice.
 		const configuration = new TestExperimentConfigurationService({
 			[SESSIONS_LIST_NEEDS_YOU_SETTING]: settings.needsYou,
@@ -186,6 +197,7 @@ suite('SessionInboxDecisionsService', () => {
 			}),
 			upcastPartial<ICopilotHomeService>({ home: URI.file('/home/.copilot') }),
 			settings.storage ?? store.add(new InMemoryStorageService()),
+			upcastPartial<IUserDataProfileService>({ currentProfile: upcastPartial<IUserDataProfile>({ id: settings.profileId ?? 'default' }), onDidChangeCurrentProfile: Event.None }),
 			new NullLogService(),
 			telemetry,
 			upcastPartial<IChatEntitlementService>({ sentimentObs: observableValue('sentiment', {}), entitlementObs: entitlement }),
@@ -238,15 +250,10 @@ suite('SessionInboxDecisionsService', () => {
 
 	test('a crashed window claim expires so another window can ask', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const shared = store.add(new InMemoryStorageService());
-		const firstStorage = createWindowStorage(shared);
-		const first = createFixture([createSession('a', 'Which option?')], undefined, () => new Promise<IAgentDecisionsResult>(() => { }),
-			{ needsYou: true, priorities: false, storage: firstStorage.storage });
-		await waitForState(first.requests, requests => requests.length === 1);
+		shared.store('sessions.inboxDecisions.claims.default', JSON.stringify([['a', { windowId: 'closed-window', expiresAt: Date.now() + 90_000 }]]), StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
 		const second = createFixture([createSession('a', 'Which option?')], undefined,
 			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
 			{ needsYou: true, priorities: false, storage: createWindowStorage(shared).storage });
-		firstStorage.disconnect();
-		first.service.dispose();
 		await timeout(89_000);
 		const beforeExpiry = second.requests.get().length;
 		await waitForState(second.service.decisions, decisions => decisions.has('a'));
@@ -258,13 +265,33 @@ suite('SessionInboxDecisionsService', () => {
 
 	test('windows claiming at the same moment ask about each session once', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const shared = store.add(new InMemoryStorageService());
-		const ask = async (): Promise<IAgentDecisionsResult> => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		const answer = new DeferredPromise<IAgentDecisionsResult>();
+		const ask = async (): Promise<IAgentDecisionsResult> => answer.p;
 		const windows = [0, 1].map(() => createFixture([createSession('a', 'Which option?'), createSession('b', 'Ship it?')], undefined, ask,
 			{ needsYou: true, priorities: false, storage: createWindowStorage(shared, 150).storage }));
+		const anyWindowAsked = derived(reader => windows.some(window => window.requests.read(reader).length === 1));
+		await waitForState(anyWindowAsked, asked => asked);
+		await timeout(200);
+		const requestedWhilePending = windows.flatMap(window => window.requests.get()).map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.lastMessage : undefined).sort();
+		answer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
 		await Promise.all(windows.map(window => waitForState(window.service.decisions, decisions => decisions.has('a') && decisions.has('b'))));
-
+		await timeout(200);
 		const asked = windows.flatMap(window => window.requests.get()).map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.lastMessage : undefined).sort();
-		assert.deepStrictEqual(asked, ['Ship it?', 'Which option?']);
+
+		assert.deepStrictEqual({ requestedWhilePending, asked }, {
+			requestedWhilePending: ['Which option?'],
+			asked: ['Ship it?', 'Which option?'],
+		});
+	}));
+
+	test('coordinates claims within a profile, not across profiles', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const shared = store.add(new InMemoryStorageService());
+		const ask = async (): Promise<IAgentDecisionsResult> => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		const windows = ['profile-a', 'profile-b'].map(profileId => createFixture([createSession('a', 'Which option?')], undefined, ask,
+			{ needsYou: true, priorities: false, profileId, storage: createWindowStorage(shared, 150).storage }));
+		await Promise.all(windows.map(window => waitForState(window.service.decisions, decisions => decisions.has('a'))));
+
+		assert.deepStrictEqual(windows.map(window => window.requests.get().length), [1, 1]);
 	}));
 
 	test('asks once per finished session and activity, with inbox.md priorities, and raises confident answers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
