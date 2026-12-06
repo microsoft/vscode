@@ -451,7 +451,7 @@ suite('ModelRoutersWidget', () => {
 			changed: contextKeyService.getContextKeyValue(ModelRouterFormChangedContext.key),
 		}, {
 			result: { kind: 'form' },
-			wording: ['Building a feature.', 'Quick questions. For example: what does this flag do'],
+			wording: ['Building a feature.', 'Quick questions. Examples: "what does this flag do"'],
 			focused: 1,
 			hints: [undefined, 'This wording is shown in Model Routers and sent with each message the router decides on.'],
 			changed: true,

@@ -75,7 +75,7 @@ export interface IModelRouterDecisionTarget {
 	readonly text: string;
 }
 
-/** Text to add to a route of a router as the form opens it, for the user to change and save. */
+/** A request to add to a route of a router as one of its examples as the form opens it, for the user to change and save. */
 export interface IModelRouteAddition {
 	/** The route's position in the router as read. */
 	readonly route: number;

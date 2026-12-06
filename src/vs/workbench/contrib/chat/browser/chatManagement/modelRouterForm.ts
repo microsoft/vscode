@@ -19,7 +19,7 @@ import { equals } from '../../../../../base/common/objects.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
-import { isSameModelReference, MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { isSameModelReference, MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel, withModelRouteExample } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { getReasoningEffortLabel, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -104,7 +104,7 @@ export class ModelRouterForm extends Disposable {
 		private readonly viewModel: ModelRoutersViewModel,
 		/** The router to change. Without one the form is for a new router. */
 		private readonly existing: IOpenedModelRouter | undefined,
-		/** Text the form opens with at the end of a route's wording, as a change that is not saved yet. */
+		/** An example request the form opens with at the end of a route's wording, as a change that is not saved yet. */
 		addition: IModelRouteAddition | undefined,
 		@IContextViewService private readonly contextViewService: IContextViewService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
@@ -189,7 +189,7 @@ export class ModelRouterForm extends Disposable {
 		this.initialInput = this.getInput();
 		const added = this.addedRoute = addition && this.routes[addition.route];
 		if (added) {
-			added.when = added.when.trim() ? localize('modelRouterForm.route.added', "{0} For example: {1}", added.when.trim(), addition.text) : addition.text;
+			added.when = withModelRouteExample(added.when, addition.text);
 			this.renderRoutes();
 		}
 		this.updateChanged();
