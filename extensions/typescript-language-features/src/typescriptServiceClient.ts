@@ -556,6 +556,10 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 		this._versionManager.promptUserForVersion();
 	}
 
+	public async showNodeVersionPicker(): Promise<void> {
+		return this._nodeVersionManager.promptUserForNodeVersion();
+	}
+
 	public async openTsServerLogFile(): Promise<boolean> {
 		if (this._configuration.tsServerLogLevel === TsServerLogLevel.Off) {
 			vscode.window.showErrorMessage<vscode.MessageItem>(
