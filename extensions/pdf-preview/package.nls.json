@@ -10,6 +10,5 @@
 	"command.goToSection": "Go to Section...",
 	"command.find": "Find",
 	"command.findNext": "Find Next",
-	"command.findPrevious": "Find Previous",
-	"command.saveAs": "Save As..."
+	"command.findPrevious": "Find Previous"
 }
