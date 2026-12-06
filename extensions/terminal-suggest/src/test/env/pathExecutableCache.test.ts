@@ -7,7 +7,7 @@ import 'mocha';
 import { deepStrictEqual, strictEqual } from 'node:assert';
 import type { MarkdownString } from 'vscode';
 import { PathExecutableCache } from '../../env/pathExecutableCache';
-import { WindowsExecutableExtensionsCache, windowsDefaultExecutableExtensions } from '../../helpers/executable';
+import { isExecutable, WindowsExecutableExtensionsCache, windowsDefaultExecutableExtensions } from '../../helpers/executable';
 
 suite('PathExecutableCache', () => {
 	test('cache should return empty for empty PATH', async () => {
@@ -117,6 +117,18 @@ suite('PathExecutableCache', () => {
 				strictEqual(third.has('.two'), true);
 				strictEqual(third.has('.one'), false);
 				strictEqual(third === first, false, 'expected cache to recompute after update');
+			});
+		});
+
+		suite('isExecutable', () => {
+			test('matches executable extensions case-insensitively', () => {
+				const configured = new WindowsExecutableExtensionsCache({ '.Custom': true }).getExtensions();
+				deepStrictEqual([
+					isExecutable('C:\\Windows\\System32\\PING.EXE'),
+					isExecutable('C:\\tools\\Build.Cmd'),
+					isExecutable('C:\\tools\\readme.TXT'),
+					isExecutable('C:\\tools\\app.CUSTOM', configured),
+				], [true, true, false, true]);
 			});
 		});
 	}
