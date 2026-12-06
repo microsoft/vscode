@@ -325,13 +325,15 @@ export class InputBox extends Widget {
 	}
 
 	public select(range: IRange | null = null): void {
-		this.input.select();
-
 		if (range) {
+			// A temporary select-all would publish the whole value to X11 PRIMARY.
 			this.input.setSelectionRange(range.start, range.end);
+			this.focus();
 			if (range.end === this.input.value.length) {
 				this.input.scrollLeft = this.input.scrollWidth;
 			}
+		} else {
+			this.input.select();
 		}
 	}
 
