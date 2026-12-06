@@ -74,6 +74,26 @@ suite('LinkedText', () => {
 		]);
 	});
 
+	test('Should keep balanced parentheses in the link target', () => {
+		assert.deepStrictEqual(parseLinkedText('See [docs](https://link.href/Rust_(language)).').nodes, [
+			'See ',
+			{ label: 'docs', href: 'https://link.href/Rust_(language)' },
+			'.'
+		]);
+		assert.deepStrictEqual(parseLinkedText('([a link](https://link.href/(a)/b "and a title"))').nodes, [
+			'(',
+			{ label: 'a link', href: 'https://link.href/(a)/b', title: 'and a title' },
+			')'
+		]);
+		assert.deepStrictEqual(parseLinkedText('[unbalanced](https://link.href/a(b)').nodes, [
+			{ label: 'unbalanced', href: 'https://link.href/a(b' }
+		]);
+		assert.deepStrictEqual(parseLinkedText('[one](https://a(b)[two](https://b)').nodes, [
+			{ label: 'one', href: 'https://a(b' },
+			{ label: 'two', href: 'https://b' }
+		]);
+	});
+
 	test('Should match non-greedily', () => {
 		assert.deepStrictEqual(parseLinkedText('a [link text 1](http://link.href "title1") b [link text 2](http://link.href "title2") c').nodes, [
 			'a ',
