@@ -3,16 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, DisposableMap, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
-import { IChatDraftRequestService, IChatSessionAttentionService, NextActionPredictionEnabledSettingId, NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId, NextActionPredictionNotificationsSettingId, NextActionPredictionWorkIqSettingId } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSessionAttentionService, NextActionPredictionEnabledSettingId, NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId, NextActionPredictionNotificationsSettingId, NextActionPredictionWorkIqSettingId } from '../../common/sessionObserver/chatSessionObserver.js';
 import { ChatSessionAttentionService } from './chatSessionAttentionService.js';
-import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
-import { IChatWidget, IChatWidgetService } from '../chat.js';
 import '../agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionEnabledDefault, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../../../../platform/agentHost/common/agentHostSchema.js';
 
@@ -64,44 +60,3 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 });
 
 registerSingleton(IChatSessionAttentionService, ChatSessionAttentionService, InstantiationType.Delayed);
-
-class ChatDraftRequestContextContribution extends Disposable implements IWorkbenchContribution {
-	static readonly ID = 'workbench.contrib.chatDraftRequestContext';
-
-	private readonly widgets = this._register(new DisposableMap<IChatWidget>());
-
-	constructor(
-		@IChatWidgetService widgetService: IChatWidgetService,
-		@IChatDraftRequestService private readonly drafts: IChatDraftRequestService,
-	) {
-		super();
-		for (const w of widgetService.getAllWidgets()) {
-			this.track(w);
-		}
-		this._register(widgetService.onDidAddWidget(w => this.track(w)));
-		this._register(widgetService.onDidRemoveWidget(w => this.widgets.deleteAndDispose(w)));
-	}
-
-	private track(widget: IChatWidget): void {
-		if (this.widgets.has(widget)) {
-			return;
-		}
-		const store = new DisposableStore();
-		const key = ChatContextKeys.hasDraftRequest.bindTo(widget.scopedContextKeyService);
-		const update = () => {
-			const session = widget.viewModel?.sessionResource;
-			key.set(!!session && this.drafts.getDrafts(session).length > 0);
-		};
-		update();
-		store.add(widget.onDidChangeViewModel(update));
-		store.add(this.drafts.onDidChangeDrafts(uri => {
-			if (uri.toString() === widget.viewModel?.sessionResource.toString()) {
-				update();
-			}
-		}));
-		store.add({ dispose: () => key.reset() });
-		this.widgets.set(widget, store);
-	}
-}
-
-registerWorkbenchContribution2(ChatDraftRequestContextContribution.ID, ChatDraftRequestContextContribution, WorkbenchPhase.AfterRestored);

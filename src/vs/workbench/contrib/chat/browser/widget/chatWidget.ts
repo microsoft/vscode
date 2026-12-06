@@ -556,8 +556,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.draftRequests = drafts;
 		viewModel.setDraftSource(drafts);
 		const announced = new Set<string>();
+		const hasDrafts = ChatContextKeys.hasDraftRequest.bindTo(this.scopedContextKeyService);
+		this.viewModelDisposables.add(toDisposable(() => hasDrafts.reset()));
 		const report = () => {
 			const current = drafts.getDrafts(session);
+			hasDrafts.set(current.length > 0);
 			const ids = new Set(current.map(draft => draft.id));
 			for (const id of announced) {
 				if (!ids.has(id)) {
@@ -585,9 +588,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 		}));
 		this.viewModelDisposables.add(autorun(reader => {
-			if (this._visible.read(reader)) {
-				report();
-			}
+			this._visible.read(reader);
+			report();
 		}));
 	}
 
