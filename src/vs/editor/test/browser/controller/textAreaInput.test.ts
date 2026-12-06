@@ -10,7 +10,6 @@ import { OperatingSystem } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { Position } from '../../../common/core/position.js';
 import { IRecorded, IRecordedEvent, IRecordedTextareaState } from './imeRecordedTypes.js';
-import { TestAccessibilityService } from '../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
 import { IBrowser, ICompleteTextAreaWrapper, ITextAreaInputHost, TextAreaInput } from '../../../browser/controller/editContext/textArea/textAreaEditContextInput.js';
 import { TextAreaState } from '../../../browser/controller/editContext/textArea/textAreaEditContextState.js';
@@ -49,6 +48,7 @@ suite('TextAreaInput', () => {
 		const disposables = new DisposableStore();
 		const host: ITextAreaInputHost = {
 			context: null!,
+			isScreenReaderOptimized: () => false,
 			getScreenReaderContent: function (): TextAreaState {
 				return new TextAreaState('', 0, 0, null, undefined);
 			},
@@ -203,7 +203,7 @@ suite('TextAreaInput', () => {
 
 			public hasFocus(): boolean { return true; }
 		});
-		const input = disposables.add(new TextAreaInput(host, wrapper, recorded.env.OS, recorded.env.browser, new TestAccessibilityService(), new NullLogService()));
+		const input = disposables.add(new TextAreaInput(host, wrapper, recorded.env.OS, recorded.env.browser, new NullLogService()));
 
 		wrapper._initialize(recorded.initial);
 		input._initializeFromTest();
