@@ -26,6 +26,7 @@ import { ClosingBracketKind, OpeningBracketKind } from '../../../common/language
 import { EndOfLinePreference, EndOfLineSequence, IIdentifiedSingleEditOperation, IModelDecorationOptions, IModelDeltaDecoration, InjectedTextCursorStops, InjectedTextOptions, ITextModel, PositionAffinity, TrackedRangeStickiness } from '../../../common/model.js';
 import { getEditorCore, IEditorCore, setEditorCore, typeScriptEditorCore } from '../../../common/model/editorCore.js';
 import { loadRustEditorCore } from '../../../common/model/rustEditorCore/rustEditorCore.js';
+import { RustBracketPairsTree } from '../../../common/model/rustEditorCore/rustBracketPairsTree.js';
 import { RustTextBuffer } from '../../../common/model/rustEditorCore/rustTextBuffer.js';
 import { TextModel } from '../../../common/model/textModel.js';
 import { ITokenStore, LeafNode, ListNode, TokenQuality, TokenStore, TokenUpdate } from '../../../common/model/tokens/treeSitter/tokenStore.js';
@@ -329,6 +330,13 @@ function bracketsTokenizationSupport(outerLanguageId: number, innerLanguageId: n
 	};
 }
 
+/** The whole model and a random range of lines, as bracket guides are asked for. */
+function guideLines(random: Random, model: TextModel): [number, number][] {
+	const lineCount = model.getLineCount();
+	const start = 1 + random.int(lineCount);
+	return [[1, lineCount], [start, start + random.int(lineCount - start + 1)]];
+}
+
 /** Everything the bracket pairs part answers about a model. */
 function observeBrackets(model: TextModel, random: Random) {
 	const kind = (k: OpeningBracketKind | ClosingBracketKind | undefined) => k && `${k.languageId}:${k.bracketText}:${k.isOpeningBracket}`;
@@ -347,7 +355,11 @@ function observeBrackets(model: TextModel, random: Random) {
 		next: found(model.bracketPairs.findNextBracket(position)),
 		enclosing: String(model.bracketPairs.findEnclosingBrackets(position)),
 		unmatched: model.bracketPairs.hasUnmatchedClosingBracketAfter(position, random.pick(['{', '(', 'begin'])),
-		guides: JSON.stringify(model.guides.getLinesBracketGuides(1, model.getLineCount(), position, { highlightActive: true, horizontalGuides: HorizontalGuidesState.Enabled, includeInactive: true })),
+		guides: JSON.stringify(guideLines(random, model).map(([start, end]) => model.guides.getLinesBracketGuides(start, end, random.chance(0.8) ? position : null, {
+			highlightActive: random.chance(0.5),
+			horizontalGuides: random.pick([HorizontalGuidesState.Disabled, HorizontalGuidesState.EnabledForActive, HorizontalGuidesState.Enabled]),
+			includeInactive: random.chance(0.7),
+		}))),
 	};
 }
 
@@ -879,12 +891,13 @@ suite('Rust editor core', () => {
 		if (!createBracketPairsTree) {
 			this.skip();
 		}
-		const seen = { brackets: 0, innerLanguage: 0, invalid: 0, completed: 0, rustTrees: 0 };
+		const seen = { brackets: 0, innerLanguage: 0, invalid: 0, completed: 0, rustTrees: 0, readingTokenStores: 0, guides: 0 };
 		const rustCore: IEditorCore = {
 			...core!,
 			createBracketPairsTree: (...args) => {
 				const tree = createBracketPairsTree(...args);
 				seen.rustTrees += tree ? 1 : 0;
+				seen.readingTokenStores += tree instanceof RustBracketPairsTree && tree.readsTokenStores ? 1 : 0;
 				return tree;
 			},
 		};
@@ -956,7 +969,8 @@ suite('Rust editor core', () => {
 						both(model => model.tokenization.setSemanticTokens(quads.length ? [SparseMultilineTokens.create(1, new Uint32Array(quads))] : null, true));
 					} else if (action === 6) {
 						const tabSize = 1 + random.int(8);
-						both(model => model.updateOptions({ tabSize }));
+						const independentColorPoolPerBracketType = random.chance(0.5);
+						both(model => model.updateOptions({ tabSize, bracketColorizationOptions: { enabled: true, independentColorPoolPerBracketType } }));
 					} else if (action === 7) {
 						configureOuter();
 					} else if (action === 8) {
@@ -985,11 +999,12 @@ suite('Rust editor core', () => {
 					seen.innerLanguage += actual.pairs.filter(p => p.includes(`${inner}:`)).length;
 					seen.invalid += actual.brackets.filter(b => b.endsWith('true')).length;
 					seen.completed += models[1].tokenization.backgroundTokenizationState === BackgroundTokenizationState.Completed ? 1 : 0;
+					seen.guides += (actual.guides.match(/bracket-indent-guide/g) ?? []).length;
 				}
 			} finally {
 				store.dispose();
 			}
 		}
-		assert.ok(seen.brackets > 0 && seen.innerLanguage > 0 && seen.invalid > 0 && seen.completed > 0 && seen.rustTrees > 0, JSON.stringify(seen));
+		assert.ok(seen.brackets > 0 && seen.innerLanguage > 0 && seen.invalid > 0 && seen.completed > 0 && seen.rustTrees > 0 && seen.readingTokenStores === seen.rustTrees && seen.guides > 0, JSON.stringify(seen));
 	});
 });

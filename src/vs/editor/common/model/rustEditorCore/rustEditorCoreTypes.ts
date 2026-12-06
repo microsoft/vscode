@@ -45,6 +45,19 @@ export interface RustBracketPairsTreeOptions {
 	readonly tabSize: number;
 	readonly hasTokens: boolean;
 	readonly backgroundTokenizationCompleted: boolean;
+	/** The stores of the model's line tokens, which the tree then reads instead of asking `getLineTokens`; older builds ignore it. */
+	readonly tokenStores?: { readonly syntax: RustContiguousTokensStore; readonly semantic: RustSparseTokensStore };
+}
+
+/** `IndentGuide` of a bracket pair; its class name is `bracket-indent-guide lvl-${level}`, plus ` indent-active` if `active`. */
+export interface RustBracketGuide {
+	readonly visibleColumn: number;
+	readonly column: number;
+	readonly level: number;
+	readonly active: boolean;
+	readonly horizontalLine: { readonly top: boolean; readonly endColumn: number } | null;
+	readonly forWrappedLinesAfterColumn: number;
+	readonly forWrappedLinesBeforeOrAtColumn: number;
 }
 
 /** A bracket kind: its encoded language id and its index in `openingBrackets` or `closingBrackets` of the language's `bracketsNew`. */
@@ -67,6 +80,12 @@ export interface RustBracketPairsTree {
 	hasUnmatchedClosingBracketAfter(textBuffer: RustTextBuffer, position: { readonly lineNumber: number; readonly column: number }, languageId: number, openingBracket: string, hasAccurateTokensForLastLine: boolean): boolean;
 	getFirstBracketAfter(textBuffer: RustTextBuffer, position: { readonly lineNumber: number; readonly column: number }): RustFoundBracket | null;
 	getFirstBracketBefore(textBuffer: RustTextBuffer, position: { readonly lineNumber: number; readonly column: number }): RustFoundBracket | null;
+	/** Read line tokens from these stores instead of `getLineTokens`; absent from older builds. */
+	setTokenStores?(syntax: RustContiguousTokensStore, semantic: RustSparseTokensStore): void;
+	/** Read line tokens through `getLineTokens` again; absent from older builds. */
+	clearTokenStores?(): void;
+	/** `GuidesTextModelPart.getLinesBracketGuides` over the tree; absent from older builds. */
+	getLinesBracketGuides?(textBuffer: RustTextBuffer, startLineNumber: number, endLineNumber: number, activePosition: { readonly lineNumber: number; readonly column: number } | null, options: { readonly includeInactive: boolean; readonly horizontalGuides: number; readonly highlightActive: boolean; readonly tabSize: number; readonly independentColorPoolPerBracketType: boolean }): RustBracketGuide[][];
 	dispose(): void;
 }
 

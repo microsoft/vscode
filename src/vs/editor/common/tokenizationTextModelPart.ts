@@ -5,8 +5,10 @@
 
 import { Range } from './core/range.js';
 import { StandardTokenType } from './encodedTokenAttributes.js';
+import { IContiguousTokensStore } from './tokens/contiguousTokensStore.js';
 import { LineTokens } from './tokens/lineTokens.js';
 import { SparseMultilineTokens } from './tokens/sparseMultilineTokens.js';
+import { ISparseTokensStore } from './tokens/sparseTokensStore.js';
 
 /**
  * Provides tokenization related functionality of the text model.
@@ -76,6 +78,13 @@ export interface ITokenizationTextModelPart {
 	getLineTokens(lineNumber: number): LineTokens;
 
 	/**
+	 * The stores `getLineTokens` reads, when a line's tokens are its syntax tokens with the semantic tokens merged
+	 * in, so that the editor core's structures can read them without asking for each line.
+	 * @internal
+	 */
+	getLineTokensStores(): ILineTokensStores | undefined;
+
+	/**
 	* Returns the standard token type for a character if the character were to be inserted at
 	* the given position. If the result cannot be accurate, it returns null.
 	* @internal
@@ -94,6 +103,14 @@ export interface ITokenizationTextModelPart {
 	setLanguageId(languageId: string, source?: string): void;
 
 	readonly backgroundTokenizationState: BackgroundTokenizationState;
+}
+
+/**
+ * The stores of a model's line tokens: its syntax tokens, with the semantic tokens merged in.
+ */
+export interface ILineTokensStores {
+	readonly syntax: IContiguousTokensStore;
+	readonly semantic: ISparseTokensStore;
 }
 
 export const enum BackgroundTokenizationState {

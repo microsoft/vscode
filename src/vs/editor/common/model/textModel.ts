@@ -356,7 +356,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		}
 
 		this._bracketPairs = this._register(new BracketPairsTextModelPart(this, this._languageConfigurationService, this._languageService.languageIdCodec));
-		this._guidesTextModelPart = this._register(new GuidesTextModelPart(this, this._languageConfigurationService));
+		this._guidesTextModelPart = this._register(new GuidesTextModelPart(this, this._languageConfigurationService, this._bracketPairs));
 		this._decorationProvider = this._register(new ColorizedBracketPairsDecorationProvider(this));
 		this._tokenizationTextModelPart = this.instantiationService.createInstance(TokenizationTextModelPart,
 			this,

@@ -88,6 +88,10 @@ export class TokenizerSyntaxTokenBackend extends AbstractSyntaxTokenBackend {
 		this._tokens = tokens;
 	}
 
+	public override getContiguousTokensStore(): IContiguousTokensStore {
+		return this._tokens;
+	}
+
 	public todo_resetTokenization(fireTokenChangeEvent: boolean = true): void {
 		this._tokens.flush();
 		this._debugBackgroundTokens?.flush();

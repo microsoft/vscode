@@ -9,6 +9,7 @@ import { CursorColumns } from '../core/cursorColumns.js';
 import { IPosition, Position } from '../core/position.js';
 import { Range } from '../core/range.js';
 import type { TextModel } from './textModel.js';
+import type { BracketPairsTextModelPart } from './bracketPairsTextModelPart/bracketPairsImpl.js';
 import { TextModelPart } from './textModelPart.js';
 import { computeIndentLevel } from './utils.js';
 import { ILanguageConfigurationService, ResolvedLanguageConfiguration } from '../languages/languageConfigurationRegistry.js';
@@ -18,7 +19,8 @@ import { BugIndicatingError } from '../../../base/common/errors.js';
 export class GuidesTextModelPart extends TextModelPart implements IGuidesTextModelPart {
 	constructor(
 		private readonly textModel: TextModel,
-		private readonly languageConfigurationService: ILanguageConfigurationService
+		private readonly languageConfigurationService: ILanguageConfigurationService,
+		private readonly bracketPairs: BracketPairsTextModelPart,
 	) {
 		super();
 	}
@@ -286,6 +288,11 @@ export class GuidesTextModelPart extends TextModelPart implements IGuidesTextMod
 		activePosition: IPosition | null,
 		options: BracketGuideOptions
 	): IndentGuide[][] {
+		const computed = this.bracketPairs.getLinesBracketGuides(startLineNumber, endLineNumber, activePosition, options);
+		if (computed) {
+			return computed;
+		}
+
 		const result: IndentGuide[][] = [];
 		for (let lineNumber = startLineNumber; lineNumber <= endLineNumber; lineNumber++) {
 			result.push([]);

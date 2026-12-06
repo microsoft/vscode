@@ -17,6 +17,7 @@ import { BracketPairsTree, IBracketPairsTree } from './bracketPairsTree/bracketP
 import { getEditorCore, IEditorCore } from '../editorCore.js';
 import { TextModel } from '../textModel.js';
 import { BracketInfo, BracketPairInfo, BracketPairWithMinIndentationInfo, IBracketPairsTextModelPart, IFoundBracket } from '../../textModelBracketPairs.js';
+import { BracketGuideOptions, IndentGuide } from '../../textModelGuides.js';
 import { IModelContentChangedEvent, IModelLanguageChangedEvent, IModelOptionsChangedEvent, IModelTokensChangedEvent } from '../../textModelEvents.js';
 import { LineTokens } from '../../tokens/lineTokens.js';
 
@@ -127,6 +128,16 @@ export class BracketPairsTextModelPart extends Disposable implements IBracketPai
 		this.bracketsRequested = true;
 		this.updateBracketPairsTree();
 		return this.bracketPairsTree.value?.object.getBracketsInRange(range, onlyColorizedBrackets) || CallbackIterable.empty;
+	}
+
+	/**
+	 * The bracket guides of the lines, if the tree computes them itself; otherwise the guides part computes them
+	 * from `getBracketPairsInRangeWithMinIndentation`.
+	 */
+	public getLinesBracketGuides(startLineNumber: number, endLineNumber: number, activePosition: IPosition | null, options: BracketGuideOptions): IndentGuide[][] | undefined {
+		this.bracketsRequested = true;
+		this.updateBracketPairsTree();
+		return this.bracketPairsTree.value?.object.getLinesBracketGuides?.(startLineNumber, endLineNumber, activePosition, options);
 	}
 
 	public hasUnmatchedClosingBracketAfter(_position: IPosition, openingBracket: string): boolean {

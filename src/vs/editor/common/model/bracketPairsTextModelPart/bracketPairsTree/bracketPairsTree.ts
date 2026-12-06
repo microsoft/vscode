@@ -19,7 +19,8 @@ import { parseDocument } from './parser.js';
 import { DenseKeyProvider } from './smallImmutableSet.js';
 import { FastTokenizer, TextBufferTokenizer, Token, TokenKind } from './tokenizer.js';
 import { BackgroundTokenizationState } from '../../../tokenizationTextModelPart.js';
-import { Position } from '../../../core/position.js';
+import { IPosition, Position } from '../../../core/position.js';
+import { BracketGuideOptions, IndentGuide } from '../../../textModelGuides.js';
 import { CallbackIterable } from '../../../../../base/common/arrays.js';
 import { combineTextEditInfos } from './combineTextEditInfos.js';
 import { ClosingBracketKind, OpeningBracketKind } from '../../../languages/supports/languageBracketsConfiguration.js';
@@ -40,6 +41,11 @@ export interface IBracketPairsTree extends IDisposable {
 	hasUnmatchedClosingBracketAfter(position: Position, openingBracket: OpeningBracketKind): boolean;
 	getFirstBracketAfter(position: Position): IFoundBracket | null;
 	getFirstBracketBefore(position: Position): IFoundBracket | null;
+	/**
+	 * `IGuidesTextModelPart.getLinesBracketGuides`, computed by the tree in one go, or `undefined` if the tree does
+	 * not compute them: the guides part then computes them from `getBracketPairsInRange`.
+	 */
+	getLinesBracketGuides?(startLineNumber: number, endLineNumber: number, activePosition: IPosition | null, options: BracketGuideOptions): IndentGuide[][] | undefined;
 }
 
 export class BracketPairsTree extends Disposable implements IBracketPairsTree {

@@ -15,6 +15,7 @@ import { IEditorCore } from '../editorCore.js';
 import { TextModel } from '../textModel.js';
 import { IModelContentChangedEvent, IModelTokensChangedEvent, IModelFontTokensChangedEvent } from '../../textModelEvents.js';
 import { BackgroundTokenizationState } from '../../tokenizationTextModelPart.js';
+import { IContiguousTokensStore } from '../../tokens/contiguousTokensStore.js';
 import { LineTokens } from '../../tokens/lineTokens.js';
 import { derivedOpts, IObservable, ISettableObservable, observableSignal, observableValueOpts } from '../../../../base/common/observable.js';
 import { equalsIfDefinedC, thisEqualsC, arrayEqualsC } from '../../../../base/common/equals.js';
@@ -165,6 +166,11 @@ export abstract class AbstractSyntaxTokenBackend extends Disposable {
 
 	/** Move the backend's token stores to `core`'s data structures, keeping their tokens. */
 	public switchEditorCore(_core: IEditorCore): void { }
+
+	/** The store a line's syntax tokens come from, if the backend keeps them in one contiguous store. */
+	public getContiguousTokensStore(): IContiguousTokensStore | undefined {
+		return undefined;
+	}
 
 	public abstract handleDidChangeAttached(): void;
 

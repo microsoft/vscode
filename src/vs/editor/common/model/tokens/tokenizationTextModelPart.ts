@@ -21,7 +21,7 @@ import { TextModelPart } from '../textModelPart.js';
 import { AbstractSyntaxTokenBackend, AttachedViews } from './abstractSyntaxTokenBackend.js';
 import { TreeSitterSyntaxTokenBackend } from './treeSitter/treeSitterSyntaxTokenBackend.js';
 import { IModelContentChangedEvent, IModelLanguageChangedEvent, IModelLanguageConfigurationChangedEvent, IModelTokensChangedEvent, IModelFontTokensChangedEvent } from '../../textModelEvents.js';
-import { ITokenizationTextModelPart } from '../../tokenizationTextModelPart.js';
+import { ILineTokensStores, ITokenizationTextModelPart } from '../../tokenizationTextModelPart.js';
 import { LineTokens } from '../../tokens/lineTokens.js';
 import { SparseMultilineTokens } from '../../tokens/sparseMultilineTokens.js';
 import { ISparseTokensStore } from '../../tokens/sparseTokensStore.js';
@@ -174,6 +174,11 @@ export class TokenizationTextModelPart extends TextModelPart implements ITokeniz
 		this.validateLineNumber(lineNumber);
 		const syntacticTokens = this.tokens.get().getLineTokens(lineNumber);
 		return this._semanticTokens.addSparseTokens(lineNumber, syntacticTokens);
+	}
+
+	public getLineTokensStores(): ILineTokensStores | undefined {
+		const syntax = this.tokens.get().getContiguousTokensStore();
+		return syntax && { syntax, semantic: this._semanticTokens };
 	}
 
 	private _emitModelTokensChangedEvent(e: IModelTokensChangedEvent): void {

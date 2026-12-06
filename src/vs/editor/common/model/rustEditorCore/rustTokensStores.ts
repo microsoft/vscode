@@ -24,6 +24,11 @@ export class RustContiguousTokensStore implements IContiguousTokensStore {
 		private readonly _languageIdCodec: ILanguageIdCodec,
 	) { }
 
+	/** The Rust store. */
+	public get store(): RustContiguous {
+		return this._store;
+	}
+
 	public get hasTokens(): boolean {
 		return this._store.hasTokens;
 	}
@@ -94,6 +99,11 @@ export class RustSparseTokensStore implements ISparseTokensStore {
 		private readonly _store: RustSparse,
 		private readonly _languageIdCodec: ILanguageIdCodec,
 	) { }
+
+	/** The Rust store. */
+	public get store(): RustSparse {
+		return this._store;
+	}
 
 	public dispose(): void {
 		this._store.dispose();
