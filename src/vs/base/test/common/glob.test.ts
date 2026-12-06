@@ -295,6 +295,20 @@ suite('Glob', () => {
 		assertNoGlobMatch(p, 'foo.jss');
 		assertNoGlobMatch(p, 'some.js/test');
 
+		p = 'test/**/**';
+
+		assertGlobMatch(p, 'test');
+		assertGlobMatch(p, 'test/foo');
+		assertGlobMatch(p, 'test/foo/bar');
+		assertNoGlobMatch(p, 'tests');
+		assertNoGlobMatch(p, 'other/test');
+
+		p = 'test/**/**/**';
+
+		assertGlobMatch(p, 'test/foo');
+		assertGlobMatch(p, 'test/foo/bar');
+		assertNoGlobMatch(p, 'tests/foo');
+
 		p = '**/node_modules/**/*.js';
 
 		assertNoGlobMatch(p, 'foo.js');

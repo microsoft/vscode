@@ -116,8 +116,10 @@ function parseRegExp(pattern: string): string {
 
 	let regEx = '';
 
-	// Split up into segments for each slash found
-	const segments = splitGlobAware(pattern, GLOB_SPLIT);
+	// Split up into segments for each slash found. Consecutive globstars are
+	// collapsed into one, so that the last globstar of the pattern is detected
+	// even when it is followed by another globstar (e.g. `a/**/**`).
+	const segments = splitGlobAware(pattern, GLOB_SPLIT).filter((segment, index, all) => segment !== GLOBSTAR || all[index - 1] !== GLOBSTAR);
 
 	// Special case where we only have globstars
 	if (segments.every(segment => segment === GLOBSTAR)) {
@@ -126,17 +128,10 @@ function parseRegExp(pattern: string): string {
 
 	// Build regex over segments
 	else {
-		let previousSegmentWasGlobStar = false;
 		segments.forEach((segment, index) => {
 
 			// Treat globstar specially
 			if (segment === GLOBSTAR) {
-
-				// if we have more than one globstar after another, just ignore it
-				if (previousSegmentWasGlobStar) {
-					return;
-				}
-
 				regEx += starsToRegExp(2, index === segments.length - 1);
 			}
 
@@ -247,9 +242,6 @@ function parseRegExp(pattern: string): string {
 					regEx += PATH_REGEX;
 				}
 			}
-
-			// update globstar state
-			previousSegmentWasGlobStar = (segment === GLOBSTAR);
 		});
 	}
 
