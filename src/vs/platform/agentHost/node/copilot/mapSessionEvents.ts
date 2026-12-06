@@ -488,6 +488,8 @@ export async function mapSessionEvents(
 ): Promise<{ turns: Turn[]; subagentTurnsByToolCallId: ReadonlyMap<string, Turn[]> }> {
 	const workingDirectory = options?.workingDirectory;
 	let currentModel = options?.model;
+	// Events don't record the picked configuration, so the host's stored selection supplies it for its own model.
+	const toModelSelection = (id: string): ModelSelection => options?.model?.id === id ? options.model : { id };
 	let currentAgent = options?.agent;
 	const recordedResponses = await db?.getAssistantResponseParts();
 	const importedTurnDurations = parseImportedTurnDurations(await db?.getMetadata(IMPORTED_TURN_DURATIONS_DB_KEY));
@@ -856,7 +858,7 @@ export async function mapSessionEvents(
 			case 'session.start': {
 				// Restore the initial model; later model-change events take precedence.
 				if (!e.agentId && e.data.selectedModel) {
-					currentModel = { id: e.data.selectedModel };
+					currentModel = toModelSelection(e.data.selectedModel);
 				}
 				break;
 			}
@@ -875,7 +877,7 @@ export async function mapSessionEvents(
 						}
 					}
 				} else {
-					currentModel = { id: e.data.newModel };
+					currentModel = toModelSelection(e.data.newModel);
 				}
 				break;
 			}
