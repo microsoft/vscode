@@ -12,7 +12,7 @@ import { ILogService } from '../../log/common/log.js';
 import { AgentSession } from '../common/agent.js';
 import { buildFolderChangesetOwnerUri, ChangesetKind, parseChangesetUri, parseFolderChangesetOwnerUri } from '../common/changesetUri.js';
 import { getWorkingDirectoryScopeId } from '../common/agentHostWorkingDirectories.js';
-import { EMPTY_TREE_OBJECT, IAgentHostGitService } from '../common/agentHostGitService.js';
+import { IAgentHostGitService } from '../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { buildReviewedRefName, IAgentHostReviewService } from '../common/agentHostReviewService.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
@@ -197,10 +197,10 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 	}
 
 	private async _getReviewedPaths(session: ProtocolURI, workingDirectory: URI, baseBranch: string | undefined): Promise<ReadonlySet<string>> {
-		const context = await this._resolveContext(session, workingDirectory, baseBranch);
+		// No reviewed ref yet means nothing has been reviewed, so skip
+		// resolving the baseline (merge-base and tree lookups).
+		const context = await this._resolveContext(session, workingDirectory, baseBranch, { requireReviewedCommit: true });
 		if (!context?.reviewedCommit) {
-			// No reviewed ref yet means
-			// nothing has been reviewed.
 			return new Set();
 		}
 
@@ -226,9 +226,25 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 		return new Set(changed.filter(path => !unreviewedSet.has(path)));
 	}
 
-	private async _resolveContext(session: ProtocolURI, workingDirectory: URI, baseBranch: string | undefined): Promise<IReviewContext | undefined> {
+	/**
+	 * @param options.requireReviewedCommit Return `undefined` without resolving
+	 * the baseline when the session has no reviewed ref.
+	 */
+	private async _resolveContext(session: ProtocolURI, workingDirectory: URI, baseBranch: string | undefined, options?: { readonly requireReviewedCommit?: boolean }): Promise<IReviewContext | undefined> {
 		const repoRoot = await this._gitService.getRepositoryRoot(workingDirectory);
 		if (!repoRoot) {
+			return undefined;
+		}
+
+		const reviewedRef = buildReviewedRefName(this._sanitizedOwnerId(session));
+		const folderOwner = parseFolderChangesetOwnerUri(session);
+		// The session's legacy ref, which counts only without the owner's own, is looked up alongside it.
+		const [ownReviewedCommit, legacyReviewedCommit] = await Promise.all([
+			this._gitService.revParse(repoRoot, reviewedRef),
+			folderOwner ? this._gitService.revParse(repoRoot, buildReviewedRefName(this._sanitizedOwnerId(folderOwner.sessionUri))) : undefined,
+		]);
+		const reviewedCommit = ownReviewedCommit || legacyReviewedCommit;
+		if (!reviewedCommit && options?.requireReviewedCommit) {
 			return undefined;
 		}
 
@@ -237,22 +253,13 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 			return undefined;
 		}
 
-		const baselineTree = baselineCommit !== EMPTY_TREE_OBJECT
-			? await this._gitService.revParse(repoRoot, `${baselineCommit}^{tree}`)
-			: EMPTY_TREE_OBJECT;
+		const baselineTree = await this._gitService.revParse(repoRoot, `${baselineCommit}^{tree}`);
 		if (!baselineTree) {
 			return undefined;
 		}
 
-		const reviewedRef = buildReviewedRefName(this._sanitizedOwnerId(session));
-		let reviewedCommit = await this._gitService.revParse(repoRoot, reviewedRef);
-		const folderOwner = parseFolderChangesetOwnerUri(session);
-		if (!reviewedCommit && folderOwner) {
-			const legacyReviewedRef = buildReviewedRefName(this._sanitizedOwnerId(folderOwner.sessionUri));
-			reviewedCommit = await this._gitService.revParse(repoRoot, legacyReviewedRef);
-			if (reviewedCommit) {
-				await this._gitService.updateRef(repoRoot, reviewedRef, reviewedCommit);
-			}
+		if (!ownReviewedCommit && legacyReviewedCommit) {
+			await this._gitService.updateRef(repoRoot, reviewedRef, legacyReviewedCommit);
 		}
 		const reviewedTree = reviewedCommit
 			? await this._gitService.revParse(repoRoot, `${reviewedCommit}^{tree}`) ?? baselineTree

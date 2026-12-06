@@ -69,8 +69,7 @@ const esbuildScriptsByExtension: Record<string, { readonly script: string; reado
 	// Builds the bundles that ship, without the test bundles that would make the integration tests run
 	// the extension tests too. The source maps go to `dist-sourcemaps`, which the product build uploads
 	// (see `build/azure-pipelines/copilot/upload-sourcemaps-steps.yml`). The script ends with Copilot's
-	// postinstall, which deletes and copies again `node_modules/@github/copilot/sdk`, whose declarations
-	// the type check reads.
+	// postinstall.
 	'copilot': { script: '.esbuild.mts', args: ['--sourcemaps', '--shipped-bundles-only'], typeCheckAfterBuild: true },
 };
 
@@ -211,7 +210,7 @@ function fromLocalEsbuild(extensionPath: string, esbuildConfigFileName: string, 
 	// Ensure those externals are included in the packaged built-in extension.
 	const packagedDependenciesByExtension: Record<string, string[]> = {
 		'git': ['@vscode/fs-copyfile'],
-		'copilot': ['@github/copilot', '@vscode/copilot-typescript-server-plugin'],
+		'copilot': ['@vscode/copilot-typescript-server-plugin'],
 	};
 	const packagedDependencies = packagedDependenciesByExtension[extensionName] ?? [];
 
@@ -329,23 +328,16 @@ export function fromVsix(vsixPath: string, { name: extensionName, version, sha25
 }
 
 
-export function fromGithub({ name, version, repo, sha256, metadata }: IExtensionDefinition, options?: { asset?: { assetName: string; sha256: string }; latest?: boolean }): Stream {
+export function fromGithub({ name, version, repo, sha256, metadata }: IExtensionDefinition, options?: { asset?: { assetName: string; sha256: string } }): Stream {
 	const asset = options?.asset;
-	const latest = options?.latest ?? false;
-	fancyLog('Downloading extension from GH:', ansiColors.yellow(`${name}@${latest ? 'latest' : version}`), asset ? ansiColors.gray(`(${asset.assetName})`) : '', '...');
-	if (latest) {
-		fancyLog(ansiColors.yellow(`Warning: skipping checksum validation for ${name} (downloading latest release, no pinned checksum available)`));
-	}
+	fancyLog('Downloading extension from GH:', ansiColors.yellow(`${name}@${version}`), asset ? ansiColors.gray(`(${asset.assetName})`) : '', '...');
 
 	const packageJsonFilter = filter('package.json', { restore: true });
 
 	return fetchGithub(new URL(repo).pathname, {
 		version,
 		name: asset ? asset.assetName : name => name.endsWith('.vsix'),
-		// The checksum is tied to a specific version; when resolving the latest release the
-		// downloaded asset differs, so it cannot be validated against the pinned checksum.
-		checksumSha256: latest ? undefined : (asset ? asset.sha256 : sha256),
-		latest
+		checksumSha256: asset ? asset.sha256 : sha256,
 	})
 		.pipe(buffer())
 		.pipe(vinylZip.src())
@@ -588,9 +580,7 @@ export function getSharedExtensionDependencyStream(folder: string, destination: 
  * Packages the built-in Copilot extension like the other local extensions (see
  * {@link doPackageLocalExtensionsStream}), on its own because the platform Compile jobs build it
  * after preparing it (see `build/azure-pipelines/copilot/builtin-steps.yml`). Its packaged
- * dependencies hold the parts of `node_modules` that Copilot loads at runtime, with the native files
- * of the build machine, which packaging the product replaces with those of the target platform (see
- * `prepareBuiltInCopilotRipgrepShim` in `copilot.ts`).
+ * dependencies hold the parts of `node_modules` that Copilot loads at runtime.
  */
 export function packageCopilotExtensionStream(): Stream {
 	const extensionPath = path.join(root, 'extensions', 'copilot');
@@ -747,6 +737,7 @@ const esbuildMediaScripts: { script: string; tsconfig: string }[] = [
 	{ script: 'markdown-math/esbuild.notebook.mts', tsconfig: 'markdown-math/notebook/tsconfig.json' },
 	{ script: 'mermaid-markdown-features/esbuild.webview.mts', tsconfig: 'mermaid-markdown-features/preview-src/tsconfig.json' },
 	{ script: 'notebook-renderers/esbuild.notebook.mts', tsconfig: 'notebook-renderers/tsconfig.json' },
+	{ script: 'pdf-preview/esbuild.webview.mts', tsconfig: 'pdf-preview/preview-src/tsconfig.json' },
 	{ script: 'simple-browser/esbuild.webview.mts', tsconfig: 'simple-browser/preview-src/tsconfig.json' },
 ];
 

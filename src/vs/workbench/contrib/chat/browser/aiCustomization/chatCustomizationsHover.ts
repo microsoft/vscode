@@ -69,11 +69,11 @@ export class ChatCustomizationsHover {
 		this.telemetry = instantiationService.createInstance(ChatCustomizationsTelemetry);
 	}
 
-	logButtonClicked(location: Exclude<ChatCustomizationsLocation, 'auto'>): void {
+	logButtonClicked(location: ChatCustomizationsLocation): void {
 		this.telemetry.logInteraction('buttonClicked', location);
 	}
 
-	getHoverOptions(location: Exclude<ChatCustomizationsLocation, 'auto'>): IManagedHoverOptions {
+	getHoverOptions(location: ChatCustomizationsLocation): IManagedHoverOptions {
 		return {
 			trapFocus: true,
 			additionalClasses: ['chat-customizations-hover'],
@@ -252,12 +252,12 @@ export class ChatCustomizationsHover {
 			content.appendMarkdown('\n\n---\n\n');
 			content.appendLink(commandLink({ showDiscover: true }, 'browseAdditional'), `$(${Codicon.add.id})${localize('customizationsHover.browseAdditional', "Browse Additional")}`);
 			content.appendMarkdown(' ');
-			const locationLabel = localize('customizationsHover.location', "Change Button Location...");
+			const locationLabel = localize('customizationsHover.inputVisibility', "Configure Chat Input Button...");
 			const gearLabel = new MarkdownString();
 			gearLabel.appendMarkdown(`$(${Codicon.settingsGear.id})<span>`);
 			gearLabel.appendText(locationLabel);
 			gearLabel.appendMarkdown('</span>');
-			const settingsLink = `command:workbench.action.openSettings?${encodeURIComponent(JSON.stringify([ChatConfiguration.ChatCustomizationsLocation]))}`;
+			const settingsLink = `command:workbench.action.openSettings?${encodeURIComponent(JSON.stringify([ChatConfiguration.ChatCustomizationsShowInChatInput]))}`;
 			linkTargets.set(settingsLink, 'locationSetting');
 			content.appendLink(settingsLink, gearLabel.value, locationLabel);
 			this.linkTargets.clear();
@@ -274,12 +274,13 @@ export class ChatCustomizationsHover {
 export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 	private readonly contextChanged = observableSignal(this);
 	private readonly migrationAvailable: IObservable<boolean>;
+	private readonly disabledReason: string | undefined;
 
 	constructor(
 		action: MenuItemAction,
-		options: IMenuEntryActionViewItemOptions | undefined,
+		options: (IMenuEntryActionViewItemOptions & { readonly disabledReason?: string }) | undefined,
 		private readonly hover: ChatCustomizationsHover,
-		private readonly location: Exclude<ChatCustomizationsLocation, 'auto'>,
+		private readonly location: ChatCustomizationsLocation,
 		migrationAvailable: IObservable<boolean> | undefined,
 		private readonly showLabel = false,
 		private readonly badge: IObservable<string | undefined> = constObservable(undefined),
@@ -292,6 +293,7 @@ export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super(action, options, keybindingService, notificationService, contextKeyService, themeService, contextMenuService, accessibilityService);
+		this.disabledReason = options?.disabledReason;
 		this.options.label = showLabel;
 		this.migrationAvailable = migrationAvailable ?? this._register(instantiationService.createInstance(CustomizationMigrationState, derived(this, reader => {
 			this.contextChanged.read(reader);
@@ -332,6 +334,9 @@ export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 	}
 
 	protected override getTooltip(): string {
+		if (!this.action.enabled && this.disabledReason) {
+			return localize('customizationsHover.disabledLabel', "{0}. {1}", super.getTooltip(), this.disabledReason);
+		}
 		if (this.migrationAvailable.get()) {
 			return localize('customizationsHover.migrationsLabel', "{0} (Migrations Available)", super.getTooltip());
 		}
@@ -342,6 +347,9 @@ export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 	}
 
 	protected override getHoverContents(): IManagedHoverContent {
+		if (!this.action.enabled && this.disabledReason) {
+			return this.getTooltip();
+		}
 		return this.hover.getManagedContent(this.migrationAvailable.get()
 			? localize('customizationsHover.migrations', "Some customizations need an update to keep working.")
 			: this.badge.get(), () => this._context);

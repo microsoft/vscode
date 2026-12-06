@@ -13,10 +13,12 @@ import { parsePlugin } from '../../agentPlugins/common/pluginParsers.js';
 import { IFileService } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
 import { toAgentClientUri } from '../common/agentClientUri.js';
+import { SYNCED_CUSTOMIZATION_SCHEME } from '../common/agentHostCustomizationUri.js';
 import { AUTOMATION_ACTIVE_CLIENT_ID, toAgentHostFileUri } from '../common/agentPluginManager.js';
 import type { AutomationEntry, AutomationSessionTemplate } from '../common/state/protocol/channels-automation/state.js';
 import { CustomizationLoadStatus, CustomizationType, type AgentSelection, type ClientPluginCustomization, type PluginCustomization, type SessionActiveClient } from '../common/state/sessionState.js';
 import { toChildCustomizations } from './copilot/copilotPluginConverters.js';
+import { restoreSyncedCustomizationExecutables } from './agentPluginManager.js';
 
 
 /** Captures automation plugins as host paths, independently of connected clients and the plugin cache. */
@@ -65,6 +67,9 @@ export class AgentHostAutomationCustomizations {
 					if (!await this._fileService.exists(destination)) {
 						const staging = joinPath(this._path, `.staging-${generateUuid()}`);
 						await this._fileService.copy(toAgentClientUri(uri, clientId), staging);
+						if (uri.scheme === SYNCED_CUSTOMIZATION_SCHEME) {
+							await restoreSyncedCustomizationExecutables(this._fileService, staging);
+						}
 						await this._fileService.move(staging, destination);
 					}
 				}

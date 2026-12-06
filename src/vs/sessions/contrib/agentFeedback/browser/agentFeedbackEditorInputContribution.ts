@@ -11,7 +11,6 @@ import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { ICodeEditor, IEditorMouseEvent, IOverlayWidget, IOverlayWidgetPosition } from '../../../../editor/browser/editorBrowser.js';
 import { IEditorContribution, IEditorDecorationsCollection } from '../../../../editor/common/editorCommon.js';
 import { ITextModel } from '../../../../editor/common/model.js';
-import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
 import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
 import { Position } from '../../../../editor/common/core/position.js';
@@ -25,7 +24,7 @@ import { isIOS } from '../../../../base/common/platform.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { Keybinding, KeyCodeChord, ResolvedKeybinding } from '../../../../base/common/keybindings.js';
 import { IAgentFeedbackService } from '../../../../workbench/contrib/sessions/browser/agentFeedback.js';
-import { createAgentFeedbackContext } from './agentFeedbackEditorUtils.js';
+import { createAgentFeedbackContext, getAddFeedbackLabel, getPRCommentPullRequests, getSelectionOverlayWidgetPosition } from './agentFeedbackEditorUtils.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Event } from '../../../../base/common/event.js';
@@ -48,8 +47,7 @@ const addFeedbackAtCurrentLineActionId = 'agentFeedbackEditor.action.addAtCurren
 const agentFeedbackHoverGlyphClassName = 'agent-feedback-glyph';
 const hasAgentFeedbackSessionForEditor = new RawContextKey<boolean>('agentFeedbackEditor.hasSession', false);
 // Editors embedded in the Customizations editor inherit its context key; feedback is not offered there.
-const agentFeedbackEnabledForEditor = ContextKeyExpr.and(ChatContextKeys.enabled, CONTEXT_AI_CUSTOMIZATION_MANAGEMENT_EDITOR.negate());
-export const AGENTS_WINDOW_PR_COMMENTS_SETTING = 'chat.experimental.agentsWindowPRComments';
+export const agentFeedbackEnabledForEditor = ContextKeyExpr.and(ChatContextKeys.enabled, CONTEXT_AI_CUSTOMIZATION_MANAGEMENT_EDITOR.negate());
 
 /**
  * The inline "Add Feedback" input shown in the editor when the user selects a
@@ -89,7 +87,7 @@ export class AgentFeedbackInputWidget extends Disposable implements IOverlayWidg
 			secondaryAction: {
 				label: localize('agentFeedback.addAndSubmit', "Add and Submit"),
 				icon: Codicon.send,
-				keybindingLabel: localize('altEnter', "Alt+Enter"),
+				keybindingLabel: altEnterKeybinding.getLabel() ?? localize('altEnter', "Alt+Enter"),
 				menuKeybinding: altEnterKeybinding,
 			},
 			contextMenuProvider: contextMenuService,
@@ -478,11 +476,7 @@ export class AgentFeedbackEditorInputContribution extends Disposable implements 
 
 	private _getPlaceholder(): string {
 		const model = this._editor.getModel();
-		const session = model ? this._agentFeedbackService.getSessionForFile(model.uri) : undefined;
-		const hasChanges = !!session && this._agentFeedbackService.getChatChanges(session.resource).length > 0;
-		return hasChanges
-			? localize('agentFeedback.addFeedback', "Add Feedback")
-			: localize('agentFeedback.addComment', "Add Comment");
+		return model ? getAddFeedbackLabel(this._agentFeedbackService, model.uri) : localize('agentFeedback.addComment', "Add Comment");
 	}
 
 	private _hide(): void {
@@ -508,16 +502,13 @@ export class AgentFeedbackEditorInputContribution extends Disposable implements 
 	}
 
 	private _getPRCommentPullRequests(sessionResource: URI, resource: URI): readonly IGitHubPullRequestRef[] {
-		if (this._configurationService.getValue<boolean>(AGENTS_WINDOW_PR_COMMENTS_SETTING) !== true) {
-			return [];
-		}
-		return this._codeReviewService.getPRReviewCommentPullRequests(sessionResource, resource);
+		return getPRCommentPullRequests(this._configurationService, this._codeReviewService, sessionResource, resource);
 	}
 
 	private _setInputPRCommentActions(widget: AgentFeedbackInputWidget, pullRequests: readonly IGitHubPullRequestRef[]): void {
-		const actions = pullRequests.map(pullRequest => {
+		const actions = pullRequests.map((pullRequest, index) => {
 			return {
-				id: `agentFeedback.input.pullRequest.${pullRequest.owner}.${pullRequest.repo}.${pullRequest.number}`,
+				id: `agentFeedback.input.pullRequest.${index}`,
 				label: pullRequests.length === 1
 					? localize('agentFeedback.addPRCommentAction', "Add PR Comment")
 					: localize('agentFeedback.addPRCommentActionWithPR', "Add PR Comment ({0}/{1}#{2})", pullRequest.owner, pullRequest.repo, pullRequest.number),
@@ -611,8 +602,8 @@ export class AgentFeedbackEditorInputContribution extends Disposable implements 
 					label: localize('agentFeedback.commentTarget', "Agent Feedback"),
 					run: () => resolve(null),
 				}),
-				...pullRequests.map(pullRequest => toAction({
-					id: `agentFeedback.commentTarget.pullRequest.${pullRequest.owner}.${pullRequest.repo}.${pullRequest.number}`,
+				...pullRequests.map((pullRequest, index) => toAction({
+					id: `agentFeedback.commentTarget.pullRequest.${index}`,
 					label: pullRequests.length === 1
 						? localize('agentFeedback.prCommentTarget', "Pull Request Comment")
 						: localize('agentFeedback.prCommentTargetWithPR', "Pull Request ({0}/{1}#{2}) Comment", pullRequest.owner, pullRequest.repo, pullRequest.number),
@@ -764,6 +755,13 @@ export class AgentFeedbackEditorInputContribution extends Disposable implements 
 				return;
 			}
 
+			if (e.keyCode === KeyCode.Enter && e.shiftKey) {
+				// Let the textarea insert a newline, but keep the keystroke from reaching the editor.
+				e.stopPropagation();
+				return;
+			}
+
+			// Both Enter and Ctrl/Cmd+Enter (the comment widget's Submit Comment keybinding) add the feedback.
 			if (e.keyCode === KeyCode.Enter) {
 				e.preventDefault();
 				e.stopPropagation();
@@ -886,57 +884,14 @@ export class AgentFeedbackEditorInputContribution extends Disposable implements 
 			return;
 		}
 
-		const lineHeight = this._editor.getOption(EditorOption.lineHeight);
-		const layoutInfo = this._editor.getLayoutInfo();
-		const widgetDom = this._widget.getDomNode();
-		const widgetHeight = widgetDom.offsetHeight || 30;
-		const widgetWidth = widgetDom.offsetWidth || 150;
-
 		const target = this._getPositioningTarget();
 		if (!target) {
 			this._autoHide();
 			return;
 		}
 
-		const scrolledPosition = this._editor.getScrolledVisiblePosition(target.anchorPosition);
-		if (!scrolledPosition) {
-			this._widget.setPosition(null);
-			return;
-		}
-
-		// Compute vertical position, flipping if out of bounds
-		let top: number;
-		if (target.preferBelow) {
-			// Cursor at end (bottom) of selection → prefer below the cursor line
-			top = scrolledPosition.top + lineHeight;
-			if (top + widgetHeight > layoutInfo.height) {
-				// Not enough space below → place above the cursor line
-				top = scrolledPosition.top - widgetHeight;
-			}
-		} else {
-			// Cursor at start (top) of selection → prefer above the cursor line
-			top = scrolledPosition.top - widgetHeight;
-			if (top < 0) {
-				// Not enough space above → place below the cursor line
-				top = scrolledPosition.top + lineHeight;
-			}
-		}
-
-		// Clamp vertical position within editor bounds
-		top = Math.max(0, Math.min(top, layoutInfo.height - widgetHeight));
-
-		// Clamp horizontal position so the widget stays within the editor and
-		// never renders on top of the line numbers/glyph margin (content left).
-		// When the editor is scrolled horizontally the cursor position can fall
-		// behind the content area, so stick the widget to the content left edge.
-		// Guard that the left edge (content left) never exceeds the right-most
-		// valid position, otherwise the widget would overflow the editor's right
-		// edge on very narrow editors or with a wide widget.
-		const minLeft = layoutInfo.contentLeft;
-		const maxLeft = Math.max(minLeft, layoutInfo.width - widgetWidth);
-		const left = Math.max(minLeft, Math.min(scrolledPosition.left, maxLeft));
-
-		this._widget.setPosition({ preference: { top, left } });
+		const widgetDom = this._widget.getDomNode();
+		this._widget.setPosition(getSelectionOverlayWidgetPosition(this._editor, target.anchorPosition, target.preferBelow, widgetDom.offsetWidth || 150, widgetDom.offsetHeight || 30));
 	}
 
 	private _getPositioningTarget(): { anchorPosition: Position; preferBelow: boolean } | undefined {
@@ -991,4 +946,3 @@ class AddFeedbackAtCurrentLineAction extends Action2 {
 }
 
 registerAction2(AddFeedbackAtCurrentLineAction);
-registerEditorContribution(AgentFeedbackEditorInputContribution.ID, AgentFeedbackEditorInputContribution, EditorContributionInstantiation.Eventually);

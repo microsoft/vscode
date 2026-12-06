@@ -24,7 +24,7 @@ import { createInMemoryFileService } from '../../../files/test/common/inMemoryFi
 import { InstantiationService } from '../../../instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
-import { AgentPermissionKind, AgentSession, AgentSignal, IAgent, resolveAgentHostInstructions, resolveSubagentChatParent, SubagentChatSignal, type IAgentChatContext, type IAgentPermissionResponseContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnModelRequest, type IAgentTurnModelResolution } from '../../common/agent.js';
+import { AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, IAgent, resolveAgentHostInstructions, resolveSubagentChatParent, SubagentChatSignal, type IAgentChatContext, type IAgentPermissionResponseContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnModelRequest, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
 import { buildDefaultChangesetCatalog } from '../../common/changesetUri.js';
 import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
@@ -34,12 +34,13 @@ import { toAgentMessageDelegationMeta } from '../../common/meta/agentMessageDele
 import { withEphemeralSessionMeta } from '../../common/meta/agentEphemeralSessionMeta.js';
 import { IAgentHostChatRowStore, IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../../common/agentHostSessionStateStore.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
+import { pathRule, permissionGrantOptionId, PermissionGrantScope } from '../../common/permissionRules.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { RootConfigChangedAction } from '../../common/state/protocol/actions.js';
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { ChatStateSubscription } from '../../common/state/agentSubscription.js';
 import { ChangesSummary, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, ConfirmationOptionKind, type CustomizationEnablement, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind } from '../../common/state/protocol/state.js';
-import { ActionType, ActionEnvelope, AuthRequiredReason, type ChatAction, type ChatInputCompletedAction, type INotification, type ProgressParams, type SessionAction, type StateAction } from '../../common/state/sessionActions.js';
+import { ActionType, ActionEnvelope, AuthRequiredReason, type ChatAction, type ChatInputCompletedAction, type ChatToolCallReadyAction, type INotification, type ProgressParams, type SessionAction, type StateAction } from '../../common/state/sessionActions.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { buildSubagentChatUri, buildChatUri, buildDefaultChatUri, ChatInteractivity, createErrorResponsePart, CustomizationLoadStatus, MessageAttachmentKind, MessageKind, withSessionGitState, type MessageAttachment, PendingMessageKind, readUsageInfoMeta, ResponsePartKind, ROOT_STATE_URI, SessionLifecycle, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, customizationId, type ChatInputRequest, type ClientPluginCustomization, type Customization, type ISessionGitHubState, type McpServerCustomization, type PluginCustomization, type ToolCallResult, type Turn } from '../../common/state/sessionState.js';
 import { IProductService } from '../../../product/common/productService.js';
@@ -79,10 +80,12 @@ import { AgentSessionRegistry, IAgentSessionRegistry } from '../../node/agentSes
 import { AdditionalWorktreeLifecycleService, IAdditionalWorktreeLifecycleService } from '../../node/chatContributions/additionalWorktreeLifecycle/additionalWorktreeLifecycleService.js';
 import { ISessionWorkspaceConversionService } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { IAgentHostScheduledChatMoves } from '../../node/chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { IAgentHostResumeAfterRestart } from '../../node/chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { IAgentHostArchivedChatWorkspaceService } from '../../node/chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { AgentHostTelemetryReporter, IAgentHostTelemetryReporter, type IAgentHostAskQuestionsToolInvokedEvent, type IAgentHostTurnCompletedEvent } from '../../node/agentHostTelemetryReporter.js';
 import { IAgentHostSessionPromptService } from '../../node/agentHostSessionPromptService.js';
 import { AgentHostToolCallTracker, IAgentHostToolCallTracker } from '../../node/agentHostToolCallTracker.js';
+import { FolderIsolationService, IFolderIsolationService, type IFolderIsolationHost } from '../../node/chatContributions/folderIsolation/folderIsolation.js';
 import { AgentHostTurnTracker, IAgentHostTurnTracker } from '../../node/agentHostTurnTracker.js';
 import { AgentHostTurnService, IAgentHostTurnService } from '../../node/agentHostTurnService.js';
 import { AgentHostLocalCommands, IAgentHostLocalCommands } from '../../node/localCommands/localChatCommand.js';
@@ -163,13 +166,13 @@ class NoopGitStateService implements IAgentHostGitStateService {
 	readonly onDidRefreshSessionGitState = Event.None;
 	readonly onDidChangeSessionGitHubState = Event.None;
 
-	async refreshSessionGitState(_sessionKey: string, _workingDirectory?: URI): Promise<void> { }
+	async refreshSessionGitState(_sessionKey: string): Promise<void> { }
 	getMaterializedWorktreeMeta(_sessionKey: string, _branchName: string): undefined { return undefined; }
 	async setFolderGitState(): Promise<void> { }
 	async resolveSessionBaseBranchRef(_sessionKey: string): Promise<string | undefined> { return undefined; }
 	async setSessionGitHubState(_sessionKey: string, _state: ISessionGitHubState): Promise<void> { }
 	async recordSessionMerge(_sessionKey: string, _commit: string): Promise<void> { }
-	async attachSessionGitHubPullRequest(_sessionKey: string, _workingDirectory?: URI): Promise<void> { }
+	async attachSessionGitHubPullRequest(_sessionKey: string): Promise<void> { }
 }
 
 class NoopWorktreeIsolation extends NullAgentHostWorktreeIsolation { }
@@ -256,6 +259,9 @@ function createTestSideEffects(
 		worktreeIsolation?: IAgentHostWorktreeIsolation;
 		fileService?: IFileService;
 		onDidCreateTurnService?: (turnService: IAgentHostTurnService) => void;
+		/** Moves folders for a real {@link FolderIsolationService}, instead of a service that moves none. */
+		folderIsolationHost?: IFolderIsolationHost;
+		onDidCreateFolderIsolation?: (service: IFolderIsolationService) => void;
 		authenticationService?: IAgentHostAuthenticationService;
 		logService?: ILogService;
 	},
@@ -275,6 +281,7 @@ function createTestSideEffects(
 	const services = new ServiceCollection(
 		[IAgentHostAuthenticationService, authenticationService],
 		[ILogService, logService],
+		[IFolderIsolationService, { _serviceBrand: undefined, request: () => { }, onTurnEnd: () => { }, isMoving: () => false, isRequested: () => false } satisfies IFolderIsolationService],
 		[IAgentConfigurationService, configService],
 		[IAgentHostChangesetService, changesets],
 		[IAgentHostCheckpointService, checkpointService],
@@ -312,6 +319,7 @@ function createTestSideEffects(
 		updateSessionWorkspace: async () => { },
 	});
 	services.set(IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { } } satisfies IAgentHostScheduledChatMoves);
+	services.set(IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart);
 	const titleController = disposables.add(new AgentHostSessionTitleController(stateManager, {
 		sessionDataService: options.sessionDataService,
 		getInitialTitleGenerationStrategy: () => options.initialTitleGenerationStrategy ?? 'deferred',
@@ -341,6 +349,11 @@ function createTestSideEffects(
 	const turnTracker = disposables.add(instantiationService.createInstance(AgentHostTurnTracker));
 	services.set(IAgentHostTurnTracker, turnTracker);
 	services.set(IAgentHostToolCallTracker, disposables.add(instantiationService.createInstance(AgentHostToolCallTracker)));
+	if (options.folderIsolationHost) {
+		const folderIsolation = disposables.add(instantiationService.createInstance(FolderIsolationService, options.folderIsolationHost));
+		services.set(IFolderIsolationService, folderIsolation);
+		options.onDidCreateFolderIsolation?.(folderIsolation);
+	}
 	const localTurns = options.localTurns ?? new AgentHostLocalTurns(createTestChatRows(options.sessionDataService, disposables), logService);
 	services.set(IAgentHostLocalTurns, localTurns);
 	const localCommands = disposables.add(instantiationService.createInstance(AgentHostLocalCommands));
@@ -4279,6 +4292,38 @@ suite('AgentSideEffects', () => {
 				});
 			});
 
+			test('shows a chat\'s model decisions as the turns of one read-only chat that each routed turn names with the turn of its decision, and does not tell the agent', async () => {
+				setupSession();
+				const decision = (id: string) => ({ decider: 'daily', label: 'Daily', outcome: 'Picked quick', turn: { id, message: { text: 'hello', origin: { kind: MessageKind.Tool } }, responseParts: [], usage: undefined, state: TurnState.Complete } satisfies Turn });
+				let asked = 0;
+				routeWith(async () => ({ selection: { id: 'model-b' }, routed: { router: 'daily', chosenModel: 'model-b' }, notices: [], decisions: [decision(`decision-${++asked}`)] }));
+				disposables.add(sideEffects.registerProgressListener(agent));
+
+				startRoutedTurn();
+				await new Promise(r => setTimeout(r, 10));
+				const complete = { type: ActionType.ChatTurnComplete, turnId: 'turn-1', duration: 1 } as ChatAction;
+				const next: ChatAction = { type: ActionType.ChatTurnStarted, turnId: 'turn-2', startedAt: '2025-01-01T00:00:01.000Z', message: { text: 'again', origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } } };
+				for (const action of [complete, next]) {
+					stateManager.dispatchServerAction(defaultChatUri, action);
+					sideEffects.handleAction(defaultChatUri, action, 'client-1');
+				}
+				await new Promise(r => setTimeout(r, 10));
+
+				const chatState = stateManager.getChatState(defaultChatUri);
+				const named = [...chatState?.turns ?? [], ...(chatState?.activeTurn ? [chatState.activeTurn] : [])]
+					.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [readToolCallMeta(part.toolCall)] : []));
+				const chats = stateManager.getSessionState(sessionUri.toString())?.chats.filter(chat => chat.origin?.kind === ChatOriginKind.Tool) ?? [];
+				assert.deepStrictEqual({
+					chats: chats.map(chat => ({ title: chat.title, parent: chat.origin?.kind === ChatOriginKind.Tool ? chat.origin.chat : undefined, interactivity: chat.interactivity, status: chat.status, turns: stateManager.getChatState(chat.resource)?.turns.map(turn => turn.id) })),
+					named: named.map(meta => [meta.subagentChatUri === chats[0]?.resource, meta['vscode.subagentChatTurnId']]),
+					toldAgent: agent.clientToolCallCompleteCalls,
+				}, {
+					chats: [{ title: 'Daily routing decisions', parent: defaultChatUri, interactivity: ChatInteractivity.ReadOnly, status: SessionStatus.Idle | SessionStatus.IsRead, turns: ['modelRouterDecision:turn-1:0', 'modelRouterDecision:turn-2:0'] }],
+					named: [[true, 'modelRouterDecision:turn-1:0'], [true, 'modelRouterDecision:turn-2:0']],
+					toldAgent: [],
+				});
+			});
+
 			test('never passes a router id to changeModel', async () => {
 				setupSession();
 				startRoutedTurn();
@@ -4321,6 +4366,25 @@ suite('AgentSideEffects', () => {
 				startRoutedTurn();
 				await new Promise(r => setTimeout(r, 10));
 				assert.deepStrictEqual({ models: agent.changeModelCalls, sent: agent.sendMessageCalls.length }, { models: [], sent: 1 });
+			});
+
+			test('a router whose model source is unavailable fails the turn without sending it', async () => {
+				setupSession();
+				const errors: { errorType: string; errorCode?: number; message: string; resumable?: boolean }[] = [];
+				disposables.add(stateManager.onDidEmitEnvelope(({ action }) => {
+					if (action.type === ActionType.ChatError && action.part.kind === ResponsePartKind.Error) {
+						const { errorType, errorCode, message } = action.part.error;
+						errors.push({ errorType, errorCode, message, resumable: action.part.resumable });
+					}
+				}));
+				routeWith(() => Promise.reject(new AgentModelSourceUnavailableError('The router is gone.')));
+				startRoutedTurn();
+				await new Promise(r => setTimeout(r, 10));
+				assert.deepStrictEqual({ models: agent.changeModelCalls, sent: agent.sendMessageCalls.length, errors }, {
+					models: [], sent: 0,
+					// As for any model of an unavailable source: the agent never received the prompt, so there is nothing to resume.
+					errors: [{ errorType: 'modelSourceUnavailable', errorCode: AhpErrorCodes.ModelSourceUnavailable, message: 'The router is gone.', resumable: undefined }],
+				});
 			});
 
 			for (const [name, resolve] of [
@@ -5366,6 +5430,52 @@ suite('AgentSideEffects', () => {
 			});
 		});
 
+		test('a queued message of a chat whose folder isolate_session moves waits until the folder moved, and then launches instead of the continuation', async () => {
+			const moved = new DeferredPromise<URI>();
+			let folderIsolation: IFolderIsolationService | undefined;
+			sideEffects = createTestSideEffects(disposables, stateManager, {
+				getAgent: () => agent,
+				agents: agentList,
+				sessionDataService: createNullSessionDataService(),
+				hostLaunchKind: AgentHostLaunchKind.VSCodeMainProcess,
+				authenticationService,
+				folderIsolationHost: { validateFolderIsolation: () => { }, isolateChatFolder: () => moved.p },
+				onDidCreateFolderIsolation: service => folderIsolation = service,
+			}, undefined, disposables.add(new AgentHostTelemetryService(telemetryService)));
+			setupSession();
+			disposables.add(sideEffects.registerProgressListener(agent));
+			startTurn('turn-1');
+			folderIsolation!.request(sessionUri, URI.parse(defaultChatUri), 'turn-1', [URI.file('/work/lib')], undefined);
+			const setAction = {
+				type: ActionType.ChatPendingMessageSet as const,
+				kind: PendingMessageKind.Queued,
+				id: 'q-moving',
+				message: { text: 'after the move', origin: { kind: MessageKind.User } },
+			};
+			stateManager.dispatchClientAction(defaultChatUri, setAction, { clientId: 'test', clientSeq: 1 });
+			sideEffects.handleAction(defaultChatUri, setAction);
+
+			agent.fireProgress({
+				kind: 'action', resource: URI.parse(defaultChatUri),
+				action: chatTurnComplete('turn-1', 1000),
+			});
+			await timeout(0);
+			const whileMoving = {
+				sent: agent.sendMessageCalls.length,
+				queue: stateManager.getChatState(defaultChatUri)?.queuedMessages?.map(message => message.id),
+				moving: folderIsolation!.isMoving(defaultChatUri),
+			};
+			moved.complete(URI.file('/work/lib.worktrees/task'));
+			await waitForSendMessageCalls(1);
+
+			assert.deepStrictEqual({ whileMoving, sent: agent.sendMessageCalls.map(call => call.prompt), moving: folderIsolation!.isMoving(defaultChatUri) }, {
+				whileMoving: { sent: 0, queue: ['q-moving'], moving: true },
+				// The queued message launches once the folder moved, in place of the continuation
+				sent: ['after the move'],
+				moving: false,
+			});
+		});
+
 		test('waits for pending steering before consuming a queued message', async () => {
 			setupSession();
 			disposables.add(sideEffects.registerProgressListener(agent));
@@ -6372,6 +6482,74 @@ suite('AgentSideEffects', () => {
 			});
 		});
 
+		for (const scope of [PermissionGrantScope.Session, PermissionGrantScope.Host]) {
+			test(`a saved ${scope} grant satisfies later Assisted confirmation requirements for the same read`, async () => {
+				setupSession(URI.file(resolve('/workspace')).toString());
+				stateManager.setSessionConfig(sessionUri.toString(), { schema: { type: 'object', properties: {} }, values: {} });
+				startTurn('turn-1');
+				disposables.add(sideEffects.registerProgressListener(agent));
+				const responses: { requestId: string; approved: boolean; source: string | undefined }[] = [];
+				agent.respondToPermissionRequest = (requestId, approved, context) => { responses.push({ requestId, approved, source: context?.decisionSource }); };
+				const granted = URI.file(resolve('/outside/notes.md')).fsPath;
+				const requestRead = (toolCallId: string, permissionPath: string, unattended = false) => {
+					agent.fireProgress({ kind: 'action', resource: URI.parse(defaultChatUri), action: chatToolCallStart('turn-1', toolCallId, 'read', 'Read') });
+					agent.fireProgress({
+						kind: 'pending_confirmation', chat: URI.parse(defaultChatUri), requiresUserConfirmation: true, ...(unattended ? { unattended } : {}),
+						state: { status: ToolCallStatus.PendingConfirmation, toolCallId, toolName: 'read', displayName: 'Read', invocationMessage: 'Read file', confirmationTitle: 'Read file?' },
+						permissionKind: AgentPermissionKind.Read, permissionPath,
+					});
+				};
+				const toolCalls = () => stateManager.getSessionState(defaultChatUri)?.activeTurn?.responseParts
+					.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [part.toolCall] : []) ?? [];
+				const waitForStatuses = (count: number) => waitForState(stateManager, () => {
+					const settled = toolCalls().filter(toolCall => toolCall.status !== ToolCallStatus.Streaming);
+					return settled.length === count ? settled.map(toolCall => toolCall.status) : undefined;
+				});
+
+				requestRead('tc-first', granted);
+				requestRead('tc-concurrent', granted);
+				const beforeGrant = await waitForStatuses(2);
+				const optionId = permissionGrantOptionId(scope, [pathRule('Read', granted, false)!]);
+				const first = toolCalls()[0];
+				const offered = first.status === ToolCallStatus.PendingConfirmation && first.options?.some(option => option.id === optionId);
+				const confirmation: ChatAction = {
+					type: ActionType.ChatToolCallConfirmed, turnId: 'turn-1', toolCallId: 'tc-first',
+					approved: true, confirmed: ToolCallConfirmationReason.UserAction, selectedOptionId: optionId,
+				};
+				stateManager.dispatchClientAction(defaultChatUri, confirmation, { clientId: 'test', clientSeq: 2 });
+				sideEffects.handleAction(defaultChatUri, confirmation);
+				await waitForState(stateManager, () => toolCalls()[1].status === ToolCallStatus.Running || undefined);
+
+				// One at a time: each evaluation resolves paths asynchronously, so concurrent requests answer in no fixed order.
+				requestRead('tc-repeat', granted);
+				await waitForStatuses(3);
+				requestRead('tc-unattended', granted, true);
+				await waitForStatuses(4);
+				requestRead('tc-other', URI.file(resolve('/outside/other.md')).fsPath);
+				await waitForStatuses(5);
+				assert.deepStrictEqual({
+					beforeGrant, offered,
+					toolCalls: toolCalls().map(toolCall => ({ id: toolCall.toolCallId, status: toolCall.status, confirmed: toolCall.status === ToolCallStatus.Running ? toolCall.confirmed : undefined })),
+					responses,
+				}, {
+					beforeGrant: [ToolCallStatus.PendingConfirmation, ToolCallStatus.PendingConfirmation], offered: true,
+					toolCalls: [
+						{ id: 'tc-first', status: ToolCallStatus.Running, confirmed: ToolCallConfirmationReason.UserAction },
+						{ id: 'tc-concurrent', status: ToolCallStatus.Running, confirmed: ToolCallConfirmationReason.Setting },
+						{ id: 'tc-repeat', status: ToolCallStatus.Running, confirmed: ToolCallConfirmationReason.NotNeeded },
+						{ id: 'tc-unattended', status: ToolCallStatus.Running, confirmed: ToolCallConfirmationReason.NotNeeded },
+						{ id: 'tc-other', status: ToolCallStatus.PendingConfirmation, confirmed: undefined },
+					],
+					responses: [
+						{ requestId: 'tc-first', approved: true, source: undefined },
+						{ requestId: 'tc-concurrent', approved: true, source: 'host_policy' },
+						{ requestId: 'tc-repeat', approved: true, source: 'host_policy' },
+						{ requestId: 'tc-unattended', approved: true, source: 'host_policy' },
+					],
+				});
+			});
+		}
+
 		for (const autoApproved of [false, true]) {
 			test(`unattended permission requests are never shown as confirmations (autoApproved=${autoApproved})`, async () => {
 				setupSession();
@@ -6574,6 +6752,58 @@ suite('AgentSideEffects', () => {
 					{ meta: { 'agentHost.sandboxBypass': true }, options: ['allow-once', 'skip'] },
 					{ meta: undefined, options: ['allow-once', 'skip'] },
 				]);
+		});
+
+		test('runtime read-only shell approval preserves host denies and one-time confirmation boundaries', async () => {
+			setupSession();
+			stateManager.setSessionConfig(sessionUri.toString(), {
+				schema: { type: 'object', properties: {} },
+				values: { [SessionConfigKey.Permissions]: { allow: [], ask: ['Shell(inspect-test asked)'], deny: ['Shell(inspect-test denied)'] } },
+			});
+			startTurn('turn-1');
+			disposables.add(sideEffects.registerProgressListener(agent));
+			await sideEffects.initialize();
+
+			const cases = [
+				['read-only', 'inspect-test status', { shellReadOnly: true }],
+				['unclassified', 'inspect-test status', {}],
+				['asked', 'inspect-test asked', { shellReadOnly: true }],
+				['denied', 'inspect-test denied', { shellReadOnly: true }],
+				['managed', 'inspect-test status', { shellReadOnly: true, managedApprovalRequired: true }],
+				['sandbox-bypass', 'inspect-test status', { shellReadOnly: true, requestSandboxBypass: true }],
+				['reviewed', 'inspect-test status', { shellReadOnly: true, requiresUserConfirmation: true }],
+			] as const;
+			const ready: ChatToolCallReadyAction[] = [];
+			disposables.add(stateManager.onDidEmitEnvelope(({ action }) => {
+				if (action.type === ActionType.ChatToolCallReady) {
+					ready.push(action);
+				}
+			}));
+			for (const [toolCallId, shellCommand, overrides] of cases) {
+				agent.fireProgress({
+					kind: 'action', resource: URI.parse(defaultChatUri),
+					action: chatToolCallStart('turn-1', toolCallId, 'bash', 'Shell'),
+				});
+				agent.fireProgress({
+					kind: 'pending_confirmation', chat: URI.parse(defaultChatUri),
+					state: {
+						status: ToolCallStatus.PendingConfirmation, toolCallId, toolName: 'bash', displayName: 'Shell',
+						invocationMessage: 'Run command', confirmationTitle: 'Run in terminal?',
+					},
+					permissionKind: AgentPermissionKind.Shell, shellLanguage: 'bash', shellCommand, ...overrides,
+				});
+			}
+
+			await waitForState(stateManager, () => ready.length >= cases.length - 1 || undefined);
+			assert.deepStrictEqual({
+				decisions: agent.respondToPermissionCalls.map(({ requestId, approved }) => [requestId, approved]).sort(),
+				prompts: ready.filter(action => action.confirmationTitle).map(action => action.toolCallId).sort(),
+				askedOptions: ready.find(action => action.toolCallId === 'asked')?.options?.map(option => option.id),
+			}, {
+				decisions: [['denied', false], ['read-only', true]],
+				prompts: ['asked', 'managed', 'reviewed', 'sandbox-bypass', 'unclassified'],
+				askedOptions: ['allow-once', 'skip'],
+			});
 		});
 
 		test('tool_ready forwards the signal shell language into shell approval', async () => {
@@ -9367,6 +9597,32 @@ suite('AgentSideEffects', () => {
 
 	suite('session permissions', () => {
 
+		function getToolCall(toolCallId: string) {
+			const part = stateManager.getChatState(defaultChatUri)?.activeTurn?.responseParts.find(part =>
+				part.kind === ResponsePartKind.ToolCall && part.toolCall.toolCallId === toolCallId
+			);
+			return part?.kind === ResponsePartKind.ToolCall ? part.toolCall : undefined;
+		}
+
+		async function startPendingCustomTool(toolCallId: string, options: { readonly managedApprovalRequired?: boolean; readonly clientTool?: boolean } = {}): Promise<void> {
+			const chat = URI.parse(defaultChatUri);
+			const contributor = options.clientTool ? { kind: ToolCallContributorKind.Client, clientId: 'test-client' } as const : undefined;
+			agent.fireProgress({
+				kind: 'action', resource: chat,
+				action: chatToolCallStart('turn-1', toolCallId, 'CustomTool', 'Custom Tool', contributor ? { contributor } : undefined),
+			});
+			agent.fireProgress({
+				kind: 'pending_confirmation', chat,
+				state: {
+					status: ToolCallStatus.PendingConfirmation, toolCallId,
+					toolName: 'CustomTool', displayName: 'Custom Tool',
+					invocationMessage: 'Run custom tool', confirmationTitle: 'Run custom tool?',
+				},
+				permissionKind: AgentPermissionKind.CustomTool, managedApprovalRequired: options.managedApprovalRequired,
+			});
+			await waitForState(stateManager, () => getToolCall(toolCallId)?.status === ToolCallStatus.PendingConfirmation || undefined);
+		}
+
 		test('live sampling tool parts route their custom approval without granting ordinary tool permissions', () => {
 			setupSession();
 			startTurn('turn-1', defaultChatUri);
@@ -9448,7 +9704,7 @@ suite('AgentSideEffects', () => {
 			assert.ok(tc && tc.kind === ResponsePartKind.ToolCall, 'tool call should exist');
 			assert.strictEqual(tc.toolCall.status, ToolCallStatus.PendingConfirmation);
 			assert.ok(Array.isArray(tc.toolCall.options), 'options should be an array');
-			assert.deepStrictEqual(tc.toolCall.options!.map(o => o.id), ['allow-session', 'allow-once', 'skip']);
+			assert.deepStrictEqual(tc.toolCall.options!.map(o => o.id), ['allow-once', 'allow-session', 'skip']);
 		});
 
 		test('ChatToolCallConfirmed with allow-session adds tool to session permissions', async () => {
@@ -9536,6 +9792,94 @@ suite('AgentSideEffects', () => {
 			assert.deepStrictEqual(agent.respondToPermissionCalls, [
 				{ requestId: 'tc-perm-3', approved: true },
 			]);
+		});
+
+		test('allow-session auto-approves other pending calls for the same tool', async () => {
+			setupSession();
+			stateManager.setSessionConfig(sessionUri.toString(), {
+				schema: { type: 'object', properties: {} },
+				values: {},
+			});
+			startTurn('turn-1');
+			disposables.add(sideEffects.registerProgressListener(agent));
+			await startPendingCustomTool('tc-a');
+			await startPendingCustomTool('tc-b');
+
+			const confirmation: ChatAction = {
+				type: ActionType.ChatToolCallConfirmed,
+				turnId: 'turn-1',
+				toolCallId: 'tc-a',
+				approved: true,
+				confirmed: ToolCallConfirmationReason.UserAction,
+				selectedOptionId: 'allow-session',
+			};
+			stateManager.dispatchClientAction(defaultChatUri, confirmation, { clientId: 'test', clientSeq: 2 });
+			sideEffects.handleAction(defaultChatUri, confirmation);
+
+			const toolCall = await waitForState(stateManager, () => {
+				const pending = getToolCall('tc-b');
+				return pending?.status === ToolCallStatus.Running ? pending : undefined;
+			});
+			assert.deepStrictEqual({
+				status: toolCall.status,
+				confirmed: toolCall.confirmed,
+				responses: agent.respondToPermissionCalls,
+			}, {
+				status: ToolCallStatus.Running,
+				confirmed: ToolCallConfirmationReason.Setting,
+				responses: [
+					{ requestId: 'tc-a', approved: true },
+					{ requestId: 'tc-b', approved: true },
+				],
+			});
+		});
+
+		test('switching to Allow All auto-approves pending calls except managed approvals and client tools', async () => {
+			setupSession();
+			stateManager.setSessionConfig(sessionUri.toString(), {
+				schema: {
+					type: 'object',
+					properties: {
+						[SessionConfigKey.AutoApprove]: {
+							type: 'string',
+							title: 'Approvals',
+							enum: ['default', 'autoApprove', 'autopilot'],
+							default: 'default',
+							sessionMutable: true,
+						},
+					},
+				},
+				values: { [SessionConfigKey.AutoApprove]: 'default' },
+			});
+			startTurn('turn-1');
+			disposables.add(sideEffects.registerProgressListener(agent));
+			await startPendingCustomTool('tc-ordinary');
+			await startPendingCustomTool('tc-managed', { managedApprovalRequired: true });
+			await startPendingCustomTool('tc-client', { clientTool: true });
+
+			stateManager.dispatchClientAction(sessionUri.toString(), {
+				type: ActionType.SessionConfigChanged,
+				config: { [SessionConfigKey.AutoApprove]: 'autoApprove' },
+			}, { clientId: 'test', clientSeq: 2 });
+
+			const toolCall = await waitForState(stateManager, () => {
+				const pending = getToolCall('tc-ordinary');
+				return pending?.status === ToolCallStatus.Running ? pending : undefined;
+			});
+			await timeout(0);
+			assert.deepStrictEqual({
+				status: toolCall.status,
+				confirmed: toolCall.confirmed,
+				managedStatus: getToolCall('tc-managed')?.status,
+				clientStatus: getToolCall('tc-client')?.status,
+				responses: agent.respondToPermissionCalls,
+			}, {
+				status: ToolCallStatus.Running,
+				confirmed: ToolCallConfirmationReason.Setting,
+				managedStatus: ToolCallStatus.PendingConfirmation,
+				clientStatus: ToolCallStatus.PendingConfirmation,
+				responses: [{ requestId: 'tc-ordinary', approved: true }],
+			});
 		});
 
 		test('managed approval bypasses global, session, and per-tool auto-approval', async () => {

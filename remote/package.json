@@ -4,19 +4,19 @@
   "packageManager": "pnpm@12.16.0",
   "nativeBuild": {
     "runtime": "node",
-    "target": "24.22.1",
+    "target": "24.22.3",
     "disturl": "https://nodejs.org/dist",
-    "msBuildId": "488038",
+    "msBuildId": "504318",
     "buildFromSource": true,
     "forceProcessConfig": true
   },
   "private": true,
   "dependencies": {
     "@devcontainers/cli": "0.88.0",
-    "@microsoft/copilot-sdk": "2.0.2-unstable.45286541461.g05667ac",
     "@hpke/core": "^1.9.0",
     "@microsoft/1ds-core-js": "^3.2.13",
     "@microsoft/1ds-post-js": "^3.2.13",
+    "@microsoft/copilot-sdk": "2.0.7-preview.2",
     "@parcel/watcher": "^2.5.6",
     "@vscode/copilot-api": "^0.5.2",
     "@vscode/deviceid": "^0.1.1",
@@ -52,17 +52,16 @@
     "kerberos": "2.1.1",
     "libsodium-wrappers": "^0.8.4",
     "minimist": "^1.2.8",
-    "node-pty": "^1.2.0-beta.18",
-    "ssh2": "^1.16.0",
+    "node-pty": "^1.2.0-beta.19",
     "tar": "^7.5.20",
     "tas-client": "0.4.6",
     "vscode-oniguruma": "1.7.0",
     "vscode-regexpp": "^3.1.0",
-    "vscode-textmate": "^9.3.2",
+    "vscode-textmate": "^9.4.1",
     "ws": "^8.19.0",
     "yauzl": "^3.3.1",
     "yazl": "^2.4.3",
     "zod": "^4.4.3"
   },
-  "copilotRuntimeVersion": "1.0.114-unstable.r45286541461.g05667ac"
+  "copilotRuntimeVersion": "1.0.120-2"
 }

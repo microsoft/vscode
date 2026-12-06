@@ -26,6 +26,25 @@
 				"strategy": "deny-wins"
 			}
 		},
+		"allowedExtensionSources": {
+			"description": "Managed allowlist of executable Copilot extension source categories. Values are host (exact extensionPaths selections and validated runtime built-ins), plugins (otherwise-eligible active plugin extensions), user, project and session. The allowlist restricts execution without enabling a source, activating a plugin, overriding source selection or trust, changing individual disables, or bypassing launch approval. Unset adds no restriction; an empty array disables executable extensions and extension management.",
+			"type": "array",
+			"items": {
+				"type": "string",
+				"enum": [
+					"host",
+					"plugins",
+					"user",
+					"project",
+					"session"
+				]
+			},
+			"uniqueItems": true,
+			"x-composition": {
+				"strategy": "most-restrictive-wins",
+				"description": "Intersection across managed sources: a source category must be present in every allowlist that sets this key."
+			}
+		},
 		"strictPluginOnlyCustomization": {
 			"description": "Customization lockdown baseline. When set, prevents standalone user and workspace/project customizations from the named surfaces; those customizations may then originate only from plugins or managed settings. For executable Copilot extensions, also blocks session-state extension directories. It does NOT mean managed-plugin-only — eligible plugin-provided customizations are still permitted (use `allowManagedMcpServersOnly` / `allowManagedHooksOnly` for the stricter managed-only overlays). `true` locks all five surfaces (skills, agents, hooks, MCP servers, extensions); an array locks only the named surfaces. Unset or false preserves existing behavior.",
 			"oneOf": [
@@ -838,7 +857,7 @@
 			"uniqueItems": true
 		},
 		"policyHelperFailureMode": {
-			"description": "What happens when the registered policy helper does not produce a usable layer, because it failed to start, timed out, exited non-zero, exceeded the output limit, or emitted output that failed schema validation. Use \"ignore\" (the default) to resolve policy from the remaining channels and report the fault as an error. Use \"failClosed\" to treat the fault as making policy undetermined, which engages the sandbox fail-closed protection. If device and server policy set different values, the device value takes priority.",
+			"description": "What happens when the registered policy helper does not produce a usable layer, because it failed to start, timed out, exited non-zero, exceeded the output limit, or emitted output that failed schema validation. Use \"ignore\" (the default) to resolve policy from the remaining channels and report the fault as an error. Use \"failClosed\" to treat the fault as making policy undetermined, which engages the sandbox fail-closed protection. If device and server policy set different values, the device value takes priority. When neither managed layer supplies a valid value for this setting, COPILOT_CLI_POLICY_HELPER_FAILURE_MODE supplies the fallback, even when unrelated managed settings are present.",
 			"type": "string",
 			"enum": [
 				"ignore",
@@ -1111,7 +1130,7 @@
 					}
 				},
 				"userPolicy": {
-					"description": "Fine-grained sandbox policy (filesystem, network, seatbelt). Deprecated sub-keys (userPolicy.experimental) are excluded from the managed surface.",
+					"description": "Fine-grained sandbox policy (filesystem, network, seatbelt, Windows capabilities). Deprecated sub-keys (userPolicy.experimental) are excluded from the managed surface.",
 					"type": "object",
 					"additionalProperties": false,
 					"properties": {
@@ -1163,7 +1182,7 @@
 							}
 						},
 						"network": {
-							"description": "Network access policy. Managed false wins for each toggle. Non-empty host allowlists intersect; denylists combine and take precedence. A managed proxy URL overrides the user's URL while credentials remain user-managed.",
+							"description": "Network access policy. Managed false wins for each toggle. Non-empty host allowlists intersect; denylists combine and take precedence. A managed proxy URL overrides the user's URL while credentials remain user-managed. Additional CA certificate lists combine.",
 							"type": "object",
 							"additionalProperties": false,
 							"properties": {
@@ -1201,6 +1220,16 @@
 										"strategy": "denylist-union"
 									}
 								},
+								"extraCaCertificates": {
+									"description": "Absolute paths to PEM files that each contain at least one CA certificate and no private key. The sandbox's local proxy and sandboxed processes trust these CAs in addition to the system roots, for example to reach an upstream proxy that intercepts TLS. Managed and user lists combine. Keep each file writable only by administrators, because a listed CA can vouch for any destination. A listed file that is missing or invalid on the device stops sandboxed launches that use the local proxy. A value that is not an array of strings is ignored.",
+									"type": "array",
+									"items": {
+										"type": "string"
+									},
+									"x-composition": {
+										"strategy": "union"
+									}
+								},
 								"proxy": {
 									"description": "Enterprise-managed sandbox proxy endpoint. Only the URL is managed; username and password remain user-managed and are not admitted by this schema.",
 									"type": "object",
@@ -1232,6 +1261,16 @@
 								}
 							}
 						},
+						"capabilities": {
+							"description": "Allowed additional Windows capability names. Intersected exactly with default or requested grants and other managed lists; an empty list denies all additional capabilities. Absence imposes no constraint.",
+							"type": "array",
+							"items": {
+								"type": "string"
+							},
+							"x-composition": {
+								"strategy": "intersection"
+							}
+						},
 						"seatbelt": {
 							"description": "macOS seatbelt policy.",
 							"type": "object",
@@ -1243,6 +1282,17 @@
 									"x-composition": {
 										"strategy": "deny-wins"
 									}
+								},
+								"extraMachLookups": {
+									"description": "Exact macOS Mach service names that sandboxed processes may look up. Patterns are not supported. Managed policy can only shrink the effective grant (intersection).",
+									"type": "array",
+									"items": {
+										"type": "string",
+										"pattern": "^[A-Za-z0-9._@-]{1,127}$"
+									},
+									"x-composition": {
+										"strategy": "allowlist-intersection"
+									}
 								}
 							}
 						}
@@ -1251,7 +1301,7 @@
 			},
 			"x-composition": {
 				"strategy": "restrictiveness-merge",
-				"description": "The managed sandbox is a floor: each field composes with the user's value in the safe direction (force-on for enabled and the MCP/LSP/extension routing flags, deny-wins for the remaining boolean toggles including allowDevToolAccess, intersection for the readwrite/readonly grant lists, union for the deny list). The proxy URL is a directional managed override: it replaces the user's URL while preserving user-managed credentials, and device-managed settings win conflicts between managed sources. Deprecated keys (sandbox.config, sandbox.userPolicy.experimental) are excluded. The runtime applies this per-field merge to compute the effective sandbox policy."
+				"description": "The managed sandbox is a floor: each field composes with the user's value in the safe direction (force-on for enabled and the MCP/LSP/extension routing flags, deny-wins for the remaining boolean toggles including allowDevToolAccess, intersection for the readwrite/readonly grant lists, union for the deny list and the additional CA certificate list). The proxy URL is a directional managed override: it replaces the user's URL while preserving user-managed credentials, and device-managed settings win conflicts between managed sources. Deprecated keys (sandbox.config, sandbox.userPolicy.experimental) are excluded. The runtime applies this per-field merge to compute the effective sandbox policy."
 			}
 		}
 	},

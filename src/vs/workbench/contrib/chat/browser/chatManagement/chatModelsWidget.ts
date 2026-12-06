@@ -53,6 +53,7 @@ import { formatTokenCount } from '../../../../../base/common/numbers.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { CHAT_SETUP_ACTION_ID } from '../actions/chatActions.js';
 import { getAddModelsUnavailableReason } from '../../common/chatSessionsService.js';
+import { IAgentHostModelSourceStatusService } from '../agentSessions/agentHost/agentHostModelSourceStatusService.js';
 
 const $ = DOM.$;
 
@@ -96,99 +97,6 @@ export function getModelNameHoverContent(model: ILanguageModel): MarkdownString 
 		markdown.appendMarkdown(escapeModelText(model.metadata.tooltip));
 		markdown.appendText(`\n`);
 	}
-	return markdown;
-}
-
-export function getModelHoverContent(model: ILanguageModel): MarkdownString {
-	const markdown = getModelNameHoverContent(model);
-
-	if (model.metadata.pricing) {
-		markdown.appendMarkdown(`${localize('models.pricing', 'Pricing')}: `);
-		markdown.appendMarkdown(escapeModelText(model.metadata.pricing));
-		markdown.appendText(`\n`);
-	}
-
-	if (model.metadata.inputCost !== undefined || model.metadata.outputCost !== undefined || model.metadata.cacheCost !== undefined || model.metadata.cacheWriteCost !== undefined) {
-		if (model.metadata.inputCost !== undefined) {
-			markdown.appendMarkdown(model.metadata.inputCost === 1
-				? localize('models.inputCost.singular', 'Input Cost: {0} credit per 1M tokens', model.metadata.inputCost)
-				: localize('models.inputCost.plural', 'Input Cost: {0} credits per 1M tokens', model.metadata.inputCost));
-			markdown.appendText(`\n`);
-		}
-		if (model.metadata.cacheCost !== undefined) {
-			markdown.appendMarkdown(model.metadata.cacheCost === 1
-				? localize('models.cacheCost.singular', 'Cache Read Cost: {0} credit per 1M tokens', model.metadata.cacheCost)
-				: localize('models.cacheCost.plural', 'Cache Read Cost: {0} credits per 1M tokens', model.metadata.cacheCost));
-			markdown.appendText(`\n`);
-		}
-		if (model.metadata.cacheWriteCost !== undefined) {
-			markdown.appendMarkdown(model.metadata.cacheWriteCost === 1
-				? localize('models.cacheWriteCost.singular', 'Cache Write Cost: {0} credit per 1M tokens', model.metadata.cacheWriteCost)
-				: localize('models.cacheWriteCost.plural', 'Cache Write Cost: {0} credits per 1M tokens', model.metadata.cacheWriteCost));
-			markdown.appendText(`\n`);
-		}
-		if (model.metadata.outputCost !== undefined) {
-			markdown.appendMarkdown(model.metadata.outputCost === 1
-				? localize('models.outputCost.singular', 'Output Cost: {0} credit per 1M tokens', model.metadata.outputCost)
-				: localize('models.outputCost.plural', 'Output Cost: {0} credits per 1M tokens', model.metadata.outputCost));
-			markdown.appendText(`\n`);
-		}
-
-		if (model.metadata.longContextInputCost !== undefined || model.metadata.longContextOutputCost !== undefined || model.metadata.longContextCacheCost !== undefined || model.metadata.longContextCacheWriteCost !== undefined) {
-			markdown.appendText(`\n`);
-			markdown.appendMarkdown(`**${localize('models.longContextPricing', 'Long Context Pricing')}**`);
-			markdown.appendText(`\n`);
-			if (model.metadata.longContextInputCost !== undefined) {
-				markdown.appendMarkdown(model.metadata.longContextInputCost === 1
-					? localize('models.longContextInputCost.singular', 'Input Cost: {0} credit per 1M tokens', model.metadata.longContextInputCost)
-					: localize('models.longContextInputCost.plural', 'Input Cost: {0} credits per 1M tokens', model.metadata.longContextInputCost));
-				markdown.appendText(`\n`);
-			}
-			if (model.metadata.longContextCacheCost !== undefined) {
-				markdown.appendMarkdown(model.metadata.longContextCacheCost === 1
-					? localize('models.longContextCacheCost.singular', 'Cache Read Cost: {0} credit per 1M tokens', model.metadata.longContextCacheCost)
-					: localize('models.longContextCacheCost.plural', 'Cache Read Cost: {0} credits per 1M tokens', model.metadata.longContextCacheCost));
-				markdown.appendText(`\n`);
-			}
-			if (model.metadata.longContextCacheWriteCost !== undefined) {
-				markdown.appendMarkdown(model.metadata.longContextCacheWriteCost === 1
-					? localize('models.longContextCacheWriteCost.singular', 'Cache Write Cost: {0} credit per 1M tokens', model.metadata.longContextCacheWriteCost)
-					: localize('models.longContextCacheWriteCost.plural', 'Cache Write Cost: {0} credits per 1M tokens', model.metadata.longContextCacheWriteCost));
-				markdown.appendText(`\n`);
-			}
-			if (model.metadata.longContextOutputCost !== undefined) {
-				markdown.appendMarkdown(model.metadata.longContextOutputCost === 1
-					? localize('models.longContextOutputCost.singular', 'Output Cost: {0} credit per 1M tokens', model.metadata.longContextOutputCost)
-					: localize('models.longContextOutputCost.plural', 'Output Cost: {0} credits per 1M tokens', model.metadata.longContextOutputCost));
-				markdown.appendText(`\n`);
-			}
-		}
-	}
-
-	const totalTokens = getModelContextWindowTotal(model.metadata);
-	if (totalTokens) {
-		markdown.appendMarkdown(`${localize('models.contextSize', 'Context Size')}: `);
-		markdown.appendText(formatTokenCount(totalTokens));
-		markdown.appendText(`\n`);
-	}
-
-	if (model.metadata.capabilities) {
-		markdown.appendMarkdown(`${localize('models.capabilities', 'Capabilities')}: `);
-		if (model.metadata.capabilities?.toolCalling) {
-			markdown.appendMarkdown(`&nbsp;<span style="background-color:#8080802B;">&nbsp;_${localize('models.toolCalling', 'Tools')}_&nbsp;</span>`);
-		}
-		if (model.metadata.capabilities?.vision) {
-			markdown.appendMarkdown(`&nbsp;<span style="background-color:#8080802B;">&nbsp;_${localize('models.vision', 'Vision')}_&nbsp;</span>`);
-		}
-		if (model.metadata.capabilities?.agentMode) {
-			markdown.appendMarkdown(`&nbsp;<span style="background-color:#8080802B;">&nbsp;_${localize('models.agentMode', 'Agent Mode')}_&nbsp;</span>`);
-		}
-		for (const editTool of model.metadata.capabilities.editTools ?? []) {
-			markdown.appendMarkdown(`&nbsp;<span style="background-color:#8080802B;">&nbsp;_${escapeModelText(editTool)}_&nbsp;</span>`);
-		}
-		markdown.appendText(`\n`);
-	}
-
 	return markdown;
 }
 
@@ -1221,6 +1129,7 @@ export class ChatModelsWidget extends Disposable {
 		@IExtensionsWorkbenchService private readonly extensionsWorkbenchService: IExtensionsWorkbenchService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@IDefaultAccountService private readonly defaultAccountService: IDefaultAccountService,
+		@IAgentHostModelSourceStatusService private readonly modelSourceStatusService: IAgentHostModelSourceStatusService,
 	) {
 		super();
 
@@ -1373,6 +1282,7 @@ export class ChatModelsWidget extends Disposable {
 		}));
 		this._register(this.chatEntitlementService.onDidChangeUsageBasedBilling(() => this.createTable()));
 		this._register(this.languageModelsService.onDidChangeLanguageModelVendors(() => this.updateAddModelsButton()));
+		this._register(this.modelSourceStatusService.onDidChange(() => this.updateAddModelsButton()));
 		this._register(this.languageModelsService.onDidChangePinnedModels(() => this.viewModel.refresh()));
 		this._register(this.contextKeyService.onDidChangeContext(e => {
 			if (e.affectsSome(new Set(['github.copilot.clientByokEnabled']))) {
@@ -1662,7 +1572,7 @@ export class ChatModelsWidget extends Disposable {
 	}
 
 	private updateAddModelsButton(): void {
-		const unavailableReason = getAddModelsUnavailableReason(this.sessionType, this.environmentService.remoteAuthority);
+		const unavailableReason = getAddModelsUnavailableReason(this.sessionType, this.environmentService.remoteAuthority, authority => this.modelSourceStatusService.canServe(authority));
 		if (unavailableReason) {
 			this.dropdownActions = [];
 			this.addButton.enabled = false;
