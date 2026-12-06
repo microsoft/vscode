@@ -782,8 +782,13 @@ suite('SessionsTelemetryContribution', () => {
 				],
 			}),
 		};
-		// A Copilot CLI session does not: its folders in a repository count
-		const cliSession = { ...session, sessionId: 'cli', resource: URI.parse('test:///cli'), workspace: constObservable(createWorkspace(URI.file('/app'), [folder('/app', true), folder('/notes', false)])) };
+		// A folder whose Git information says it is not a repository
+		const notARepository = (path: string): ISessionFolder => {
+			const base = folder(path, true);
+			return { ...base, gitRepository: { ...base.gitRepository!, isRepository: constObservable(false) } };
+		};
+		// A Copilot CLI session does not: its folders that are a repository count
+		const cliSession = { ...session, sessionId: 'cli', resource: URI.parse('test:///cli'), workspace: constObservable(createWorkspace(URI.file('/app'), [folder('/app', true), folder('/notes', false), notARepository('/scratch')])) };
 		const { telemetryService, onDidInvokeChangesetOperation, onDidExecuteCommand, onDidSendRequest } = setup([agentHostSession, cliSession]);
 
 		onDidInvokeChangesetOperation.fire({ session: agentHostSession, operationId: 'commit', isRepositoryChangeset: true });

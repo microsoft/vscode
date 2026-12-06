@@ -160,8 +160,11 @@ export interface IWorkspacePickerItem {
 /** A bounded category of a picked {@link IWorkspacePickerItem}, safe to send in telemetry. */
 type WorkspacePickerSelectionKind = 'noWorkspace' | 'newWorktree' | 'workspace' | 'missingWorkspace' | 'browse' | 'browseAsContext' | 'devContainer' | 'folder' | 'repository' | 'remote' | 'command' | 'action' | 'other';
 
-/** The {@link WorkspacePickerSelectionKind} of `item`, whose folder, if any, resolves to a workspace of `group`. */
-function getWorkspacePickerSelectionKind(item: IWorkspacePickerItem, group: string | undefined): WorkspacePickerSelectionKind {
+/**
+ * The {@link WorkspacePickerSelectionKind} of `item`, whose folder, if any, resolves to a workspace of `group`, and whose
+ * browse action, if any, attaches what it picks as context when `browseActionAttachesContext`.
+ */
+function getWorkspacePickerSelectionKind(item: IWorkspacePickerItem, group: string | undefined, browseActionAttachesContext: boolean): WorkspacePickerSelectionKind {
 	if (item.id === 'workspacePicker.chat') {
 		return 'noWorkspace';
 	}
@@ -176,7 +179,7 @@ function getWorkspacePickerSelectionKind(item: IWorkspacePickerItem, group: stri
 		return 'missingWorkspace';
 	}
 	if (item.browseActionIndex !== undefined || item.browseAction) {
-		return item.attachAsContext ? 'browseAsContext' : 'browse';
+		return item.attachAsContext || browseActionAttachesContext ? 'browseAsContext' : 'browse';
 	}
 	if (item.preferDevContainer) {
 		return 'devContainer';
@@ -1638,6 +1641,8 @@ export class WorkspacePicker extends Disposable {
 		const before = beforeFromStorage ?? this._selectedResolved;
 		const afterUri = item.folderUri;
 		const afterResolved = afterUri ? this._resolveFolder(afterUri) : undefined;
+		// As the item runs it: some browse actions, such as picking an issue, attach context by themselves
+		const browseAction = item.browseAction ?? (item.browseActionIndex !== undefined ? this._getAllBrowseActions()[item.browseActionIndex] : undefined);
 		reportNewChatPickerClosed(this.telemetryService, {
 			id: 'NewChatWorkspacePicker',
 			name: 'NewChatWorkspacePicker',
@@ -1646,7 +1651,7 @@ export class WorkspacePicker extends Disposable {
 			optionLabelBefore: before?.workspace?.label,
 			optionLabelAfter: afterResolved?.workspace?.label,
 			isPII: true,
-			selectionKind: getWorkspacePickerSelectionKind(item, afterResolved?.workspace.group),
+			selectionKind: getWorkspacePickerSelectionKind(item, afterResolved?.workspace.group, browseAction?.attachesContext === true),
 		});
 	}
 
