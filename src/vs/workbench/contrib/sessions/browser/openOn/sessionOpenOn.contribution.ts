@@ -221,6 +221,47 @@ export async function getAgentHostSessionWebLink(accessor: ServicesAccessor, ses
 	return environment && { kind: 'env', environmentId: environment.environmentId, sessionId };
 }
 
+/**
+ * The GitHub page of the task of a session of an agent host, which GitHub Mobile opens. A session of another computer
+ * is looked up in the GitHub environment it is shared as, and a session of this computer in this computer's GitHub
+ * environment, after asking to share it as one if it isn't yet. Sessions of dev tunnels have no task. Tells the user
+ * if the lookup fails or doesn't find the session.
+ */
+export async function getAgentHostSessionTaskWebUrl(accessor: ServicesAccessor, sessionResource: URI): Promise<URI | undefined> {
+	const apiService = accessor.get(ICloudSandboxApiService);
+	const notificationService = accessor.get(INotificationService);
+	const identity = accessor.get(IAgentHostConnectionsService).resolveSessionResourceIdentity(sessionResource);
+	const getSharedEnvironment = sharedEnvironmentResolver(accessor);
+	let environment: { readonly environmentId: string; readonly justShared: boolean } | undefined;
+	if (identity?.connectionAuthority === AMBIENT_AGENT_HOST_AUTHORITY) {
+		environment = await getSharedEnvironment();
+	} else {
+		// GitHub Mobile opens the sessions of GitHub environments, not those of dev tunnels.
+		const host = getRemoteAgentHostWebLink(identity?.connectionAddress);
+		environment = host?.kind === 'env' ? { environmentId: host.environmentId, justShared: false } : undefined;
+	}
+	if (!identity || !environment) {
+		return undefined;
+	}
+	try {
+		// A session reaches GitHub shortly after this computer is shared.
+		for (let attempt = environment.justShared ? 5 : 1; attempt > 0; attempt--) {
+			const task = await apiService.findEnvironmentSessionTask(environment.environmentId, identity.backendSession.toString(), CancellationToken.None);
+			if (task) {
+				return environmentSessionTaskWebUrl(task);
+			}
+			if (attempt > 1) {
+				await timeout(2000);
+			}
+		}
+	} catch (error) {
+		notificationService.error(localize('openSessionOnMobile.failed', "Couldn't prepare the session for GitHub Mobile: {0}", getErrorMessage(error)));
+		return undefined;
+	}
+	notificationService.info(localize('openSessionOnMobile.notOnGitHub', "This session isn't on GitHub yet. Try again after its next message."));
+	return undefined;
+}
+
 // The sessions list disables single-session actions for a multi-selection; its key is set only for its rows.
 const singleSessionPrecondition = SessionItemIsMultiSelectionContext.negate();
 
@@ -308,44 +349,9 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 			return;
 		}
 		const instantiationService = accessor.get(IInstantiationService);
-		let webUrl: URI | undefined;
-		if (target.kind === 'cloud') {
-			webUrl = target.webUrl;
-		} else {
-			const connectionsService = accessor.get(IAgentHostConnectionsService);
-			const apiService = accessor.get(ICloudSandboxApiService);
-			const notificationService = accessor.get(INotificationService);
-			const identity = connectionsService.resolveSessionResourceIdentity(target.sessionResource);
-			const getSharedEnvironment = sharedEnvironmentResolver(accessor);
-			let environment: { readonly environmentId: string; readonly justShared: boolean } | undefined;
-			if (identity?.connectionAuthority === AMBIENT_AGENT_HOST_AUTHORITY) {
-				environment = await getSharedEnvironment();
-			} else {
-				// GitHub Mobile opens the sessions of GitHub environments, not those of dev tunnels.
-				const host = getRemoteAgentHostWebLink(identity?.connectionAddress);
-				environment = host?.kind === 'env' ? { environmentId: host.environmentId, justShared: false } : undefined;
-			}
-			if (!identity || !environment) {
-				return;
-			}
-			try {
-				// A session reaches GitHub shortly after this computer is shared.
-				for (let attempt = environment.justShared ? 5 : 1; attempt > 0 && !webUrl; attempt--) {
-					const task = await apiService.findEnvironmentSessionTask(environment.environmentId, identity.backendSession.toString(), CancellationToken.None);
-					if (task) {
-						webUrl = environmentSessionTaskWebUrl(task);
-					} else if (attempt > 1) {
-						await timeout(2000);
-					}
-				}
-			} catch (error) {
-				notificationService.error(localize('openSessionOnMobile.failed', "Couldn't prepare the session for GitHub Mobile: {0}", getErrorMessage(error)));
-				return;
-			}
-			if (!webUrl) {
-				notificationService.info(localize('openSessionOnMobile.notOnGitHub', "This session isn't on GitHub yet. Try again after its next message."));
-				return;
-			}
+		const webUrl = target.kind === 'cloud' ? target.webUrl : await getAgentHostSessionTaskWebUrl(accessor, target.sessionResource);
+		if (!webUrl) {
+			return;
 		}
 		const dialog = instantiationService.createInstance(ContinueOnPhoneDialog, { url: cloudSandboxTaskMobileUrl(webUrl) });
 		try {

@@ -14,17 +14,18 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
-import { cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, environmentSessionTaskWebUrl } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, environmentSessionTaskWebUrl, ICloudSandboxApiService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IMenuItem, isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyValue, IContext } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IRemoteTunnelService, TunnelStates, TunnelStatus } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { IAgentSession, IMarshalledAgentSessionContext } from '../../../chat/browser/agentSessions/agentSessionsModel.js';
 import { IChatResponseViewModel } from '../../../chat/common/model/chatViewModel.js';
-import { getAgentHostSessionWebLink, OPEN_SESSION_ON_MOBILE_COMMAND_ID, OPEN_SESSION_ON_WEB_COMMAND_ID, resolveOpenOnTarget } from '../../browser/openOn/sessionOpenOn.contribution.js';
+import { getAgentHostSessionTaskWebUrl, getAgentHostSessionWebLink, OPEN_SESSION_ON_MOBILE_COMMAND_ID, OPEN_SESSION_ON_WEB_COMMAND_ID, resolveOpenOnTarget } from '../../browser/openOn/sessionOpenOn.contribution.js';
 import { Menus, SessionHeaderMenus } from '../../browser/menus.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
 import { getAgentsWebLink, parseAgentsWebLink } from '../../common/agentsWebLink.js';
@@ -33,6 +34,24 @@ suite('Continue on', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const taskResource = cloudSandboxTaskResource('task-1');
+
+	const localResource = URI.parse('agent-host-copilotcli:/session-1');
+	// The addresses this computer connects to other computers through.
+	const remoteAddresses: Record<string, string> = {
+		'remote-cloudsandbox__env-2-copilotcli': 'cloudsandbox:env-2',
+		'remote-tunnel__tunnel-2-copilotcli': 'tunnel:tunnel-2',
+		'remote-my-host-copilotcli': 'my-host:8080',
+	};
+	const connectionsService = upcastPartial<IAgentHostConnectionsService>({
+		resolveSessionResourceIdentity: candidate => {
+			const backendSession = URI.from({ scheme: 'ahp-session', path: candidate.path });
+			if (candidate.scheme.startsWith('agent-host-')) {
+				return { connectionAuthority: AMBIENT_AGENT_HOST_AUTHORITY, backendSession };
+			}
+			const connectionAddress = remoteAddresses[candidate.scheme];
+			return connectionAddress !== undefined ? { connectionAuthority: agentHostAuthority(connectionAddress), connectionAddress, backendSession } : undefined;
+		},
+	});
 
 	test('offers Continue on for cloud sessions, sessions of computers shared as GitHub environments and, while this computer can be shared, its local sessions, and Continue on Web for sessions of computers shared through dev tunnels, while the setting is on', () => {
 		const menus = [Menus.SessionItemContextMenu, ...SessionHeaderMenus, MenuId.AgentSessionsContext, MenuId.EditorTitle, MenuId.ChatMessageFooter];
@@ -236,26 +255,10 @@ suite('Continue on', () => {
 	});
 
 	test('links a session of this computer through its GitHub environment or, while it is shared through a dev tunnel instead, that tunnel, and a session of another computer through the GitHub environment or dev tunnel it is shared through', async () => {
-		const localResource = URI.parse('agent-host-copilotcli:/session-1');
-		// The addresses this computer connects to other computers through.
-		const remoteAddresses: Record<string, string> = {
-			'remote-cloudsandbox__env-2-copilotcli': 'cloudsandbox:env-2',
-			'remote-tunnel__tunnel-2-copilotcli': 'tunnel:tunnel-2',
-			'remote-my-host-copilotcli': 'my-host:8080',
-		};
 		const link = async (sharing: 'disabled' | 'enabled', tunnel: TunnelStatus, resource = localResource) => {
 			const log: string[] = [];
 			const instantiationService = disposables.add(new TestInstantiationService());
-			instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({
-				resolveSessionResourceIdentity: candidate => {
-					const backendSession = URI.from({ scheme: 'ahp-session', path: candidate.path });
-					if (candidate.scheme.startsWith('agent-host-')) {
-						return { connectionAuthority: AMBIENT_AGENT_HOST_AUTHORITY, backendSession };
-					}
-					const connectionAddress = remoteAddresses[candidate.scheme];
-					return connectionAddress !== undefined ? { connectionAuthority: agentHostAuthority(connectionAddress), connectionAddress, backendSession } : undefined;
-				},
-			}));
+			instantiationService.stub(IAgentHostConnectionsService, connectionsService);
 			instantiationService.stub(IMissionControlSharingService, upcastPartial<IMissionControlSharingService>({ state: constObservable(sharing) }));
 			instantiationService.stub(IRemoteTunnelService, upcastPartial<IRemoteTunnelService>({ getTunnelStatus: async () => tunnel }));
 			instantiationService.stub(IAgentHostService, upcastPartial<IAgentHostService>({ getMissionControlEnvironmentId: async () => 'env-1' }));
@@ -291,6 +294,50 @@ suite('Continue on', () => {
 			tunnelSession: ['https://vscode.dev/agents/tunnel/tunnel-2/session-2'],
 			otherComputerSession: [undefined],
 			disconnectedSession: [undefined],
+		});
+	});
+
+	test('finds the GitHub task of a session of this computer in its GitHub environment, after asking to share it, and of a session of another computer in the GitHub environment it is shared as, but not of one shared through a dev tunnel', async () => {
+		const task = { taskId: 'task-1', sessionId: 'mission-control-session-1' };
+		const findTask = async (sharing: 'disabled' | 'enabled', resource: URI, onGitHub = true) => {
+			const log: string[] = [];
+			const instantiationService = disposables.add(new TestInstantiationService());
+			instantiationService.stub(IAgentHostConnectionsService, connectionsService);
+			instantiationService.stub(IMissionControlSharingService, upcastPartial<IMissionControlSharingService>({ state: constObservable(sharing) }));
+			instantiationService.stub(IAgentHostService, upcastPartial<IAgentHostService>({ getMissionControlEnvironmentId: async () => 'env-1' }));
+			instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
+				executeCommand: async <R>(id: string) => {
+					log.push(`run ${id}`);
+					return false as R;
+				},
+			}));
+			instantiationService.stub(ICloudSandboxApiService, upcastPartial<ICloudSandboxApiService>({
+				findEnvironmentSessionTask: async (environmentId, backendSession) => {
+					log.push(`find ${backendSession} in ${environmentId}`);
+					return onGitHub ? task : undefined;
+				},
+			}));
+			instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ info: message => log.push(`info ${message}`) }));
+			const webUrl = await instantiationService.invokeFunction(accessor => getAgentHostSessionTaskWebUrl(accessor, resource));
+			return [...log, webUrl?.toString()];
+		};
+		const taskWebUrl = environmentSessionTaskWebUrl(task).toString();
+
+		assert.deepStrictEqual({
+			environment: await findTask('enabled', localResource),
+			notShared: await findTask('disabled', localResource),
+			// Sessions of other computers don't depend on how this computer is shared.
+			environmentSession: await findTask('disabled', URI.parse('remote-cloudsandbox__env-2-copilotcli:/session-2')),
+			environmentSessionNotOnGitHub: await findTask('enabled', URI.parse('remote-cloudsandbox__env-2-copilotcli:/session-2'), false),
+			tunnelSession: await findTask('enabled', URI.parse('remote-tunnel__tunnel-2-copilotcli:/session-2')),
+			otherComputerSession: await findTask('enabled', URI.parse('remote-my-host-copilotcli:/session-2')),
+		}, {
+			environment: ['find ahp-session:/session-1 in env-1', taskWebUrl],
+			notShared: ['run sessions.shareThisComputerAsGitHubEnvironment', undefined],
+			environmentSession: ['find ahp-session:/session-2 in env-2', taskWebUrl],
+			environmentSessionNotOnGitHub: ['find ahp-session:/session-2 in env-2', 'info This session isn\'t on GitHub yet. Try again after its next message.', undefined],
+			tunnelSession: [undefined],
+			otherComputerSession: [undefined],
 		});
 	});
 });
