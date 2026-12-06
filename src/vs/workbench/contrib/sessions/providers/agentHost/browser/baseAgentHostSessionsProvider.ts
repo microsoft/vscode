@@ -122,7 +122,7 @@ import { IArtifactModel } from '../../../../../../platform/artifactIntegrations/
 import { IFocusedSessionHostService, ISessionHostService, SessionHostKind } from '../../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
 import { SessionsListingScopeFilter } from '../../../browser/sessionScope.js';
-import { IAutomationSessionConfiguration, IChatMovedEvent, ISessionChatMoveDestination, SessionMoveRefusedError, IDeleteChatOptions, type INestedChatFolderInfo, type INestedChatWorkspace, type INestedChatWorkspaceSupport, NestedChatWorkspaceError, type IForkChatOptions, ISendRequestOptions, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionsListingScope, ISessionConfigurationSnapshot, ISessionDraftConfiguration, ISessionModelPickerOptions, ISessionModelsSnapshot, ISessionPermissionOption, type ISessionReplacedEvent, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, ICreateNewChatOptions, IHarnessPresentation, type SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
+import { IAutomationSessionConfiguration, IChatMovedEvent, ISessionChatMoveDestination, SessionMoveRefusedError, IDeleteChatOptions, type INestedChatFolderInfo, type INestedChatWorkspace, type INestedChatWorkspaceSupport, NestedChatWorkspaceError, type IForkChatOptions, ISendRequestOptions, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionsListingScope, ISessionConfigurationSnapshot, ISessionDeletion, ISessionDraftConfiguration, ISessionModelPickerOptions, ISessionModelsSnapshot, ISessionPermissionOption, type ISessionReplacedEvent, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, ICreateNewChatOptions, IHarnessPresentation, type SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
 import type { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { LEGACY_MIGRATION_OPEN_TIMEOUT_MS, LEGACY_MIGRATION_RESTORE_TIMEOUT_MS, reportLegacyMigrationOpen } from '../../../../chat/browser/agentSessions/agentHost/agentHostLegacyMigration.js';
 import { AgentHostChatMoveTracker } from '../../../../chat/browser/agentSessions/agentHost/agentHostChatMoveTracker.js';
@@ -159,9 +159,16 @@ const SETTINGS_DERIVED_SESSION_CONFIG_CLEARED_VALUES: Readonly<Record<string, un
 };
 
 function mergeSessionChangeEvents(events: readonly ISessionChangeEvent[]): ISessionChangeEvent {
+	let deletions: Map<string, ISessionDeletion> | undefined;
 	const changes = new Map<string, { added?: ISession; removed?: ISession; changed?: ISession }>();
 	for (const event of events) {
+		if (event.deleted) {
+			for (const deletion of event.deleted) {
+				(deletions ??= new Map()).set(deletion.sessionId, deletion);
+			}
+		}
 		for (const session of event.added) {
+			deletions?.delete(session.sessionId);
 			changes.set(session.sessionId, { removed: changes.get(session.sessionId)?.removed, added: session });
 		}
 		for (const session of event.removed) {
@@ -194,10 +201,12 @@ function mergeSessionChangeEvents(events: readonly ISessionChangeEvent[]): ISess
 			changed.push(change.changed);
 		}
 	}
+	const deleted = deletions && [...deletions.values()].filter(deletion => !changes.get(deletion.sessionId)?.added);
 	return {
 		added,
 		removed,
 		changed,
+		...(deleted?.length ? { deleted } : {}),
 	};
 }
 
@@ -4931,6 +4940,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	);
 	private _filterUnpublishedDrafts(change: ISessionChangeEvent): ISessionChangeEvent {
 		return {
+			...change,
 			added: change.added.filter(session => !this._isUnpublishedDraft(session)),
 			removed: change.removed,
 			changed: change.changed.filter(session => !this._isUnpublishedDraft(session)),
@@ -9161,6 +9171,21 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		await this.deleteSessions([sessionId]);
 	}
 
+	/** Returns the ids of `sessions` that were replaced by a different session with the same id while `store` is alive. */
+	private _trackReplacedSessions(sessions: readonly AgentHostSessionAdapter[], store: DisposableStore): ReadonlySet<string> {
+		const replaced = new Set<string>();
+		const targets = new Map(sessions.map(session => [session.sessionId, session]));
+		store.add(this._onDidChangeSessionsImmediately(event => {
+			for (const session of event.added) {
+				const target = targets.get(session.sessionId);
+				if (target && target !== session) {
+					replaced.add(session.sessionId);
+				}
+			}
+		}));
+		return replaced;
+	}
+
 	async deleteSessions(sessionIds: readonly string[]): Promise<void> {
 		const connection = this.connection;
 		if (!connection) {
@@ -9179,20 +9204,43 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			return;
 		}
 		const removed: AgentHostSessionAdapter[] = [];
+		const deleted: { rawId: string; cached: AgentHostSessionAdapter }[] = [];
+		const deletionStore = new DisposableStore();
+		const replaced = this._trackReplacedSessions(targets.map(target => target.cached), deletionStore);
 		try {
 			for (const { rawId, cached } of targets) {
 				await connection.disposeSession(cached.backendUri);
+				const current = this._sessionCache.get(rawId);
+				if (current && current !== cached) {
+					continue;
+				}
+				deleted.push({ rawId, cached });
 				const removedSession = this._removeCachedSession(rawId, cached);
 				if (removedSession) {
 					removed.push(removedSession);
 				}
 			}
 		} finally {
-			if (removed.length > 0) {
-				this._onDidChangeSessions.fire({ added: [], removed, changed: [] });
-				for (const cached of removed) {
-					cached.dispose();
+			deletionStore.dispose();
+			const deletedSessions: ISessionDeletion[] = [];
+			for (const { rawId, cached } of deleted) {
+				const current = this._sessionCache.get(rawId);
+				if ((current && current !== cached) || replaced.has(cached.sessionId)) {
+					continue;
 				}
+				deletedSessions.push({ sessionId: cached.sessionId });
+			}
+			if (removed.length > 0 || deletedSessions.length > 0) {
+				const event = { added: [], removed, changed: [], deleted: deletedSessions };
+				if (removed.length > 0) {
+					this._onDidChangeSessions.fire(event);
+				} else {
+					// Keep an already announced removal on its notification debounce.
+					this._onDidChangeSessionsFromNotifications.fire(event);
+				}
+			}
+			for (const cached of removed) {
+				cached.dispose();
 			}
 		}
 	}
