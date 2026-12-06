@@ -291,6 +291,24 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
+	test('a route\'s "When to use it" keeps saying what is wrong with it when the routes are drawn again', () => {
+		const { container, button, type, listModels } = createWidget();
+		button('Add Router').click();
+		const invalid = () => [...container.querySelectorAll('.model-router-form [aria-invalid="true"]')].map(field => field.getAttribute('aria-label'));
+		type('When to use route 1', 'Building a feature.');
+		type('When to use route 1', '');
+		const cleared = invalid();
+		listModels(model('claude-sonnet', 'Sonnet'));
+		const listed = invalid();
+		button('Add Route').click();
+		assert.deepStrictEqual({ cleared, listed, added: invalid() }, {
+			cleared: ['When to use route 1'],
+			listed: ['When to use route 1'],
+			// Add Route takes the focus to the new route, from the empty router name the form opened on.
+			added: ['Router name', 'When to use route 1'],
+		});
+	});
+
 	test('Create stays off while the router is written, so it is written once', async () => {
 		const { fileService, button, type } = createWidget();
 		button('Add Router').click();

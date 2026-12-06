@@ -93,6 +93,8 @@ export class ModelRouterForm extends Disposable {
 	private initialInput: IModelRouterFormInput | undefined;
 	/** Whether the router is being written, which it can't be again until it is. */
 	private saving = false;
+	/** The routes whose "When to use it" has been typed in or left, which says what is wrong with it again when the routes are drawn again. */
+	private readonly checkedRoutes = new WeakSet<IModelRouterFormRoute>();
 
 	constructor(
 		parent: HTMLElement,
@@ -375,7 +377,14 @@ export class ModelRouterForm extends Disposable {
 
 		const whenInput = this.appendInput(this.appendRouteField(card, localize('modelRouterForm.route.when', "When to use it")), localize('modelRouterForm.route.when.placeholder', "Building a feature or fixing a bug"), localize('modelRouterForm.route.when.aria', "When to use route {0}", position), this.routeDisposables, true, value => this.viewModel.getWhenProblem(value, this.routes.length));
 		whenInput.value = route.when;
-		this.routeDisposables.add(whenInput.onDidChange(value => route.when = value));
+		if (this.checkedRoutes.has(route)) {
+			whenInput.validate();
+		}
+		this.routeDisposables.add(whenInput.onDidChange(value => {
+			route.when = value;
+			this.checkedRoutes.add(route);
+		}));
+		this.routeDisposables.add(DOM.addDisposableListener(whenInput.inputElement, DOM.EventType.BLUR, () => this.checkedRoutes.add(route)));
 		this.routeInputs.push(whenInput);
 
 		const guidanceInput = this.appendInput(this.appendRouteField(card, localize('modelRouterForm.route.guidance', "Guidance"), true), localize('modelRouterForm.route.guidance.placeholder', "How you want this work done, such as: Plan first, then run the tests"), localize('modelRouterForm.route.guidance.aria', "Guidance for route {0}", position), this.routeDisposables, true);
