@@ -233,7 +233,7 @@ suite('pluginListWidget', () => {
 		const harnessOperations: ICustomizationHarnessOperations = { sessionResource: URI.parse('test-session:/active'), marketplaces: constObservable(marketplaces), plugins: constObservable(plugins), mcpServers: constObservable(undefined), catalog: constObservable(undefined) };
 		const widget = Object.assign(Object.create(PluginListWidget.prototype), { harnessOperations: constObservable(harnessOperations) });
 
-		const items: IHarnessMarketplacePluginItem[] = await widget.queryHarnessMarketplacePlugins('re', CancellationToken.None);
+		const items: IHarnessMarketplacePluginItem[] = await widget.getMarketplacePlugins('re', CancellationToken.None);
 		await installHarnessMarketplacePlugin(items[1]);
 
 		assert.deepStrictEqual({
@@ -604,17 +604,17 @@ suite('pluginListWidget', () => {
 		});
 	});
 
-	test('updates Browse results without querying the marketplaces or showing them as loading again when the installed plugins change', async () => {
+	test('updates Browse results without querying the marketplaces or showing them as loading again when the installed plugins change, but not across harnesses', async () => {
 		const shown: string[] = [];
 		const queries: string[] = [];
-		const marketplace: ICustomizationMarketplace = { id: 'team', label: 'Team', source: 'team/plugins', isDefault: false, managed: false, available: true };
-		const marketplaceOperations = new class extends mock<ICustomizationMarketplaceOperations>() {
-			override readonly marketplaces = constObservable<ICustomizationInventory<ICustomizationMarketplace>>({ resolved: true, items: [marketplace] });
+		const createMarketplaceOperations = (id: string, plugins: readonly string[]) => new class extends mock<ICustomizationMarketplaceOperations>() {
+			override readonly marketplaces = constObservable<ICustomizationInventory<ICustomizationMarketplace>>({ resolved: true, items: [{ id, label: id, source: `${id}/plugins`, isDefault: false, managed: false, available: true }] });
 			override async query(marketplaceId: string) {
 				queries.push(marketplaceId);
-				return { items: ['docs', 'lint'].map(name => ({ identifier: name, displayName: name, description: '', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, tags: [], capabilities: [], representativeQueries: [] })) };
+				return { items: plugins.map(name => ({ identifier: name, displayName: name, description: '', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, tags: [], capabilities: [], representativeQueries: [] })) };
 			}
 		}();
+		const marketplaceOperations = createMarketplaceOperations('team', ['docs', 'lint']);
 		const installed = observableValue<ICustomizationInventory<ICustomizationPlugin>>('plugins', { resolved: true, items: [] });
 		const pluginOperations = new class extends mock<ICustomizationPluginOperations>() {
 			override readonly plugins = installed;
@@ -626,7 +626,7 @@ suite('pluginListWidget', () => {
 			emptyText: { textContent: '' },
 			emptySubtext: { textContent: '' },
 			showEmptySurface: () => shown.push('loading'),
-			harnessOperations: constObservable({ marketplaces: constObservable(marketplaceOperations), plugins: constObservable(pluginOperations) }),
+			harnessOperations: observableValue('harnessOperations', { marketplaces: constObservable(marketplaceOperations), plugins: constObservable(pluginOperations) }),
 			pluginOperations: constObservable(pluginOperations),
 			updateMarketplaceList: () => shown.push(`results ${widget.marketplaceItems.map((item: IHarnessMarketplacePluginItem) => item.pluginName).join(', ')}`),
 		});
@@ -635,9 +635,12 @@ suite('pluginListWidget', () => {
 		await queryMarketplace.call(widget);
 		installed.set({ resolved: true, items: [{ id: 'docs@team', label: 'docs', scope: AICustomizationScopes.user, marketplaceId: 'team', marketplacePlugin: 'docs', enablement: { effective: true, global: true }, removable: true }] }, undefined);
 		await queryMarketplace.call(widget, { quiet: true });
+		// Another session's harness lists other marketplaces.
+		widget.harnessOperations.set({ marketplaces: constObservable(createMarketplaceOperations('other', ['format'])), plugins: constObservable(pluginOperations) }, undefined);
+		await queryMarketplace.call(widget, { quiet: true });
 		widget.marketplaceCts?.dispose();
 
-		assert.deepStrictEqual({ shown, queries }, { shown: ['loading', 'results docs, lint', 'results lint'], queries: ['team'] });
+		assert.deepStrictEqual({ shown, queries }, { shown: ['loading', 'results docs, lint', 'results lint', 'results format'], queries: ['team', 'other'] });
 	});
 
 	test('keeps collapsed groups collapsed when the plugin list changes', () => {

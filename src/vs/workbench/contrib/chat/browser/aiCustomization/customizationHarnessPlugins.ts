@@ -10,7 +10,8 @@ import { localize } from '../../../../../nls.js';
 import { ICustomizationMarketplaceSourceEntry } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ICustomizationItemAction, ICustomizationOrganizationControl } from '../../common/customizationHarnessService.js';
 import { ICustomizationHarnessOperations } from '../../common/customizationHarness/customizationHarness.js';
-import { ICustomizationMarketplace } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationInventory } from '../../common/customizationHarness/customizationHarnessTypes.js';
 import { ICustomizationPlugin, ICustomizationPluginContent, ICustomizationPluginContents, ICustomizationPluginHook, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
 
 /**
@@ -76,6 +77,14 @@ export async function installHarnessMarketplacePlugin(item: IHarnessMarketplaceP
 		throw new Error(getPluginInstallUnavailableMessage());
 	}
 	return operations.install({ kind: 'marketplace', marketplaceId: item.marketplace.id, plugin: item.pluginName }, CancellationToken.None);
+}
+
+/**
+ * Waits until `operations` has listed its marketplaces, or failed to. Rejects with a cancellation error when `token`
+ * is cancelled first.
+ */
+export function whenMarketplacesListed(operations: ICustomizationMarketplaceOperations, token: CancellationToken): Promise<ICustomizationInventory<ICustomizationMarketplace>> {
+	return waitForState(operations.marketplaces, inventory => inventory.resolved || inventory.error !== undefined, undefined, token);
 }
 
 /**

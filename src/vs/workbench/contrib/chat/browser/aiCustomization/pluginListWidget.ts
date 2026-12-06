@@ -17,7 +17,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Button, ButtonWithDropdown } from '../../../../../base/browser/ui/button/button.js';
 import { defaultButtonStyles, defaultInputBoxStyles, getButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
-import { autorun, derived, IObservable, ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { getManagedSupportUrl, IManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { appendContactAdministratorLink } from '../../../../services/policies/browser/organizationSupportLink.js';
@@ -35,12 +35,13 @@ import { isWeb } from '../../../../../base/common/platform.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { ICustomizationPlugin, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
 import { ICustomizationHarnessOperations } from '../../common/customizationHarness/customizationHarness.js';
-import { getMarketplacePluginName, ICustomizationMarketplaceOperations } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationInventory } from '../../common/customizationHarness/customizationHarnessTypes.js';
+import { getMarketplacePluginName, ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { customizationSearchMatchesAny } from '../../common/aiCustomizationSearch.js';
 import { OpenPluginFolderAction, OpenPluginReadmeAction, UninstallPluginAction } from '../agentPluginActions.js';
 import { getOrganizationManagedTooltip, OrganizationManagedTag, withOrganizationManagedAriaLabel } from './customizationOrganizationPolicy.js';
 import { getTeamProvidedPluginTooltip, isTeamProvidedVisible, TeamProvidedTag, withTeamProvidedPluginAriaLabel } from './customizationTeamProvenance.js';
-import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, HarnessPluginContentGroup, IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, installHarnessMarketplacePlugin, isInstalledFromMarketplacePlugin, PluginDetailInput } from './customizationHarnessPlugins.js';
+import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, HarnessPluginContentGroup, IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, installHarnessMarketplacePlugin, isInstalledFromMarketplacePlugin, PluginDetailInput, whenMarketplacesListed } from './customizationHarnessPlugins.js';
 import { formatDisplayName, truncateToFirstLine } from './aiCustomizationListWidget.js';
 import { MiddleEllipsisPathLabel } from './aiCustomizationListWidgetUtils.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -640,6 +641,33 @@ function getContentGroupCountLabel({ kind, items: { length } }: Exclude<HarnessP
 	}
 }
 
+/**
+ * Lists the plugins that match `query` of the available marketplaces of `inventory`, the marketplaces that
+ * `operations` of `harnessOperations` listed. Rejects when no marketplace can be read.
+ */
+async function queryHarnessMarketplacePlugins(
+	harnessOperations: ICustomizationHarnessOperations,
+	operations: ICustomizationMarketplaceOperations,
+	inventory: ICustomizationInventory<ICustomizationMarketplace>,
+	query: string,
+	token: CancellationToken,
+): Promise<IHarnessMarketplacePluginItem[]> {
+	const results = await Promise.allSettled(inventory.items.filter(marketplace => marketplace.available).map(async marketplace => {
+		const items: IHarnessMarketplacePluginItem[] = [];
+		let cursor: string | undefined;
+		do {
+			const page = await operations.query(marketplace.id, { query, cursor }, token);
+			items.push(...page.items.map(entry => ({ marketplace, entry, pluginName: getMarketplacePluginName(entry), harnessOperations })));
+			cursor = page.nextCursor !== cursor ? page.nextCursor : undefined;
+		} while (cursor !== undefined && !token.isCancellationRequested);
+		return items;
+	}));
+	const rejected = results.find(result => result.status === 'rejected');
+	if (rejected && results.every(result => result.status === 'rejected')) {
+		throw rejected.reason;
+	}
+	return results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
+}
 function compareHarnessPluginItems(a: IHarnessPluginItem, b: IHarnessPluginItem): number {
 	return formatDisplayName(a.name).localeCompare(formatDisplayName(b.name));
 }
@@ -787,7 +815,7 @@ export class PluginListWidget extends Disposable {
 	private readonly collapsedGroups = new Set<string>();
 	private readonly visible = observableValue(this, false);
 	/** The plugins of the harness's marketplaces that matched the last query, until the marketplaces change. */
-	private marketplaceQueryResults: { readonly query: string; readonly items: readonly IHarnessMarketplacePluginItem[] } | undefined;
+	private marketplaceQueryResults: { readonly inventory: ICustomizationInventory<ICustomizationMarketplace>; readonly query: string; readonly items: readonly IHarnessMarketplacePluginItem[] } | undefined;
 	private narrowLayout = false;
 	private wideLayout = false;
 	private lastHeight: number = 0;
@@ -819,7 +847,7 @@ export class PluginListWidget extends Disposable {
 		@IManagedSettingsService private readonly managedSettingsService: IManagedSettingsService,
 	) {
 		super();
-		this.harnessOperations = derived(this, reader => this.harnessService.activeOperations.read(reader));
+		this.harnessOperations = this.harnessService.activeOperations;
 		this.pluginOperations = derived(this, reader => this.harnessOperations.read(reader)?.plugins.read(reader));
 		const legacyMarketplaceEnabled = observableConfigValue<boolean | undefined>(CustomizationMarketplaceConfiguration.MarketplaceEnabled, undefined, this.configurationService);
 		// Browse reads the harness's marketplaces only while it can show them.
@@ -1085,7 +1113,6 @@ export class PluginListWidget extends Disposable {
 			// Adding, removing, or refreshing a marketplace changes what Browse lists.
 			operations?.marketplaces.read(reader);
 			this.marketplaceItems = [];
-			this.marketplaceQueryResults = undefined;
 			this.marketplaceSnapshotCts?.dispose(true);
 			this.marketplaceSnapshot.reset();
 			if (operations) {
@@ -1781,50 +1808,30 @@ export class PluginListWidget extends Disposable {
 	}
 
 	/**
-	 * The plugins of the harness's marketplaces that match `query`. Reuses the last results for the same query, so
-	 * that changes of the installed plugins, which only change which results Browse leaves out, don't query again.
+	 * The plugins of the active harness's marketplaces that match `query`. Reuses the last results while the harness
+	 * lists the same marketplaces, so that changes of the installed plugins, which only change which results Browse
+	 * leaves out, and showing the list again don't query again. Rejects when no marketplace can be read.
 	 */
 	private async getMarketplacePlugins(query: string, token: CancellationToken): Promise<readonly IHarnessMarketplacePluginItem[]> {
-		const cached = this.marketplaceQueryResults;
-		if (cached?.query === query) {
-			return cached.items;
-		}
-		const items = await this.queryHarnessMarketplacePlugins(query, token);
-		if (!token.isCancellationRequested) {
-			this.marketplaceQueryResults = { query, items };
-		}
-		return items;
-	}
-
-	/**
-	 * Lists the plugins of the available marketplaces of the active harness that match `query`. Rejects when no
-	 * marketplace can be read.
-	 */
-	private async queryHarnessMarketplacePlugins(query: string, token: CancellationToken): Promise<IHarnessMarketplacePluginItem[]> {
 		const harnessOperations = this.harnessOperations.get();
 		const operations = harnessOperations?.marketplaces.get();
 		if (!harnessOperations || !operations) {
 			return [];
 		}
-		const inventory = await waitForState(operations.marketplaces, candidate => candidate.resolved || candidate.error !== undefined, undefined, token);
+		const inventory = await whenMarketplacesListed(operations, token);
 		if (!inventory.resolved && inventory.error !== undefined) {
 			throw new Error(inventory.error);
 		}
-		const results = await Promise.allSettled(inventory.items.filter(marketplace => marketplace.available).map(async marketplace => {
-			const items: IHarnessMarketplacePluginItem[] = [];
-			let cursor: string | undefined;
-			do {
-				const page = await operations.query(marketplace.id, { query, cursor }, token);
-				items.push(...page.items.map(entry => ({ marketplace, entry, pluginName: getMarketplacePluginName(entry), harnessOperations })));
-				cursor = page.nextCursor !== cursor ? page.nextCursor : undefined;
-			} while (cursor !== undefined && !token.isCancellationRequested);
-			return items;
-		}));
-		const rejected = results.find(result => result.status === 'rejected');
-		if (rejected && results.every(result => result.status === 'rejected')) {
-			throw rejected.reason;
+		// Another harness, or a change of its marketplaces, lists another inventory.
+		const cached = this.marketplaceQueryResults;
+		if (cached?.inventory === inventory && cached.query === query) {
+			return cached.items;
 		}
-		return results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
+		const items = await queryHarnessMarketplacePlugins(harnessOperations, operations, inventory, query, token);
+		if (!token.isCancellationRequested) {
+			this.marketplaceQueryResults = { inventory, query, items };
+		}
+		return items;
 	}
 
 	private async queryMarketplaceSnapshot(): Promise<void> {

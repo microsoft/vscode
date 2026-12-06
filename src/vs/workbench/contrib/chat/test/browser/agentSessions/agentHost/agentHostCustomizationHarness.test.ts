@@ -309,6 +309,51 @@ suite('AgentHostCustomizationHarness', () => {
 		});
 	});
 
+	test('lists the marketplaces again when refreshing them after listing them failed, also when the refresh fails', async () => {
+		let lists = 0;
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = Event.None;
+			override readonly onDidChangeMarketplaces = Event.None;
+			override async listPluginInstallations() {
+				return [];
+			}
+			override async list() {
+				if (lists++ === 0) {
+					throw new Error('The host is unavailable.');
+				}
+				return [{ name: 'team', source: 'team/plugins', isDefault: false, managed: false, available: true }];
+			}
+			override async refresh(): Promise<never> {
+				throw new Error('Refreshing marketplaces is unsupported.');
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const marketplaces = reference.object.marketplaces.get()!;
+
+		const failed = await waitForState(marketplaces.marketplaces, inventory => inventory.error !== undefined);
+		const refresh = await marketplaces.refresh().then(() => 'refreshed', (error: Error) => error.message);
+		const listed = marketplaces.marketplaces.get();
+		reference.dispose();
+
+		assert.deepStrictEqual({ failed: failed.error, refresh, listed: { error: listed.error, marketplaces: listed.items.map(marketplace => marketplace.id) } }, {
+			failed: 'The host is unavailable.',
+			refresh: 'Refreshing marketplaces is unsupported.',
+			listed: { error: undefined, marketplaces: ['team'] },
+		});
+	});
+
 	test('only offers the catalog installations and operations that the host advertises', async () => {
 		const calls: string[] = [];
 		const management = new class extends mock<IAgentHostCustomizationManagement>() {

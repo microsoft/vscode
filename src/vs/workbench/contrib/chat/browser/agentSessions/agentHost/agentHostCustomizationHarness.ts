@@ -210,12 +210,16 @@ class AgentHostMarketplaceOperations extends Disposable implements ICustomizatio
 	}
 
 	async refresh(marketplaceId?: string): Promise<readonly ICustomizationMarketplaceRefreshResult[]> {
-		const results = await this._management.refresh(this._sessionResource, marketplaceId);
-		await this._loader.refresh();
-		return results.map(result => ({
-			marketplaceId: result.name,
-			...(result.success ? {} : { error: result.error ?? localize('agentHost.marketplaceRefresh.failed', "The marketplace could not be refreshed.") }),
-		}));
+		try {
+			const results = await this._management.refresh(this._sessionResource, marketplaceId);
+			return results.map(result => ({
+				marketplaceId: result.name,
+				...(result.success ? {} : { error: result.error ?? localize('agentHost.marketplaceRefresh.failed', "The marketplace could not be refreshed.") }),
+			}));
+		} finally {
+			// Also lists the marketplaces again after listing them failed, when refreshing fails too.
+			await this._loader.refresh();
+		}
 	}
 
 	async query(marketplaceId: string, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage> {

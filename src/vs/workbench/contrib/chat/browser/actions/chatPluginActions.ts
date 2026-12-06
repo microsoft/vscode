@@ -9,7 +9,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { autorun, constObservable, derived, IObservable, keepObserved, waitForState } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, keepObserved } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
@@ -28,7 +28,7 @@ import { ICustomizationInventory } from '../../common/customizationHarness/custo
 import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
 import { parseMarketplaceReference } from '../../common/plugins/pluginMarketplaceService.js';
-import { getPluginInstallUnavailableMessage, waitForInstalledPlugin } from '../aiCustomization/customizationHarnessPlugins.js';
+import { getPluginInstallUnavailableMessage, waitForInstalledPlugin, whenMarketplacesListed } from '../aiCustomization/customizationHarnessPlugins.js';
 import { InstalledAgentPluginsViewId } from '../chat.js';
 import { CHAT_CATEGORY } from './chatActions.js';
 
@@ -252,7 +252,7 @@ async function waitForMarketplaceInventory(
 		}
 	}));
 	try {
-		return await waitForState(operations.marketplaces, inventory => inventory.resolved || inventory.error !== undefined, undefined, cts.token);
+		return await whenMarketplacesListed(operations, cts.token);
 	} catch (error) {
 		if (isCancellationError(error)) {
 			return undefined;

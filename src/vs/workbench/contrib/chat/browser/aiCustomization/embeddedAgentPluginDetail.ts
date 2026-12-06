@@ -247,7 +247,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		@ICustomizationHarnessService harnessService: ICustomizationHarnessService,
 	) {
 		super();
-		this.activeHarnessOperations = derived(this, reader => harnessService.activeOperations.read(reader));
+		this.activeHarnessOperations = harnessService.activeOperations;
 		this.activePluginOperations = derived(this, reader => this.activeHarnessOperations.read(reader)?.plugins.read(reader));
 
 		this.root = DOM.append(parent, $('.ai-customization-embedded-detail.embedded-plugin-detail'));
