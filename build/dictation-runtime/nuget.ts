@@ -20,8 +20,11 @@
  * Only the "standard" artifact set is supported (the two packages selected by
  * `package.ts`); the SDK installer's WinML override / `includeFiles` /
  * `removeFiles` paths are intentionally not ported.
+ * Both complete `.nupkg` files must match the reviewed NuGet.org SHA-512 pins
+ * in `build/checksums/dictation-nuget.txt` before opening them as ZIP archives.
  */
 
+import { createHash } from 'crypto';
 import { createRequire } from 'module';
 import { Buffer } from 'buffer';
 import * as fs from 'fs';
@@ -110,6 +113,46 @@ export function requiredDependencyLibraryNames(target: string, dependencies: IFo
 	];
 }
 
+function packageKey(artifact: INugetArtifact): string {
+	return `${artifact.name.toLowerCase()}/${artifact.version.toLowerCase()}`;
+}
+
+function readPinnedPackageHashes(artifacts: readonly INugetArtifact[]): Map<string, string> {
+	const checksumFile = path.join(import.meta.dirname, '..', 'checksums', 'dictation-nuget.txt');
+	const pins = new Map<string, string>();
+	for (const line of fs.readFileSync(checksumFile, 'utf8').split(/\r?\n/)) {
+		if (!line.trim() || line.startsWith('#')) {
+			continue;
+		}
+		const [sha512, reference, extra] = line.trim().split(/\s+/);
+		const match = reference ? /^(?<name>[^/\s]+)\/(?<version>\d+\.\d+\.\d+(?:-[^/\s]+)?)\.nupkg$/.exec(reference) : null;
+		if (!match?.groups || !/^[a-f0-9]{128}$/.test(sha512) || extra) {
+			throw new Error(`[${SCRIPT}] Invalid SHA-512 entry in ${checksumFile}: ${line}`);
+		}
+		const key = packageKey({ name: match.groups.name, version: match.groups.version });
+		if (pins.has(key)) {
+			throw new Error(`[${SCRIPT}] Duplicate SHA-512 entry for ${key} in ${checksumFile}.`);
+		}
+		pins.set(key, sha512);
+	}
+	const required = new Set(artifacts.map(packageKey));
+	if (required.size !== artifacts.length || pins.size !== required.size || [...required].some(key => !pins.has(key))) {
+		throw new Error(`[${SCRIPT}] NuGet SHA-512 pins in ${checksumFile} must match exactly: ${[...required].join(', ')}.`);
+	}
+	return pins;
+}
+
+/** Verify a complete package against its reviewed SHA-512 before opening its ZIP. */
+export async function verifyNugetPackageHash(nupkgPath: string, artifact: INugetArtifact, expectedSha512: string): Promise<void> {
+	const hash = createHash('sha512');
+	for await (const chunk of fs.createReadStream(nupkgPath)) {
+		hash.update(chunk);
+	}
+	if (hash.digest('hex') !== expectedSha512) {
+		throw new Error(`[${SCRIPT}] SHA-512 mismatch for ${artifact.name} ${artifact.version}; refusing to extract unverified NuGet package bytes.`);
+	}
+}
+
 function onnxRuntimeLibraryName(target: string, version: string): string {
 	const isWin = target.startsWith('win32-');
 	const isDarwin = target.startsWith('darwin-');
@@ -158,6 +201,7 @@ export async function fetchDependencyLibraries(target: string, artifacts: readon
 	if (!rid) {
 		throw new Error(`[${SCRIPT}] No NuGet RID mapping for target '${target}'.`);
 	}
+	const pinnedHashes = readPinnedPackageHashes(artifacts);
 	const ext = libExt(target);
 	const AdmZip = loadAdmZip();
 	const feeds = options?.feeds ?? FEEDS;
@@ -168,7 +212,11 @@ export async function fetchDependencyLibraries(target: string, artifacts: readon
 	try {
 		console.log(`[${SCRIPT}] Fetching native libraries for RID ${rid} (target ${target})...`);
 		for (const artifact of artifacts) {
-			await installPackage(artifact, rid, ext, tempDir, binDir, AdmZip, serviceIndexCache, feeds);
+			const expectedSha512 = pinnedHashes.get(packageKey(artifact));
+			if (!expectedSha512) {
+				throw new Error(`[${SCRIPT}] Missing SHA-512 pin for ${artifact.name} ${artifact.version}.`);
+			}
+			await installPackage(artifact, expectedSha512, rid, ext, tempDir, binDir, AdmZip, serviceIndexCache, feeds);
 		}
 	} finally {
 		fs.rmSync(tempDir, { recursive: true, force: true });
@@ -177,6 +225,7 @@ export async function fetchDependencyLibraries(target: string, artifacts: readon
 
 async function installPackage(
 	artifact: INugetArtifact,
+	expectedSha512: string,
 	rid: string,
 	ext: string,
 	tempDir: string,
@@ -198,6 +247,7 @@ async function installPackage(
 			const nupkgPath = path.join(tempDir, `${artifact.name}.${artifact.version}.nupkg`);
 			console.log(`[${SCRIPT}]   Downloading ${artifact.name} ${artifact.version} from ${feedHost}...`);
 			await downloadToFile(downloadUrl, nupkgPath);
+			await verifyNugetPackageHash(nupkgPath, artifact, expectedSha512);
 
 			const zip = new AdmZip(nupkgPath);
 			const entries = nativeEntriesForRid(zip, rid, ext);
