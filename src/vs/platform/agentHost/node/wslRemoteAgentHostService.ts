@@ -5,20 +5,19 @@
 
 import type WebSocket from 'ws';
 import * as cp from 'child_process';
-import { raceCancellationError } from '../../../base/common/async.js';
-import { streamToBuffer, type VSBuffer } from '../../../base/common/buffer.js';
-import { CancellationTokenSource } from '../../../base/common/cancellation.js';
+import * as fs from 'fs';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { autorun } from '../../../base/common/observable.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
+import * as path from '../../../base/common/path.js';
 import { removeAnsiEscapeCodes } from '../../../base/common/strings.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import type { IRequestContext } from '../../../base/parts/request/common/request.js';
 import { localize } from '../../../nls.js';
+import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { ILogService } from '../../log/common/log.js';
 import { IProductService } from '../../product/common/productService.js';
-import { IRequestService, isSuccess } from '../../request/common/request.js';
+import { IRequestService } from '../../request/common/request.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { telemetryLevelToAgentHostValue } from '../common/agentHostTelemetry.js';
 import { redactToken, RemoteAgentHostBootstrapProgressReporter } from '../common/remoteAgentHostBootstrapProgress.js';
@@ -31,13 +30,19 @@ import {
 	type IWSLDistro,
 	WSL_INSTALL_SERVER_LIBRARIES_COMMAND,
 } from '../common/wslRemoteAgentHost.js';
-import { buildCLIDownloadUrl, getRemoteCLIBin, resolveRemotePlatform } from './sshRemoteAgentHostHelpers.js';
+import { buildCLIDownloadUrl, getRemoteCLIBin, resolveRemotePlatform, validateCommit } from './sshRemoteAgentHostHelpers.js';
+import { type IWSLCacheKey, requestJsonWithTimeout, WSLDownloadCache, type WSLDownloadProgressCallback } from './wslDownloadCache.js';
 import {
+	buildLatestServerVersionUrl,
+	buildServerDownloadUrl,
 	composeAgentHostBootstrapScript,
 	composeCLIInstallScript,
 	composeDistroProbeScript,
+	composeServerInstallScript,
 	decodeWslOutput,
 	extractAgentHostWebSocketURL,
+	getRemoteServerCacheFolderName,
+	getServerDownloadArtifact,
 	getWslExePath,
 	getWslLoginShellArgs,
 	isWSLSupported,
@@ -52,11 +57,20 @@ import {
 
 const LOG_PREFIX = '[WSLRemoteAgentHost]';
 
-/** Max time to download the CLI archive on this computer. */
+/** Max overall time to download the CLI archive on this computer across retries. */
 const CLI_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 
 /** Max time to extract the CLI archive inside the distro and verify it runs. */
 const CLI_INSTALL_TIMEOUT_MS = 2 * 60_000;
+
+/** Max time to resolve the latest server version metadata from the update service. */
+const SERVER_VERSION_LOOKUP_TIMEOUT_MS = 15_000;
+
+/** How long a resolved `/api/latest` server commit is reused across connects. */
+const SERVER_VERSION_CACHE_TTL_MS = 5 * 60_000;
+
+/** Max time to extract the server archive (~235 MB) inside the distro. */
+const SERVER_INSTALL_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * Max time a stopped WSL distro may take to boot and produce first output, for
@@ -123,16 +137,24 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 	private readonly _terminations = new Map<string, Promise<void>>();
 	private readonly _pendingRelayAcquisitions = new Map<IWSLSession, number>();
 	private readonly _replacements = new Map<string, string>();
+	private readonly _latestServerCommitCache = new Map<string, { readonly commit: string; readonly expiresAt: number }>();
 
 	private _nativeRequire: NodeJS.Require | undefined;
+	protected readonly _downloadCache: WSLDownloadCache;
 
 	constructor(
 		@ILogService private readonly _logService: ILogService,
 		@IProductService private readonly _productService: IProductService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@IRequestService private readonly _requestService: IRequestService,
+		@INativeEnvironmentService private readonly _environmentService: INativeEnvironmentService,
 	) {
 		super();
+		this._downloadCache = new WSLDownloadCache(
+			path.join(this._environmentService.userDataPath, 'agent-host', 'wsl-cache'),
+			this._requestService,
+			this._logService,
+		);
 		this._register(toDisposable(() => {
 			for (const id of [...this._connections.keys()]) {
 				this._closeRelay(id);
@@ -296,8 +318,23 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 					? localize('wslMissingLibrariesApk', "The VS Code server can't run in '{0}' without {1}. Install the libstdc++ package in the distribution as root with '{2}', then connect again.", distro, probe.missingLibraries.join(', '), WSL_INSTALL_SERVER_LIBRARIES_COMMAND)
 					: localize('wslMissingLibraries', "The VS Code server can't run in '{0}' without {1}. Install the libstdc++ and libgcc packages in the distribution as root, then connect again.", distro, probe.missingLibraries.join(', ')));
 			}
+			const platform = resolveRemotePlatform(probe.unameS, probe.unameM, probe.libc);
 			if (!probe.cliRunnable) {
-				await this._downloadAndInstallCLI(distro, probe, reportProgress);
+				if (!platform) {
+					throw new Error(localize('wslUnsupportedPlatform', "Unsupported WSL distro platform: {0}", `${probe.unameS} ${probe.unameM}`.trim()));
+				}
+				await this._downloadAndInstallCLI(distro, platform, reportProgress);
+			}
+			const serverArtifact = platform ? getServerDownloadArtifact(platform.os, platform.arch) : undefined;
+			const hasCurrentServer = this._commit
+				? probe.installedServers.includes(getRemoteServerCacheFolderName(this._quality, this._commit))
+				: probe.installedServers.length > 0;
+			if (serverArtifact && !hasCurrentServer) {
+				if (!probe.hasFlock || probe.hasMuslLoaderOnGnu || probe.hasCustomUpdateUrl) {
+					this._logService.info(`${LOG_PREFIX} Skipping host-side server pre-install for '${distro}' (flock=${probe.hasFlock}, muslLoaderOnGnu=${probe.hasMuslLoaderOnGnu}, customUpdateUrl=${probe.hasCustomUpdateUrl})`);
+				} else {
+					await this._ensureServerInstalled(distro, serverArtifact, probe.installedServers, reportProgress);
+				}
 			}
 		}
 
@@ -752,58 +789,194 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 	}
 
 	protected async _probeDistro(distro: string, cliBin: string): Promise<IWSLDistroProbe> {
-		const result = await runWslCommand(['-e', 'sh', '-c', composeDistroProbeScript(cliBin)], { distro, timeout: AGENT_HOST_INITIAL_OUTPUT_TIMEOUT_MS });
+		const result = await runWslCommand(['-e', 'sh', '-c', composeDistroProbeScript(cliBin, this._serverDataFolderName)], { distro, timeout: AGENT_HOST_INITIAL_OUTPUT_TIMEOUT_MS });
 		if (result.exitCode !== 0) {
 			throw new Error(`${LOG_PREFIX} Failed to detect platform in '${distro}' (exit ${result.exitCode}): ${result.stderr.trim() || result.stdout.trim()}`);
 		}
 		return parseDistroProbe(result.stdout);
 	}
 
-	/** Downloads the CLI for the distro's platform on this computer and installs it in the distro. */
-	private async _downloadAndInstallCLI(distro: string, probe: IWSLDistroProbe, reportProgress: (message: string) => void): Promise<void> {
-		const platform = resolveRemotePlatform(probe.unameS, probe.unameM, probe.libc);
-		if (!platform) {
-			throw new Error(localize('wslUnsupportedPlatform', "Unsupported WSL distro platform: {0}", `${probe.unameS} ${probe.unameM}`.trim()));
-		}
+	/** Downloads (or reuses from the Windows host cache) the CLI for the distro's platform and installs it in the distro. */
+	private async _downloadAndInstallCLI(
+		distro: string,
+		platform: { readonly os: string; readonly arch: string },
+		reportProgress: (message: string) => void,
+	): Promise<void> {
+		const artifact = `cli-${platform.os}-${platform.arch}`;
 		const url = buildCLIDownloadUrl(platform.os, platform.arch, this._quality, this._commit);
-		reportProgress(localize('wslProgressDownloadingCLI', "Downloading CLI for {0}...", distro));
-		this._logService.info(`${LOG_PREFIX} Downloading the ${platform.os}-${platform.arch} CLI for '${distro}' from ${url}`);
-		const archive = await this._downloadCLI(url);
-		reportProgress(localize('wslProgressInstallingCLI', "Installing CLI in {0}...", distro));
-		await this._installCLI(distro, archive);
-		this._logService.info(`${LOG_PREFIX} Installed the CLI in '${distro}'`);
-	}
+		const cacheKey: IWSLCacheKey | undefined = this._commit
+			? { kind: 'cli', artifact, quality: this._quality, commit: this._commit }
+			: undefined;
 
-	protected async _downloadCLI(url: string): Promise<VSBuffer> {
-		const cts = new CancellationTokenSource();
-		const timer = setTimeout(() => cts.cancel(), CLI_DOWNLOAD_TIMEOUT_MS);
+		let archivePath: string;
+		let fromCache = false;
+		const onDownloadStart = () => {
+			reportProgress(localize('wslProgressDownloadingCLI', "Downloading CLI for {0}...", distro));
+			this._logService.info(`${LOG_PREFIX} Downloading the ${platform.os}-${platform.arch} CLI for '${distro}' from ${url}`);
+		};
 		try {
-			const context = await this._requestService.request({ type: 'GET', url, callSite: 'wslRemoteAgentHost.downloadCLI' }, cts.token);
-			if (!isSuccess(context)) {
-				abortResponse(context);
-				throw new Error(`HTTP ${context.res.statusCode}`);
-			}
-			// The request service stops cancelling once headers arrive, so a body that stalls must be aborted here.
-			const cancellation = cts.token.onCancellationRequested(() => abortResponse(context));
-			try {
-				return await raceCancellationError(streamToBuffer(context.stream), cts.token);
-			} finally {
-				cancellation.dispose();
-			}
+			const downloaded = await this._downloadCLIArchive(cacheKey, url, onDownloadStart);
+			archivePath = downloaded.filePath;
+			fromCache = downloaded.fromCache;
 		} catch (error) {
-			const reason = cts.token.isCancellationRequested ? `timed out after ${CLI_DOWNLOAD_TIMEOUT_MS / 1000}s` : toErrorMessage(error);
-			throw new Error(localize('wslCliDownloadFailed', "Failed to download the VS Code CLI on this computer from {0}: {1}", url, reason));
+			throw new Error(localize('wslCliDownloadFailed', "Failed to download the VS Code CLI on this computer from {0}: {1}", url, toErrorMessage(error)));
+		}
+
+		try {
+			reportProgress(localize('wslProgressInstallingCLI', "Installing CLI in {0}...", distro));
+			await this._installCLI(distro, archivePath);
+			this._logService.info(`${LOG_PREFIX} Installed the CLI in '${distro}'${fromCache ? ' (from host cache)' : ''}`);
+		} catch (error) {
+			if (cacheKey && await this._downloadCache.evictIfCorrupt(cacheKey)) {
+				this._logService.warn(`${LOG_PREFIX} Evicted corrupt cached CLI archive for ${cacheKey.artifact}`);
+			}
+			throw error;
 		} finally {
-			clearTimeout(timer);
-			cts.dispose();
+			if (!cacheKey) {
+				await fs.promises.rm(archivePath, { force: true }).catch(() => { /* ignore */ });
+			}
 		}
 	}
 
-	protected async _installCLI(distro: string, archive: VSBuffer): Promise<void> {
+	protected async _downloadCLIArchive(
+		cacheKey: IWSLCacheKey | undefined,
+		url: string,
+		onDownloadStart: () => void,
+	): Promise<{ readonly filePath: string; readonly fromCache: boolean }> {
+		const options = {
+			callSite: 'wslRemoteAgentHost.downloadCLI',
+			overallTimeoutMs: CLI_DOWNLOAD_TIMEOUT_MS,
+			onDownloadStart,
+		};
+		if (cacheKey) {
+			return this._downloadCache.getOrDownload(cacheKey, url, options);
+		}
+		const filePath = await this._downloadCache.downloadToTempFile('cli', url, options);
+		return { filePath, fromCache: false };
+	}
+
+	protected async _installCLI(distro: string, archivePath: string): Promise<void> {
 		const script = composeCLIInstallScript(this._serverDataFolderName, this._quality, this._commit);
-		const result = await runWslCommand(['-e', 'sh', '-c', script], { distro, input: archive.buffer, timeout: CLI_INSTALL_TIMEOUT_MS });
+		const result = await runWslCommand(['-e', 'sh', '-c', script], {
+			distro,
+			input: fs.createReadStream(archivePath),
+			timeout: CLI_INSTALL_TIMEOUT_MS,
+		});
 		if (result.exitCode !== 0) {
 			throw new Error(`${LOG_PREFIX} Failed to install the VS Code CLI in '${distro}' (exit ${result.exitCode}): ${result.stderr.trim() || result.stdout.trim()}`);
+		}
+	}
+
+	/**
+	 * Best-effort host-side download, caching, and pre-installation of the Linux
+	 * VS Code Server into the distro's CLI server cache. Runs on Windows so the
+	 * download uses the host's network/proxy stack and is cached once across all
+	 * WSL distributions. Failures are logged and ignored so the CLI inside WSL
+	 * can still fall back to an existing cached server or its own download path
+	 * (e.g. when a proxy is configured only in `~/.bash_profile`).
+	 */
+	private async _ensureServerInstalled(
+		distro: string,
+		serverArtifact: string,
+		installedServers: readonly string[],
+		reportProgress: (message: string) => void,
+	): Promise<void> {
+		try {
+			const latestCommit = await this._resolveLatestServerCommit(serverArtifact);
+			// If `/api/latest` fails while a server is already installed in the
+			// distro, skip pre-install instead of downgrading to `this._commit`.
+			const targetCommit = latestCommit ?? (installedServers.length === 0 ? this._commit : undefined);
+			if (!targetCommit) {
+				return;
+			}
+
+			const targetFolder = getRemoteServerCacheFolderName(this._quality, targetCommit);
+			if (installedServers.includes(targetFolder)) {
+				return;
+			}
+
+			const url = buildServerDownloadUrl(serverArtifact, this._quality, targetCommit);
+			const cacheKey: IWSLCacheKey = {
+				kind: 'servers',
+				artifact: serverArtifact,
+				quality: this._quality,
+				commit: targetCommit,
+			};
+
+			const onDownloadStart = () => {
+				reportProgress(localize('wslProgressDownloadingServerForDistro', "Downloading server for {0}...", distro));
+				this._logService.info(`${LOG_PREFIX} Downloading the ${serverArtifact} server (${targetCommit}) for '${distro}' from ${url}`);
+			};
+			const onProgress: WSLDownloadProgressCallback = (receivedBytes, totalBytes) => {
+				if (totalBytes && totalBytes > 0) {
+					const percentage = Math.min(100, Math.max(0, Math.floor((receivedBytes / totalBytes) * 100)));
+					reportProgress(localize('wslProgressDownloadingServer', "Downloading server ({0}%)", percentage));
+				}
+			};
+
+			const { filePath, fromCache } = await this._downloadServerArchive(cacheKey, url, onDownloadStart, onProgress);
+			try {
+				reportProgress(localize('wslProgressInstallingServer', "Installing server in {0}...", distro));
+				await this._installServer(distro, targetCommit, filePath);
+				this._logService.info(`${LOG_PREFIX} Installed server ${targetFolder} in '${distro}'${fromCache ? ' (from host cache)' : ''}`);
+			} catch (installError) {
+				if (await this._downloadCache.evictIfCorrupt(cacheKey)) {
+					this._logService.warn(`${LOG_PREFIX} Evicted corrupt cached server archive for ${cacheKey.artifact}`);
+				}
+				throw installError;
+			}
+		} catch (error) {
+			this._logService.warn(`${LOG_PREFIX} Host-side server pre-install for '${distro}' failed; falling back to CLI bootstrap: ${toErrorMessage(error)}`);
+		}
+	}
+
+	protected async _resolveLatestServerCommit(serverArtifact: string): Promise<string | undefined> {
+		const cacheKey = `${serverArtifact}:${this._quality}`;
+		const cached = this._latestServerCommitCache.get(cacheKey);
+		if (cached && cached.expiresAt > Date.now()) {
+			return cached.commit;
+		}
+		const url = buildLatestServerVersionUrl(serverArtifact, this._quality);
+		try {
+			const payload = await requestJsonWithTimeout<{ version?: unknown }>(
+				this._requestService,
+				url,
+				'wslRemoteAgentHost.resolveLatestServerCommit',
+				SERVER_VERSION_LOOKUP_TIMEOUT_MS,
+			);
+			const commit = typeof payload?.version === 'string' ? validateCommit(payload.version) : undefined;
+			if (commit) {
+				this._latestServerCommitCache.set(cacheKey, { commit, expiresAt: Date.now() + SERVER_VERSION_CACHE_TTL_MS });
+			}
+			return commit;
+		} catch (error) {
+			this._logService.debug(`${LOG_PREFIX} Failed to resolve latest server commit from ${url}: ${toErrorMessage(error)}`);
+			return undefined;
+		}
+	}
+
+	protected async _downloadServerArchive(
+		cacheKey: IWSLCacheKey,
+		url: string,
+		onDownloadStart: () => void,
+		onProgress: WSLDownloadProgressCallback,
+	): Promise<{ readonly filePath: string; readonly fromCache: boolean }> {
+		return this._downloadCache.getOrDownload(cacheKey, url, {
+			callSite: 'wslRemoteAgentHost.downloadServer',
+			onDownloadStart,
+			onProgress,
+		});
+	}
+
+	protected async _installServer(distro: string, commit: string, archivePath: string): Promise<void> {
+		const script = composeServerInstallScript(this._serverDataFolderName, this._quality, commit);
+		const result = await runWslCommand(['-e', 'sh', '-c', script], {
+			distro,
+			input: fs.createReadStream(archivePath),
+			timeout: SERVER_INSTALL_TIMEOUT_MS,
+		});
+		if (result.exitCode !== 0) {
+			throw new Error(`${LOG_PREFIX} Failed to install the VS Code server in '${distro}' (exit ${result.exitCode}): ${result.stderr.trim() || result.stdout.trim()}`);
 		}
 	}
 
@@ -861,16 +1034,6 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 			});
 		});
 	}
-}
-
-/**
- * Stops reading a response and closes it. Destroying the body stream alone
- * leaves Node's underlying response downloading, so it is destroyed too.
- */
-function abortResponse(context: IRequestContext): void {
-	context.stream.destroy();
-	const response: IRequestContext['res'] & { readonly destroy?: () => void } = context.res;
-	response.destroy?.();
 }
 
 /**
