@@ -2854,17 +2854,7 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual(s.interactions, ['shown']);
 		});
 
-		test('an answer in the user\'s own words selects no option, not even the agent\'s default, and submitting as is sends the words', () => {
-			const s = stubSuggestions({ freeform: 'jest, as the other repos use' });
-			createWidget(createPendingCarousel([runner()]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
-
-			assert.deepStrictEqual(items().map(i => i.getAttribute('aria-selected')), ['false', 'false']);
-			submit();
-			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: undefined, freeformValue: 'jest, as the other repos use' });
-			assert.deepStrictEqual(s.reported, [{ kind: 'answer', selected: [], text: 'jest, as the other repos use' }]);
-		});
-
-		test('a suggested answer in the user\'s own words that comes after the carousel shows clears the option selected before it', () => {
+		test('a suggested answer in the user\'s own words selects no option, clearing the agent\'s default, and submitting as is sends the words', () => {
 			const s = stubSuggestions({});
 			createWidget(createPendingCarousel([runner()]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
 			assert.deepStrictEqual(items().map(i => i.getAttribute('aria-selected')), ['true', 'false'], 'the agent\'s default, before any suggestion');
@@ -2873,6 +2863,7 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual(items().map(i => i.getAttribute('aria-selected')), ['false', 'false']);
 			submit();
 			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: undefined, freeformValue: 'jest' });
+			assert.deepStrictEqual(s.reported, [{ kind: 'answer', selected: [], text: 'jest' }]);
 		});
 
 		test('a multi-select question answered only in the user\'s own words checks none of the agent\'s defaults, even when the suggestion comes later', () => {
@@ -2898,18 +2889,9 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'vitest', freeformValue: undefined });
 		});
 
-		test('a multi-select question takes the suggested picks and the suggestion\'s own words beside them', () => {
-			const s = stubSuggestions({ selectedOptions: ['Subtasks'], freeform: 'a weekly review view' });
-			createWidget(createPendingCarousel([{
-				id: 'q1', type: 'multiSelect', title: 'Which features?',
-				options: [{ id: 'a', label: 'Recurring tasks', value: 'recurring' }, { id: 'b', label: 'Subtasks', value: 'subtasks' }],
-			}]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
-			submit();
-			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValues: ['subtasks'], freeformValue: 'a weekly review view' });
-		});
 
-		test('checks every suggested option of a multi-select question', () => {
-			const s = stubSuggestions({ selectedOptions: ['Subtasks', 'Reminders'] });
+		test('a multi-select question checks every suggested option, with the suggestion\'s own words beside them', () => {
+			const s = stubSuggestions({ selectedOptions: ['Subtasks', 'Reminders'], freeform: 'a weekly review view' });
 			createWidget(createPendingCarousel([{
 				id: 'q1', type: 'multiSelect', title: 'Which features?',
 				options: [{ id: 'a', label: 'Recurring tasks', value: 'recurring' }, { id: 'b', label: 'Subtasks', value: 'subtasks' }, { id: 'c', label: 'Reminders', value: 'reminders' }],
@@ -2918,7 +2900,7 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual(items().map(i => i.classList.contains('checked')), [false, true, true]);
 			assert.deepStrictEqual(items().map(i => i.classList.contains('chat-question-list-item-suggested')), [false, true, true]);
 			submit();
-			assert.deepStrictEqual((submittedAnswers?.get('q1') as { selectedValues: string[] }).selectedValues, ['subtasks', 'reminders']);
+			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValues: ['subtasks', 'reminders'], freeformValue: 'a weekly review view' });
 		});
 
 		test('answers each question of a carousel with its own part of the suggestion', () => {

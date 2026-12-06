@@ -315,7 +315,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(hub.snapshots(), []);
 	});
 
-	test('the hub lists released chats as served, with nothing on offer, until they resume', async () => {
+	test('the hub lists released chats as served, with nothing on offer, until they resume or it is turned off', async () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());
 		const { bridge, changed } = createBridge(new FakeSession());
@@ -331,21 +331,12 @@ suite('CopilotNextActionPrediction', () => {
 		assert.ok(published[0].seq! > bridge.snapshot().seq!);
 		assert.deepStrictEqual(hub.snapshots().map(({ seq: _seq, ...p }) => p), [released]);
 		assert.strictEqual((await hub.get(CHAT))?.served, true);
-	});
 
-	test('a released chat is no longer served once the user turns Next Action Prediction off', async () => {
-		const store = disposables.add(new DisposableStore());
-		const hub = store.add(new CopilotNextActionPredictionHub());
-		const { bridge } = createBridge(new FakeSession());
-		bridge.start();
-		hub.register(bridge).dispose();
-		const published: IAgentNextActionPredictionChange[] = [];
-		store.add(hub.onDidChange(c => published.push(c)));
+		// Turning Next Action Prediction off stops serving it, once.
 		hub.stopServingReleased();
-		assert.deepStrictEqual(published.map(c => ({ chat: c.chat, served: c.served })), [{ chat: CHAT.toString(), served: false }]);
+		hub.stopServingReleased();
+		assert.deepStrictEqual(published.slice(1).map(c => ({ chat: c.chat, served: c.served })), [{ chat: CHAT.toString(), served: false }]);
 		assert.deepStrictEqual(hub.snapshots(), []);
-		hub.stopServingReleased();
-		assert.strictEqual(published.length, 1);
 	});
 
 	test('the windows learn that a released chat is no longer served after its session was evicted', async () => {
