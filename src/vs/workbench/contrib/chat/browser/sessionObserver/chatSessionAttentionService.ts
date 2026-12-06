@@ -32,7 +32,7 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 		super();
 	}
 
-	async notify(owner: string, session: URI, notification: IChatSessionNotification): Promise<void> {
+	async notify(session: URI, notification: IChatSessionNotification): Promise<void> {
 		const mode = this.configurationService.getValue<ChatNotificationMode>(ChatConfiguration.NotifyWindowOnConfirmation);
 		const widget = this.chatWidgetService.getWidgetBySessionResource(session);
 		const targetWindow = widget ? dom.getWindow(widget.domNode) : mainWindow;
@@ -41,7 +41,7 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 			return;
 		}
 
-		const key = `${owner}:${session.toString()}`;
+		const key = session.toString();
 		this.toasts.deleteAndDispose(key);
 		const cts = new CancellationTokenSource();
 		this.toasts.set(key, toDisposable(() => cts.dispose(true)));
@@ -81,12 +81,8 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 		});
 	}
 
-	clearOwner(owner: string): void {
-		for (const key of [...this.toasts.keys()]) {
-			if (key.startsWith(`${owner}:`)) {
-				this.toasts.deleteAndDispose(key);
-			}
-		}
+	clear(): void {
+		this.toasts.clearAndDisposeAll();
 	}
 }
 

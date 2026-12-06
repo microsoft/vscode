@@ -155,10 +155,10 @@ suite('AgentSessionsAccessibilityProvider', () => {
 		assert.ok(childLabel && typeof childLabel !== 'string');
 		const labels: string[][] = [];
 		store.add(autorun(reader => labels.push([parentLabel.read(reader), childLabel.read(reader)])));
-		store.add(toDisposable(() => chatSessionAttentionRegistry.set('test', child.resource, undefined)));
-		chatSessionAttentionRegistry.set('test', child.resource, { icon: Codicon.sparkle, tooltip: 'Review the steer' });
+		store.add(toDisposable(() => chatSessionAttentionRegistry.set(child.resource, undefined)));
+		chatSessionAttentionRegistry.set(child.resource, { icon: Codicon.sparkle, tooltip: 'Review the steer' });
 		assert.ok(labels.at(-1)?.every(label => label.includes('suggested action: Review the steer')));
-		chatSessionAttentionRegistry.set('test', child.resource, undefined);
+		chatSessionAttentionRegistry.set(child.resource, undefined);
 		assert.ok(labels.at(-1)?.every(label => !label.includes('suggested action')));
 	});
 });

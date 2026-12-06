@@ -264,7 +264,7 @@ suite('Suggested draft actions', () => {
 	test('queue targets only its row and leaves the draft available on blocked and rejected submissions', async () => {
 		const session = URI.parse('test:///chat');
 		const drafts = store.add(new ChatDraftRequestService());
-		const draft = { id: 'd1', owner: 'nap', session, text: 'Run tests', label: 'Suggested', createdAt: 0 };
+		const draft = { id: 'd1', session, text: 'Run tests', label: 'Suggested', createdAt: 0 };
 		drafts.setDraft(draft);
 		const viewModel = upcastPartial<IChatViewModel>({ sessionResource: session });
 		const row = { id: draft.id, message: draft.text, session: viewModel, pendingKind: ChatRequestQueueKind.Draft };
@@ -292,7 +292,7 @@ suite('Suggested draft actions', () => {
 	test('draft row actions use the widget that rendered the row when a session has two widgets', async () => {
 		const session = URI.parse('test:///chat');
 		const drafts = store.add(new ChatDraftRequestService());
-		const draft = { id: 'd2', owner: 'nap', session, text: 'Run tests', label: 'Suggested', createdAt: 0 };
+		const draft = { id: 'd2', session, text: 'Run tests', label: 'Suggested', createdAt: 0 };
 		drafts.setDraft(draft);
 		const firstModel = upcastPartial<IChatViewModel>({ sessionResource: session });
 		const targetModel = upcastPartial<IChatViewModel>({ sessionResource: session });
@@ -318,7 +318,7 @@ suite('Suggested draft actions', () => {
 		const resolved: unknown[] = [];
 		const instantiationService = new TestInstantiationService();
 		instantiationService.stub(IChatDraftRequestService, upcastPartial<IChatDraftRequestService>({
-			getDraft: id => ({ id, owner: 'nap', session: URI.parse('test://session'), text: 'Run the tests', label: 'Suggested', createdAt: 0 }),
+			getDraft: id => ({ id, session: URI.parse('test://session'), text: 'Run the tests', label: 'Suggested', createdAt: 0 }),
 			resolveDraft: (...args: unknown[]) => { resolved.push(args); },
 		}));
 		const row = { id: 'd1', message: 'Run the tests', pendingKind: ChatRequestQueueKind.Draft };

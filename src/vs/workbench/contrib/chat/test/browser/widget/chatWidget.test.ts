@@ -3562,7 +3562,7 @@ suite('ChatWidget - acceptInput submission', () => {
 	test('a suggested row cannot overwrite the composer and its provenance is confined to the accepted request', async () => {
 		const fixture = createSubmissionWidget(undefined, 'My unsent message');
 		const drafts = store.add(new ChatDraftRequestService());
-		const draft = { id: 'd1', owner: 'nap', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
+		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
 		drafts.setDraft(draft);
 		Object.defineProperty(fixture.widget, 'draftRequests', { value: drafts });
 		fixture.widget.takeDraftIntoInput(draft.id);
@@ -3590,7 +3590,7 @@ suite('ChatWidget - acceptInput submission', () => {
 	test('a rejected edit keeps its draft, but replacing the composer removes its provenance', async () => {
 		const fixture = createSubmissionWidget(undefined, '');
 		const drafts = store.add(new ChatDraftRequestService());
-		const draft = { id: 'd1', owner: 'nap', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0 };
+		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0 };
 		drafts.setDraft(draft);
 		Object.defineProperties(fixture.widget, {
 			draftRequests: { value: drafts },

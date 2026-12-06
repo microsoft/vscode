@@ -67,7 +67,6 @@ export type ChatInputSuggestionState = 'shown' | 'hidden' | 'accepted' | 'partia
 export interface IChatInputSuggestionEvent {
 	readonly id: string;
 	readonly session: URI;
-	readonly owner: string;
 	readonly state: ChatInputSuggestionState;
 	/** For a take: how many of the suggestion's first characters the input holds from it, a prefix typed before included. */
 	readonly acceptedChars?: number;
@@ -83,8 +82,8 @@ export interface IChatRequestSubmission {
 	readonly text: string;
 	readonly kind: 'send' | 'steer' | 'queue' | 'answer' | 'planDecision';
 	readonly host: ActiveChatSessionHost;
-	readonly fromSuggestion?: { readonly id: string; readonly owner: string; readonly acceptedChars: number };
-	readonly fromDraft?: { readonly id: string; readonly owner: string };
+	readonly fromSuggestion?: { readonly id: string; readonly acceptedChars: number };
+	readonly fromDraft?: { readonly id: string };
 }
 
 export interface IChatInputAnswerSurface extends IDisposable {
@@ -98,8 +97,8 @@ export const IChatInputSuggestionService = createDecorator<IChatInputSuggestionS
 
 export interface IChatInputSuggestionService {
 	readonly _serviceBrand: undefined;
-	setSuggestion(owner: string, session: URI, suggestion: IChatInputSuggestion | undefined): void;
-	getSuggestion(session: URI): (IChatInputSuggestion & { readonly owner: string }) | undefined;
+	setSuggestion(session: URI, suggestion: IChatInputSuggestion | undefined): void;
+	getSuggestion(session: URI): IChatInputSuggestion | undefined;
 	readonly onDidChangeSuggestions: Event<URI>;
 	readonly onDidChangeSuggestionState: Event<IChatInputSuggestionEvent>;
 	readonly onDidSubmitRequest: Event<IChatRequestSubmission>;
@@ -113,39 +112,28 @@ export interface IChatSessionAttention {
 }
 
 class ChatSessionAttentionRegistry {
-	private readonly bySession = new ResourceMap<Map<string, IChatSessionAttention>>();
+	private readonly bySession = new ResourceMap<IChatSessionAttention>();
 	private readonly _onDidChange = new Emitter<URI>();
 	readonly onDidChange = this._onDidChange.event;
 
-	set(owner: string, session: URI, attention: IChatSessionAttention | undefined): void {
-		let owners = this.bySession.get(session);
-		if (!attention) {
-			if (!owners?.delete(owner)) {
-				return;
-			}
-			if (!owners.size) {
-				this.bySession.delete(session);
-			}
-		} else {
-			if (!owners) {
-				owners = new Map();
-				this.bySession.set(session, owners);
-			}
-			owners.set(owner, attention);
+	set(session: URI, attention: IChatSessionAttention | undefined): void {
+		if (attention) {
+			this.bySession.set(session, attention);
+		} else if (!this.bySession.delete(session)) {
+			return;
 		}
 		this._onDidChange.fire(session);
 	}
 
 	get(...resources: (URI | undefined)[]): IChatSessionAttention | undefined {
 		for (const resource of resources) {
-			const owners = resource && this.bySession.get(resource);
-			if (owners?.size) {
-				return [...owners.values()].at(-1);
+			const attention = resource && this.bySession.get(resource);
+			if (attention) {
+				return attention;
 			}
 		}
 		return undefined;
 	}
-
 }
 
 export const chatSessionAttentionRegistry = new ChatSessionAttentionRegistry();
@@ -157,14 +145,13 @@ export interface IChatSessionNotification {
 export const IChatSessionAttentionService = createDecorator<IChatSessionAttentionService>('chatSessionAttentionService');
 export interface IChatSessionAttentionService {
 	readonly _serviceBrand: undefined;
-	notify(owner: string, session: URI, notification: IChatSessionNotification): Promise<void>;
+	notify(session: URI, notification: IChatSessionNotification): Promise<void>;
 	registerSessionOpener(opener: (session: URI) => Promise<void>): IDisposable;
-	clearOwner(owner: string): void;
+	clear(): void;
 }
 
 export interface IChatDraftRequest {
 	readonly id: string;
-	readonly owner: string;
 	readonly session: URI;
 	readonly text: string;
 	readonly label: string;

@@ -30,7 +30,7 @@ import { InMemoryStorageService, type IStorageService } from '../../../../../../
 import type { ICodeEditor } from '../../../../../../../editor/browser/editorBrowser.js';
 import type { ICodeEditorService } from '../../../../../../../editor/browser/services/codeEditorService.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
-import { AgentHostNextActionPredictionContribution, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+import { AgentHostNextActionPredictionContribution, presenceFor, reportForDraftResolution, reportForDraftState, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import type { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
@@ -105,15 +105,15 @@ suite('AgentHostNextActionPrediction', () => {
 
 		class FakeSuggestions implements Partial<IChatInputSuggestionService> {
 			readonly set: (IChatInputSuggestion | undefined)[] = [];
-			readonly current = new ResourceMap<IChatInputSuggestion & { owner: string }>();
+			readonly current = new ResourceMap<IChatInputSuggestion>();
 			readonly state = new Emitter<IChatInputSuggestionEvent>();
 			readonly submit = new Emitter<IChatRequestSubmission>();
 			readonly onDidChangeSuggestionState = this.state.event;
 			readonly onDidSubmitRequest = this.submit.event;
-			setSuggestion(owner: string, session: URI, s: IChatInputSuggestion | undefined): void {
+			setSuggestion(session: URI, s: IChatInputSuggestion | undefined): void {
 				this.set.push(s);
 				if (s) {
-					this.current.set(session, { ...s, owner });
+					this.current.set(session, s);
 				} else {
 					this.current.delete(session);
 				}
@@ -183,10 +183,10 @@ suite('AgentHostNextActionPrediction', () => {
 			const drafts = store.add(new ChatDraftRequestService());
 			const notifications: { readonly body: string }[] = [];
 			const configuration = new TestConfigurationService({ [NextActionPredictionEnabledSettingId]: options.enabled === 'unset' ? undefined : options.enabled ?? true });
-			const clearedAttentionOwners: string[] = [];
+			let attentionCleared = 0;
 			const attention = upcastPartial<IChatSessionAttentionService>({
-				notify: async (_owner, _session, n) => { notifications.push(n); },
-				clearOwner: owner => { clearedAttentionOwners.push(owner); },
+				notify: async (_session, n) => { notifications.push(n); },
+				clear: () => { attentionCleared++; },
 			});
 			const activeSessions: IActiveChatSession[] = [];
 			const activeChanged = store.add(new Emitter<readonly IActiveChatSession[]>());
@@ -233,7 +233,7 @@ suite('AgentHostNextActionPrediction', () => {
 				viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: resource }),
 				inputEditor: upcastPartial<IChatWidget['inputEditor']>({ getModel: () => upcastPartial<ITextModel>({ getValue: () => text }) }),
 			}));
-			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'state'>) => suggestions.state.fire({ session: resource, owner: NAP_OWNER, host: 'chatView', id: suggestions.getSuggestion(e.session ?? resource)!.id, ...e });
+			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'state'>) => suggestions.state.fire({ session: resource, host: 'chatView', id: suggestions.getSuggestion(e.session ?? resource)!.id, ...e });
 			const setEnabled = async (value: boolean | undefined) => {
 				await configuration.setUserConfiguration(NextActionPredictionEnabledSettingId, value);
 				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: id => id === NextActionPredictionEnabledSettingId }));
@@ -242,9 +242,9 @@ suite('AgentHostNextActionPrediction', () => {
 				await configuration.setUserConfiguration(ChatAIDisabledSettingId, value);
 				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: id => id === ChatAIDisabledSettingId }));
 			};
-			store.add(toDisposable(() => chatSessionAttentionRegistry.set(NAP_OWNER, resource, undefined)));
+			store.add(toDisposable(() => chatSessionAttentionRegistry.set(resource, undefined)));
 			const focusAnswer = (uri: URI | undefined) => focusedAnswer = uri;
-			return { feeder, ...host, configuration, resource, chat, suggestions, drafts, notifications, clearedAttentionOwners, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, setComposer, connections, focusAnswer };
+			return { feeder, ...host, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, setComposer, connections, focusAnswer };
 		}
 
 		test('renders the reply and reports each N2 outcome once', () => {
@@ -259,7 +259,7 @@ suite('AgentHostNextActionPrediction', () => {
 			fire({ state: 'partiallyAccepted', acceptedChars: 4 });
 			fire({ state: 'rejected' });
 			fire({ state: 'superseded' });
-			fire({ id: 'other', state: 'shown', owner: 'another.owner' });
+			fire({ id: 'other', state: 'shown' });
 			assert.deepStrictEqual(reports, [
 				{ suggestionId: 'r1', action: 'shown' },
 				{ suggestionId: 'r1', action: 'dismissed', reason: 'escape' },
@@ -287,7 +287,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(host.drafts.getDrafts(host.resource), []);
 			assert.strictEqual(host.drafts.editingDraft(host.resource), undefined);
 			assert.strictEqual(chatSessionAttentionRegistry.get(host.resource), undefined);
-			assert.deepStrictEqual(host.clearedAttentionOwners, [NAP_OWNER]);
+			assert.strictEqual(host.attentionCleared(), 1);
 			assert.deepStrictEqual(host.presence.at(-1), []);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(host.connection, host.resource, 'text reply', 'send'), undefined);
 			const notifications = host.notifications.length;
@@ -306,7 +306,7 @@ suite('AgentHostNextActionPrediction', () => {
 		test('an answer from the suggestion is reported accepted, then applied, before it completes the request', () => {
 			const { resource, connection, reports, suggestions, push, fire } = setup();
 			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
-			const submission = { session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', host: 'chatView', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, owner: NAP_OWNER, acceptedChars: 0 } } as const;
+			const submission = { session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', host: 'chatView', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, acceptedChars: 0 } } as const;
 			fire({ state: 'accepted' });
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'unrelated', 'queue'), undefined);
 			suggestions.submit.fire({ ...submission, requestId: 'unrelated' });
@@ -326,7 +326,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'something else', 'queue'), { id: 'r' });
 			fire({ state: 'accepted', acceptedChars: 13 });
 			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'queue'), { id: 'r' });
-			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests', kind: 'send', host: 'chatView', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, owner: NAP_OWNER, acceptedChars: 13 } });
+			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests', kind: 'send', host: 'chatView', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, acceptedChars: 13 } });
 			suggestions.current.delete(resource);
 			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'send'), { id: 'r' });
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'send'), undefined);
@@ -336,7 +336,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const { resource, connection, reports, drafts, notifications, push } = setup();
 			push([suggestion('s1', { kind: 'steer' })]);
 			const [draft] = drafts.getDrafts(resource);
-			assert.deepStrictEqual([draft.text, draft.owner], ['text s1', NAP_OWNER]);
+			assert.strictEqual(draft.text, 'text s1');
 			assert.strictEqual(chatSessionAttentionRegistry.get(resource)?.tooltip, 'text s1');
 			await timeout(0);
 			// The body is the steer's text; the title is the session's own, which the notifier adds.

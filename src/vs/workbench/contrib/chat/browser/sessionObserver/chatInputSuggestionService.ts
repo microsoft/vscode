@@ -45,7 +45,6 @@ KeybindingsRegistry.registerKeybindingRule({
 const HIDDEN_PLACEHOLDER = ' ';
 
 interface IEntry {
-	readonly owner: string;
 	readonly suggestion: IChatInputSuggestion;
 	shown: boolean;
 	accepted?: { chars: number; text: string };
@@ -161,12 +160,12 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			const entry = e.suggestedDraftId === undefined ? this.composerEntry(session) : undefined;
 			const draft = e.suggestedDraftId === undefined ? undefined : this.drafts.dispatchingDraft(e.suggestedDraftId);
 			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
-			// Sent from an input Tab or a word-accept took the suggestion into: its owner decides whether it counts.
-			const fromSuggestion = entry?.accepted ? { id: entry.suggestion.id, owner: entry.owner, acceptedChars: entry.accepted.chars } : undefined;
+			// Sent from an input Tab or a word-accept took the suggestion into: the runtime decides whether it counts.
+			const fromSuggestion = entry?.accepted ? { id: entry.suggestion.id, acceptedChars: entry.accepted.chars } : undefined;
 			const requestId = generateUuid();
 			this._onDidSubmitRequest.fire({
 				session, requestId, text: e.text, kind, host: this.hostFor(session),
-				...(fromSuggestion ? { fromSuggestion } : {}), ...(draft ? { fromDraft: { id: draft.id, owner: draft.owner } } : {}),
+				...(fromSuggestion ? { fromSuggestion } : {}), ...(draft ? { fromDraft: { id: draft.id } } : {}),
 			});
 			if (draft) {
 				this.drafts.resolveDraft(draft.id, kind === 'steer' ? 'steered' : kind === 'queue' ? 'queued' : 'sent');
@@ -288,13 +287,13 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return this.chatWidgetService.getAllWidgets().find(w => w.inputEditor.getModel() === model);
 	}
 
-	setSuggestion(owner: string, session: URI, suggestion: IChatInputSuggestion | undefined): void {
+	setSuggestion(session: URI, suggestion: IChatInputSuggestion | undefined): void {
 		const prev = this.entries.get(session);
 		if (prev && (!suggestion || prev.suggestion.id !== suggestion.id)) {
 			this.fire(session, prev, suggestion ? 'superseded' : 'invalidated');
 		}
 		if (suggestion) {
-			this.entries.set(session, { owner, suggestion, shown: false });
+			this.entries.set(session, { suggestion, shown: false });
 		} else {
 			this.entries.delete(session);
 		}
@@ -311,9 +310,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 	}
 
-	getSuggestion(session: URI): (IChatInputSuggestion & { readonly owner: string }) | undefined {
-		const e = this.entries.get(session);
-		return e ? { ...e.suggestion, owner: e.owner } : undefined;
+	getSuggestion(session: URI): IChatInputSuggestion | undefined {
+		return this.entries.get(session)?.suggestion;
 	}
 
 	private readonly answerSurfaces = new ResourceMap<Set<{ kind: AnswerKind; requestId: string | undefined }>>();
@@ -383,7 +381,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				dispose();
 				this._onDidSubmitRequest.fire({
 					session, requestId: requestId ?? generateUuid(), text: [selected.join(', '), words].filter(Boolean).join(' — '), kind, host: this.hostFor(session),
-					...(used ? { fromSuggestion: { id: used.suggestion.id, owner: used.owner, acceptedChars: used.accepted?.chars ?? 0 } } : {}),
+					...(used ? { fromSuggestion: { id: used.suggestion.id, acceptedChars: used.accepted?.chars ?? 0 } } : {}),
 				});
 				if (entry && this.entries.get(session) === entry) {
 					this.entries.delete(session);
@@ -412,12 +410,12 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	reportState(session: URI, id: string, state: ChatInputSuggestionState, host: ActiveChatSessionHost, details?: { acceptedChars?: number; reason?: string }): void {
 		const e = this.composerEntry(session);
 		if (e && e.suggestion.id === id) {
-			this._onDidChangeSuggestionState.fire({ id, session, owner: e.owner, state, host, ...details });
+			this._onDidChangeSuggestionState.fire({ id, session, state, host, ...details });
 		}
 	}
 
 	private fire(session: URI, e: IEntry, state: ChatInputSuggestionState, details?: { acceptedChars?: number; reason?: string; selectedOptions?: readonly string[]; questionIndex?: number }): void {
-		this._onDidChangeSuggestionState.fire({ id: e.suggestion.id, session, owner: e.owner, state, host: this.hostFor(session), ...details });
+		this._onDidChangeSuggestionState.fire({ id: e.suggestion.id, session, state, host: this.hostFor(session), ...details });
 	}
 
 	private provide(model: ITextModel, position: Position, _context: InlineCompletionContext, _token: CancellationToken): ISuggestionList | undefined {

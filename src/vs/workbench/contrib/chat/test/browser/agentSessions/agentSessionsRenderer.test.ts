@@ -170,11 +170,11 @@ suite('AgentSessionsRenderer', () => {
 		const changed = Event.toPromise(template.titleToolbar.onDidChangeMenuItems, listeners);
 		renderer.renderElement(node, 0, template);
 		await changed;
-		store.add(toDisposable(() => chatSessionAttentionRegistry.set('test', chat.resource, undefined)));
-		chatSessionAttentionRegistry.set('test', chat.resource, { icon: Codicon.sparkle, tooltip: 'Review the steer' });
+		store.add(toDisposable(() => chatSessionAttentionRegistry.set(chat.resource, undefined)));
+		chatSessionAttentionRegistry.set(chat.resource, { icon: Codicon.sparkle, tooltip: 'Review the steer' });
 		assert.strictEqual(template.attentionIndicator.classList.contains('visible'), true);
 		assert.strictEqual(template.attentionIndicator.title, 'Review the steer');
-		chatSessionAttentionRegistry.set('test', chat.resource, undefined);
+		chatSessionAttentionRegistry.set(chat.resource, undefined);
 		assert.strictEqual(template.attentionIndicator.classList.contains('visible'), false);
 		const actionLabels = () => [...template.element.querySelectorAll('.agent-session-title-toolbar .action-label')].map(action => action.getAttribute('aria-label'));
 		const completion = actionLabels();

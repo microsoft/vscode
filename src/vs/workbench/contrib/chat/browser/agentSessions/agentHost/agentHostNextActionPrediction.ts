@@ -30,7 +30,6 @@ import { IChatWidgetService } from '../../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { agentHostNextActionPredictionRegistry, nextActionChatKey, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
-export const NAP_OWNER = 'runtime.nextActionPrediction';
 
 const PRESENCE_DEBOUNCE_MS = 50;
 /** The steer this client last notified of, by chat session, kept across reloads and resumes so it never notifies of one twice. */
@@ -63,7 +62,6 @@ export function toInputSuggestion(s: IAgentHostNextActionSuggestion): IChatInput
 export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatDraftRequest {
 	return {
 		id: s.id,
-		owner: NAP_OWNER,
 		session,
 		text: s.text,
 		label: localize('nap.draft.label', "Suggested"),
@@ -200,7 +198,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (entry) {
 				this._render(entry, resource);
 				const draft = this._drafts.editingDraft(resource);
-				if (draft?.owner === NAP_OWNER && entry.suggestionId(draft.id) !== undefined) {
+				if (draft && entry.suggestionId(draft.id) !== undefined) {
 					this._drafts.resolveDraft(draft.id, 'expired', { reason: 'withdrawn' });
 				}
 				entry.servedResource = undefined;
@@ -222,7 +220,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (!entry) {
 				return;
 			}
-			const fromSuggestion = s.fromSuggestion?.owner === NAP_OWNER ? entry.suggestionId(s.fromSuggestion.id) : undefined;
+			const fromSuggestion = s.fromSuggestion ? entry.suggestionId(s.fromSuggestion.id) : undefined;
 			const reply = fromSuggestion ? entry.suggestions.find(x => x.id === fromSuggestion) : undefined;
 			if (s.kind === 'answer' || s.kind === 'planDecision') {
 				if (reply?.answers && reply.answers.requestId === s.requestId && (reply.answers.request === 'exit_plan_mode') === (s.kind === 'planDecision')) {
@@ -242,7 +240,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 		}));
 		this._register(this._drafts.onDidChangeDraftState(({ draft, state }) => {
-			const entry = draft.owner === NAP_OWNER ? this._entryForResource(draft.session) : undefined;
+			const entry = this._entryForResource(draft.session);
 			const report = entry && reportForDraftState(draft, state);
 			const suggestionId = entry?.suggestionId(draft.id);
 			if (entry && report && suggestionId !== undefined) {
@@ -253,9 +251,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 		}));
 		this._register(this._drafts.onDidResolveDraft(resolution => {
-			if (resolution.draft.owner !== NAP_OWNER) {
-				return;
-			}
 			const entry = this._entryForResource(resolution.draft.session);
 			const report = entry && reportForDraftResolution(resolution);
 			const suggestionId = entry?.suggestionId(resolution.draft.id);
@@ -281,7 +276,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				if (aiChanged && !this._aiFeaturesEnabled()) {
 					this._presenceScheduler.cancel();
 					this._submissions.length = 0;
-					this._attention.clearOwner(NAP_OWNER);
+					this._attention.clear();
 				}
 				for (const entry of this._entries.values()) {
 					const resource = this._resourceFor(entry);
@@ -290,7 +285,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 						entry.resendDraft = true;
 						this._render(entry, resource);
 						const editing = this._drafts.editingDraft(resource);
-						if (!this._aiFeaturesEnabled() && editing?.owner === NAP_OWNER && entry.suggestionId(editing.id) !== undefined) {
+						if (!this._aiFeaturesEnabled() && editing && entry.suggestionId(editing.id) !== undefined) {
 							this._drafts.resolveDraft(editing.id, 'expired', { reason: 'withdrawn' });
 						}
 					}
@@ -498,11 +493,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 			entry.replyId = reply.id;
 			entry.replyKey = replyKey;
-			this._suggestions.setSuggestion(NAP_OWNER, resource, replySuggestion);
+			this._suggestions.setSuggestion(resource, replySuggestion);
 		} else if (!reply && entry.replyId) {
 			const current = this._suggestions.getSuggestion(resource);
-			if (current?.owner === NAP_OWNER && current.id === entry.localId(entry.replyId)) {
-				this._suggestions.setSuggestion(NAP_OWNER, resource, undefined);
+			if (current?.id === entry.localId(entry.replyId)) {
+				this._suggestions.setSuggestion(resource, undefined);
 			}
 			entry.replyId = undefined;
 			entry.replyKey = undefined;
@@ -556,7 +551,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const entry = this._entryForResource(resource);
 		const steer = entry?.steer;
 		const waiting = entry && steer && this._drafts.getDraft(entry.localId(steer.id)) ? steer.text : undefined;
-		chatSessionAttentionRegistry.set(NAP_OWNER, resource, waiting ? { icon: Codicon.commentDraft, tooltip: waiting } : undefined);
+		chatSessionAttentionRegistry.set(resource, waiting ? { icon: Codicon.commentDraft, tooltip: waiting } : undefined);
 	}
 
 	private async _notify(resource: URI, steer: IAgentHostNextActionSuggestion): Promise<void> {
@@ -565,16 +560,13 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return;
 		}
 		try {
-			await this._attention.notify(NAP_OWNER, resource, { body: steer.text });
+			await this._attention.notify(resource, { body: steer.text });
 		} catch (error) {
 			this._logService.warn('[NAP] steer notification failed', error);
 		}
 	}
 
 	private _onSuggestionState(e: IChatInputSuggestionEvent): void {
-		if (e.owner !== NAP_OWNER) {
-			return;
-		}
 		const entry = this._entryForResource(e.session);
 		const id = entry?.suggestionId(e.id);
 		if (!entry || id === undefined) {
@@ -622,7 +614,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return this._submissions.splice(recorded, 1)[0].take;
 		}
 		const current = this._suggestions.getSuggestion(resource);
-		if (current?.owner === NAP_OWNER && !current.answer && entry.takenReply !== undefined && entry.suggestionId(current.id) === entry.takenReply.id) {
+		if (current && !current.answer && entry.takenReply !== undefined && entry.suggestionId(current.id) === entry.takenReply.id) {
 			return entry.takenReply;
 		}
 		return undefined;
@@ -686,7 +678,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			const resource = this._resourceFor(entry);
 			this._updateServed(entry, undefined);
 			if (resource) {
-				chatSessionAttentionRegistry.set(NAP_OWNER, resource, undefined);
+				chatSessionAttentionRegistry.set(resource, undefined);
 			}
 		}
 		this._entries.clear();

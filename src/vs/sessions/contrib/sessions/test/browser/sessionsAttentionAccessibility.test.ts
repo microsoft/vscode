@@ -45,15 +45,15 @@ suite('Sessions attention accessibility', () => {
 		let parentLabel = '';
 		let childLabel = '';
 		store.add(autorun(reader => { parentLabel = parent.read(reader); childLabel = child.read(reader); }));
-		store.add(toDisposable(() => chatSessionAttentionRegistry.set('test', peer.resource, undefined)));
-		chatSessionAttentionRegistry.set('test', peer.resource, { icon: Codicon.sparkle, tooltip: 'Review peer' });
+		store.add(toDisposable(() => chatSessionAttentionRegistry.set(peer.resource, undefined)));
+		chatSessionAttentionRegistry.set(peer.resource, { icon: Codicon.sparkle, tooltip: 'Review peer' });
 		assert.ok(parentLabel.includes('suggested action: Review peer'));
 		assert.ok(childLabel.includes('suggested action: Review peer'));
 		collapsed.set(new Set(), undefined);
 		assert.ok(!parentLabel.includes('suggested action'));
 		mainChat.set(peer, undefined);
 		assert.ok(parentLabel.includes('suggested action: Review peer'));
-		chatSessionAttentionRegistry.set('test', peer.resource, undefined);
+		chatSessionAttentionRegistry.set(peer.resource, undefined);
 		assert.ok(!parentLabel.includes('suggested action'));
 		assert.ok(!childLabel.includes('suggested action'));
 	});
