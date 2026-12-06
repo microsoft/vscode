@@ -205,6 +205,11 @@ export interface IActionListItem<T> {
 	 * codicons (e.g. themed file icons). Takes precedence over `group.icon`.
 	 */
 	readonly iconClasses?: readonly string[];
+	/**
+	 * A CSS color to draw the `group.icon` codicon in, such as a custom color that is not a theme color.
+	 * Takes precedence over the icon's own `color`.
+	 */
+	readonly iconColor?: string;
 	readonly tooltip?: string;
 	/** Called after scrolling makes this item part of the visible virtualized range. */
 	readonly onDidBecomeVisible?: () => void;
@@ -470,7 +475,7 @@ class ActionItemRenderer<T> implements IListRenderer<IActionListItem<T>, IAction
 			data.icon.style.color = '';
 		} else if (element.group?.icon) {
 			data.icon.className = ThemeIcon.asClassName(element.group.icon);
-			data.icon.style.color = element.group.icon.color ? asCssVariable(element.group.icon.color.id) : '';
+			data.icon.style.color = element.iconColor ?? (element.group.icon.color ? asCssVariable(element.group.icon.color.id) : '');
 		} else {
 			data.icon.className = ThemeIcon.asClassName(Codicon.lightBulb);
 			data.icon.style.color = 'var(--vscode-editorLightBulb-foreground)';
