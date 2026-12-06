@@ -13,9 +13,12 @@ import { OpeningBracketId, Tokenizer, TokenKind } from './tokenizer.js';
 
 /**
  * Non incrementally built ASTs are immutable.
-*/
-export function parseDocument(tokenizer: Tokenizer, edits: TextEditInfo[], oldNode: AstNode | undefined, createImmutableLists: boolean): AstNode {
-	const parser = new Parser(tokenizer, edits, oldNode, createImmutableLists);
+ *
+ * @param restrictColorizedOnlyClosers If true, a colorized-only closing bracket (e.g. `>` in TypeScript)
+ * can only close the innermost open bracket. Bracket repair turns this off to keep its previous behavior.
+ */
+export function parseDocument(tokenizer: Tokenizer, edits: TextEditInfo[], oldNode: AstNode | undefined, createImmutableLists: boolean, restrictColorizedOnlyClosers: boolean = true): AstNode {
+	const parser = new Parser(tokenizer, edits, oldNode, createImmutableLists, restrictColorizedOnlyClosers);
 	return parser.parseDocument();
 }
 
@@ -47,6 +50,7 @@ class Parser {
 		edits: TextEditInfo[],
 		oldNode: AstNode | undefined,
 		private readonly createImmutableLists: boolean,
+		private readonly restrictColorizedOnlyClosers: boolean,
 	) {
 		if (oldNode && createImmutableLists) {
 			throw new Error('Not supported');
@@ -60,7 +64,7 @@ class Parser {
 		this._itemsConstructed = 0;
 		this._itemsFromCache = 0;
 
-		let result = this.parseList(SmallImmutableSet.getEmpty(), 0);
+		let result = this.parseList(SmallImmutableSet.getEmpty(), SmallImmutableSet.getEmpty(), 0);
 		if (!result) {
 			result = ListAstNode.getEmpty();
 		}
@@ -70,6 +74,7 @@ class Parser {
 
 	private parseList(
 		openedBracketIds: SmallImmutableSet<OpeningBracketId>,
+		innermostBracketIds: SmallImmutableSet<OpeningBracketId>,
 		level: number,
 	): AstNode | null {
 		const items: AstNode[] = [];
@@ -82,7 +87,14 @@ class Parser {
 				if (
 					!token ||
 					(token.kind === TokenKind.ClosingBracket &&
-						token.bracketIds.intersects(openedBracketIds))
+						!(token.isColorizedOnly && this.restrictColorizedOnlyClosers) &&
+						token.bracketIds.intersects(openedBracketIds)) ||
+					// A colorized-only closer (e.g. `>`) may also be an operator,
+					// so it can only close the innermost open bracket.
+					(token.kind === TokenKind.ClosingBracket && token.isColorizedOnly &&
+						this.restrictColorizedOnlyClosers &&
+						token.bracketIds.intersects(innermostBracketIds)
+					)
 				) {
 					break;
 				}
@@ -150,7 +162,7 @@ class Parser {
 				}
 
 				const set = openedBracketIds.merge(token.bracketIds);
-				const child = this.parseList(set, level + 1);
+				const child = this.parseList(set, token.bracketIds, level + 1);
 
 				const nextToken = this.tokenizer.peek();
 				if (
