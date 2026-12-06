@@ -8,7 +8,8 @@ import { isRemoteAgentHostSessionType, parseRemoteAgentHostHarness } from '../..
 import { ITelemetryService, normalizeModelRouterTelemetryId } from '../../../../platform/telemetry/common/telemetry.js';
 import { reportSessionArtifactOpen, SessionArtifactOpenSource } from '../../../common/sessionArtifactOpenTelemetry.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID, REMOTE_AGENT_HOST_PROVIDER_PREFIX } from './agentHostSessionsProvider.js';
-import { getWellKnownChangesetId, ISession, SessionArtifactKind } from '../../../services/sessions/common/session.js';
+import { getWellKnownChangesetId, ISession, ISessionWorkspace, SessionArtifactKind } from '../../../services/sessions/common/session.js';
+import { SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
 
 /** Bounded provider categories emitted by Agents window telemetry. */
 export type SessionsTelemetryProviderId = 'default-copilot' | 'local-agent-host' | 'remote-agent-host' | 'other';
@@ -279,6 +280,174 @@ export function classifySessionWorkspaceTopology(folderCount: number, gitFolderC
 		nonGitFolderCount: folderCount - gitFolderCount,
 		isMultiRoot: folderCount > 1,
 	};
+}
+
+/** What a session's workspace is, for telemetry: no folder (a quick chat), one folder, several folders without a workspace file, or a `.code-workspace` file. */
+export type SessionWorkspaceKind = 'none' | 'folder' | 'folders' | 'workspaceFile';
+
+/** The {@link SessionWorkspaceKind} of a session's workspace. */
+export function getSessionWorkspaceKind(workspace: Pick<ISessionWorkspace, 'folders' | 'workspaceConfig'> | undefined): SessionWorkspaceKind {
+	if (workspace?.workspaceConfig) {
+		return 'workspaceFile';
+	}
+	const folderCount = workspace?.folders.length ?? 0;
+	return folderCount > 1 ? 'folders' : folderCount === 1 ? 'folder' : 'none';
+}
+
+// --- Workspaces and groups of the Agents window ---
+
+/** What the user did with a workspace or a custom group. */
+export type SessionWorkspaceAction = 'create' | 'edit' | 'remove' | 'delete' | 'openInEditor' | 'open';
+
+/** Whether the user acted on a workspace or on a custom group of sessions. */
+export type SessionWorkspaceActionKind = 'workspace' | 'group';
+
+/** Where the user started the action. */
+export type SessionWorkspaceActionSource =
+	/** A sessions list header toolbar, row context menu, row double-click, or the list's own New Group. */
+	| 'sessionsList'
+	/** The New Session composer's workspace picker: a row's toolbar, or a missing workspace's row. */
+	| 'picker'
+	/** The Workspace editor's Remove Workspace... for a missing workspace file. */
+	| 'workspaceEditor'
+	/** An editor window that hands its workspace file to the Agents window. */
+	| 'editorWindow'
+	/** New Workspace... or New Group... run without arguments: from a New menu or the Command Palette, which can't be told apart. */
+	| 'newMenuOrCommandPalette'
+	/** Edit, Remove or Open Workspace in Editor Window run without a workspace, which only the Command Palette does. */
+	| 'commandPalette'
+	| 'unknown';
+
+const sessionWorkspaceActionSources: ReadonlySet<string> = new Set<SessionWorkspaceActionSource>(['sessionsList', 'picker', 'workspaceEditor', 'editorWindow', 'newMenuOrCommandPalette', 'commandPalette', 'unknown']);
+
+/** Whether a command argument is a {@link SessionWorkspaceActionSource}. */
+export function isSessionWorkspaceActionSource(value: unknown): value is SessionWorkspaceActionSource {
+	return typeof value === 'string' && sessionWorkspaceActionSources.has(value);
+}
+
+/** How the action ended. */
+export type SessionWorkspaceActionOutcome = 'done' | 'cancelled' | 'failed';
+
+/**
+ * Why the action failed: a {@link SessionWorkspaceError} code, or `removed` (the workspace or group was removed meanwhile,
+ * such as in another window), `missing` (its workspace file is missing), `unavailable` (it is not on this computer) or
+ * `unknown` (any other error).
+ */
+export type SessionWorkspaceActionError = SessionWorkspaceError['code'] | 'removed' | 'missing' | 'unavailable' | 'unknown';
+
+/** Which fields of a workspace or group a Save changed. */
+export interface ISessionWorkspaceChanges {
+	readonly name: boolean;
+	readonly icon: boolean;
+	readonly color: boolean;
+	/** Whether the set of folders changed, whatever their order. */
+	readonly folders: boolean;
+	/** Whether the default folder, the first, changed. */
+	readonly defaultFolder: boolean;
+}
+
+/** One user act on a workspace or a custom group of the Agents window. */
+export interface ISessionWorkspaceActionTelemetry {
+	readonly action: SessionWorkspaceAction;
+	readonly kind: SessionWorkspaceActionKind;
+	readonly source: SessionWorkspaceActionSource;
+	readonly outcome: SessionWorkspaceActionOutcome;
+	readonly errorCode?: SessionWorkspaceActionError;
+	/** The folders of the workspace acted on; 0 for a group, or when no workspace was picked. */
+	readonly folderCount: number;
+	/** What a done or failed edit changes; nothing otherwise. */
+	readonly changes?: ISessionWorkspaceChanges;
+}
+
+type SessionWorkspaceActionEvent = {
+	action: SessionWorkspaceAction;
+	kind: SessionWorkspaceActionKind;
+	source: SessionWorkspaceActionSource;
+	outcome: SessionWorkspaceActionOutcome;
+	errorCode: string;
+	folderCount: number;
+	nameChanged: boolean;
+	iconChanged: boolean;
+	colorChanged: boolean;
+	foldersChanged: boolean;
+	defaultFolderChanged: boolean;
+};
+
+type SessionWorkspaceActionClassification = {
+	owner: 'lszomoru';
+	comment: 'One user act on a workspace or a custom group of sessions in the Agents window: creating, editing, removing, deleting or opening it, and how that ended. Measures whether people create, use and reuse workspaces.';
+	action: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What the user did: create, edit, remove (keeping its workspace file), delete (also moving its workspace file to the trash), openInEditor (in an editor window), or open (an editor window handed its workspace file to the Agents window).' };
+	kind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What the user acted on: workspace, or group (a custom group of sessions).' };
+	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the user started the action: sessionsList, picker (the New Session workspace picker), workspaceEditor, editorWindow, newMenuOrCommandPalette (New Workspace... or New Group... without arguments), commandPalette, or unknown.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How the action ended: done, cancelled by the user, or failed.' };
+	errorCode: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Why a failed action failed: foldersUnknown, noTrash, folderNotWorkspaceFile, readOnly, removed (removed meanwhile), missing (workspace file missing), unavailable (not on this computer) or unknown; empty unless it failed.' };
+	folderCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of folders of the workspace acted on; 0 for a group or when no workspace was picked.' };
+	nameChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether an edit changed the name; false for other actions.' };
+	iconChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether an edit changed the icon; false for other actions.' };
+	colorChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether an edit changed the color; false for other actions.' };
+	foldersChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether an edit added or removed folders, whatever their order; false for other actions.' };
+	defaultFolderChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether an edit changed the default folder, the first one; false for other actions.' };
+};
+
+/** Logs one user act on a workspace or a custom group, with no names, paths or URIs. */
+export function logSessionWorkspaceAction(telemetryService: ITelemetryService, data: ISessionWorkspaceActionTelemetry): void {
+	telemetryService.publicLog2<SessionWorkspaceActionEvent, SessionWorkspaceActionClassification>('agents/sessionWorkspaceAction', {
+		action: data.action,
+		kind: data.kind,
+		source: data.source,
+		outcome: data.outcome,
+		errorCode: data.errorCode ?? '',
+		folderCount: data.folderCount,
+		nameChanged: data.changes?.name ?? false,
+		iconChanged: data.changes?.icon ?? false,
+		colorChanged: data.changes?.color ?? false,
+		foldersChanged: data.changes?.folders ?? false,
+		defaultFolderChanged: data.changes?.defaultFolder ?? false,
+	});
+}
+
+/** Where the user changed the folders of a session: the New Session composer, or a running chat. */
+export type SessionFoldersChangeSurface = 'composer' | 'runningChat';
+
+/** Whether the user added folders to a session or removed one. */
+export type SessionFoldersChangeAction = 'add' | 'remove';
+
+/** How the change ended: folders added or removed, trust declined, refused by the session, or cancelled by the user. */
+export type SessionFoldersChangeOutcome = 'added' | 'removed' | 'trustDeclined' | 'refused' | 'cancelled';
+
+/** One user act that adds folders to, or removes a folder from, a session. */
+export interface ISessionFoldersChangeTelemetry {
+	readonly surface: SessionFoldersChangeSurface;
+	readonly action: SessionFoldersChangeAction;
+	readonly outcome: SessionFoldersChangeOutcome;
+	/** The folders the session or chat works in afterwards, its first folder included. */
+	readonly folderCountAfter: number;
+}
+
+type SessionFoldersChangedEvent = {
+	surface: SessionFoldersChangeSurface;
+	action: SessionFoldersChangeAction;
+	outcome: SessionFoldersChangeOutcome;
+	folderCountAfter: number;
+};
+
+type SessionFoldersChangedClassification = {
+	owner: 'lszomoru';
+	comment: 'One user act that adds folders to, or removes a folder from, a session in the Agents window, and how that ended. Measures whether people work in several folders without a workspace.';
+	surface: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the user changed the folders: composer (the New Session composer) or runningChat (a running chat).' };
+	action: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the user added folders (add) or removed a folder (remove).' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How it ended: added, removed, trustDeclined (the user did not trust the folders), refused (the session could not change its folders), or cancelled (no folder picked, or the chat changed meanwhile).' };
+	folderCountAfter: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of folders the session or chat works in afterwards, its first folder included.' };
+};
+
+/** Logs one user act that adds folders to, or removes a folder from, a session, with no paths or URIs. */
+export function logSessionFoldersChanged(telemetryService: ITelemetryService, data: ISessionFoldersChangeTelemetry): void {
+	telemetryService.publicLog2<SessionFoldersChangedEvent, SessionFoldersChangedClassification>('agents/sessionFoldersChanged', {
+		surface: data.surface,
+		action: data.action,
+		outcome: data.outcome,
+		folderCountAfter: data.folderCountAfter,
+	});
 }
 
 // --- Tunnel agent host discovery ---

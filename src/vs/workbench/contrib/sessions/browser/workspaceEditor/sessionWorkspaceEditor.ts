@@ -64,6 +64,7 @@ import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWo
 import { ISessionWorkspaceDraft, SessionWorkspaceDraftModel } from './sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from './sessionWorkspaceEditorInput.js';
 import { REMOVE_SESSION_WORKSPACE_COMMAND_ID } from './sessionWorkspaceEditorCommands.js';
+import { ISessionWorkspaceChanges, logSessionWorkspaceAction, SessionWorkspaceActionError, SessionWorkspaceActionOutcome, SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 
 /**
@@ -284,6 +285,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private groupId: string | undefined;
 	/** The sessions and the parent of a new group, which it is created with. */
 	private readonly newGroup: { readonly sessionIds?: readonly string[]; readonly parentId?: string } | undefined;
+	/** Where the user opened the editor, for telemetry. */
+	private readonly source: SessionWorkspaceActionSource;
+	/** Whether Create or Save succeeded: closing the editor after that is no cancel. */
+	private didSave = false;
 	/**
 	 * Whether Create or Save is writing, or wrote and the editor is closing, which disables the fields and the buttons, so that
 	 * nothing the user changes meanwhile is lost. Closing the editor still finishes it.
@@ -352,8 +357,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		@ICommandService private readonly commandService: ICommandService,
 		@IContextViewService private readonly contextViewService: IContextViewService,
 		@IContextKeyService contextKeyService: IContextKeyService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService,
 	) {
 		super();
+		this.source = target.source ?? 'unknown';
 		this.colorsVisible = SessionWorkspaceEditorColorsVisibleContext.bindTo(contextKeyService);
 		const isEqual = (a: URI, b: URI) => uriIdentityService.extUri.isEqual(a, b);
 		const initial: ISessionWorkspaceDraft = target.kind === 'edit'
@@ -395,7 +402,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		remove.label = localize('workspaceEditor.removeWorkspace', "Remove Workspace...");
 		this._register(remove.onDidClick(() => {
 			if (this.workspace) {
-				void this.commandService.executeCommand(REMOVE_SESSION_WORKSPACE_COMMAND_ID, this.workspace.uri);
+				void this.commandService.executeCommand(REMOVE_SESSION_WORKSPACE_COMMAND_ID, this.workspace.uri, 'workspaceEditor' satisfies SessionWorkspaceActionSource);
 			}
 		}));
 
@@ -589,6 +596,17 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Lets a Create or Save in progress finish as the editor closes; anything else the user changed is discarded. */
 	async close(): Promise<void> {
 		await this.flush();
+		if (!this.didSave) {
+			this.logAction(this.isNew ? 'create' : 'edit', 'cancelled', this.isGroup ? 0 : this.model.folders.length);
+		}
+	}
+
+	/** Logs how Create or Save, or closing the editor without either, ended. */
+	private logAction(action: 'create' | 'edit', outcome: SessionWorkspaceActionOutcome, folderCount: number, changes?: ISessionWorkspaceChanges, errorCode?: SessionWorkspaceActionError): void {
+		if (outcome === 'done') {
+			this.didSave = true;
+		}
+		logSessionWorkspaceAction(this.telemetryService, { action, kind: this.isGroup ? 'group' : 'workspace', source: this.source, outcome, errorCode, folderCount, changes });
 	}
 
 	/** The Name field, which has focus when the editor opens, says how to open accessibility help, unless turned off. */
@@ -1165,7 +1183,11 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		if (this._store.isDisposed || !this.isValid) {
 			return false;
 		}
+		const action = !workspace || !applied ? 'create' : 'edit';
+		const changes = applied ? this.model.getChanges(applied) : undefined;
+		const log = (outcome: SessionWorkspaceActionOutcome, errorCode?: SessionWorkspaceActionError) => this.logAction(action, outcome, draft.folders.length, changes, errorCode);
 		const refuseRemoved = (name: string) => {
+			log('failed', 'removed');
 			this.notificationService.error(localize('workspaceEditor.workspaceRemoved', "Could not save the workspace '{0}' because it was removed.", name));
 			return false;
 		};
@@ -1179,10 +1201,12 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				}
 				const update = this.model.getUpdate(applied);
 				if (!update) {
+					log('done');
 					return true;
 				}
 				saved = await this.workspacesService.updateWorkspace(workspace.uri, update);
 			}
+			log('done');
 			// The workspace as listed now, which may have changed elsewhere since the save
 			this.workspace = this.workspacesService.getWorkspace(saved.uri) ?? saved;
 			this.applied = toDraft(this.workspace);
@@ -1194,6 +1218,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			if (workspace && isCancellationError(error)) {
 				return refuseRemoved(workspace.name);
 			}
+			log('failed', error instanceof SessionWorkspaceError ? error.code : 'unknown');
 			this.logService.error(error);
 			// A refusal of the workspaces service explains itself; any other error stays in the log. The fields keep what the
 			// user changed, to fix and save again, which is compared with the workspace as saved, as the editor follows it
@@ -1223,6 +1248,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			if (draft.color) {
 				this.groupsService.setGroupColor(group.id, draft.color);
 			}
+			this.logAction('create', 'done', 0);
 			group = this.groupsService.getGroup(group.id) ?? group;
 			this.groupId = group.id;
 			this.applied = draft;
@@ -1233,13 +1259,16 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		if (!applied) {
 			return false;
 		}
+		const changes = this.model.getChanges(applied);
 		// A group removed meanwhile, such as in the sessions list, stays removed
 		if (!this.groupsService.getGroup(groupId)) {
+			this.logAction('edit', 'failed', 0, changes, 'removed');
 			this.notificationService.error(localize('workspaceEditor.groupRemoved', "Could not save the group '{0}' because it was removed.", applied.name));
 			return false;
 		}
 		const update = this.model.getUpdate(applied);
 		if (!update) {
+			this.logAction('edit', 'done', 0, changes);
 			return true;
 		}
 		if (update.name !== undefined) {
@@ -1251,6 +1280,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		if (update.color !== undefined) {
 			this.groupsService.setGroupColor(groupId, update.color ?? undefined);
 		}
+		this.logAction('edit', 'done', 0, changes);
 		this.applied = draft;
 		const group = this.groupsService.getGroup(groupId);
 		if (group) {

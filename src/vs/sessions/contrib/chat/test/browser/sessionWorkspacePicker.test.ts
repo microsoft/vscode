@@ -940,15 +940,19 @@ suite('WorkspacePicker - session folders', () => {
 	test('adds picked folders to the session of the selected folder or workspace once each, and removes and resets them', async () => {
 		const { picker, state } = setupPicker({ picked: [lib, app, lib] });
 		await picker.dispatchFolder(app, 'local-agent-host');
-		await picker.promptForSessionFolders();
+		const added = await picker.promptForSessionFolders();
 		const toFolder = state();
+		// The session already works in the folders picked again
+		const addedAgain = await picker.promptForSessionFolders();
 		picker.removeSessionFolder(lib);
 		const removed = state();
 		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
 		picker.addSessionFolders([lib, docs]);
 		const toWorkspace = state();
 		picker.resetSessionFolders();
-		assert.deepStrictEqual({ toFolder, removed, toWorkspace, reset: state() }, {
+		assert.deepStrictEqual({ added, addedAgain, toFolder, removed, toWorkspace, reset: state() }, {
+			added: true,
+			addedAgain: false,
 			toFolder: { folders: ['/agent-host/app', '/agent-host/lib'], added: ['/agent-host/lib'] },
 			removed: { folders: undefined, added: [] },
 			toWorkspace: { folders: ['/agent-host/app', '/agent-host/docs', '/agent-host/lib'], added: ['/agent-host/lib'] },
