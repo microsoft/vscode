@@ -97,7 +97,11 @@ export class SessionWorkspacesExperimentTriggerContribution extends Disposable i
 				logTrigger();
 			} else {
 				// A window without cached assignments has them once they are fetched
-				this._register(Event.once(assignmentService.onDidRefetchAssignments)(logTrigger));
+				this._register(Event.once(assignmentService.onDidRefetchAssignments)(() => queueMicrotask(() => {
+					if (!this._store.isDisposed) {
+						logTrigger();
+					}
+				})));
 			}
 		}, () => {
 			// Without assignments, no experiment applies
