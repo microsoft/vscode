@@ -15,12 +15,13 @@ import { EditorInputCapabilities, IUntypedEditorInput } from '../../../../common
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionGroup } from '../sessionGroupsService.js';
+import { SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
 
 /**
  * What the Workspace editor edits: an existing workspace, a new one that it creates, a custom group of sessions, or a
- * new group that it creates.
+ * new group that it creates. Its `source` says where the user opened the editor, for telemetry.
  */
-export type SessionWorkspaceEditorTarget =
+export type SessionWorkspaceEditorTarget = (
 	| { readonly kind: 'edit'; readonly workspace: IRecentSessionWorkspace }
 	| { readonly kind: 'new' }
 	| { readonly kind: 'group'; readonly group: ISessionGroup }
@@ -30,7 +31,8 @@ export type SessionWorkspaceEditorTarget =
 		readonly sessionIds?: readonly string[];
 		/** The group the new group is nested in, or a top-level group when it is gone by then. */
 		readonly parentId?: string;
-	};
+	}
+) & { readonly source?: SessionWorkspaceActionSource };
 
 /**
  * The input of the Workspace editor, which always opens in a modal that fits its content. Its name, the modal's title,
@@ -84,7 +86,7 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	/** Records the workspace as the editor saved it, which a new workspace becomes: the editor then edits it. */
 	didApply(workspace: IRecentSessionWorkspace): void {
 		const kindChanged = this._target.kind !== 'edit';
-		this._target = { kind: 'edit', workspace };
+		this._target = { kind: 'edit', workspace, source: this._target.source };
 		if (kindChanged) {
 			this._onDidChangeLabel.fire();
 		}
@@ -93,7 +95,7 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	/** Records the group as the editor saved it, which a new group becomes: the editor then edits it. */
 	didApplyGroup(group: ISessionGroup): void {
 		const kindChanged = this._target.kind !== 'group';
-		this._target = { kind: 'group', group };
+		this._target = { kind: 'group', group, source: this._target.source };
 		if (kindChanged) {
 			this._onDidChangeLabel.fire();
 		}

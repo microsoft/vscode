@@ -73,7 +73,7 @@ import { IWorkspaceSelectionSnapshot, WorkspaceSelectionOrigin, WorkspaceSession
 import { type IResolvedFolderWorkspace, SessionWorkspaceFallback } from './sessionWorkspaceFallback.js';
 import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
 import { ADDITIONAL_FOLDER_CONTEXT_ID_PREFIX, ADDITIONAL_REPOSITORY_CONTEXT_ID_PREFIX, getAdditionalFolderContextId, getAdditionalRepositoryContextId } from '../../common/newChatContextIds.js';
-import { getSessionsTelemetryProviderId } from '../../common/sessionsTelemetry.js';
+import { getSessionsTelemetryProviderId, SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
 import { registerPickerKeybindingPresentation } from './newChatPickerKeybinding.js';
 import { getNoWorkspaceChoicePresentation } from './noWorkspaceChoice.js';
 import { createSessionPickerToolbar } from './sessionPickerToolbar.js';
@@ -495,10 +495,13 @@ export class WorkspacePicker extends Disposable {
 			&& this._resolveFolder(folderUri)?.workspace.group === SESSION_WORKSPACE_GROUP_LOCAL;
 	}
 
-	/** Lets the user pick folders and adds them to the session of the selected folder. */
-	async promptForSessionFolders(): Promise<void> {
+	/**
+	 * Lets the user pick folders and adds them to the session of the selected folder.
+	 * @returns whether it added any: the user picked folders the session does not work in yet, for the same selection.
+	 */
+	async promptForSessionFolders(): Promise<boolean> {
 		if (!this.canAddSessionFolders) {
-			return;
+			return false;
 		}
 		const generation = this._selectionGeneration;
 		const picked = await this.fileDialogService.showOpenDialog({
@@ -512,9 +515,12 @@ export class WorkspacePicker extends Disposable {
 		});
 		const folders = picked?.filter(folder => folder.scheme === Schemas.file);
 		// Folders picked for a selection that changed while picking do not apply to it
-		if (folders?.length && generation === this._selectionGeneration) {
-			this.addSessionFolders(folders);
+		if (!folders?.length || generation !== this._selectionGeneration) {
+			return false;
 		}
+		const addedBefore = this._addedSessionFolders.length;
+		this.addSessionFolders(folders);
+		return this._addedSessionFolders.length > addedBefore;
 	}
 
 	/** Adds folders to the session of the selected folder, but none it already works in. */
@@ -3737,7 +3743,7 @@ export class WorkspacePicker extends Disposable {
 	private async _runSessionWorkspaceCommand(commandId: string, workspaceUri: URI): Promise<void> {
 		this.actionWidgetService.hide();
 		try {
-			await this.commandService.executeCommand(commandId, workspaceUri);
+			await this.commandService.executeCommand(commandId, workspaceUri, 'picker' satisfies SessionWorkspaceActionSource);
 		} catch (error) {
 			onUnexpectedError(error);
 		}

@@ -18,6 +18,7 @@ import { IFileDialogService } from '../../../../../platform/dialogs/common/dialo
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { ChatAttachmentModel } from '../../../../../workbench/contrib/chat/browser/attachments/chatAttachmentModel.js';
@@ -29,6 +30,17 @@ import { ISessionsChangeEvent, ISessionsManagementService } from '../../../../..
 import { ChatInteractivity, IChat, ISession, ISessionCapabilities, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { ChatFoldersContribution } from '../../browser/chatFolders.contribution.js';
+
+/** Records the payloads of the `agents/sessionFoldersChanged` events logged through it. */
+class FoldersChangedTelemetryService extends NullTelemetryServiceShape {
+	readonly changes: unknown[] = [];
+
+	override publicLog2(eventName?: string, data?: unknown): void {
+		if (eventName === 'agents/sessionFoldersChanged') {
+			this.changes.push(data);
+		}
+	}
+}
 
 suite('ChatFoldersContribution', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -111,6 +123,7 @@ suite('ChatFoldersContribution', () => {
 		instantiationService.stub(ILanguageModelsService, upcastPartial<ILanguageModelsService>({}));
 
 		let item: IChatContextValueItem | undefined;
+		const telemetryService = new FoldersChangedTelemetryService();
 		store.add(new ChatFoldersContribution(
 			upcastPartial<IChatContextPickService>({
 				registerChatContextItem: (registered): IDisposable => {
@@ -156,6 +169,7 @@ suite('ChatFoldersContribution', () => {
 			// The same labels on every platform
 			upcastPartial<ILabelService>({ getUriLabel: uri => uri.path }),
 			instantiationService.invokeFunction(accessor => accessor.get(IUriIdentityService)),
+			telemetryService,
 		));
 
 		const pillElements = () => [...input.querySelectorAll<HTMLElement>('.chat-folders-container .chat-attached-context-attachment')];
@@ -187,7 +201,7 @@ suite('ChatFoldersContribution', () => {
 		const dropFolderSupport = () => capabilities.set(upcastPartial<ISessionCapabilities>({ supportsChatFolders: false }), undefined);
 		/** Another window changes the chat's folders. */
 		const setFolders = (folders: URI[]) => folderSetter(chatResource).set([primary, ...folders], undefined);
-		return { item: () => item!, widget, session: () => session, replaceSession, dropFolderSupport, attachments, attachmentsContainer, setFolders, pillElements, calls, errors, trustDialogs, pills, pill, focused, deleteFocusedPill, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
+		return { folderChanges: telemetryService.changes, item: () => item!, widget, session: () => session, replaceSession, dropFolderSupport, attachments, attachmentsContainer, setFolders, pillElements, calls, errors, trustDialogs, pills, pill, focused, deleteFocusedPill, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
 	}
 
 	test('is offered only in a running chat whose session can work in more folders', async () => {
@@ -326,6 +340,37 @@ suite('ChatFoldersContribution', () => {
 		// The row mirrors the attachments' inert without being taken for them, e.g. by the smoke tests' `.chat-attachments-container[inert]`
 		const attachmentContainers = row.parentElement!.querySelectorAll('.chat-attachments-container').length;
 		assert.deepStrictEqual({ disabled, enabled: row.inert, attachmentContainers }, { disabled: true, enabled: false, attachmentContainers: 1 });
+	});
+
+	test('logs adding folders to the chat and removing one, and how it ended, with the folders the chat works in afterwards', async () => {
+		const add = async (options: IOptions) => {
+			const { item, widget, folderChanges } = setup(options);
+			await item().asAttachment(widget);
+			return folderChanges;
+		};
+		const remove = async (options: IOptions) => {
+			const { removePill, folderChanges } = setup(options);
+			removePill('alpha');
+			await timeout(0);
+			return folderChanges;
+		};
+
+		assert.deepStrictEqual({
+			added: await add({ picked: [alpha, beta] }),
+			trustDeclined: await add({ picked: [alpha], declineTrust: true }),
+			refused: await add({ picked: [alpha, gamma], refused: [gamma] }),
+			cancelled: await add({ picked: undefined }),
+			removed: await remove({ folders: [alpha, beta] }),
+			removeRefused: await remove({ folders: [alpha], refused: [alpha] }),
+		}, {
+			// The chat's primary folder counts
+			added: [{ surface: 'runningChat', action: 'add', outcome: 'added', folderCountAfter: 3 }],
+			trustDeclined: [{ surface: 'runningChat', action: 'add', outcome: 'trustDeclined', folderCountAfter: 1 }],
+			refused: [{ surface: 'runningChat', action: 'add', outcome: 'refused', folderCountAfter: 2 }],
+			cancelled: [{ surface: 'runningChat', action: 'add', outcome: 'cancelled', folderCountAfter: 1 }],
+			removed: [{ surface: 'runningChat', action: 'remove', outcome: 'removed', folderCountAfter: 2 }],
+			removeRefused: [{ surface: 'runningChat', action: 'remove', outcome: 'refused', folderCountAfter: 2 }],
+		});
 	});
 
 	test('does nothing when the user cancels the folder dialog', async () => {

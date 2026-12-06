@@ -22,6 +22,7 @@ import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../workbench/browser/labels.js';
@@ -30,6 +31,7 @@ import { IChatWidget, IChatWidgetService } from '../../../../workbench/contrib/c
 import { FileAttachmentWidget } from '../../../../workbench/contrib/chat/browser/attachments/chatAttachmentWidgets.js';
 import { IChatContextPickService } from '../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { logSessionFoldersChanged, SessionFoldersChangeAction, SessionFoldersChangeOutcome } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
 import { ChatInteractivity, effectiveChatInteractivity, IChat, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 
 interface ITarget {
@@ -58,6 +60,7 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@ILabelService private readonly labelService: ILabelService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService,
 	) {
 		super();
 		this._register(chatContextPickService.registerChatContextItem({
@@ -114,6 +117,7 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		});
 		const folders = picked?.filter(folder => folder.scheme === Schemas.file) ?? [];
 		if (!folders.length || !this._getTargetOfWidget(widget, chatResource)) {
+			this._logFoldersChanged(chatResource, 'add', 'cancelled');
 			return;
 		}
 		// The agent works in the folders: ask to trust them first, together, as starting a session in them does
@@ -124,20 +128,37 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 			pluralMessage: localize('chatFolders.trustMany', "The agent in this chat will read and change files in these folders."),
 		});
 		if (!trusted) {
+			this._logFoldersChanged(chatResource, 'add', 'trustDeclined');
 			return;
 		}
+		let added = false;
+		let refused = false;
 		for (const folder of folders) {
 			// The user may have switched chats, closed the widget, or the chat may have ended, while trusting or adding
 			const target = this._getTargetOfWidget(widget, chatResource);
 			if (!target) {
-				return;
+				break;
 			}
 			try {
 				await this.sessionsManagementService.addChatFolder(target.session, target.chat.resource, folder);
+				added = true;
 			} catch (error) {
+				refused = true;
 				this.notificationService.error(localize('chatFolders.addFailed', "Could not add the folder '{0}' to this chat: {1}", basename(folder), toErrorMessage(error)));
 			}
 		}
+		this._logFoldersChanged(chatResource, 'add', refused ? 'refused' : added ? 'added' : 'cancelled');
+	}
+
+	/** Logs a change the user made to the folders of a running chat, with the folders the chat works in now. */
+	private _logFoldersChanged(chatResource: URI, action: SessionFoldersChangeAction, outcome: SessionFoldersChangeOutcome): void {
+		const target = this.sessionsManagementService.getSessionForChatResource(chatResource);
+		logSessionFoldersChanged(this.telemetryService, {
+			surface: 'runningChat',
+			action,
+			outcome,
+			folderCountAfter: target?.chat.ownWorkingDirectories?.get()?.length ?? target?.session.workspace.get()?.folders.length ?? 0,
+		});
 	}
 
 	/**
@@ -317,8 +338,11 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 		try {
 			await this.sessionsManagementService.removeChatFolder(target.session, target.chat.resource, folder);
 		} catch (error) {
+			this._logFoldersChanged(chatResource, 'remove', 'refused');
 			this.notificationService.error(localize('chatFolders.removeFailed', "Could not remove the folder '{0}' from this chat: {1}", basename(folder), toErrorMessage(error)));
+			return;
 		}
+		this._logFoldersChanged(chatResource, 'remove', 'removed');
 	}
 }
 

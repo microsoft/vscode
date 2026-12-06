@@ -5,6 +5,7 @@
 
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { hash } from '../../../../base/common/hash.js';
+import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -15,6 +16,7 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService, TelemetryLevel } from '../../../../platform/telemetry/common/telemetry.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
 import { isChatRequestFileEntry, isImageVariableEntry } from '../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
@@ -30,8 +32,10 @@ import { ISessionsService } from '../../../../workbench/contrib/sessions/browser
 import { IFocusedSessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
 import { ISendRequestOptions, ISessionChangesetOperationInvokedEvent, ISessionsProvider } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { classifySessionWorkspaceTopology, getNonArchivedSessionListCount, getSessionsTelemetryProviderId, hashSessionIdForTelemetry } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
+import { classifySessionWorkspaceTopology, getNonArchivedSessionListCount, getSessionsTelemetryProviderId, getSessionWorkspaceKind, hashSessionIdForTelemetry, SessionWorkspaceKind } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
 import { ISessionsPartService } from '../../../../workbench/services/sessions/browser/sessionsPartService.js';
+import { IWorkbenchAssignmentService } from '../../../../workbench/services/assignment/common/assignmentService.js';
+import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionsWindowUsageService } from '../../../services/sessions/browser/sessionsWindowUsageService.js';
 import { getSessionsTelemetryCopilotSku } from './sessionsAccountTelemetry.js';
 import { ISessionLifecycleSummary, SessionDoneReason, SessionsLifecycleTracker } from './sessionsLifecycleTracker.js';
@@ -64,6 +68,40 @@ function readPullRequestChatDraft(metadata: Record<string, unknown> | undefined)
 		return readPullRequestChatMeta({ _meta: metadata })?.draft;
 	} catch {
 		return undefined;
+	}
+}
+
+/**
+ * Logs the experiment trigger of {@link SESSIONS_WORKSPACES_ENABLED_SETTING} in every arm as the Agents window starts, once
+ * its experiment assignments have loaded: its sessions list, New menu and New Session composer show workspaces only where
+ * the experiment, from those assignments, enables them. ExP attributes the trigger to an arm by the assignment context the
+ * event carries, which the window has only once they have loaded. Users who configured the setting themselves are not
+ * affected by the experiment, so it logs nothing for them.
+ */
+export class SessionWorkspacesExperimentTriggerContribution extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.sessionWorkspacesExperimentTrigger';
+
+	constructor(
+		@ITelemetryService telemetryService: ITelemetryService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IWorkbenchAssignmentService assignmentService: IWorkbenchAssignmentService,
+	) {
+		super();
+		const logTrigger = () => logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, SESSIONS_WORKSPACES_ENABLED_SETTING);
+		assignmentService.getCurrentExperiments().then(experiments => {
+			if (this._store.isDisposed) {
+				return;
+			}
+			if (experiments?.length) {
+				logTrigger();
+			} else {
+				// A window without cached assignments has them once they are fetched
+				this._register(Event.once(assignmentService.onDidRefetchAssignments)(logTrigger));
+			}
+		}, () => {
+			// Without assignments, no experiment applies
+		});
 	}
 }
 
@@ -775,7 +813,7 @@ export class SessionsTelemetryContribution extends Disposable implements IWorkbe
 		const folders = workspace?.folders ?? [];
 		const gitFolderCount = folders.filter(folder => folder.gitRepository !== undefined).length;
 		const { isMultiRoot, folderCount, nonGitFolderCount } = classifySessionWorkspaceTopology(folders.length, gitFolderCount);
-		return { isMultiRoot, folderCount, gitFolderCount, nonGitFolderCount };
+		return { isMultiRoot, folderCount, gitFolderCount, nonGitFolderCount, workspaceKind: getSessionWorkspaceKind(workspace) };
 	}
 
 	private _getWorkspaceFileCount(workspace: ISessionWorkspace | undefined): Promise<number> {
@@ -954,6 +992,7 @@ type WorkspaceTopologyFields = {
 	folderCount: number;
 	gitFolderCount: number;
 	nonGitFolderCount: number;
+	workspaceKind: SessionWorkspaceKind;
 };
 
 type ChangesFields = {
@@ -1015,6 +1054,7 @@ type SessionRequestSentEvent = {
 	folderCount: number;
 	gitFolderCount: number;
 	nonGitFolderCount: number;
+	workspaceKind: SessionWorkspaceKind;
 	queryLength: number;
 	totalAttachementCount: number;
 	fileAttachmentCount: number;
@@ -1089,6 +1129,7 @@ type SessionRequestSentClassification = {
 	folderCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of workspace folders in the session (browser-projected metadata).' };
 	gitFolderCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of workspace folders backed by a git repository (browser-projected metadata).' };
 	nonGitFolderCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of workspace folders not backed by a git repository (browser-projected metadata).' };
+	workspaceKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What the session works in: none (no folder, a quick chat), folder (one folder), folders (several folders without a workspace file), or workspaceFile (a .code-workspace file).' };
 	queryLength: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of characters in the user query. Length only, no content.' };
 	totalAttachementCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of attached context entries included with the request.' };
 	fileAttachmentCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of file attachments included with the request.' };
@@ -1704,6 +1745,7 @@ type SessionSummaryClassification = {
 	folderCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of workspace folders the session had, as last observed in this client (browser-projected metadata).' };
 	gitFolderCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of workspace folders backed by a git repository, as last observed in this client.' };
 	nonGitFolderCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of workspace folders not backed by a git repository, as last observed in this client.' };
+	workspaceKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What the session worked in, as last observed in this client: none (no folder, a quick chat), folder (one folder), folders (several folders without a workspace file), workspaceFile (a .code-workspace file), or unknown for a session tracked before this field existed.' };
 	doneReason: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Why the session is considered done: archived/deleted locally in this client, or archivedRemotely/deletedRemotely meaning the user finished the session in another client.' };
 	firstRequestSentInThisClient: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the very first user request the tracker observed for this session was sent from this client.' };
 	hasWorktreeCreatedTask: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether at least one task with runOptions.runOn = "worktreeCreated" was declared for the session at the time the first user request was sent from this client.' };
