@@ -466,6 +466,27 @@ suite('Editor Contrib - Line Operations', () => {
 					assert.deepStrictEqual(editor.getSelection(), new Selection(1, 31, 1, 31));
 				});
 		});
+
+		test('should keep the other cursors in place when a cursor joins lines', function () {
+			withTestCodeEditor(
+				[
+					'hello',
+					'there',
+					'world',
+					'again',
+					'more'
+				], {}, (editor) => {
+					const model = editor.getModel()!;
+					const deleteAllLeftAction = new DeleteAllLeftAction();
+
+					editor.setSelections([new Selection(2, 1, 2, 1), new Selection(4, 3, 4, 3)]);
+					executeAction(deleteAllLeftAction, editor);
+					assert.deepStrictEqual([model.getLinesContent(), editor.getSelections()], [
+						['hellothere', 'world', 'ain', 'more'],
+						[new Selection(1, 6, 1, 6), new Selection(3, 1, 3, 1)]
+					]);
+				});
+		});
 	});
 
 	suite('JoinLinesAction', () => {
@@ -1535,6 +1556,29 @@ suite('Editor Contrib - Line Operations', () => {
 				assert.deepStrictEqual(editor.getSelections(), [
 					new Selection(1, 3, 1, 3),
 					new Selection(2, 4, 2, 4)
+				]);
+			});
+		});
+
+		test('should keep the other cursors in place when a cursor joins lines', () => {
+			withTestCodeEditor([
+				'hello',
+				'there',
+				'world',
+				'again'
+			], {}, (editor) => {
+				const model = editor.getModel()!;
+				const action = new DeleteAllRightAction();
+
+				editor.setSelections([
+					new Selection(1, 6, 1, 6),
+					new Selection(2, 3, 2, 3),
+					new Selection(3, 3, 3, 3),
+				]);
+				executeAction(action, editor);
+				assert.deepStrictEqual([model.getLinesContent(), editor.getSelections()], [
+					['helloth', 'wo', 'again'],
+					[new Selection(1, 6, 1, 6), new Selection(1, 8, 1, 8), new Selection(2, 3, 2, 3)]
 				]);
 			});
 		});
