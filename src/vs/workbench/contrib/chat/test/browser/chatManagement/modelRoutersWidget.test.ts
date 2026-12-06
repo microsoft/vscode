@@ -28,6 +28,7 @@ import { INotificationService } from '../../../../../../platform/notification/co
 import { ITextFileService } from '../../../../../services/textfile/common/textfiles.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { ModelRouterFormChangedContext } from '../../../browser/chatManagement/modelRouterForm.js';
+import { isModelRouterListed } from '../../../browser/chatManagement/modelRoutersViewModel.js';
 import { ModelRoutersWidget } from '../../../browser/chatManagement/modelRoutersWidget.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -435,6 +436,20 @@ suite('ModelRoutersWidget', () => {
 				{ kind: 'form' },
 			],
 		});
+	});
+
+	test('a router is listed for its file only when this window\'s own agent has it', () => {
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		// A router this window registered with another agent host is read from the same file.
+		const elsewhere = model('model-router:registered', 'Daily Driver', { targetChatSessionType: 'remote-agent-host-copilot', detailsResource: file, modelRouterRoutes: [] });
+		const listed = (...rows: ILanguageModelChatMetadata[]) => isModelRouterListed({ getLanguageModelIds: () => rows.map(row => row.id), lookupLanguageModel: id => rows.find(row => row.id === id) }, file);
+		assert.deepStrictEqual({
+			own: listed(models.get('daily')!),
+			ownAndElsewhere: listed(elsewhere, models.get('daily')!),
+			onlyElsewhere: listed(elsewhere),
+			anotherFile: listed(models.get('broken')!),
+			notARouter: listed(model('claude-opus', 'Opus', { detailsResource: file })),
+		}, { own: true, ownAndElsewhere: true, onlyElsewhere: false, anotherFile: false, notARouter: false });
 	});
 
 	test('a router opened with text for a route has it at the end of that route\'s wording, as a change that is not saved', async () => {

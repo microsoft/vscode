@@ -19,10 +19,9 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { SessionType } from '../../common/chatSessionsService.js';
 import { MANAGE_CHAT_COMMAND_ID, MODEL_ROUTERS_EDITOR_ID } from '../../common/constants.js';
 import { ILanguageModelsService } from '../../common/languageModels.js';
-import { IAgentHostModelRouterStatusService } from '../agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { ModelRoutersEditor } from './modelRoutersEditor.js';
 import { ADD_DECISION_TO_MODEL_ROUTE_COMMAND_ID, EDIT_DECISION_MODEL_ROUTER_COMMAND_ID, hasModelRoutersEditor, IModelRouterDecisionTarget } from './modelRoutersEditorInput.js';
-import { ModelRoutersViewModel } from './modelRoutersViewModel.js';
+import { isModelRouterListed, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
 /** The router a decision's button is for, as it is now: buttons stay in a chat after a router or a setting changes. */
 interface IDecisionRouter {
@@ -35,7 +34,8 @@ interface IDecisionRouter {
 /** Finds the router among the models of the chat the decision was made in. The user is told when there is nothing to open. */
 function findDecisionRouter(accessor: ServicesAccessor, target: IModelRouterDecisionTarget): IDecisionRouter | undefined {
 	const notificationService = accessor.get(INotificationService);
-	const metadata = accessor.get(ILanguageModelsService).lookupLanguageModel(target.model);
+	const languageModelsService = accessor.get(ILanguageModelsService);
+	const metadata = languageModelsService.lookupLanguageModel(target.model);
 	if (!metadata?.modelRouterRoutes) {
 		notificationService.info(localize('modelRouterDecision.noRouter', "This model router is no longer available."));
 		return undefined;
@@ -45,10 +45,11 @@ function findDecisionRouter(accessor: ServicesAccessor, target: IModelRouterDeci
 		return undefined;
 	}
 	const file = URI.revive(metadata.detailsResource);
-	// The editor lists the routers of this window's own agent, and those are the ones this window registers with another host.
+	// The editor lists the routers of this window's own agent. A router this window registered with another host is
+	// read from a file here, which the editor only lists when this window's own agent has the router too.
 	const inEditor = accessor.get(IConfigurationService).getValue(ModelRouterEnabledSettingId) === true
 		&& hasModelRoutersEditor()
-		&& (metadata.targetChatSessionType === SessionType.AgentHostCopilot || accessor.get(IAgentHostModelRouterStatusService).hasFile(file));
+		&& isModelRouterListed(languageModelsService, file);
 	return { name: metadata.name, file, inEditor };
 }
 
