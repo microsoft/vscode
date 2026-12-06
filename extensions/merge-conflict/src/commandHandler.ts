@@ -231,7 +231,7 @@ export default class CommandHandler implements vscode.Disposable {
 
 		// If launched with known context, take the conflict from that
 		if (args[0] === 'known-conflict') {
-			conflict = args[1];
+			conflict = await this.findKnownConflict(editor, args[1]);
 		}
 		else {
 			// Attempt to find a conflict that matches the current cursor position
@@ -291,6 +291,21 @@ export default class CommandHandler implements vscode.Disposable {
 			});
 		}
 		vscode.workspace.applyEdit(edit);
+	}
+
+	/**
+	 * Returns the conflict of a CodeLens as it is in the document now. The CodeLens keeps the ranges
+	 * from when it was computed, which are wrong after an edit above the conflict, for example
+	 * accepting the conflict before it, until the CodeLenses are updated.
+	 */
+	private async findKnownConflict(editor: vscode.TextEditor, known: interfaces.IDocumentMergeConflict): Promise<interfaces.IDocumentMergeConflict | null> {
+		if (editor.document.getText(known.range) === known.text) {
+			return known;
+		}
+
+		const distance = (conflict: interfaces.IDocumentMergeConflict) => Math.abs(conflict.range.start.line - known.range.start.line);
+		const conflicts = (await this.tracker.getConflicts(editor.document)).filter(conflict => conflict.text === known.text);
+		return conflicts.sort((a, b) => distance(a) - distance(b))[0] ?? null;
 	}
 
 	private async findConflictContainingSelection(editor: vscode.TextEditor, conflicts?: interfaces.IDocumentMergeConflict[]): Promise<interfaces.IDocumentMergeConflict | null> {
