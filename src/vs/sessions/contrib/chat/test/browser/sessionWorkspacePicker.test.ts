@@ -1276,8 +1276,8 @@ suite('WorkspacePicker - session folders', () => {
 		await picker.dispatchFolder(app, 'local-agent-host');
 		picker.addSessionFolders([lib]);
 		pillsAtEvents.length = 0;
-		// As the composer re-selects its draft's folder when the draft's configuration changes
-		picker.setSelectedWorkspace(app, { fireEvent: false, origin: WorkspaceSelectionOrigin.SessionSync, sessionFolders: [app] });
+		// As the composer re-selects its draft's folder when the draft's configuration changes, such as its Dev Container mode
+		picker.setSelectedWorkspace(app, { fireEvent: false, origin: WorkspaceSelectionOrigin.SessionSync, sessionFolders: [app], preferDevContainer: true });
 		assert.deepStrictEqual({ events: pillsAtEvents.length > 0, pillsAtEvents, pills: attachments.map(attachment => attachment.name), folders: picker.sessionFolderUris?.map(folder => folder.path) }, {
 			events: true,
 			pillsAtEvents: pillsAtEvents.map(() => ['lib']),

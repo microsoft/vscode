@@ -1629,13 +1629,20 @@ export class WorkspacePicker extends Disposable {
 	 * @param options.sessionFolders The folders of the session the folder is selected for, the folder first.
 	 */
 	setSelectedWorkspace(folderUri: URI, options?: { fireEvent?: boolean; providerId?: string; persist?: boolean; preferDevContainer?: boolean; origin?: WorkspaceSelectionOrigin; sessionWorkspaceUri?: URI; sessionFolders?: readonly URI[] }): void {
-		this._selectedDevContainerFolderUri = options?.preferDevContainer ? folderUri : undefined;
+		const devContainerFolderUri = options?.preferDevContainer ? folderUri : undefined;
 		const origin = options?.origin ?? WorkspaceSelectionOrigin.Programmatic;
 		const preserveOrigin = (origin === WorkspaceSelectionOrigin.RestoredDraft || origin === WorkspaceSelectionOrigin.SessionSync)
 			&& this._isSelectedFolder(folderUri);
 		// A session that syncs its folder before it has the workspace and folders it was requested in keeps the picked ones
 		const keepsSession = preserveOrigin && origin === WorkspaceSelectionOrigin.SessionSync;
 		const sessionWorkspaceUri = options?.sessionWorkspaceUri ?? (keepsSession ? this._selectedSessionWorkspaceUri : undefined);
+		const extUri = this.uriIdentityService.extUri;
+		// A session that syncs the selection it has already, such as once its configuration arrives, makes no new selection
+		if (keepsSession && this._selectedResolved && (!options?.providerId || options.providerId === this._selectedResolved.providerId)
+			&& extUri.isEqual(sessionWorkspaceUri, this._selectedSessionWorkspaceUri) && extUri.isEqual(devContainerFolderUri, this._selectedDevContainerFolderUri)) {
+			return;
+		}
+		this._selectedDevContainerFolderUri = devContainerFolderUri;
 		const addedSessionFolders = keepsSession
 			? this._addedSessionFolders
 			: this._getAddedSessionFolders(folderUri, sessionWorkspaceUri, options?.sessionFolders);
