@@ -7,11 +7,13 @@ import assert from 'assert';
 import { getWindow, isHTMLSpanElement } from '../../../../../base/browser/dom.js';
 import { Color, RGBA } from '../../../../../base/common/color.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { isWindows } from '../../../../../base/common/platform.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { Extensions as ThemeServiceExtensions, IThemingRegistry } from '../../../../../platform/theme/common/themeService.js';
+import { ITunnelService } from '../../../../../platform/tunnel/common/tunnel.js';
 import { generateColorThemeCSS } from '../../../../services/themes/browser/colorThemeCss.js';
 import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
@@ -39,6 +41,7 @@ suite('Debug - ANSI Handling', () => {
 		session = createTestSession(model);
 
 		const instantiationService: TestInstantiationService = <TestInstantiationService>workbenchInstantiationService(undefined, disposables);
+		instantiationService.stub(ITunnelService, { canTunnel: () => false });
 		linkDetector = instantiationService.createInstance(LinkDetector);
 		registerColors();
 	});
@@ -1006,6 +1009,57 @@ suite('Debug - ANSI Handling', () => {
 		assert(child.textContent === sequence);
 	}
 
+	test('issue #334194: link whose parts have different styles is a single link', () => {
+		const hoverBehavior = { type: DebugLinkHoverBehavior.None, store: new DisposableStore() };
+		// Vite prints the port of the server URL in bold
+		const root = handleANSIOutput('  Local:   \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m done', linkDetector, session.root, [], hoverBehavior);
+		hoverBehavior.store.dispose();
+
+		assert.strictEqual(root.textContent, '  Local:   http://localhost:5173/ done');
+		const links = root.querySelectorAll('a');
+		assert.strictEqual(links.length, 1);
+		assert.strictEqual(links[0].textContent, 'http://localhost:5173/');
+		assert.deepStrictEqual([...links[0].children].map(child => [child.textContent, child.className]), [
+			['http://localhost:', 'code-foreground-colored'],
+			['5173', 'code-foreground-colored code-bold'],
+			['/', 'code-foreground-colored'],
+		]);
+	});
+
+	test('link in a single styled part is unchanged', () => {
+		const hoverBehavior = { type: DebugLinkHoverBehavior.None, store: new DisposableStore() };
+		const root = handleANSIOutput('see \x1b[1mhttp://localhost:5173/\x1b[22m and \x1b[1mhttp://example.com\x1b[22m', linkDetector, session.root, [], hoverBehavior);
+		hoverBehavior.store.dispose();
+
+		assert.strictEqual(root.textContent, 'see http://localhost:5173/ and http://example.com');
+		assert.deepStrictEqual([...root.querySelectorAll('a')].map(link => [link.textContent, link.parentElement?.className]), [
+			['http://localhost:5173/', 'code-bold'],
+			['http://example.com', 'code-bold'],
+		]);
+	});
+
+	test('highlights inside a link whose parts have different styles', () => {
+		const hoverBehavior = { type: DebugLinkHoverBehavior.None, store: new DisposableStore() };
+		const text = 'http://localhost:\x1b[1m5173\x1b[22m/';
+		// Highlight 'host:51'
+		const root = handleANSIOutput(text, linkDetector, session.root, [{ start: 12, end: 19 }], hoverBehavior);
+		hoverBehavior.store.dispose();
+
+		const link = root.querySelector('a')!;
+		assert.strictEqual(link.textContent, 'http://localhost:5173/');
+		assert.deepStrictEqual([...link.querySelectorAll('.highlight')].map(highlight => highlight.textContent), ['host:', '51']);
+	});
+
+	test('path at the end of a line is not joined with the next line', () => {
+		const hoverBehavior = { type: DebugLinkHoverBehavior.None, store: new DisposableStore() };
+		const path = isWindows ? 'C:/foo/bar.js' : '/Users/foo/bar.js';
+		const root = handleANSIOutput(`\x1b[1m${path}\x1b[0m\nplain output`, linkDetector, session.root, [], hoverBehavior);
+		hoverBehavior.store.dispose();
+
+		assert.strictEqual(root.textContent, `${path}\nplain output`);
+		assert.deepStrictEqual([...root.querySelectorAll('a')].map(link => link.textContent), [path]);
+	});
+
 	test('Invalid codes treated as regular text', () => {
 
 		// Individual components of ANSI code start are printed
@@ -1086,6 +1140,17 @@ suite('Debug - ANSI Handling', () => {
 		]);
 
 		hoverBehavior.store.dispose();
+	});
+
+	test('link whose parts have different styles stays a single link on a truncated line', () => {
+		const hoverBehavior = { type: DebugLinkHoverBehavior.None, store: new DisposableStore() };
+		const root = handleANSIOutput('\x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m abcdef\nnext', linkDetector, session.root, [], hoverBehavior, 25);
+		hoverBehavior.store.dispose();
+
+		assert.strictEqual(root.textContent, 'http://localhost:5173/ ab\u2026\nnext');
+		const links = root.querySelectorAll('a');
+		assert.strictEqual(links.length, 1);
+		assert.strictEqual(links[0].textContent, 'http://localhost:5173/');
 	});
 
 	test('calcANSI8bitColor', () => {
