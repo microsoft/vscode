@@ -390,6 +390,7 @@ export class NotebookKernelService extends Disposable implements INotebookKernel
 			if (idx >= 0) {
 				providers.splice(idx, 1);
 				this._kernelSourceActionProviders.set(viewType, providers);
+				this._onDidChangeSourceActions.fire({ viewType: viewType });
 			}
 
 			eventEmitterDisposable?.dispose();

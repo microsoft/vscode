@@ -179,6 +179,14 @@ suite('NotebookKernelService', () => {
 			assert.strictEqual(event2.newKernel, dotnetKernel.id);
 		}
 	});
+
+	test('fires onDidChangeSourceActions when a kernel source action provider is removed', function () {
+		const viewTypes: string[] = [];
+		disposables.add(kernelService.onDidChangeSourceActions(e => viewTypes.push(e.viewType)));
+		const registration = kernelService.registerKernelSourceActionProvider('test', { viewType: 'test', provideKernelSourceActions: async () => [] });
+		registration.dispose();
+		assert.deepStrictEqual(viewTypes, ['test', 'test']);
+	});
 });
 
 class TestNotebookKernel implements INotebookKernel {
