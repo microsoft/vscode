@@ -570,16 +570,30 @@ function trivia4and5(targetPath: string, pattern: string, matchPathEnds: boolean
 	return parsedPattern;
 }
 
-function toLiteral(pattern: string, options: IGlobOptionsInternal): ParsedStringPattern {
+function canonicalizeIgnoreCaseCode(code: number): number {
+	if (code < 128) {
+		return isLowerAsciiLetter(code) ? code - 32 : code;
+	}
+
+	const upper = String.fromCharCode(code).toUpperCase();
+	if (upper.length !== 1) {
+		return code;
+	}
+
+	const upperCode = upper.charCodeAt(0);
+	return upperCode < 128 ? code : upperCode;
+}
+
+function toLiteral(pattern: string, options: IGlobOptions): ParsedStringPattern {
 	const target = pattern.endsWith(GLOB_SPLIT) ? pattern.slice(0, -1) : pattern;
-	if (!target.includes(GLOB_SPLIT)) {
+	const ignoreCase = !!options.ignoreCase;
+	if (!ignoreCase && !target.includes(GLOB_SPLIT)) {
 		return function (path: string) {
-			return typeof path === 'string' && options.equals(path, target) ? pattern : null;
+			return typeof path === 'string' && path === target ? pattern : null;
 		};
 	}
 
 	const targetLength = target.length;
-	const ignoreCase = !!options.ignoreCase;
 	return function (path: string) {
 		if (typeof path !== 'string' || path.length !== targetLength) {
 			return null;
@@ -596,16 +610,8 @@ function toLiteral(pattern: string, options: IGlobOptionsInternal): ParsedString
 				continue;
 			}
 
-			if (ignoreCase) {
-				if (targetCode < 128 && pathCode < 128) {
-					const a = isLowerAsciiLetter(targetCode) ? targetCode - 32 : targetCode;
-					const b = isLowerAsciiLetter(pathCode) ? pathCode - 32 : pathCode;
-					if (a === b) {
-						continue;
-					}
-				} else if (equalsIgnoreCase(target[i], path[i])) {
-					continue;
-				}
+			if (ignoreCase && (targetCode < 128) === (pathCode < 128) && canonicalizeIgnoreCaseCode(targetCode) === canonicalizeIgnoreCaseCode(pathCode)) {
+				continue;
 			}
 
 			return null;

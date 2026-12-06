@@ -1247,6 +1247,15 @@ suite('Glob', () => {
 			ignoreCaseAscii: glob.match('/Users/UserX/File (1).GO', '/users/userx/file (1).go', { ignoreCase: true }),
 			caseSensitiveAscii: glob.match('/Users/UserX/File (1).GO', '/users/userx/file (1).go', { ignoreCase: false }),
 			ignoreCaseUnicode: glob.match('/Users/CAFÉ/File.go', '\\users\\café\\file.go', { ignoreCase: true }),
+			ignoreCaseSigma: glob.match('/Σ/file.go', '/ς/file.go', { ignoreCase: true }),
+			ignoreCaseSigmaBackslash: glob.match('/Σ/file.go', '\\ς\\file.go', { ignoreCase: true }),
+			ignoreCaseKelvin: glob.match('/\u212A/file.go', '/k/file.go', { ignoreCase: true }),
+			ignoreCaseLongS: glob.match('/\u017F/file.go', '/s/file.go', { ignoreCase: true }),
+			noSepIgnoreCaseAscii: glob.match('file (1).GO', 'FILE (1).go', { ignoreCase: true }),
+			noSepIgnoreCaseSigma: glob.match('Σ.go', 'ς.go', { ignoreCase: true }),
+			noSepIgnoreCaseKelvin: glob.match('\u212A.go', 'k.go', { ignoreCase: true }),
+			noSepIgnoreCaseLongS: glob.match('\u017F.go', 's.go', { ignoreCase: true }),
+			noSepCaseSensitiveSigma: glob.match('Σ.go', 'ς.go', { ignoreCase: false }),
 			longLiteralSelf: glob.match(longLiteral, longLiteral),
 			longLiteralOther: glob.match(longLiteral, '/users/userx/some/file.go'),
 		}, {
@@ -1262,6 +1271,15 @@ suite('Glob', () => {
 			ignoreCaseAscii: true,
 			caseSensitiveAscii: false,
 			ignoreCaseUnicode: true,
+			ignoreCaseSigma: true,
+			ignoreCaseSigmaBackslash: true,
+			ignoreCaseKelvin: false,
+			ignoreCaseLongS: false,
+			noSepIgnoreCaseAscii: true,
+			noSepIgnoreCaseSigma: true,
+			noSepIgnoreCaseKelvin: false,
+			noSepIgnoreCaseLongS: false,
+			noSepCaseSensitiveSigma: false,
 			longLiteralSelf: true,
 			longLiteralOther: false,
 		});
@@ -1276,8 +1294,8 @@ suite('Glob', () => {
 		const expandedWildcard = 'a/'.repeat(1800) + '*.go';
 		const parsedExpanded = glob.parse(expandedWildcard);
 
-		// Brace expansion pushing compiled regex over limit
-		const longBraces = '{' + Array.from({ length: 1000 }, (_, i) => `pkg${i}/file`).join(',') + '}';
+		// Brace expansion under MAX_REGEX_LENGTH (7,091 chars) pushing compiled regex over limit (>8,192 chars)
+		const longBraces = '{' + Array.from({ length: 600 }, (_, i) => `pkg${i}/file`).join(',') + '}';
 		const parsedBraces = glob.parse(longBraces);
 
 		// Relative pattern with oversized wildcard
@@ -1294,6 +1312,7 @@ suite('Glob', () => {
 			longMatches: parsedLong('a/'.repeat(5000) + 'main.go'),
 			expandedEmpty: glob.isEmptyPattern(parsedExpanded),
 			expandedMatches: parsedExpanded('a/'.repeat(1800) + 'main.go'),
+			bracesInputUnderLimit: longBraces.length <= 8192,
 			bracesEmpty: glob.isEmptyPattern(parsedBraces),
 			bracesMatches: parsedBraces('pkg0/file'),
 			relativeEmpty: glob.isEmptyPattern(parsedRelative),
@@ -1305,6 +1324,7 @@ suite('Glob', () => {
 			longMatches: false,
 			expandedEmpty: true,
 			expandedMatches: false,
+			bracesInputUnderLimit: true,
 			bracesEmpty: true,
 			bracesMatches: false,
 			relativeEmpty: true,
