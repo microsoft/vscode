@@ -32,6 +32,7 @@ import { IMarker } from '../../markers/common/markers.js';
 export const CodeDataTransfers = {
 	EDITORS: 'CodeEditors',
 	FILES: 'CodeFiles',
+	TREE_PREFIX: 'application/vnd.code.tree.',
 	SYMBOLS: 'application/vnd.code.symbols',
 	MARKERS: 'application/vnd.code.diagnostics',
 	NOTEBOOK_CELL_OUTPUT: 'notebook-cell-output',
