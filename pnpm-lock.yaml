@@ -174,6 +174,7 @@ overrides:
   '@vscode/web-editors@0.0.2-104>@vscode/hubrpc': 0.0.2-54
   '@vscode/web-editors@0.0.2-41>@vscode/hubrpc': 0.0.2-15
   '@azure/msal-node-extensions@5.3.2>keytar': file:extensions/microsoft-authentication/packageMocks/keytar
+  pdfjs-dist>@napi-rs/canvas: '-'
 
 packageExtensionsChecksum: sha256-hEMMTAFgGzw4mGnzRRe054b9j0b0pAas190lwXAci5s=
 
@@ -186,9 +187,6 @@ importers:
 
   .:
     dependencies:
-      '@anthropic-ai/sdk':
-        specifier: ^0.82.0
-        version: 0.82.0(zod@4.4.3)
       '@devcontainers/cli':
         specifier: 0.88.0
         version: 0.88.0
@@ -202,8 +200,8 @@ importers:
         specifier: ^3.2.13
         version: 3.2.13(tslib@2.8.1)
       '@microsoft/copilot-sdk':
-        specifier: 2.0.2-unstable.45286541461.g05667ac
-        version: 2.0.2-unstable.45286541461.g05667ac
+        specifier: 2.0.7-preview.2
+        version: 2.0.7-preview.2
       '@microsoft/dev-tunnels-connections':
         specifier: ^1.3.61
         version: 1.3.61(@microsoft/dev-tunnels-ssh-tcp@3.12.22)(@microsoft/dev-tunnels-ssh@3.12.22)
@@ -222,12 +220,9 @@ importers:
       '@parcel/watcher':
         specifier: ^2.5.6
         version: 2.5.6
-      '@types/semver':
-        specifier: ^7.5.8
-        version: 7.5.8
       '@vscode/codicons':
-        specifier: ^0.0.46-51
-        version: 0.0.46-51
+        specifier: ^0.0.46-54
+        version: 0.0.46-54
       '@vscode/copilot-api':
         specifier: ^0.5.2
         version: 0.5.2
@@ -349,11 +344,11 @@ importers:
         specifier: 0.9.0
         version: 0.9.0
       native-keymap:
-        specifier: ^3.3.5
-        version: 3.3.9
+        specifier: ^3.5.0
+        version: 3.5.0
       node-pty:
-        specifier: ^1.2.0-beta.18
-        version: 1.2.0-beta.18
+        specifier: ^1.2.0-beta.19
+        version: 1.2.0-beta.19
       open:
         specifier: ^10.1.2
         version: 10.1.2
@@ -379,8 +374,8 @@ importers:
         specifier: ^3.1.0
         version: 3.1.0
       vscode-textmate:
-        specifier: ^9.3.2
-        version: 9.3.2
+        specifier: ^9.4.1
+        version: 9.4.1
       ws:
         specifier: ^8.19.0
         version: 8.21.0
@@ -397,12 +392,15 @@ importers:
       '@anthropic-ai/claude-agent-sdk':
         specifier: 0.3.304
         version: 0.3.304(@anthropic-ai/sdk@0.82.0(zod@4.4.3))(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(zod@4.4.3)
+      '@anthropic-ai/sdk':
+        specifier: ^0.82.0
+        version: 0.82.0(zod@4.4.3)
       '@modelcontextprotocol/sdk':
         specifier: ^1.29.0
         version: 1.29.0(zod@4.4.3)
       '@openai/codex':
-        specifier: 0.163.0
-        version: 0.163.0
+        specifier: 0.170.0
+        version: 0.170.0
       '@playwright/cli':
         specifier: ^0.1.22
         version: 0.1.22
@@ -430,6 +428,9 @@ importers:
       '@types/node':
         specifier: 24.x
         version: 24.12.4
+      '@types/semver':
+        specifier: ^7.5.8
+        version: 7.5.8
       '@types/sinon':
         specifier: ^10.0.2
         version: 10.0.2
@@ -637,9 +638,6 @@ importers:
       typescript:
         specifier: npm:@typescript/typescript6@^6.0.2
         version: '@typescript/typescript6@6.0.2'
-      util:
-        specifier: ^0.12.4
-        version: 0.12.5
       vinyl-fs:
         specifier: ^3.0.3
         version: 3.0.3
@@ -760,9 +758,6 @@ importers:
       '@github/blackbird-external-ingest-utils':
         specifier: ^0.3.0
         version: 0.3.0
-      '@github/copilot':
-        specifier: ^1.0.73
-        version: 1.0.73
       '@google/genai':
         specifier: 1.30.0
         version: 1.30.0(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))
@@ -1076,9 +1071,6 @@ importers:
       vscode-languageserver-textdocument:
         specifier: ^1.0.12
         version: 1.0.12
-      vscode-languageserver-types:
-        specifier: ^3.17.5
-        version: 3.17.5
       yaml:
         specifier: ^2.8.0
         version: 2.8.3
@@ -1121,18 +1113,12 @@ importers:
       openai:
         specifier: ^6.7.0
         version: 6.7.0(ws@8.21.0)(zod@4.4.3)
-      undici:
-        specifier: ^7.24.1
-        version: 7.29.1
       vscode-languageserver-protocol:
         specifier: ^3.17.5
         version: 3.17.5
       vscode-languageserver-textdocument:
         specifier: ^1.0.12
         version: 1.0.12
-      vscode-languageserver-types:
-        specifier: ^3.17.5
-        version: 3.17.5
       web-tree-sitter:
         specifier: ^0.23.0
         version: 0.23.2
@@ -1459,9 +1445,6 @@ importers:
       '@types/vscode-notebook-renderer':
         specifier: ^1.72.0
         version: 1.72.4
-      mocha:
-        specifier: ^10.8.2
-        version: 10.8.2
       sinon:
         specifier: ^12.0.1
         version: 12.0.1
@@ -1519,8 +1502,8 @@ importers:
         specifier: ^0.9.8
         version: 0.9.8(tslib@2.8.1)
       '@vscode/markdown-editor':
-        specifier: 0.0.2-184
-        version: 0.0.2-184
+        specifier: 0.0.2-189
+        version: 0.0.2-189
       '@vscode/observables':
         specifier: ^0.1.1-0
         version: 0.1.1-0
@@ -1628,6 +1611,9 @@ importers:
       '@vscode/markdown-it-katex':
         specifier: ^1.1.2
         version: 1.1.2
+      katex:
+        specifier: ^0.16.4
+        version: 0.16.21
     devDependencies:
       '@types/markdown-it':
         specifier: ^0.0.0
@@ -1712,9 +1698,6 @@ importers:
       '@vscode/extension-telemetry':
         specifier: ^0.9.8
         version: 0.9.8(tslib@2.8.1)
-      keytar:
-        specifier: file:./packageMocks/keytar
-        version: file:extensions/microsoft-authentication/packageMocks/keytar
       vscode-tas-client:
         specifier: ^0.1.84
         version: 0.1.84
@@ -1749,9 +1732,6 @@ importers:
       jsdom:
         specifier: ^28.1.0
         version: 28.1.0
-      mocha:
-        specifier: ^10.8.2
-        version: 10.8.2
 
   extensions/npm:
     dependencies:
@@ -1802,6 +1782,19 @@ importers:
         specifier: ^12.0.1
         version: 12.0.1
 
+  extensions/pdf-preview:
+    dependencies:
+      pdfjs-dist:
+        specifier: 6.4.299
+        version: 6.4.299
+    devDependencies:
+      '@types/node':
+        specifier: 24.x
+        version: 24.12.4
+      '@types/vscode-webview':
+        specifier: ^1.57.0
+        version: 1.57.0
+
   extensions/php-language-features:
     dependencies:
       which:
@@ -1844,9 +1837,6 @@ importers:
       '@types/node':
         specifier: 24.x
         version: 24.12.4
-      '@types/vscode-webview':
-        specifier: ^1.57.0
-        version: 1.57.0
       '@vscode/codicons':
         specifier: ^0.0.36
         version: 0.0.36
@@ -2045,9 +2035,6 @@ importers:
       npm-run-all2:
         specifier: ^8.0.4
         version: 8.0.4
-      playwright-core:
-        specifier: 1.61.0-alpha-2026-06-04
-        version: 1.61.0-alpha-2026-06-04
 
   test/componentFixtures/playwright:
     devDependencies:
@@ -2057,9 +2044,6 @@ importers:
       '@types/node':
         specifier: 24.x
         version: 24.12.4
-      typescript:
-        specifier: ^5.8.0
-        version: 5.9.3
 
   test/integration/browser:
     devDependencies:
@@ -3630,62 +3614,6 @@ packages:
   '@github/blackbird-external-ingest-utils@0.3.0':
     resolution: {integrity: sha512-cEpp6NEZtslanQsx937aHYAfVJ3lQyHSsqpQxc6EuUyRXG+8DGzGOdZwZK/6ZxpZjVYEMkZ4vQ8RkxnvGkWg8g==}
 
-  '@github/copilot-darwin-arm64@1.0.73':
-    resolution: {integrity: sha512-5jv7t2sw35/zI0cPze38hG6239NT5/q/Emjx6gLibYkolDqMDJjpm17Ps7tc8oafUEOiMQMb+ar7+qi6rSiGJA==}
-    cpu: [arm64]
-    os: [darwin]
-    hasBin: true
-
-  '@github/copilot-darwin-x64@1.0.73':
-    resolution: {integrity: sha512-l794k6Ahb11AG2FQT/P4TEWxWblzM1h8aQQCzG8jBWp8dfwjhyYjJ+d+0CWQzM3Fc1ddNUZRjKXCUsfvFjiZhQ==}
-    cpu: [x64]
-    os: [darwin]
-    hasBin: true
-
-  '@github/copilot-linux-arm64@1.0.73':
-    resolution: {integrity: sha512-Zu0W5nupJjNeem0brqU/pG+VY0IWr6EWr/FsC90g5SEDiaM4VhVNVWcz8t0E3DQCSYetV6IBaNMtjs/3uIIiDQ==}
-    cpu: [arm64]
-    os: [linux]
-    libc: [glibc]
-    hasBin: true
-
-  '@github/copilot-linux-x64@1.0.73':
-    resolution: {integrity: sha512-k33XIr6/PVp+K+5F/zv3No4PPaNImvHz73mcbIw63oxh5iiacXjgr0WqbBIS5s/rkhOWjNPIkbof/TTPZ7mQjA==}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
-    hasBin: true
-
-  '@github/copilot-linuxmusl-arm64@1.0.73':
-    resolution: {integrity: sha512-HJWzhfD3oaiIgfRAHkNWzp17fELtshqM9HVN5n+lFEmSO2EETCEh0P1lhJc4m+FYfXSJnL0raAqVuyaNMuPoPw==}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-    hasBin: true
-
-  '@github/copilot-linuxmusl-x64@1.0.73':
-    resolution: {integrity: sha512-/BpOXSb16wHEu8I1SaKiLszQ4Kvu4+Z4uCn7W0bv4xI4fPZwTEG0u3zgaI2W9Ao3+aBl0XRpPmpWzE9ziYEq+w==}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
-    hasBin: true
-
-  '@github/copilot-win32-arm64@1.0.73':
-    resolution: {integrity: sha512-DbPeXiYzQjpOy9oboaBvuCzjRwfcL987c3bG09cK1crdCDrKfkTJ7NXpcp1KWRPIRFO1FQm1qToNE89J+L3uvg==}
-    cpu: [arm64]
-    os: [win32]
-    hasBin: true
-
-  '@github/copilot-win32-x64@1.0.73':
-    resolution: {integrity: sha512-8D3E1l5i+N5Eq8HIOQpx+Zbcb3MXdFxszksM2gqq175Z1S7Zna67oY4GoR3psxlbIpSyHKiLEBWYiaps6ayHWw==}
-    cpu: [x64]
-    os: [win32]
-    hasBin: true
-
-  '@github/copilot@1.0.73':
-    resolution: {integrity: sha512-8I2Ejg2CX/PQA3c2H8W1zuqhniCeR1q1/bD8CrV53/ZLw8GF7DAV0xQpwa8ELYvFgjXb6AADojafCKwdbVef+A==}
-    hasBin: true
-
   '@google/genai@1.30.0':
     resolution: {integrity: sha512-3MRcgczBFbUat1wIlZoLJ0vCCfXgm7Qxjh59cZi2X08RgWLtm9hKOspzp7TOg1TV2e26/MLxR2GR5yD5GmBV2w==}
     engines: {node: '>=20.0.0'}
@@ -4049,52 +3977,52 @@ packages:
   '@microsoft/applicationinsights-web-snippet@1.0.1':
     resolution: {integrity: sha512-2IHAOaLauc8qaAitvWS+U931T+ze+7MNWrDHY47IENP5y2UA0vqJDu67kWZDdpCN1fFC77sfgfB+HV7SrKshnQ==}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.2-unstable.45286541461.g05667ac':
-    resolution: {integrity: sha512-v9GwENsVMN6LVvtW6H2FVygOz7tSpKC4XGlUU2TFkey6msTynRsFSViPUmC7vpWqoXHrfuj812jyvQaLqlVW/w==}
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.7-preview.2':
+    resolution: {integrity: sha512-d1DMkfhR6BFpHP6R/pg3e8FWtuoZOX+5R2xKxbTfEypdS6pkwDhaJ3YLylkfHRUtETwgtNxrwhUJ3aoMHGkp9Q==}
     cpu: [arm64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.2-unstable.45286541461.g05667ac':
-    resolution: {integrity: sha512-uKMadJIfU69HXCtvjQT2ioYpTdTQ1dAiLI6bChXB9S+seyQz9PWrRFz5RYmWmaGnYlesBjG614v95YRQH6mCtw==}
+  '@microsoft/copilot-sdk-darwin-x64@2.0.7-preview.2':
+    resolution: {integrity: sha512-iYUNUenJ2/DjBaDTePy6nSlucX6MObMmgTtQwA9qKKEHTFT8/JDHO5YReNaVKAzpJfa7jbbxSGhfclyr5ONYAA==}
     cpu: [x64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.2-unstable.45286541461.g05667ac':
-    resolution: {integrity: sha512-iIUcWh9oKUFPg1tze7w0WWj5dJRhOLogvDHXfVcO7son+brXJWsXPcPt6znqgiHf4rdgPez5zu/FdOVii2Pm1w==}
+  '@microsoft/copilot-sdk-linux-arm64@2.0.7-preview.2':
+    resolution: {integrity: sha512-LDUwRp2BAExj4UYNBTtLMTM6MNlM7gDr1P+JJu2i/Nduoxm3HfddR4O9bA/5KepccTgx6T62ENFMZT1wcmpw5Q==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.2-unstable.45286541461.g05667ac':
-    resolution: {integrity: sha512-/AHn012mv+c5AgehuwwHU3sbjl5H0eCaSIXNAvbo2YY2Q5bdldFF1XbEf/JdJuFAWnEFBX40U7mPUHZP4khl2w==}
+  '@microsoft/copilot-sdk-linux-x64@2.0.7-preview.2':
+    resolution: {integrity: sha512-xJqOhL0xFYXucqh+ZKf/SkirHkDKM7nzHgrkQWbi/4D56ocDiZif1yjLG6RiqkvpfEXyil3So4uFVYLosJxUiQ==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.2-unstable.45286541461.g05667ac':
-    resolution: {integrity: sha512-9BW8ICPEmw0RWNzCYSX0EVf/CGLdgFpXkVOjZ98UReqb7PYvAvIwho7TtPn3K4uXrd3k8el7MjaiEWz6/7oy7A==}
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.7-preview.2':
+    resolution: {integrity: sha512-HTh2wwtNJWFFxjO57899v/y5Hclxhh7pvlQNOqZHKsFSTdcubCoTW7Qkx6SayC9gXWIiKLe3JZcfKCf+E4Qjbg==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.2-unstable.45286541461.g05667ac':
-    resolution: {integrity: sha512-kfKBVXHwXHkPnHpRAdfnVIsyrrc8E1wL9uoT12Pcer3e67Rc3Ueu7S2fvfQi8NGqu9MrW+IyUh9Nng5fkT4Dxg==}
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.7-preview.2':
+    resolution: {integrity: sha512-Kd+ezO7iFh50fiNbLGC9Iqj5di2k7srMj5s7OcCrrg+YnWasyVQsBSEOmJ2RW4BehBWeWyjqCtIH1/WUgSOAXA==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.2-unstable.45286541461.g05667ac':
-    resolution: {integrity: sha512-8OlQ4c88SwyxKVZ1Qu9LlN2hCevHGaDMmMAJ4qYmEopCAqp2cr/ZW0UpgIF0FglxmVO4k1aa9xvq0BDXueqDOw==}
+  '@microsoft/copilot-sdk-win32-arm64@2.0.7-preview.2':
+    resolution: {integrity: sha512-MdfWmmM109KH+dmwYwnDGMxSbjUgHcECUIHal2+JT3Ujrswdsyb+fOPpztYGzD1YegZHjgjfJVBunKUzL/RxNA==}
     cpu: [arm64]
     os: [win32]
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.2-unstable.45286541461.g05667ac':
-    resolution: {integrity: sha512-5zsScrn8fd0M8ewJouNC4+EfBUnxhvlXJSza8b7zXW5BJGUUfHbmWkMkvkIXjkMOD7IPvEpyLU48UNQjJY7PsQ==}
+  '@microsoft/copilot-sdk-win32-x64@2.0.7-preview.2':
+    resolution: {integrity: sha512-39GG7ZxU++ia5tkDgp+vzVqkPfSmiItCpPzsEX6EK+pxKMWMUFwebl5iNoHm51ImMNwepLPBHsAvWe12PV7sZQ==}
     cpu: [x64]
     os: [win32]
 
-  '@microsoft/copilot-sdk@2.0.2-unstable.45286541461.g05667ac':
-    resolution: {integrity: sha512-VFiMmF/UsXGy00c0rXji3xj45/5jAmVEBBp/ct/081zNR4Yyu9NUjQHxRKK/JEc6L47Q/UCi2enfiQS3UtomCQ==}
+  '@microsoft/copilot-sdk@2.0.7-preview.2':
+    resolution: {integrity: sha512-BU4vdt9EoaRFyY/nKuiur6/+oemF+YowkMuvF4/++T576GhAlwBgg2UCxBDXXlMTMgdl7BJWqKnoHSxaNRiqsg==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   '@microsoft/dev-tunnels-connections@1.3.61':
@@ -4341,43 +4269,43 @@ packages:
   '@octokit/types@9.3.2':
     resolution: {integrity: sha512-D4iHGTdAnEEVsB8fl95m1hiz7D5YiRdQ9b/OEb3BYRVwbLsGHcRVPz+u+BgRLNk0Q0/4iZCBqDN96j2XNxfXrA==}
 
-  '@openai/codex@0.163.0':
-    resolution: {integrity: sha512-HNd7vR9oTK6M2ikxFnvNDCdYUgAsyo9VVnd5KnEd2ON0GYI++7MiX9XNPUkhtdgGKFPsWS+CEppQ1UU63uVhUw==}
+  '@openai/codex@0.170.0':
+    resolution: {integrity: sha512-dwoughgqjiik++CFaNkjQ5y6pJO6LUzu5P1z8Hy4LUeJ+aIYcX/QO1P5rOQnHmBG4agOM7Y+hc4LtVo/a4GFiw==}
     engines: {node: '>=16'}
     hasBin: true
 
-  '@openai/codex@0.163.0-darwin-arm64':
-    resolution: {integrity: sha512-i7Dzk2a5aGmuGM9aNZgaUVTojZ/4bc5lRfosz++Y7X2BGhDkz+cySgbD+NYS1pOxfm0VEbLi9PZ3pAulI4kchw==}
+  '@openai/codex@0.170.0-darwin-arm64':
+    resolution: {integrity: sha512-sQyOGJabAUTEWCKe1O6GNsE7NKnHCHSjzLrazfYUgw8OFsFDeAQGVEwzvpXTK1yW1hJiLLAMRzC/W2Vu7m9DwQ==}
     engines: {node: '>=16'}
     cpu: [arm64]
     os: [darwin]
 
-  '@openai/codex@0.163.0-darwin-x64':
-    resolution: {integrity: sha512-Ioj7h+B1ME9ZU1PH1ATfvFV5DiototEpFFaSSbg3kfDifB9djhl5fcJ++g5mpcL/+uVbcnReei+RiSXEx8o+kw==}
+  '@openai/codex@0.170.0-darwin-x64':
+    resolution: {integrity: sha512-lniwntVB9YaCQNNaTgpLxVvABkrnZDCO/UZf3z7POwH71ikkVNi7NxBrfl6aSIS9b3UBJKxjPlAm3qeIxINJVg==}
     engines: {node: '>=16'}
     cpu: [x64]
     os: [darwin]
 
-  '@openai/codex@0.163.0-linux-arm64':
-    resolution: {integrity: sha512-IH2/R+4OarjGvsAf1ll3fdyLwrPgYLl3uzp6u9CyD9sj2Lw+ViDSe3QBZVHdcHJs0eIiZFg6Wprcuy4CRZaUGw==}
+  '@openai/codex@0.170.0-linux-arm64':
+    resolution: {integrity: sha512-mJLm5eia/GcukCrRfVEnYVD5dOXGE7cmpd9dJ/ixkSiKifzDAPaGq83ZEmwVhk3PxbdTPUSLRpnXZQKbNS5HoA==}
     engines: {node: '>=16'}
     cpu: [arm64]
     os: [linux]
 
-  '@openai/codex@0.163.0-linux-x64':
-    resolution: {integrity: sha512-uwRaOsrYogLQhcxAM/GoeWrw0QIWEMRo7c9gM8sKAviVkZQHlu9kRLJ5PkufbV+ABGjyZgIwiFdJ0LCJ0N6e8w==}
+  '@openai/codex@0.170.0-linux-x64':
+    resolution: {integrity: sha512-6cCZJaZL17tiTAvhd1Pirt8vsV1dP8CfG94+IHygUO4m24oYLQrIInJJLyKzcMv/uUonbu1dF2JmcXhA/s5bsg==}
     engines: {node: '>=16'}
     cpu: [x64]
     os: [linux]
 
-  '@openai/codex@0.163.0-win32-arm64':
-    resolution: {integrity: sha512-QnLn3gR2dExcdTThE/HAo5BrUq0/C8zDGQ0UZL3hNzfqt9ZklT6jGTyt8JhDyNZX4uSB4HhcJtbcOWucZGC0VQ==}
+  '@openai/codex@0.170.0-win32-arm64':
+    resolution: {integrity: sha512-VSfDt/Y/RYqeT+9gCwmIO1kEj7bF7RYQdhanhMWQqWpZBdPLrF19z2z8JbL+Gt/amE7A1d/Rt2g/p44DLrDhFg==}
     engines: {node: '>=16'}
     cpu: [arm64]
     os: [win32]
 
-  '@openai/codex@0.163.0-win32-x64':
-    resolution: {integrity: sha512-QQGQ/q9dCJ5C5jqhgFrwycpWG3szIyFNThMiKl6hYtu6N/eM3Qd7StesgnCFAfzVED8IkE3N3oH71szzcludqw==}
+  '@openai/codex@0.170.0-win32-x64':
+    resolution: {integrity: sha512-eNlCGvSTKMegqo1R0PPfAf0jOQp8OGfWH8WX2UyTtRN6E/YOecJnz4n1X9lIb02O8Zda/Lv6/WST7+8mufTVSw==}
     engines: {node: '>=16'}
     cpu: [x64]
     os: [win32]
@@ -5616,8 +5544,8 @@ packages:
   '@vscode/codicons@0.0.46-36':
     resolution: {integrity: sha512-K030Z2AGo4P1gIZfT8X6dNyjficRhA3mDbBfuTObHY4M8+QdyIocc7c2nLfLhZC629oUVVPflJery0CjSfrrUw==}
 
-  '@vscode/codicons@0.0.46-51':
-    resolution: {integrity: sha512-TqjsO8e2miThsSriFpEulLriv8cFJui9ZFP6kGD/Hagx7LgEw8YkU5Cspqd+Om1WfXz/aJMWGfXkNq3VRQXgoQ==}
+  '@vscode/codicons@0.0.46-54':
+    resolution: {integrity: sha512-TscdbBK+qTBVd2e3VWm5rlnlm0zG4PR8UpCeMaxBln62mgxYe7bkw8xn1neJPxzKw589qKBeHb8E/PCG9ul3BA==}
 
   '@vscode/component-explorer-cli@0.2.1-163':
     resolution: {integrity: sha512-tfyMKIcLBNAFtGIeIO7dbkTtPbBdPmJIVx8+7q4qgcKUK5CW4XFgbgTbJdl9JOCSEYP8NvqSdx2PtqX0+y33EQ==}
@@ -5695,8 +5623,8 @@ packages:
   '@vscode/l10n@0.0.18':
     resolution: {integrity: sha512-KYSIHVmslkaCDyw013pphY+d7x1qV8IZupYfeIfzNA+nsaWHbn5uPuQRvdRFsa9zFzGeudPuoGoZ1Op4jrJXIQ==}
 
-  '@vscode/markdown-editor@0.0.2-184':
-    resolution: {integrity: sha512-MCoEVhbmi/p6cueeUqoZtYfjAY0xjwIzuThYRQglCLz5JWLvFdb9NWcpDl0bGQROIw4nTZSW8D6uaVQfkpgEoQ==}
+  '@vscode/markdown-editor@0.0.2-189':
+    resolution: {integrity: sha512-AuPGzYJD/KXtev7I7vUKFXldPJSESBpuczH5pCNqGqBjk1lGIf4GWFtvrhwkDGSl+pXv6n6Pt9GS5aVIGh/dvw==}
 
   '@vscode/markdown-it-katex@1.1.1':
     resolution: {integrity: sha512-3KTlbsRBPJQLE2YmLL7K6nunTlU+W9T5+FjfNdWuIUKgxSS6HWLQHaO3L4MkJi7z7MpIPpY+g4N+cWNBPE/MSA==}
@@ -9647,8 +9575,8 @@ packages:
   native-is-elevated@0.9.0:
     resolution: {integrity: sha512-DTPZixwPTtWHU9g46hXMyK6eW77e8L69uZNkB/cjY00BF8NCXQ5cyJEDim91WmxHruJoIQzLdZBb4TEjrI+PQw==}
 
-  native-keymap@3.3.9:
-    resolution: {integrity: sha512-d/ydQ5x+GM5W0dyAjFPwexhtc9CDH1g/xWZESS5CXk16ThyFzSBLvlBJq1+FyzUIFf/F2g1MaHdOpa6G9150YQ==}
+  native-keymap@3.5.0:
+    resolution: {integrity: sha512-exekizmRwj2a0Gr+9/8OjnXQjGPo6yXwkFkIo5SWpw7JQmECfa+sXTWKA21UW7LmQ3OByvJlmr+cHlsHCPkmZw==}
 
   ncp@2.0.0:
     resolution: {integrity: sha512-zIdGUrPRFTUELUvr3Gmc7KZ2Sw/h1PiVM0Af/oHB6zgnV1ikqSfRk+TOufi79aHYCW3NiOXmr1BP5nWbzojLaA==}
@@ -9731,8 +9659,8 @@ packages:
   node-html-parser@6.1.13:
     resolution: {integrity: sha512-qIsTMOY4C/dAa5Q5vsobRpOOvPfC4pB61UVW2uSwZNUp0QU/jCekTal1vMmbO0DgdHeLUJpv/ARmDqErVxA3Sg==}
 
-  node-pty@1.2.0-beta.18:
-    resolution: {integrity: sha512-3Rej3788OnasAwoSmTZhlCeUraJ9CQldtL5b571b9+3Nv47+PaxA5VPIGOOs+16OYQePTrC1Lrs8a9/df5WPRg==}
+  node-pty@1.2.0-beta.19:
+    resolution: {integrity: sha512-0+5A9oLX4GYEaPTNAxhVKe8AF4yCnJWdR7V5l4LO9crYafPtJyU73pLDxNxpYvXVuT+4JxxRXZmq4fPTI6630A==}
 
   node-releases@2.0.55:
     resolution: {integrity: sha512-mIrE/Cw9y+9Au6dS5vDKDhQza9YvG6w+ZrS6X+ZzA7yFW/soAeaups4Qzn1bL6g5FVy8WtP79+0j82oPIbqRjQ==}
@@ -10093,6 +10021,10 @@ packages:
 
   pause-stream@0.0.11:
     resolution: {integrity: sha512-e3FBlXLmN/D1S+zHzanP4E/4Z60oFAa3O051qt1pxa7DEJWKAyil6upYVXCWadEnuoqa4Pkc9oUx9zsxYeRv8A==}
+
+  pdfjs-dist@6.4.299:
+    resolution: {integrity: sha512-AVl138zALtfaAPvADulE0PZThbYzCBS79nL4pOSL/6Sm/4AH5A21BD9VHt97OlCuzJuCpmeZtAtkinisF4Vb1g==}
+    engines: {node: '>=22.13.0 || >=24'}
 
   peek-stream@1.1.3:
     resolution: {integrity: sha512-FhJ+YbOSBb9/rIl2ZeE/QHEsWn7PqNYt8ARAY3kIgNGOk13g9FGyIY6JIl/xB/3TFRVoTv5as0l11weORrTekA==}
@@ -11472,11 +11404,6 @@ packages:
     engines: {node: '>=14.17'}
     hasBin: true
 
-  typescript@5.9.3:
-    resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
-    engines: {node: '>=14.17'}
-    hasBin: true
-
   typescript@6.0.0-dev.20260113:
     resolution: {integrity: sha512-frXm5LJtstQlM511cGZLCalQjX5YUdUhvNSQAEcI4EuHoflAaqvCa2KIzPKNbyH3KmFPjA3EOs9FphTSKNc4CQ==}
     engines: {node: '>=14.17'}
@@ -11872,8 +11799,8 @@ packages:
     resolution: {integrity: sha512-oygEhcZEd4qjC46LdfN8s8I/U8EU2hNL1J8ZKKHAe3o+Wrm2YwLHk6d9HXkIWO48UQbwByM4Ns635SqctO8eTA==}
     engines: {vscode: ^1.85.0}
 
-  vscode-textmate@9.3.2:
-    resolution: {integrity: sha512-n2uGbUcrjhUEBH16uGA0TvUfhWwliFZ1e3+pTjrkim1Mt7ydB41lV08aUvsi70OlzDWp6X7Bx3w/x3fAXIsN0Q==}
+  vscode-textmate@9.4.1:
+    resolution: {integrity: sha512-E783VjU3LhOf9CPCZno+lL/zLtLJzFCBaCXobHiOW1Z6PdWeW0RQy3StXtuEUWyklSbXj2e623EOe7utDmQGOg==}
 
   vscode-uri@3.0.2:
     resolution: {integrity: sha512-jkjy6pjU1fxUvI51P+gCsxg1u2n8LSt0W6KrCNQceaziKzff74GoWmjVG46KieVzybO1sttPQmYfrwSHey7GUA==}
@@ -14195,43 +14122,6 @@ snapshots:
 
   '@github/blackbird-external-ingest-utils@0.3.0': {}
 
-  '@github/copilot-darwin-arm64@1.0.73':
-    optional: true
-
-  '@github/copilot-darwin-x64@1.0.73':
-    optional: true
-
-  '@github/copilot-linux-arm64@1.0.73':
-    optional: true
-
-  '@github/copilot-linux-x64@1.0.73':
-    optional: true
-
-  '@github/copilot-linuxmusl-arm64@1.0.73':
-    optional: true
-
-  '@github/copilot-linuxmusl-x64@1.0.73':
-    optional: true
-
-  '@github/copilot-win32-arm64@1.0.73':
-    optional: true
-
-  '@github/copilot-win32-x64@1.0.73':
-    optional: true
-
-  '@github/copilot@1.0.73':
-    dependencies:
-      detect-libc: 2.1.2
-    optionalDependencies:
-      '@github/copilot-darwin-arm64': 1.0.73
-      '@github/copilot-darwin-x64': 1.0.73
-      '@github/copilot-linux-arm64': 1.0.73
-      '@github/copilot-linux-x64': 1.0.73
-      '@github/copilot-linuxmusl-arm64': 1.0.73
-      '@github/copilot-linuxmusl-x64': 1.0.73
-      '@github/copilot-win32-arm64': 1.0.73
-      '@github/copilot-win32-x64': 1.0.73
-
   '@google/genai@1.30.0(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))':
     dependencies:
       google-auth-library: 10.9.1
@@ -14668,45 +14558,45 @@ snapshots:
 
   '@microsoft/applicationinsights-web-snippet@1.0.1': {}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.2-unstable.45286541461.g05667ac':
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.7-preview.2':
     optional: true
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.2-unstable.45286541461.g05667ac':
+  '@microsoft/copilot-sdk-darwin-x64@2.0.7-preview.2':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.2-unstable.45286541461.g05667ac':
+  '@microsoft/copilot-sdk-linux-arm64@2.0.7-preview.2':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.2-unstable.45286541461.g05667ac':
+  '@microsoft/copilot-sdk-linux-x64@2.0.7-preview.2':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.2-unstable.45286541461.g05667ac':
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.7-preview.2':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.2-unstable.45286541461.g05667ac':
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.7-preview.2':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.2-unstable.45286541461.g05667ac':
+  '@microsoft/copilot-sdk-win32-arm64@2.0.7-preview.2':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.2-unstable.45286541461.g05667ac':
+  '@microsoft/copilot-sdk-win32-x64@2.0.7-preview.2':
     optional: true
 
-  '@microsoft/copilot-sdk@2.0.2-unstable.45286541461.g05667ac':
+  '@microsoft/copilot-sdk@2.0.7-preview.2':
     dependencies:
       koffi: 3.2.1
       lossless-json: 4.3.3
       vscode-jsonrpc: 10.0.0
       zod: 4.6.7
     optionalDependencies:
-      '@microsoft/copilot-sdk-darwin-arm64': 2.0.2-unstable.45286541461.g05667ac
-      '@microsoft/copilot-sdk-darwin-x64': 2.0.2-unstable.45286541461.g05667ac
-      '@microsoft/copilot-sdk-linux-arm64': 2.0.2-unstable.45286541461.g05667ac
-      '@microsoft/copilot-sdk-linux-x64': 2.0.2-unstable.45286541461.g05667ac
-      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.2-unstable.45286541461.g05667ac
-      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.2-unstable.45286541461.g05667ac
-      '@microsoft/copilot-sdk-win32-arm64': 2.0.2-unstable.45286541461.g05667ac
-      '@microsoft/copilot-sdk-win32-x64': 2.0.2-unstable.45286541461.g05667ac
+      '@microsoft/copilot-sdk-darwin-arm64': 2.0.7-preview.2
+      '@microsoft/copilot-sdk-darwin-x64': 2.0.7-preview.2
+      '@microsoft/copilot-sdk-linux-arm64': 2.0.7-preview.2
+      '@microsoft/copilot-sdk-linux-x64': 2.0.7-preview.2
+      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.7-preview.2
+      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.7-preview.2
+      '@microsoft/copilot-sdk-win32-arm64': 2.0.7-preview.2
+      '@microsoft/copilot-sdk-win32-x64': 2.0.7-preview.2
 
   '@microsoft/dev-tunnels-connections@1.3.61(@microsoft/dev-tunnels-ssh-tcp@3.12.22)(@microsoft/dev-tunnels-ssh@3.12.22)':
     dependencies:
@@ -15008,31 +14898,31 @@ snapshots:
     dependencies:
       '@octokit/openapi-types': 18.1.1
 
-  '@openai/codex@0.163.0':
+  '@openai/codex@0.170.0':
     optionalDependencies:
-      '@openai/codex-darwin-arm64': '@openai/codex@0.163.0-darwin-arm64'
-      '@openai/codex-darwin-x64': '@openai/codex@0.163.0-darwin-x64'
-      '@openai/codex-linux-arm64': '@openai/codex@0.163.0-linux-arm64'
-      '@openai/codex-linux-x64': '@openai/codex@0.163.0-linux-x64'
-      '@openai/codex-win32-arm64': '@openai/codex@0.163.0-win32-arm64'
-      '@openai/codex-win32-x64': '@openai/codex@0.163.0-win32-x64'
+      '@openai/codex-darwin-arm64': '@openai/codex@0.170.0-darwin-arm64'
+      '@openai/codex-darwin-x64': '@openai/codex@0.170.0-darwin-x64'
+      '@openai/codex-linux-arm64': '@openai/codex@0.170.0-linux-arm64'
+      '@openai/codex-linux-x64': '@openai/codex@0.170.0-linux-x64'
+      '@openai/codex-win32-arm64': '@openai/codex@0.170.0-win32-arm64'
+      '@openai/codex-win32-x64': '@openai/codex@0.170.0-win32-x64'
 
-  '@openai/codex@0.163.0-darwin-arm64':
+  '@openai/codex@0.170.0-darwin-arm64':
     optional: true
 
-  '@openai/codex@0.163.0-darwin-x64':
+  '@openai/codex@0.170.0-darwin-x64':
     optional: true
 
-  '@openai/codex@0.163.0-linux-arm64':
+  '@openai/codex@0.170.0-linux-arm64':
     optional: true
 
-  '@openai/codex@0.163.0-linux-x64':
+  '@openai/codex@0.170.0-linux-x64':
     optional: true
 
-  '@openai/codex@0.163.0-win32-arm64':
+  '@openai/codex@0.170.0-win32-arm64':
     optional: true
 
-  '@openai/codex@0.163.0-win32-x64':
+  '@openai/codex@0.170.0-win32-x64':
     optional: true
 
   '@opentelemetry/api-logs@0.211.0':
@@ -16150,7 +16040,7 @@ snapshots:
 
   '@vscode/codicons@0.0.46-36': {}
 
-  '@vscode/codicons@0.0.46-51': {}
+  '@vscode/codicons@0.0.46-54': {}
 
   '@vscode/component-explorer-cli@0.2.1-163(playwright@1.61.1)(typanion@3.14.0)':
     dependencies:
@@ -16309,7 +16199,7 @@ snapshots:
 
   '@vscode/l10n@0.0.18': {}
 
-  '@vscode/markdown-editor@0.0.2-184':
+  '@vscode/markdown-editor@0.0.2-189':
     dependencies:
       '@vscode/codicons': 0.0.46-36
       '@vscode/diff': 0.0.2-0
@@ -20926,7 +20816,7 @@ snapshots:
 
   native-is-elevated@0.9.0: {}
 
-  native-keymap@3.3.9: {}
+  native-keymap@3.5.0: {}
 
   ncp@2.0.0: {}
 
@@ -20987,7 +20877,7 @@ snapshots:
       css-select: 5.1.0
       he: 1.2.0
 
-  node-pty@1.2.0-beta.18:
+  node-pty@1.2.0-beta.19:
     dependencies:
       node-addon-api: 7.1.1
 
@@ -21375,6 +21265,8 @@ snapshots:
   pause-stream@0.0.11:
     dependencies:
       through: 2.3.8
+
+  pdfjs-dist@6.4.299: {}
 
   peek-stream@1.1.3:
     dependencies:
@@ -22910,8 +22802,6 @@ snapshots:
 
   typescript@5.5.4: {}
 
-  typescript@5.9.3: {}
-
   typescript@6.0.0-dev.20260113: {}
 
   typescript@6.0.3: {}
@@ -23384,7 +23274,7 @@ snapshots:
     dependencies:
       tas-client: 0.4.6
 
-  vscode-textmate@9.3.2: {}
+  vscode-textmate@9.4.1: {}
 
   vscode-uri@3.0.2: {}
 

@@ -32,7 +32,7 @@ import { Mutable } from '../../../../base/common/types.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IObservable, observableFromEvent } from '../../../../base/common/observable.js';
 import { IDefaultAccountService } from '../../../../platform/defaultAccount/common/defaultAccount.js';
-import { IDefaultAccount, IEntitlementsData, IQuotaSnapshotData } from '../../../../base/common/defaultAccount.js';
+import { asGitHubAccount, IDefaultAccount, IEntitlementsData, IQuotaSnapshotData, MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID } from '../../../../base/common/defaultAccount.js';
 import { isInternalAccount } from '../../../../platform/assignment/common/assignment.js';
 
 export namespace ChatEntitlementContextKeys {
@@ -1481,14 +1481,16 @@ export class ChatEntitlementRequests extends Disposable {
 		return Boolean(parsedResult?.subscribed);
 	}
 
+	/**
+	 * Returns the sessions of the default account's GitHub account. A Microsoft default account gets only those, also when
+	 * there are none; a GitHub default account without its session, or no account, gets every session of the default provider.
+	 */
 	private async getSessions(): Promise<AuthenticationSession[]> {
 		const defaultAccount = await this.defaultAccountService.getDefaultAccount();
-		if (defaultAccount) {
-			const sessions = await this.authenticationService.getSessions(defaultAccount.authenticationProvider.id);
-			const accountSessions = sessions.filter(s => s.id === defaultAccount.sessionId);
-			if (accountSessions.length) {
-				return accountSessions;
-			}
+		const account = asGitHubAccount(defaultAccount);
+		const accountSessions = account ? (await this.authenticationService.getSessions(account.authenticationProvider.id)).filter(s => s.id === account.sessionId) : [];
+		if (accountSessions.length || defaultAccount?.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID) {
+			return accountSessions;
 		}
 		return [...(await this.authenticationService.getSessions(this.defaultAccountService.getDefaultAccountAuthenticationProvider().id))];
 	}

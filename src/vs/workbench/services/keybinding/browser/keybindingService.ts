@@ -566,7 +566,15 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 	}
 
 	public resolveKeyboardEvent(keyboardEvent: IKeyboardEvent): ResolvedKeybinding {
-		this.keyboardLayoutService.validateCurrentKeyboardMapping(keyboardEvent);
+		if (this.keyboardLayoutService.validateCurrentKeyboardMapping(keyboardEvent)) {
+			// The key press shows that another layout is active: resolve it with that layout's mapper,
+			// unless the onDidChangeKeyboardLayout listener already took it
+			const keyboardMapper = this.keyboardLayoutService.getKeyboardMapper();
+			if (keyboardMapper !== this._keyboardMapper) {
+				this._keyboardMapper = keyboardMapper;
+				this.updateResolver();
+			}
+		}
 		return this._keyboardMapper.resolveKeyboardEvent(keyboardEvent);
 	}
 

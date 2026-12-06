@@ -26,11 +26,12 @@ import { parseChangesetUri, parseFolderChangesetOwnerUri } from '../common/chang
 import { createPullRequestDetailsResult, readPullRequestConversationMeta, readPullRequestOperationMeta, readPullRequestValidationMeta, type IPullRequestContext, type IPullRequestCreateOptions, type IPullRequestDetails } from '../common/meta/agentPullRequestOperationMeta.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../common/state/protocol/channels-changeset/commands.js';
+import type { AuthRequiredErrorData } from '../common/state/protocol/common/errors.js';
 import { AHP_AUTH_REQUIRED, AHP_SESSION_NOT_FOUND, JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import { readFolderGitHubState, readSessionGitState, type ChangesetOperationFollowUp, type ISessionFileDiff, type ISessionWithDefaultChat } from '../common/state/sessionState.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
 import { IAgentHostAuthenticationService } from './agentHostAuthenticationService.js';
-import { isSessionChatInFolder, resolveChangesetOwnerScope, resolveGitHubStateFolder } from './agentHostBranchChangesetScope.js';
+import { getDiffBaseBranch, isFolderOnlyScope, isSessionChatInFolder, readSessionFolderScopeGitState, resolveChangesetOwnerScope, resolveGitHubStateFolder } from './agentHostBranchChangesetScope.js';
 import { IAgentHostGitHubEndpointService } from './agentHostGitHubEndpointService.js';
 import { IAgentHostGitHubService } from './agentHostGitHubService.js';
 import { parseGitHubOwnerRepoFromUrl } from './agentHostGitService.js';
@@ -40,7 +41,7 @@ import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateM
 import { AgentHostUtilityModelUnavailableError, AgentHostUtilityModelUnavailableReason, IAgentHostUtilityModelService, type IAgentHostUtilityModelContext } from './agentHostUtilityModelService.js';
 import { getAgentMergeConfiguration, isAgentMergeEnabled } from './agentMergeConfiguration.js';
 import { IAgentBranchNameGenerator } from './shared/agentBranchNameGenerator.js';
-import { type ICopilotUtilityChatMessage } from './shared/copilotApiService.js';
+import { type ICopilotUtilityChatMessage } from './shared/copilotUtilityModelService.js';
 
 /**
  * Soft upper bound, in characters, for the conversation context fed to the
@@ -61,7 +62,6 @@ type AutopilotOutcome = ({ readonly kind: 'enabled' } & IPullRequestAutopilotRes
 type RepositoryMergeSettings = Pick<IPullRequestDetails, 'autoMergeAllowed' | 'mergeMethods'>;
 
 export interface PullRequestCreatedEvent {
-	readonly credentialSource?: IAgentHostCredentialSource;
 	readonly sessionKey: string;
 	/** The changeset owner the pull request was created from; resolves the folder that owns it. */
 	readonly ownerUri: string;
@@ -83,8 +83,7 @@ export type PullRequestCreatedHandler = (event: PullRequestCreatedEvent) => Prom
  * Operation availability is recomputed by
  * `AgentHostChangesetOperationService.updateOperations`.
  *
- * The flow mirrors the Copilot CLI extension's `createPullRequest` helper
- * (`extensions/copilot/src/extension/chatSessions/vscode-node/copilotCLIChatSessionsContribution.ts`):
+ * The flow:
  *
  * 1. Resolve session → working directory + current/base branch from
  *    {@link ISessionGitState}.
@@ -108,6 +107,8 @@ export class AgentHostPullRequestOperationHandler implements IChangesetOperation
 	public static readonly OPERATION_CREATE_PR_AUTO_REBASE = AgentHostCreatePullRequestOperationId.CreateAutoRebase;
 	public static readonly OPERATION_CREATE_PR_AGENT_MERGE = AgentHostCreatePullRequestOperationId.CreateAgentMerge;
 	public static readonly OPERATION_CREATE_DRAFT_PR_AGENT_MERGE = AgentHostCreatePullRequestOperationId.CreateDraftAgentMerge;
+
+	readonly changesGitState = true;
 
 	constructor(
 		private readonly _draft: boolean,
@@ -274,7 +275,14 @@ export class AgentHostPullRequestOperationHandler implements IChangesetOperation
 		const workingDirectory = URI.parse(workingDirectoryStr);
 		// The session's saved Git state describes the session folder only.
 		const storedGitState = gitHubFolder.isSessionFolder ? readSessionGitState(sessionState._meta) : undefined;
-		const recordedBaseBranch = await this._resolveBaseBranch(scope.sourceUri);
+		// A folder of the session on its own uses its own base branch, the one its Branch Changes compare against, not that of the
+		// conversation's folder.
+		let recordedBaseBranch: string | undefined;
+		if (isFolderOnlyScope(this._stateManager, scope)) {
+			recordedBaseBranch = getDiffBaseBranch(readSessionFolderScopeGitState(this._stateManager, scope));
+		} else {
+			recordedBaseBranch = await this._resolveBaseBranch(scope.sourceUri);
+		}
 		const baseBranch = recordedBaseBranch ? await this._gitService.resolveBaseBranch(workingDirectory, recordedBaseBranch) : undefined;
 
 		const currentGitState = await this._gitService.getSessionGitState(workingDirectory, recordedBaseBranch);
@@ -328,7 +336,7 @@ export class AgentHostPullRequestOperationHandler implements IChangesetOperation
 			throw new ProtocolError(
 				AHP_AUTH_REQUIRED,
 				localize('agentHost.changeset.pr.authRequired', "Sign in to GitHub with repository access to create a pull request."),
-				[repoResource],
+				{ resources: [repoResource] } satisfies AuthRequiredErrorData,
 			);
 		}
 		this._throwIfCancelled(token);
@@ -604,7 +612,6 @@ export class AgentHostPullRequestOperationHandler implements IChangesetOperation
 	/** Records the pull request and applies the chosen automation, returning the outcome of Autopilot when it was chosen. */
 	private async _completePullRequestOperation(sessionUri: string, ownerUri: string, conversationChat: string | undefined, pullRequest: PullRequestSummary, branchName: string, options: PullRequestCreationConfiguration, source?: IAgentHostCredentialSource): Promise<AutopilotOutcome | undefined> {
 		const artifactId = await this._onPullRequestCreated({
-			credentialSource: source,
 			sessionKey: sessionUri,
 			ownerUri,
 			...(conversationChat ? { conversationChat } : {}),
@@ -780,6 +787,8 @@ export class AgentHostPullRequestOperationHandler implements IChangesetOperation
 		switch (reason) {
 			case AgentHostUtilityModelUnavailableReason.CopilotSignInRequired:
 				return localize('agentHost.changeset.pr.generationAuthRequired', "Sign in to Copilot to generate a pull request title and description, or enter them manually.");
+			case AgentHostUtilityModelUnavailableReason.CopilotUtilityModelUnavailable:
+				return localize('agentHost.changeset.pr.generationCopilotUtilityModelUnavailable', "Your Copilot account has no model to generate a pull request title and description. Enter them manually.");
 			case AgentHostUtilityModelUnavailableReason.NotConfigured:
 				return localize('agentHost.changeset.pr.generationUtilityModelNotConfigured', "No utility model is configured for the selected BYOK model. Configure {0} or {1} to generate a pull request title and description, or enter them manually.", 'chat.utilitySmallModel', 'chat.byokUtilityModelDefault');
 			case AgentHostUtilityModelUnavailableReason.ByokModelUnavailable:

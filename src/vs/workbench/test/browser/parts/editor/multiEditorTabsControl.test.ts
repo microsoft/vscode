@@ -36,6 +36,7 @@ import { MultiRowEditorControl } from '../../../../browser/parts/editor/multiRow
 import { EditorInputCapabilities, EditorsOrder, IEditorCommandsContext, IEditorPartOptions, Verbosity } from '../../../../common/editor.js';
 import { EditorGroupModel } from '../../../../common/editor/editorGroupModel.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
+import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
 import { DecorationsService } from '../../../../services/decorations/browser/decorationsService.js';
 import { IDecorationsService } from '../../../../services/decorations/common/decorations.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
@@ -282,6 +283,28 @@ suite('MultiEditorTabsControl', () => {
 		assert.deepStrictEqual(newWindowTransfers, ['veto: Cannot leave']);
 	});
 
+	function setModalEditorOptions(editor: EditorInput, options: IModalEditorOptions): void {
+		const provider: IModalEditorOptionsProvider = { getModalEditorOptions: () => options };
+		Object.assign(editor, provider);
+	}
+
+	test('a tab whose editor is always modal and cannot move into an editor area is not dragged', async () => {
+		setModalEditorOptions(model.getEditorByIndex(0)!, { alwaysModal: true, canMoveToEditorArea: false });
+
+		await dragTabOutOfWindow(0);
+
+		assert.deepStrictEqual(newWindowTransfers, []);
+	});
+
+	test('a tab whose editor is only always modal, or only cannot move into an editor area, is still dragged', async () => {
+		setModalEditorOptions(model.getEditorByIndex(0)!, { alwaysModal: true });
+		await dragTabOutOfWindow(0);
+		setModalEditorOptions(model.getEditorByIndex(0)!, { canMoveToEditorArea: false });
+		await dragTabOutOfWindow(0);
+
+		assert.deepStrictEqual(newWindowTransfers, ['new window', 'move file0.txt', 'new window', 'move file0.txt']);
+	});
+
 	test('modern tab scrollbars overlay the top edge without changing header or body geometry', async () => {
 		const group = connectedGroup();
 		const root = group.closest<HTMLElement>('.monaco-workbench')!;
@@ -422,7 +445,6 @@ suite('MultiEditorTabsControl', () => {
 					visibleEditors: tabs.every(tab => tab.offsetWidth > 0 && !tab.classList.contains('connected-tab-hidden')),
 					terminalEditor: tabs.map(tab => tab.classList.contains('connected-tab-last')),
 					addTab: {
-						visible: !addTab.classList.contains('hidden'),
 						isLast: addTab === addTab.parentElement!.lastElementChild,
 						terminalEditor: addTab.classList.contains('connected-tab-last'),
 						upperRow: addTab.classList.contains('connected-tab-upper-row'),
@@ -439,7 +461,7 @@ suite('MultiEditorTabsControl', () => {
 				renderedHeight: tabHeight === 'compact' ? 28 : 32,
 				visibleEditors: true,
 				terminalEditor: [false, true],
-				addTab: { visible: true, isLast: true, terminalEditor: false, upperRow: false },
+				addTab: { isLast: true, terminalEditor: false, upperRow: false },
 			}))),
 		});
 	});
@@ -715,22 +737,22 @@ suite('MultiEditorTabsControl', () => {
 					control.updateOptions(oldOptions, partOptions);
 					await layoutConnectedGroup(group, 300);
 					const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
-					const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
 					for (const visible of [false, true, false, true]) {
 						addMenuVisible = visible;
 						addMenuChange.fire();
 						await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+						const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab');
 						results.push({
 							connected, direction, wrapTabs, visible,
-							hidden: add.classList.contains('hidden'),
-							widthCurrent: Number.parseFloat(tabs.style.getPropertyValue('--last-tab-add-tab-width')) === add.offsetWidth,
-							clippingCurrent: Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).some(tab => !!tab.style.clipPath) === (connected && !wrapTabs && visible),
+							shown: !!add,
+							widthCurrent: Number.parseFloat(tabs.style.getPropertyValue('--last-tab-add-tab-width')) === (add?.offsetWidth ?? 0),
+							clippingCurrent: Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).some(tab => !!tab.style.clipPath) === (!wrapTabs && visible),
 						});
 					}
 				}
 			}
 		}
-		assert.deepStrictEqual(results, results.map(result => ({ ...result, hidden: !result.visible, widthCurrent: true, clippingCurrent: true })));
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, shown: result.visible, widthCurrent: true, clippingCurrent: true })));
 	});
 
 	test('wrapped fit check includes the terminal gutter and the independent controls row', async () => {
@@ -2159,6 +2181,42 @@ suite('MultiEditorTabsControl', () => {
 			}
 		}
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, addTabIsLastChild: true, closeFullyVisible: true, closeReceivesPointer: true, shoulderFullyVisible: true, noClipping: true, noMask: true })));
+	});
+
+	test('Pill tabs keep the revealed Close action clear of the sticky Add Tab and clip tabs scrolling beneath it', async () => {
+		const group = connectedGroup();
+		group.closest<HTMLElement>('.monaco-workbench')!.classList.remove('modern-ui-connected-editor-tabs');
+		control.dispose();
+		reset(container);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, wrapTabs: false, tabSizing: 'fixed', tabSizingFixedMinWidth: 120, tabSizingFixedMaxWidth: 120, editorActionsLocation: 'hidden' };
+		control = createControl({ tabsBarAddTab: MenuId.for('test.pillTabs.stickyAddTab') });
+		control.updateOptions(oldOptions, partOptions);
+		const editors = openNamedEditors(['first.ts', 'second.ts', 'third.ts', 'last.ts']);
+		await layoutConnectedGroup(group, 240);
+		model.openEditor(editors[3], { active: true });
+		control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+		control.layout({ container: new Dimension(240, 33), available: new Dimension(240, 300) }, { forceRevealActiveTab: true });
+		await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+		const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+		const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
+		const close = container.querySelector<HTMLElement>('.tab.active .tab-actions .action-label')!;
+		const closeBounds = close.getBoundingClientRect();
+		const target = mainWindow.document.elementFromPoint(closeBounds.x + closeBounds.width / 2, closeBounds.y + closeBounds.height / 2);
+		const revealed = {
+			addPosition: mainWindow.getComputedStyle(add).position,
+			closeBeforeAdd: closeBounds.right <= add.getBoundingClientRect().left,
+			closeReceivesPointer: !!target && close.contains(target),
+		};
+		tabs.classList.add('scroll');
+		tabs.scrollLeft = 0;
+		tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
+		const addLeft = add.getBoundingClientRect().left;
+		const beneathAdd = Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).filter(tab => tab.getBoundingClientRect().right > addLeft && tab.getBoundingClientRect().left < addLeft);
+		assert.deepStrictEqual({ revealed, scrolledBeneathAddClipped: beneathAdd.map(tab => !!tab.style.clipPath && mainWindow.getComputedStyle(tab).clipPath !== 'none') }, {
+			revealed: { addPosition: 'sticky', closeBeforeAdd: true, closeReceivesPointer: true },
+			scrolledBeneathAddClipped: [true],
+		});
 	});
 
 	test('reveals the left shoulder of non-first tabs and keeps the first tab flush', async () => {

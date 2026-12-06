@@ -37,6 +37,15 @@
 		"src/vs/sessions/contrib/chat/browser/getThemeColorsTool.ts",
 		"src/vs/sessions/contrib/canvases/browser/pinnedCanvasService.ts",
 		"src/vs/sessions/contrib/providers/remoteAgentHost/browser/hostFilter.contribution.ts",
+		"src/vs/sessions/contrib/automations/browser/automations.desktop.contribution.ts",
+		"src/vs/sessions/contrib/automations/browser/defaultAutomationDialogService.ts",
+		"src/vs/sessions/contrib/automations/browser/media/defaultAutomationDialog.css",
+		"src/vs/sessions/contrib/automations/browser/automationsEditor.ts",
+		"src/vs/sessions/contrib/automations/browser/automationsModalWidget.ts",
+		"src/vs/sessions/contrib/automations/browser/automationsModalActions.ts",
+		"src/vs/sessions/contrib/automations/browser/automationsModalHistory.ts",
+		"src/vs/sessions/contrib/sessions/browser/views/automationsView.ts",
+		"src/vs/sessions/contrib/sessions/browser/views/automationsAccessibility.ts",
 		"src/vs/workbench/contrib/sessions/providers/agentHost/browser/mobile/mobileChatPhoneInputPresenter.ts",
 		"src/vs/workbench/contrib/sessions/browser/defaultSessionRepositoryPicker.ts",
 		"src/vs/workbench/contrib/sessions/browser/defaultSessionsListPresentation.ts",
@@ -140,6 +149,7 @@
 		"src/vs/workbench/contrib/chat/browser/attachments/chatReferenceAttachmentWidget.contribution.ts",
 		"src/vs/workbench/contrib/chat/browser/attachments/transcriptContextAttachmentWidget.contribution.ts",
 		"src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts",
+		"src/vs/workbench/contrib/sessions/browser/automations/automations.contribution.ts",
 		"src/vs/workbench/contrib/chat/browser/chatDailyUsage.contribution.ts",
 		"src/vs/workbench/contrib/chat/browser/chatManagement/chatManagement.contribution.ts",
 		"src/vs/workbench/contrib/chat/browser/chatParticipant.contribution.ts",
@@ -209,6 +219,6 @@
 		"katex": ["dist/katex.min.js", "dist/katex.min.css", "dist/fonts/*"],
 		"tas-client": ["dist/tas-client.min.js"],
 		"vscode-oniguruma": ["release/main.js", "release/onig.wasm"],
-		"vscode-textmate": ["release/main.js"]
+		"vscode-textmate": ["release/main.js", "release/wasm/main.js", "release/wasm/vscode-textmate.wasm"]
 	}
 }

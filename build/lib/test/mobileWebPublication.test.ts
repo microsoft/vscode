@@ -110,8 +110,14 @@ test('both product pipeline entry points select and publish Mobile independently
 });
 
 test('native sanity stages are selected only when at least one of their jobs can run', async () => {
-	type Stage = { stage: string; jobs: Record<string, { template: string }[]>[] };
+	type Job = { template: string; parameters?: { containers?: Record<string, unknown[]>[] } };
+	type Stage = { stage: string; jobs: Record<string, Job[]>[] };
 	type StageEntry = Record<string, Stage[] | string | undefined>;
+	const parametersOf = (condition: string) => {
+		const match = /^\$\{\{ if (?:eq\((?<one>parameters\.\w+), true\)|or\((?<many>eq\(parameters\.\w+, true\)(?:, eq\(parameters\.\w+, true\))+)\)) \}\}$/.exec(condition);
+		assert.ok(match, condition);
+		return match.groups!.one ? [match.groups!.one] : [...match.groups!.many.matchAll(/parameters\.\w+/g)].map(([parameter]) => parameter);
+	};
 	for (const file of ['../../azure-pipelines/product-build.yml', '../../azure-pipelines/product-build-template.yml']) {
 		const pipeline = load(await readFile(new URL(file, import.meta.url), 'utf8')) as {
 			stages?: StageEntry[];
@@ -121,12 +127,16 @@ test('native sanity stages are selected only when at least one of their jobs can
 		const [condition, selectedStages] = stages.flatMap(entry => Object.entries(entry)).find(([, value]) => Array.isArray(value) && value.some(stage => stage.stage === 'SanityTests'))!;
 		assert.ok(Array.isArray(selectedStages));
 		const stage = selectedStages.find(stage => stage.stage === 'SanityTests')!;
-		const jobParameters = [...new Set(stage.jobs.flatMap(job => Object.keys(job)).map(condition => {
-			const parameter = /^\$\{\{ if eq\((?<parameter>parameters\.\w+), true\) \}\}$/.exec(condition)?.groups?.parameter;
-			assert.ok(parameter, condition);
-			return parameter;
-		}))];
-		assert.equal(condition, `\${{ if and(eq(variables['VSCODE_PUBLISH'], 'true'), eq(variables['VSCODE_STEP_ON_IT'], false), or(${jobParameters.join(', ')})) }}`, file);
+		const jobParameters = stage.jobs.flatMap(entry => Object.entries(entry)).flatMap(([jobCondition, jobs]) => {
+			const parameters = parametersOf(jobCondition);
+			// A job of containers is selected only when one of its containers is: without containers it would test on the agent itself
+			for (const containers of jobs.map(job => job.parameters?.containers).filter(containers => containers !== undefined)) {
+				assert.deepStrictEqual(containers.flatMap(entry => Object.keys(entry).flatMap(parametersOf)).sort(), [...parameters].sort(), jobCondition);
+			}
+			return parameters;
+		});
+		const stageParameters = /^\$\{\{ if and\(eq\(variables\['VSCODE_PUBLISH'\], 'true'\), or\((?<parameters>[^)]+)\)\) \}\}$/.exec(condition)?.groups?.parameters.split(', ');
+		assert.deepStrictEqual(stageParameters?.sort(), [...new Set(jobParameters)].sort(), file);
 	}
 });
 
@@ -219,7 +229,7 @@ test('mobile script failures warn and stop the optional job before publishing a 
 	}
 	const script = build.script!.replaceAll('$(Build.ArtifactStagingDirectory)', directory);
 	const ready = '##vso[task.setvariable variable=WEB_MOBILE_ARCHIVE_READY]true';
-	for (const failure of ['pnpm:run test-mobile', 'node:--test build/lib/test/mobileWebPublication.test.ts', 'pnpm:run bundle-mobile', `tar:--owner=0 --group=0 --transform=s,^out-mobile,vscode-web-mobile, -czf ${directory}/out/web/vscode-web-mobile.tar.gz out-mobile/out out-mobile/node_modules out-mobile/extensions out-mobile/mobile.json`, '']) {
+	for (const failure of ['pnpm:run test-mobile', 'node:--test build/lib/test/mobileWebPublication.test.ts', 'pnpm:run bundle-mobile', 'pnpm:run transpile-client', 'pnpm:run smoketest-mobile', `tar:--owner=0 --group=0 --transform=s,^out-mobile,vscode-web-mobile, -czf ${directory}/out/web/vscode-web-mobile.tar.gz out-mobile/out out-mobile/node_modules out-mobile/extensions out-mobile/mobile.json`, '']) {
 		const result = spawnSync('bash', ['-c', script], {
 			cwd: directory, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, FAIL_AT: failure },
 		});

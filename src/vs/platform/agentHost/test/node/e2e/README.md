@@ -143,7 +143,6 @@ Permission enforcement, routing, persistence, checkpoints, customizations, manag
 | `suites/workingDirectoriesSuite.ts` | Multi-root peer scoping, delegated folders, additional worktree ownership, and workspace persistence. |
 | `suites/mcpSideChannelSuite.ts` | Real MCP application requests tunneled over AHP, including resources, tool results, concurrent callers, and lifecycle recovery. |
 | `suites/terminalResilienceSuite.ts` | Client-owned real PTYs: working directory, UTF-8 input, resizing, fragmented output, independent processes, and retained output across subscription changes. |
-| `suites/providerCheckpointSuite.ts` | Provider-executed edits and historical Git checkpoint comparisons, including index preservation and restart. |
 | `suites/providerErrorSuite.ts` | Endpoint-scoped model API failures, provider error classification, retries, and subsequent-turn recovery. |
 | `harness/` | Record/replay, AHP snapshots, shared turn drivers, and server lifecycle. |
 | `harness/agentHostTarget.ts` | The portability seam: the only code that knows how to launch a concrete AHP implementation. |
@@ -355,6 +354,8 @@ The parallel runner defaults to `--storage split` on Linux CI: the selected repl
 `--storage disk` runs the selected suite with normal temporary storage; `--storage tmpfs` runs only the RAM-backed pass. Local runs and other platforms retain disk-backed storage by default. Linux tmpfs requires noninteractive `sudo mount`/`umount`; allocation, capacity, and cleanup errors fail explicitly rather than falling back to disk. Each mount uses a uniquely allocated directory under `/tmp`, outside the checkout so providers cannot discover repository instructions through parent directories. Only that directory is removed after unmounting and child cleanup; diagnostics remain in the workspace logs artifact. Temporary-directory overrides apply only to E2E children, not other integration suites.
 
 On Windows, test-server cleanup records descendants before requesting graceful shutdown and terminates any survivors after the server exits, before temporary directories are removed. Recording descendants and waiting for graceful exit share the existing shutdown deadline.
+
+Temporary-directory cleanup awaits `fs.promises.rm` with per-entry retries disabled so recursive retries do not multiply with directory depth and outlast the existing outer retry deadline. Its permission-repair fallback preserves cleanup of owned read-only directories on POSIX, but uses `lstat` and skips symbolic links and directory junctions at every recursion boundary. External files and their attributes must remain unchanged. Cleanup errors still fail teardown.
 
 - **Per-test** (always while recording) — fork a fresh server + proxy for every test and kill it in teardown. Full isolation: nothing carries over between tests. The cost is that every test re-pays the server fork **and** the provider SDK/CLI cold start (`_ensureClient` spawns and caches the CLI subprocess per server).
 
@@ -616,7 +617,7 @@ Getting the host into that configuration needs a feature that genuinely reaches 
 | Flag / condition | Effect |
 |---|---|
 | `enabled` | Skips the whole suite if the SDK isn't present. |
-| `supportsSubagents` | Gates subagent routing, custom-agent execution, and restoration scenarios. |
+| `supportsSubagents` | Gates the subagent routing and reopen scenarios. The custom-agent and retained-subagent scenarios in `suites/subagentSuite.ts` also require `provider === 'copilotcli'`; see [Expected capability skips](./KNOWN_ISSUES.md#expected-capability-skips). |
 | `supportsWorktreeIsolation` | Gates the worktree test. |
 | `planModeStyle` | Gates the plan-mode test and selects its provider contract: `session-state` for a plan document or `input-request` for an interactive planning question. |
 | `fileOperationStrategy` | Selects native file-tool prompts or pinned portable shell commands for shared file-operation scenarios. |
@@ -624,7 +625,7 @@ Getting the host into that configuration needs a feature that genuinely reaches 
 | `fileDeleteReplayUnstableOnWindows` | Skips the file-deletion replay test on **Windows** for that provider. Recording and other platforms remain enabled. |
 | `fileCreateReplayUnstableOnWindows` | Skips the file-creation replay test on **Windows** for that provider. Recording and other platforms remain enabled. |
 | `RECORD` (env) | Set by `AGENT_HOST_REPLAY_RECORD=1` and internally during the first `AGENT_HOST_UPDATE_SNAPSHOTS=1` pass. The `can abort a running turn` test runs only for direct record mode, not bulk snapshot updates. |
-| `isWindows` | The worktree test is skipped on Windows (POSIX-shaped `.worktrees` paths + host-terminal `pwd`). |
+| `isWindows` with `supportsHostTerminalTool` | The worktree test is skipped on Windows for providers that use the host terminal tool, which publishes no terminal content there. Claude, which asserts the path in its own shell tool's text result, runs it on Windows. |
 
 File-operation capability and coverage are separate concerns. A provider with no native file tools can still run the behavior scenarios through `fileOperationStrategy: 'shell'`; those prompts pin portable `node -e` commands and retain direct filesystem assertions. Native-tool-only behavior, such as streaming file-creation argument deltas, remains gated by the corresponding tool-name field. Codex shell-backed file and peer-chat scenarios also run on Linux; the independent shell-result-text and Windows file-creation limitations remain tracked in [`KNOWN_ISSUES.md`](./KNOWN_ISSUES.md).
 
@@ -633,7 +634,7 @@ File-operation capability and coverage are separate concerns. A provider with no
 The Codex suite intentionally skips scenarios for unsupported capabilities and known limitations:
 
 - freeform and multi-select questions, because `request_user_input` requires non-empty, mutually exclusive options;
-- native streaming file creation and the two subagent scenarios, because Codex advertises neither capability;
+- native streaming file creation and the two subagent routing and reopen scenarios, because Codex advertises neither capability, and the seven custom-agent and retained-subagent scenarios, which run only for Copilot;
 - client-plugin discovery, because plugin synchronization can race the first turn and leave it incomplete;
 - the three live workspace-agent watcher scenarios, because Codex discovers workspace customizations initially but does not watch them;
 - mid-turn abort, which is record-only for every provider;
@@ -735,6 +736,12 @@ The Responses (`/responses`) regenerator announces each output item before strea
 ### A test passes on macOS/Linux but fails on Windows
 
 Same as above — it's platform-specific real execution, not the proxy. See the worktree and provider-specific file-operation gates for established patterns.
+
+### Windows cleanup fails on FNM junctions
+
+A PowerShell profile can run FNM inside the isolated home and create `AppData/Local/fnm_multishells` junctions pointing to a Node installation outside that home. Synchronous recursive removal in Windows Electron can traverse these junctions: a running external executable produces `EPERM`, while an unlocked external target can be deleted even when teardown reports success. A recursive `stat`/`chmod` fallback also follows the links and can change external file attributes.
+
+Use `removeTempDirs` and its awaited asynchronous removal rather than synchronous removal. Its permission-repair fallback must skip links, including when the supplied root itself is a link. Do not terminate processes using the external Node installation: they are not owned by the test. Reproduce with isolated external targets and verify both content and attributes survive; a passing teardown alone does not establish link safety.
 
 ### Codex passes its tests but cannot remove its temporary home
 

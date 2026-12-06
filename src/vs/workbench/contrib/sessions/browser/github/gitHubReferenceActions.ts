@@ -14,6 +14,7 @@ import { IURLService } from '../../../../../platform/url/common/url.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { getGitHubPullRequestRefs, IGitHubIssueRef, IGitHubPullRequestRef, ISession } from '../../../../services/sessions/common/session.js';
 import { OPEN_ISSUE_ACTION_ID, OPEN_PULL_REQUEST_ACTION_ID } from '../../common/github/types.js';
+import { getSessionRecordedPullRequests } from '../../common/github/sessionGitHubReferences.js';
 import { resolveSessionCommandTarget } from '../sessionCommandTarget.js';
 
 const githubPullRequestsExtensionId = 'github.vscode-pull-request-github';
@@ -55,9 +56,10 @@ export function isIssueActionContext(target: unknown): target is IIssueActionCon
 		URI.isUri(candidate.issue.uri);
 }
 
+/** The pull request session-level commands act on: the session folder's first, else the first recorded of another repository. */
 export function getSessionPullRequest(session: ISession | undefined): IGitHubPullRequestRef | undefined {
 	const gitHubInfo = session?.workspace.get()?.folders[0]?.gitRepository?.gitHubInfo.get();
-	return getGitHubPullRequestRefs(gitHubInfo)[0];
+	return getGitHubPullRequestRefs(gitHubInfo)[0] ?? getSessionRecordedPullRequests(session, undefined)[0];
 }
 
 export function getSessionIssues(session: ISession | undefined): readonly IGitHubIssueRef[] {

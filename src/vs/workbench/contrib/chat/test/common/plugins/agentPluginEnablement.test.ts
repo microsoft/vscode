@@ -105,6 +105,22 @@ suite('AgentPlugin enablement', () => {
 		});
 	}
 
+	test('clears the workspace decision of a moved install location', () => {
+		const service = store.add(new AgentPluginEnablementService(store.add(new InMemoryStorageService()), new TestUserDataProfileService()));
+		const oldUri = URI.file('/plugins/old-revision');
+		const newUri = URI.file('/plugins/new-revision');
+		service.setEnabled(oldUri.toString(), ContributionEnablementState.DisabledProfile);
+		service.setEnabled(oldUri.toString(), ContributionEnablementState.EnabledWorkspace);
+		service.copyEnablement(oldUri, newUri);
+
+		service.clearWorkspaceEnabled(newUri.toString());
+
+		assert.deepStrictEqual([service.readEnabled(newUri.toString()), service.readEnabled(oldUri.toString())], [
+			ContributionEnablementState.DisabledProfile,
+			ContributionEnablementState.DisabledProfile,
+		]);
+	});
+
 	for (const state of [ContributionEnablementState.DisabledProfile, ContributionEnablementState.DisabledWorkspace]) {
 		test(`keeps copied identities when stored identities are cleared (${state})`, () => {
 			const storage = store.add(new class extends InMemoryStorageService {
@@ -150,6 +166,7 @@ suite('AgentPlugin enablement', () => {
 	function makePlugin(uri: URI, label: string, fromMarketplace?: IMarketplacePlugin): IAgentPlugin {
 		return {
 			uri,
+			discovery: 'configured',
 			format: PluginFormat.Copilot,
 			label,
 			enablement: observableValue('testPluginEnablement', ContributionEnablementState.EnabledProfile),

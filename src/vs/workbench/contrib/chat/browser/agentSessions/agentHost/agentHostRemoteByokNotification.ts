@@ -7,7 +7,7 @@ import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { localize } from '../../../../../../nls.js';
-import { isCopilotAgentHostSessionType, isRemoteAgentHostSessionType, parseAgentHostHarness, parseRemoteAgentHostSessionTypeAuthority } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { isRemoteAgentHostSessionType } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
@@ -16,8 +16,10 @@ import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IRemoteAgentService } from '../../../../../services/remote/common/remoteAgentService.js';
+import { getRemoteCopilotAgentHostAuthority } from '../../../common/chatSessionsService.js';
 import { ILanguageModelsService } from '../../../common/languageModels.js';
 import { ChatInputNotificationSeverity, IChatInputNotificationContext, IChatInputNotificationService } from '../../widget/input/chatInputNotificationService.js';
+import { IAgentHostModelSourceStatusService } from './agentHostModelSourceStatusService.js';
 
 const REMOTE_BYOK_NOTIFICATION_ID = 'agentHost.remoteByok';
 const REMOTE_BYOK_NOTIFICATION_DISABLED_STORAGE_KEY = 'chat.agentHost.remoteByokNotification.disabled';
@@ -37,6 +39,7 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 		@IStorageService private readonly _storageService: IStorageService,
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
 		@IRemoteAgentService private readonly _remoteAgentService: IRemoteAgentService,
+		@IAgentHostModelSourceStatusService private readonly _modelSourceStatusService: IAgentHostModelSourceStatusService,
 	) {
 		super();
 
@@ -53,6 +56,7 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 			this._languageModelsService.onDidChangeLanguageModels,
 			this._chatEntitlementService.onDidChangeSentiment,
 			this._remoteAgentHostService.onDidChangeConnections,
+			this._modelSourceStatusService.onDidChange,
 			this._storageService.onDidChangeValue(StorageScope.PROFILE, REMOTE_BYOK_NOTIFICATION_DISABLED_STORAGE_KEY, this._store),
 		)(() => this._refresh()));
 
@@ -61,13 +65,24 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 			this._register(remoteConnection.onDidStateChange(() => this._refresh()));
 		}
 
+		const description = localize('agentHost.remoteByok.description', "Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.");
 		this._notificationService.setNotification({
 			id: REMOTE_BYOK_NOTIFICATION_ID,
 			severity: ChatInputNotificationSeverity.Warning,
-			message: localize('agentHost.remoteByok.message', "Bring your own key (BYOK) models aren't supported in remote Copilot sessions."),
-			description: localize('agentHost.remoteByok.description', "Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models."),
+			message: localize('agentHost.remoteByok.message', "Your bring your own key (BYOK) models aren't available in this remote Copilot session."),
+			description,
 			actions: [],
 			when: context => this._isEligible(context),
+			// Shown for a host that calls BYOK models directly only while it can call none of the user's.
+			resolveBody: context => {
+				const authority = getRemoteCopilotAgentHostAuthority(context.sessionType, this._environmentService.remoteAuthority);
+				return {
+					description: authority && this._modelSourceStatusService.canServe(authority)
+						? localize('agentHost.remoteByok.unreachableDescription', "This agent host only uses models it can call directly, such as models with public HTTPS endpoints. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.")
+						: description,
+					actions: [],
+				};
+			},
 			onDidShow: context => {
 				if (!this._shownContext) {
 					this._shownContext = context;
@@ -92,8 +107,9 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 	}
 
 	private _isEligible(context: IChatInputNotificationContext): boolean {
-		// Wait for an initialized Copilot session and respect hidden AI features and permanent muting.
-		if (!context.sessionResource || !context.sessionType || !isCopilotAgentHostSessionType(context.sessionType)
+		// Wait for an initialized session of a remotely running Copilot harness, and respect hidden AI features and permanent muting.
+		const authority = getRemoteCopilotAgentHostAuthority(context.sessionType, this._environmentService.remoteAuthority);
+		if (!context.sessionResource || !context.sessionType || !authority
 			|| this._chatEntitlementService.sentiment.hidden
 			|| this._storageService.getBoolean(REMOTE_BYOK_NOTIFICATION_DISABLED_STORAGE_KEY, StorageScope.PROFILE, false)) {
 			return false;
@@ -114,14 +130,16 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 		if (!hasByokModels) {
 			return false;
 		}
+		// A host that calls this window's BYOK models directly has them.
+		if (this._modelSourceStatusService.isServing(authority)) {
+			return false;
+		}
 		// A separately selected remote host must itself be connected; another host's connection is not enough.
 		if (isRemoteAgentHostSessionType(context.sessionType)) {
-			const provider = parseAgentHostHarness(context.sessionType);
-			const authority = provider && parseRemoteAgentHostSessionTypeAuthority(context.sessionType, provider);
 			return this._remoteAgentHostService.connections.some(connection =>
 				agentHostAuthority(connection.address) === authority && RemoteAgentHostConnectionStatus.isConnected(connection.status));
 		}
 		// The otherwise-local Copilot harness runs remotely when the editor workspace has a live remote connection.
-		return !!this._environmentService.remoteAuthority && this._remoteAgentService.getConnection()?.isConnected === true;
+		return this._remoteAgentService.getConnection()?.isConnected === true;
 	}
 }

@@ -31,15 +31,46 @@ import { CustomizationMigrationType, ICustomizationMigrationHint, ICustomization
 import { ChatCustomizationsTelemetry } from '../../../browser/aiCustomization/chatCustomizationsTelemetry.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ITelemetryData, ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryServiceShape } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IOpenerService, OpenOptions } from '../../../../../../platform/opener/common/opener.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { ActionBar } from '../../../../../../base/browser/ui/actionbar/actionbar.js';
+import { $, append } from '../../../../../../base/browser/dom.js';
+import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import '../../../../../../platform/hover/browser/hover.css';
 
 suite('Chat customizations hover', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const sessionResource = URI.parse('agent-host-copilotcli:/session');
+
+	test('section and settings links use the hover link color when customized', () => {
+		const fixture = append(mainWindow.document.body, $('.monaco-workbench'));
+		store.add(toDisposable(() => fixture.remove()));
+		fixture.style.setProperty('--vscode-foreground', '#123456');
+		fixture.style.setProperty('--vscode-descriptionForeground', '#345678');
+		fixture.style.setProperty('--vscode-editorHoverWidget-linkForeground', 'var(--vscode-editorHoverWidget-linkForeground)');
+		const hover = append(fixture, $('.monaco-hover.workbench-hover.chat-customizations-hover'));
+		const link = append(append(append(hover, $('table')), $('td')), $('a'));
+		const contents = append(hover, $('.hover-contents'));
+		append(contents, $('hr'));
+		const settings = append(append(contents, $('p')), $('a'));
+		const colors = () => [link, settings].map(element => mainWindow.getComputedStyle(element).color);
+
+		const fallback = colors();
+		fixture.style.setProperty('--vscode-editorHoverWidget-linkForeground', '#abcdef');
+		const customized = colors();
+		fixture.style.setProperty('--vscode-editorHoverWidget-linkForeground', 'var(--vscode-editorHoverWidget-linkForeground)');
+		const restored = colors();
+
+		assert.deepStrictEqual({ fallback, customized, restored }, {
+			fallback: ['rgb(18, 52, 86)', 'rgb(52, 86, 120)'],
+			customized: ['rgb(171, 205, 239)', 'rgb(171, 205, 239)'],
+			restored: ['rgb(18, 52, 86)', 'rgb(52, 86, 120)'],
+		});
+	});
 
 	function createHover(hiddenSections: string[] = [], loaded: Promise<void> = Promise.resolve(), widgets: readonly IChatWidget[] = [], hasWorkspace = true, attention: { servers?: readonly AgentHostMcpServer[]; migration?: ICustomizationMigrationHint; isSessionsWindow?: boolean } = {}) {
 		const observed: string[] = [];
@@ -47,7 +78,7 @@ suite('Chat customizations hover', () => {
 		const events: { name: string; data?: ITelemetryData }[] = [];
 		const opened: { link: URI | string; options?: OpenOptions }[] = [];
 		const projectLabel = observableValue<string | undefined>(store, hasWorkspace ? 'Project' : undefined);
-		const configurationService = new TestConfigurationService({ [ChatConfiguration.ChatCustomizationsLocation]: 'chatInput' });
+		const configurationService = new TestConfigurationService({ [ChatConfiguration.ChatCustomizationsShowInChatInput]: true });
 		const telemetryService = new class extends NullTelemetryServiceShape {
 			override publicLog2(name?: string, data?: ITelemetryData): void {
 				if (name) {
@@ -195,6 +226,36 @@ suite('Chat customizations hover', () => {
 		});
 	});
 
+	test('explains unavailable customizations without changing consumers that do not supply a reason', () => {
+		const instantiationService = workbenchInstantiationService({}, store);
+		const contextKeyService = store.add(new ContextKeyService(new TestConfigurationService()));
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		const targetAvailable = contextKeyService.createKey<boolean>('test.customizationTargetAvailable', false);
+		const reason = 'Choose a workspace or a chat before managing customizations.';
+		const states = [false, true, false].map(available => {
+			targetAvailable.set(available);
+			const action = instantiationService.createInstance(MenuItemAction, {
+				id: 'test.customizations', title: 'Customizations', precondition: ContextKeyExpr.has('test.customizationTargetAvailable'),
+			}, undefined, undefined, undefined, undefined);
+			return [reason, undefined].map(disabledReason => {
+				const item = store.add(instantiationService.createInstance(ChatCustomizationsActionViewItem, action, { disabledReason }, createHover().hover, 'chatInput', constObservable(false), false, undefined));
+				const container = mainWindow.document.createElement('li');
+				item.render(container);
+				const label = container.querySelector('.action-label')!;
+				return { disabled: label.getAttribute('aria-disabled'), label: label.getAttribute('aria-label') };
+			});
+		});
+		const disabled = [
+			{ disabled: 'true', label: `Customizations. ${reason}` },
+			{ disabled: 'true', label: 'Customizations' },
+		];
+		assert.deepStrictEqual(states, [
+			disabled,
+			[{ disabled: null, label: 'Customizations' }, { disabled: null, label: 'Customizations' }],
+			disabled,
+		]);
+	});
+
 	test('waits for discovery and links every count to its session-scoped page', async () => {
 		const loaded = new DeferredPromise<void>();
 		const { hover, observed } = createHover([], loaded.p);
@@ -238,7 +299,7 @@ suite('Chat customizations hover', () => {
 					arguments: [{ section, sessionResource: sessionResource.toJSON() }],
 				})),
 				{ command: AICustomizationManagementCommands.OpenEditor, arguments: [{ showDiscover: true, sessionResource: sessionResource.toJSON() }] },
-				{ command: 'workbench.action.openSettings', arguments: ['chat.customizations.location'] },
+				{ command: 'workbench.action.openSettings', arguments: ['chat.customizations.showInChatInput'] },
 			],
 		});
 	});
@@ -280,36 +341,38 @@ suite('Chat customizations hover', () => {
 			beforeShown: [],
 			events: Array(2).fill({
 				name: 'chatCustomizationEntryPoint.interaction',
-				data: { action: 'hoverShown', location: 'chatInput', configuredLocation: 'chatInput', windowKind: 'editor', target: 'none' },
+				data: { action: 'hoverShown', location: 'chatInput', configuredInputVisibility: 'shown', windowKind: 'editor', target: 'none' },
 			}),
 		});
 	});
 
-	test('records one button activation for mouse and keyboard without counting other toolbar actions', async () => {
-		const { hover, events, instantiationService } = createHover();
-		const action = instantiationService.createInstance(MenuItemAction, {
-			id: 'test.customizations', title: 'Customizations',
-		}, undefined, undefined, undefined, undefined);
-		const other = instantiationService.createInstance(MenuItemAction, {
-			id: 'test.other', title: 'Other',
-		}, undefined, undefined, undefined, undefined);
-		const container = mainWindow.document.createElement('div');
-		const actionBar = store.add(new ActionBar(container, {
-			actionViewItemProvider: candidate => candidate === action
-				? instantiationService.createInstance(ChatCustomizationsActionViewItem, action, undefined, hover, 'chatInput', constObservable(false), false, undefined)
-				: undefined,
-		}));
-		actionBar.push([action, other]);
-		container.querySelector<HTMLElement>('.action-label')!.click();
-		await actionBar.run(other);
-		actionBar.focus(0);
-		actionBar.domNode.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
-		actionBar.domNode.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true }));
-		assert.deepStrictEqual(events, Array(2).fill({
-			name: 'chatCustomizationEntryPoint.interaction',
-			data: { action: 'buttonClicked', location: 'chatInput', configuredLocation: 'chatInput', windowKind: 'editor', target: 'none' },
-		}));
-	});
+	for (const location of ['chatInput', 'chatToolbar'] as const) {
+		test(`records one ${location} button activation for mouse and keyboard without counting other toolbar actions`, async () => {
+			const { hover, events, instantiationService } = createHover();
+			const action = instantiationService.createInstance(MenuItemAction, {
+				id: 'test.customizations', title: 'Customizations',
+			}, undefined, undefined, undefined, undefined);
+			const other = instantiationService.createInstance(MenuItemAction, {
+				id: 'test.other', title: 'Other',
+			}, undefined, undefined, undefined, undefined);
+			const container = mainWindow.document.createElement('div');
+			const actionBar = store.add(new ActionBar(container, {
+				actionViewItemProvider: candidate => candidate === action
+					? instantiationService.createInstance(ChatCustomizationsActionViewItem, action, undefined, hover, location, constObservable(false), false, undefined)
+					: undefined,
+			}));
+			actionBar.push([action, other]);
+			container.querySelector<HTMLElement>('.action-label')!.click();
+			await actionBar.run(other);
+			actionBar.focus(0);
+			actionBar.domNode.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+			actionBar.domNode.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true }));
+			assert.deepStrictEqual(events, Array(2).fill({
+				name: 'chatCustomizationEntryPoint.interaction',
+				data: { action: 'buttonClicked', location, configuredInputVisibility: 'shown', windowKind: 'editor', target: 'none' },
+			}));
+		});
+	}
 
 	test('logs bounded hover action categories and preserves command trust and opener routing', async () => {
 		const { hover, events, opened } = createHover([], Promise.resolve(), [], true, {
@@ -334,7 +397,7 @@ suite('Chat customizations hover', () => {
 		}, {
 			events: ['plugins', 'mcpServers', 'skills', 'instructions', 'hooks', 'migrations', 'mcpServers', 'mcpAuthentication', 'browseAdditional', 'locationSetting'].map(target => ({
 				name: 'chatCustomizationEntryPoint.interaction',
-				data: { action: 'hoverInteracted', location: 'sessionsHeader', configuredLocation: 'chatInput', windowKind: 'agents', target },
+				data: { action: 'hoverInteracted', location: 'sessionsHeader', configuredInputVisibility: 'shown', windowKind: 'agents', target },
 			})),
 			knownLinks: links.map(link => link.dataset.href),
 			openerOptions: {
@@ -346,31 +409,31 @@ suite('Chat customizations hover', () => {
 		});
 	});
 
-	test('observes location updates without logging initialization, unchanged values, or experiment defaults', async () => {
+	test('observes input visibility updates without logging initialization, unchanged values, or defaults', async () => {
 		const { configurationService, instantiationService, events } = createHover();
 		const telemetry = instantiationService.createInstance(ChatCustomizationsTelemetry);
-		const observer = store.add(telemetry.observeLocationChanges());
-		const update = async (value: string, source: ConfigurationTarget, key: string = ChatConfiguration.ChatCustomizationsLocation) => {
+		const observer = store.add(telemetry.observeInputVisibilityChanges());
+		const update = async (value: boolean | string, source: ConfigurationTarget, key: string = ChatConfiguration.ChatCustomizationsShowInChatInput) => {
 			await configurationService.setUserConfiguration(key, value);
 			configurationService.onDidChangeConfigurationEmitter.fire({
 				source, affectedKeys: new Set([key]), change: { keys: [key], overrides: [] },
 				affectsConfiguration: candidate => candidate === key,
 			});
 		};
-		await update('chatInput', ConfigurationTarget.USER);
-		await update('sidebar', ConfigurationTarget.DEFAULT);
-		await update('chatToolbar', ConfigurationTarget.USER);
-		await update('auto', ConfigurationTarget.APPLICATION);
+		await update(true, ConfigurationTarget.USER);
+		await update(false, ConfigurationTarget.DEFAULT);
+		await update(true, ConfigurationTarget.USER);
+		await update(false, ConfigurationTarget.APPLICATION);
 		await update('private-value', ConfigurationTarget.USER);
 		await update('another-private-value', ConfigurationTarget.USER);
 		await update('private-other', ConfigurationTarget.USER, 'unrelated.setting');
 		observer.dispose();
-		await update('chatInput', ConfigurationTarget.USER);
+		await update(true, ConfigurationTarget.USER);
 		assert.deepStrictEqual(events, [
-			{ previousLocation: 'sidebar', location: 'chatToolbar', windowKind: 'editor' },
-			{ previousLocation: 'chatToolbar', location: 'auto', windowKind: 'editor' },
-			{ previousLocation: 'auto', location: 'unknown', windowKind: 'editor' },
-		].map(data => ({ name: 'chatCustomizationEntryPoint.locationChanged', data })));
+			{ previousInputVisibility: 'hidden', inputVisibility: 'shown', windowKind: 'editor' },
+			{ previousInputVisibility: 'shown', inputVisibility: 'hidden', windowKind: 'editor' },
+			{ previousInputVisibility: 'hidden', inputVisibility: 'unknown', windowKind: 'editor' },
+		].map(data => ({ name: 'chatCustomizationEntryPoint.inputVisibilityChanged', data })));
 	});
 
 	test('category and footer links remain keyboard operable in the compact layout', async () => {
@@ -389,8 +452,8 @@ suite('Chat customizations hover', () => {
 			opened: opened.map(href => href.split('?')[0]),
 		}, {
 			headers: ['Type', 'Available'],
-			footerLinks: ['Browse Additional', 'Change Button Location...'],
-			gearTooltip: 'Change Button Location...',
+			footerLinks: ['Browse Additional', 'Configure Chat Input Button...'],
+			gearTooltip: 'Configure Chat Input Button...',
 			opened: [
 				...Array(6).fill(`command:${AICustomizationManagementCommands.OpenEditor}`),
 				'command:workbench.action.openSettings',

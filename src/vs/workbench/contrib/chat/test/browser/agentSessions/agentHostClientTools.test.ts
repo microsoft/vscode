@@ -56,12 +56,14 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { IConfigurationResolverService } from '../../../../../services/configurationResolver/common/configurationResolver.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { AgentHostSessionHandler, toolDataToDefinition, toolResultToProtocol, UNOBSERVED_CLIENT_TOOL_GRACE_MS } from '../../../browser/agentSessions/agentHost/agentHostSessionHandler.js';
+import { COPILOT_AGENT_HOST_ONLY_TOOL_TAG } from '../../../browser/agentSessions/agentHost/agentHostToolUtils.js';
 import { AgentHostActiveClientService, IAgentHostActiveClientService } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { AgentHostMcpAppToolsService, IAgentHostMcpAppToolsService } from '../../../browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
 import { IAgentHostCustomizationService, NullAgentHostCustomizationService } from '../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { AGENT_HOST_COPILOT_CLI_SESSION_TYPE, IAgentHostToolSetEnablementService, IToolEnablementState } from '../../../browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
-import { FileChangesEvent, FileChangeType, IFileService } from '../../../../../../platform/files/common/files.js';
+import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { TestChatEntitlementService, TestFileService } from '../../../../../test/common/workbenchTestServices.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { MockLabelService } from '../../../../../services/label/test/common/mockLabelService.js';
@@ -78,6 +80,7 @@ import { NullWorkbenchAssignmentService } from '../../../../../services/assignme
 import { ChatStateSubscription, IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ITerminalChatService } from '../../../../terminal/browser/terminal.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
+import { IAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/agentHostSandboxRepairService.js';
 import { IAgentHostSessionWorkingDirectoryResolver } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { IAgentHostSessionWorkingDirectorySynchronizer } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectorySynchronizer.js';
 import { IAgentHostShellInitSynchronizer } from '../../../browser/agentSessions/agentHost/agentHostShellInitSynchronizer.js';
@@ -95,6 +98,9 @@ import { IAuthenticationMcpAccessService } from '../../../../../services/authent
 import { IAuthenticationMcpService } from '../../../../../services/authentication/browser/authenticationMcpService.js';
 import { IAuthenticationMcpUsageService } from '../../../../../services/authentication/browser/authenticationMcpUsageService.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
+import { IChatExtensionCustomizationsService } from '../../../common/promptSyntax/service/chatExtensionCustomizationsService.js';
+import { IAgenticSkillsService, NullAgenticSkillsService } from '../../../common/promptSyntax/service/agenticSkillsService.js';
+import { AgentHostClientCustomizationsService, IAgentHostClientCustomizationsService } from '../../../browser/agentSessions/agentHost/agentHostClientCustomizationsService.js';
 import { IPromptsService } from '../../../common/promptSyntax/service/promptsService.js';
 import { IMcpServer, IMcpService, IMcpWorkbenchService, LazyCollectionState, McpCollectionDefinition, McpCollectionProvenance, McpServerDefinition, McpServerTransportType, McpServerTrust } from '../../../../mcp/common/mcpTypes.js';
 import { ExternalDiscoverySource } from '../../../../mcp/common/mcpConfiguration.js';
@@ -127,8 +133,7 @@ suite('AgentHostClientTools', () => {
 		fullReferenceNames?: ReadonlyMap<string, string>,
 	) {
 		const instantiationService = disposables.add(new TestInstantiationService());
-		const fileService = new TestFileService();
-		instantiationService.stub(IFileService, fileService);
+		instantiationService.stub(IFileService, TestFileService);
 		instantiationService.stub(IAgentHostFileSystemService, {
 			ensureSyncedCustomizationProvider: () => { },
 		});
@@ -150,9 +155,23 @@ suite('AgentHostClientTools', () => {
 			override readonly onDidChangeSlashCommands = Event.None;
 			override readonly onDidChangeSkills = Event.None;
 			override readonly onDidChangeInstructions = Event.None;
-			override getDisabledPromptFiles() { return new ResourceSet(); }
 			override async listPromptFilesForStorage(type: string, storage: string) {
 				promptListings.push(`${type}:${storage}`);
+				return [];
+			}
+		}());
+		instantiationService.stub(IChatExtensionCustomizationsService, new class extends mock<IChatExtensionCustomizationsService>() {
+			override readonly onDidChange = Event.None;
+			override async getExtensionPromptFiles(type: string) {
+				promptListings.push(`${type}:extension`);
+				return [];
+			}
+		}());
+		instantiationService.stub(IAgenticSkillsService, new class extends mock<IAgenticSkillsService>() {
+			override readonly onDidChange = Event.None;
+			override getDisabledSkills() { return new ResourceSet(); }
+			override async getSkills() {
+				promptListings.push('skill:builtin');
 				return [];
 			}
 		}());
@@ -188,8 +207,9 @@ suite('AgentHostClientTools', () => {
 			setToolEnabled: () => { },
 		});
 
+		instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
 		const service = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
-		return { service, fileService, getPromptListings: () => promptListings.length, promptListings, getFullReferenceNameSnapshots: () => fullReferenceNameSnapshots };
+		return { service, promptListings, getFullReferenceNameSnapshots: () => fullReferenceNameSnapshots };
 	}
 
 	test('lazily creates scopes and shares them for equivalent root sets', async () => {
@@ -232,49 +252,6 @@ suite('AgentHostClientTools', () => {
 			scopeAfterReleaseIsResolved: true,
 		});
 	});
-
-	test('refreshes a scope when skills change in the skill folders of its roots', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		const { service, fileService, getPromptListings } = createActiveClientService();
-		const root = URI.file('/repo');
-		const ambientScope = service.acquireScope('agent-host-claude', undefined);
-		const workspacelessScope = service.acquireScope('agent-host-claude', []);
-		await Promise.all([ambientScope.whenResolved(), workspacelessScope.whenResolved()]);
-		const watchesWithoutRoots = fileService.watches.map(uri => uri.path);
-		const scope = service.acquireScope('agent-host-claude', [root]);
-		await scope.whenResolved();
-		const watches = fileService.watches.map(uri => uri.path).sort();
-
-		const listingsBeforeUnrelatedChange = getPromptListings();
-		fileService.fireFileChanges(new FileChangesEvent([{ resource: URI.file('/repo/src/index.ts'), type: FileChangeType.ADDED }], false));
-		await timeout(100);
-		const refreshedOnUnrelatedChange = getPromptListings() !== listingsBeforeUnrelatedChange;
-
-		const listingsBeforeSkillChange = getPromptListings();
-		fileService.fireFileChanges(new FileChangesEvent([{ resource: URI.file('/repo/.github/skills/code-review/SKILL.md'), type: FileChangeType.ADDED }], false));
-		await timeout(100);
-		await scope.whenResolved();
-		const refreshedOnSkillChange = getPromptListings() !== listingsBeforeSkillChange;
-
-		scope.dispose();
-		ambientScope.dispose();
-		workspacelessScope.dispose();
-
-		assert.deepStrictEqual({
-			ambientAndWorkspacelessScopesDiffer: ambientScope.customizations !== workspacelessScope.customizations,
-			watchesWithoutRoots,
-			watches,
-			refreshedOnUnrelatedChange,
-			refreshedOnSkillChange,
-			watchesAfterDispose: fileService.watches.length,
-		}, {
-			ambientAndWorkspacelessScopesDiffer: true,
-			watchesWithoutRoots: [],
-			watches: ['/repo/.agents/skills', '/repo/.claude/skills', '/repo/.github/skills'],
-			refreshedOnUnrelatedChange: false,
-			refreshedOnSkillChange: true,
-			watchesAfterDispose: 0,
-		});
-	}));
 
 	test('lists each kind of customization once when it resolves a scope', async () => {
 		const { service, promptListings } = createActiveClientService();
@@ -576,6 +553,27 @@ suite('AgentHostClientTools', () => {
 			remote: await publishedTools(tools, REMOTE_COPILOT_CLI_SESSION_TYPE),
 			other: await publishedTools(tools, 'agent-host-claude'),
 		}, { local: expected, remote: expected, other: expected });
+	});
+
+	test('publishes Copilot-only tools to Copilot sessions only', async () => {
+		const copilotOnlyTool: IToolData = {
+			id: 'vscode_suggestConnector',
+			toolReferenceName: 'suggestConnector',
+			displayName: 'Suggest Connector',
+			modelDescription: 'Suggests a connector',
+			source: ToolDataSource.Internal,
+			tags: [COPILOT_AGENT_HOST_ONLY_TOOL_TAG],
+		};
+		const tools = [copilotOnlyTool, readFileTool];
+		assert.deepStrictEqual({
+			local: await publishedTools(tools, AGENT_HOST_COPILOT_CLI_SESSION_TYPE),
+			remote: await publishedTools(tools, REMOTE_COPILOT_CLI_SESSION_TYPE),
+			other: await publishedTools(tools, 'agent-host-claude'),
+		}, {
+			local: [['suggestConnector', 'Suggest Connector'], ['readFile', 'Read File']],
+			remote: [['suggestConnector', 'Suggest Connector'], ['readFile', 'Read File']],
+			other: [['readFile', 'Read File']],
+		});
 	});
 
 	test('computes full reference names once per client tool update rather than once per tool', async () => {
@@ -950,6 +948,7 @@ suite('AgentHostClientTools', () => {
 						toolId: options.toolId,
 						toolData,
 						subagentInvocationId: options.subagentInvocationId,
+						chatRequestId: options.chatRequestId,
 					});
 					pendingToolCalls.set(options.toolCallId, invocation);
 					begunToolCalls.push(invocation);
@@ -1257,11 +1256,15 @@ suite('AgentHostClientTools', () => {
 				override readonly onDidChangeInstructions = Event.None;
 				override readonly onDidChangeAgentInstructions = Event.None;
 
-				override getDisabledPromptFiles() { return new ResourceSet(); }
 				override async listPromptFilesForStorage() {
 					return [];
 				}
 			}());
+			instantiationService.stub(IChatExtensionCustomizationsService, new class extends mock<IChatExtensionCustomizationsService>() {
+				override readonly onDidChange = Event.None;
+				override async getExtensionPromptFiles() { return []; }
+			}());
+			instantiationService.stub(IAgenticSkillsService, new NullAgenticSkillsService());
 			instantiationService.stub(ITerminalChatService, {
 				onDidContinueInBackground: Event.None,
 				registerTerminalInstanceWithToolSession: () => { },
@@ -1272,8 +1275,9 @@ suite('AgentHostClientTools', () => {
 				createTerminalForEntry: async () => undefined,
 				profiles: observableValue('test', []),
 				getProfileForConnection: () => undefined,
-				registerEntry: () => ({ dispose() { } }),
+				registerEntry: () => ({ setName() { }, dispose() { } }),
 			});
+			instantiationService.stub(IAgentHostSandboxRepairService, { createCommandRunner: () => undefined });
 			instantiationService.stub(IAgentHostSessionWorkingDirectoryResolver, {
 				registerResolver: () => toDisposable(() => { }),
 				resolve: () => undefined,
@@ -1311,6 +1315,7 @@ suite('AgentHostClientTools', () => {
 
 			// Use the real active-client service so the handler's tools autorun
 			// observes the mocked ILanguageModelToolsService tool sets.
+			instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
 			const activeClientService = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
 			instantiationService.stub(IAgentHostActiveClientService, activeClientService);
 			const appTools = observableValue<readonly ToolDefinition[]>('appTools', []);
@@ -3251,6 +3256,7 @@ suite('AgentHostClientTools', () => {
 				renderedIsTheBegunInvocation: rendered === toolsService.begunToolCalls.find(inv => inv.toolCallId === 'runTask-call-1'),
 				begun: toolsService.begunToolCalls.filter(inv => inv.toolCallId === 'runTask-call-1').length,
 				invoked: toolsService.invokedToolCalls.filter(inv => inv.chatStreamToolCallId === 'runTask-call-1').length,
+				requests: toolsService.invokedToolCalls.filter(inv => inv.chatStreamToolCallId === 'runTask-call-1').map(inv => ({ chatRequestId: inv.chatRequestId, invocationRequestId: inv.context?.requestId })),
 				scopes: toolsService.invokedToolCalls.filter(inv => inv.chatStreamToolCallId === 'runTask-call-1').map(inv => inv.toolSessionResource?.toString()),
 				streamScopes: toolsService.begunToolCallOptions.filter(options => options.toolCallId === 'runTask-call-1').map(options => options.toolSessionResource?.toString()),
 				toolId: rendered?.toolId,
@@ -3259,6 +3265,7 @@ suite('AgentHostClientTools', () => {
 				renderedIsTheBegunInvocation: true,
 				begun: 1,
 				invoked: 1,
+				requests: [{ chatRequestId: 'turn-1', invocationRequestId: 'sub-turn-1' }],
 				scopes: [sessionResource.toString()],
 				streamScopes: [sessionResource.toString()],
 				toolId: taskTool.id,
@@ -3267,6 +3274,70 @@ suite('AgentHostClientTools', () => {
 
 		for (const appProvided of [false, true]) {
 			test(`renders a subagent client tool as the same invocation the watcher executes (app provided: ${appProvided})`, () => runWithFakedTimers({ useFakeTimers: true }, () => assertSubagentClientTool(appProvided)));
+		}
+
+		for (const subagentViewOpenedLast of [false, true]) {
+			test(`pairs a subagent client tool's request with the chat that claims it (subagent view opened last: ${subagentViewOpenedLast})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				// The parent chat and the subagent's own chat both render the
+				// call, and each has its own request for it. The chat that claims
+				// the call last supplies both the context and the request id.
+				const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testSubagentTool, testRunTaskTool]);
+				const sessionResource = URI.parse('agent-host-copilot:/session-1');
+				const backendSession = AgentSession.uri('copilot', 'session-1').toString();
+				const parentToolCallId = 'client-task-1';
+				const subagentChat = buildSubagentChatUri(backendSession, parentToolCallId);
+				const parentChat = URI.parse(buildDefaultChatUri(backendSession));
+				const subagentResource = sessionResource.with({
+					fragment: `subagent/${parentToolCallId}`,
+					query: new URLSearchParams({ [CHAT_SUBAGENT_RESOURCE_QUERY_PARAM]: subagentChat }).toString(),
+				});
+
+				connection.applySessionAction(parentChat, chatTurnStarted('turn-1', 'delegate work', '2025-01-01T00:00:00.000Z'));
+				connection.applySessionAction(parentChat, {
+					type: ActionType.ChatToolCallStart,
+					turnId: 'turn-1',
+					toolCallId: parentToolCallId,
+					toolName: 'task',
+					displayName: 'Delegated Task',
+					contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
+					_meta: { toolKind: 'subagent', subagentChatUri: subagentChat },
+				});
+				connection.applySessionAction(URI.parse(subagentChat), chatTurnStarted('sub-turn-1', '', '2025-01-01T00:00:00.000Z'));
+				await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
+				if (!subagentViewOpenedLast) {
+					await handler.provideChatSessionContent(subagentResource, CancellationToken.None);
+				}
+				connection.applySessionAction(parentChat, chatToolCallReady('turn-1', parentToolCallId, 'Delegating task', { toolInput: '{}', confirmed: ToolCallConfirmationReason.NotNeeded }));
+				await timeout(0);
+
+				connection.applySessionAction(URI.parse(subagentChat), chatToolCallStart('sub-turn-1', 'runTask-call-1', 'runTask', 'Run Task', {
+					contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
+				}));
+				connection.applySessionAction(URI.parse(subagentChat), chatToolCallReady('sub-turn-1', 'runTask-call-1', 'Run Task', { toolInput: '{}', confirmed: ToolCallConfirmationReason.NotNeeded }));
+				await timeout(0);
+				if (subagentViewOpenedLast) {
+					await handler.provideChatSessionContent(subagentResource, CancellationToken.None);
+					await timeout(0);
+				}
+				applyRunningClientExecution(connection, subagentChat, 'sub-turn-1', {
+					toolCallId: 'runTask-call-1',
+					toolName: 'runTask',
+					displayName: 'Run Task',
+					invocationMessage: 'Run Task',
+					toolInput: '{}',
+					confirmed: ToolCallConfirmationReason.NotNeeded,
+				});
+				await timeout(0);
+
+				assert.deepStrictEqual(
+					toolsService.invokedToolCalls
+						.filter(invocation => invocation.chatStreamToolCallId === 'runTask-call-1')
+						.map(invocation => ({ session: invocation.context?.sessionResource.toString(), chatRequestId: invocation.chatRequestId })),
+					[subagentViewOpenedLast
+						? { session: subagentResource.toString(), chatRequestId: 'sub-turn-1' }
+						: { session: sessionResource.toString(), chatRequestId: 'turn-1' }],
+				);
+			}));
 		}
 
 		test('runs an unclaimed non-confirmable client tool headlessly without waiting for the grace window', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -3307,6 +3378,7 @@ suite('AgentHostClientTools', () => {
 					callId: call.callId,
 					parameters: call.parameters,
 					hasContext: call.context !== undefined,
+					chatRequestId: call.chatRequestId,
 					origin: call.originatingChatResource?.toString(),
 					preApprovedKind: call.preApproved?.type,
 				})),
@@ -3318,6 +3390,7 @@ suite('AgentHostClientTools', () => {
 					callId: 'client-tool-1',
 					parameters: { task: 'build' },
 					hasContext: false,
+					chatRequestId: undefined,
 					origin: sessionResource.with({ fragment: 'subagent/task-call-1' }).toString(),
 					preApprovedKind: ToolConfirmKind.ConfirmationNotNeeded,
 				}],
@@ -3440,63 +3513,46 @@ suite('AgentHostClientTools', () => {
 			});
 		});
 
-		test('executes a claimed client tool exactly once, with chat context', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testRunTaskTool]);
+		test('waits for a late claimant for a client tool that requires chat context', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [{ ...testRunTaskTool, requiresChatContext: true }]);
 			const sessionResource = URI.parse('agent-host-copilot:/session-1');
 			const backendSession = AgentSession.uri('copilot', 'session-1').toString();
 			const chat = buildDefaultChatUri(backendSession);
-			connection.applySessionAction(URI.parse(chat), chatTurnStarted('turn-1', 'run the task', '2025-01-01T00:00:00.000Z'));
-			connection.applySessionAction(URI.parse(chat), {
-				type: ActionType.ChatToolCallStart,
-				turnId: 'turn-1',
-				toolCallId: 'client-tool-1',
-				toolName: 'runTask',
-				displayName: 'Run Task',
-				contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
-			});
-			connection.applySessionAction(URI.parse(chat), {
-				type: ActionType.ChatToolCallReady,
-				turnId: 'turn-1',
-				toolCallId: 'client-tool-1',
-				invocationMessage: 'Run Task',
-				toolInput: '{"task":"build"}',
-				confirmed: ToolCallConfirmationReason.NotNeeded,
-			});
+			const unobservedChat = buildSubagentChatUri(backendSession, 'unobserved');
+			const turnId = 'turn-1';
+			connection.applySessionAction(URI.parse(chat), chatTurnStarted(turnId, 'use the tool', '2025-01-01T00:00:00.000Z'));
 			await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
-			connection.applySessionAction(URI.parse(backendSession), {
-				type: ActionType.SessionInputNeededSet,
-				request: {
-					id: 'execution-1',
-					kind: SessionInputRequestKind.ToolClientExecution,
-					chat,
-					turnId: 'turn-1',
-					clientId: connection.clientId,
-					toolCall: {
-						status: ToolCallStatus.Running,
-						toolCallId: 'client-tool-1',
-						toolName: 'runTask',
-						displayName: 'Run Task',
-						invocationMessage: 'Run Task',
-						toolInput: '{"task":"build"}',
-						confirmed: ToolCallConfirmationReason.NotNeeded,
-						contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
-					},
-				},
-			});
-			await timeout(5001);
+			const call = {
+				toolCallId: 'client-tool-1',
+				toolName: testRunTaskTool.toolReferenceName!,
+				displayName: testRunTaskTool.displayName,
+				invocationMessage: testRunTaskTool.displayName,
+				toolInput: '{}',
+			};
+			applyRunningClientExecution(connection, chat, turnId, call);
+			applyRunningClientExecution(connection, unobservedChat, 'subagent-turn', { ...call, toolCallId: 'unclaimed-tool' });
+			await timeout(0);
+			const invocationsBeforeClaim = toolsService.invokedToolCalls.length;
+
+			connection.applySessionAction(URI.parse(chat), chatToolCallStart(turnId, call.toolCallId, call.toolName, call.displayName, {
+				contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
+			}));
+			connection.applySessionAction(URI.parse(chat), chatToolCallReady(turnId, call.toolCallId, call.invocationMessage, {
+				toolInput: call.toolInput,
+				confirmed: ToolCallConfirmationReason.NotNeeded,
+			}));
+			await timeout(UNOBSERVED_CLIENT_TOOL_GRACE_MS + 1);
 
 			assert.deepStrictEqual({
-				// A live turn observer renders the call, so the watcher runs it
-				// once with chat context (not per-observer, not headless).
-				invocations: toolsService.invokedToolCalls
-					.filter(invocation => invocation.chatStreamToolCallId === 'client-tool-1')
-					.map(invocation => invocation.context !== undefined),
-				declines: connection.dispatchedActions.filter(entry =>
-					entry.action.type === ActionType.ChatToolCallComplete
-					&& entry.action.result.error?.code === 'clientUnavailable').length,
+				invocationsBeforeClaim,
+				invocations: toolsService.invokedToolCalls.map(invocation => [invocation.callId, invocation.context?.sessionResource.toString(), invocation.toolSessionResource?.toString()]),
+				completions: connection.dispatchedActions.flatMap(({ channel, action }) => action.type === ActionType.ChatToolCallComplete
+					? [[channel, action.toolCallId, action.result.success, action.result.error?.code]]
+					: []),
 			}, {
-				invocations: [true],
-				declines: 0,
+				invocationsBeforeClaim: 0,
+				invocations: [[call.toolCallId, sessionResource.toString(), sessionResource.toString()]],
+				completions: [[chat, call.toolCallId, true, undefined], [unobservedChat, 'unclaimed-tool', false, 'clientUnavailable']],
 			});
 		}));
 
@@ -3625,8 +3681,8 @@ suite('AgentHostClientTools', () => {
 			assert.deepStrictEqual(
 				toolsService.invokedToolCalls
 					.filter(invocation => invocation.chatStreamToolCallId === 'client-tool-1')
-					.map(invocation => invocation.context?.sessionResource.toString()),
-				[sessionResource.toString()],
+					.map(invocation => ({ session: invocation.context?.sessionResource.toString(), chatRequestId: invocation.chatRequestId, invocationRequestId: invocation.context?.requestId })),
+				[{ session: sessionResource.toString(), chatRequestId: 'turn-1', invocationRequestId: 'turn-1' }],
 			);
 		}));
 
@@ -3790,7 +3846,7 @@ suite('AgentHostClientTools', () => {
 						success: false,
 						pastTenseMessage: 'Couldn\'t run Delete Everything',
 						error: {
-							message: 'Delete Everything needs confirmation but no session was available to answer it.',
+							message: 'Delete Everything cannot run without a live chat request.',
 							code: 'clientUnavailable',
 						},
 					},
