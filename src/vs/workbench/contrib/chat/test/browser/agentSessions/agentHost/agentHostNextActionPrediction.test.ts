@@ -36,7 +36,7 @@ import { AgentHostNextActionPredictionContribution, NAP_OWNER, presenceFor, repo
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import type { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
-import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionNotificationResult, type IChatSessionObserverService, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
+import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionObserverService, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
 // Registers the Next Action Prediction settings the agent host mirrors.
 import '../../../../browser/sessionObserver/sessionObserver.contribution.js';
 
@@ -176,8 +176,6 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly unbound?: boolean;
 			readonly get?: () => IAgentHostNextActionPredictionSnapshot | undefined;
 			readonly list?: (chat: string) => readonly IAgentHostNextActionPredictionSnapshot[];
-			/** What the OS does with a notification. */
-			readonly notify?: IChatSessionNotificationResult;
 			readonly enabled?: boolean | 'unset';
 			readonly acknowledgePresence?: () => Promise<void>;
 			/** The application storage, kept across a window's reloads. */
@@ -230,12 +228,11 @@ suite('AgentHostNextActionPrediction', () => {
 			const suggestions = new FakeSuggestions();
 			store.add(toDisposable(() => suggestions.dispose()));
 			const drafts = store.add(new ChatDraftRequestService());
-			const notifications: { readonly title?: string; readonly body: string }[] = [];
-			const notify: IChatSessionNotificationResult = options.notify ?? { shown: false, reason: 'windowFocused', clicked: Promise.resolve(false) };
+			const notifications: { readonly body: string }[] = [];
 			const configuration = new TestConfigurationService({ [NextActionPredictionEnabledSettingId]: options.enabled === 'unset' ? undefined : options.enabled ?? true });
 			const clearedAttentionOwners: string[] = [];
 			const attention = upcastPartial<IChatSessionAttentionService>({
-				notify: async (_owner, _session, n) => { notifications.push(n); return notify; },
+				notify: async (_owner, _session, n) => { notifications.push(n); },
 				clearOwner: owner => { clearedAttentionOwners.push(owner); },
 			});
 			const activeSessions: IActiveChatSession[] = [];
@@ -434,7 +431,7 @@ suite('AgentHostNextActionPrediction', () => {
 		});
 
 		test('a steer notifies once, reporting nothing, and not while its session is on screen or NAP\'s notifications are off', async () => {
-			const { reports, notifications, configuration, activeSessions, resource, push } = setup({ notify: { shown: true, clicked: Promise.resolve(true) } });
+			const { reports, notifications, configuration, activeSessions, resource, push } = setup();
 			const steer = (id: string) => suggestion(id, { kind: 'steer' });
 			push([steer('s1')]);
 			push([steer('s1')]);

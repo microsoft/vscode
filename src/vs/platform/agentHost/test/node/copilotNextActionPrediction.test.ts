@@ -257,7 +257,6 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.settleRequest('rt-1');
 		bridge.settleRequest('rt-unknown');
 		assert.strictEqual(session.inputs.length, count);
-		assert.strictEqual(bridge.ahpRequestId('rt-1'), undefined);
 		bridge.updateInput('w', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'stale' });
 		assert.strictEqual(session.inputs.length, count);
 		// Gone: a focus change sends the inputs that are left.

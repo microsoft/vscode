@@ -181,7 +181,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				...(fromSuggestion ? { fromSuggestion } : {}), ...(draft ? { fromDraft: { id: draft.id, owner: draft.owner } } : {}),
 			});
 			if (draft) {
-				this.drafts.resolveDraft(draft.id, kind === 'steer' ? 'steered' : kind === 'queue' ? 'queued' : 'sent', { finalText: e.text, edited: norm(e.text) !== norm(draft.text), requestId });
+				this.drafts.resolveDraft(draft.id, kind === 'steer' ? 'steered' : kind === 'queue' ? 'queued' : 'sent');
 			}
 			if (entry && this.entries.get(session) === entry) {
 				this.entries.delete(session);

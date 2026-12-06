@@ -313,14 +313,13 @@ export interface IChatPendingDividerViewModel {
 	readonly isComplete: true;
 	readonly dividerKind: ChatRequestQueueKind | 'scheduled';
 	readonly isSystemInitiated?: boolean;
-	/** For a draft: its label, the reason line, and a warning. */
-	readonly draft?: { readonly id: string; readonly label: string; readonly detail?: string; readonly warning?: string };
+	readonly draft?: { readonly id: string; readonly label: string; readonly warning?: string };
 	currentRenderedHeight: number | undefined;
 }
 
 /** Suggested drafts for a session (Next Action Prediction), supplied by the widget. */
 export interface IChatViewModelDraftSource {
-	getDrafts(session: URI): readonly { readonly id: string; readonly text: string; readonly label: string; readonly detail?: string; readonly warning?: string; readonly createdAt: number }[];
+	getDrafts(session: URI): readonly { readonly id: string; readonly text: string; readonly label: string; readonly warning?: string; readonly createdAt: number }[];
 	readonly onDidChangeDrafts: Event<URI>;
 }
 
@@ -581,7 +580,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 			}
 		}
 		for (const d of drafts) {
-			items.push({ kind: 'pendingDivider', id: `pending-divider-draft-${d.id}`, sessionResource: this._model.sessionResource, isComplete: true, dividerKind: ChatRequestQueueKind.Draft, draft: { id: d.id, label: d.label, ...(d.detail ? { detail: d.detail } : {}), ...(d.warning ? { warning: d.warning } : {}) }, currentRenderedHeight: undefined });
+			items.push({ kind: 'pendingDivider', id: `pending-divider-draft-${d.id}`, sessionResource: this._model.sessionResource, isComplete: true, dividerKind: ChatRequestQueueKind.Draft, draft: { id: d.id, label: d.label, ...(d.warning ? { warning: d.warning } : {}) }, currentRenderedHeight: undefined });
 			items.push(this.instantiationService.createInstance(ChatRequestViewModel, this.draftRequest(d), this, ChatRequestQueueKind.Draft));
 		}
 

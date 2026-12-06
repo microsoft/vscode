@@ -46,15 +46,7 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 		this._onDidChangeDrafts.fire(draft.session);
 	}
 
-	updateDraft(id: string, patch: Partial<Pick<IChatDraftRequest, 'text' | 'label' | 'detail' | 'warning'>>): void {
-		const d = this.byId.get(id);
-		if (d) {
-			this.byId.set(id, { ...d, ...patch });
-			this._onDidChangeDrafts.fire(d.session);
-		}
-	}
-
-	resolveDraft(id: string, outcome: ChatDraftOutcome, details: { finalText?: string; edited?: boolean; reason?: string; requestId?: string } = {}): void {
+	resolveDraft(id: string, outcome: ChatDraftOutcome, details: { reason?: string } = {}): void {
 		const attempt = this.dispatching.get(id);
 		const accepted = outcome === 'sent' || outcome === 'queued' || outcome === 'steered';
 		const d = (accepted ? attempt?.draft : undefined) ?? this.byId.get(id) ?? [...this.editing.values()].find(x => x.draft.id === id)?.draft;
@@ -66,7 +58,7 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 		if (this.editingDraft(d.session)?.id === id) {
 			this.editing.delete(d.session);
 		}
-		const resolution = { draft: d, outcome, ...details, edited: !!details.edited };
+		const resolution = { draft: d, outcome, ...details };
 		if (attempt && !accepted) {
 			// Remove it from the composer now, but let a send already handed to the service settle.
 			attempt.abandoned = resolution;

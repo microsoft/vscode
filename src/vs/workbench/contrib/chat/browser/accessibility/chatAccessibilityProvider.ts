@@ -123,7 +123,7 @@ export class ChatAccessibilityProvider implements IListAccessibilityProvider<Cha
 		}
 		if (isPendingDividerVM(element)) {
 			if (element.dividerKind === ChatRequestQueueKind.Draft && element.draft) {
-				return [element.draft.label, element.draft.detail, element.draft.warning].filter(isDefined).join(', ');
+				return [element.draft.label, element.draft.warning].filter(isDefined).join(', ');
 			}
 			if (element.dividerKind === 'scheduled') {
 				return localize('scheduledDividerAria', "Scheduled");

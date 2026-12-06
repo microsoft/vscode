@@ -10,7 +10,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 
-export type ActiveChatSessionHost = 'chatView' | 'chatEditor' | 'quickChat' | 'agentsWindow' | 'inbox';
+export type ActiveChatSessionHost = 'chatView' | 'chatEditor' | 'quickChat' | 'agentsWindow';
 
 export interface IActiveChatSession {
 	readonly resource: URI;
@@ -39,7 +39,6 @@ export interface IChatInputSuggestionQuestionAnswer {
 
 export interface IChatInputSuggestion {
 	readonly id: string;
-	readonly validForTurn?: string;
 	readonly text?: string;
 	readonly answer?: {
 		readonly questionId?: string;
@@ -163,30 +162,12 @@ class ChatSessionAttentionRegistry {
 		return undefined;
 	}
 
-	clearOwner(owner: string): void {
-		for (const [session, owners] of [...this.bySession]) {
-			if (owners.delete(owner)) {
-				if (!owners.size) {
-					this.bySession.delete(session);
-				}
-				this._onDidChange.fire(session);
-			}
-		}
-	}
 }
 
 export const chatSessionAttentionRegistry = new ChatSessionAttentionRegistry();
 
 export interface IChatSessionNotification {
-	readonly title?: string;
 	readonly body: string;
-}
-
-export interface IChatSessionNotificationResult {
-	readonly shown: boolean;
-	readonly reason?: 'windowFocused' | 'off';
-	/** Settles once the toast is gone: whether it was clicked. */
-	readonly clicked: Promise<boolean>;
 }
 
 export const IChatSessionAttentionService = createDecorator<IChatSessionAttentionService>('chatSessionAttentionService');
@@ -197,7 +178,7 @@ export interface IChatSessionAttentionService {
 	 * takes: window attention (taskbar flash, dock badge) and an OS toast that opens the session.
 	 * One toast per owner and session at a time: a newer one replaces it.
 	 */
-	notify(owner: string, session: URI, notification: IChatSessionNotification): Promise<IChatSessionNotificationResult>;
+	notify(owner: string, session: URI, notification: IChatSessionNotification): Promise<void>;
 	/** Overrides how a notification opens its session in a window with its own session UI. */
 	registerSessionOpener(opener: (session: URI) => Promise<void>): IDisposable;
 	/** Withdraws an owner's toasts (the owner went away). */
@@ -212,7 +193,6 @@ export interface IChatDraftRequest {
 	readonly session: URI;
 	readonly text: string;
 	readonly label: string;
-	readonly detail?: string;
 	readonly warning?: string;
 	/** Provider metadata for the request made from this draft. */
 	readonly requestMetadata?: Record<string, unknown>;
@@ -224,10 +204,7 @@ export type ChatDraftOutcome = 'steered' | 'queued' | 'sent' | 'discarded' | 'ex
 export interface IChatDraftResolution {
 	readonly draft: IChatDraftRequest;
 	readonly outcome: ChatDraftOutcome;
-	readonly finalText?: string;
-	readonly edited: boolean;
 	readonly reason?: string;
-	readonly requestId?: string;
 }
 
 export const IChatDraftRequestService = createDecorator<IChatDraftRequestService>('chatDraftRequestService');
@@ -236,8 +213,7 @@ export interface IChatDraftRequestService {
 	readonly _serviceBrand: undefined;
 	/** Adds the owner's draft for the session, replacing the owner's previous one there. */
 	setDraft(draft: IChatDraftRequest): void;
-	updateDraft(id: string, patch: Partial<Pick<IChatDraftRequest, 'text' | 'label' | 'detail' | 'warning'>>): void;
-	resolveDraft(id: string, outcome: ChatDraftOutcome, details?: { finalText?: string; edited?: boolean; reason?: string; requestId?: string }): void;
+	resolveDraft(id: string, outcome: ChatDraftOutcome, details?: { reason?: string }): void;
 	getDrafts(session: URI): readonly IChatDraftRequest[];
 	getDraft(id: string): IChatDraftRequest | undefined;
 	/** Claims this exact draft for one dispatch attempt without removing it before acceptance. */

@@ -42,8 +42,8 @@ suite('chatSessionObserver', () => {
 		drafts.takeForEditing('d2', 'chatView', composer);
 		assert.strictEqual(drafts.getDrafts(session).length, 0);
 		assert.deepStrictEqual([composer, URI.parse('vscode-chat-input:input-2')].map(input => drafts.editingDraft(session, input)?.id), ['d2', undefined]);
-		drafts.resolveDraft('d2', 'steered', { finalText: 'Run the full suite first', edited: true });
-		assert.deepStrictEqual(resolved.at(-1), { draft: resolved.at(-1)!.draft, outcome: 'steered', edited: true, finalText: 'Run the full suite first' });
+		drafts.resolveDraft('d2', 'steered');
+		assert.deepStrictEqual(resolved.at(-1), { draft: resolved.at(-1)!.draft, outcome: 'steered' });
 		assert.strictEqual(drafts.editingDraft(session), undefined);
 	});
 
@@ -146,9 +146,9 @@ suite('chatSessionObserver', () => {
 		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run tests first' });
 		assert.deepStrictEqual({
 			attributions: submissions.map(s => s.fromDraft?.id),
-			resolutions: resolutions.map(r => [r.outcome, r.edited, r.finalText, r.requestId === submissions[1].requestId]),
+			resolutions: resolutions.map(r => r.outcome),
 			editing: drafts.editingDraft(session),
-		}, { attributions: [undefined, 'd1', undefined], resolutions: [['steered', true, 'Run tests first', true]], editing: undefined });
+		}, { attributions: [undefined, 'd1', undefined], resolutions: ['steered'], editing: undefined });
 	});
 
 	test('answer surfaces: a shown carousel takes the answer from the input; the answer goes with the suggestion it showed', async () => {
@@ -370,7 +370,7 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(calls, ['stop']);
 	});
 
-	test('attention: a mark per owner, found by the session or its chat, gone with its owner', () => {
+	test('attention: a mark per owner, found by the session or its chat', () => {
 		const session = URI.parse('agent-host-copilotcli:/s10');
 		const chat = URI.parse('vscode-chat-session://local/s10');
 		const changed: string[] = [];
@@ -378,9 +378,8 @@ suite('chatSessionObserver', () => {
 		chatSessionAttentionRegistry.set('ext1', chat, { icon: ThemeIcon.fromId('comment-draft'), tooltip: 'A steer to review' });
 		assert.strictEqual(chatSessionAttentionRegistry.get(session), undefined);
 		assert.strictEqual(chatSessionAttentionRegistry.get(session, chat)?.tooltip, 'A steer to review');
-		chatSessionAttentionRegistry.clearOwner('ext1');
-		assert.strictEqual(chatSessionAttentionRegistry.get(session, chat), undefined);
 		chatSessionAttentionRegistry.set('ext1', chat, undefined);
+		assert.strictEqual(chatSessionAttentionRegistry.get(session, chat), undefined);
 		assert.strictEqual(changed.length, 2);
 	});
 
@@ -396,24 +395,19 @@ suite('chatSessionObserver', () => {
 		const config = new TestConfigurationService({ [ChatConfiguration.NotifyWindowOnConfirmation]: 'off' });
 		const service = store.add(new ChatSessionAttentionService(host, config, widgets, chatService));
 
-		const off = await service.notify('ext', session, { body: 'NAP drafted a steer' });
-		assert.deepStrictEqual([off.shown, off.reason, await off.clicked], [false, 'off', false]);
+		await service.notify('ext', session, { body: 'NAP drafted a steer' });
 		assert.strictEqual(calls.length, 0);
 
 		await config.setUserConfiguration(ChatConfiguration.NotifyWindowOnConfirmation, 'always');
-		const shown = await service.notify('ext', session, { body: 'NAP drafted a steer' });
-		assert.strictEqual(shown.shown, true);
-		assert.strictEqual(await shown.clicked, true);
+		await service.notify('ext', session, { body: 'NAP drafted a steer' });
 		assert.ok(calls.includes(`toast:Session: Ambient names|NAP drafted a steer|chat-session:${session.toString()}:attention`));
 		assert.strictEqual(calls.at(-1), 'open');
 
 		const opener = store.add(service.registerSessionOpener(async resource => { calls.push(`agents:${resource.toString()}`); }));
-		const inAgents = await service.notify('ext', session, { body: 'NAP drafted a steer' });
-		assert.strictEqual(await inAgents.clicked, true);
+		await service.notify('ext', session, { body: 'NAP drafted a steer' });
 		assert.strictEqual(calls.at(-1), `agents:${session.toString()}`);
 		opener.dispose();
-		const fallback = await service.notify('ext', session, { body: 'NAP drafted a steer' });
-		assert.strictEqual(await fallback.clicked, true);
+		await service.notify('ext', session, { body: 'NAP drafted a steer' });
 		assert.strictEqual(calls.at(-1), 'open');
 	});
 });

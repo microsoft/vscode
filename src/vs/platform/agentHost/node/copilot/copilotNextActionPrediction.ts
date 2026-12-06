@@ -363,11 +363,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
-	/** The host's id for a runtime request, if the bridge linked it. */
-	ahpRequestId(runtimeRequestId: string): string | undefined {
-		return this._runtimeToAhp.get(runtimeRequestId)?.ahpId;
-	}
-
 	report(r: IAgentHostNextActionPredictionReport): void {
 		if (r.action === 'applied') {
 			const requestId = r.requestId !== undefined ? this._ahpToRuntime.get(r.requestId) ?? r.requestId : undefined;

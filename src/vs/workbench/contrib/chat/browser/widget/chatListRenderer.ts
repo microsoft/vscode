@@ -2671,11 +2671,6 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			dom.prepend(dividerContent, dom.$(`span${ThemeIcon.asCSSSelector(Codicon.sparkle)}`));
 			label.textContent = element.draft.label;
 			label.title = localize('draftDividerTooltip', "A suggested message: edit it, steer with it or queue it. It is never sent on its own.");
-			if (element.draft.detail) {
-				const detail = dom.append(dividerContent, dom.$('span.pending-divider-detail'));
-				detail.textContent = element.draft.detail;
-				detail.title = element.draft.detail;
-			}
 			if (element.draft.warning) {
 				const warning = dom.append(dividerContent, dom.$(`span.pending-divider-warning${ThemeIcon.asCSSSelector(Codicon.warning)}`));
 				warning.title = element.draft.warning;

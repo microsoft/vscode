@@ -59,10 +59,10 @@ suite('ChatAccessibilityProvider', () => {
 		const steer = upcastPartial<IChatRequestViewModel>({ ...request, agentHostMetadata: withNextActionPredictionSteer(undefined) });
 		const divider = upcastPartial<IChatPendingDividerViewModel>({
 			kind: 'pendingDivider', sessionResource: URI.parse('test:/session'), dividerKind: ChatRequestQueueKind.Draft,
-			draft: { id: 'd', label: 'Suggested', detail: 'Tests skipped', warning: 'Review first' },
+			draft: { id: 'd', label: 'Suggested', warning: 'Review first' },
 		});
 		assert.deepStrictEqual([provider.getAriaLabel(request), provider.getAriaLabel(draft), provider.getAriaLabel(steer), provider.getAriaLabel(divider)], [
-			'Run tests', 'Suggested draft, not sent: Run tests', 'Steered by your assistant: Run tests', 'Suggested, Tests skipped, Review first',
+			'Run tests', 'Suggested draft, not sent: Run tests', 'Steered by your assistant: Run tests', 'Suggested, Review first',
 		]);
 	});
 
