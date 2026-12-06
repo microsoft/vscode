@@ -37,7 +37,6 @@ import { ModelsManagementEditorInput } from '../../../../../../workbench/contrib
 import { ChatContextKeys } from '../../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { IChatEntitlementService } from '../../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../../../workbench/services/editor/common/editorService.js';
-import { showWindowLogActionId } from '../../../../../../workbench/services/log/common/logConstants.js';
 import { IPreferencesService } from '../../../../../../workbench/services/preferences/common/preferences.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
 import { TestProductService } from '../../../../../../workbench/test/common/workbenchTestServices.js';
@@ -249,7 +248,6 @@ suite('RemotesEditor', () => {
 		});
 		const options = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('.remotes-this-computer-options > .monaco-button')];
 		const option = (container: HTMLElement, method: string) => container.querySelector<HTMLElement>(`.remotes-this-computer-options > [data-sharing-method="${method}"]`)!;
-		const invitation = 'Share this computer to use its agents and folders from your other devices.';
 		/** Records what screen readers are alerted to from now on. */
 		const recordAlerts = () => {
 			const host = dom.append(document.body, dom.$('div'));
@@ -262,13 +260,16 @@ suite('RemotesEditor', () => {
 			return () => [...host.querySelectorAll('.monaco-alert')].map(region => region.textContent).filter(text => !!text);
 		};
 		const read = (container: HTMLElement) => {
-			const failure = container.querySelector<HTMLElement>('.remotes-this-computer-failure')!;
+			const status = container.querySelector<HTMLElement>('.remotes-this-computer-status')!;
+			const actions = status.querySelector<HTMLElement>('.remotes-this-computer-status-actions')!;
 			return {
 				selected: options(container).find(button => button.getAttribute('aria-checked') === 'true')?.dataset.sharingMethod,
-				status: container.querySelector('.remotes-this-computer-status')?.textContent,
-				failure: failure.hidden ? undefined : [...failure.querySelectorAll('p')].map(paragraph => paragraph.textContent),
+				states: options(container).map(button => button.querySelector('.remotes-this-computer-option-state-variant.active')?.textContent ?? ''),
+				status: status.querySelector('.remotes-this-computer-status-text')?.textContent,
+				actions: actions.hidden ? undefined : [...actions.querySelectorAll('.monaco-link')].map(link => link.textContent),
 			};
 		};
+		const statusLink = (container: HTMLElement, index: number) => container.querySelectorAll<HTMLElement>('.remotes-this-computer-status-actions .monaco-link')[index];
 
 		test('describes each connection method and applies the chosen one right away', async () => {
 			const { editor, container, input, instantiation, tunnel } = createDescribedEditor();
@@ -292,47 +293,106 @@ suite('RemotesEditor', () => {
 			const before = {
 				...read(container),
 				name: section.querySelector('.remotes-this-computer-name')?.textContent,
-				label: section.querySelector('.remotes-this-computer-label')?.textContent,
-				labelsOptions: section.querySelector('.remotes-this-computer-options')?.getAttribute('aria-labelledby') === section.querySelector('.remotes-this-computer-label')?.id,
-				options: options(container).map(button => [...button.children].map(child => child.textContent)),
+				description: [...section.querySelectorAll('.remotes-this-computer-description')].map(paragraph => paragraph.textContent),
+				details: options(container).map(button => button.querySelector('.remotes-this-computer-option-detail')?.textContent),
 				optionNames: options(container).map(button => button.getAttribute('aria-label')),
 				arrowKeyFocus: dom.getActiveElement()?.getAttribute('data-sharing-method'),
 				commands: commands.length,
 			};
 			const heights = [section.offsetHeight];
+			const alerts = recordAlerts();
 			option(container, 'devTunnel').click();
 			await timeout(0);
-			const starting = read(container);
+			const starting = { ...read(container), alerts: alerts() };
 			heights.push(section.offsetHeight);
 			await release.complete();
 			await timeout(0);
 			heights.push(section.offsetHeight);
-			assert.deepStrictEqual({ before, starting, after: read(container), steadyHeight: heights.every(height => height === heights[0]), commands, accessible: editor.getAccessibilityContent().split('\n\n')[0] }, {
+			assert.deepStrictEqual({ before, starting, after: { ...read(container), alerts: alerts() }, steadyHeight: heights.every(height => height === heights[0]), commands, accessible: editor.getAccessibilityContent().split('\n\n')[0] }, {
 				before: {
-					selected: 'off', status: invitation, failure: undefined, name: 'my-workstation',
-					label: 'Share with other devices', labelsOptions: true,
-					options: [['Off', 'Only this computer'], ['GitHub Environment', 'Preview', 'VS Code, browser, and Copilot apps'], ['Dev Tunnel', 'VS Code and browser']],
-					optionNames: ['Off: Only this computer', 'GitHub Environment, Preview: VS Code, browser, and Copilot apps', 'Dev Tunnel: VS Code and browser'],
+					selected: 'off',
+					states: ['', '', ''],
+					status: '',
+					actions: undefined,
+					name: 'my-workstation',
+					description: [
+						'Let your other devices use this computer\'s sessions, tools, and workspace.',
+						'GitHub Environment mirrors session activity to GitHub, and conversation content is not end-to-end encrypted. Review remote connection security before enabling access.',
+					],
+					details: ['Not shared with other devices', 'VS Code, browser, and Copilot apps', 'VS Code and browser'],
+					optionNames: ['Off: Not shared with other devices', 'GitHub Environment, Preview: VS Code, browser, and Copilot apps', 'Dev Tunnel: VS Code and browser'],
 					arrowKeyFocus: 'githubEnvironment',
 					commands: 0,
 				},
-				starting: { selected: 'devTunnel', status: 'Starting sharing via Dev Tunnel...', failure: undefined },
-				after: { selected: 'devTunnel', status: 'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.', failure: undefined },
+				starting: {
+					selected: 'devTunnel',
+					states: ['', '', 'Starting...'],
+					status: '',
+					actions: undefined,
+					alerts: ['Starting sharing via Dev Tunnel...'],
+				},
+				after: {
+					selected: 'devTunnel',
+					states: ['', '', 'Sharing'],
+					status: 'Remote Tunnel Access is enabled via tunnel \'my-workstation\'. To connect, sign in with the same account on another device and choose this computer.',
+					actions: undefined,
+					alerts: ['Remote Tunnel Access is enabled via tunnel \'my-workstation\'. To connect, sign in with the same account on another device and choose this computer.'],
+				},
 				steadyHeight: true,
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
 				accessible: [
 					'This computer',
 					'Sharing name: my-workstation',
-					'Share with other devices',
-					'Off: Only this computer',
+					'Let your other devices use this computer\'s sessions, tools, and workspace.',
+					'GitHub Environment mirrors session activity to GitHub, and conversation content is not end-to-end encrypted. Review remote connection security before enabling access.',
+					'Remote connection security: https://code.visualstudio.com/docs/agents/run/security#_remote-connections-and-github-environments',
+					'Off: Not shared with other devices',
 					'GitHub Environment, Preview: VS Code, browser, and Copilot apps',
-					'Dev Tunnel: VS Code and browser (selected)',
-					'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.',
+					'Dev Tunnel, Sharing: VS Code and browser (selected)',
+					'Remote Tunnel Access is enabled via tunnel \'my-workstation\'. To connect, sign in with the same account on another device and choose this computer.',
 				].join('\n'),
 			});
 		});
 
-		test('a failed change shows its error below the options with Try Again and Open Sharing Log', async () => {
+		test('reserves the wrapped state line so starting and sharing never change the height', async () => {
+			const { editor, container, input, instantiation, sharing } = createDescribedEditor();
+			const release = new DeferredPromise<void>();
+			instantiation.stub(ICommandService, {
+				executeCommand: async (id: string) => {
+					if (id === TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID) {
+						await release.p;
+						sharing.state.set('enabled', undefined);
+					}
+					return undefined;
+				},
+			});
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			container.style.width = '420px';
+			const section = container.querySelector<HTMLElement>('.remotes-this-computer')!;
+			// Widen glyphs so the state wraps regardless of each platform's font metrics.
+			section.style.letterSpacing = '3px';
+			editor.layout(new dom.Dimension(420, 600));
+			const github = option(container, 'githubEnvironment');
+			const state = github.querySelector<HTMLElement>('.remotes-this-computer-option-state')!;
+			const stateWraps = state.getBoundingClientRect().top >= github.querySelector('.codicon')!.getBoundingClientRect().bottom;
+			const heights = [section.offsetHeight];
+			github.click();
+			await timeout(0);
+			const starting = read(container).states;
+			heights.push(section.offsetHeight);
+			await release.complete();
+			await timeout(0);
+			heights.push(section.offsetHeight);
+			assert.deepStrictEqual({ stateWraps, starting, sharing: read(container).states, heights: heights.map(height => height === heights[0]) }, {
+				stateWraps: true,
+				starting: ['', 'Starting...', ''],
+				sharing: ['', 'Sharing', ''],
+				heights: [true, true, true],
+			});
+		});
+
+		test('a failed start keeps every description, links to the Dev Tunnel output on one status line, and retries when chosen again', async () => {
 			const { editor, container, input, instantiation, tunnel } = createDescribedEditor();
 			const errors: unknown[] = [];
 			const commands: string[] = [];
@@ -352,33 +412,42 @@ suite('RemotesEditor', () => {
 			});
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
-			const emptyStatusTop = container.querySelector<HTMLElement>('.remotes-this-computer-status')!.getBoundingClientRect().top;
+			const statusHeight = container.querySelector<HTMLElement>('.remotes-this-computer-status')!.getBoundingClientRect().height;
 			const alerts = recordAlerts();
 			option(container, 'devTunnel').click();
 			await timeout(0);
-			const failureElement = container.querySelector<HTMLElement>('.remotes-this-computer-failure')!;
+			const status = container.querySelector<HTMLElement>('.remotes-this-computer-status')!;
 			const failed = {
 				...read(container),
-				inPlaceOfStatus: Math.abs(failureElement.getBoundingClientRect().top - emptyStatusTop) < 1,
-				describesOptions: container.querySelector('.remotes-this-computer-options')?.getAttribute('aria-describedby')?.split(' ').includes(failureElement.id),
-				accessible: editor.getAccessibilityContent().includes('Sharing via Dev Tunnel didn\'t start.\nConnection failed'),
-				// The notification reports the failure.
+				sameHeight: status.getBoundingClientRect().height === statusHeight,
+				describesOptions: container.querySelector('.remotes-this-computer-options')?.getAttribute('aria-describedby')?.split(' ').includes(status.id),
+				// The notification reports the failure, so the start remains the latest announcement.
 				alerts: alerts(),
 			};
-			const retry = failureElement.querySelector<HTMLElement>('.monaco-button')!;
-			retry.click();
+			statusLink(container, 0).click();
 			await timeout(0);
-			const retried = { ...read(container), focused: dom.getActiveElement()?.getAttribute('data-sharing-method') };
-			failureElement.querySelector<HTMLElement>('.monaco-link')!.click();
+			option(container, 'devTunnel').click();
 			await timeout(0);
+			const retried = read(container);
 			fail = false;
-			retry.click();
+			option(container, 'devTunnel').click();
 			await timeout(0);
+			const failedState = {
+				selected: 'off',
+				states: ['', '', ''],
+				status: 'Dev Tunnel didn\'t start.',
+				actions: ['Show Output'],
+			};
 			assert.deepStrictEqual({ failed, retried, recovered: read(container), commands, errors: errors.length }, {
-				failed: { selected: 'off', status: '', failure: ['Sharing via Dev Tunnel didn\'t start.', 'Connection failed'], inPlaceOfStatus: true, describesOptions: true, accessible: true, alerts: [] },
-				retried: { selected: 'off', status: '', failure: ['Sharing via Dev Tunnel didn\'t start.', 'Connection failed'], focused: 'devTunnel' },
-				recovered: { selected: 'devTunnel', status: 'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.', failure: undefined },
-				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', RemoteTunnelCommandIds.showLog, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
+				failed: { ...failedState, sameHeight: true, describesOptions: true, alerts: ['Starting sharing via Dev Tunnel...'] },
+				retried: failedState,
+				recovered: {
+					selected: 'devTunnel',
+					states: ['', '', 'Sharing'],
+					status: 'Remote Tunnel Access is enabled via tunnel \'my-workstation\'. To connect, sign in with the same account on another device and choose this computer.',
+					actions: undefined,
+				},
+				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', RemoteTunnelCommandIds.showLog, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
 				errors: 2,
 			});
 		});
@@ -394,14 +463,17 @@ suite('RemotesEditor', () => {
 				await timeout(0);
 				const label = method === 'devTunnel' ? 'Dev Tunnel' : 'GitHub Environment';
 				assert.deepStrictEqual({ ...read(container), alerts: alerts() }, {
-					selected: 'off', status: '',
-					failure: [`Sharing via ${label} didn't start.`, 'See the sharing log for details.'],
-					alerts: [`Sharing via ${label} didn't start. See the sharing log for details.`],
+					selected: 'off',
+					states: ['', '', ''],
+					status: `${label} didn't start.`,
+					alerts: [`${label} didn't start. It stopped before other devices could connect.`],
+					// Only Dev Tunnel has an output dedicated to sharing.
+					actions: method === 'devTunnel' ? ['Show Output'] : undefined,
 				});
 			});
 		}
 
-		test('a failed stop keeps its failure after reopening, opens the log of the connection method it stopped, and choosing Off again retries the withdrawal', async () => {
+		test('a failed GitHub Environment stop keeps its failure without an output link and stops again', async () => {
 			const { editor, container, input, instantiation, sharing } = createDescribedEditor({ [AgentHostRemoteConnectionsSettingId]: 'githubEnvironment' });
 			const commands: string[] = [];
 			instantiation.stub(INotificationService, 'error', () => { });
@@ -419,28 +491,47 @@ suite('RemotesEditor', () => {
 			sharing.state.set('enabled', undefined);
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
+			const sharingState = read(container);
 			option(container, 'off').click();
 			await timeout(0);
 			const failed = read(container);
-			// Open Sharing Log closes the modal editor.
-			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-link')!.click();
-			await timeout(0);
 			editor.clearInput();
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
 			const reopened = read(container);
 			option(container, 'off').click();
 			await timeout(0);
-			assert.deepStrictEqual({ failed, reopened, retried: read(container), commands, withdrawals: sharing.enabledCalls }, {
-				failed: { selected: 'off', status: '', failure: ['Sharing didn\'t stop.', 'Withdrawal failed'] },
-				reopened: { selected: 'off', status: '', failure: ['Sharing didn\'t stop.', 'Withdrawal failed'] },
-				retried: { selected: 'off', status: invitation, failure: undefined },
-				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', showWindowLogActionId],
+			assert.deepStrictEqual({ sharingState, failed, reopened, retried: read(container), commands, withdrawals: sharing.enabledCalls }, {
+				sharingState: {
+					selected: 'githubEnvironment',
+					states: ['', 'Sharing', ''],
+					status: 'Remote Connections via GitHub environment are enabled. To connect, sign in to GitHub with the same account on another device and choose this computer.',
+					actions: undefined,
+				},
+				failed: {
+					selected: 'off',
+					states: ['', '', ''],
+					status: 'Sharing didn\'t stop.',
+					actions: undefined,
+				},
+				reopened: {
+					selected: 'off',
+					states: ['', '', ''],
+					status: 'Sharing didn\'t stop.',
+					actions: undefined,
+				},
+				retried: {
+					selected: 'off',
+					states: ['', '', ''],
+					status: '',
+					actions: undefined,
+				},
+				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
 				withdrawals: [false],
 			});
 		});
 
-		test('a Dev Tunnel that doesn\'t stop while switching to GitHub Environment opens the Dev Tunnel log and is stopped again by Try Again', async () => {
+		test('a Dev Tunnel that doesn\'t stop while switching to GitHub Environment opens the Dev Tunnel output and is stopped again when chosen again', async () => {
 			const { editor, container, input, instantiation, tunnel, sharing } = createDescribedEditor();
 			const commands: string[] = [];
 			let stops = 0;
@@ -464,19 +555,19 @@ suite('RemotesEditor', () => {
 			option(container, 'githubEnvironment').click();
 			await timeout(0);
 			const failed = read(container);
-			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-link')!.click();
+			statusLink(container, 0).click();
 			await timeout(0);
-			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-button')!.click();
+			option(container, 'githubEnvironment').click();
 			await timeout(0);
 			assert.deepStrictEqual({ failed, retried: read(container), stops, commands }, {
-				failed: { selected: 'off', status: '', failure: ['Sharing via GitHub Environment didn\'t start.', 'The tunnel did not stop'] },
-				retried: { selected: 'githubEnvironment', status: 'Sharing as My Workstation (Code - OSS). On another device, sign in with the same GitHub account and choose My Workstation (Code - OSS).', failure: undefined },
+				failed: { selected: 'off', states: ['', '', ''], status: 'GitHub Environment didn\'t start.', actions: ['Show Output'] },
+				retried: { selected: 'githubEnvironment', states: ['', 'Sharing', ''], status: 'Remote Connections via GitHub environment are enabled. To connect, sign in to GitHub with the same account on another device and choose this computer.', actions: undefined },
 				stops: 2,
 				commands: ['workbench.action.closeModalEditor', RemoteTunnelCommandIds.showLog, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
 			});
 		});
 
-		test('a Dev Tunnel that doesn\'t stop when sharing the configured GitHub Environment opens the Dev Tunnel log', async () => {
+		test('a Dev Tunnel that doesn\'t stop when sharing the configured GitHub Environment opens the Dev Tunnel output', async () => {
 			const { editor, container, input, instantiation } = createDescribedEditor({ [AgentHostRemoteConnectionsSettingId]: 'githubEnvironment' });
 			const commands: string[] = [];
 			instantiation.stub(ICommandService, {}, 'executeCommand', async (id: string) => {
@@ -488,10 +579,10 @@ suite('RemotesEditor', () => {
 			option(container, 'githubEnvironment').click();
 			await timeout(0);
 			const failed = read(container);
-			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-link')!.click();
+			statusLink(container, 0).click();
 			await timeout(0);
 			assert.deepStrictEqual({ failed, commands }, {
-				failed: { selected: 'off', status: '', failure: ['Sharing via GitHub Environment didn\'t start.', 'Couldn\'t change sharing. Check your settings and try again.'] },
+				failed: { selected: 'off', states: ['', '', ''], status: 'GitHub Environment didn\'t start.', actions: ['Show Output'] },
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', RemoteTunnelCommandIds.showLog],
 			});
 		});
@@ -509,8 +600,9 @@ suite('RemotesEditor', () => {
 			await timeout(0);
 			assert.deepStrictEqual({ ...read(container), stops }, {
 				selected: 'devTunnel',
-				status: 'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.',
-				failure: ['Sharing via GitHub Environment didn\'t start.', 'Unable to write settings'],
+				states: ['', '', 'Sharing'],
+				status: 'GitHub Environment didn\'t start.',
+				actions: undefined,
 				stops: 0,
 			});
 		});
@@ -540,7 +632,7 @@ suite('RemotesEditor', () => {
 			option(container, 'off').click();
 			await release.complete();
 			await timeout(0);
-			assert.deepStrictEqual({ ...read(container), withdrawals: sharing.enabledCalls }, { selected: 'off', status: invitation, failure: undefined, withdrawals: [false] });
+			assert.deepStrictEqual({ ...read(container), withdrawals: sharing.enabledCalls }, { selected: 'off', states: ['', '', ''], status: '', actions: undefined, withdrawals: [false] });
 		});
 
 		test('choosing Off while a Dev Tunnel shares also retries a failed GitHub Environment withdrawal', async () => {
@@ -576,8 +668,8 @@ suite('RemotesEditor', () => {
 			option(container, 'off').click();
 			await timeout(0);
 			assert.deepStrictEqual({ tunnelShared, stopped: read(container), withdrawals: sharing.enabledCalls }, {
-				tunnelShared: { selected: 'devTunnel', status: 'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.', failure: undefined },
-				stopped: { selected: 'off', status: invitation, failure: undefined },
+				tunnelShared: { selected: 'devTunnel', states: ['', '', 'Sharing'], status: 'Remote Tunnel Access is enabled via tunnel \'my-workstation\'. To connect, sign in with the same account on another device and choose this computer.', actions: undefined },
+				stopped: { selected: 'off', states: ['', '', ''], status: '', actions: undefined },
 				withdrawals: [false],
 			});
 		});
@@ -589,9 +681,14 @@ suite('RemotesEditor', () => {
 			await timeout(0);
 			option(container, 'devTunnel').click();
 			await timeout(0);
-			assert.deepStrictEqual({ ...read(container), name: configuration.getValue(CONFIGURATION_KEY_HOST_NAME) }, { selected: 'off', status: invitation, failure: undefined, name: undefined });
+			assert.deepStrictEqual({ ...read(container), name: configuration.getValue(CONFIGURATION_KEY_HOST_NAME) }, {
+				selected: 'off',
+				states: ['', '', ''],
+				status: '',
+				actions: undefined,
+				name: undefined,
+			});
 		});
-
 		test('the pencil renames the sharing name', async () => {
 			const { editor, container, input, instantiation, tunnel, configuration } = createDescribedEditor();
 			const prompts: (IInputOptions | undefined)[] = [];
@@ -640,7 +737,7 @@ suite('RemotesEditor', () => {
 			assert.deepStrictEqual({
 				visible: !policy.hidden,
 				text: policy.textContent,
-				describesOptions: container.querySelector('.remotes-this-computer-options')?.getAttribute('aria-describedby') === policy.id,
+				describesOptions: container.querySelector('.remotes-this-computer-options')?.getAttribute('aria-describedby')?.split(' ').includes(policy.id),
 				githubDisabled: option(container, 'githubEnvironment').getAttribute('aria-disabled'),
 				opened,
 				accessible: editor.getAccessibilityContent().includes('GitHub Environments is disabled by your organization. Contact your administrator.'),
@@ -654,17 +751,17 @@ suite('RemotesEditor', () => {
 			});
 		});
 
-		test('offers Dev Tunnel only when the product configures Remote Tunnel Access, and invites sharing only with a method to choose', async () => {
+		test('offers Dev Tunnel only when the product configures Remote Tunnel Access', async () => {
 			const render = async (settings: Record<string, unknown>) => {
 				const { editor, container, input, instantiation } = createDescribedEditor(settings);
 				instantiation.stub(IProductService, { ...TestProductService, tunnelApplicationConfig: undefined });
 				await editor.setInput(input, undefined, {}, CancellationToken.None);
 				await timeout(0);
-				return { options: options(container).map(button => button.dataset.sharingMethod), status: read(container).status };
+				return options(container).map(button => button.dataset.sharingMethod);
 			};
 			assert.deepStrictEqual([await render({}), await render({ [GitHubEnvironmentsEnabledSettingId]: false })], [
-				{ options: ['off', 'githubEnvironment'], status: invitation },
-				{ options: ['off'], status: '' },
+				['off', 'githubEnvironment'],
+				['off'],
 			]);
 		});
 
@@ -723,7 +820,7 @@ suite('RemotesEditor', () => {
 				describedSection: false,
 				accessible: 'This computer\nSharing name: my-workstation\nRemote connections are on via Dev Tunnels.\nLocal sessions run directly here. Sharing lets other devices use agents and folders on this computer. Files and tools stay here.\nLearn More: https://aka.ms/vscode-agent-environments',
 				optionNames: [
-					'Off: Sharing through this app is off. Agent tasks keep running on this computer.',
+					'Off: Not shared with other devices. Agent tasks keep running on this computer.',
 					'GitHub Environments (Preview): Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.',
 					'Dev Tunnels: Connect from VS Code or the browser-based Agents window.',
 				],
@@ -824,7 +921,7 @@ suite('RemotesEditor', () => {
 				return {
 					segmented: container.querySelectorAll('.remotes-segmented-this-computer').length,
 					described: container.querySelectorAll('.remotes-this-computer').length,
-					help: { allowConnections: content.includes('Allow Connections Here'), shareWithOtherDevices: content.includes('Share with other devices'), encryption: content.includes('encrypted') },
+					help: { allowConnections: content.includes('Allow Connections Here'), connectFromOtherDevices: content.includes('Connect from other devices'), encryption: content.includes('encrypted') },
 				};
 			};
 			const setDescribeMethods = async (enabled: boolean) => {
@@ -841,9 +938,9 @@ suite('RemotesEditor', () => {
 			const treatment = read();
 			await setDescribeMethods(false);
 			assert.deepStrictEqual({ control, treatment, restored: read() }, {
-				control: { segmented: 1, described: 0, help: { allowConnections: true, shareWithOtherDevices: false, encryption: false } },
-				treatment: { segmented: 0, described: 1, help: { allowConnections: false, shareWithOtherDevices: true, encryption: false } },
-				restored: { segmented: 1, described: 0, help: { allowConnections: true, shareWithOtherDevices: false, encryption: false } },
+				control: { segmented: 1, described: 0, help: { allowConnections: true, connectFromOtherDevices: false, encryption: false } },
+				treatment: { segmented: 0, described: 1, help: { allowConnections: false, connectFromOtherDevices: true, encryption: true } },
+				restored: { segmented: 1, described: 0, help: { allowConnections: true, connectFromOtherDevices: false, encryption: false } },
 			});
 		});
 	});

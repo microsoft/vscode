@@ -34,8 +34,11 @@
 	overflow-y: hidden;
 }
 
+/* Separates sharing this computer from managing other environments, like the regions of other management modals. */
 .remotes-editor-this-computer {
 	flex-shrink: 0;
+	padding-bottom: var(--vscode-spacing-size80);
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
 }
 
 .remotes-editor-table {
@@ -152,16 +155,44 @@
 	max-width: 300px;
 }
 
+/* The search box, Refresh, and More share the 26px button height used by the other management modals. */
+.remotes-widget .remotes-search-container .monaco-inputbox {
+	box-sizing: border-box;
+	height: 26px;
+}
+
+.remotes-widget .remotes-search-container .monaco-inputbox > .ibwrapper > .input {
+	box-sizing: border-box;
+	height: 24px;
+}
+
 .remotes-widget .remotes-header-actions {
 	display: flex;
 	flex-shrink: 0;
 	align-items: center;
-	gap: var(--vscode-spacing-size40);
+	gap: var(--vscode-spacing-size80);
 }
 
 .remotes-widget .remotes-header-actions > .monaco-button {
+	box-sizing: border-box;
+	height: 26px;
 	width: auto;
 	white-space: nowrap;
+}
+
+.remotes-widget .remotes-header-actions .action-label.codicon-toolbar-more {
+	box-sizing: border-box;
+	width: 26px;
+	height: 26px;
+	padding: var(--vscode-spacing-size40);
+	border: var(--vscode-strokeThickness) solid var(--vscode-button-secondaryBorder, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+
+	&:hover {
+		background-color: var(--vscode-button-secondaryHoverBackground);
+	}
 }
 
 .remotes-widget .remotes-group-by-type .remotes-type-column,
@@ -339,17 +370,22 @@
 .remotes-widget .monaco-table-th {
 	padding-inline: 0;
 	font-weight: var(--vscode-fontWeight-semiBold);
-	background-color: var(--vscode-keybindingTable-headerBackground);
 }
 
+/* Header labels start where their cells' content starts. */
+.remotes-widget .monaco-table-th.remotes-static-header {
+	padding-inline: var(--vscode-spacing-size120);
+}
+
+/* Fills the header cell, so its hover background meets the column borders without a gap. */
 .remotes-widget .monaco-table-th > .remotes-sort-header {
 	box-sizing: border-box;
 	justify-content: flex-start;
 	gap: var(--vscode-spacing-size40);
-	width: calc(100% - var(--vscode-spacing-size80));
-	height: calc(100% - var(--vscode-spacing-size80));
-	margin: var(--vscode-spacing-size40);
-	padding: 0 var(--vscode-spacing-size80);
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	padding: 0 var(--vscode-spacing-size120);
 	border: none;
 	border-radius: 0;
 	color: inherit;
@@ -372,8 +408,21 @@
 	background-color: var(--vscode-toolbar-hoverBackground);
 }
 
+/* Draws the focus outline inside the cell, where neighboring headers and the table cannot clip it. */
+.remotes-widget .monaco-table-th > .remotes-sort-header:focus {
+	outline-offset: -1px !important;
+}
+
 .remotes-widget .monaco-table-tr {
 	cursor: default;
+}
+
+/*
+ * Group headings and empty states are not data rows, so they skip the default odd-row stripe. The states mirror the
+ * table's stripe rules, including a focused row in an unfocused list, and the repeated class keeps this rule ahead of them.
+ */
+.remotes-widget .monaco-table .monaco-list .monaco-list-row[data-parity=odd]:not(.selected):not(:hover) .monaco-table-tr.monaco-table-tr:is(.remotes-group-row, .remotes-empty-row) {
+	background-color: transparent;
 }
 
 .remotes-widget .monaco-table > .monaco-split-view2 {
@@ -465,16 +514,6 @@
 	max-width: 100%;
 }
 
-.remotes-widget .monaco-list-row[data-parity=odd]:not(.focused):not(.selected):not(:hover):not(.hovered) .monaco-table-tr,
-.remotes-widget .monaco-list:not(:focus-within) .monaco-list-row[data-parity=odd]:not(.selected):not(:hover):not(.hovered) .monaco-table-tr {
-	background-color: var(--vscode-keybindingTable-rowsBackground);
-
-	&.remotes-group-row,
-	&.remotes-empty-row {
-		background-color: transparent;
-	}
-}
-
 .remotes-widget .remotes-name,
 .remotes-widget .remotes-name-detail,
 .remotes-widget .remotes-empty-description {
@@ -514,7 +553,7 @@
 }
 
 .remotes-widget .monaco-table-th[data-col-index='0'] > .remotes-sort-header {
-	padding-inline-start: calc(var(--vscode-spacing-size80, 8px) + var(--vscode-spacing-size200, 20px));
+	padding-inline-start: calc(var(--vscode-spacing-size120, 12px) + var(--vscode-spacing-size200, 20px));
 }
 
 .remotes-widget .remotes-name-row > .remotes-name {

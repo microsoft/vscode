@@ -334,9 +334,9 @@ suite('RemoteConnectionsActionViewItem', () => {
 		const { openMenu, menuItems } = fixture();
 		openMenu();
 		assert.deepStrictEqual(menuItems(), [
-			{ label: 'Off', detail: 'Sharing through this app is off. Agent tasks keep running on this computer.', badge: undefined, role: 'menuitemcheckbox' },
-			{ label: 'GitHub Environments', detail: 'Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.', badge: 'Preview', role: 'menuitemcheckbox' },
-			{ label: 'Dev Tunnels', detail: 'Connect from VS Code or the browser-based Agents window.', badge: undefined, role: 'menuitemcheckbox' },
+			{ label: 'Off', detail: 'Not shared with other devices. Agent tasks keep running on this computer.', badge: undefined, role: 'menuitemcheckbox' },
+			{ label: 'GitHub Environment', detail: 'Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.', badge: 'Preview', role: 'menuitemcheckbox' },
+			{ label: 'Dev Tunnel', detail: 'Connect from VS Code or the browser-based Agents window.', badge: undefined, role: 'menuitemcheckbox' },
 		]);
 	});
 
@@ -475,7 +475,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 		assert.deepStrictEqual(openMenu().map(action => ({ id: action.id, icon: action.labelIcon?.id })), [
 			{ id: 'remoteConnections.off', icon: 'circle-slash' },
 			{ id: 'remoteConnections.githubEnvironment', icon: 'github' },
-			{ id: 'remoteConnections.devTunnel', icon: 'radio-tower' },
+			{ id: 'remoteConnections.devTunnel', icon: 'globe' },
 		]);
 	});
 
@@ -492,7 +492,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 			sharing: sharing.calls,
 			commands: executeCommand.callCount,
 		}, {
-			items: ['Off', 'GitHub Environments', 'Dev Tunnels', '', 'Manage Remote Environments...'],
+			items: ['Off', 'GitHub Environment', 'Dev Tunnel', '', 'Manage Remote Environments...'],
 			management: [{ category: 'management', icon: Codicon.settingsGear.id, checked: undefined }],
 			managed: 1,
 			sharing: [],
@@ -527,14 +527,14 @@ suite('RemoteConnectionsActionViewItem', () => {
 			methods: actions.map(action => ({ id: action.id, icon: action.labelIcon?.id, description: action.ariaDescription, hoverMatches: action.hover?.content === action.ariaDescription })),
 			wrap: listOptions()?.wrapDetails,
 		}, {
-			control: { labels: ['Off', 'GitHub Environments', 'Dev Tunnels'], wrap: true },
+			control: { labels: ['Off', 'GitHub Environment', 'Dev Tunnel'], wrap: true },
 			items: [
 				{ label: 'Off', detail: undefined, badge: undefined, role: 'menuitemcheckbox' },
 				{ label: 'GitHub Environment', detail: undefined, badge: 'Preview', role: 'menuitemcheckbox' },
 				{ label: 'Dev Tunnel', detail: undefined, badge: undefined, role: 'menuitemcheckbox' },
 			],
 			methods: [
-				{ id: 'remoteConnections.off', icon: undefined, description: 'Sharing through this app is off. Agent tasks keep running on this computer.', hoverMatches: true },
+				{ id: 'remoteConnections.off', icon: undefined, description: 'Not shared with other devices. Agent tasks keep running on this computer.', hoverMatches: true },
 				{ id: 'remoteConnections.githubEnvironment', icon: undefined, description: 'Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.', hoverMatches: true },
 				{ id: 'remoteConnections.devTunnel', icon: undefined, description: 'Connect from VS Code or the browser-based Agents window.', hoverMatches: true },
 			],
@@ -646,8 +646,8 @@ suite('RemoteConnectionsActionViewItem', () => {
 			}, {
 				methods: [
 					{ label: 'Off', checked: true },
-					{ label: 'GitHub Environments', checked: false },
-					{ label: 'Dev Tunnels', checked: false },
+					{ label: 'GitHub Environment', checked: false },
+					{ label: 'Dev Tunnel', checked: false },
 				],
 				updates: 0,
 				toggles: 0,
@@ -732,7 +732,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 		}, {
 			updates: [[AgentHostRemoteConnectionsSettingId, 'githubEnvironment', ConfigurationTarget.USER]],
 			configuredMethod: 'githubEnvironment',
-			methods: [{ label: 'Off', checked: false }, { label: 'GitHub Environments', checked: true }, { label: 'Dev Tunnels', checked: false }],
+			methods: [{ label: 'Off', checked: false }, { label: 'GitHub Environment', checked: true }, { label: 'Dev Tunnel', checked: false }],
 			state: 'disconnected',
 			sharing: [false, true],
 			toggles: 1,
@@ -850,7 +850,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 			sharing: sharing.calls,
 			toggles: run.callCount,
 		}, {
-			methods: [{ label: 'Off', checked: true }, { label: 'GitHub Environments', checked: false }, { label: 'Dev Tunnels', checked: false }],
+			methods: [{ label: 'Off', checked: true }, { label: 'GitHub Environment', checked: false }, { label: 'Dev Tunnel', checked: false }],
 			label: 'Remote Connections: Off',
 			pressed: null,
 			sharing: [false],

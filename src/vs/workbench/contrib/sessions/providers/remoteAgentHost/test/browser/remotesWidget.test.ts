@@ -1770,11 +1770,11 @@ suite('RemotesWidget', () => {
 		});
 	});
 
-	test('zebra rows use the table palette without painting over selected rows or group headings', () => {
+	test('rows use the default table stripe without painting group headings', () => {
 		const { parent, widget, model } = createWidget(OperatingSystem.Windows, 'default');
 		const remotes = model.remotes.get();
 		model.remotes.set([...remotes, { ...remotes[0], id: 'ssh:second' }], undefined);
-		parent.style.setProperty('--vscode-keybindingTable-rowsBackground', 'rgb(40, 50, 60)');
+		parent.style.setProperty('--vscode-tree-tableOddRowsBackground', 'rgb(40, 50, 60)');
 		const row = parent.querySelector<HTMLElement>('.monaco-list-row[data-parity="odd"]')!;
 		const content = row.querySelector<HTMLElement>('.monaco-table-tr')!;
 		const background = () => dom.getWindow(content).getComputedStyle(content).backgroundColor;
@@ -1784,8 +1784,12 @@ suite('RemotesWidget', () => {
 		row.classList.remove('selected');
 		widget.setGrouping('status');
 		const groupBackgrounds = [...parent.querySelectorAll<HTMLElement>('.remotes-group-row')].map(row => dom.getWindow(row).getComputedStyle(row).backgroundColor);
-		assert.deepStrictEqual({ idle, selected, groupBackgrounds, oddGroup: !!parent.querySelector('.monaco-list-row[data-parity="odd"] .remotes-group-row') }, {
-			idle: 'rgb(40, 50, 60)', selected: 'rgba(0, 0, 0, 0)', groupBackgrounds: ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], oddGroup: true,
+		const oddGroup = parent.querySelector<HTMLElement>('.monaco-list-row[data-parity="odd"] .remotes-group-row')!;
+		// The list keeps a focused row after keyboard focus leaves the table.
+		oddGroup.closest('.monaco-list-row')!.classList.add('focused');
+		const focusedGroupBackground = dom.getWindow(oddGroup).getComputedStyle(oddGroup).backgroundColor;
+		assert.deepStrictEqual({ idle, selected, groupBackgrounds, focusedGroupBackground }, {
+			idle: 'rgb(40, 50, 60)', selected: 'rgba(0, 0, 0, 0)', groupBackgrounds: ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], focusedGroupBackground: 'rgba(0, 0, 0, 0)',
 		});
 	});
 
