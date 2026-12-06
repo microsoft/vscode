@@ -129,6 +129,7 @@ suite('UserDataProfileMainService', () => {
 			snippets: true,
 			tasks: true,
 			extensions: true,
+			globalState: true,
 		});
 		assert.strictEqual(profile.settingsResource.toString(), testObject.defaultProfile.settingsResource.toString());
 		assert.strictEqual(profile.keybindingsResource.toString(), testObject.defaultProfile.keybindingsResource.toString());
@@ -138,6 +139,23 @@ suite('UserDataProfileMainService', () => {
 		assert.strictEqual(profile.promptsHome.toString(), testObject.defaultProfile.promptsHome.toString());
 		assert.strictEqual(profile.mcpResource.toString(), testObject.defaultProfile.mcpResource.toString());
 		assert.strictEqual(profile.languageModelsResource.toString(), testObject.defaultProfile.languageModelsResource.toString());
+		assert.strictEqual(profile.globalStorageHome.toString(), testObject.defaultProfile.globalStorageHome.toString());
+	});
+
+	test('agents window profile shares global state with the default profile while named profiles stay independent', async () => {
+		const agents = await testObject.createAgentsWindowProfile();
+		const work = await testObject.createNamedProfile('Work');
+		const defaultGlobalStorage = testObject.defaultProfile.globalStorageHome.toString();
+
+		assert.deepStrictEqual({
+			agentsSharesDefault: agents.globalStorageHome.toString() === defaultGlobalStorage,
+			workSharesDefault: work.globalStorageHome.toString() === defaultGlobalStorage,
+			workSharesAgents: work.globalStorageHome.toString() === agents.globalStorageHome.toString(),
+		}, {
+			agentsSharesDefault: true,
+			workSharesDefault: false,
+			workSharesAgents: false,
+		});
 	});
 
 });
