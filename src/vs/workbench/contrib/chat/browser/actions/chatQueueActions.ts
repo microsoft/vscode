@@ -8,6 +8,8 @@ import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { EditorContextKeys } from '../../../../../editor/common/editorContextKeys.js';
+import { InlineCompletionContextKeys } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionContextKeys.js';
+import { Context as SuggestContext } from '../../../../../editor/contrib/suggest/browser/suggest.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -376,25 +378,18 @@ export class ChatRemoveAllPendingRequestsAction extends Action2 {
 	}
 }
 
-function draftContext(accessor: ServicesAccessor, args: unknown[]) {
+function draftTarget(accessor: ServicesAccessor, args: unknown[]) {
 	const [context] = args;
 	if (!isRequestVM(context) || context.pendingKind !== ChatRequestQueueKind.Draft) {
 		return undefined;
 	}
-	return accessor.get(IChatDraftRequestService).getDraft(context.id);
+	const draft = accessor.get(IChatDraftRequestService).getDraft(context.id);
+	return draft && { draft, widget: accessor.get(IChatWidgetService).getAllWidgets().find(widget => widget.viewModel === context.session) };
 }
 
-function draftWidget(accessor: ServicesAccessor, args: unknown[]): IChatWidget | undefined {
-	const [context] = args;
-	if (!isRequestVM(context) || context.pendingKind !== ChatRequestQueueKind.Draft) {
-		return undefined;
-	}
-	return accessor.get(IChatWidgetService).getAllWidgets().find(widget => widget.viewModel === context.session);
-}
-
-const draftMenu = (order: number, group = 'navigation') => [{
+const draftMenu = (order: number) => [{
 	id: MenuId.ChatMessageTitle,
-	group,
+	group: 'navigation',
 	order,
 	when: ContextKeyExpr.and(ChatContextKeys.isRequest, ChatContextKeys.isDraftRequest),
 }];
@@ -405,24 +400,18 @@ export class ChatEditDraftRequestAction extends Action2 {
 		super({ id: ChatEditDraftRequestAction.ID, title: localize2('chat.editDraftRequest', "Edit"), icon: Codicon.edit, f1: false, category: CHAT_CATEGORY, menu: draftMenu(1) });
 	}
 	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
-		const d = draftContext(accessor, args);
-		const widget = d && draftWidget(accessor, args);
-		if (!d || !widget) {
-			return;
-		}
-		widget.takeDraftIntoInput(d.id);
+		const t = draftTarget(accessor, args);
+		t?.widget?.takeDraftIntoInput(t.draft.id);
 	}
 }
 
 abstract class ChatSendDraftAction extends Action2 {
 	protected abstract readonly queue: ChatRequestQueueKind;
 	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
-		const d = draftContext(accessor, args);
-		const widget = d && draftWidget(accessor, args);
-		if (!d || !widget) {
-			return;
+		const t = draftTarget(accessor, args);
+		if (t?.widget) {
+			await t.widget.acceptInput(t.draft.text, { queue: this.queue, suggestedDraftId: t.draft.id, preserveInput: true });
 		}
-		await widget.acceptInput(d.text, { queue: this.queue, suggestedDraftId: d.id, preserveInput: true });
 	}
 }
 
@@ -448,10 +437,9 @@ export class ChatDiscardDraftAction extends Action2 {
 		super({ id: ChatDiscardDraftAction.ID, title: localize2('chat.discardDraft', "Discard"), icon: Codicon.closeSmall, f1: false, category: CHAT_CATEGORY, menu: draftMenu(4) });
 	}
 	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
-		const d = draftContext(accessor, args);
-		if (d) {
-			// Discarded with no reason given, as Escape discards it.
-			accessor.get(IChatDraftRequestService).resolveDraft(d.id, 'discarded', { reason: 'escape' });
+		const t = draftTarget(accessor, args);
+		if (t) {
+			accessor.get(IChatDraftRequestService).resolveDraft(t.draft.id, 'discarded', { reason: 'escape' });
 		}
 	}
 }
@@ -462,8 +450,8 @@ export class ChatDiscardDraftWithReasonAction extends Action2 {
 		super({ id: ChatDiscardDraftWithReasonAction.ID, title: localize2('chat.discardDraftWithReason', "Discard With Reason..."), icon: Codicon.feedback, f1: false, category: CHAT_CATEGORY, menu: draftMenu(5) });
 	}
 	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
-		const d = draftContext(accessor, args);
-		if (!d) {
+		const t = draftTarget(accessor, args);
+		if (!t) {
 			return;
 		}
 		const drafts = accessor.get(IChatDraftRequestService);
@@ -474,7 +462,7 @@ export class ChatDiscardDraftWithReasonAction extends Action2 {
 			{ id: 'too_pushy', label: localize('draftPushy', "Too pushy") },
 		], { placeHolder: localize('draftDiscardReason', "Why discard this suggestion?") });
 		if (pick) {
-			drafts.resolveDraft(d.id, 'discarded', { reason: pick.id });
+			drafts.resolveDraft(t.draft.id, 'discarded', { reason: pick.id });
 		}
 	}
 }
@@ -491,8 +479,8 @@ const draftKeyWhen = ContextKeyExpr.and(
 	ChatContextKeys.inChatInput,
 	ChatContextKeys.hasDraftRequest,
 	ChatContextKeys.inputHasText.negate(),
-	ContextKeyExpr.not('inlineSuggestionVisible'),
-	ContextKeyExpr.not('suggestWidgetVisible'),
+	InlineCompletionContextKeys.inlineSuggestionVisible.negate(),
+	SuggestContext.Visible.negate(),
 	ChatContextKeys.currentlyEditing.negate(),
 	ChatContextKeys.currentlyEditingInput.negate(),
 );
@@ -508,10 +496,7 @@ export class ChatTakeDraftIntoInputAction extends Action2 {
 	}
 	override run(accessor: ServicesAccessor): void {
 		const d = focusedDraft(accessor);
-		if (!d) {
-			return;
-		}
-		d.widget.takeDraftIntoInput(d.id);
+		d?.widget.takeDraftIntoInput(d.id);
 	}
 }
 

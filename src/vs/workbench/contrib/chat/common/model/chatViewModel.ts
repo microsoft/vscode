@@ -24,6 +24,7 @@ import { Range } from '../../../../../editor/common/core/range.js';
 import { ChatModel, ChatRequestModel, IChatModel, IChatProgressRenderableResponseContent, IChatRequestDisablement, IChatRequestModel, IChatResponseModel, IChatTextEditGroup, IResponse } from './chatModel.js';
 import { ChatStreamStatsTracker, IChatStreamStats } from './chatStreamStats.js';
 import { countWords } from './chatWordCounter.js';
+import { IChatDraftRequest, IChatDraftRequestService } from '../sessionObserver/chatSessionObserver.js';
 
 export function isRequestVM(item: unknown): item is IChatRequestViewModel {
 	return !!item && typeof item === 'object' && 'message' in item;
@@ -316,11 +317,6 @@ export interface IChatPendingDividerViewModel {
 	currentRenderedHeight: number | undefined;
 }
 
-export interface IChatViewModelDraftSource {
-	getDrafts(session: URI): readonly { readonly id: string; readonly text: string; readonly label: string; readonly warning?: string; readonly createdAt: number }[];
-	readonly onDidChangeDrafts: Event<URI>;
-}
-
 export interface IChatViewModelOptions {
 	/**
 	 * Only return the latest visible request and its response, excluding queued requests and handoffs.
@@ -479,11 +475,11 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 		this._onDidChange.fire(null);
 	}
 
-	private _draftSource: IChatViewModelDraftSource | undefined;
+	private _draftSource: Pick<IChatDraftRequestService, 'getDrafts' | 'onDidChangeDrafts'> | undefined;
 	private readonly _draftListener = new MutableDisposable();
 	private readonly _draftRequests = new Map<string, ChatRequestModel>();
 
-	setDraftSource(source: IChatViewModelDraftSource | undefined): void {
+	setDraftSource(source: Pick<IChatDraftRequestService, 'getDrafts' | 'onDidChangeDrafts'> | undefined): void {
 		this._draftSource = source;
 		this._draftListener.value = source?.onDidChangeDrafts(uri => {
 			if (uri.toString() === this._model.sessionResource.toString()) {
@@ -493,7 +489,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 		this._onDidChange.fire(null);
 	}
 
-	private draftRequest(d: { id: string; text: string; createdAt: number }): ChatRequestModel {
+	private draftRequest(d: IChatDraftRequest): ChatRequestModel {
 		let r = this._draftRequests.get(d.id);
 		if (!r || r.message.text !== d.text) {
 			r = new ChatRequestModel({

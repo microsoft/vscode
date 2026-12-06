@@ -1521,7 +1521,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const suggestion = this.suggestionFor(question);
 		if (suggestion?.freeform && !this._isCollapsed && !(question.type === 'singleSelect' && suggestion.selectedOptions?.length)) {
 			// Shown at once, not only on focus, so a suggested answer of NAP's own words is seen like a suggested pick.
-			editor.enableSuggestions({ showUnfocused: true });
+			editor.enableSuggestions();
 		}
 		return editor;
 	}

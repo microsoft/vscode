@@ -304,14 +304,14 @@ suite('ChatViewModel', () => {
 			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 			const viewModel = store.add(instantiationService.createInstance(ChatViewModel, model, undefined));
 			const onDidChangeDrafts = store.add(new Emitter<URI>());
-			let drafts = [{ id: 'd', text: 'Run the tests', label: 'Suggested', createdAt: 0 }];
+			let drafts = [{ id: 'd', session: model.sessionResource, text: 'Run the tests', label: 'Suggested', createdAt: 0 }];
 			viewModel.setDraftSource({ getDrafts: () => drafts, onDidChangeDrafts: onDidChangeDrafts.event });
 			const draftMessage = () => viewModel.getItems().filter(isRequestVM).find(item => item.id === 'd')?.message;
 			const offered = draftMessage();
 			drafts = [];
 			onDidChangeDrafts.fire(model.sessionResource);
 			const withdrawn = draftMessage();
-			drafts = [{ id: 'd', text: 'Run the tests', label: 'Suggested', createdAt: 0 }];
+			drafts = [{ id: 'd', session: model.sessionResource, text: 'Run the tests', label: 'Suggested', createdAt: 0 }];
 			onDidChangeDrafts.fire(model.sessionResource);
 			const reoffered = draftMessage();
 
@@ -322,7 +322,7 @@ suite('ChatViewModel', () => {
 			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 			const viewModel = store.add(instantiationService.createInstance(ChatViewModel, model, undefined));
 			const changed = store.add(new Emitter<URI>());
-			let drafts = [{ id: 'd', text: 'Before', label: 'Suggested', createdAt: 0 }];
+			let drafts = [{ id: 'd', session: model.sessionResource, text: 'Before', label: 'Suggested', createdAt: 0 }];
 			viewModel.setDraftSource({ getDrafts: () => drafts, onDidChangeDrafts: changed.event });
 			const before = viewModel.getItems().find(isRequestVM);
 			drafts = [{ ...drafts[0], text: 'After' }];

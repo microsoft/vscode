@@ -222,7 +222,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	 */
 	private clearShown(session: URI): void {
 		for (const w of this.chatWidgetService.getAllWidgets()) {
-			if (w.viewModel?.sessionResource.toString() === session.toString()) {
+			if (isEqual(w.viewModel?.sessionResource, session)) {
 				InlineCompletionsController.get(w.inputEditor)?.model.get()?.stop();
 			}
 		}
@@ -230,7 +230,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 
 	private restore(session: URI): void {
 		for (const w of this.chatWidgetService.getAllWidgets()) {
-			if (w.viewModel?.sessionResource.toString() === session.toString()) {
+			if (isEqual(w.viewModel?.sessionResource, session)) {
 				this.restoreWidget(w);
 			}
 		}
@@ -251,7 +251,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	 */
 	private markShown(session: URI, shown: boolean): void {
 		for (const w of this.chatWidgetService.getAllWidgets()) {
-			if (w.viewModel?.sessionResource.toString() === session.toString()) {
+			if (isEqual(w.viewModel?.sessionResource, session)) {
 				this.setPlaceholderHidden(w, shown);
 			}
 		}
@@ -288,7 +288,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			return;
 		}
 		for (const w of this.chatWidgetService.getAllWidgets()) {
-			if (w.viewModel?.sessionResource.toString() === session.toString()) {
+			if (isEqual(w.viewModel?.sessionResource, session)) {
 				this.showIn(w);
 			}
 		}
@@ -340,7 +340,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				this.answerSurfaces.delete(session);
 				if (this.composerEntry(session)?.suggestion.answer) {
 					for (const w of this.chatWidgetService.getAllWidgets()) {
-						if (w.viewModel?.sessionResource.toString() === session.toString()) {
+						if (isEqual(w.viewModel?.sessionResource, session)) {
 							this.showIn(w);
 						}
 					}

@@ -784,7 +784,7 @@ suite('ChatListWidget', () => {
 	test('updates a suggested draft and its divider when their contents change', async () => {
 		const { model, viewModel, container, widget, disposables } = createWidget();
 		const changed = disposables.add(new Emitter<URI>());
-		let drafts = [{ id: 'd', text: 'Before text', label: 'Before label', detail: 'Before detail', warning: 'Before warning', createdAt: 0 }];
+		let drafts = [{ id: 'd', session: model.sessionResource, text: 'Before text', label: 'Before label', detail: 'Before detail', warning: 'Before warning', createdAt: 0 }];
 		viewModel.setDraftSource({ getDrafts: () => drafts, onDidChangeDrafts: changed.event });
 		widget.layout(300, 500);
 		widget.refresh();

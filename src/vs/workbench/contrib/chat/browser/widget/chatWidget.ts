@@ -580,7 +580,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		};
 		this.viewModelDisposables.add(this.onDidFocus(report));
 		this.viewModelDisposables.add(drafts.onDidChangeDrafts(uri => {
-			if (uri.toString() === session.toString()) {
+			if (isEqual(uri, session)) {
 				report();
 			}
 		}));

@@ -321,6 +321,7 @@ suite('Suggested draft actions', () => {
 			getDraft: id => ({ id, session: URI.parse('test://session'), text: 'Run the tests', label: 'Suggested', createdAt: 0 }),
 			resolveDraft: (...args: unknown[]) => { resolved.push(args); },
 		}));
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ getAllWidgets: () => [] }));
 		const row = { id: 'd1', message: 'Run the tests', pendingKind: ChatRequestQueueKind.Draft };
 		instantiationService.invokeFunction(accessor => new ChatDiscardDraftAction().run(accessor, row));
 		assert.deepStrictEqual(resolved, [['d1', 'discarded', { reason: 'escape' }]]);

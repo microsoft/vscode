@@ -33,7 +33,7 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 	setDraft(draft: IChatDraftRequest): void {
 		// One draft per session: a new one replaces the previous one there.
 		for (const d of [...this.byId.values()]) {
-			if (d.session.toString() === draft.session.toString() && d.id !== draft.id) {
+			if (isEqual(d.session, draft.session) && d.id !== draft.id) {
 				this.resolveDraft(d.id, 'expired', { reason: 'superseded' });
 			}
 		}
@@ -67,8 +67,7 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 	}
 
 	getDrafts(session: URI): readonly IChatDraftRequest[] {
-		const key = session.toString();
-		return [...this.byId.values()].filter(d => d.session.toString() === key);
+		return [...this.byId.values()].filter(d => isEqual(d.session, session));
 	}
 
 	getDraft(id: string): IChatDraftRequest | undefined {

@@ -113,8 +113,8 @@ export class ChatQuestionAnswerEditor extends Disposable {
 		}
 	}
 
-	enableSuggestions(options?: { readonly showUnfocused?: boolean }): void {
-		this._editor.updateOptions({ inlineSuggest: { enabled: true, ...(options?.showUnfocused ? { keepOnBlur: true } : {}) } });
+	enableSuggestions(): void {
+		this._editor.updateOptions({ inlineSuggest: { enabled: true, keepOnBlur: true } });
 		const controller = InlineCompletionsController.get(this._editor);
 		if (controller) {
 			this._register(autorun(reader => {
@@ -124,9 +124,7 @@ export class ChatQuestionAnswerEditor extends Disposable {
 		}
 		const trigger = () => InlineCompletionsController.get(this._editor)?.model.get()?.trigger();
 		this._register(this._editor.onDidFocusEditorText(trigger));
-		if (this._editor.hasTextFocus() || options?.showUnfocused) {
-			trigger();
-		}
+		trigger();
 	}
 
 	/** Current height of the editor area in pixels. */
