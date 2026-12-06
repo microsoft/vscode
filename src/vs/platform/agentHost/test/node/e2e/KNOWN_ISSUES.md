@@ -16,15 +16,73 @@ When a valid E2E scenario exposes a gap:
 
 Capability skips are tracked separately from suspected bugs. A provider that does not advertise a capability is expected to skip positive-path tests for that capability.
 
+### Copilot native Entra accounts are unavailable on Linux
+
+The native runtime currently enables Microsoft Entra account login only on Windows and macOS. A host-supplied token source does not bypass that platform gate. Linux cannot complete the positive setup-session or current-account conversation scenarios; this is not evidence that the account has no usable services.
+
+- Test: `authenticates and configures a new conversation and resumes its live SDK binding without global login` in `../providerIntegration/copilotAccountContext.integrationTest.ts`.
+- Scope: Linux with the bundled SDK `1.0.29-preview.10` / runtime `1.0.106-11`.
+- Expected on supported platforms: discover through resource authentication, resolve conversation policy with the runtime's normal managed-settings call, create a fully configured conversation and sign it in on that same session through the current Entra authority, read its session-owned catalog, and resume the live SDK binding once without login or switching. A conversation closed before its first message has no history, so its resume is rejected and a replacement is created and signed in under the same ID. A conversation created on the Auto model is given its tier after the sign-in; this account lists no Auto, so the runtime refuses the tier and the conversation is removed. Microsoft catalog policy is temporarily omitted independently of conversation policy. This fixture does not send a turn or establish cold-history persistence. Global queries must not accept a session-owned selection handle.
+- Observed: Linux CI rejected discovery before readiness in all three attempts. The runtime's Entra `SUPPORTED` predicate enables only Windows/macOS, and its host-owned Entra SDK suite also excludes Linux.
+- Gate: skip only this native positive-path case on Linux, matching the existing Entra transport test's platform scope. Keep protocol, credential and client tests enabled. Remove this gate when native Entra support includes Linux; do not weaken the account-confirmation assertions.
+- Reproduce on a supported platform: `./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/providerIntegration/copilotAccountContext.integrationTest.ts`. Re-enable the test before checking future Linux support. Cross-platform CI must distinguish this unsupported capability from a successful Entra journey.
+
+### Copilot empty-mode native plugin agent selection
+
+A user selects an agent supplied by a plugin for a chat backed by the SDK's `empty` client mode. This mode is used by storage-scoped Copilot clients. The native plugin agent is absent from the session catalog even when its directory is supplied and configuration discovery is enabled, so the requested agent cannot be selected. Retrying as the default agent would silently change the user's request.
+
+- Tests: `empty create`, `empty resume`, and `empty recover` in `../copilotSdkNativeAgents.integrationTest.ts`.
+- Scope: bundled SDK `1.0.27-unstable.40031404408.gba6c003`; reproduced locally on macOS without credentials or model requests. Cross-platform Azure validation remains required before merge.
+- Expected: construct without an initial agent, await `agent.list()`, select the native SDK ID, and retain existing history on resume.
+- Observed: `copilot-cli` supports this sequence; `empty` reports `Custom agent 'review-native:reviewer' not found`. An explicit `customAgentsLocalOnly: false` also failed in the isolated SDK reproduction.
+- Gate: the empty-mode cases currently assert explicit launch rejection, not successful support. When the SDK supports native plugin catalogs in this mode, replace these assertions with the same success contract as `copilot-cli`. The PR remains blocked meanwhile; no client-mode or discovery-ownership workaround is applied.
+- Tracking: [microsoft/vscode#344780](https://github.com/microsoft/vscode/pull/344780#issuecomment-6477591086).
+- Reproduce: `./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/copilotSdkNativeAgents.integrationTest.ts`.
+
+### Copilot sandboxed MCP servers restart at the start of the first turn
+
+A user with the sandbox enabled starts a session that has a stdio MCP server, then sends a first message. The server should start once inside the sandbox. Instead, the runtime first starts it with the settings it had before the sandbox update, then cancels it and starts it again inside the sandbox while the first turn is being prepared. Users with several MCP servers see the turn wait for every server to start twice, one after another, before the first response.
+
+- Test: `runtime MCP: first turn does not restart MCP servers` in `suites/copilotRuntimeMcpSuite.ts`.
+- Scope: Copilot provider with the sandbox enabled and `sandboxMcpServers` on, all platforms. Observed with bundled runtime `1.0.99-2`, and live with `1.0.99-1`.
+- Expected: one probe process start, and no `stopped` or `starting` state for the server after it first reports `Ready`.
+- Observed: two or three process starts. Runtime log: `mcp graph load: ensure_loaded (first load)`, then `apply_session_settings {"sandbox_changed":false}`, then `apply_session_settings {"sandbox_changed":true}`, then `serve finished {"quit_reason":"Cancelled"}`, then `sandbox_spawn sandbox launch directory`. The host sends exactly one `options.update({ sandboxConfig })` after `createSession` and no other sandbox, MCP, or agent-selection requests before the restart. The recording run passed once, so the outcome is timing-dependent.
+- Gate: only this test is skipped. It asserts the desired contract. Remove the skip after the runtime starts sandboxed MCP servers once.
+- Reproduce: temporarily replace this test's `test.skip` with `test`, then repeat:
+
+  ```bash
+  ./scripts/test-integration.sh \
+    --run src/vs/platform/agentHost/test/node/e2e/providers/copilotAgentHostE2E.integrationTest.ts \
+    --grep "first turn does not restart MCP servers"
+  ```
+
+### Copilot strict managed-model resume is nondeterministic
+
+An SDK client can opt into mandatory model-option locks. If an administrator changes the required effort after a conversation was saved with another effort, resuming should apply the new lock and retain the conversation history. The runtime intermittently rejects that resume instead. VS Code's current integration deliberately omits the strict opt-in, and its default-only resume tests remain enabled.
+
+- Test: `strict SDK opt-in resumes under a changed effort lock without deleting history (#26739)` in `providerIntegration/copilotAutoTier.integrationTest.ts`.
+- Scope: the separate `enforceManagedModelDefaults: true` SDK mode on all platforms. Local repetitions with runtime `1.0.99-0` observed both outcomes; Linux CI also resumed successfully where the old characterization expected rejection.
+- Expected: resume `gpt-5` with managed effort `high` and preserve the earlier assistant message after saving the conversation at effort `low`.
+- Observed: either `reasoningEffort is locked to 'high'` rejects resume, or resume succeeds with effort `high` and the original history. Asserting that the defect must occur makes successful reconciliation fail CI.
+- Tracking: [github/copilot-agent-runtime#26739](https://github.com/github/copilot-agent-runtime/issues/26739).
+- Gate: only this strict-mode test is skipped. It asserts the desired success contract, not an expected rejection or acceptance of either outcome. Remove the skip after the shared runtime fixes the resume race.
+- Reproduce: temporarily replace this test's `test.skip` with `test`, then repeat the following focused command; a single passing run is not sufficient:
+
+  ```bash
+  env -u COPILOT_HOME -u COPILOT_CACHE_HOME ./scripts/test-integration.sh \
+    --run src/vs/platform/agentHost/test/node/providerIntegration/copilotAutoTier.integrationTest.ts \
+    --grep "strict SDK opt-in resumes under a changed effort lock"
+  ```
+
 ### Copilot managed identity denial retains an inherited account resource attribute
 
 An administrator can disable identity capture while the runtime inherits an explicit `user.name` resource attribute. The native runtime removes `process.user.name` and `host.name`, but the inherited `user.name` still reaches the managed collector. This scenario concerns native Copilot export, not the separate Agent Host metadata pipeline.
 
 - Test: `managed identity denial removes inherited identity from native spans`.
-- Scope: Copilot runtime `1.0.95-0`; reproduced in local strict replay on macOS. The expected-failure marker remains enabled on all platforms.
+- Scope: Copilot SDK `1.0.26` / runtime `1.0.103`; reproduced in local strict replay on macOS. The expected-failure marker remains enabled on all platforms.
 - Expected: managed `telemetry.capture.identity=false` removes all three identity attributes from native spans and events despite local opt-in and inherited resource attributes.
-- Observed: native spans still retain `user.name=synthetic-account` with SDK `1.0.19-preview.0` / runtime `1.0.95-0`. The runtime's identity-resource predicate still includes only `process.user.name` and `host.name`.
-- Tracking: the [bundled runtime's identity-resource predicate](https://github.com/github/copilot-agent-runtime/blob/94f375f0098b266c43f7772797bc5f7b4ea12626/src/runtime/src/otel/sdk.rs#L2003) includes only `process.user.name` and `host.name`. Stephen Toub introduced this predicate on September 14, 2026, in [github/copilot-agent-runtime#19723](https://github.com/github/copilot-agent-runtime/pull/19723). No upstream issue was filed by this task.
+- Observed: native spans still retain `user.name=synthetic-account`. The runtime's identity-resource predicate still includes only `process.user.name` and `host.name`.
+- Tracking: the [bundled runtime's identity-resource predicate](https://github.com/github/copilot-agent-runtime/blob/131fc866123af5df4451497f183cadef4ddf20f2/src/runtime/src/otel/sdk.rs#L2546) includes only `process.user.name` and `host.name`. Stephen Toub introduced this predicate on September 14, 2026, in [github/copilot-agent-runtime#19723](https://github.com/github/copilot-agent-runtime/pull/19723). No upstream issue was filed by this task.
 - Gate: a strict expected-failure marker accepts only the identity-redaction assertion. An unexpected pass fails and requires removing the marker. Recording skips the case to preserve its complete existing fixture.
 - Reproduce:
 
@@ -32,6 +90,17 @@ An administrator can disable identity capture while the runtime inherits an expl
   ./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/e2e/providers/copilotOtelAgentHostE2E.integrationTest.ts \
     --grep "managed identity denial"
   ```
+
+### Copilot canvas consent retry cannot ask again after Not Now
+
+A user opens a canvas whose extension asks to read a sensitive environment variable, picks Not Now, then selects Try Again in the warning. Try Again replaces the chat's runtime so that the extension asks again. Since runtime 1.0.115, the runtime records the decline in the session and restores it on every resume, so the replacement runtime declines the extension without asking. The user cannot allow the extension again in that session, including after restarting VS Code; a new session asks again.
+
+- Tests: `asks before a canvas opened from the UI reads a sensitive variable, reports a decline the runtime keeps across a retry, and keeps the approval across the refresh` (default and peer chat) in `../providerIntegration/copilotExtensionEnvConsent.integrationTest.ts`, and `asks for sensitive environment consent without a tool call, keeps a denial across a resume, and forgets session approvals on resume` in `../copilotSdkCanvas.integrationTest.ts`.
+- Scope: runtimes `1.0.115` through `1.0.117`. Runtime `1.0.114` forgot the decline on resume, so Try Again asked again.
+- Expected: after a retry, the replacement runtime asks again and Allow opens the canvas.
+- Observed: the replacement runtime does not call the permission handler for the declined variable, and `canvas.open` fails with `extension did not become ready`. On `1.0.117` it still asks for the extension to start, which the session's earlier approval answers. An in-place extension reload on `1.0.116` leaves the denied canvas unregistered. No host API clears the restored decline: `permissions.resetSessionApprovals` and `permissions.modifyRules` succeed but leave it in place.
+- Gate: the tests assert the current behavior. The Agent Host reports such a retry as a decline kept for the session, which tells the user that a new session asks again and offers no Try Again. When the runtime lets a retry ask again, restore the original assertions and remove that reporting.
+- Reproduce: `./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/providerIntegration/copilotExtensionEnvConsent.integrationTest.ts --run src/vs/platform/agentHost/test/node/copilotSdkCanvas.integrationTest.ts`.
 
 ### Historical binary Git changeset content loses non-UTF-8 bytes
 
@@ -72,25 +141,36 @@ An MCP application can call a tool that returns ordered text, an image, embedded
 The new `regression coverage:` history and fork scenarios exercise cold resume, completed tool pairing, peer isolation, and selected-turn fork boundaries. They retain the existing provider limitations rather than treating recorded assistant text as proof of correct restoration.
 
 - Copilot Windows: cold tool-history, peer, and resumed-fork variants use the existing provider-session restart gate described under [Copilot provider sessions can disappear across a Windows host restart](#copilot-provider-sessions-can-disappear-across-a-windows-host-restart). Ordered text and identical-prompt resume checks remain enabled.
-- Claude: the four provider-backed selected-turn fork variants retain the existing `supportsChatForkE2E` gate described under [Claude provider-context fork](#claude-provider-context-fork); ordinary cold history and peer restoration remain enabled.
 - Recording does not bypass these known unsupported paths by default. Reevaluate the gates using the same actual tool/result and provider-bound history assertions when the underlying provider fixes are bundled.
 - Focused reproduction: use `--grep "regression coverage:"` with the affected provider's E2E entrypoint; the individual history/fork test titles identify the requested boundary.
 
-### Codex Linux startup races in shared empty workspaces
+### Codex Linux startup races in empty workspaces
 
-Starting two Codex chats in the same empty workspace can fail before the first prompt runs. With Codex 0.153.0 on Linux, initialization intermittently fails on a protected metadata directory that is missing by the time bubblewrap mounts it. This also reproduces with concurrent `thread/start` calls directly to the bundled app-server, without Agent Host.
+With Codex 0.153.0 through at least 0.170.0 on Linux, the scenarios below can fail before the first prompt runs: bubblewrap tries to mount a protected metadata directory that has already disappeared. This also reproduces with concurrent `thread/start` calls directly to the bundled app-server, without Agent Host.
 
-- Affected coverage: the shared-workspace scenarios in [serverToolsSuite.ts](./suites/serverToolsSuite.ts), including `server tool: list_sessions status filter combines active and archived sessions`.
+- Affected coverage includes the shared and nested workspaces in [serverToolsSuite.ts](./suites/serverToolsSuite.ts), the input-draft workspaces in [coreSuite.ts](./suites/coreSuite.ts), the sibling chats in [sessionPersistenceSuite.ts](./suites/sessionPersistenceSuite.ts), and the shared workspaces in [chatMoveSuite.ts](./suites/chatMoveSuite.ts).
 - Observed: `CodexMaterializeFailed` with `bwrap: Can't find source path <workspace>/.agents: No such file or directory` while loading workspace instructions.
-- Fixture mitigation: create `.git`, `.agents`, and `.codex` in the disposable workspace before starting any Codex chat on Linux. The directories then belong to the fixture and survive sandbox cleanup. All scenarios, assertions, replay checks, and provider permissions remain enabled and unchanged.
-- Runtime status: the bundled Codex defect remains; this only stabilizes test setup. After an SDK update, remove the setup workaround and repeatedly run the shared-workspace scenarios before considering the gap closed.
+- Mechanism: a thread creation reads AGENTS.md through the bubblewrap filesystem helper, because our permission profile lacks full-disk read access, and a helper failure fails the thread. Each helper mounts a temporary placeholder at a missing `.git`, `.agents`, or `.codex` of the workspace root and removes it on exit. Another helper set up meanwhile sees the placeholder, binds it as a readable root (`.agents` is a `read` entry of our profile), and fails once it is removed ([`bwrap.rs`](https://github.com/openai/codex/blob/rust-v0.162.0/codex-rs/linux-sandbox/src/bwrap.rs), readable roots are bound when they exist, without the transient-target check writable roots get).
+- Fixture mitigation: `ownCodexProtectedDirectories` in [testDirectories.ts](./harness/testDirectories.ts) creates `.git`, `.agents`, and `.codex` in the disposable workspace. The directories then belong to the fixture and survive sandbox cleanup. Call it for each empty fixture root used by the affected scenarios, including any nested workspace. All scenarios, assertions, replay checks, and provider permissions remain enabled and unchanged.
+- Runtime status: the bundled Codex defect remains; this only stabilizes test setup. After an SDK update, make `ownCodexProtectedDirectories` a no-op and repeatedly run the affected scenarios before considering the gap closed.
 - Platform scope: the [0.153.0 Linux sandbox entry point](https://github.com/openai/codex/blob/rust-v0.153.0/codex-rs/linux-sandbox/src/lib.rs) compiles bubblewrap and its temporary-mount cleanup only on Linux. [Sandbox selection](https://github.com/openai/codex/blob/rust-v0.153.0/codex-rs/sandboxing/src/manager.rs) routes native macOS to Seatbelt and native Windows to its Windows sandbox; neither uses this cleanup path. Linux execution environments, including remote Linux and WSL2, remain affected regardless of the client's OS. This does not rule out unrelated startup races on other platforms.
-- Reproduce: remove the protected-directory setup in [serverToolsSuite.ts](./suites/serverToolsSuite.ts), then repeatedly run on Linux:
+- Reproduce: make `ownCodexProtectedDirectories` in [testDirectories.ts](./harness/testDirectories.ts) a no-op, then repeatedly run on Linux:
 
   ```bash
   ./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/e2e/providers/codexAgentHostE2E.integrationTest.ts \
-    --grep "server tool: list_sessions.*archived"
+    --grep "server tool: list_sessions.*(archived|workspace filter)|input drafts:|keeps its provider conversation|keeps its chat's provider conversation"
   ```
+
+- Host mitigation: on Linux, `CodexAgent` runs `thread/start`, `thread/resume`, and `thread/fork` one at a time per workspace root ([codexThreadCreationSequencer.ts](../../../node/codex/codexThreadCreationSequencer.ts)), so chats starting together in one workspace no longer fail their first message. Sandboxed shell commands that two chats run at the same moment in one workspace can still race, and so can several Agent Host processes sharing a workspace; that remains upstream. No upstream Codex issue tracks it yet. The defect: in [`bwrap.rs`](https://github.com/openai/codex/blob/rust-v0.162.0/codex-rs/linux-sandbox/src/bwrap.rs), readable roots are bound whenever they exist, with no check for another setup's transient mount targets (writable roots have one); it is unchanged on Codex `main`.
+
+### Codex Linux sandbox helpers orphaned mid-session
+
+An Agent Host E2E job on Linux can pass every suite and still fail the step, because the test tmpfs cannot be unmounted: `umount: <tmpfs>: target is busy`. Between 2026-10-07 and 2026-10-17 this failed 13 PR runs (about 1 in 217). The holder is a `bwrap ... --argv0 codex-linux-sandbox ... --codex-run-as-fs-helper` process whose parent is PID 1. It still has its pre-exec `bwrap` command line and its launcher's process group, and it holds files inherited from the Agent Host server.
+
+- Mechanism: Codex runs each filesystem helper as a `codex-linux-sandbox` launcher. The launcher forks `bwrap --die-with-parent` into its own process group, and when Codex drops the helper it kills only that launcher ([`fs_sandbox.rs`](https://github.com/openai/codex/blob/rust-v0.162.0/codex-rs/exec-server/src/fs_sandbox.rs), [`linux_run_main.rs`](https://github.com/openai/codex/blob/rust-v0.162.0/codex-rs/linux-sandbox/src/linux_run_main.rs)). The outer bwrap then dies with the launcher. If that happens right after bwrap clones its sandbox child, the child blocks forever on an eventfd that never reports the outer bwrap's death; it binds its own lifetime to its parent only after that wait ([`bubblewrap.c`](https://github.com/containers/bubblewrap/blob/main/bubblewrap.c)).
+- Timing: the holder's age dates its clone while its Agent Host server and app-server were still running, several seconds before that server shut down. It is orphaned mid-session, outside the app-server's process tree, so killing the app-server's tree at teardown does not reach it.
+- Upstream: [openai/codex#54877](https://github.com/openai/codex/issues/54877) and [containers/bubblewrap#633](https://github.com/containers/bubblewrap/issues/633).
+- Test mitigation: on an unmount failure, [tmpfs.sh](../../../../../../../test/integration/agentHost/tmpfs.sh) checks every holder. If all of them are orphaned Codex filesystem helpers (parent PID 1 and `--codex-run-as-fs-helper` on the command line), it describes each one, kills it, reports a GitHub Actions warning, and retries the unmount. Any other holder, or an unmount that still fails, remains fatal with the same holder diagnostics. Remove this mitigation once a fixed Codex or bubblewrap ships.
 
 ### Codex context snapshot flake
 
@@ -423,38 +503,6 @@ Users can save independent Mode and Approvals choices on an Automation and expec
     --grep "an automation run restores Mode and Approvals after host restart"
   ```
 
-### Claude paused-turn cancellation is not replay-stable
-
-- Tests:
-  - `cancelling a turn paused for input allows a replacement turn`
-  - `cancelling a turn paused for file-tool approval allows a replacement turn`
-- Scope: Claude replay.
-- Expected: cancelling while the turn waits for input or tool approval ends that turn and allows a fresh replacement turn to complete.
-- Observed: replay either continues the cancelled input turn's response or reports a chat error before the replacement can complete.
-- Gate: `supportsPausedTurnCancellationE2E` is enabled for Copilot and for Codex input requests. Codex has no native file-approval variant.
-- Reproduce:
-
-  ```bash
-  ./scripts/test-integration.sh --run \
-    src/vs/platform/agentHost/test/node/e2e/providers/claudeAgentHostE2E.integrationTest.ts \
-    --grep "cancelling a turn paused"
-  ```
-
-### Claude truncation does not produce a replay-stable follow-up request
-
-- Test: `truncating a materialized chat removes later context and allows continuation`.
-- Scope: Claude.
-- Expected: after `chat/truncated` removes the second turn, the follow-up model request contains the first turn and follow-up only.
-- Observed: live recording sends the expected pruned request, while replay rebuilds the follow-up request with the removed second turn still present.
-- Gate: `supportsTruncateE2E` is enabled only for Copilot.
-- Reproduce:
-
-  ```bash
-  AGENT_HOST_REPLAY_RECORD=1 ./scripts/test-integration.sh --run \
-    src/vs/platform/agentHost/test/node/e2e/providers/claudeAgentHostE2E.integrationTest.ts \
-    --grep "truncating a materialized chat"
-  ```
-
 ## Structural coverage gaps
 
 Distinct from individually disabled tests: whole areas where a platform or contract has no E2E coverage at all. These do not show up as skipped tests, so they are easy to miss.
@@ -466,7 +514,7 @@ The blanket `!isWindows` shell exclusion is gone. Permission approval, file oper
 The following tests remain scoped at their call sites:
 
 - `a bang command runs locally and exposes terminal output` — the successful bang command produces output but does not complete reliably. Not a portability problem.
-- `worktree session uses the resolved worktree as working directory` — the whole scenario is skipped on Windows because the host terminal tool does not expose a terminal resource there, as described below.
+- `worktree session uses the resolved worktree as working directory` — skipped on Windows for providers that use the host terminal tool (Copilot), because that tool does not expose a terminal resource there, as described below. Claude asserts the worktree path in its own shell tool's text result instead and runs the scenario on Windows.
 
 The prompt and skill-budget tests in `providers/copilotPromptsE2E.integrationTest.ts` are also POSIX-only, by construction rather than because of an observed failure.
 
@@ -489,13 +537,15 @@ The E2E workspaces come from `os.tmpdir()`, and what that returns is not what a 
 
 Any assertion that a command's output *contains* a path built from `tmpdir()` is therefore comparing two different spellings of the same directory. `normalizeSnapshotText` strips `/private` for snapshots, while direct worktree assertions accept both the reported path and its `realpathSync` canonical form.
 
-This path aliasing previously made `worktree session uses the resolved worktree as working directory` time out after the tool and turn had already completed on macOS, and would have failed the same way on Windows. The test now canonicalizes direct path comparisons; the separate missing Windows terminal resource remains the platform blocker.
+This path aliasing previously made `worktree session uses the resolved worktree as working directory` time out after the tool and turn had already completed on macOS, and would have failed the same way on Windows. The test now canonicalizes direct path comparisons; the separate missing Windows terminal resource remains the platform blocker for providers that use the host terminal tool.
 
 ### The host terminal tool surfaces no content on Windows
 
 The same test's Copilot branch waits for a `chat/toolCallContentChanged` carrying a terminal resource. On Windows CI that notification never arrives, even though `chat/toolCallStart`, `chat/toolCallReady`, the confirmation round-trip, and `chat/toolCallComplete` all do.
 
 So the tool call runs to completion but the host-managed terminal never publishes streaming content. Whether that is a product gap or a configuration difference in the test is not yet established — it needs a Windows machine to investigate, and it is the blocker for asserting terminal `cwd` on Windows at all.
+
+The limitation belongs to the host terminal tool, so this Windows skip applies only to providers with `supportsHostTerminalTool`. Claude runs shell commands inside its own SDK subprocess, takes the test's other branch, which asserts the worktree path in the tool's text result, and runs on Windows.
 
 ### Steering versus pinning
 
@@ -558,26 +608,10 @@ Each elision is load-bearing, and all four were established by running the asser
 - **Filesystem paths** have too many per-machine spellings to compare literally: separator (`\` vs `/`), drive letter, 8.3 short names, `/var` vs `/private/var`, whether the recorder's `${workdir}` / `${homedir}` substitution matched at all, and whether the value is a file or the workspace directory itself. Two rounds of Windows CI failures came from exactly these, none a real regression. What file an operation actually touched is asserted directly against the filesystem by the tests that care, which is a stronger oracle than the prompt text.
 - **The model id** tracks the provider default and the model catalog rather than anything the host composes, so asserting it would break every capture on an unrelated catalog bump. Captures still record it for review.
 
-When this was first switched on it found seven stale captures: four whose prompt text had been edited without re-recording, one that had captured a one-off ordering of two parallel `tool_result` blocks, one Codex capture still holding the pre-pinned `pwd` prompt, and the Claude side-chat capture below. All but the last were re-recorded.
+When this was first switched on it found seven stale captures: four whose prompt text had been edited without re-recording, one that had captured a one-off ordering of two parallel `tool_result` blocks, one Codex capture still holding the pre-pinned `pwd` prompt, and one Claude side-chat capture. All seven now pass request comparison without exceptions.
 
 A capture that genuinely cannot be refreshed goes in `STALE_RECORDED_REQUEST_EXCEPTIONS` in `agentHostE2ETestHarness.ts`, which keeps the exceptions countable in one place and requires an entry here.
 
-### Claude side-chat capture cannot be refreshed
-
-- Test: `side chat receives bounded source context without copied history`.
-- Scope: Claude.
-- Expected: re-recording the capture drives a real side chat and stores the request the host now sends.
-- Observed: recording does not reproduce the committed capture, because the side chat is anchored on a source turn and therefore hits the same anchor-resolution defect that gates `supportsChatForkE2E` — the side chat falls back to an injected `<side-chat-context>` preamble instead of a provider fork. See [Claude provider-context fork](#claude-provider-context-fork).
-- Consequence: the committed capture predates the host's `<side-chat-context>` preamble, so its recorded request no longer matches the live one. The test still replays correctly — only the request comparison is disabled, via `STALE_RECORDED_REQUEST_EXCEPTIONS`.
-- Reproduce:
-
-  ```bash
-  AGENT_HOST_UPDATE_SNAPSHOTS=1 ./scripts/test-integration.sh --run \
-    src/vs/platform/agentHost/test/node/e2e/providers/claudeAgentHostE2E.integrationTest.ts \
-    --grep "side chat receives bounded source context"
-  ```
-
-  Remove the entry from `STALE_RECORDED_REQUEST_EXCEPTIONS` and re-record once the fork defect is fixed.
 ## Suspected product bugs
 
 ### Copilot compacted history is not restored on Windows
@@ -637,14 +671,14 @@ A user can create a session, start a peer chat in a selected folder, and leave t
 
 ### Forked peer chats do not retain their source folder in host state
 
-A user can fork a peer chat that uses one folder of a multi-root session. The fork should keep that source folder, rather than inherit every folder from the session. The new chat instead has no explicit folder selection in host state, so its advertised workspace can disagree with the provider's actual working directory.
+A user can fork a peer chat that uses one folder of a multi-root session. The fork should keep that source folder, rather than inherit every folder from the session. With Copilot and Codex, the new chat instead has no explicit folder selection in host state, so its advertised workspace can disagree with the provider's actual working directory.
 
 - Test: `workspace lifecycle: a fork retains the source chat folder instead of the requested override`.
-- Scope: observed on macOS with Copilot and Codex; gated for all platforms pending a fix. Claude remains outside this scenario under its existing provider-context fork limitation.
+- Scope: observed on macOS with Copilot and Codex; gated for Copilot and Codex on all platforms pending a fix. Claude passed a live recording on Windows and runs the test.
 - Expected: the fork retains the source peer's folder, ignores the requested override as specified by `createChat`, and executes relative file operations in that folder.
 - Observed: Codex executes in the source folder but returns no `workingDirectories` in the fork's chat state; Copilot does not create the expected file in the source folder.
-- Gate: `context.runKnownIssueTests` and the existing `supportsChatForkE2E` capability.
-- Reproduce: `AGENT_HOST_RUN_KNOWN_ISSUES=1 AGENT_HOST_REPLAY_RECORD=1 ./scripts/test-integration.sh --runGlob '**/e2e/providers/*AgentHostE2E.integrationTest.js' --grep 'workspace lifecycle: a fork retains'`.
+- Gate: `supportsChatForkSourceWorkingDirectoriesE2E`, declared `true` in the Claude E2E configuration and `false` in the Copilot and Codex ones. A provider without the capability requires `context.runKnownIssueTests`. The existing `supportsChatForkE2E` capability is required as well.
+- Reproduce: `AGENT_HOST_RUN_KNOWN_ISSUES=1 AGENT_HOST_REPLAY_RECORD=1 ./scripts/test-integration.sh --runGlob '**/e2e/providers/{copilot,codex}AgentHostE2E.integrationTest.js' --grep 'workspace lifecycle: a fork retains'`.
 
 ### Restored Copilot peer tools run in the session's primary folder
 
@@ -725,19 +759,18 @@ A client can request arbitrary file bytes from the Agent Host in base64 so binar
     --grep "chat action is broadcast|unsubscribed client|terminal output is streamed|root session summaries"
   ```
 
-### Checkpoint-backed per-turn changesets omit host-local filesystem edits
+### Per-turn and compare-turns changesets omit host-local filesystem edits
 
 - Tests:
   - `a per-turn changeset reports a file created in that turn`
   - `a per-turn changeset reports an edit to a committed file`
   - `a per-turn changeset reports a file deleted in that turn`
   - `a per-turn changeset for an unknown turn reports an error`
-  - `comparing a turn with itself produces an empty ready changeset`
   - `comparing two turns reports the changes between their checkpoints`
   - `a materialized git session advertises changesets only on its chat`
 - Scope: conformance reference provider, real worktree-isolated sessions.
-- Expected: host-local bang-command edits are represented by checkpoint-backed per-turn/compare changesets, unknown turns report an error, and materialized sessions advertise selectable changesets only on the default chat.
-- Observed: create/edit/delete turn changesets are empty and Ready, unknown turns are empty and Ready, compare operations cannot find usable checkpoints, and the host-local command used by the catalogue test does not materialize the provisional provider session.
+- Expected: host-local bang-command edits are represented by per-turn and compare-turns changesets, unknown turns report an error, and materialized sessions advertise selectable changesets only on the default chat.
+- Observed: per-turn and compare-turns changesets come from tracked file edits, which bang commands do not record, so create/edit/delete turn changesets are empty and Ready and compared turns report no changes; unknown turns are empty and Ready, and the host-local command used by the catalogue test does not materialize the provisional provider session.
 - Gate: each affected `conformanceTest` is disabled at its declaration in `changesetSuite.ts`.
 - Reproduce:
 
@@ -745,21 +778,6 @@ A client can request arbitrary file bytes from the Agent Host in base64 so binar
   ./scripts/test-integration.sh --run \
     src/vs/platform/agentHost/test/node/e2e/conformance/agentHostConformance.integrationTest.ts \
     --grep "per-turn changeset reports a file created"
-  ```
-
-### `create_session` resolves a Claude model to the Copilot provider
-
-- Test: `server tool: create_session materializes a selected-model child session and starts its prompt`.
-- Scope: Claude.
-- Expected: passing a model advertised by the calling agent creates a child session for that model's provider.
-- Observed: Claude creates the child session with provider `copilotcli`. The selected model id is present in more than one provider's global model list, and the session tool does not carry a provider-qualified model selection.
-- Gate: `supportsProviderModelSessionCreation` in `serverToolsSuite.ts`.
-- Reproduce:
-
-  ```bash
-  AGENT_HOST_REPLAY_RECORD=1 ./scripts/test-integration.sh --run \
-    src/vs/platform/agentHost/test/node/e2e/providers/claudeAgentHostE2E.integrationTest.ts \
-    --grep "server tool: create_session materializes"
   ```
 
 ### Claude current-session creation turns do not complete
@@ -827,35 +845,6 @@ AGENT_HOST_REPLAY_RECORD=1 ./scripts/test-integration.sh --run \
   --grep "server tool: (get_session_context full|delete_session removes|send_message refuses)"
 ```
 
-### Claude provider-context fork
-
-- Tests:
-  - `forked peer chat inherits source history through the provider`
-  - `unknown-turn fork does not inherit source provider context`
-- Scope: Claude.
-- Expected: a provider-backed fork continues from the requested source history.
-- Observed: the forked chat's AHP transcript is seeded, but its model request has no source history. The model cannot recall the source conversation, and no error reaches the client.
-- Cause confirmed by investigation: `resolveForkAnchorUuid` matches the client-assigned AHP turn id against Claude SDK envelope UUIDs. When it cannot resolve the anchor, `_forkChat` returns `undefined` and chat creation silently continues with fresh provider context.
-- Gate: `supportsChatForkE2E: false`.
-- Issue: [#328104](https://github.com/microsoft/vscode/issues/328104).
-- Reproduce:
-
-  ```bash
-  ./scripts/test-integration.sh --run \
-    src/vs/platform/agentHost/test/node/e2e/providers/claudeAgentHostE2E.integrationTest.ts \
-    --grep "forked peer chat inherits source history through the provider"
-  ```
-
-  Temporarily enable `supportsChatForkE2E`.
-
-The same defect prevents refreshing Claude's `side chat receives bounded source context without copied history` capture. The side chat falls back to an injected `<side-chat-context>` preamble instead of a provider fork, so its pre-defect fixture is listed in `STALE_RECORDED_REQUEST_EXCEPTIONS`. After fixing the fork, remove that exception and re-record:
-
-```bash
-AGENT_HOST_UPDATE_SNAPSHOTS=1 ./scripts/test-integration.sh --run \
-  src/vs/platform/agentHost/test/node/e2e/providers/claudeAgentHostE2E.integrationTest.ts \
-  --grep "side chat receives bounded source context"
-```
-
 ## Platform and deterministic-replay limitations
 
 ### Copilot prompt and skill-budget tests on Windows
@@ -883,7 +872,7 @@ Three rows remain, and they are not about command portability:
 |---|---|---|
 | `a bang command runs locally and exposes terminal output` | Windows | The successful bang command produces output but does not complete reliably. |
 | `resource watch reports changes on its subscribed channel` | Windows | The subscribed filesystem watch does not emit `resourceWatch/changed` after a protocol `resourceWrite` within the test timeout. Descriptor, missing-root, and resource mutation coverage remain enabled. |
-| `worktree session uses the resolved worktree as working directory` | Windows | Copilot's completed host-terminal call publishes no terminal-content notification, so the test cannot subscribe to the terminal and assert its working directory. |
+| `worktree session uses the resolved worktree as working directory` | Copilot on Windows | Copilot's completed host-terminal call publishes no terminal-content notification, so the test cannot subscribe to the terminal and assert its working directory. |
 | ``strips redundant `cd <workingDirectory> &&` prefix from shell tool calls`` | Copilot on Windows | The turn completes, but `chat/toolCallReady` omits the `toolInput` needed to assert that the prefix was removed. |
 | `shell read helper remains a non-terminal tool` | Copilot on Windows | The scenario depends on completed ordinary-shell output, which the Copilot provider does not reliably surface on Windows; the read-helper protocol shape remains covered on POSIX. |
 
@@ -944,6 +933,10 @@ A user can ask Claude to delete a file from the workspace through its shell tool
   ```bat
   scripts\test-integration.bat --run src\vs\platform\agentHost\test\node\e2e\providers\claudeAgentHostE2E.integrationTest.ts --grep "deletes a workspace file"
   ```
+
+### Codex turn-diff shell fixture uses Bash
+
+The `shell-intercepted patches use the same turn-diff tracking` provider-integration fixture is separately POSIX-only because it sends a Bash heredoc through Codex's shell. Native patch tracking, checkpoint, steering, subagent, and restart coverage in [codexTurnDiff.integrationTest.ts](../providerIntegration/codexTurnDiff.integrationTest.ts) stays enabled on Windows.
 
 ### Codex file creation replay on Windows
 
@@ -1037,13 +1030,21 @@ A test that checks only its final dispatch can miss an earlier action that was e
 
 | Capability | Gate | Provider(s) skipped | Effect |
 |---|---|---|---|
-| Provider-backed fork parity | `supportsChatForkE2E` | Claude | Fork capability remains advertised; model-backed fork-context assertions skip. |
 | Subagents | `supportsSubagents` | Codex | Subagent routing and reopen scenarios skip. |
+| Copilot custom-agent and retained-subagent scenarios | `copilotCustomAgentTest` in `suites/subagentSuite.ts` (`config.provider === 'copilotcli' && config.supportsSubagents`) | Claude, Codex | Seven scenarios skip: two custom-agent selection, four custom-subagent, and one retained-background-subagent. The selection and custom-subagent scenarios write their agent to `.github/agents/display-name-child.agent.md`; the custom-subagent and retained-background-subagent prompts name the `task` tool. The configured subagent tool names are `task` for Copilot and `Task` and `Agent` for Claude. |
 | Streaming file creation | `streamingFileCreateToolName` | Codex | Argument-delta coverage requires a native file-creation tool; shell-backed file behavior is covered separately. |
 | Freeform input | `textInputPrompt` | Codex | Codex `request_user_input` requires non-empty options, so a freeform answer cannot be requested through that tool. |
 | Multi-select input | `multiSelectInputPrompt` | Codex | Codex `request_user_input` exposes mutually exclusive choices and maps the answer to one selected option. |
-| Workspace-agent watching | `supportsWorkspaceAgentWatchE2E` | Codex | Initial workspace customization discovery runs, but adding, editing, or deleting an agent is not published live. |
+| Workspace customization discovery | `supportsCustomizationDiscoveryE2E` | Claude | The `customization discovery: discover finds provider-supported workspace customizations` scenario skips. Outside Codex it creates an agent, a skill, an instruction, and a hook under `.github`, outside the Claude scan locations listed below the table. |
+| Fixed instruction files | `supportsFixedInstructionDiscoveryE2E` | Claude | The fixed-instruction scenario skips. Outside Codex it expects `AGENTS.md`, `CLAUDE.md`, and `.github/copilot-instructions.md` as children of the workspace root. The Claude rule scan reads only `CLAUDE.md` of those files and publishes rules in a `.claude/rules` directory entry, not as children of the workspace root. |
+| Client-plugin customization children | `supportsPluginCustomizationDiscoveryE2E` | Claude, Codex | The `customization discovery: configured plugin exposes its agent rule and skill children` scenario skips. For Codex, see [Codex client-plugin discovery can stall the first turn](#codex-client-plugin-discovery-can-stall-the-first-turn). Claude does not set the flag. |
+| Workspace-agent watching | `supportsWorkspaceAgentWatchE2E` | Claude, Codex | For Codex, initial workspace customization discovery runs, but adding, editing, or deleting an agent is not published live. For Claude, the three scenarios change `.github/agents/*.agent.md` files, outside the Claude watcher triggers listed below the table. |
+| Workspace-instruction watching | `supportsWorkspaceInstructionWatchE2E` | Claude, Codex | Codex discovers only fixed instruction files such as `AGENTS.md`, so it has no `.github/instructions` folder to watch. For Claude, the scenario writes `.github/instructions/*.instructions.md` and `.github/agents/*.agent.md` files, outside the Claude scan locations listed below the table. |
 | Plan mode | `planModeStyle` | Claude | Claude's plan-mode scenario remains disabled for the prompt limitation above; Codex uses the input-request style. |
+
+The Claude rows refer to two things the Claude provider does. Its customization scan reads agents, skills, and commands from `.claude/agents`, `.claude/skills`, and `.claude/commands`, rules from the `CLAUDE.md` and `CLAUDE.local.md` memory files and from `.claude/rules`, and hooks from `.claude/settings.json` and `.claude/settings.local.json`. Its customization watcher triggers on an allowlist of customization paths under `.claude`, on `.mcp.json`, and on the memory files.
+
+None of the scenarios that skip for Claude in this table has a Claude capture. No E2E scenario writes a fixture under a `.claude` directory, and the only file a scenario writes at a location the Claude scan reads is the workspace-root `CLAUDE.md` of the fixed-instruction scenario. Apart from the plan-mode row, the Claude rows record that a scenario does not run for Claude; they do not record an observed Claude limitation.
 
 The entire Claude or Codex suite also skips when its bundled SDK package is unavailable; that is an environment prerequisite, not a product gap.
 
@@ -1053,3 +1054,11 @@ The entire Claude or Codex suite also skips when its bundled SDK package is unav
 2. Reevaluate broad provider gates one title at a time and check whether a capture exists.
 3. Re-record narrowly after SDK/CLI behavior changes and review every generated artifact.
 4. Remove fixed gates, entries, comments, and orphaned captures together.
+
+### Chats with different agents in one session are not covered for Codex
+
+A session whose default chat runs in Codex and which also has a chat in the Copilot agent sends model requests in two wire formats (Responses and Anthropic). A capture holds a single `dialect`, so this mix cannot be replayed.
+
+- Tests: `chats of one session run turns in their own agent`, `a fork stays on its source chat's agent and rejects another provider` and `chats keep their own agent across a host restart` in `suites/multipleChatProvidersSuite.ts`.
+- Scope: the Codex parity run. They run for Claude, whose session and the Copilot agent both use the Anthropic dialect.
+- Gate: the suite registers them for `claude` only.

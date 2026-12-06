@@ -39,7 +39,8 @@
 }
 
 /* Body: inset each row box, leaving the scrollbar pinned to the pane edge. */
-.modern-ui .monaco-pane-view .pane-body:not(.chat-viewpane) .monaco-list-row {
+.modern-ui .monaco-pane-view .pane-body:not(.chat-viewpane) .monaco-list-row,
+.modern-ui .multi-diff-editor-with-file-list-files .monaco-list-row {
 	left: var(--vscode-spacing-size40);
 	right: var(--vscode-spacing-size40);
 	width: auto;
@@ -67,7 +68,8 @@
 	padding-left: var(--vscode-spacing-size40);
 }
 
-.modern-ui.modern-ui-compact .monaco-pane-view .pane-body:not(.chat-viewpane) .monaco-list-row {
+.modern-ui.modern-ui-compact .monaco-pane-view .pane-body:not(.chat-viewpane) .monaco-list-row,
+.modern-ui.modern-ui-compact .multi-diff-editor-with-file-list-files .monaco-list-row {
 	left: var(--vscode-spacing-size20);
 	right: var(--vscode-spacing-size20);
 }
@@ -317,6 +319,12 @@
 	padding-right: var(--vscode-spacing-size40);
 }
 
+/* Root rows already have a tree inset; nested rows retain their repository indentation. */
+.modern-ui.monaco-workbench .scm-view .monaco-list-row[aria-level="1"] .monaco-tl-contents > :is(.scm-input, .button-container, .scm-repository-notice-container) {
+	padding-left: 0;
+	padding-right: var(--vscode-spacing-size80);
+}
+
 .modern-ui.monaco-workbench .search-view .search-widgets-container {
 	margin: 0 var(--vscode-spacing-size80) 0 var(--vscode-spacing-size20);
 }
@@ -339,6 +347,10 @@
 	padding-bottom: 0;
 }
 
+.modern-ui.monaco-workbench .chat-editor-relative .interactive-session > .interactive-input-part {
+	padding-bottom: var(--vscode-spacing-size40);
+}
+
 /* Keep xterm row rounding below the content so the first line has a stable inset. */
 .modern-ui.monaco-workbench .part.panel .pane-body.integrated-terminal .xterm {
 	top: 0;
@@ -355,7 +367,10 @@
 	gap: var(--vscode-spacing-size20);
 }
 
-.modern-ui.monaco-workbench .scm-view .monaco-list-row .resource > .name > .monaco-icon-label::after {
+.modern-ui.monaco-workbench .scm-view .monaco-list-row .resource > .name > .monaco-icon-label::after,
+.modern-ui.monaco-workbench .scm-view .monaco-list-row .resource > .name > .monaco-icon-label > .monaco-decoration-badge-content,
+.modern-ui.monaco-workbench .scm-view .scm-structural-change-status,
+.modern-ui.monaco-workbench .scm-view .monaco-list-row .resource-group > .count {
 	margin-right: var(--vscode-spacing-size40);
 }
 

@@ -1,0 +1,66 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { IObservable } from '../../../../../base/common/observable.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { AICustomizationScope } from '../aiCustomizationWorkspaceService.js';
+import { CustomizationEnablementScope, ICustomizationEnablement, ICustomizationInventory } from './customizationHarnessTypes.js';
+
+/**
+ * A plugin installed in a harness.
+ */
+export interface ICustomizationPlugin {
+	/** Identity of the installation within its harness. */
+	readonly id: string;
+	readonly label: string;
+	readonly description?: string;
+	readonly version?: string;
+	/** Who the plugin applies to; `application` for plugins built into the harness. */
+	readonly scope: AICustomizationScope;
+	/** The marketplace the plugin was installed from, when it came from one. */
+	readonly marketplaceId?: string;
+	/** Folder with the plugin's content, in the client's URI space, for listing and opening its customizations. */
+	readonly contentUri?: URI;
+	readonly enablement: ICustomizationEnablement;
+	/** Whether the plugin can be uninstalled. `false` for plugins required by policy or built into the harness. */
+	readonly removable: boolean;
+	/** Assigned by the user's GitHub team. Provenance only: the user's enablement choices still apply. */
+	readonly teamProvided?: boolean;
+	readonly updateAvailable?: boolean;
+}
+
+/**
+ * Where to install a plugin from. Catalog results, such as Discover entries,
+ * are installed with the harness's catalog operations instead.
+ */
+export type CustomizationPluginInstallSource =
+	/** A plugin of a marketplace configured in the same harness. */
+	| { readonly kind: 'marketplace'; readonly marketplaceId: string; readonly plugin: string }
+	/** A direct source, such as `owner/repo`, a Git URL, or a folder. */
+	| { readonly kind: 'source'; readonly source: string };
+
+/**
+ * Plugin management owned by a harness.
+ */
+export interface ICustomizationPluginOperations {
+	readonly plugins: IObservable<ICustomizationInventory<ICustomizationPlugin>>;
+	/** The levels {@link setEnabled} accepts, broadest first. */
+	readonly enablementScopes: readonly CustomizationEnablementScope[];
+	/**
+	 * Installs a plugin. The harness asks for any confirmation it requires,
+	 * such as trusting the source, and rejects with a cancellation error when
+	 * the user declines. The new plugin appears in {@link plugins}.
+	 */
+	install(source: CustomizationPluginInstallSource, token: CancellationToken): Promise<void>;
+	/**
+	 * Updates one plugin, or every plugin with an update when no ID is given, and resolves with the labels of the
+	 * plugins that changed. Absent when the harness cannot update plugins.
+	 */
+	update?(pluginId?: string): Promise<readonly string[]>;
+	uninstall(pluginId: string): Promise<void>;
+	/** Sets enablement at one level. `null` removes the override so the level inherits; `global` requires a boolean. */
+	setEnabled(pluginId: string, scope: CustomizationEnablementScope, enabled: boolean | null): Promise<void>;
+}

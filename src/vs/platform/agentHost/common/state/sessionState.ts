@@ -12,7 +12,10 @@
 
 import { distinct } from '../../../../base/common/arrays.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
+import { Schemas } from '../../../../base/common/network.js';
+import { ExtUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase, type IExtUri } from '../../../../base/common/resources.js';
 import { hasKey } from '../../../../base/common/types.js';
+import { isUUID } from '../../../../base/common/uuid.js';
 import { URI as ResourceURI } from '../../../../base/common/uri.js';
 import { getPullRequestUrlKey } from '../../../github/common/githubUrls.js';
 import type { IProductService } from '../../../product/common/productService.js';
@@ -21,6 +24,7 @@ import { isAgentWorkspaceContinuationMessage } from '../meta/agentWorkspaceConti
 import { readToolCallMeta } from '../meta/agentToolCallMeta.js';
 import { readUsageInfoMeta, type UsageInfoMeta } from '../meta/agentUsageMeta.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../meta/agentMessageMeta.js';
+import { readWorkingDirectoryKeyPolicy } from '../meta/agentWorkingDirectoryKeyPolicyMeta.js';
 export { readUsageInfoMeta, type UsageInfoMeta } from '../meta/agentUsageMeta.js';
 export { getInlineToolInput } from '../partialToolInput.js';
 export { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, readMessageSystemInitiatedLabel, withMessageHiddenFromTranscript, withMessageRequestHiddenFromTranscript, withMessageSystemInitiatedLabel } from '../meta/agentMessageMeta.js';
@@ -69,7 +73,7 @@ import {
 
 // Re-export everything from the protocol state module
 export {
-	ChangesetOperationScope, ChangesetOperationStatus, ChangesetStatus, CustomizationLoadStatus,
+	ChangesetFileStatus, ChangesetOperationScope, ChangesetOperationStatus, ChangesetStatus, CustomizationLoadStatus,
 	CustomizationType, MessageAttachmentKind, MessageKind,
 	PendingMessageKind,
 	PolicyState,
@@ -89,6 +93,7 @@ export {
 	type RootState, type RuleCustomization, type SessionActiveClient,
 	type AutomationState, type AutomationRunState,
 	type SessionConfigState,
+	type ChatConfigState,
 	type SessionModelInfo,
 	type SessionState,
 	type SessionSummary, type SkillCustomization, type Snapshot, type StringOrMarkdown, type TerminalState, type TextRange,
@@ -257,6 +262,40 @@ export interface ITurnTokenTotal {
 	readonly inputTokens: number;
 	readonly cachedTokens: number;
 	readonly outputTokens: number;
+}
+
+export interface IModelRoutedInfo {
+	/** The key of the router in its model id: its name, for a router in the host's folders. */
+	readonly router: string;
+	/** What the router is shown as, when that is not {@link router}: its display name, or the name of a router a client registered. */
+	readonly routerLabel?: string;
+	/** The chosen route's name, when it has one. A chat stays on a named route by this name. */
+	readonly routeName?: string;
+	readonly chosenModel: string;
+	/**
+	 * The entry of the route's `model` that matched, when it is not the chosen model's id: a family
+	 * such as `opus`, or a model on the user's own key. A chat stays on a route without a name by it,
+	 * so the route can move to a newer model.
+	 */
+	readonly routeReference?: string;
+	/** The user's note on the chosen model, when it decided the pick. */
+	readonly preference?: string;
+	/** The thinking effort the router chose for this turn. */
+	readonly effort?: string;
+	/** The context window the router asked for, when its file sets one and the model offers a choice. */
+	readonly contextSize?: 'default' | 'long';
+	/** That context window in tokens. */
+	readonly contextTokens?: number;
+	/** The turn ran on the model's larger context window, whether the router asked for it or the model defaults to it. */
+	readonly longContext?: boolean;
+	/** The model the router moved off on this turn. */
+	readonly switchedFrom?: string;
+	/** The router had no confident pick and used the user's first model. */
+	readonly defaulted?: boolean;
+	/** The chat stayed on the model it was already running. */
+	readonly kept?: boolean;
+	/** The router routes only a chat's first turn, so later turns keep this pick without being routed. */
+	readonly firstTurnOnly?: boolean;
 }
 
 export interface IAutoModeResolvedInfo {
@@ -646,6 +685,7 @@ export function createSessionState(summary: SessionSummary): SessionState {
 	if (summary.workingDirectories !== undefined) { state.workingDirectories = summary.workingDirectories; }
 	if (summary.annotations !== undefined) { state.annotations = summary.annotations; }
 	if (summary._meta !== undefined) { state._meta = summary._meta; }
+	if (summary.origin !== undefined) { state.origin = summary.origin; }
 	return state;
 }
 
@@ -665,6 +705,8 @@ export function createChatState(summary: ChatSummary): ChatState {
 		interactivity: summary.interactivity,
 		workingDirectories: summary.workingDirectories,
 		...(summary.changes !== undefined ? { changes: summary.changes } : {}),
+		...(summary.movable !== undefined ? { movable: summary.movable } : {}),
+		...(summary.provider !== undefined ? { provider: summary.provider } : {}),
 		turns: [],
 		activeTurn: undefined,
 	};
@@ -766,6 +808,8 @@ export function chatSummaryFromState(state: ChatState): ChatSummary {
 	if (state.interactivity !== undefined) { summary.interactivity = state.interactivity; }
 	if (state.workingDirectories !== undefined) { summary.workingDirectories = state.workingDirectories; }
 	if (state.changes !== undefined) { summary.changes = state.changes; }
+	if (state.movable !== undefined) { summary.movable = state.movable; }
+	if (state.provider !== undefined) { summary.provider = state.provider; }
 	return summary;
 }
 
@@ -867,24 +911,16 @@ export function buildChatUri(sessionUri: ProtocolURI | ResourceURI, chatId: stri
 }
 
 /**
- * Derives the deterministic default-chat channel URI for a session. While the
- * protocol allows a session to contain many chats, every session always owns a
- * default chat whose URI is derived from the owning session URI so producers and
- * consumers can compute it without a lookup table.
- *
- * The session URI is encoded into the path so {@link parseChatUri} can recover
- * it.
+ * Mints the URI of a new session's default chat. This is the minting scheme
+ * for new default chats and may change (for example, to opaque URIs); it does
+ * not find an existing session's default chat. Hosts read the recorded default
+ * chat and clients read the advertised `SessionState.defaultChat`.
  */
 export function buildDefaultChatUri(sessionUri: ProtocolURI | ResourceURI): string {
 	return buildChatUri(sessionUri, DEFAULT_CHAT_ID);
 }
 
 const SUBAGENT_CHAT_ID = 'subagent';
-
-export function isSubagentChatUri(uri: ProtocolURI | ResourceURI): boolean {
-	const parsed = typeof uri === 'string' ? ResourceURI.parse(uri) : uri;
-	return parsed.scheme === AHP_CHAT_SCHEME && parsed.authority === SUBAGENT_CHAT_ID;
-}
 
 export function buildSubagentChatUri(sessionUri: ProtocolURI | ResourceURI, toolCallId: string): string {
 	const session = typeof sessionUri === 'string' ? sessionUri : sessionUri.toString();
@@ -929,15 +965,71 @@ export function parseChatUri(uri: ProtocolURI | ResourceURI): { chatId: string }
 	}
 }
 
-/** Returns `true` when `uri` is the default chat of its session. */
-export function isDefaultChatUri(uri: ProtocolURI | ResourceURI): boolean {
-	return parseChatUri(uri)?.chatId === DEFAULT_CHAT_ID;
+const canonicalOpaqueChatPrefix = `${AHP_CHAT_SCHEME}:/`;
+
+/**
+ * The uuid of a canonical opaque chat URI (`ahp-chat:/<uuid>` with nothing
+ * else), or `undefined` for any other resource.
+ */
+export function getCanonicalOpaqueChatUuid(resource: ResourceURI | string): string | undefined {
+	const value = resource.toString();
+	if (!value.startsWith(canonicalOpaqueChatPrefix)) {
+		return undefined;
+	}
+	const uuid = value.slice(canonicalOpaqueChatPrefix.length);
+	return isUUID(uuid) ? uuid : undefined;
 }
 
-export function getSessionChatResource(state: Pick<SessionState, 'defaultChat'> & { readonly chats: readonly Pick<ChatSummary, 'resource'>[] }, chatId: string): ProtocolURI | undefined {
-	return chatId === DEFAULT_CHAT_ID
-		? state.defaultChat ?? state.chats.find(chat => isDefaultChatUri(chat.resource))?.resource
-		: state.chats.find(chat => (parseChatUri(chat.resource)?.chatId ?? chat.resource.toString()) === chatId)?.resource;
+/**
+ * The client chat id (a chat resource fragment) of a chat. Deterministic per
+ * URI so persisted fragments never change: the short uuid of a canonical
+ * opaque chat, the parsed id of a shaped chat other than `default`, and the
+ * full URI for everything else. The recorded default chat is addressed by an
+ * empty fragment or {@link DEFAULT_CHAT_ID}, never by this id.
+ */
+export function getAgentHostChatId(resource: ResourceURI | string): string {
+	const uuid = getCanonicalOpaqueChatUuid(resource);
+	if (uuid !== undefined) {
+		return uuid;
+	}
+	const chatId = parseChatUri(resource)?.chatId;
+	return chatId !== undefined && chatId !== DEFAULT_CHAT_ID ? chatId : resource.toString();
+}
+
+const sessionChatResourceIndexes = new WeakMap<readonly Pick<ChatSummary, 'resource'>[], {
+	readonly byResource: ReadonlyMap<string, ProtocolURI>;
+	readonly byId: ReadonlyMap<string, ProtocolURI>;
+}>();
+
+/** Resolves a client chat id against the immutable catalog, preferring exact resources over short ids. */
+export function getSessionChatResource(state: { readonly chats: readonly Pick<ChatSummary, 'resource'>[] }, chatId: string, defaultChat: ProtocolURI | undefined): ProtocolURI | undefined {
+	if (chatId === DEFAULT_CHAT_ID) {
+		return defaultChat;
+	}
+	let index = sessionChatResourceIndexes.get(state.chats);
+	if (!index) {
+		const byResource = new Map<string, ProtocolURI>();
+		const byId = new Map<string, ProtocolURI>();
+		for (const chat of state.chats) {
+			const resource = chat.resource;
+			const key = resource.toString();
+			const id = getAgentHostChatId(resource);
+			if (!byResource.has(key)) {
+				byResource.set(key, resource);
+			}
+			if (!byId.has(id)) {
+				byId.set(id, resource);
+			}
+		}
+		index = { byResource, byId };
+		sessionChatResourceIndexes.set(state.chats, index);
+	}
+	return index.byResource.get(chatId) ?? index.byId.get(chatId);
+}
+
+/** Returns `true` when `chatId` addresses the session's advertised `defaultChat` (rule 7 matching, exact URI first). */
+export function isSessionDefaultChatId(state: { readonly chats: readonly Pick<ChatSummary, 'resource'>[] }, chatId: string, defaultChat: ProtocolURI | undefined): boolean {
+	return defaultChat !== undefined && getSessionChatResource(state, chatId, defaultChat)?.toString() === defaultChat.toString();
 }
 
 /** Returns `true` when `uri` identifies a chat channel. */
@@ -973,7 +1065,7 @@ export interface ISessionWithDefaultChat extends SessionState {
 	activeTurn?: ActiveTurn;
 	/** Steering message pending on this chat. */
 	steeringMessage?: PendingMessage;
-	/** Queued messages pending on this chat. */
+	/** Steering and queued messages pending on this chat. */
 	queuedMessages?: PendingMessage[];
 	/** Draft input of this chat. */
 	draft?: Message;
@@ -1006,19 +1098,6 @@ export function getActiveTurn(chat: ChatState | undefined): ActiveTurn | undefin
 	return chat?.activeTurn;
 }
 
-/**
- * Resolves the default chat's catalog summary from a session, if present.
- */
-export function getDefaultChat(session: SessionState): ChatSummary | undefined {
-	if (session.defaultChat !== undefined) {
-		const match = session.chats.find(c => c.resource === session.defaultChat);
-		if (match) {
-			return match;
-		}
-	}
-	return session.chats[0];
-}
-
 // ---- SessionMeta accessors -------------------------------------------------
 
 /**
@@ -1049,6 +1128,17 @@ export const SESSION_META_GIT_DATA_KEY = 'gitData';
 
 /** Host-authored scope ids keyed by their exact backend working-directory list. */
 export const SESSION_META_WORKING_DIRECTORY_SCOPE_IDS_KEY = 'workingDirectoryScopeIds';
+
+const fileMatchCaseUriComparer = new ExtUri(uri => uri.scheme !== Schemas.file);
+
+/** The comparer that derives working-directory keys the way the session's host does. */
+function getHostWorkingDirectoryUriComparer(meta: SessionSummaryMeta | undefined): IExtUri {
+	switch (readWorkingDirectoryKeyPolicy(meta)) {
+		case 'ignoreCase': return extUriIgnorePathCase;
+		case 'matchCase': return fileMatchCaseUriComparer;
+		default: return extUriBiasedIgnorePathCase;
+	}
+}
 
 /**
  * Reserved key under {@link SessionMeta} for a single {@link ISessionGitHubState}
@@ -1256,6 +1346,13 @@ export interface ISessionGitState {
 	readonly isDetachedHead?: boolean;
 	/** Base branch the work targets (e.g. `main`). */
 	readonly baseBranchName?: string;
+	/**
+	 * Full ref of the base branch Branch Changes compares against and describes (`refs/heads/...` or
+	 * `refs/remotes/...`, e.g. `refs/remotes/origin/main`): the base recorded for the session, a short name recorded
+	 * earlier as the ref it resolves to; without a recorded base, the default branch's remote-tracking branch when it
+	 * exists, else the default branch. {@link baseBranchName} is the branch it names, without its remote.
+	 */
+	readonly baseBranchRef?: string;
 	/** Upstream tracking branch (e.g. `origin/feature`). */
 	readonly upstreamBranchName?: string;
 	/**
@@ -1462,6 +1559,7 @@ export function parseSessionGitState(value: unknown): ISessionGitState | undefin
 		branchName?: string;
 		isDetachedHead?: boolean;
 		baseBranchName?: string;
+		baseBranchRef?: string;
 		upstreamBranchName?: string;
 		defaultBranchName?: string;
 		defaultRemoteBranchName?: string;
@@ -1478,6 +1576,7 @@ export function parseSessionGitState(value: unknown): ISessionGitState | undefin
 	if (typeof raw['branchName'] === 'string') { result.branchName = raw['branchName']; }
 	if (typeof raw['isDetachedHead'] === 'boolean') { result.isDetachedHead = raw['isDetachedHead']; }
 	if (typeof raw['baseBranchName'] === 'string') { result.baseBranchName = raw['baseBranchName']; }
+	if (typeof raw['baseBranchRef'] === 'string') { result.baseBranchRef = raw['baseBranchRef']; }
 	if (typeof raw['upstreamBranchName'] === 'string') { result.upstreamBranchName = raw['upstreamBranchName']; }
 	if (typeof raw['defaultBranchName'] === 'string') { result.defaultBranchName = raw['defaultBranchName']; }
 	if (typeof raw['defaultRemoteBranchName'] === 'string') { result.defaultRemoteBranchName = raw['defaultRemoteBranchName']; }
@@ -1571,7 +1670,7 @@ function workingDirectoryScopeKey(workingDirectories: readonly string[]): string
 }
 
 export function readWorkingDirectoryScopeId(meta: SessionSummaryMeta | undefined, workingDirectories: readonly string[]): string {
-	return readWorkingDirectoryScopeIds(meta).get(workingDirectoryScopeKey(workingDirectories)) ?? getWorkingDirectoryScopeId(workingDirectories);
+	return readWorkingDirectoryScopeIds(meta).get(workingDirectoryScopeKey(workingDirectories)) ?? getWorkingDirectoryScopeId(workingDirectories, getHostWorkingDirectoryUriComparer(meta));
 }
 
 export function withWorkingDirectoryScopeId(meta: SessionSummaryMeta | undefined, workingDirectories: readonly string[], scopeId = getWorkingDirectoryScopeId(workingDirectories)): SessionSummaryMeta | undefined {
@@ -1701,7 +1800,7 @@ export function readWorkingDirectoryKeys(meta: SessionSummaryMeta | undefined): 
 }
 
 export function readWorkingDirectoryKey(meta: SessionSummaryMeta | undefined, workingDirectory: string): string {
-	return readWorkingDirectoryKeys(meta).get(workingDirectory) ?? getWorkingDirectoryKey(workingDirectory);
+	return readWorkingDirectoryKeys(meta).get(workingDirectory) ?? getWorkingDirectoryKey(workingDirectory, getHostWorkingDirectoryUriComparer(meta));
 }
 
 export function withWorkingDirectoryKey(meta: SessionSummaryMeta | undefined, workingDirectory: string, folderKey = getWorkingDirectoryKey(workingDirectory)): SessionSummaryMeta | undefined {
@@ -2024,8 +2123,7 @@ export function isSessionStatusRead(status: SessionStatus | undefined): boolean 
  */
 export function isChatInSessionReadAggregate(resource: ProtocolURI, origin?: ChatOrigin, interactivity?: ChatInteractivity): boolean {
 	return origin?.kind !== ChatOriginKind.Tool
-		&& interactivity !== ChatInteractivity.Hidden
-		&& !isSubagentChatUri(resource);
+		&& interactivity !== ChatInteractivity.Hidden;
 }
 
 /** Whether the {@link SessionStatus.IsArchived} flag bit is set. */
@@ -2061,6 +2159,32 @@ export function withSessionWorkspaceless(meta: SessionSummaryMeta | undefined, w
 	return Object.keys(next).length > 0 ? next : undefined;
 }
 
+/**
+ * Summary `_meta` key listing the scratch folders (host-allocated per-chat folders of workspace-less
+ * sessions) a session uses, as an array of folder URI strings.
+ */
+export const SessionScratchFoldersMetaKey = 'vscode.scratchFolders';
+
+/** Reads the scratch folders of a session summary; `[]` when absent or not an array of non-empty strings. */
+export function readSessionScratchFolders(meta: SessionSummaryMeta | undefined): readonly string[] {
+	const value = meta?.[SessionScratchFoldersMetaKey];
+	if (!Array.isArray(value) || !value.every(folder => typeof folder === 'string' && folder.length > 0)) {
+		return [];
+	}
+	return value;
+}
+
+/** Returns a new {@link SessionSummaryMeta} listing `folders`, or without the slot when `folders` is empty; `undefined` if the result would be empty. */
+export function withSessionScratchFolders(meta: SessionSummaryMeta | undefined, folders: readonly string[]): SessionSummaryMeta | undefined {
+	const next: { [key: string]: unknown } = { ...meta };
+	if (folders.length > 0) {
+		next[SessionScratchFoldersMetaKey] = [...folders];
+	} else {
+		delete next[SessionScratchFoldersMetaKey];
+	}
+	return Object.keys(next).length > 0 ? next : undefined;
+}
+
 /** Whether retained turns in this session include host-owned workspace transitions. */
 export function readSessionHasWorkspaceTransitions(meta: SessionSummaryMeta | undefined): boolean {
 	return meta?.[SESSION_META_HAS_WORKSPACE_TRANSITIONS_KEY] === true;
@@ -2073,6 +2197,31 @@ export function withSessionHasWorkspaceTransitions(meta: SessionSummaryMeta | un
 		next[SESSION_META_HAS_WORKSPACE_TRANSITIONS_KEY] = true;
 	} else {
 		delete next[SESSION_META_HAS_WORKSPACE_TRANSITIONS_KEY];
+	}
+	return Object.keys(next).length > 0 ? next : undefined;
+}
+
+/**
+ * Summary metadata listing the worktrees, among a session's working directories other than its first, that the host
+ * created for single chats of the session it isolated, as `file` URI strings. They are worktrees of the session's
+ * project, which a client may offer as locations of its folder. A VS Code convention layered on the protocol's `_meta`:
+ * a host that omits it isolates chats all the same, and a client that ignores it lists no such worktree.
+ */
+export const SESSION_META_ISOLATED_CHAT_WORKTREES_KEY = 'vscode.isolatedChatWorktrees';
+
+/** The isolated chat worktrees a session's summary metadata lists; none where it lists none, or not as strings. */
+export function readSessionIsolatedChatWorktrees(meta: SessionSummaryMeta | undefined): readonly string[] {
+	const value = meta?.[SESSION_META_ISOLATED_CHAT_WORKTREES_KEY];
+	return Array.isArray(value) ? value.filter((directory): directory is string => typeof directory === 'string' && directory.length > 0) : [];
+}
+
+/** Returns summary metadata listing `worktrees` as the session's isolated chat worktrees, without the key when there are none. */
+export function withSessionIsolatedChatWorktrees(meta: SessionSummaryMeta | undefined, worktrees: readonly string[]): SessionSummaryMeta | undefined {
+	const next: { [key: string]: unknown } = { ...meta };
+	if (worktrees.length) {
+		next[SESSION_META_ISOLATED_CHAT_WORKTREES_KEY] = [...worktrees];
+	} else {
+		delete next[SESSION_META_ISOLATED_CHAT_WORKTREES_KEY];
 	}
 	return Object.keys(next).length > 0 ? next : undefined;
 }

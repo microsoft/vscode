@@ -14,8 +14,8 @@ A scenario is a small JavaScript file run by `test/scenario/out/runScenario.js`.
 ## Prepare
 
 ```bash
-npm install                             # once
-npm --prefix test/scenario run compile  # after any change under test/scenario
+pnpm install                             # once
+pnpm -C test/scenario run compile  # after any change under test/scenario
 ```
 
 **Check `ffmpeg` and `ffprobe` are available before running.** The runner looks on `PATH` and in the usual install locations, so an ffmpeg installed after the editor started is still found. Without them the scenario still runs and keeps the raw recording, but the video is not captioned with step titles. The runner warns at startup; if they are missing, tell the user how to install them rather than silently returning an unannotated video:
@@ -31,11 +31,11 @@ A new terminal may be needed for `PATH` to pick them up, or set `FFMPEG_PATH` an
 | Target | Flags | Also required | Use for |
 |--------|-------|---------------|---------|
 | Installed Insiders, else Stable | *(none — the default)* | nothing | Reproducing a report against shipped behavior |
-| Dev build from this checkout | `--dev` | Matching Electron runtime, `npm run build-fast` | Verifying an unmerged change |
+| Dev build from this checkout | `--dev` | Matching Electron runtime, `pnpm run build-fast` | Verifying an unmerged change |
 | A specific install | `--build <app-root>` | nothing | Pinning an exact build |
-| Web | `--web --headless` | `npm run build-fast -- --client-only` | Browser-only behavior |
+| Web | `--web --headless` | `pnpm run build-fast --client-only` | Browser-only behavior |
 
-Reuse the matching Electron runtime when present; run `npm run electron` only when it is missing or incompatible. Fast builds refresh outputs without type checking; validate types separately when warranted.
+Reuse the matching Electron runtime when present; run `pnpm run electron` only when it is missing or incompatible. Fast builds refresh outputs without type checking; validate types separately when warranted.
 
 With no target flag the runner finds an installed VS Code Insiders (falling back to Stable) and logs which one it chose. `--build` takes the application root — the install directory on Windows and Linux, or the `.app` bundle on macOS:
 
@@ -167,8 +167,12 @@ The caption band is added **above** the recorded frame rather than drawn over it
 
 ## What makes evidence trustworthy
 
+- Record exact prerequisites: build, window kind, theme, density, settings, layout, commands and reproducible sample content. Identify the screenshot target and expected result; name unavailable providers or feature flags as blockers.
 - Assert on DOM state, accessibility, focus, or text — screenshots support a claim, they do not establish one.
 - Validate through a signal separate from the action. An automation call returning successfully is not a result.
+- Exercise initial fallback and settled UI, including interaction before asynchronous state resolves. Follow the [experiments skill](../experiments/SKILL.md) when validating exposure and trigger semantics.
+- Match evidence to the claim: rendered/native-window checks for clipping, real pointer down/drag/up/hover for capture, and real consumers rather than asset galleries for integration. Include auxiliary windows when affected.
+- Preserve uncertainty when a regression does not reproduce. Compare identical content and layout before and after the trigger; isolate delayed provider or semantic-token updates from focus changes.
 - Beware virtualized lists. The settings tree and long lists render only the rows near the viewport, so scroll the whole list before concluding that something is absent.
 - If the bug is a race, make the timing explicit — a forced delay or a repeated loop — so the recording shows the window in which it occurs rather than relying on luck.
 - Record the failing behavior before the fix when you can. A passing run alone does not show that the scenario would have caught the bug.
@@ -185,7 +189,7 @@ Always call out, separately from the pass/fail result:
 
 ## Related
 
-- **Interactive exploration.** `test/mcp` also serves these tools over MCP (`vscode_automation_*`), which helps when you need to inspect the UI before knowing what to assert. Configure it as an MCP server with `cwd` `test/mcp` and command `npm run start-stdio`.
+- **Interactive exploration.** Use the `launch` skill to drive a development window with Playwright when you need to inspect the UI before knowing what to assert.
 - **Automated validation on a pull request.** `microsoft/vscode-engineering` runs the same harness in CI: labelling a pull request `~requires-ui-validation` researches the change, runs a scenario against the exact merge candidate, and posts the per-step result with captioned video. Use this skill when a scenario is not yet covered there, or to iterate locally before proposing one.
 
 <example>

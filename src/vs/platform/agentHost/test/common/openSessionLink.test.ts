@@ -27,6 +27,21 @@ suite('openSessionLink', () => {
 		})), Array(2).fill({ backend: backend.toString(), authority: 'other-host', chat: 'conversation:/peer', turn: 'turn-1' }));
 	});
 
+	test('preserves reserved characters in backend identity and connection scope', () => {
+		const backend = URI.from({ scheme: 'ahp-session', authority: 'tenant', path: '/opaque%2Fvalue', query: 'revision=part%26literal&mode=two' });
+		const authority = 'remote%26alias';
+		const turn = 'turn%26one&two';
+		const link = buildOpenSessionLinkUri(backend, 'peer', turn, authority);
+		const external = buildExternalOpenSessionLinkUri('vscode-insiders', backend, 'peer', turn, authority);
+		const restored = parseExternalOpenSessionLinkUri(external, 'vscode-insiders');
+		assert.ok(restored);
+		assert.deepStrictEqual([link, URI.parse(link), restored, restored.toString()].map(value => ({
+			backend: parseOpenSessionLinkUri(value)?.toString(),
+			authority: parseOpenSessionLinkConnectionAuthority(value),
+			turn: parseOpenSessionLinkTurnId(value),
+		})), Array(4).fill({ backend: backend.toString(), authority, turn }));
+	});
+
 	test('invalid declared connection scope cannot fall back to the ambient host', () => {
 		assert.deepStrictEqual(['', '%'].map(value => parseOpenSessionLinkUri(`agent-host-session://ahp-session/shared?connectionAuthority=${value}`)), [undefined, undefined]);
 	});
@@ -140,6 +155,20 @@ suite('openSessionLink', () => {
 		assert.strictEqual(parseOpenSessionLinkChatId(buildOpenSessionLinkUri('copilotcli:/abc-123')), undefined);
 	});
 
+	test('preserves reserved characters in chat ids through URI parsing', () => {
+		const chatIds = ['other-chat://example/peer?scope=one&view=two#thread', 'other-chat:/peer?scope%3Done'];
+		assert.deepStrictEqual(chatIds.map(chatId => {
+			const link = buildOpenSessionLinkUri('copilotcli:/abc-123', chatId, undefined, 'remote');
+			const external = buildExternalOpenSessionLinkUri('vscode-insiders', 'copilotcli:/abc-123', chatId, undefined, 'remote');
+			const restored = parseExternalOpenSessionLinkUri(external, 'vscode-insiders');
+			return [
+				parseOpenSessionLinkChatId(link),
+				parseOpenSessionLinkChatId(URI.parse(link)),
+				restored && parseOpenSessionLinkChatId(restored),
+			];
+		}), chatIds.map(chatId => [chatId, chatId, chatId]));
+	});
+
 	test('carries an optional chat and turn id', () => {
 		const link = buildOpenSessionLinkUri('copilotcli:/abc-123', 'chat-9', 'turn-7');
 		assert.strictEqual(link, 'agent-host-session://copilotcli/abc-123?chat=chat-9&turn=turn-7');
@@ -174,14 +203,60 @@ suite('openSessionLink', () => {
 	test('buildOpenSessionLinkForChat links chats into their recorded owner, not the session their URIs encode', () => {
 		const owner = 'copilotcli:/abc-123';
 		const encoded = 'copilotcli:/encoded';
+		const defaultChat = buildDefaultChatUri(encoded);
 		assert.deepStrictEqual({
-			defaultChat: buildOpenSessionLinkForChat(owner, buildDefaultChatUri(encoded)),
-			peerChat: buildOpenSessionLinkForChat(owner, buildChatUri(encoded, 'peer1')),
-			bareSession: buildOpenSessionLinkForChat(owner, owner),
+			defaultChat: buildOpenSessionLinkForChat(owner, defaultChat, defaultChat, undefined),
+			peerChat: buildOpenSessionLinkForChat(owner, buildChatUri(encoded, 'peer1'), defaultChat, undefined),
+			bareSession: buildOpenSessionLinkForChat(owner, owner, defaultChat, undefined),
 		}, {
 			defaultChat: 'agent-host-session://copilotcli/abc-123',
 			peerChat: 'agent-host-session://copilotcli/abc-123?chat=peer1',
 			bareSession: 'agent-host-session://copilotcli/abc-123',
+		});
+	});
+
+	test('buildOpenSessionLinkForChat decides the default chat from the recorded default, not the URI shape', () => {
+		const owner = 'copilotcli:/abc-123';
+		const nonShapedDefault = buildChatUri(owner, 'main');
+		const recreatedDefault = URI.parse(buildDefaultChatUri(owner)).with({ query: 'generation=1' }).toString();
+		const defaultIdPeer = buildDefaultChatUri(owner);
+		assert.deepStrictEqual({
+			nonShapedDefault: buildOpenSessionLinkForChat(owner, nonShapedDefault, nonShapedDefault, undefined),
+			recreatedDefault: buildOpenSessionLinkForChat(owner, recreatedDefault, recreatedDefault, undefined),
+			// A default-shaped peer is addressed by its full URI, which never collides with the `default` id.
+			defaultIdPeer: buildOpenSessionLinkForChat(owner, defaultIdPeer, recreatedDefault, undefined),
+			peer: buildOpenSessionLinkForChat(owner, buildChatUri(owner, 'peer1'), nonShapedDefault, undefined),
+		}, {
+			nonShapedDefault: 'agent-host-session://copilotcli/abc-123',
+			recreatedDefault: 'agent-host-session://copilotcli/abc-123',
+			defaultIdPeer: `agent-host-session://copilotcli/abc-123?chat=${encodeURIComponent(defaultIdPeer)}`,
+			peer: 'agent-host-session://copilotcli/abc-123?chat=peer1',
+		});
+	});
+
+	test('buildOpenSessionLinkForChat qualifies the link with the owning connection', () => {
+		const owner = 'copilotcli:/abc-123';
+		const defaultChat = buildChatUri(owner, 'main');
+		const connectionAuthority = 'remote.example__1';
+		const links = {
+			defaultChat: buildOpenSessionLinkForChat(owner, defaultChat, defaultChat, connectionAuthority),
+			peer: buildOpenSessionLinkForChat(owner, buildChatUri(owner, 'peer1'), defaultChat, connectionAuthority),
+			bareSession: buildOpenSessionLinkForChat(owner, owner, defaultChat, connectionAuthority),
+		};
+		assert.deepStrictEqual({
+			links,
+			parsed: Object.values(links).map(link => link && { session: parseOpenSessionLinkUri(link)?.toString(), chat: parseOpenSessionLinkChatId(link), connectionAuthority: parseOpenSessionLinkConnectionAuthority(link) }),
+		}, {
+			links: {
+				defaultChat: 'agent-host-session://copilotcli/abc-123?connectionAuthority=remote.example__1',
+				peer: 'agent-host-session://copilotcli/abc-123?connectionAuthority=remote.example__1&chat=peer1',
+				bareSession: 'agent-host-session://copilotcli/abc-123?connectionAuthority=remote.example__1',
+			},
+			parsed: [
+				{ session: owner, chat: undefined, connectionAuthority },
+				{ session: owner, chat: 'peer1', connectionAuthority },
+				{ session: owner, chat: undefined, connectionAuthority },
+			],
 		});
 	});
 

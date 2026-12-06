@@ -8,20 +8,23 @@ import { constObservable } from '../../../../../../base/common/observable.js';
 import { isMacintosh } from '../../../../../../base/common/platform.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { AgentHostResumeSessionsMode } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
+import { AgentHostResumeSessionsAfterRestartSettingId, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { INativeHostService } from '../../../../../../platform/native/common/native.js';
+import { IChatService } from '../../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatEntitlementService } from '../../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { INativeWorkbenchEnvironmentService } from '../../../../../../workbench/services/environment/electron-browser/environmentService.js';
 import { ILifecycleService, InternalBeforeShutdownEvent, ShutdownReason } from '../../../../../../workbench/services/lifecycle/common/lifecycle.js';
 import { TestLifecycleService } from '../../../../../../workbench/test/common/workbenchTestServices.js';
-import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../common/agentHostSessionsProvider.js';
-import { ISessionsProvidersService } from '../../../../../services/sessions/browser/sessionsProvidersService.js';
-import { ISession, SessionStatus } from '../../../../../services/sessions/common/session.js';
-import { ISessionsManagementService } from '../../../../../services/sessions/common/sessionsManagement.js';
-import { ISessionsProvider } from '../../../../../services/sessions/common/sessionsProvider.js';
+import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
+import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISession, SessionStatus } from '../../../../../../workbench/services/sessions/common/session.js';
+import { ISessionsManagementService } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionsProvider } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { LocalAgentHostLifecycleContribution } from '../../electron-browser/localAgentHostLifecycle.contribution.js';
 
 suite('Local Agent Host Lifecycle', () => {
@@ -40,6 +43,7 @@ suite('Local Agent Host Lifecycle', () => {
 		reason = ShutdownReason.QUIT,
 		windowCount = 1,
 		inFlightSessions: readonly ISession[] = [],
+		resume: { readonly mode: AgentHostResumeSessionsMode; readonly willRestart: boolean; readonly hostResumes: boolean } = { mode: AgentHostResumeSessionsMode.Off, willRestart: false, hostResumes: false },
 	): Promise<{ readonly confirmations: number; readonly vetoes: readonly boolean[] }> {
 		const lifecycleService = store.add(new TestLifecycleService());
 		const instantiationService = store.add(new TestInstantiationService());
@@ -62,7 +66,6 @@ suite('Local Agent Host Lifecycle', () => {
 				return { confirmed };
 			},
 		}));
-		instantiationService.stub(IContextKeyService, new MockContextKeyService());
 		instantiationService.stub(INativeHostService, upcastPartial<INativeHostService>({
 			getWindowCount: async () => windowCount,
 		}));
@@ -72,11 +75,19 @@ suite('Local Agent Host Lifecycle', () => {
 		instantiationService.stub(IChatEntitlementService, upcastPartial<IChatEntitlementService>({
 			sentiment: {},
 		}));
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [AgentHostResumeSessionsAfterRestartSettingId]: resume.mode }));
+		instantiationService.stub(IAgentHostService, upcastPartial<IAgentHostService>({
+			willResumeWorkingChatsAfterShutdown: async () => resume.hostResumes,
+		}));
+		instantiationService.stub(IChatService, upcastPartial<IChatService>({
+			getInFlightRequests: () => [],
+		}));
 		store.add(instantiationService.createInstance(LocalAgentHostLifecycleContribution));
 
 		const vetoes: Promise<boolean>[] = [];
 		lifecycleService.fireBeforeShutdown(upcastPartial<InternalBeforeShutdownEvent>({
 			reason,
+			willRestart: resume.willRestart,
 			veto: value => vetoes.push(Promise.resolve(value)),
 		}));
 
@@ -115,6 +126,28 @@ suite('Local Agent Host Lifecycle', () => {
 		}, {
 			editorClosesFirst: { confirmations: 0, vetoes: [false] },
 			agentsClosesLast: { confirmations: 1, vetoes: [false] },
+		});
+	});
+
+	test('does not prompt when the Agent Host continues all working chats after this kind of shutdown', async () => {
+		const activeSession = createSession(SessionStatus.InProgress);
+		const draft = upcastPartial<ISession>({ ...activeSession, providerId: LOCAL_AGENT_HOST_PROVIDER_ID });
+		const afterRestart = AgentHostResumeSessionsMode.AfterRestart;
+
+		assert.deepStrictEqual({
+			restartToUpdate: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], { mode: afterRestart, willRestart: true, hostResumes: true }),
+			quit: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], { mode: afterRestart, willRestart: false, hostResumes: true }),
+			quitResumingAfterShutdown: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], { mode: AgentHostResumeSessionsMode.AfterShutdown, willRestart: false, hostResumes: true }),
+			hostDoesNotResume: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], { mode: afterRestart, willRestart: true, hostResumes: false }),
+			settingOff: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], { mode: AgentHostResumeSessionsMode.Off, willRestart: true, hostResumes: true }),
+			newSessionNotOnHostYet: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [draft], { mode: afterRestart, willRestart: true, hostResumes: true }),
+		}, {
+			restartToUpdate: { confirmations: 0, vetoes: [false] },
+			quit: { confirmations: 1, vetoes: [false] },
+			quitResumingAfterShutdown: { confirmations: 0, vetoes: [false] },
+			hostDoesNotResume: { confirmations: 1, vetoes: [false] },
+			settingOff: { confirmations: 1, vetoes: [false] },
+			newSessionNotOnHostYet: { confirmations: 1, vetoes: [false] },
 		});
 	});
 

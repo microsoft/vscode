@@ -3,6 +3,8 @@ name: accessibility
 description: Primary accessibility skill for VS Code. REQUIRED for new feature and contribution work, and also applies to updates of existing UI. Covers accessibility help dialogs, accessible views, verbosity settings, signals, ARIA announcements, keyboard navigation, and ARIA labels/roles.
 ---
 
+This skill owns shared accessibility requirements and implementation workflows. The [accessibility design topic](../design-system/foundations/accessibility.design.md) routes design decisions here; component specifications add only their local obligations. Use the existing [implementation instructions](../../instructions/accessibility.instructions.md) for keybinding scoping and announcement patterns.
+
 ## When to Use This Skill
 
 Use this skill for any VS Code feature work that introduces or changes interactive UI. Use this skill by default for new features and contributions, including when the request does not explicitly mention accessibility.
@@ -26,13 +28,28 @@ Examples of existing features that have all three: the **terminal**, **chat pane
 
 Sections 4–7 below (signals, ARIA announcements, keyboard navigation, ARIA labels) apply more broadly to **any UI change**, including modifications to existing features.
 
-When **updating an existing feature** — for example, adding new commands, keyboard shortcuts, or interactive capabilities — you must also update the feature's existing accessibility help dialog (`provideContent()`) to document the new functionality. Screen reader users rely on the help dialog as the primary way to discover available actions.
+When **updating an existing feature**, review whether the change affects how screen reader users discover, navigate, or read it. Update its accessibility help only when users need new instructions to perform those tasks; an ordinary behavior change, bug fix, announcement, or focus-restoration fix does not automatically need help text.
 
 ---
 
 ## 1. Accessibility Help Dialog
 
-An accessibility help dialog tells the user what the feature does, which keyboard shortcuts are available, and how to interact with it via a screen reader.
+An accessibility help dialog is a concise orientation and navigation guide for screen reader users, not a feature manual or change log.
+
+### Content relevance gate
+
+Before adding or changing a sentence, identify the screen-reader task it helps the user perform. Keep only:
+
+- Brief orientation to the focused surface and its main regions.
+- Keyboard navigation, non-obvious actions, and how to reach information otherwise exposed visually or on hover.
+- How to read rich content in Accessible View.
+- Accessibility settings that let users control spoken feedback or unexpected navigation.
+
+Do not document implementation details, visual styling or animation, rollout or deprecation plans, exhaustive feature settings, persistence rules, or routine success/failure and focus-management guarantees. Controls should announce their own labels, state, unavailable reasons, and outcomes; do not repeat all of that in help. Keep only the context needed to use a control without seeing it.
+
+Prefer "Use Chat: Focus Chat Confirmation to reach Authenticate; press Enter or Space to activate it" over "Authentication progress and its outcome are announced; cancelled attempts are not reported as success." A fix that moves focus away from a temporarily unavailable control belongs in a regression test, not in instructions users must memorize.
+
+Keep help scoped to the surface that owns the interaction. In particular, `src/vs/sessions/contrib/chat/browser/sessionsChatAccessibilityHelp.ts` is not the destination for every chat behavior change: use an existing focused provider when appropriate, and leave the window-wide help unchanged when no new screen-reader instruction is needed. Replace or shorten existing guidance rather than appending overlapping paragraphs.
 
 ### Steps
 
@@ -41,7 +58,7 @@ An accessibility help dialog tells the user what the feature does, which keyboar
    - Set `when` to a `ContextKeyExpression` that matches when the feature is focused.
    - `getProvider(accessor)` returns an `AccessibleContentProvider`.
 
-2. **Create a content-provider class** implementing `IAccessibleViewContentProvider`.
+2. **Return an `AccessibleContentProvider` directly**, as in the example below. Use a custom class implementing `IAccessibleViewContentProvider` only when it needs state or injected services.
    - `id` — add a new entry in the `AccessibleViewProviderId` enum in `src/vs/platform/accessibility/browser/accessibleView.ts`.
    - `verbositySettingKey` — reference the new `AccessibilityVerbositySettingId` entry (see §3).
    - `options` — `{ type: AccessibleViewType.Help }`.
@@ -214,6 +231,10 @@ this._accessibilitySignalService.playSignal(AccessibilitySignal.error, { userGes
 
 ---
 
+### Notifications beyond the active surface
+
+For chat attention requests, use the existing [window notifier](../../../src/vs/workbench/contrib/chat/browser/chatWindowNotifier.ts) and its configured notification mode. The explicit Always mode can notify even in a focused window; do not reduce it to a background-only check or apply this chat-specific policy to every background update.
+
 ## 5. ARIA Alerts vs. Status Messages
 
 Use the `alert()` and `status()` functions from `src/vs/base/browser/ui/aria/aria.ts` to announce dynamic changes to screen readers.
@@ -246,9 +267,37 @@ Every interactive UI element must be fully operable via the keyboard.
 - **Tab order**: All interactive elements must be reachable via `Tab` / `Shift+Tab` in a logical order.
 - **Arrow key navigation**: Lists, trees, grids, and toolbars must support arrow key navigation following WAI-ARIA patterns.
 - **Focus visibility**: Focused elements must have a visible focus indicator (VS Code's theme system provides this via `focusBorder`).
+- **Focus restoration**: Before hiding or disposing a focused widget, move focus to a meaningful surviving action. Only move focus when the outgoing widget owns it; preserve external focus and user visibility preferences through empty/populated transitions.
 - **No mouse-only interactions**: Every action reachable by click or hover must also be reachable via keyboard (context menus, buttons, toggles, etc.).
 - **Escape to dismiss**: Overlays, dialogs, and popups must be dismissable with `Escape`, returning focus to the previous element.
 - **Focus trapping**: Modal dialogs must trap focus within the dialog until dismissed.
+
+### Visible Focus and State Precedence
+
+- Keyboard focus must remain visible when hover, selection, open state, or a nested control is also active. Test the combined state, not just focus and hover separately.
+- Focus the real production target. A synthetic class on a non-focusable wrapper can hide lifecycle bugs and does not prove that `:focus-visible`, focus restoration, or screen-reader navigation works.
+- Identify which element paints the focus ring. Lists and trees may suppress the outer row and draw on an inner `.monaco-tl-row`; do not clear that inner outline unless another visible solid ring remains.
+- Pointer modality begins only when the pointer resolves to an actionable target. Moving through menu padding, blank list space, or a filter input must not convert a keyboard-focused row into pointer-hover styling.
+- A component with nested actions must expose one active boundary. When focus moves to an inline action, suppress the parent card/row hover boundary while retaining the action's solid focus ring.
+- Keep persistent state distinct from focus: `aria-expanded="true"` and `aria-pressed="true"` communicate open/pressed state, while `:focus-visible` communicates keyboard location. Both use solid boundaries in HC, but keyboard focus remains the higher-priority owner when combined.
+- Native `<details>/<summary>` already exposes disclosure semantics to assistive technology, but `<summary>` does not receive an `aria-expanded` attribute. Use the native `open` state for visual styling rather than adding redundant ARIA.
+
+For deterministic component fixtures, focus the actual element through the fixture focus API and render any focus-triggered tooltip/hover through the production hover service. Do not replace the service with a no-op merely to simplify a screenshot; the omitted content may be part of the keyboard experience.
+
+### Scrollable Regions
+
+- **Keyboard access**: Test wide, text-only content without links. Browser engines differ in whether overflow containers become focusable automatically; use the widget's supported keyboard-scrolling behavior.
+- **Accessible state**: Give custom scroll regions a localized name, appropriate role and tab stop when needed for overflow. Update that state after layout, content changes and resizing.
+- **Key handling**: Verify Tab entry, horizontal navigation and exit. Handle scrolling keys without stealing them from nested inputs or links.
+- **Scroll synchronization**: Keep native focus-induced scrolling and custom scrollbar positions synchronized. Verify keyboard and wheel scrolling after focusing an offscreen link.
+
+See [Nested Scroll Regions](../ux-css-layout/SKILL.md#nested-scroll-regions) for layout and wheel-event handling.
+
+### Explaining unavailable options
+
+Follow the [discoverable unavailable-feature pattern](../design-system/foundations/principles.design.md#make-unavailable-features-understandable): a feature promoted in documentation should not become inexplicably absent solely because the user cannot enable it. Announce both the disabled state and its reason using the control's supported ARIA semantics; a grey label, briefcase icon, or hover alone is insufficient. Keep icons decorative when text already conveys their meaning.
+
+Explanatory links must remain independently mouse- and keyboard-operable without activating the disabled option. Verify actual Tab/Shift+Tab and Enter behavior, not just `tabIndex` or a programmatic `focus()`; list navigation may skip disabled rows. Preserve focus/selection on policy refresh and guard stale actions. Add help only if reaching the explanation or next step requires non-obvious navigation, following the content relevance gate in §1. Reuse the settings, model, harness, and permission-picker examples linked in the design guidance.
 
 ---
 
@@ -280,6 +329,7 @@ All interactive UI elements must have appropriate ARIA attributes so screen read
 - [ ] `IAccessibleViewImplementation` with `type = Help` created and registered
 - [ ] Content provider references the correct `verbositySettingKey`
 - [ ] Help text is fully localized using `nls.localize()`
+- [ ] Every help sentence passes the content relevance gate; ordinary behavior changes do not add help text
 - [ ] Keybindings in help text use `<keybinding:commandId>` syntax for dynamic resolution
 - [ ] `when` context key is set so the dialog only appears when the feature is focused
 - [ ] If the feature has rich/visual content: `IAccessibleViewImplementation` with `type = View` created and registered
@@ -298,4 +348,3 @@ All interactive UI elements must have appropriate ARIA attributes so screen read
 - `src/vs/workbench/contrib/accessibility/browser/accessibilityConfiguration.ts` — `AccessibilityVerbositySettingId`, verbosity setting registration
 - `src/vs/platform/accessibilitySignal/browser/accessibilitySignalService.ts` — `IAccessibilitySignalService`, `AccessibilitySignal`
 - `src/vs/base/browser/ui/aria/aria.ts` — `alert()`, `status()` for ARIA live region announcements
-

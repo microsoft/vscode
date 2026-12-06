@@ -41,6 +41,7 @@ export const CODEX_CONFIG: IAgentHostE2EProviderConfig = {
 	supportsSubagents: false,
 	planModeStyle: 'input-request',
 	supportsMultipleChats: true,
+	supportsInitialTitle: true,
 	supportsMultipleChatsE2E: true,
 	supportsWorkspacelessE2E: true,
 	supportsRuntimeSlashCommandsE2E: true,
@@ -51,6 +52,8 @@ export const CODEX_CONFIG: IAgentHostE2EProviderConfig = {
 	supportsPluginCustomizationDiscoveryE2E: false,
 	supportsChatFork: true,
 	supportsChatForkE2E: true,
+	// Known issue: "Forked peer chats do not retain their source folder in host state" (see KNOWN_ISSUES.md).
+	supportsChatForkSourceWorkingDirectoriesE2E: false,
 	supportsSideChats: true,
 	supportsSideChatsE2E: true,
 	shellToolResultTextUnreliable: true,

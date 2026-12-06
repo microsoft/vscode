@@ -24,7 +24,48 @@ import { URI } from '../../../../base/common/uri.js';
 import { addUNCHostToAllowlist } from '../../../../base/node/unc.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { TestParcelWatcher } from './parcelWatcher.test.js';
+
+suite('File Watcher (node.js) pending updates', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	class RecordingWatcher extends NodeJSWatcher {
+		watched: INonRecursiveWatchRequest[] = [];
+
+		fail(request: INonRecursiveWatchRequest): void {
+			this._onDidWatchFail.fire(request);
+		}
+
+		protected override async doWatch(requests: INonRecursiveWatchRequest[]): Promise<void> {
+			this.watched = requests;
+		}
+	}
+
+	test('omits requests suspended before the pending update runs', async () => {
+		const watcher = store.add(new RecordingWatcher(undefined));
+		const path = getRandomTestPath(tmpdir(), 'vsctests', 'filewatcher');
+		const failed: INonRecursiveWatchRequest = { path, excludes: [], recursive: false };
+		const active: INonRecursiveWatchRequest = { ...failed, correlationId: 1 };
+
+		const update = watcher.watch([failed, active]);
+		watcher.fail(failed);
+		await update;
+
+		assert.deepStrictEqual(watcher.watched, [active]);
+	});
+
+	test('a pending update does not restart watches after stop', async () => {
+		const watcher = store.add(new RecordingWatcher(undefined));
+		const request: INonRecursiveWatchRequest = { path: tmpdir(), excludes: [], recursive: false };
+
+		const update = watcher.watch([request, { ...request, correlationId: 1 }]);
+		await watcher.stop();
+		await update;
+
+		assert.deepStrictEqual(watcher.watched, []);
+	});
+});
 
 // this suite has shown flaky runs in Azure pipelines where
 // tasks would just hang and timeout after a while (not in

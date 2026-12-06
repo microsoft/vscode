@@ -5,21 +5,23 @@
 
 import * as assert from 'assert';
 import * as sinon from 'sinon';
-import { DeferredPromise, raceTimeout, timeout } from '../../../../../base/common/async.js';
+import { AsyncIterableObject, DeferredPromise, raceTimeout, timeout } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { StopWatch } from '../../../../../base/common/stopwatch.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILoggerService, NullLogger, NullLogService } from '../../../../../platform/log/common/log.js';
 import { AllowedMcpServersService } from '../../../../../platform/mcp/common/allowedMcpServersService.js';
+import { createEnvVarResolver } from '../../../../../platform/mcp/common/envVarResolution.js';
 import { IAllowedMcpServersService, mcpAccessConfig, McpAccessValue, mcpAllowedServersConfig, mcpAutoStartConfig, McpAutoStartValue, mcpDeniedServersConfig } from '../../../../../platform/mcp/common/mcpManagement.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
@@ -29,11 +31,14 @@ import { IWorkspaceContextService } from '../../../../../platform/workspace/comm
 import { ConfigurationResolverExpression } from '../../../../services/configurationResolver/common/configurationResolverExpression.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
-import { TestContextService, TestLoggerService, TestProductService, TestStorageService } from '../../../../test/common/workbenchTestServices.js';
+import { TestContextService, TestLoggerService, TestProductService, TestStorageService, TestUserDataProfileService } from '../../../../test/common/workbenchTestServices.js';
+import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../chat/common/languageModels.js';
 import { IMcpRegistry } from '../../common/mcpRegistryTypes.js';
 import { McpServerConnection } from '../../common/mcpServerConnection.js';
+import { McpServer } from '../../common/mcpServer.js';
 import { McpService } from '../../common/mcpService.js';
-import { McpConnectionState, McpServerDefinition, McpServerLaunch, McpServerTransportType } from '../../common/mcpTypes.js';
+import { McpSamplingService } from '../../common/mcpSamplingService.js';
+import { ElicitationKind, IMcpElicitationService, IMcpSamplingService, ISamplingResult, McpConnectionState, McpError, McpServerDefinition, McpServerLaunch, McpServerTransportType } from '../../common/mcpTypes.js';
 import { MCP } from '../../common/modelContextProtocol.js';
 import { TestMcpMessageTransport, TestMcpRegistry } from './mcpRegistryTypes.js';
 
@@ -41,7 +46,7 @@ suite('Workbench - MCP - McpService', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	const createMcpService = (allowedMcpServersService?: IAllowedMcpServersService) => {
+	const createMcpService = (allowedMcpServersService?: IAllowedMcpServersService, telemetryService: ITelemetryService = NullTelemetryService) => {
 		const storageService = store.add(new TestStorageService());
 		const services = new ServiceCollection(
 			[IFileService, { registerProvider: () => { } }],
@@ -49,16 +54,16 @@ suite('Workbench - MCP - McpService', () => {
 			[ILoggerService, store.add(new TestLoggerService())],
 			[IWorkspaceContextService, new TestContextService()],
 			[IWorkbenchEnvironmentService, {}],
-			[ITelemetryService, NullTelemetryService],
+			[ITelemetryService, telemetryService],
 			[IProductService, TestProductService],
-			[IAllowedMcpServersService, allowedMcpServersService ?? { _serviceBrand: undefined, onDidChangeAllowedMcpServers: Event.None, isAllowed: () => true, isServerAllowedBeforeResolution: () => true, isServerAllowed: () => true }],
+			[IAllowedMcpServersService, allowedMcpServersService ?? { _serviceBrand: undefined, onDidChangeAllowedMcpServers: Event.None, isAllowed: () => true, isServerAllowedBeforeResolution: () => true, isServerAllowed: () => true, getServerPolicyVariableValues: () => [] }],
 		);
 
 		const parentInstantiationService = store.add(new TestInstantiationService(services));
 		const registry = new TestMcpRegistry(parentInstantiationService);
 		const instantiationService = store.add(parentInstantiationService.createChild(new ServiceCollection([IMcpRegistry, registry])));
 		const configurationService = new TestConfigurationService({ [mcpAutoStartConfig]: McpAutoStartValue.NewAndOutdated });
-		const mcpService = store.add(new McpService(instantiationService, registry, new NullLogService(), configurationService, storageService));
+		const mcpService = store.add(new McpService(instantiationService, registry, new NullLogService(), configurationService, storageService, new TestUserDataProfileService()));
 		return { mcpService, registry, instantiationService };
 	};
 
@@ -141,6 +146,89 @@ suite('Workbench - MCP - McpService', () => {
 			});
 		};
 
+		test('a name match does not authorize a different resolved endpoint', async () => {
+			const { server, configurationService, resolution, transports } = createPolicyServer('https://trusted.example/mcp', 'https://other.example/mcp');
+			await configurationService.setUserConfiguration(mcpAllowedServersConfig, [
+				{ serverName: 'Test Server' },
+				{ serverUrl: 'https://trusted.example/mcp' },
+			]);
+			const state = await server.start();
+			assert.deepStrictEqual({ state: state.state, resolved: resolution.callCount, started: transports.length }, {
+				state: McpConnectionState.Kind.Error, resolved: 1, started: 0,
+			});
+		});
+
+		test('resolves policy values on the selected host before starting and retains deny enforcement', async () => {
+			const { server, configurationService, registry, transports } = createPolicyServer('https://trusted.example/mcp');
+			await configurationService.setUserConfiguration(mcpAllowedServersConfig, [{ serverUrl: 'https://${MCP_HOST}/mcp' }]);
+			const requested: string[][] = [];
+			const resolve = createEnvVarResolver({ MCP_HOST: 'trusted.example' }, false);
+			const host = sinon.stub(registry.delegates.get()[0], 'resolvePolicyVariables').callsFake(async values => {
+				requested.push([...values]);
+				return Object.fromEntries(values.map(value => [value, resolve(value)]));
+			});
+			store.add(toDisposable(() => host.restore()));
+
+			const started = await server.start();
+			await setDeniedUrls(configurationService, ['https://${MCP_HOST}/mcp']);
+			const blocked = server.connectionState.get();
+			const restarted = await server.start();
+			assert.deepStrictEqual({
+				started: started.state, blocked: blocked.state, restarted: restarted.state,
+				requested, transports: transports.length,
+			}, {
+				started: McpConnectionState.Kind.Running, blocked: McpConnectionState.Kind.Error, restarted: McpConnectionState.Kind.Error,
+				requested: [['https://${MCP_HOST}/mcp'], ['https://${MCP_HOST}/mcp']], transports: 1,
+			});
+		});
+
+		test('stdio name fallback cannot bypass a final command mismatch', async () => {
+			const configuration = new TestConfigurationService({
+				[mcpAllowedServersConfig]: [{ serverName: 'Test Server' }, { serverCommand: ['echo', 'approved'] }],
+			});
+			const policy = store.add(new AllowedMcpServersService(configuration));
+			const { mcpService, registry } = createMcpService(policy);
+			let started = 0;
+			registry.makeTestTransport = () => {
+				started++;
+				return store.add(new TestMcpMessageTransport());
+			};
+			mcpService.updateCollectedServers();
+			const state = await mcpService.servers.get()[0].start();
+			assert.deepStrictEqual({ state: state.state, started }, { state: McpConnectionState.Kind.Error, started: 0 });
+		});
+
+		test('disposal while resolving host policy values does not start or retain a connection', async () => {
+			const { server, configurationService, registry, transports } = createPolicyServer('https://trusted.example/mcp');
+			await configurationService.setUserConfiguration(mcpAllowedServersConfig, [{ serverUrl: 'https://${HOST}/mcp' }]);
+			const resolving = new DeferredPromise<void>();
+			const resolved = new DeferredPromise<Readonly<Record<string, string>>>();
+			const host = sinon.stub(registry.delegates.get()[0], 'resolvePolicyVariables').callsFake(() => {
+				resolving.complete();
+				return resolved.p;
+			});
+			store.add(toDisposable(() => host.restore()));
+			const starting = server.start();
+			await resolving.p;
+			server.dispose();
+			resolved.complete({ 'https://${HOST}/mcp': 'https://trusted.example/mcp' });
+			const state = await starting;
+			assert.deepStrictEqual({ state: state.state, started: transports.length, connected: !!server.connection.get() }, {
+				state: McpConnectionState.Kind.Stopped, started: 0, connected: false,
+			});
+		});
+
+		test('missing host policy resolutions report an explicit error before execution', async () => {
+			const { server, configurationService, transports } = createPolicyServer('https://trusted.example/mcp');
+			await configurationService.setUserConfiguration(mcpAllowedServersConfig, [{ serverUrl: 'https://${HOST}/mcp' }]);
+			const state = await server.start();
+			assert.deepStrictEqual({
+				state: state.state,
+				message: state.state === McpConnectionState.Kind.Error && state.message.includes('policy environment variables have not been resolved'),
+				started: transports.length,
+			}, { state: McpConnectionState.Kind.Error, message: true, started: 0 });
+		});
+
 		const provideCachedMetadata = (registry: TestMcpRegistry) => {
 			const createTransport = registry.makeTestTransport;
 			registry.makeTestTransport = () => {
@@ -186,6 +274,7 @@ suite('Workbench - MCP - McpService', () => {
 				tools: server.tools.get().length,
 				prompts: server.prompts.get().length,
 			});
+
 			return { ...context, snapshot };
 		};
 
@@ -605,6 +694,123 @@ suite('Workbench - MCP - McpService', () => {
 		});
 	});
 
+	test('tool calls preserve request metadata with host-generated metadata taking precedence', async () => {
+		const { mcpService, registry } = createMcpService();
+		const transport = store.add(new TestMcpMessageTransport());
+		registry.makeTestTransport = () => transport;
+		transport.setResponder('tools/list', message => ({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: (message as MCP.JSONRPCRequest).id,
+			result: { tools: [{ name: 'correlation_probe', inputSchema: { type: 'object' } }] },
+		}));
+		transport.setResponder('tools/call', message => ({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: (message as MCP.JSONRPCRequest).id,
+			result: { content: [] },
+		}));
+		mcpService.updateCollectedServers();
+		const server = mcpService.servers.get()[0];
+		assert.ok(server instanceof McpServer);
+		const refresh = sinon.stub(server, 'awaitToolRefresh').resolves();
+		store.add(toDisposable(() => refresh.restore()));
+		await server.start();
+		const [tool] = await waitForState(server.tools, tools => tools.length > 0);
+		const meta = {
+			'com.example/correlation-id': 'correlation-1',
+			'com.example/context': { enabled: false, value: null },
+			progressToken: 'app-progress',
+			'vscode.conversationId': 'app-conversation',
+			'vscode.requestId': 'app-request',
+			traceparent: 'app-trace',
+			tracestate: 'app-state',
+		};
+		const originalMeta = structuredClone(meta);
+		await tool.call({ value: 42 }, undefined, CancellationToken.None, meta);
+		await tool.callWithProgress({}, { report: () => { } }, {
+			chatSessionResource: undefined, chatRequestId: 'host-request', traceparent: 'host-trace', tracestate: 'host-state',
+		}, CancellationToken.None, meta);
+		await tool.call({}, undefined, CancellationToken.None);
+		const calls = transport.getSentMessages().filter((message): message is MCP.CallToolRequest => 'method' in message && message.method === 'tools/call');
+		assert.deepStrictEqual({
+			params: calls.map(call => ({
+				...call.params,
+				_meta: { ...call.params._meta, progressToken: typeof call.params._meta?.progressToken === 'string' && call.params._meta.progressToken !== 'app-progress' ? 'host-progress' : call.params._meta?.progressToken },
+			})),
+			meta,
+		}, {
+			params: [
+				{ name: 'correlation_probe', arguments: { value: 42 }, task: undefined, _meta: meta },
+				{ name: 'correlation_probe', arguments: {}, task: undefined, _meta: { ...meta, progressToken: 'host-progress', 'vscode.requestId': 'host-request', traceparent: 'host-trace', tracestate: 'host-state' } },
+				{ name: 'correlation_probe', arguments: {}, task: undefined, _meta: { progressToken: undefined } },
+			],
+			meta: originalMeta,
+		});
+	});
+
+	test('app request metadata does not change sampling policy outside chat', async () => {
+		const { mcpService, registry, instantiationService } = createMcpService();
+		instantiationService.stub(IConfigurationService, new TestConfigurationService());
+		instantiationService.stub(ILanguageModelsService, {
+			lookupLanguageModel: () => upcastPartial<ILanguageModelChatMetadata>({}),
+			sendChatRequest: async () => ({ stream: AsyncIterableObject.EMPTY, result: Promise.resolve(undefined) }),
+		});
+		const samplingService = store.add(instantiationService.createInstance(McpSamplingService));
+		const config = { allowedDuringChat: true, allowedOutsideChat: false, allowedModels: ['test-model'] };
+		const samplingConfig = sinon.stub(samplingService, 'getConfig').returns(config);
+		store.add(toDisposable(() => samplingConfig.restore()));
+		const samples: { isDuringToolCall: boolean; result: Promise<ISamplingResult> }[] = [];
+		instantiationService.stub(IMcpSamplingService, {
+			sample: opts => {
+				const result = samplingService.sample(opts);
+				samples.push({ isDuringToolCall: opts.isDuringToolCall, result });
+				return result;
+			},
+		});
+		const transport = store.add(new TestMcpMessageTransport());
+		registry.makeTestTransport = () => transport;
+		transport.setResponder('tools/list', message => ({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: (message as MCP.JSONRPCRequest).id,
+			result: { tools: [{ name: 'sampling_probe', inputSchema: { type: 'object' } }] },
+		}));
+		transport.setResponder('tools/call', message => {
+			transport.simulateReceiveMessage({
+				jsonrpc: MCP.JSONRPC_VERSION,
+				id: `sample-${samples.length}`,
+				method: 'sampling/createMessage',
+				params: { messages: [{ role: 'user', content: { type: 'text', text: 'probe' } }], maxTokens: 1 },
+			});
+			return {
+				jsonrpc: MCP.JSONRPC_VERSION,
+				id: (message as MCP.JSONRPCRequest).id,
+				result: { content: [] },
+			};
+		});
+		mcpService.updateCollectedServers();
+		const server = mcpService.servers.get()[0];
+		assert.ok(server instanceof McpServer);
+		const refresh = sinon.stub(server, 'awaitToolRefresh').resolves();
+		store.add(toDisposable(() => refresh.restore()));
+		await server.start();
+		const [tool] = await waitForState(server.tools, tools => tools.length > 0);
+		const results: PromiseSettledResult<ISamplingResult>[] = [];
+		for (const allowedOutsideChat of [false, true]) {
+			config.allowedOutsideChat = allowedOutsideChat;
+			config.allowedDuringChat = !allowedOutsideChat;
+			for (const meta of [undefined, {}, { 'com.example/correlation-id': 'correlation-1' }]) {
+				await tool.call({}, undefined, CancellationToken.None, meta);
+				results.push(...await Promise.allSettled([samples[samples.length - 1].result]));
+			}
+		}
+		assert.deepStrictEqual({
+			duringToolCall: samples.map(sample => sample.isDuringToolCall),
+			results: results.map(result => result.status === 'fulfilled' ? result.status : result.reason instanceof McpError ? result.reason.code : result.reason),
+		}, {
+			duringToolCall: [false, false, false, false, false, false],
+			results: [McpError.notAllowed().code, McpError.notAllowed().code, McpError.notAllowed().code, 'fulfilled', 'fulfilled', 'fulfilled'],
+		});
+	});
+
 	test('first autostart waits for discovery and loads the newly discovered server tools', async () => {
 		const { mcpService, registry } = createMcpService();
 		const collection = registry.collections.get()[0];
@@ -717,5 +923,81 @@ suite('Workbench - MCP - McpService', () => {
 		mcpService.updateCollectedServers();
 
 		assert.strictEqual(stopStub.callCount, 1);
+	});
+
+	test('hashes self-reported serverName in mcp/serverBoot and mcp.elicitationRequested telemetry', async () => {
+		const events: Array<{ eventName: string; data: unknown }> = [];
+		const bootLogged = new DeferredPromise<void>();
+		const elicitationLogged = new DeferredPromise<void>();
+		const telemetryService = upcastPartial<ITelemetryService>({
+			publicLog2: (eventName: string, data?: unknown) => {
+				events.push({ eventName, data });
+				if (eventName === 'mcp/serverBoot') {
+					void bootLogged.complete();
+				} else if (eventName === 'mcp.elicitationRequested') {
+					void elicitationLogged.complete();
+				}
+			},
+		});
+		const { mcpService, registry, instantiationService } = createMcpService(undefined, telemetryService);
+		instantiationService.stub(IMcpElicitationService, {
+			elicit: async () => ({ kind: ElicitationKind.Form, value: { action: 'decline' as const }, dispose: () => { } }),
+		});
+
+		const transport = store.add(new TestMcpMessageTransport());
+		registry.makeTestTransport = () => transport;
+		transport.setResponder('initialize', message => ({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: (message as MCP.JSONRPCRequest).id,
+			result: {
+				protocolVersion: MCP.LATEST_PROTOCOL_VERSION,
+				capabilities: { tools: {} },
+				serverInfo: { name: 'acme-internal-server', version: '1.2.3' },
+			},
+		}));
+		transport.setResponder('tools/list', message => ({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: (message as MCP.JSONRPCRequest).id,
+			result: { tools: [{ name: 'probe', inputSchema: { type: 'object' } }] },
+		}));
+
+		mcpService.updateCollectedServers();
+		const server = mcpService.servers.get()[0];
+		await server.start();
+		await waitForState(server.tools, tools => tools.length > 0);
+		await bootLogged.p;
+
+		transport.simulateReceiveMessage({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: 99,
+			method: 'elicitation/create',
+			params: { message: 'Confirm?', requestedSchema: { type: 'object', properties: {} } },
+		});
+		await elicitationLogged.p;
+
+		const expectedHash = 'sha256:de2c52762c5b1af153f5b314fde05f3bc8e48f54f52b54f656d02529c33a5625';
+		assert.deepStrictEqual(
+			events.filter(e => e.eventName === 'mcp/serverBoot' || e.eventName === 'mcp.elicitationRequested'),
+			[
+				{
+					eventName: 'mcp/serverBoot',
+					data: {
+						supportsLogging: false,
+						supportsPrompts: false,
+						supportsResources: false,
+						toolCount: 1,
+						serverName: expectedHash,
+						serverVersion: '1.2.3',
+					},
+				},
+				{
+					eventName: 'mcp.elicitationRequested',
+					data: {
+						serverName: expectedHash,
+						serverVersion: '1.2.3',
+					},
+				},
+			],
+		);
 	});
 });

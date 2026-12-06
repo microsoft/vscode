@@ -16,7 +16,7 @@ import { URI } from '../../../base/common/uri.js';
 import { IHeaders, IRequestContext, IRequestOptions, isOfflineError } from '../../../base/parts/request/common/request.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { IEnvironmentService } from '../../environment/common/environment.js';
-import { getTargetPlatform, IExtensionGalleryService, IExtensionIdentifier, IExtensionInfo, IGalleryExtension, IGalleryExtensionAsset, IGalleryExtensionAssets, IGalleryExtensionVersion, InstallOperation, IQueryOptions, IExtensionsControlManifest, isNotWebExtensionInWebTargetPlatform, isTargetPlatformCompatible, ITranslation, SortOrder, StatisticType, toTargetPlatform, WEB_EXTENSION_TAG, IExtensionQueryOptions, IDeprecationInfo, ISearchPrefferedResults, ExtensionGalleryError, ExtensionGalleryErrorCode, IProductVersion, IAllowedExtensionsService, EXTENSION_IDENTIFIER_REGEX, SortBy, FilterType, MaliciousExtensionInfo, ExtensionRequestsTimeoutConfigKey } from './extensionManagement.js';
+import { getTargetPlatform, IExtensionGalleryService, IExtensionIdentifier, IExtensionInfo, IGalleryExtension, IGalleryExtensionAsset, IGalleryExtensionAssets, IGalleryExtensionVersion, InstallOperation, IQueryOptions, IExtensionsControlManifest, isNotWebExtensionInWebTargetPlatform, isTargetPlatformCompatible, ITranslation, SortOrder, StatisticType, toTargetPlatform, WEB_EXTENSION_TAG, IExtensionQueryOptions, IDeprecationInfo, ISearchPrefferedResults, ExtensionGalleryError, ExtensionGalleryErrorCode, IProductVersion, IAllowedExtensionsService, EXTENSION_IDENTIFIER_REGEX, SortBy, FilterType, MaliciousExtensionInfo, ExtensionRequestsTimeoutConfigKey, IExtensionBlockingInfo, ExtensionBlockingOrigin, ExtensionBlockingScope } from './extensionManagement.js';
 import { adoptToGalleryExtensionId, areSameExtensions, getGalleryExtensionId, getGalleryExtensionTelemetryData } from './extensionManagementUtil.js';
 import { IExtensionManifest, TargetPlatform } from '../../extensions/common/extensions.js';
 import { isEngineValid } from '../../extensions/common/extensionValidator.js';
@@ -56,6 +56,8 @@ export interface IRawGalleryExtensionVersion {
 	readonly files: IRawGalleryExtensionFile[];
 	properties?: IRawGalleryExtensionProperty[];
 	readonly targetPlatform?: string;
+	readonly flags?: string;
+	readonly blocking?: IRawGalleryExtensionBlocking;
 }
 
 interface IRawGalleryExtensionStatistics {
@@ -72,6 +74,11 @@ interface IRawGalleryExtensionPublisher {
 	readonly linkType?: string;
 }
 
+/** The blocking metadata this client consumes. The contract carries more, which is ignored. */
+export interface IRawGalleryExtensionBlocking {
+	readonly origin?: string;
+}
+
 interface IRawGalleryExtension {
 	readonly extensionId: string;
 	readonly extensionName: string;
@@ -86,6 +93,11 @@ interface IRawGalleryExtension {
 	readonly lastUpdated: string;
 	readonly categories: string[] | undefined;
 	readonly flags: string;
+	readonly blocking?: IRawGalleryExtensionBlocking;
+	readonly deprecation?: {
+		readonly replacementExtension?: { readonly name: string; readonly displayName?: string };
+		readonly customMessage?: string;
+	} | null;
 	readonly linkType?: string;
 	readonly ratingLinkType?: string;
 }
@@ -132,6 +144,11 @@ const PropertyType = {
 	SupportLink: 'Microsoft.VisualStudio.Services.Links.Support',
 	ExecutesCode: 'Microsoft.VisualStudio.Code.ExecutesCode',
 	Private: 'PrivateMarketplace',
+};
+
+/** Tokens reported on the extension-level `flags` string. */
+const ExtensionFlag = {
+	Blocked: 'blocked',
 };
 
 interface ICriterium {
@@ -225,6 +242,7 @@ type ExtensionsCriteria = {
 	readonly compatible: boolean;
 	readonly includePreRelease: boolean | (IExtensionIdentifier & { includePreRelease: boolean })[];
 	readonly versions?: (IExtensionIdentifier & { version: string })[];
+	readonly includeBlockedVersions?: boolean;
 	readonly isQueryForReleaseVersionFromPreReleaseVersion?: boolean;
 };
 
@@ -239,6 +257,7 @@ type ExtensionVersionCriteria = {
 	readonly targetPlatform: TargetPlatform;
 	readonly compatible: boolean;
 	readonly version: VersionKind | string;
+	readonly includeBlockedVersions?: boolean;
 };
 
 class Query {
@@ -369,6 +388,41 @@ function getExcludeVersionRangeForExtension(id: string, productService: IProduct
 function isPrivateExtension(version: IRawGalleryExtensionVersion): boolean {
 	const values = version.properties ? version.properties.filter(p => p.key === PropertyType.Private) : [];
 	return values.length > 0 && values[0].value === 'true';
+}
+
+/**
+ * Reads the blocked state of an extension at a given version. At either granularity the flag and
+ * the object are two representations of one fact, so either alone still means blocked: a producer
+ * emitting one without the other is defective, and failing safe is the correct response.
+ */
+export function getBlockingInfo(
+	extension: { readonly flags: string; readonly blocking?: IRawGalleryExtensionBlocking },
+	version: { readonly flags?: string; readonly blocking?: IRawGalleryExtensionBlocking }
+): IExtensionBlockingInfo | undefined {
+	if (isBlocked(extension.flags, extension.blocking)) {
+		return { origin: toBlockingOrigin(extension.blocking?.origin), scope: ExtensionBlockingScope.Extension };
+	}
+	if (isBlocked(version.flags, version.blocking)) {
+		return { origin: toBlockingOrigin(version.blocking?.origin), scope: ExtensionBlockingScope.Version };
+	}
+	return undefined;
+}
+
+function isBlocked(flags: string | undefined, blocking: IRawGalleryExtensionBlocking | undefined): boolean {
+	return !!blocking || hasExtensionFlag(flags, ExtensionFlag.Blocked);
+}
+
+function toBlockingOrigin(origin: unknown): ExtensionBlockingOrigin {
+	// Anything unrecognized, including a wrong type, degrades to the more severe reading
+	// rather than failing the parse and taking the whole query down with it.
+	return typeof origin === 'string' && origin.trim().toLowerCase() === ExtensionBlockingOrigin.Policy
+		? ExtensionBlockingOrigin.Policy
+		: ExtensionBlockingOrigin.Service;
+}
+
+/** Matches a whole token, so that `unblocked` does not match `blocked`. */
+function hasExtensionFlag(flags: string | undefined, flag: string): boolean {
+	return !!flags && flags.split(',').some(f => f.trim().toLowerCase() === flag);
 }
 
 function executesCode(version: IRawGalleryExtensionVersion): boolean | undefined {
@@ -513,7 +567,39 @@ function setTelemetry(extension: IGalleryExtension, index: number, querySource?:
 	extension.telemetryData = { index, querySource, queryActivityId: extension.queryContext?.[SEARCH_ACTIVITY_HEADER_NAME] };
 }
 
-function toExtension(galleryExtension: IRawGalleryExtension, version: IRawGalleryExtensionVersion, allTargetPlatforms: TargetPlatform[], extensionGalleryManifest: IExtensionGalleryManifest, productService: IProductService, queryContext?: IStringDictionary<unknown>): IGalleryExtension {
+/**
+ * Resolves the link template for a gallery link type, falling back to the default type
+ * when the gallery reports a link type that its manifest does not define.
+ */
+export function getGalleryLinkTemplate(manifest: IExtensionGalleryManifest, linkType: string | undefined, defaultType: ExtensionGalleryResourceType): string | undefined {
+	return (linkType ? getExtensionGalleryManifestResourceUri(manifest, linkType) : undefined) ?? getExtensionGalleryManifestResourceUri(manifest, defaultType);
+}
+
+function getDeprecationInfo(galleryExtension: IRawGalleryExtension, logService: ILogService): IDeprecationInfo | undefined {
+	const deprecation = galleryExtension.deprecation;
+	if (!deprecation) {
+		return undefined;
+	}
+	let extension: IDeprecationInfo['extension'];
+	if (deprecation.replacementExtension) {
+		const { name, displayName } = deprecation.replacementExtension;
+		if (typeof name === 'string' && EXTENSION_IDENTIFIER_REGEX.test(name)) {
+			extension = { id: name, displayName: displayName || name };
+		} else {
+			logService.warn('Invalid Marketplace deprecation replacement identifier');
+		}
+	}
+	if (deprecation.customMessage !== undefined && deprecation.customMessage !== null && typeof deprecation.customMessage !== 'string') {
+		logService.warn('Invalid Marketplace deprecation custom message');
+	}
+	return {
+		source: 'marketplace',
+		extension,
+		additionalInfo: typeof deprecation.customMessage === 'string' ? deprecation.customMessage : undefined
+	};
+}
+
+function toExtension(galleryExtension: IRawGalleryExtension, version: IRawGalleryExtensionVersion, allTargetPlatforms: TargetPlatform[], extensionGalleryManifest: IExtensionGalleryManifest, productService: IProductService, logService: ILogService, queryContext?: IStringDictionary<unknown>): IGalleryExtension {
 	const latestVersion = galleryExtension.versions[0];
 	const assets: IGalleryExtensionAssets = {
 		manifest: getVersionAsset(version, AssetType.Manifest),
@@ -527,9 +613,9 @@ function toExtension(galleryExtension: IRawGalleryExtension, version: IRawGaller
 		coreTranslations: getCoreTranslationAssets(version)
 	};
 
-	const detailsViewUri = getExtensionGalleryManifestResourceUri(extensionGalleryManifest, galleryExtension.linkType ?? ExtensionGalleryResourceType.ExtensionDetailsViewUri);
-	const publisherViewUri = getExtensionGalleryManifestResourceUri(extensionGalleryManifest, galleryExtension.publisher.linkType ?? ExtensionGalleryResourceType.PublisherViewUri);
-	const ratingViewUri = getExtensionGalleryManifestResourceUri(extensionGalleryManifest, galleryExtension.ratingLinkType ?? ExtensionGalleryResourceType.ExtensionRatingViewUri);
+	const detailsViewUri = getGalleryLinkTemplate(extensionGalleryManifest, galleryExtension.linkType, ExtensionGalleryResourceType.ExtensionDetailsViewUri);
+	const publisherViewUri = getGalleryLinkTemplate(extensionGalleryManifest, galleryExtension.publisher.linkType, ExtensionGalleryResourceType.PublisherViewUri);
+	const ratingViewUri = getGalleryLinkTemplate(extensionGalleryManifest, galleryExtension.ratingLinkType, ExtensionGalleryResourceType.ExtensionRatingViewUri);
 	const id = getGalleryExtensionId(galleryExtension.publisher.publisherName, galleryExtension.extensionName);
 
 	return {
@@ -569,6 +655,8 @@ function toExtension(galleryExtension: IRawGalleryExtension, version: IRawGaller
 		hasPreReleaseVersion: hasPreReleaseForExtension(id, productService) ?? isPreReleaseVersion(latestVersion),
 		hasReleaseVersion: true,
 		private: isPrivateExtension(latestVersion),
+		blockingInfo: getBlockingInfo(galleryExtension, version),
+		deprecationInfo: getDeprecationInfo(galleryExtension, logService),
 		preview: getIsPreview(galleryExtension.flags),
 		isSigned: !!assets.signature,
 		queryContext,
@@ -739,6 +827,7 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 				versions,
 				compatible: !!options.compatible,
 				productVersion: options.productVersion ?? { version: this.productService.version, date: this.productService.date },
+				includeBlockedVersions: options.includeBlockedVersions,
 				isQueryForReleaseVersionFromPreReleaseVersion
 			},
 			extensionGalleryManifest,
@@ -871,7 +960,7 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 			return 'NOT_COMPATIBLE';
 		}
 
-		return toExtension(rawGalleryExtension, rawGalleryExtensionVersion, allTargetPlatforms, extensionGalleryManifest, this.productService);
+		return toExtension(rawGalleryExtension, rawGalleryExtensionVersion, allTargetPlatforms, extensionGalleryManifest, this.productService, this.logService);
 	}
 
 	private async getValidRawGalleryExtensionVersionFromLatestVersions(rawGalleryExtension: IRawGalleryExtension, latestVersions: IRawGalleryExtensionVersion[], extensionInfo: IExtensionInfo, options: IExtensionQueryOptions, allTargetPlatforms: TargetPlatform[]): Promise<IRawGalleryExtensionVersion | null> {
@@ -952,6 +1041,9 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 		if (isNotWebExtensionInWebTargetPlatform(extension.allTargetPlatforms, targetPlatform)) {
 			return null;
 		}
+		if (extension.blockingInfo?.scope === ExtensionBlockingScope.Extension) {
+			return extension;
+		}
 		if (await this.isExtensionCompatible(extension, includePreRelease, targetPlatform)) {
 			return extension;
 		}
@@ -981,7 +1073,8 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 				targetPlatform: extension.properties.targetPlatform,
 				manifestAsset: extension.assets.manifest,
 				engine: extension.properties.engine,
-				enabledApiProposals: extension.properties.enabledApiProposals
+				enabledApiProposals: extension.properties.enabledApiProposals,
+				blocked: !!extension.blockingInfo
 			},
 			{
 				targetPlatform,
@@ -995,7 +1088,7 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 	}
 
 	private async isValidVersion(
-		extension: { id: string; version: string; isPreReleaseVersion: boolean; targetPlatform: TargetPlatform; manifestAsset: IGalleryExtensionAsset | null; engine: string | undefined; enabledApiProposals: string[] | undefined },
+		extension: { id: string; version: string; isPreReleaseVersion: boolean; targetPlatform: TargetPlatform; manifestAsset: IGalleryExtensionAsset | null; engine: string | undefined; enabledApiProposals: string[] | undefined; blocked: boolean },
 		{ targetPlatform, compatible, productVersion, version }: Omit<ExtensionVersionCriteria, 'targetPlatform'> & { targetPlatform: TargetPlatform | undefined },
 		publisherDisplayName: string,
 		allTargetPlatforms: TargetPlatform[]
@@ -1003,6 +1096,12 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 
 		const hasPreRelease = hasPreReleaseForExtension(extension.id, this.productService);
 		const excludeVersionRange = getExcludeVersionRangeForExtension(extension.id, this.productService);
+
+		// Checked before the version kind and platform filters so that a blocked version is
+		// skipped in display paths as well as install paths.
+		if (extension.blocked) {
+			return false;
+		}
 
 		if (extension.isPreReleaseVersion && hasPreRelease === false /* Skip if hasPreRelease is not defined for this extension */) {
 			return false;
@@ -1230,12 +1329,13 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 						targetPlatform: criteria.targetPlatform,
 						productVersion: criteria.productVersion,
 						version: criteria.versions?.find(extensionIdentifierWithVersion => areSameExtensions(extensionIdentifierWithVersion, extensionIdentifier))?.version
-							?? (includePreRelease ? VersionKind.Latest : VersionKind.Release)
+							?? (includePreRelease ? VersionKind.Latest : VersionKind.Release),
+						includeBlockedVersions: criteria.includeBlockedVersions
 					},
 					allTargetPlatforms
 				);
 				if (rawGalleryExtensionVersion) {
-					extensions.push(toExtension(rawGalleryExtension, rawGalleryExtensionVersion, allTargetPlatforms, extensionGalleryManifest, this.productService, context));
+					extensions.push(toExtension(rawGalleryExtension, rawGalleryExtensionVersion, allTargetPlatforms, extensionGalleryManifest, this.productService, this.logService, context));
 				}
 			}
 			return { extensions, total };
@@ -1266,11 +1366,12 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 					targetPlatform: criteria.targetPlatform,
 					productVersion: criteria.productVersion,
 					version: criteria.versions?.find(extensionIdentifierWithVersion => areSameExtensions(extensionIdentifierWithVersion, extensionIdentifier))?.version
-						?? (includePreRelease ? VersionKind.Latest : VersionKind.Release)
+						?? (includePreRelease ? VersionKind.Latest : VersionKind.Release),
+					includeBlockedVersions: criteria.includeBlockedVersions
 				},
 				allTargetPlatforms
 			);
-			const extension = rawGalleryExtensionVersion ? toExtension(rawGalleryExtension, rawGalleryExtensionVersion, allTargetPlatforms, extensionGalleryManifest, this.productService, context) : null;
+			const extension = rawGalleryExtensionVersion ? toExtension(rawGalleryExtension, rawGalleryExtensionVersion, allTargetPlatforms, extensionGalleryManifest, this.productService, this.logService, context) : null;
 			if (!extension
 				/** Need all versions if the extension is a pre-release version but
 				 * 		- the query is to look for a release version or
@@ -1334,7 +1435,8 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 					targetPlatform: getTargetPlatformForExtensionVersion(rawGalleryExtensionVersion),
 					engine: getEngine(rawGalleryExtensionVersion),
 					manifestAsset: getVersionAsset(rawGalleryExtensionVersion, AssetType.Manifest),
-					enabledApiProposals: getEnabledApiProposals(rawGalleryExtensionVersion)
+					enabledApiProposals: getEnabledApiProposals(rawGalleryExtensionVersion),
+					blocked: isBlocked(rawGalleryExtensionVersion.flags, rawGalleryExtensionVersion.blocking)
 				},
 				criteria,
 				rawGalleryExtension.publisher.displayName,
@@ -1343,6 +1445,9 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 				return rawGalleryExtensionVersion;
 			}
 			if (version && rawGalleryExtensionVersion.version === version) {
+				if (criteria.includeBlockedVersions && isBlocked(rawGalleryExtensionVersion.flags, rawGalleryExtensionVersion.blocking)) {
+					return rawGalleryExtensionVersion;
+				}
 				return null;
 			}
 		}
@@ -1355,7 +1460,7 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 		 * Fallback: Return the latest version
 		 * This can happen when the extension does not have a release version or does not have a version compatible with the given target platform.
 		 */
-		return rawGalleryExtension.versions[0];
+		return rawGalleryExtensionVersions.find(version => !isBlocked(version.flags, version.blocking)) ?? null;
 	}
 
 	private async setEngineIfNotExists(extensionId: string, rawGalleryExtensionVersion: IRawGalleryExtensionVersion): Promise<void> {
@@ -1420,9 +1525,8 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 			}, 0)
 		});
 
-		const commonHeaders = await this.commonHeadersPromise;
 		const headers = {
-			...commonHeaders,
+			...await this.getRequestHeaders(extensionsQueryApi),
 			'Content-Type': 'application/json',
 			'Accept': 'application/json;api-version=3.0-preview.1',
 			'Accept-Encoding': 'gzip',
@@ -1559,9 +1663,8 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 		const stopWatch = new StopWatch();
 
 		try {
-			const commonHeaders = await this.commonHeadersPromise;
 			const headers = {
-				...commonHeaders,
+				...await this.getRequestHeaders(uri.toString(true)),
 				'Content-Type': 'application/json',
 				'Accept': 'application/json;api-version=7.2-preview',
 				'Accept-Encoding': 'gzip',
@@ -1664,8 +1767,7 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 		const url = format2(resource, { publisher, name, version, statTypeName: type });
 
 		const Accept = '*/*;api-version=4.0-preview.1';
-		const commonHeaders = await this.commonHeadersPromise;
-		const headers = { ...commonHeaders, Accept };
+		const headers = { ...await this.getRequestHeaders(url), Accept };
 		try {
 			await this.requestService.request({
 				type: 'POST',
@@ -1821,7 +1923,8 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 							targetPlatform: getTargetPlatformForExtensionVersion(version),
 							engine: getEngine(version),
 							manifestAsset: getVersionAsset(version, AssetType.Manifest),
-							enabledApiProposals: getEnabledApiProposals(version)
+							enabledApiProposals: getEnabledApiProposals(version),
+							blocked: isBlocked(version.flags, version.blocking)
 						},
 						{
 							compatible: !!onlyCompatible,
@@ -1854,15 +1957,17 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 		return result;
 	}
 
-	private async getAsset(extension: string, asset: IGalleryExtensionAsset, assetType: string, extensionVersion: string, callSite: string, options: Omit<IRequestOptions, 'callSite'> = {}, token: CancellationToken = CancellationToken.None): Promise<IRequestContext> {
+	private async getRequestHeaders(url: string, headers?: IHeaders): Promise<IHeaders> {
 		const commonHeaders = await this.commonHeadersPromise;
-		const baseOptions = { type: 'GET' };
-		const headers = { ...commonHeaders, ...(options.headers || {}) };
-		options = { ...options, ...baseOptions, headers };
+		const accessToken = await this.extensionGalleryManifestService.getAccessToken(url);
+		return { ...commonHeaders, ...headers, ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) };
+	}
 
+	private async getAsset(extension: string, asset: IGalleryExtensionAsset, assetType: string, extensionVersion: string, callSite: string, options: Omit<IRequestOptions, 'callSite'> = {}, token: CancellationToken = CancellationToken.None): Promise<IRequestContext> {
+		options = { ...options, type: 'GET' };
 		const url = asset.uri;
 		const fallbackUrl = asset.fallbackUri;
-		const firstOptions = { ...options, url, timeout: this.getRequestTimeout(), callSite };
+		const firstOptions = { ...options, headers: await this.getRequestHeaders(url, options.headers), url, timeout: this.getRequestTimeout(), callSite };
 
 		let context;
 		try {
@@ -1908,7 +2013,7 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 				endToEndId: this.getHeaderValue(context?.res.headers, END_END_ID_HEADER_NAME),
 			});
 
-			const fallbackOptions = { ...options, url: fallbackUrl, timeout: this.getRequestTimeout(), callSite: `${callSite}.fallback` };
+			const fallbackOptions = { ...options, headers: await this.getRequestHeaders(fallbackUrl, options.headers), url: fallbackUrl, timeout: this.getRequestTimeout(), callSite: `${callSite}.fallback` };
 			return this.requestService.request(fallbackOptions, token);
 		}
 	}
@@ -1924,9 +2029,11 @@ export abstract class AbstractExtensionGalleryService implements IExtensionGalle
 			return { malicious: [], deprecated: {}, search: [], autoUpdate: {} };
 		}
 
+		const accessToken = await this.extensionGalleryManifestService.getAccessToken(this.extensionsControlUrl);
 		const context = await this.requestService.request({
 			type: 'GET',
 			url: this.extensionsControlUrl,
+			headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
 			timeout: this.getRequestTimeout(),
 			callSite: 'extensionGalleryService.getExtensionsControlManifest'
 		}, CancellationToken.None);
