@@ -575,6 +575,20 @@ suite('FindController', () => {
 			findController.dispose();
 		});
 	});
+
+	test('CMD+E finds a multi-line selection in a file with CRLF line endings', async () => {
+		await withAsyncTestCodeEditor('ABC\r\nABC\r\nXYZ\r\nABC\r\nABC', { serviceCollection: serviceCollection }, async (editor) => {
+			clipboardState = '';
+			const findController = editor.registerAndInstantiateContribution(TestFindController.ID, TestFindController);
+
+			editor.setSelection(new Selection(1, 1, 2, 4));
+			await editor.runAction(new StartFindWithSelectionAction());
+
+			const findState = findController.getState();
+			assert.deepStrictEqual([findState.searchString, findState.matchesCount], ['ABC\nABC', 2]);
+			findController.dispose();
+		});
+	});
 });
 
 suite('FindController query options persistence', () => {
