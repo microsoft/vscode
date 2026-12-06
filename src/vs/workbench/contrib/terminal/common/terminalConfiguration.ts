@@ -250,7 +250,7 @@ export const terminalConfiguration: IStringDictionary<IConfigurationPropertySche
 		default: 8
 	},
 	[TerminalSettingId.FastScrollSensitivity]: {
-		markdownDescription: localize('terminal.integrated.fastScrollSensitivity', "Scrolling speed multiplier when pressing `Alt`."),
+		markdownDescription: localize('terminal.integrated.fastScrollSensitivityModifier', "Scrolling speed multiplier when pressing `{0}`.", isMacintosh ? 'Option' : 'Alt'),
 		type: 'number',
 		default: 5
 	},
