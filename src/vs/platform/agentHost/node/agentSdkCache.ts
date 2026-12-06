@@ -21,7 +21,7 @@ export const AGENT_SDK_CACHE_SENTINEL = '.complete';
  */
 const UNUSED_SDK_VERSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Scratch dirs (`<sdkTarget>.tmp.<pid>`) older than this belong to an interrupted download. */
+/** Scratch dirs (`<sdkTarget>.tmp.<pid>.<uuid>`) older than this belong to an interrupted download. */
 const ABANDONED_DOWNLOAD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** Suffix of a version dir that was renamed out of the way to be deleted. */
@@ -93,7 +93,7 @@ async function lastUsed(versionDir: IFileStatWithMetadata, fileService: IFileSer
 
 async function removeAbandonedDownloads(versionDir: URI, now: number, fileService: IFileService, logService: ILogService): Promise<void> {
 	for (const entry of await listDirectories(versionDir, fileService, logService)) {
-		if (/\.tmp\.\d+$/.test(entry.name) && now - entry.mtime > ABANDONED_DOWNLOAD_MAX_AGE_MS) {
+		if (/\.tmp\.\d+(?:\.[0-9a-f-]{36})?$/.test(entry.name) && now - entry.mtime > ABANDONED_DOWNLOAD_MAX_AGE_MS) {
 			await fileService.del(entry.resource, { recursive: true });
 		}
 	}
