@@ -53,7 +53,7 @@ import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHos
 import { parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../../../platform/github/common/githubUrls.js';
 import { getEffectiveAgents } from '../../../../../../platform/agentHost/common/customAgents.js';
 import { KNOWN_MODE_VALUES, omitAutomationSessionTemplateConfigValues, SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
-import { filterSessionConfigValues, getChatConfigChain, getChatConfigWriteTarget, getEffectiveSessionApprovalValue, hasChatConfigProperties, isChatConfigProperty, mergeChatConfigChain, getSessionApprovalProperty, getSessionWorkspaceProperties, isSessionConfigWritable, readSessionIsolation, validateChatConfigWrite, validateSessionConfigWrite, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { filterSessionConfigValues, getChatConfigChain, getChatConfigWriteTarget, getEffectiveSessionApprovalValue, hasChatConfigProperties, isChatConfigProperty, mergeChatConfigChain, getSessionApprovalProperty, getSessionWorkspaceProperties, isSessionConfigWritable, readSessionApprovalLevel, readSessionIsolation, validateChatConfigWrite, validateSessionConfigWrite, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, readChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
 import { applyLegacyAutomationSessionConfig } from '../../../../../../platform/agentHost/common/automationConfig.js';
 import { migrateLegacyAutopilotConfig } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
@@ -253,6 +253,32 @@ const WORKTREE_ISOLATION_VALUE = 'worktree';
 /** Whether the given session config values select worktree isolation. */
 function isWorktreeIsolation(values: Record<string, unknown> | undefined): boolean {
 	return values?.[SessionConfigKey.Isolation] === WORKTREE_ISOLATION_VALUE;
+}
+
+/**
+ * Automation templates use the native configuration vocabulary that Automation stores read and write back.
+ * Hosts may publish aliases instead; their approval value is converted, and their workspace binding is dropped
+ * because the Automation's target owns it.
+ */
+function toNativeAutomationTemplateConfig(schema: SessionConfigSchema | undefined, values: Record<string, unknown>): Record<string, unknown> {
+	if (!schema) {
+		return values;
+	}
+	const result = { ...values };
+	const approval = getSessionApprovalProperty(schema);
+	if (approval && approval.key !== SessionConfigKey.AutoApprove && Object.hasOwn(result, approval.key)) {
+		const level = readSessionApprovalLevel(approval, result[approval.key]);
+		delete result[approval.key];
+		if (level !== undefined) {
+			result[SessionConfigKey.AutoApprove] = level;
+		}
+	}
+	const workspace = getSessionWorkspaceProperties(schema);
+	if (workspace.isolationKey !== SessionConfigKey.Isolation) {
+		delete result[workspace.isolationKey];
+		delete result[workspace.baseBranchKey];
+	}
+	return result;
 }
 
 /** Maximum number of cached session summaries persisted per provider. */
@@ -6897,7 +6923,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 						modelId,
 						...(modelId && modelConfiguration ? { modelConfiguration: deepClone(modelConfiguration) } : {}),
 						...(agentUri ? { agent: { uri: agentUri } } : {}),
-						config: omitAutomationSessionTemplateConfigValues(deepClone(config.values)),
+						config: omitAutomationSessionTemplateConfigValues(toNativeAutomationTemplateConfig(config.schema, deepClone(config.values))),
 					},
 				};
 			} finally {
@@ -6929,7 +6955,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				config[key] = value;
 			}
 		}
-		const templateConfig = omitAutomationSessionTemplateConfigValues(config);
+		const templateConfig = omitAutomationSessionTemplateConfigValues(toNativeAutomationTemplateConfig(resolvedConfig?.schema, config));
 		const modelId = newSession.getSelectedModelId();
 		const modelConfiguration = newSession.modelConfiguration.captureModelConfiguration(modelId);
 		const agent = newSession.getSelectedAgent();

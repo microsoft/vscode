@@ -430,7 +430,7 @@ suite('AgentHostAutomationStore', () => {
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IConfigurationService, configuration);
 		instantiationService.stub(IAgentHostActiveClientService, activeClient);
-		const store = disposables.add(instantiationService.createInstance(ReconnectableAgentHostAutomationStore, 'host', boundaryMapper));
+		const store = disposables.add(instantiationService.createInstance(ReconnectableAgentHostAutomationStore, 'host', boundaryMapper, undefined));
 		return { store, storage, configuration };
 	}
 
