@@ -14,7 +14,7 @@ import { MessageKind, ResponsePartKind, TurnState, type IModelRoutedInfo, type R
 import type { IModelRouterPick, IModelRouterPickCall, IModelRouterPickRequest } from './copilotModelRouter.js';
 
 export interface IModelRouterDecisionInput {
-	/** The router's name, which its file is found by. */
+	/** The key of the router in its model id, which it is found by. */
 	readonly router: string;
 	readonly routerLabel: string;
 	readonly request: IModelRouterPickRequest;

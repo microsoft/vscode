@@ -9,6 +9,7 @@ import { ContextKeyExpr, ContextKeyExpression } from '../../../../platform/conte
 import { IsWebContext } from '../../../../platform/contextkey/common/contextkeys.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { MenuRegistry } from '../../../../platform/actions/common/actions.js';
+import { AgentsWindowOpenSource } from '../../../../platform/window/common/window.js';
 import { ChatConfiguration, ChatModeKind, OPEN_AGENTS_WINDOW_COMMAND_ID, OPEN_AGENTS_WINDOW_PRECONDITION, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, TURN_ON_COMPUTER_USE_COMMAND_ID } from '../common/constants.js';
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
 import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
@@ -554,14 +555,15 @@ export const TIP_CATALOG: readonly ITipDefinition[] = [
 		id: 'tip.agentsWindow',
 		tier: ChatTipTier.Qol,
 		buildMessage(ctx) {
+			const commandTarget = `${OPEN_AGENTS_WINDOW_COMMAND_ID}?${encodeURIComponent(JSON.stringify([{ source: AgentsWindowOpenSource.ChatTip }]))}`;
 			const defaultMessage = localize(
 				'tip.agentsWindow',
 				"Work across multiple projects at once in the [Agents window](command:{0} \"Open Agents Window\").",
-				OPEN_AGENTS_WINDOW_COMMAND_ID
+				commandTarget
 			);
 			const experimentalTemplate = ctx.experimentalTipMessages.get(ChatTipExperiment.OpenAgentsWindowTip);
 			const message = experimentalTemplate
-				? experimentalTemplate.replace(/\{0\}/g, OPEN_AGENTS_WINDOW_COMMAND_ID)
+				? experimentalTemplate.replace(/\{0\}/g, commandTarget)
 				: defaultMessage;
 			return new MarkdownString(message);
 		},

@@ -9,7 +9,7 @@ import { CancellationError, isCancellationError } from '../../../../../../base/c
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../../base/common/objects.js';
-import { autorun, constObservable, IObservable, observableFromEvent, runOnChange } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, observableFromEvent, observableSignalFromEvent, runOnChange } from '../../../../../../base/common/observable.js';
 import { mark } from '../../../../../../base/common/performance.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize } from '../../../../../../nls.js';
@@ -45,6 +45,8 @@ import { agentHostProviderHasBuiltInGitHubMcpServer, COPILOT_CHAT_GITHUB_MCP_COL
 import { createCustomizationMcpServerCompatibilityScope } from './agentHostMcpServerSupportScope.js';
 import { AgentHostMcpServerMigrationProvider } from './agentHostMcpServerMigrationProvider.js';
 import { AgentHostCustomizationMarketplaceInstallProvider } from './agentHostCustomizationMarketplaceInstallProvider.js';
+import { AgentHostCustomizationHarness } from './agentHostCustomizationHarness.js';
+import { supportsAgentHostCatalogManagement, supportsAgentHostPluginManagement } from '../../../../../../platform/agentHost/common/meta/agentHostCustomizationManagementMeta.js';
 import { isComputerUseSetupPlatform } from './computerUseSetup.js';
 import { AgentHostDownloadProgress } from './agentHostDownloadProgress.js';
 import { autoAuthenticateMcpServer, authenticateAgentProtectedResourcesWithToken, authenticateProtectedResources, authenticateProtectedResourcesWithToken, AgentHostAuthenticationRecovery, AgentHostAuthTokenCache, resolveAuthenticationInteractively, revokeAuthenticationForRemovedSessions } from './agentHostAuth.js';
@@ -52,6 +54,7 @@ import { AgentHostLanguageModelProvider, agentHostProviderSupportsAutoModel } fr
 import { AgentHostSessionHandler } from './agentHostSessionHandler.js';
 import { AgentHostPromptCacheNotification } from './agentHostPromptCacheNotification.js';
 import { IAgentHostActiveClientService } from './agentHostActiveClientService.js';
+import { IAgentHostClientCustomizationsService } from './agentHostClientCustomizationsService.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { IAgentHostProtectedResourcesService } from './agentHostProtectedResourcesService.js';
 import { AICustomizationManagementSection } from '../../../common/aiCustomizationWorkspaceService.js';
@@ -187,6 +190,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		@ICustomizationHarnessService private readonly _customizationHarnessService: ICustomizationHarnessService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 		@IAgentHostActiveClientService private readonly _activeClientService: IAgentHostActiveClientService,
+		@IAgentHostClientCustomizationsService private readonly _clientCustomizations: IAgentHostClientCustomizationsService,
 		@IAgentHostCustomizationService private readonly _agentHostCustomizationService: IAgentHostCustomizationService,
 		@IAgentHostProtectedResourcesService private readonly _protectedResourcesService: IAgentHostProtectedResourcesService,
 		@IAgentHostEnablementService private readonly _agentHostEnablementService: IAgentHostEnablementService,
@@ -422,11 +426,13 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			itemProvider.listHooksNotRunning(() => this._workspaceContextService.getWorkspace().folders.map(folder => folder.uri));
 		}
 		itemProvider.setDraftCustomizations(ambientScope.customizations);
+		itemProvider.setClientPluginEnablement(pluginUri => this._clientCustomizations.getPluginEnablement(pluginUri));
 		const marketplaceInstallProvider = agent.provider === 'copilotcli'
 			? store.add(this._instantiationService.createInstance(
 				AgentHostCustomizationMarketplaceInstallProvider,
 				agent.provider,
 				() => this._resolveMarketplaceAuthenticationInteractively(this._protectedResourcesService.getProtectedResources(agent.provider) ?? []),
+				undefined,
 			))
 			: undefined;
 		const marketplaceManagementProvider = marketplaceInstallProvider
@@ -437,6 +443,18 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			&& this._agentHostService.refreshPluginMarketplaces
 			? marketplaceInstallProvider
 			: undefined;
+		// A restart replaces the protocol client, and with it the handshake that advertises the capabilities.
+		const hostStarted = observableSignalFromEvent(this, ahService.onAgentHostStart);
+		const capabilities = derived(this, reader => {
+			hostStarted.read(reader);
+			const initialized = ahService.initializeResult.read(reader);
+			return { pluginManagement: supportsAgentHostPluginManagement(initialized), catalogManagement: supportsAgentHostCatalogManagement(initialized) };
+		});
+		const operations = store.add(this._instantiationService.createInstance(AgentHostCustomizationHarness, sessionType, {
+			management: marketplaceInstallProvider,
+			capabilities,
+			mcpConfigurationLabel: agent.displayName,
+		}));
 		store.add(this._customizationHarnessService.registerExternalHarness({
 			id: sessionType,
 			label: agent.displayName,
@@ -469,6 +487,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			marketplaceInstallProvider,
 			marketplaceSearchProvider: marketplaceInstallProvider,
 			marketplaceManagementProvider,
+			operations,
 		}));
 
 		// Session handler

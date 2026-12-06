@@ -154,14 +154,14 @@ export class ChatSessionContentBuilder {
 					continue;
 				}
 				if (event.type === 'user.message' && !event.dismissed && event.data.content) {
-					if (opening && openingInput && (openingInput === 'started' || event.data.source === 'automation')) {
+					if (opening && openingInput && (event.data.source === 'automation' || (openingInput === 'started' && !event.data.source))) {
 						// Only now do we know that the events before this input were bootstrap,
 						// not the recorded session's response in a log missing the input.
 						opening.events.length = 0;
 						openingInput = undefined;
 						continue;
 					}
-					if (isUserAuthoredMessage(event.data)) {
+					if ((opening && event.data.source === 'user') || isUserAuthoredMessage(event.data)) {
 						openingInput = undefined;
 						suppressBootstrap = false;
 						turns.push({ prompt: event.data.content, events: [] });
@@ -170,9 +170,8 @@ export class ChatSessionContentBuilder {
 				}
 				if (event.type === 'session.idle' || event.type === 'session.shutdown') {
 					openingInput = undefined;
-				} else if (openingInput === 'started' && isTopLevelReply(event)) {
-					// This could already be the answer. Require an explicit source from here
-					// rather than consuming the next user message on the strength of the start.
+				} else if (openingInput === 'started' && event.type === 'assistant.turn_end') {
+					// Setup can emit plain assistant text; only a turn boundary ends the inference from session.start.
 					openingInput = 'unmarked';
 				}
 				if (!suppressBootstrap) {

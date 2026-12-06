@@ -22,7 +22,7 @@
 
 	.modal-editor-shadow {
 		box-shadow: var(--vscode-shadow-xl);
-		border-radius: 8px;
+		border-radius: var(--vscode-cornerRadius-large);
 		/* Only the part clips: Chromium needs render surfaces for nested rounded clips (one rounded clip per quad). */
 		width: 100%;
 		height: 100%;
@@ -38,7 +38,7 @@
 	height: 100%;
 	background-color: var(--vscode-editor-background);
 	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder));
-	border-radius: 8px;
+	border-radius: var(--vscode-cornerRadius-large);
 	overflow: hidden;
 	position: relative;
 

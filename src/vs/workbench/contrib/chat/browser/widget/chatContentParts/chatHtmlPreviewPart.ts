@@ -9,6 +9,7 @@ import { StandardMouseEvent } from '../../../../../../base/browser/mouseEvent.js
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
 import { Action, IAction, Separator } from '../../../../../../base/common/actions.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { hash } from '../../../../../../base/common/hash.js';
 import { KeyCode, KeyMod } from '../../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../base/common/observable.js';
@@ -39,12 +40,23 @@ import { IChatOutputPartStateCache, IOutputPartState } from './chatOutputPartSta
 import { CodeBlockPart, ICodeBlockData } from './codeBlockPart.js';
 import './media/chatHtmlPreviewPart.css';
 
+/** While the preview has focus, height changes that are closer together than this, in milliseconds, belong to one unsettled run. */
+const heightSettleTime = 500;
+
 export function isHtmlPreviewCodeBlock(languageId: string, raw: string | undefined): boolean {
 	return languageId.toLowerCase() === 'html-preview' && getClosedCodeFenceInfo(raw) !== undefined;
 }
 
 export class ChatHtmlPreviewPart extends Disposable {
 	static readonly maxPreviewLength = 64_000;
+	/** The tallest an inline preview grows, in pixels. A taller document is cut off there. */
+	static readonly maxPreviewHeight = 16_000;
+	/**
+	 * Changes in one unsettled run after which the preview keeps the run's tallest height, so that a document that keeps resizing itself settles.
+	 * It keeps that height until the chat's width or font changes, or another document replaces this one in the block.
+	 * While the preview does not have focus, all changes belong to one run.
+	 */
+	static readonly maxUnsettledHeightChanges = 120;
 
 	readonly element = dom.$('.chat-html-preview');
 	readonly reuseKey: string;
@@ -53,7 +65,9 @@ export class ChatHtmlPreviewPart extends Disposable {
 	private readonly webviewDisposables = this._register(new DisposableStore());
 	private webview: IWebviewElement | undefined;
 	private readonly renderPreview: (() => void) | undefined;
+	private readonly previewFrame = dom.$('.chat-html-preview-frame');
 	private readonly previewContainer = dom.$('.chat-html-preview-content');
+	private readonly cutOffNotice = dom.$('.chat-html-preview-cut-off');
 	private readonly sourceContainer = dom.$('.chat-html-preview-source');
 	private readonly sourceAction: Action;
 	private readonly openAction: Action;
@@ -61,6 +75,10 @@ export class ChatHtmlPreviewPart extends Disposable {
 	private expandedPreview: ChatHtmlPreviewEditorInput | undefined;
 	private readonly stateCacheKey: string;
 	private readonly partState: IOutputPartState;
+	private width: number;
+	private unsettledHeightChanges = 0;
+	private tallestUnsettledHeight = 0;
+	private lastHeightChange = 0;
 
 	constructor(
 		private readonly data: ICodeBlockData,
@@ -78,7 +96,7 @@ export class ChatHtmlPreviewPart extends Disposable {
 		@IOpenerService private readonly openerService: IOpenerService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
-		@IChatLayoutService chatLayoutService: IChatLayoutService,
+		@IChatLayoutService private readonly chatLayoutService: IChatLayoutService,
 		@IChatOutputPartStateCache stateCache: IChatOutputPartStateCache,
 	) {
 		super();
@@ -90,6 +108,13 @@ export class ChatHtmlPreviewPart extends Disposable {
 		this.stateCacheKey = `htmlPreview/${data.chatSessionResource.toString()}/${data.element.id}/${data.codeBlockIndex}`;
 		this.partState = stateCache.get(this.stateCacheKey) ?? { height: 0 };
 		stateCache.set(this.stateCacheKey, this.partState);
+		this.width = context.currentWidth.get();
+		const hold = this.partState.heightHold;
+		if (hold && (hold.width !== this.width || hold.layoutHash !== this.getLayoutHash())) {
+			// The hold was taken at another chat width, with another chat font, or for a document that this one has replaced in the block.
+			this.partState.heightHold = undefined;
+		}
+		this._register(autorun(reader => this.setWidth(context.currentWidth.read(reader))));
 		this.source = this._register(editorPool.get(this.reuseKey));
 		this.source.object.render({ ...data, languageId: 'html' }, context.currentWidth.get());
 
@@ -116,7 +141,17 @@ export class ChatHtmlPreviewPart extends Disposable {
 
 		const notice = dom.append(this.element, dom.$('.chat-html-preview-notice'));
 		notice.hidden = true;
-		this.element.append(this.previewContainer, this.sourceContainer);
+		// The workbench draws the frame and its label, so content in the webview cannot pass for VS Code's own UI.
+		const frameLabel = dom.append(this.previewFrame, dom.$('.chat-html-preview-label'));
+		frameLabel.textContent = localize('chat.htmlPreview.frameLabel', "HTML preview");
+		frameLabel.setAttribute('aria-hidden', 'true');
+		this.cutOffNotice.textContent = localize('chat.htmlPreview.cutOff', "This preview is cut off. Use Open Preview from its context menu to see the whole document.");
+		this.cutOffNotice.hidden = true;
+		this.previewFrame.append(this.previewContainer, this.cutOffNotice);
+		// The chat list reveals the top of whatever takes focus, and a preview can be much taller than the viewport.
+		// A press on the frame must therefore not move focus to the preview: the transcript would scroll away from that place, for example from the cut-off note.
+		this._register(dom.addDisposableListener(this.previewFrame, dom.EventType.MOUSE_DOWN, event => event.preventDefault()));
+		this.element.append(this.previewFrame, this.sourceContainer);
 		this.sourceContainer.appendChild(this.source.object.element);
 		const showingSource = this.updateViewState();
 
@@ -148,10 +183,7 @@ export class ChatHtmlPreviewPart extends Disposable {
 			this.webviewDisposables.add(delegateWebviewScrollToChatWidget(webview, data.chatSessionResource, chatWidgetService));
 			this.webviewDisposables.add(autorun(reader => {
 				const size = webview.intrinsicContentSize.read(reader);
-				if (size && Number.isFinite(size.height) && size.height > 0) {
-					const height = size.height;
-					this.partState.height = height;
-					this.previewContainer.style.height = `${height}px`;
+				if (size && this.applyReportedHeight(size.height)) {
 					this.onDidChangeHeight();
 				}
 			}));
@@ -192,6 +224,8 @@ export class ChatHtmlPreviewPart extends Disposable {
 		}));
 		this._register(configurationService.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('chat.fontFamily') || event.affectsConfiguration('chat.fontSize')) {
+				// A height that was held for the old font does not fit the document in the new one.
+				this.releaseHeightHold();
 				this.onDidRemount();
 			}
 		}));
@@ -250,7 +284,8 @@ export class ChatHtmlPreviewPart extends Disposable {
 			contextKeyService: editor?.contextKeyService,
 			menuActionOptions: { arg: editor?.getModel()?.uri },
 			onHide: cancelled => {
-				if (cancelled) {
+				// A menu that the mouse opened on the frame did not move focus to the preview, so there is no focus to return to it.
+				if (cancelled && (!anchor || !this.sourceContainer.hidden)) {
 					this.focus();
 				}
 			},
@@ -287,12 +322,73 @@ export class ChatHtmlPreviewPart extends Disposable {
 	private updateViewState(): boolean {
 		const showingSource = !!this.partState.showingSource || !this.sourceAction.enabled;
 		this.sourceContainer.hidden = !showingSource;
-		this.previewContainer.hidden = showingSource;
+		this.previewFrame.hidden = showingSource;
 		this.sourceAction.checked = showingSource;
-		if (Number.isFinite(this.partState.height) && this.partState.height > 0) {
-			this.previewContainer.style.height = `${this.partState.height}px`;
-		}
+		this.setPreviewHeight(this.partState.height);
 		return showingSource;
+	}
+
+	/** Sets the preview's height, limited to {@link maxPreviewHeight} because the document chooses its own height. */
+	private setPreviewHeight(height: number): boolean {
+		if (!Number.isFinite(height) || height <= 0) {
+			return false;
+		}
+		this.partState.height = Math.min(height, ChatHtmlPreviewPart.maxPreviewHeight);
+		this.previewContainer.style.height = `${this.partState.height}px`;
+		return true;
+	}
+
+	/** Applies the height that the document reports, and returns whether the preview's own height changed, which includes its cut-off note appearing or disappearing. */
+	private applyReportedHeight(reported: number): boolean {
+		if (!Number.isFinite(reported) || reported <= 0) {
+			return false;
+		}
+		const current = this.partState.height;
+		const wasCutOff = !this.cutOffNotice.hidden;
+		let height = Math.min(reported, ChatHtmlPreviewPart.maxPreviewHeight);
+		let cutOff = reported > height;
+		if (this.partState.heightHold) {
+			// The height no longer follows the document. The note can still appear, but then it stays.
+			height = current;
+			cutOff = wasCutOff || reported > height;
+		} else if (height !== current || cutOff !== wasCutOff) {
+			const now = Date.now();
+			// Without focus, the user is not working in the preview, so the document changes its height by itself, however slowly.
+			const continuesRun = !this.webview?.isFocused || now - this.lastHeightChange < heightSettleTime;
+			this.lastHeightChange = now;
+			this.unsettledHeightChanges = continuesRun ? this.unsettledHeightChanges + 1 : 1;
+			this.tallestUnsettledHeight = continuesRun ? Math.max(this.tallestUnsettledHeight, height) : height;
+			if (this.unsettledHeightChanges >= ChatHtmlPreviewPart.maxUnsettledHeightChanges) {
+				this.partState.heightHold = { width: this.width, layoutHash: this.getLayoutHash() };
+				height = this.tallestUnsettledHeight;
+				cutOff = reported > height;
+			}
+		}
+		if (cutOff !== wasCutOff) {
+			this.cutOffNotice.hidden = !cutOff;
+		}
+		const heightChanged = height !== current && this.setPreviewHeight(height);
+		return heightChanged || cutOff !== wasCutOff;
+	}
+
+	/** Identifies what the document is laid out from, apart from the chat's width: its text and the chat font. */
+	private getLayoutHash(): number {
+		return hash([this.data.text, this.chatLayoutService.fontFamily.get(), this.chatLayoutService.fontSize.get()]);
+	}
+
+	private setWidth(width: number): void {
+		if (width !== this.width) {
+			this.width = width;
+			this.releaseHeightHold();
+		}
+	}
+
+	/** Lets the document choose its height again, for a new chat width or font. A new webview alone does not, because scrolling the preview out of view and back creates one. */
+	private releaseHeightHold(): void {
+		this.unsettledHeightChanges = 0;
+		this.tallestUnsettledHeight = 0;
+		this.lastHeightChange = 0;
+		this.partState.heightHold = undefined;
 	}
 
 	private async openPreview(): Promise<void> {
