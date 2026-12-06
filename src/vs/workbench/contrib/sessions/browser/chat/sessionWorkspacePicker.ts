@@ -305,6 +305,9 @@ function getRemoteHostStatusDescription(provider: IAgentHostSessionsProvider, st
 		: localize('workspacePicker.statusWithActiveSessions', "{0} · {1} active sessions", statusLabel, activeSessionCount);
 }
 
+/** The last selection revision of any picker. Each picker's next revision is the next one, so that no two pickers have the same. */
+let lastSelectionRevision = 0;
+
 /**
  * A unified workspace picker that shows workspaces from all registered session
  * providers in a single dropdown.
@@ -570,12 +573,13 @@ export class WorkspacePicker extends Disposable {
 	/**
 	 * Changes with every change of the selection, from any source: the user's picks, another's, restores, clears, its
 	 * session's folders and its workspace's file. Unlike {@link selectionId}, it tells whether anything changed at all.
+	 * No other picker has the same revision, so that it also tells this picker's selection from another's.
 	 */
 	get selectionRevision(): number {
 		return this._selectionRevision;
 	}
 
-	private _selectionRevision = 0;
+	private _selectionRevision = ++lastSelectionRevision;
 
 	/** Removes a folder the user added to the session of the selected folder. */
 	removeSessionFolder(folder: URI): void {
@@ -751,7 +755,7 @@ export class WorkspacePicker extends Disposable {
 	) {
 		super();
 		// First, so that the revision has moved for every other listener of a change
-		this._register(Event.any<unknown>(this._onDidChangeSelection.event, this._onDidSelectWorkspace.event)(() => this._selectionRevision++));
+		this._register(Event.any<unknown>(this._onDidChangeSelection.event, this._onDidSelectWorkspace.event)(() => this._selectionRevision = ++lastSelectionRevision));
 		// Read from the configuration, not the workspaces service, so that the service is only created while workspaces are on
 		this._workspacesEnabled = observableSessionWorkspacesEnabled(this.configurationService, productService);
 		let initialized = false;

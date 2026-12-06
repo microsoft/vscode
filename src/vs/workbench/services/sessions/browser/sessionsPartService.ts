@@ -65,7 +65,8 @@ export interface ISessionView {
 	selectWorkspace(folderUri: URI, options?: ISelectWorkspaceOptions): WorkspaceSelectionResult;
 	/**
 	 * Identifies the workspace selection of the new chat the view shows, changing with each selection from any source, or
-	 * `undefined` without a new chat. See {@link ISelectWorkspaceOptions.expectedSelectionId}.
+	 * `undefined` without a new chat. No other new chat's selection has the same ID. See
+	 * {@link ISelectWorkspaceOptions.expectedSelectionId}.
 	 */
 	getWorkspaceSelectionId(): number | undefined;
 	applyDraft(draft: IAgentsWindowDraft, folderUri: URI | undefined, options: ISelectWorkspaceOptions, token: CancellationToken): Promise<WorkspaceSelectionResult>;
