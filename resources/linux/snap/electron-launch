@@ -1,8 +1,20 @@
 #!/usr/bin/env bash
+# Copyright (c) Microsoft Corporation. All rights reserved.
+# Licensed under the MIT License. See License.txt in the project root for license information.
 
 # On Fedora $SNAP is under /var and there is some magic to map it to /snap.
 # We need to handle that case and reset $SNAP
 SNAP=$(echo "$SNAP" | sed -e "s|/var/lib/snapd||g")
+
+if [ ! -r "$SNAP/meta/snap.yaml" ]; then
+  echo "Cannot read VS Code snap metadata: $SNAP/meta/snap.yaml" >&2
+  exit 1
+fi
+SNAP_BASE=$(awk '/^base: / { print $2; exit }' "$SNAP/meta/snap.yaml")
+case "$SNAP_BASE" in
+  core22|core24|core26) ;;
+  *) echo "Unsupported VS Code snap base: $SNAP_BASE" >&2; exit 1 ;;
+esac
 
 #
 # Exports are based on https://github.com/snapcore/snapcraft/blob/master/extensions/desktop/common/desktop-exports
@@ -227,12 +239,23 @@ if [ "$needs_update" = true ]; then
   rm -rf "$SNAP_USER_DATA/.local/share/mime"
 fi
 
-# The GLib helpers are in the core24 base, not in the application snap ($SNAP).
+# The GLib helpers are in the base, not in the application snap ($SNAP).
 # Use the base's loader so the helpers don't pick up the host's libraries.
-snap_base="/snap/core24/current"
+snap_base="/snap/$SNAP_BASE/current"
 base_lib="$snap_base/usr/lib/$ARCH"
+if [ "$SNAP_BASE" = core22 ]; then
+  gtk_module_dir=libgtk-3-0
+  case "$SNAP_ARCH" in
+    amd64) base_loader="$base_lib/ld-linux-x86-64.so.2" ;;
+    arm64) base_loader="$base_lib/ld-linux-aarch64.so.1" ;;
+    *) echo "Unsupported VS Code snap architecture: $SNAP_ARCH" >&2; exit 1 ;;
+  esac
+else
+  gtk_module_dir=libgtk-3-0t64
+  base_loader="$snap_base/usr/bin/ld.so"
+fi
 function run_glib_helper() {
-  "$snap_base/usr/bin/ld.so" --library-path "$SNAP/usr/lib/$ARCH:$base_lib" "$@"
+  "$base_loader" --library-path "$SNAP/usr/lib/$ARCH:$base_lib" "$@"
 }
 
 # Gio modules and cache (including gsettings module)
@@ -305,7 +328,7 @@ if [ "$needs_update" = true ]; then
   rm -rf "$GTK_IM_MODULE_DIR"
   ensure_dir_exists "$GTK_IM_MODULE_DIR"
   ln -s "$SNAP"/usr/lib/"$ARCH"/gtk-3.0/3.0.0/immodules/*.so "$GTK_IM_MODULE_DIR"
-  async_exec "$SNAP/usr/lib/$ARCH/libgtk-3-0t64/gtk-query-immodules-3.0" > "$GTK_IM_MODULE_FILE"
+  async_exec "$SNAP/usr/lib/$ARCH/$gtk_module_dir/gtk-query-immodules-3.0" > "$GTK_IM_MODULE_FILE"
 fi
 
 # shellcheck disable=SC2154
