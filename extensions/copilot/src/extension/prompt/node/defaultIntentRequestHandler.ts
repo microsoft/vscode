@@ -33,7 +33,7 @@ import { CancellationToken } from '../../../util/vs/base/common/cancellation';
 import { isCancellationError } from '../../../util/vs/base/common/errors';
 import { Event } from '../../../util/vs/base/common/event';
 import { Iterable } from '../../../util/vs/base/common/iterator';
-import { DisposableStore } from '../../../util/vs/base/common/lifecycle';
+import { DisposableStore, MutableDisposable } from '../../../util/vs/base/common/lifecycle';
 import { mixin } from '../../../util/vs/base/common/objects';
 import { assertType, Mutable } from '../../../util/vs/base/common/types';
 import { IInstantiationService } from '../../../util/vs/platform/instantiation/common/instantiation';
@@ -274,8 +274,10 @@ export class DefaultIntentRequestHandler {
 
 		// 4. Linkify the stream unless told otherwise, or if this is a subagent request
 		if (!intentInvocation.linkification?.disable && !this.request.subAgentInvocationId) {
+			// Rounds run sequentially, so each round's stream is disposed when the next one replaces it
+			const roundLinkStream = store.add(new MutableDisposable<ResponseStreamWithLinkification>());
 			participants.push(stream => {
-				const linkStream = store.add(this._instantiationService.createInstance(ResponseStreamWithLinkification, { requestId: this.turn.id, references: this.turn.references }, stream, intentInvocation.linkification?.additionaLinkifiers ?? [], this.token));
+				const linkStream = roundLinkStream.value = this._instantiationService.createInstance(ResponseStreamWithLinkification, { requestId: this.turn.id, references: this.turn.references }, stream, intentInvocation.linkification?.additionaLinkifiers ?? [], this.token);
 				return ChatResponseStreamImpl.spy(linkStream, p => p, () => {
 					this._loop.telemetry.markAddedLinks(linkStream.totalAddedLinkCount);
 				});

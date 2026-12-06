@@ -256,7 +256,7 @@ export class Linkifier extends Disposable implements ILinkifier {
 		let parts: LinkifiedPart[] = [newText];
 		for (const linkifier of this.linkifiers) {
 			parts = coalesceParts(await this.runLinkifier(parts, linkifier, token));
-			if (this._store.isDisposed || token.isCancellationRequested) {
+			if (token.isCancellationRequested) {
 				throw new CancellationError();
 			}
 		}
@@ -286,11 +286,12 @@ export class Linkifier extends Disposable implements ILinkifier {
 	private async runLinkifier(parts: readonly LinkifiedPart[], linkifier: IContributedLinkifier, token: CancellationToken): Promise<LinkifiedPart[]> {
 		const out: LinkifiedPart[] = [];
 		for (const part of parts) {
-			if (this._store.isDisposed || token.isCancellationRequested) {
+			if (token.isCancellationRequested) {
 				throw new CancellationError();
 			}
 
-			if (typeof part === 'string') {
+			// Disposed contributed linkifiers must not run again, as they could re-register their listeners
+			if (typeof part === 'string' && !this._store.isDisposed) {
 				let linkified: LinkifiedText | undefined;
 				try {
 					linkified = await linkifier.linkify(part, this.context, token);

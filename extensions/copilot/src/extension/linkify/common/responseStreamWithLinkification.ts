@@ -34,11 +34,6 @@ export class ResponseStreamWithLinkification extends Disposable implements Final
 		this._token = token;
 	}
 
-	override dispose(): void {
-		void this.sequencer.catch(() => { });
-		super.dispose();
-	}
-
 	get totalAddedLinkCount() {
 		return this._linkifier.totalAddedLinkCount;
 	}
@@ -242,11 +237,7 @@ export class ResponseStreamWithLinkification extends Disposable implements Final
 	}
 
 	async finalize() {
-		try {
-			await this.enqueue(() => this.doFinalize(), false);
-		} finally {
-			this.dispose();
-		}
+		await this.enqueue(() => this.doFinalize(), false);
 	}
 
 	private async doFinalize() {
