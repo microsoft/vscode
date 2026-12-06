@@ -71,17 +71,6 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 	};
 }
 
-function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id' | 'state'>): IAgentHostNextActionPredictionReport | undefined {
-	switch (e.state) {
-		case 'shown':
-			return { suggestionId: e.id, action: 'shown' };
-		case 'rejected':
-			return { suggestionId: e.id, action: 'dismissed', reason: 'escape' };
-		default:
-			return undefined;
-	}
-}
-
 export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 'draft' | 'outcome' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
 	if (resolution.outcome === 'expired' && resolution.reason === 'cleared') {
 		return { suggestionId: resolution.draft.id, action: 'dismissed' };
@@ -543,9 +532,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (!answers && entry.replyId === id && e.state === 'accepted') {
 			entry.takenReply = { id };
 		}
-		const report = reportForSuggestionState({ ...e, id });
-		if (report) {
-			this._report(entry, report);
+		if (e.state !== 'accepted') {
+			this._report(entry, e.state === 'shown' ? { suggestionId: id, action: 'shown' } : { suggestionId: id, action: 'dismissed', reason: 'escape' });
 		}
 	}
 

@@ -214,20 +214,16 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 	}
 
+	private widgetsOf(session: URI): IChatWidget[] {
+		return this.chatWidgetService.getAllWidgets().filter(w => isEqual(w.viewModel?.sessionResource, session));
+	}
+
 	private clearShown(session: URI): void {
-		for (const w of this.chatWidgetService.getAllWidgets()) {
-			if (isEqual(w.viewModel?.sessionResource, session)) {
-				InlineCompletionsController.get(w.inputEditor)?.model.get()?.stop();
-			}
-		}
+		this.widgetsOf(session).forEach(w => InlineCompletionsController.get(w.inputEditor)?.model.get()?.stop());
 	}
 
 	private restore(session: URI): void {
-		for (const w of this.chatWidgetService.getAllWidgets()) {
-			if (isEqual(w.viewModel?.sessionResource, session)) {
-				this.restoreWidget(w);
-			}
-		}
+		this.widgetsOf(session).forEach(w => this.restoreWidget(w));
 	}
 
 	private restoreWidget(w: IChatWidget): void {
@@ -244,11 +240,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	 * input's own placeholder decoration yields to any editor placeholder, as it does to dictation's.
 	 */
 	private markShown(session: URI, shown: boolean): void {
-		for (const w of this.chatWidgetService.getAllWidgets()) {
-			if (isEqual(w.viewModel?.sessionResource, session)) {
-				this.setPlaceholderHidden(w, shown);
-			}
-		}
+		this.widgetsOf(session).forEach(w => this.setPlaceholderHidden(w, shown));
 	}
 
 	private setPlaceholderHidden(w: IChatWidget, hidden: boolean): void {
@@ -281,11 +273,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			this.restore(session);
 			return;
 		}
-		for (const w of this.chatWidgetService.getAllWidgets()) {
-			if (isEqual(w.viewModel?.sessionResource, session)) {
-				this.showIn(w);
-			}
-		}
+		this.widgetsOf(session).forEach(w => this.showIn(w));
 	}
 
 	getSuggestion(session: URI): IChatInputSuggestion | undefined {
@@ -333,11 +321,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			if (active.delete(target) && !active.size) {
 				this.answerSurfaces.delete(session);
 				if (this.composerEntry(session)?.suggestion.answer) {
-					for (const w of this.chatWidgetService.getAllWidgets()) {
-						if (isEqual(w.viewModel?.sessionResource, session)) {
-							this.showIn(w);
-						}
-					}
+					this.widgetsOf(session).forEach(w => this.showIn(w));
 				}
 			}
 		};
