@@ -43,7 +43,7 @@ import { onboardingScenarioRegistry } from '../../../../../workbench/contrib/onb
 import { OnboardingOutcome } from '../../../../../workbench/contrib/onboarding/common/onboardingScenario.js';
 import { IOnboardingScenarioService } from '../../../../../workbench/contrib/onboarding/common/onboardingScenarioService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
-import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { NullWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/test/common/nullAssignmentService.js';
 import { DialogService } from '../../../../../workbench/services/dialogs/common/dialogService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
@@ -4368,9 +4368,19 @@ suite('NewChatWidget', () => {
 		});
 	});
 
-	test('removing the last folder pill, as the input removes it before saying which, never shows it again', async () => {
+	test('removing the last folder pill, as the input removes it before saying which, never shows it again, and logs the removal', async () => {
 		const registerSessionFolders = Reflect.get(NewChatWidget.prototype, '_registerSessionFolders') as (this: object) => void;
 		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
+		const logSessionFoldersChanged = Reflect.get(NewChatWidget.prototype, '_logSessionFoldersChanged') as (this: object, action: string, outcome: string) => void;
+		const folderChanges: unknown[] = [];
+		const telemetryService = new class extends NullTelemetryServiceShape {
+			override publicLog2(eventName?: string, data?: unknown): void {
+				if (eventName === 'agents/sessionFoldersChanged') {
+					folderChanges.push(data);
+				}
+			}
+		}();
+		const project = URI.file('/project');
 		const lib = URI.file('/lib');
 		let added: URI[] = [lib];
 		let attachments: IChatRequestVariableEntry[] = [];
@@ -4384,9 +4394,14 @@ suite('NewChatWidget', () => {
 			_sendingSessionFolders: false,
 			uriIdentityService: { extUri },
 			chatContextPickService: { registerChatContextItem: () => Disposable.None },
+			telemetryService,
 			_workspacePicker: {
 				onDidChangeSelection: selectionChanged.event,
 				get addedSessionFolderUris() { return added; },
+				get sessionFolderUris() { return added.length ? [project, ...added] : undefined; },
+				selectedSessionWorkspace: undefined,
+				selectedFolderUri: project,
+				isNoWorkspaceSelected: () => false,
 				removeSessionFolder: (folder: URI) => { added = added.filter(candidate => !extUri.isEqual(candidate, folder)); selectionChanged.fire(); },
 			},
 			_newChatInput: {
@@ -4397,6 +4412,7 @@ suite('NewChatWidget', () => {
 				addAttachments: (...entries: IChatRequestVariableEntry[]) => { adds.push(...entries.map(entry => entry.name)); attachments = [...attachments, ...entries]; attachmentsChanged.fire(); },
 			},
 			_syncSessionFolderPills: () => syncSessionFolderPills.call(harness),
+			_logSessionFoldersChanged: (action: string, outcome: string) => logSessionFoldersChanged.call(harness, action, outcome),
 		};
 		registerSessionFolders.call(harness);
 		await timeout(0);
@@ -4408,7 +4424,11 @@ suite('NewChatWidget', () => {
 		const rightAfterRemoval = attachments.length;
 		attachmentsRemoved.fire([pill]);
 		await timeout(0);
-		assert.deepStrictEqual({ rightAfterRemoval, adds, pills: attachments.length, added }, { rightAfterRemoval: 0, adds: [], pills: 0, added: [] });
+		assert.deepStrictEqual({ rightAfterRemoval, adds, pills: attachments.length, added, folderChanges }, {
+			rightAfterRemoval: 0, adds: [], pills: 0, added: [],
+			// The session works in its folder alone again
+			folderChanges: [{ surface: 'composer', action: 'remove', outcome: 'removed', folderCountAfter: 1 }],
+		});
 	});
 
 	test('records the workspace configuration requested for a draft only for a draft created for it, so a failed creation is retried', async () => {

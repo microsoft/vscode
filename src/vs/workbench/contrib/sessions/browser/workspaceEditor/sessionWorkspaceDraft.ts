@@ -6,6 +6,7 @@
 import { basename } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ISessionWorkspaceUpdate } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { ISessionWorkspaceChanges } from '../../common/sessionsTelemetry.js';
 
 /** A workspace as the Workspace editor edits it. */
 export interface ISessionWorkspaceDraft {
@@ -93,10 +94,8 @@ export class SessionWorkspaceDraftModel {
 	/** The update that turns `applied` into this draft, or `undefined` when they are the same. An empty name keeps the applied name. */
 	getUpdate(applied: ISessionWorkspaceDraft): ISessionWorkspaceUpdate | undefined {
 		const draft = this.draft;
-		const nameChanged = !!draft.name && draft.name !== applied.name;
+		const { name: nameChanged, icon: iconChanged, color: colorChanged } = this.getChanges(applied);
 		const foldersChanged = !this.isSameFolders(draft.folders, applied.folders);
-		const iconChanged = draft.icon !== applied.icon;
-		const colorChanged = draft.color !== applied.color;
 		if (!nameChanged && !foldersChanged && !iconChanged && !colorChanged) {
 			return undefined;
 		}
@@ -105,6 +104,24 @@ export class SessionWorkspaceDraftModel {
 			folders: foldersChanged ? draft.folders : undefined,
 			icon: iconChanged ? draft.icon ?? null : undefined,
 			color: colorChanged ? draft.color ?? null : undefined,
+		};
+	}
+
+	/**
+	 * Which fields of `applied` this draft changes: its name, unless empty, which keeps the applied name; its icon and
+	 * color; its set of folders, whatever their order; and its default folder.
+	 */
+	getChanges(applied: ISessionWorkspaceDraft): ISessionWorkspaceChanges {
+		const draft = this.draft;
+		const hasAll = (folders: readonly URI[], others: readonly URI[]) => folders.every(folder => others.some(other => this.isEqual(folder, other)));
+		const firstFolder = draft.folders.at(0);
+		const appliedFirstFolder = applied.folders.at(0);
+		return {
+			name: !!draft.name && draft.name !== applied.name,
+			icon: draft.icon !== applied.icon,
+			color: draft.color !== applied.color,
+			folders: !hasAll(draft.folders, applied.folders) || !hasAll(applied.folders, draft.folders),
+			defaultFolder: firstFolder && appliedFirstFolder ? !this.isEqual(firstFolder, appliedFirstFolder) : firstFolder !== appliedFirstFolder,
 		};
 	}
 

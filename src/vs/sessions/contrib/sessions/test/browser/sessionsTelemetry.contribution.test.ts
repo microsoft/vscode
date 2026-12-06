@@ -20,7 +20,7 @@ import { EditSources } from '../../../../../editor/common/textModelEditSource.js
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { ICommandEvent, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { createPullRequestChatMeta, createPullRequestOperationMeta } from '../../../../../platform/agentHost/common/meta/agentPullRequestOperationMeta.js';
-import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { TelemetryLevel } from '../../../../../platform/telemetry/common/telemetry.js';
@@ -35,7 +35,10 @@ import { ISessionsPartService } from '../../../../../workbench/services/sessions
 import { ISessionsProvidersService, SessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ISessionsWindowUsageService } from '../../../../services/sessions/browser/sessionsWindowUsageService.js';
-import { SessionsTelemetryContribution } from '../../browser/sessionsTelemetry.contribution.js';
+import { SessionsTelemetryContribution, SessionWorkspacesExperimentTriggerContribution } from '../../browser/sessionsTelemetry.contribution.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
+import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { IWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/common/assignmentService.js';
 import { EditorChatUsage } from '../../../../../workbench/contrib/chat/common/editorChatUsage.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { TestChatEntitlementService, TestLifecycleService } from '../../../../../workbench/test/common/workbenchTestServices.js';
@@ -72,6 +75,21 @@ function isRequestSentTelemetry(data: unknown): data is IRequestSentTelemetry & 
 		&& (Reflect.get(data, 'isolationKind') === 'worktree' || Reflect.get(data, 'isolationKind') === 'folder')
 		&& typeof Reflect.get(data, 'totalAttachementCount') === 'number'
 		&& typeof Reflect.get(data, 'attachmentKinds') === 'string';
+}
+
+/** Records the treatment of each `experimentTrigger` event with the assignment context the event carries. */
+class AssignmentContextTelemetryService extends TestExperimentTriggerTelemetryService {
+	readonly sent: string[] = [];
+	/** The assignment context the window's events carry. */
+	assignmentContext = '';
+
+	override publicLog2(eventName?: string, data?: object): void {
+		const count = this.triggers.length;
+		super.publicLog2(eventName, data);
+		if (this.triggers.length > count) {
+			this.sent.push(`${this.triggers[count]} with '${this.assignmentContext}'`);
+		}
+	}
 }
 
 class TestTelemetryService extends NullTelemetryServiceShape {
@@ -411,6 +429,67 @@ suite('SessionsTelemetryContribution', () => {
 			{ name: 'agents/sessionArchived', copilotSku: 'no_auth_limited_copilot' },
 			{ name: 'agents/requestSent', copilotSku: 'signedOut' },
 		]);
+	});
+
+	test('requestSent says what the session works in: no folder, one folder, several folders, or a workspace file', async () => {
+		const folder = (path: string): ISessionFolder => ({ root: URI.file(path), workingDirectory: URI.file(path), name: 'folder', description: undefined });
+		const workspaces: Record<string, ISessionWorkspace | undefined> = {
+			none: undefined,
+			folder: createWorkspace(URI.file('/app'), [folder('/app')]),
+			folders: createWorkspace(URI.file('/app'), [folder('/app'), folder('/docs')]),
+			workspaceFile: { ...createWorkspace(URI.file('/app'), [folder('/app'), folder('/docs')]), workspaceConfig: { uri: URI.file('/ws/app.code-workspace'), name: 'app', folders: [URI.file('/app'), URI.file('/docs')] } },
+		};
+		const kinds: Record<string, unknown[]> = {};
+		for (const [name, workspace] of Object.entries(workspaces)) {
+			const sent = { ...session, workspace: constObservable(workspace) };
+			const { telemetryService, onDidSendRequest } = setup([sent]);
+			onDidSendRequest.fire({ session: sent, chat, isNewSession: true, isNewChat: true, options: { query: 'hi' } });
+			await timeout(0);
+			kinds[name] = telemetryService.requestSentPayloads.map(payload => Reflect.get(payload as object, 'workspaceKind'));
+		}
+
+		assert.deepStrictEqual(kinds, { none: ['none'], folder: ['folder'], folders: ['folders'], workspaceFile: ['workspaceFile'] });
+	});
+
+	test('the workspaces experiment triggers once as the Agents window starts, with its assignments, whether it turns workspaces on or off, unless the user configured them', async () => {
+		const trigger = async (configurationService: TestConfigurationService, cached: boolean) => {
+			const telemetryService = new AssignmentContextTelemetryService();
+			const onDidRefetchAssignments = disposables.add(new Emitter<void>());
+			let experiments = cached ? ['flight'] : [];
+			telemetryService.assignmentContext = experiments.join(';');
+			disposables.add(new SessionWorkspacesExperimentTriggerContribution(telemetryService, configurationService, upcastPartial<IWorkbenchAssignmentService>({
+				getCurrentExperiments: async () => experiments,
+				onDidRefetchAssignments: onDidRefetchAssignments.event,
+			})));
+			// As the assignment service, which tells about fetched assignments before their context reaches telemetry
+			const fetch = async (fetched: string[]) => {
+				experiments = fetched;
+				onDidRefetchAssignments.fire();
+				telemetryService.assignmentContext = fetched.join(';');
+				await timeout(0);
+				return [...telemetryService.sent];
+			};
+			await timeout(0);
+			return {
+				atStart: [...telemetryService.sent],
+				fetchedNone: await fetch([]),
+				fetched: await fetch(['flight']),
+				fetchedAgain: await fetch(['flight']),
+			};
+		};
+
+		const logged = ['config.sessions.workspaces.enabled with \'flight\''];
+		assert.deepStrictEqual({
+			on: await trigger(new TestExperimentConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true }), true),
+			off: await trigger(new TestExperimentConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: false }), true),
+			notYetFetched: await trigger(new TestExperimentConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: false }), false),
+			configured: await trigger(new TestExperimentConfigurationService({}, { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true }), true),
+		}, {
+			on: { atStart: logged, fetchedNone: logged, fetched: logged, fetchedAgain: logged },
+			off: { atStart: logged, fetchedNone: logged, fetched: logged, fetchedAgain: logged },
+			notYetFetched: { atStart: [], fetchedNone: [], fetched: logged, fetchedAgain: logged },
+			configured: { atStart: [], fetchedNone: [], fetched: [], fetchedAgain: [] },
+		});
 	});
 
 	test('requestSent includes editor usage without incrementing it for Agents messages', async () => {
