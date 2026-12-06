@@ -683,6 +683,10 @@ suite('WorkspacePicker - Workspaces group', () => {
 		};
 		const appOnly = () => ({ folder: '/agent-host/app', workspace: undefined, config: undefined });
 		const inHost = (config = ['/agent-host/app', '/agent-host/lib']) => ({ folder: '/agent-host/app', workspace: 'Host', config });
+		// The selection follows its workspace into its new first folder, and still to that folder alone once its file is missing.
+		// The recent workspaces remember the selection there, so the workspace is selected in its first folder again for the others.
+		const reorderedThenMissing = restoreThen([host], [reorderedHost], undefined, undefined, undefined, undefined, [{ ...reorderedHost, missing: true }]);
+		picker.setSelectedWorkspace(URI.file('/agent-host/app'), { providerId: 'local-agent-host', sessionWorkspaceUri: host.uri });
 		assert.deepStrictEqual({
 			known: selection(setupPicker(true, undefined, undefined, [host], storage).picker),
 			missing: selection(setupPicker(true, undefined, undefined, [missingHost], storage).picker),
@@ -695,8 +699,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 			// A draft created in the workspace as it was stored, before its file is read again
 			draftInStoredWorkspaceSyncedBeforeEdited: restoreThen([host], [editedHost], undefined, URI.file('/agent-host/app'), host.uri),
 			draftInStoredWorkspaceSyncedBeforeMissing: restoreThen([host], [missingHost], undefined, URI.file('/agent-host/app'), host.uri),
-			// The selection follows its workspace into its new first folder, and still to that folder alone once its file is missing
-			reorderedThenMissing: restoreThen([host], [reorderedHost], undefined, undefined, undefined, undefined, [{ ...reorderedHost, missing: true }]),
+			reorderedThenMissing,
 			// Last: clearing the selection forgets it for the pickers created after
 			clearedThenEdited: restoreThen([host], [editedHost], undefined, undefined, undefined, true),
 		}, {

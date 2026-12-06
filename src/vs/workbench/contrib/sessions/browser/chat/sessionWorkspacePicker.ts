@@ -620,10 +620,10 @@ export class WorkspacePicker extends Disposable {
 			const error = folder.scheme === Schemas.file && this.fileService.hasProvider(folder) ? await this._statLocalFolder(folder) : undefined;
 			return !!error && toFileOperationResult(error) === FileOperationResult.FILE_NOT_FOUND;
 		}));
-		const gone = folders.filter((_, index) => missing[index]);
-		if (gone.length && !this._store.isDisposed) {
-			const extUri = this.uriIdentityService.extUri;
-			this._setAddedSessionFolders(this._addedSessionFolders.filter(folder => !gone.some(goneFolder => extUri.isEqual(goneFolder, folder))));
+		// The checks apply only to the list they checked, which every change of the added folders replaces, also with the same
+		// folders for another selection
+		if (missing.includes(true) && !this._store.isDisposed && folders === this._addedSessionFolders) {
+			this._setAddedSessionFolders(folders.filter((_, index) => !missing[index]));
 		}
 	}
 
@@ -797,6 +797,7 @@ export class WorkspacePicker extends Disposable {
 				workspaceFolders.set(this._selectedSessionWorkspaceUri, previousFolders);
 			}
 			if (initialized) {
+				this._forgetAddedFoldersOfSelectedWorkspace();
 				this._resolvePendingRestoredSessionWorkspace();
 				const workspaceUri = this._selectedSessionWorkspaceUri;
 				const folders = workspaceUri && workspaceFolders.get(workspaceUri);
@@ -810,12 +811,13 @@ export class WorkspacePicker extends Disposable {
 				if (followsWorkspaceFolders && workspaceUri && folders) {
 					if (folders.length && !this.uriIdentityService.extUri.isEqual(folders[0], this._selectedFolderUri)) {
 						// The workspace starts with another folder now: it stays selected, in that folder, where a composer can work in it.
-						// Its file changed, not the user's pick.
+						// Its file changed, not the user's pick. A selection the recent workspaces remember moves there too, so that a
+						// restart restores it there, with the folders the user added.
 						const source = this._preselectionSource === NewSessionWorkspacePreselectionSource.User ? NewSessionWorkspacePreselectionSource.ProvidedWorkspace : this._preselectionSource;
 						const selectionGeneration = this._selectionGeneration;
 						// A restored selection that follows its workspace keeps following it
 						const restoredSessionWorkspaceFolders = this._restoredSessionWorkspaceFolders;
-						this._selectFolder(folders[0], false, this._selectedResolved?.providerId, false, source, this._selectionOrigin, workspaceUri, this._addedSessionFolders);
+						this._selectFolder(folders[0], false, this._selectedResolved?.providerId, this._selectionPersisted, source, this._selectionOrigin, workspaceUri, this._addedSessionFolders);
 						if (this.uriIdentityService.extUri.isEqual(this._selectedSessionWorkspaceUri, workspaceUri)) {
 							this._restoredSessionWorkspaceFolders = restoredSessionWorkspaceFolders;
 						}
@@ -1972,9 +1974,23 @@ export class WorkspacePicker extends Disposable {
 		this._selectedSessionWorkspaceUri = uri;
 		this._watchSelectedWorkspaceFile();
 		this._restoredSessionWorkspaceFolders = this._getSelectedSessionWorkspaceFolders();
+		this._forgetAddedFoldersOfSelectedWorkspace();
 		// As its workspace's folders change: the draft is replaced keeping its choices
 		this._onDidChangeSelection.fire();
 		this._onDidChangeSelectedWorkspaceFolders.fire(uri);
+	}
+
+	/**
+	 * Forgets the folders the user added that the selected workspace lists by now, which are its own, before its folders'
+	 * change is announced: a workspace can list them once it is known or as its file is edited.
+	 */
+	private _forgetAddedFoldersOfSelectedWorkspace(): void {
+		const folderUri = this._selectedFolderUri;
+		const added = folderUri ? this._getAddedSessionFolders(folderUri, this._selectedSessionWorkspaceUri, this._addedSessionFolders) : this._addedSessionFolders;
+		if (!this._isSameFolderList(added, this._addedSessionFolders)) {
+			this._addedSessionFolders = added;
+			this._persistAddedSessionFolders();
+		}
 	}
 
 	private _getSelectedSessionWorkspaceFolders(): string {
