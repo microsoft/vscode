@@ -2678,6 +2678,44 @@ suite('Sessions - SessionsList', () => {
 			}
 		});
 
+		test('closing find puts focus back on the open session instead of the last match', async () => {
+			const open = createTestSession('Pear test').session;
+			const other = createTestSession('Luna test').session;
+			const harness = createListHarness(disposables, [open, other], {
+				activeSession: constObservable<ITestSessionWithChat>({ ...open, activeChat: open.mainChat }),
+			});
+			const container = harness.createContainer();
+			const findWidgetContainer = mainWindow.document.createElement('div');
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				findWidgetContainer,
+				onSessionOpen: () => { },
+			}));
+			list.layout(300, 400);
+			const rows = () => ({
+				focused: container.querySelector('.monaco-list-row.focused .session-title')?.textContent,
+				selected: container.querySelector('.monaco-list-row.selected .session-title')?.textContent,
+			});
+			// Let the list select the open session, which it does on the next animation frame.
+			await timeout(50);
+			const beforeFind = rows();
+			list.openFind();
+			const findInput = findWidgetContainer.querySelector<HTMLInputElement>('input');
+			assert.ok(findInput);
+			findInput.value = 'luna';
+			findInput.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+			const whileFinding = rows();
+			list.closeFind();
+			await timeout(350);
+
+			assert.deepStrictEqual({ beforeFind, whileFinding, afterClose: rows() }, {
+				beforeFind: { focused: 'Pear test', selected: 'Pear test' },
+				whileFinding: { focused: 'Luna test', selected: undefined },
+				afterClose: { focused: 'Pear test', selected: 'Pear test' },
+			});
+		});
+
 		test('keeps navigation and the Sessions header outside the session tree', async () => {
 			const sessions = Array.from({ length: 20 }, (_, index) => createTestSession(`session-${index}`).session);
 			const harness = createListHarness(disposables, sessions, instantiationService => {
