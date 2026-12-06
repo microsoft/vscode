@@ -6,9 +6,8 @@
 .prompt-timeline-rail {
 	position: absolute;
 	top: 0;
-	/* Sit just to the left of the transcript's native vertical scrollbar (which stays visible and
-	 * keeps handling scroll), leaving a gutter the width of that scrollbar so the marks never overlap it. */
-	right: var(--prompt-timeline-scrollbar-gutter, 10px);
+	/* The transparent lane extends over the native scrollbar so hovering either reveals the marks. */
+	right: 0;
 	bottom: var(--prompt-timeline-bottom, 0);
 	width: var(--prompt-timeline-rail-width, 36px);
 	pointer-events: none;
@@ -22,9 +21,9 @@
  * plus a guaranteed minimum gap, instead of a hand-tuned number. */
 .prompt-timeline-host {
 	position: relative;
-	--prompt-timeline-rail-width: 36px;
+	--prompt-timeline-rail-width: 10px;
 	/* Minimum clear space guaranteed between the message content and the rail marks. */
-	--prompt-timeline-content-gap: 24px;
+	--prompt-timeline-content-gap: 4px;
 	/* Width of the transcript's native vertical scrollbar; the rail is offset by this so it renders
 	 * beside the scrollbar rather than on top of it. Matches the list's default scrollbar size. */
 	--prompt-timeline-scrollbar-gutter: 10px;
@@ -40,7 +39,10 @@
 .agent-sessions-workbench :is(.part.sessionspart, .sessions-window-host) .prompt-timeline-host.prompt-timeline-with-rail.interactive-session > .chat-suggest-next-widget,
 :is(.part.sessionspart, .sessions-window-host) .sessions-chat .prompt-timeline-host.prompt-timeline-with-rail.interactive-session > .chat-suggest-next-widget,
 .agent-sessions-workbench .chat-editor-relative .prompt-timeline-host.prompt-timeline-with-rail.interactive-session .interactive-item-container,
-.agent-sessions-workbench .chat-editor-relative .prompt-timeline-host.prompt-timeline-with-rail.interactive-session > .chat-suggest-next-widget {
+.agent-sessions-workbench .chat-editor-relative .prompt-timeline-host.prompt-timeline-with-rail.interactive-session > .chat-suggest-next-widget,
+.prompt-timeline-host.prompt-timeline-with-rail.interactive-session .interactive-item-container:not(.chat-sticky-progress, .editing),
+.prompt-timeline-host.prompt-timeline-with-rail.interactive-session:not(.chat-widget > .interactive-session) .interactive-item-container:not(.chat-sticky-progress, .editing),
+.prompt-timeline-host.prompt-timeline-with-rail.interactive-session > .chat-suggest-next-widget {
 	padding-right: calc(var(--prompt-timeline-rail-width) + var(--prompt-timeline-content-gap) + var(--prompt-timeline-scrollbar-gutter));
 }
 
@@ -231,8 +233,8 @@
 /* Interactive hover/focus card: prompt text, clickable diff stat, and files. */
 .prompt-timeline-card {
 	position: absolute;
-	right: 44px;
-	width: 280px;
+	right: calc(var(--prompt-timeline-scrollbar-gutter) + var(--prompt-timeline-rail-width) + var(--vscode-spacing-size20));
+	width: 240px;
 	background-color: var(--vscode-editorHoverWidget-background);
 	color: var(--vscode-editorHoverWidget-foreground);
 	border: 1px solid var(--vscode-editorHoverWidget-border);
@@ -248,7 +250,7 @@
 }
 
 .prompt-timeline-card-head {
-	padding: 8px 10px;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size60);
 }
 
 .prompt-timeline-card-text {
@@ -300,12 +302,6 @@
 
 .prompt-timeline-card-diff-action:hover .prompt-timeline-card-diff-action-chevron {
 	color: var(--vscode-focusBorder);
-}
-
-.prompt-timeline-card-no-edits {
-	margin-top: 6px;
-	color: var(--vscode-descriptionForeground);
-	font-size: 11px;
 }
 
 .prompt-timeline-card-stat .added,
@@ -366,8 +362,8 @@
  * the fisheye "fan" blooms in over the column. */
 .prompt-timeline-ruler-marks {
 	position: absolute;
-	inset: 0 0 0 auto;
-	width: 22px;
+	inset: 0 var(--prompt-timeline-scrollbar-gutter) 0 auto;
+	width: 10px;
 	/* The whole column is the hover surface: hovering blooms the fisheye "fan" and lets it follow
 	 * the cursor (see the rail's pointer handlers). */
 	pointer-events: auto;
@@ -396,12 +392,12 @@
 .prompt-timeline-ruler-mark {
 	position: absolute;
 	right: 0;
-	width: 22px;
+	width: 24px;
 	height: 24px;
 	display: flex;
 	align-items: center;
 	justify-content: flex-end;
-	padding-right: 4px;
+	padding-right: 2px;
 	border: none;
 	background: transparent;
 	cursor: pointer;
@@ -425,9 +421,9 @@
 .prompt-timeline-ruler-bar {
 	display: flex;
 	overflow: hidden;
-	width: 12px;
-	height: 3px;
-	border-radius: 2px;
+	width: 6px;
+	height: 2px;
+	border-radius: 1px;
 	background-color: var(--vscode-scrollbarSlider-background);
 	/* `transform` is animated for the fisheye "fan" magnification; keep origin at the transcript
 	 * edge so the bar grows leftward, never across the scrollbar. */
@@ -469,8 +465,8 @@
 .prompt-timeline-ruler-mark:hover .prompt-timeline-ruler-bar,
 .prompt-timeline-ruler-mark.active .prompt-timeline-ruler-bar,
 .prompt-timeline-rail .prompt-timeline-ruler-mark:focus-visible .prompt-timeline-ruler-bar {
-	width: 16px;
-	height: 4px;
+	width: 6px;
+	height: 3px;
 }
 
 /* Neutral (no-edit) marks brighten on hover; edited marks keep their green/red. */
@@ -764,8 +760,13 @@
 }
 
 @keyframes prompt-timeline-loading-dots {
-	from { clip-path: inset(0 100% 0 0); }
-	to { clip-path: inset(0); }
+	from {
+		clip-path: inset(0 100% 0 0);
+	}
+
+	to {
+		clip-path: inset(0);
+	}
 }
 
 .prompt-timeline-gutter-older:not(.disabled):hover {
