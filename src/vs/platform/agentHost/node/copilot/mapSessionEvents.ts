@@ -900,8 +900,6 @@ export async function mapSessionEvents(
 			}
 			case 'user.message': {
 				if (isSyntheticUserMessage(e)) {
-					// A steer Next Action Prediction applied starts its own turn, as the user's steering does, labeled
-					// as the assistant's (CLIENTS.md 4.4). Its turn id round-trips to the SDK boundary like any other.
 					if (isNextActionPredictionSteer(e) && e.id) {
 						flushParent();
 						fusionReplay.beginTurn(e.id);

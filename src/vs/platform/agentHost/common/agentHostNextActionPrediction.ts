@@ -5,11 +5,6 @@
 
 import { vArray, vBoolean, vEnum, vNumber, vObj, vOptionalProp, vString, type ValidatorType } from '../../../base/common/validation.js';
 
-// Next Action Prediction between VS Code's agent host and its workbench windows (VS Code's extension protocol). The
-// runtime decides the suggestions; the host relays its snapshots with the runtime's request ids mapped to the host's
-// AHP ids, and forwards what the windows report. Shapes follow the Copilot SDK's `NextActionSuggestion` and
-// `session.nextActionPrediction.*` requests, which this module mirrors so the workbench needn't import the SDK.
-
 const answerFieldValidator = vObj({
 	field: vOptionalProp(vString()),
 	selectedOptions: vOptionalProp(vArray(vString())),
@@ -24,7 +19,6 @@ const suggestionValidator = vObj({
 	text: vString(),
 	answers: vOptionalProp(vObj({
 		request: answerRequestValidator,
-		/** The host's AHP input request id. */
 		requestId: vString(),
 		fields: vArray(answerFieldValidator),
 		/** The request's question ids, in the order its question carousel shows them, when the host knows them. */
@@ -47,7 +41,6 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	suggestions: vArray(suggestionValidator),
 	/** The host accepts client drafts and outside-session data. Suggestions can be offered independently. */
 	served: vBoolean(),
-	/** The client that notifies of a new steer, where several show the chat: the one that last had focus with it. */
 	notifier: vOptionalProp(vString()),
 	/**
 	 * Orders the host's publishes: a window takes a snapshot of the same `(epoch, revision)` with a higher `seq`, a
@@ -56,7 +49,6 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	seq: vOptionalProp(vNumber()),
 });
 
-/** One chat's suggestions as the runtime last published them, with the host's ids. */
 export type IAgentHostNextActionPredictionSnapshot = ValidatorType<typeof agentHostNextActionPredictionSnapshotValidator>;
 
 const reasonValidator = vEnum('escape', 'wrong', 'not_now', 'already_handled', 'too_pushy');
@@ -70,7 +62,6 @@ export const agentHostNextActionPredictionReportValidator = vObj({
 	suggestionId: vString(),
 	/** `applied` only with `requestId`: the host reports a message's own once the runtime recorded it. */
 	action: vEnum('shown', 'accepted', 'dismissed', 'applied'),
-	/** For `applied`: the host's AHP input request id, which the host maps to the runtime's. */
 	requestId: vOptionalProp(vString()),
 	reason: vOptionalProp(reasonValidator),
 });
@@ -82,25 +73,20 @@ export const agentHostNextActionPredictionPresenceValidator = vObj({
 	clientFocused: vBoolean(),
 	sessionVisible: vBoolean(),
 	inputFocused: vBoolean(),
-	/** The answer box that has focus, by the host's AHP input request id and the index of its question. */
 	focusedAnswer: vOptionalProp(vObj({ requestId: vString(), question: vNumber() })),
-	/** This client explicitly permits its drafts and outside sessions to be shared for this chat. */
 	shareClientData: vOptionalProp(vBoolean()),
 	/** The window's unsent composer text, sent when it (re)connects: the host dropped its input when it disconnected. */
 	draft: vOptionalProp(vString()),
 });
 
-/** Where one window shows a chat: the host picks the window that notifies from it, and reads its inputs' focus. */
 export type IAgentHostNextActionPredictionPresence = ValidatorType<typeof agentHostNextActionPredictionPresenceValidator>;
 
-/** A turn of a session the runtime doesn't run: when the user sent it, what they sent, and the agent's final reply. */
 export interface IAgentHostNextActionReportedTurn {
 	readonly at: number;
 	readonly userMessage: string;
 	assistantResponse?: string;
 }
 
-/** A session the runtime doesn't run, as `reportSessions` takes it: its first turn and its latest ones, oldest first. */
 export interface IAgentHostNextActionReportedSession {
 	readonly id: string;
 	readonly title: string;
@@ -117,7 +103,6 @@ export const agentHostNextActionPredictionReportParamsValidator = vObj({ chat: v
 export const agentHostNextActionPredictionPresenceParamsValidator = vObj({ presence: vArray(agentHostNextActionPredictionPresenceValidator) });
 export const agentHostNextActionPredictionListParamsValidator = vObj({});
 
-/** An input box's unsent text, as a window's AHP actions carry it to the host. */
 export type AgentHostNextActionPredictionInput =
 	| { readonly kind: 'composer'; readonly text: string }
 	| { readonly kind: 'answer'; readonly requestId: string; readonly questionId: string; readonly text: string };

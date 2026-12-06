@@ -12,7 +12,6 @@ import { ActionType, isChatAction } from '../../../common/state/sessionActions.j
 import { ChatInputAnswerState, ChatInputAnswerValueKind, isAhpChatChannel, PendingMessageKind, type ChatInputAnswer } from '../../../common/state/sessionState.js';
 import { IAgentHostProviderService } from '../../agentHostProviderService.js';
 
-/** A queued message whose take was reported, until it leaves the queue or its chat is evicted. */
 const QueuedTake = createChatMementoKey<boolean, [messageId: string]>('nextActionPrediction.queuedTake', () => false);
 
 /** The words typed into an answer box; a pick is a selection, not text. */
@@ -37,11 +36,6 @@ export function answerText(answer: ChatInputAnswer | undefined): string {
 	}
 }
 
-/**
- * Routes a client's Next Action Prediction signals that travel as AHP actions to the chat's provider (CLIENTS.md
- * section 6.7): its composer draft (`chat/draftChanged`) and answer-box drafts (`chat/inputAnswerChanged`) as unsent input,
- * keyed by the client, and the take of a message it queues.
- */
 export class NextActionPredictionContribution extends Disposable implements IAgentHostChatContribution {
 
 	static readonly id = 'nextActionPrediction';

@@ -1573,10 +1573,6 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 	}
 
 	/** Sets output verbosity after session creation. */
-	/**
-	 * Every session a user sees here asks for Next Action Prediction right after it opens: the option's presence says VS
-	 * Code renders it (CLIENTS.md 3.1). Resolves what the runtime took, or undefined, so the session asks again.
-	 */
 	private async _askForNextActionPrediction(session: CopilotSessionWrapper['session'], sessionId: string): Promise<NextActionPredictionOptions | undefined> {
 		const rpc = nextActionPredictionRpc(session);
 		if (!rpc) {

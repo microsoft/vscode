@@ -30,25 +30,15 @@ import { IChatWidgetService } from '../../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { agentHostNextActionPredictionRegistry, nextActionChatKey, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
-// The workbench half of Next Action Prediction from the Copilot runtime (CLIENTS.md 6.6, 6.7): the agent host relays
-// the runtime's snapshot of each chat it serves, and this feeder renders it through the chat's suggestion services
-// (ghost text, question and plan-review suggestions, the steer row, the session mark and the notification), then
-// reports what the user did with it back to the runtime.
-
-/** The owner of the runtime's suggestions and drafts in the nap-seams services. */
 export const NAP_OWNER = 'runtime.nextActionPrediction';
 
 const PRESENCE_DEBOUNCE_MS = 50;
 /** The steer this client last notified of, by chat session, kept across reloads and resumes so it never notifies of one twice. */
 const NOTIFIED_STEERS_KEY = 'chat.nextActionPrediction.notifiedSteers';
-/** How long a submission's suggestion waits for the message the session handler builds from it. */
 const SUBMISSION_ATTRIBUTION_MS = 10_000;
 
 const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
 
-// ---- snapshot → nap-seams shapes ------------------------------------------------------------
-
-/** A plain reply for the composer or an answer for its specific question or plan review. */
 export function toInputSuggestion(s: IAgentHostNextActionSuggestion): IChatInputSuggestion {
 	if (!s.answers) {
 		return { id: s.id, text: s.text };
@@ -83,9 +73,6 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 	};
 }
 
-// ---- nap-seams outcomes → reports (CLIENTS.md 6.6) -------------------------------------------
-
-/** A take is reported with its send and an answer with the answer, so only shown and rejected map here. */
 export function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id' | 'state'>): IAgentHostNextActionPredictionReport | undefined {
 	switch (e.state) {
 		case 'shown':
@@ -97,15 +84,10 @@ export function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id'
 	}
 }
 
-/** N3, the steer: a state change of its draft row. Taking it into the input to edit is its take. */
 export function reportForDraftState(draft: Pick<IChatDraftRequest, 'id'>, state: 'shown' | 'hidden' | 'editing'): IAgentHostNextActionPredictionReport | undefined {
 	return state === 'hidden' ? undefined : { suggestionId: draft.id, action: state === 'editing' ? 'accepted' : 'shown' };
 }
 
-/**
- * N3, the steer: how its draft ended. A sent one is attributed by its send; an expired one the runtime ended, except one
- * the user took and cleared, which they dismissed.
- */
 export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 'draft' | 'outcome' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
 	if (resolution.outcome === 'expired' && resolution.reason === 'cleared') {
 		return { suggestionId: resolution.draft.id, action: 'dismissed' };
@@ -122,13 +104,9 @@ export function presenceFor(chat: string, active: IActiveChatSession | undefined
 	return { chat, clientFocused: active.windowFocused, sessionVisible: true, inputFocused: active.inputFocused };
 }
 
-// ---- the feeder ---------------------------------------------------------------------------------
-
-/** Keeps the newer of two snapshots (CLIENTS.md 3.2), and whether the host last said the chat is served. */
 class ChatEntry {
 	epoch = -1;
 	revision = -1;
-	/** The host's publish counter: orders the host's republishes of one `(epoch, revision)` and its changes of `served`. */
 	seq = -1;
 	suggestions: readonly IAgentHostNextActionSuggestion[] = [];
 	served = false;
@@ -155,7 +133,6 @@ class ChatEntry {
 		return localId.startsWith(`${this.key}:`) ? localId.slice(this.key.length + 1) : undefined;
 	}
 
-	/** True when what to render changed. */
 	accept(snapshot: IAgentHostNextActionPredictionSnapshot): boolean {
 		const seq = snapshot.seq ?? -1;
 		const later = snapshot.seq === undefined || seq > this.seq;
@@ -288,7 +265,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			this._updateMark(resolution.draft.session);
 		}));
 		this._register(this._observer.onDidChangeActiveSessions(() => this._presenceScheduler.schedule()));
-		// An answer box's focus is its input's (CLIENTS.md 3.10).
 		const answerFocus = this._register(new DisposableMap<ICodeEditor>());
 		const watchAnswerFocus = (editor: ICodeEditor) => answerFocus.set(editor, Event.any(editor.onDidFocusEditorText, editor.onDidBlurEditorText)(() => {
 			if (editor.getModel()?.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME) {
@@ -412,11 +388,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 	}
 
-	/**
-	 * Reads every chat the host serves, rather than waiting for its push on connect, which can come before this
-	 * window listens: a session served while nothing is on offer must read as served (CLIENTS.md 6.10). Chats it no
-	 * longer serves are forgotten.
-	 */
 	private async _list(connection: IAgentConnection): Promise<void> {
 		if (!this._supports(connection)) {
 			return;
@@ -443,7 +414,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 	}
 
-	/** The host doesn't serve the chat (any more): nothing on offer here, and not served. */
 	private _forget(chat: string, connection: IAgentConnection): void {
 		const key = nextActionChatKey(connection, chat);
 		const entry = this._entries.get(key);
@@ -466,7 +436,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return binding ? this._entries.get(nextActionChatKey(binding.connection, binding.chat)) : undefined;
 	}
 
-	/** The chat-session resource that shows a chat: the one a handler bound, else the session's own. */
 	private _resourceFor(entry: ChatEntry): URI | undefined {
 		const bound = agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat);
 		if (bound) {
@@ -496,7 +465,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const resource = this._resourceFor(entry);
 		this._updateServed(entry, resource);
 		if (resource && source === 'push' && (entry.epoch !== epoch || entry.revision !== revision) && !entry.steer) {
-			// The runtime's snapshot no longer offers a steer, so the one notified of never comes back.
 			this._setNotifiedSteer(resource, undefined);
 		}
 		// Opening a chat can make an unchanged, previously unbound suggestion visible.
@@ -515,7 +483,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return !entry.notifier || entry.notifier === entry.connection.clientId;
 	}
 
-	/** Renders what the chat has on offer. */
 	private _render(entry: ChatEntry, resource: URI): void {
 		const bound = this._aiFeaturesEnabled() && !!agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat);
 		const reply = bound ? entry.reply : undefined;
@@ -542,7 +509,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			entry.takenReply = undefined;
 		}
 
-		// N3, the steer.
 		if (steer && steer.id !== entry.steerId) {
 			this._drafts.setDraft({ ...toDraft(steer, resource), id: entry.localId(steer.id) });
 			entry.steerId = steer.id;
@@ -586,7 +552,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._storage.store(NOTIFIED_STEERS_KEY, JSON.stringify(notified), StorageScope.APPLICATION, StorageTarget.MACHINE);
 	}
 
-	/** The session's mark while a steer waits here, not taken to edit (CLIENTS.md 3.7): the steer's text. */
 	private _updateMark(resource: URI): void {
 		const entry = this._entryForResource(resource);
 		const steer = entry?.steer;
@@ -625,7 +590,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 	}
 
-	/** Once per action per suggestion id, unless `repeatable`. */
 	private _report(entry: ChatEntry, report: IAgentHostNextActionPredictionReport, repeatable = false): void {
 		if (!this._aiFeaturesEnabled() || !entry.connection.nextActionPrediction) {
 			return;
@@ -641,12 +605,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			.catch(error => this._logService.trace(`[NAP] report ${report.action} dropped`, error));
 	}
 
-	/**
-	 * The take of the suggestion a message the window is sending came from (CLIENTS.md 3.9), which the host reports right
-	 * before it sends the message; the runtime decides whether the message counts as its. A send the chat service accepted
-	 * before the message was built carries its submission; a queued or steering message is built first, from the reply
-	 * taken into the input.
-	 */
 	attributionFor(resource: URI, text: string, _kind: AgentHostNextActionPredictionSendKind): INextActionSuggestionTake | undefined {
 		if (!this._aiFeaturesEnabled()) {
 			return undefined;
@@ -669,8 +627,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		return undefined;
 	}
-
-	// ---- presence (CLIENTS.md 3.11, 6.7) ----
 
 	private _sendPresence(forceConnection?: IAgentConnection): void {
 		const byConnection = new Map<IAgentConnection, IAgentHostNextActionPredictionPresence[]>();
@@ -714,14 +670,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 	}
 
-	/** The session's answer box that has focus here, by its request and the index of its question. */
 	private _focusedAnswer(resource: URI): IAgentHostNextActionPredictionPresence['focusedAnswer'] {
 		const uri = this._codeEditors.getFocusedCodeEditor()?.getModel()?.uri;
 		const question = uri && isEqual(getChatQuestionAnswerSessionResource(uri), resource) ? getChatQuestionAnswerQuestion(uri) : undefined;
 		return question?.requestId !== undefined ? { requestId: question.requestId, question: question.index } : undefined;
 	}
 
-	/** The window's unsent composer text for a session. */
 	private _draftOf(resource: URI): string | undefined {
 		const widget = this._widgets.getAllWidgets().find(w => w.viewModel && isEqual(w.viewModel.sessionResource, resource));
 		return widget?.inputEditor.getModel()?.getValue() || undefined;

@@ -1296,7 +1296,6 @@ export interface ISessionItemTemplate {
 	readonly titleToolbar: MenuWorkbenchToolBar | undefined;
 	readonly renderedSession: ISettableObservable<ISession | undefined>;
 	readonly pendingVoiceIndicator: HTMLElement;
-	/** Next Action Prediction's call to the session, e.g. a steer to review. */
 	readonly attentionIndicator: HTMLElement;
 	readonly comparisonAttemptStatus: HTMLElement;
 	readonly comparisonAttemptStatusLabel: HTMLElement;
@@ -1681,7 +1680,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.pendingVoiceIndicator.classList.toggle('visible', this._voicePlaybackService.hasPendingResponse(pendingVoiceResource));
 		}));
 
-		// Next Action Prediction calling the user to the session (e.g. a steer to review), until it clears it.
 		const attentionSignal = attentionChanged(this, () => sessionAttentionResources(element, this.rowConfig));
 		template.elementDisposables.add(autorun(reader => {
 			attentionSignal.read(reader);

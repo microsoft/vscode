@@ -435,7 +435,6 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private readonly _initializeResult = observableValue<IAgentHostExtensionInitializeResult | undefined>('agentHostInitializeResult', undefined);
 	private readonly _gitHubEnvironment = observableValueOpts<IAgentHostGitHubEnvironmentStatus | undefined>({ owner: this, debugName: 'agentHostGitHubEnvironment', equalsFn: structuralEquals }, undefined);
 	private readonly _onDidChangeNextActionPrediction = this._register(new Emitter<IAgentHostNextActionPredictionSnapshot>());
-	/** Next Action Prediction over this connection (CLIENTS.md 6.5 B); the host serves it under `vscode.nextActionPrediction`. */
 	readonly nextActionPrediction: IAgentConnectionNextActionPrediction = {
 		onDidChange: this._onDidChangeNextActionPrediction.event,
 		get: async chat => {

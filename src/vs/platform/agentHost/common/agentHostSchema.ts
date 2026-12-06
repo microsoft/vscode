@@ -571,15 +571,6 @@ export const AgentHostAutoReplyEnabledConfigKey = 'autoReplyEnabled';
 
 export const AgentHostAutoReplyAnswer = 'The user is not available to answer your question. Choose a pragmatic option best aligned with the context of the request.';
 
-/**
- * Root config keys forwarded from the renderer's `chat.nextActionPrediction.*` settings, one per Next Action Prediction
- * option. A Copilot session asks the runtime for Next Action Prediction with them (`options.update` of `execution.nextActionPrediction`):
- * the suggestions a client shows, the user's consent to Work IQ, and in autopilot the harness answering the agent's
- * questions and applying its steers.
- *
- * The keys hold what the user set ({@link IAgentHostConfiguredValue}). Enablement defaults to false even before a
- * client has mirrored its setting; the remaining options follow the runtime's defaults when unset.
- */
 export const AgentHostNextActionPredictionEnabledConfigKey = 'nextActionPredictionEnabled';
 export const AgentHostNextActionPredictionEnabledDefault = false;
 export const AgentHostNextActionPredictionWorkIqConfigKey = 'nextActionPredictionWorkIq';
@@ -593,7 +584,6 @@ export interface IAgentHostConfiguredValue<T> {
 	readonly value?: T;
 }
 
-/** The root config property of a setting mirrored with `configuredOnly`, whose `value` follows `value`. */
 function configuredValueProperty<T>(title: string, description: string, value: Omit<SessionConfigPropertySchema, 'title'>): ISchemaProperty<IAgentHostConfiguredValue<T>> {
 	return schemaProperty<IAgentHostConfiguredValue<T>>({ type: 'object', title, description, properties: { value: { ...value, title } } });
 }

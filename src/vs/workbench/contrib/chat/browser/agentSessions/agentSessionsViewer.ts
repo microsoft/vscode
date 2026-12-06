@@ -79,7 +79,6 @@ interface IAgentSessionItemTemplate {
 	readonly title: IconLabel;
 	readonly pinnedIndicator: HTMLElement;
 	readonly pendingVoiceIndicator: HTMLElement;
-	/** Next Action Prediction's call to the session, e.g. a steer to review. */
 	readonly attentionIndicator: HTMLElement;
 	readonly statusContainer: HTMLElement;
 	readonly statusTime: HTMLElement;
@@ -431,7 +430,6 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 			updatePendingVoice();
 		}));
 
-		// Next Action Prediction calling the user to the session (e.g. a steer to review), until it clears it.
 		const attentionResources = agentSessionAttentionResources(session.element);
 		const renderAttention = () => {
 			const attention = chatSessionAttentionRegistry.get(...attentionResources);

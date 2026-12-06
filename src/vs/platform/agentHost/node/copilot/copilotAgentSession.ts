@@ -809,7 +809,6 @@ async function isPathWithinDirectory(filePath: string, directory: URI, resolveRe
  */
 export interface ICopilotAgentSessionOptions {
 	readonly onSessionEvent?: (event: SessionEvent) => void;
-	/** The provider's Next Action Prediction, which routes its clients' calls to this session's bridge. */
 	readonly nextActionPrediction?: CopilotNextActionPredictionHub;
 	/** The chat's owner, read at each use: it can change while this runtime lives. */
 	readonly owner: IAgentChatOwnerRef;
@@ -2234,9 +2233,7 @@ export class CopilotAgentSession extends Disposable {
 	private _retiring = false;
 	private readonly _wrapperDisposables = this._register(new DisposableStore());
 	private readonly _nextActionPredictionHub: CopilotNextActionPredictionHub | undefined;
-	/** The SDK session's Next Action Prediction (CLIENTS.md 6.3). */
 	private _nextActionPrediction: CopilotNextActionPredictionBridge | undefined;
-	/** The settings this host last applied to the live SDK session, so only the user's changes are written. */
 	private _nextActionPredictionApplied: NextActionPredictionOptions | undefined;
 	private _nextActionPredictionSync: Promise<void> = Promise.resolve();
 	/** What the runtime published while the SDK session launched, before its bridge listened: a resume's restored offers. */
@@ -8719,13 +8716,10 @@ export class CopilotAgentSession extends Disposable {
 		return this._configurationService.getRootValue(platformRootSchema, AgentHostAutoReplyEnabledConfigKey) === true;
 	}
 
-	// ---- Next Action Prediction ---------------------------------------------
-
 	private _nextActionPredictionOptionsNow(): NextActionPredictionOptions {
 		return nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
 	}
 
-	/** Starts the launched SDK session's bridge, with what its launch asked of Next Action Prediction (CLIENTS.md 6.3). */
 	private _attachNextActionPrediction(wrapper: CopilotSessionWrapper): void {
 		const launched = this._launchedNextActionPredictionChange;
 		this._launchedNextActionPredictionChange = undefined;
@@ -8760,11 +8754,6 @@ export class CopilotAgentSession extends Disposable {
 		void this._syncNextActionPredictionOptions();
 	}
 
-	/**
-	 * A steer Next Action Prediction applied starts its own turn, as the user's steering does: the running turn completes,
-	 * and the agent's work after the steer belongs to the steer's turn, whose message clients label as the assistant's
-	 * (CLIENTS.md 4.4). History restores it the same way, from the steer's `user.message`.
-	 */
 	private _beginAppliedSteerTurn(e: SessionEventPayload<'user.message'>): void {
 		this._beginSteeringTurn({ pendingMessage: { id: '', message: appliedSteerMessage(e.data.content) }, sender: undefined }, e);
 		const turn = this._currentTurn.value;
@@ -8784,12 +8773,10 @@ export class CopilotAgentSession extends Disposable {
 		turn.completeEventId(e.id);
 	}
 
-	/** Links an input request the host minted an id for to the runtime's. */
 	private _linkInputRequest(runtimeRequestId: string | undefined, ahpRequestId: string, request: IAgentHostNextActionSuggestionAnswerRequest, questionIds: readonly string[]): void {
 		this._nextActionPrediction?.linkRequest(runtimeRequestId, ahpRequestId, request, questionIds);
 	}
 
-	/** An input request was answered or ended: the text typed in its answer boxes goes. */
 	private _settleInputRequest(runtimeRequestId: string | undefined): void {
 		this._nextActionPrediction?.settleRequest(runtimeRequestId);
 	}

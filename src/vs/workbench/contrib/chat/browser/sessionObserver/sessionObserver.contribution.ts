@@ -16,7 +16,6 @@ import { IChatWidget, IChatWidgetService } from '../chat.js';
 import '../agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionEnabledDefault, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../../../../platform/agentHost/common/agentHostSchema.js';
 
-
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'chat',
 	properties: {
@@ -66,7 +65,6 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 
 registerSingleton(IChatSessionAttentionService, ChatSessionAttentionService, InstantiationType.Delayed);
 
-/** Keeps each chat widget's `chatSessionHasDraftRequest` key current, for the draft keyboard actions. */
 class ChatDraftRequestContextContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.chatDraftRequestContext';
 

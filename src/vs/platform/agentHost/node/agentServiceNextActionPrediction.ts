@@ -39,10 +39,6 @@ export function reportedTurns(turns: readonly Turn[]): IAgentHostNextActionRepor
 	return result.length > LATEST_TURNS + 1 ? [result[0], ...result.slice(-LATEST_TURNS)] : result;
 }
 
-/**
- * Routes Next Action Prediction between the host's clients and its providers by chat, and adds each chat's owning
- * session to the providers' snapshots. Presence and disconnects go to every provider that serves it.
- */
 export class AgentServiceNextActionPrediction extends Disposable implements IAgentServiceNextActionPrediction {
 	private readonly _onDidChange = this._register(new Emitter<IAgentHostNextActionPredictionSnapshot>());
 	readonly onDidChange = this._onDidChange.event;

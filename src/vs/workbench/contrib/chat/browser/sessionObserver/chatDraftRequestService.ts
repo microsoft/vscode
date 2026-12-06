@@ -15,11 +15,6 @@ interface IDraftDispatch {
 	abandoned?: IChatDraftResolution;
 }
 
-/**
- * Drafts (Next Action Prediction): a third pending kind beside Steering and Queued.
- * Drafts live here, per session, outside the model's pending queue: they are never drained,
- * never sent to an agent host's server-side queue, and not persisted across reloads.
- */
 export class ChatDraftRequestService extends Disposable implements IChatDraftRequestService {
 	declare readonly _serviceBrand: undefined;
 

@@ -185,7 +185,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 	private _isSkipped = false;
 
-	/** Pushed answer suggestions (Next Action Prediction), when the service exists. */
 	private readonly _answerClaim = this._register(new MutableDisposable<IChatInputAnswerSurface>());
 	/** Questions the user has answered themselves: a suggestion selects options only in the others. */
 	private readonly _touched = new Set<string>();
@@ -1437,15 +1436,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 	}
 
-	/** The suggestion's answer to this question of the carousel. */
 	private suggestionFor(question: IChatQuestion): IChatInputSuggestionQuestionAnswer | undefined {
 		return suggestedAnswerForQuestion(this._answerClaim.value?.answer, this.carousel.questions.indexOf(question), this.carousel.questions.length);
 	}
 
-	/**
-	 * The suggestion's own words for this question, until the user answers it: shown as ghost text in its answer box (a
-	 * choice question's custom answer box), and what submitting as is sends there, as a suggested pick is.
-	 */
 	private suggestedOwnWords(question: IChatQuestion): string | undefined {
 		if (this._touched.has(question.id) || question.password || (question.type !== 'text' && question.allowFreeformInput === false)) {
 			return undefined;
@@ -1458,12 +1452,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return words !== undefined && words === this.suggestedOwnWords(question) ? undefined : words;
 	}
 
-	/** Whether the suggestion picks this option of the question (by its label, or its title before " - "). */
 	private isSuggestedOption(question: IChatQuestion, label: string): boolean {
 		return !!this.suggestionFor(question)?.selectedOptions?.some(o => o === label || label.startsWith(`${o} - `));
 	}
 
-	/** Marks an option the suggestion picked: a sparkle and an outline. Until the user answers the question, it is also selected. */
 	private markSuggestedOption(listItem: HTMLElement, label: string, question: IChatQuestion): void {
 		if (this.isSuggestedOption(question, label)) {
 			listItem.classList.add('chat-question-list-item-suggested');
@@ -1478,7 +1470,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 	}
 
-	/** Reports the submitted answer, so a suggestion it matches counts as accepted. */
 	private reportAnswer(answers: ReadonlyMap<string, IChatQuestionAnswerValue>): void {
 		if (!this._answerClaim.value) {
 			return;

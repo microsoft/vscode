@@ -546,7 +546,6 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 	private draftRequests?: IChatDraftRequestService;
 
-	/** Suggested drafts for this session (Next Action Prediction): shown in the pending list, reported as shown while visible. */
 	private bindDraftRequests(viewModel: ChatViewModel, session: URI): void {
 		let drafts: IChatDraftRequestService | undefined;
 		try {

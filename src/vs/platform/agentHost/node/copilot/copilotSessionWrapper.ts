@@ -82,7 +82,6 @@ export class CopilotSessionWrapper extends Disposable {
 	private readonly _instanceId = generateUuid();
 	private readonly _lifetime = new StopWatch();
 	private _beforeDisconnect: (() => Promise<void>) | undefined;
-	/** What the launch's `options.update` asked of Next Action Prediction; undefined when the runtime didn't take it. */
 	launchNextActionPrediction: NextActionPredictionOptions | undefined;
 
 	constructor(
@@ -550,7 +549,6 @@ export class CopilotSessionWrapper extends Disposable {
 	}
 
 	private _onNextActionPredictionChanged: Event<NextActionPredictionChangedData> | undefined;
-	/** The runtime's Next Action Prediction snapshots (ephemeral, never replayed). */
 	get onNextActionPredictionChanged(): Event<NextActionPredictionChangedData> {
 		// Published SDKs don't type the event (see copilotNextActionPredictionContract.ts); their sessions never fire it.
 		return this._onNextActionPredictionChanged ??= Event.map(this._sdkEvent(NextActionPredictionChangedEventType as SessionEventType), e => nextActionPredictionChangedData(e)!);

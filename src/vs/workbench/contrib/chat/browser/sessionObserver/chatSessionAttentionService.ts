@@ -17,11 +17,6 @@ import { ChatConfiguration, ChatNotificationMode } from '../../common/constants.
 import { IChatSessionAttentionService, IChatSessionNotification } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService } from '../chat.js';
 
-/**
- * OS notifications that call the user to a session (Next Action Prediction), through
- * the path a session that needs input takes (`ChatWindowNotifier`): window attention, then a toast
- * that opens the session. Gated by `chat.notifyWindowOnConfirmation`.
- */
 export class ChatSessionAttentionService extends Disposable implements IChatSessionAttentionService {
 	declare readonly _serviceBrand: undefined;
 

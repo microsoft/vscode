@@ -29,9 +29,6 @@ export interface IChatSessionObserverService {
 	readonly onDidChangeActiveSessions: Event<readonly IActiveChatSession[]>;
 }
 
-// ---- N2: input suggestions -------------------------------------------------------------------
-
-/** A suggested answer to one question of a carousel: the options to pick and any words of the user's own. */
 export interface IChatInputSuggestionQuestionAnswer {
 	readonly selectedOptions?: readonly string[];
 	readonly freeform?: string;
@@ -74,9 +71,7 @@ export interface IChatInputSuggestionEvent {
 	readonly state: ChatInputSuggestionState;
 	/** For a take: how many of the suggestion's first characters the input holds from it, a prefix typed before included. */
 	readonly acceptedChars?: number;
-	/** For an answer: the options the user picked when it was accepted. */
 	readonly selectedOptions?: readonly string[];
-	/** For an answer: the index of the carousel's question (page) acted on, when one was. */
 	readonly questionIndex?: number;
 	readonly host: ActiveChatSessionHost;
 	readonly reason?: string;
@@ -92,7 +87,6 @@ export interface IChatRequestSubmission {
 	readonly fromDraft?: { readonly id: string; readonly owner: string };
 }
 
-/** A pending request's view of the session's suggestion. A disposed surface can no longer act on it. */
 export interface IChatInputAnswerSurface extends IDisposable {
 	readonly answer: IChatInputSuggestion['answer'];
 	readonly onDidChangeAnswer: Event<void>;
@@ -104,29 +98,20 @@ export const IChatInputSuggestionService = createDecorator<IChatInputSuggestionS
 
 export interface IChatInputSuggestionService {
 	readonly _serviceBrand: undefined;
-	/** One suggestion per session; the latest owner to set one wins. Ghost text shows only over input it continues. */
 	setSuggestion(owner: string, session: URI, suggestion: IChatInputSuggestion | undefined): void;
 	getSuggestion(session: URI): (IChatInputSuggestion & { readonly owner: string }) | undefined;
 	readonly onDidChangeSuggestions: Event<URI>;
 	readonly onDidChangeSuggestionState: Event<IChatInputSuggestionEvent>;
 	readonly onDidSubmitRequest: Event<IChatRequestSubmission>;
 	reportState(session: URI, id: string, state: ChatInputSuggestionState, host: ActiveChatSessionHost, details?: { acceptedChars?: number; reason?: string }): void;
-	/** Binds an answer surface to its input request (not a turn, tool invocation, or individual question). */
 	claimAnswerSurface(session: URI, kind: 'answer' | 'planDecision', requestId: string | undefined): IChatInputAnswerSurface;
 }
 
-// ---- N6: calling the user to a session -------------------------------------------------------
-
-/** A mark on a session's row in the sessions lists, e.g. for a draft waiting to be reviewed. */
 export interface IChatSessionAttention {
 	readonly icon: ThemeIcon;
 	readonly tooltip: string;
 }
 
-/**
- * The marks set on sessions, per owner. A registry rather than a
- * service so the sessions lists' renderers read it without another dependency.
- */
 class ChatSessionAttentionRegistry {
 	private readonly bySession = new ResourceMap<Map<string, IChatSessionAttention>>();
 	private readonly _onDidChange = new Emitter<URI>();
@@ -151,7 +136,6 @@ class ChatSessionAttentionRegistry {
 		this._onDidChange.fire(session);
 	}
 
-	/** The newest mark on any of the given resources (a session and its chats). */
 	get(...resources: (URI | undefined)[]): IChatSessionAttention | undefined {
 		for (const resource of resources) {
 			const owners = resource && this.bySession.get(resource);
@@ -173,19 +157,10 @@ export interface IChatSessionNotification {
 export const IChatSessionAttentionService = createDecorator<IChatSessionAttentionService>('chatSessionAttentionService');
 export interface IChatSessionAttentionService {
 	readonly _serviceBrand: undefined;
-	/**
-	 * Calls the user to a session from outside VS Code through the path a session that needs input
-	 * takes: window attention (taskbar flash, dock badge) and an OS toast that opens the session.
-	 * One toast per owner and session at a time: a newer one replaces it.
-	 */
 	notify(owner: string, session: URI, notification: IChatSessionNotification): Promise<void>;
-	/** Overrides how a notification opens its session in a window with its own session UI. */
 	registerSessionOpener(opener: (session: URI) => Promise<void>): IDisposable;
-	/** Withdraws an owner's toasts (the owner went away). */
 	clearOwner(owner: string): void;
 }
-
-// ---- N3: drafts ------------------------------------------------------------------------------
 
 export interface IChatDraftRequest {
 	readonly id: string;
@@ -194,7 +169,6 @@ export interface IChatDraftRequest {
 	readonly text: string;
 	readonly label: string;
 	readonly warning?: string;
-	/** Provider metadata for the request made from this draft. */
 	readonly requestMetadata?: Record<string, unknown>;
 	readonly createdAt: number;
 }
@@ -211,7 +185,6 @@ export const IChatDraftRequestService = createDecorator<IChatDraftRequestService
 
 export interface IChatDraftRequestService {
 	readonly _serviceBrand: undefined;
-	/** Adds the owner's draft for the session, replacing the owner's previous one there. */
 	setDraft(draft: IChatDraftRequest): void;
 	resolveDraft(id: string, outcome: ChatDraftOutcome, details?: { reason?: string }): void;
 	getDrafts(session: URI): readonly IChatDraftRequest[];
@@ -225,18 +198,12 @@ export interface IChatDraftRequestService {
 	reportDraftState(id: string, state: 'shown' | 'hidden', host: ActiveChatSessionHost): void;
 	takeForEditing(id: string, host: ActiveChatSessionHost, inputUri: URI): IChatDraftRequest | undefined;
 	releaseInput(inputUri: URI): void;
-	/** The draft the user moved into a session's input to edit, until it is sent or abandoned. */
 	editingDraft(session: URI, inputUri?: URI): IChatDraftRequest | undefined;
 }
 
-// ---- Next Action Prediction settings ----
-
 export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';
-/** Whether a new steer for a session out of view raises a notification. */
 export const NextActionPredictionNotificationsSettingId = 'chat.nextActionPrediction.notifications.enabled';
-/** In autopilot, whether NAP answers the agent's questions for the user, and applies its steers itself. */
 export const NextActionPredictionHarnessAnswerQuestionsSettingId = 'chat.nextActionPrediction.harness.answerQuestions';
 export const NextActionPredictionHarnessApplySteersSettingId = 'chat.nextActionPrediction.harness.applySteers';
 
-/** The user's consent to NAP reading their Work IQ mail, chats and meetings. */
 export const NextActionPredictionWorkIqSettingId = 'chat.nextActionPrediction.workiq.enabled';

@@ -1445,7 +1445,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private readonly _activeSessions = new ResourceMap<AgentHostChatSession>();
 	private readonly _chatURIsBySessionResource = new ResourceMap<string>();
-	/** Each session resource's Next Action Prediction binding, released with its chat. */
 	private readonly _nextActionPredictionBindings = this._register(new DisposableResourceMap());
 	/** Per-session subscription to chat model pending request changes. */
 	private readonly _pendingMessageSubscriptions = this._register(new DisposableResourceMap());
@@ -5806,11 +5805,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}));
 	}
 
-	/**
-	 * Publishes the text typed in a question's answer boxes as the request's answer drafts (`chat/inputAnswerChanged`),
-	 * which Next Action Prediction reads as unsent input (CLIENTS.md 3.10): only this request's boxes, while it is open
-	 * and the runtime serves the session.
-	 */
 	private _syncAnswerBoxDrafts(part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): void {
 		const inputReq = part$.get().request;
 		const questions = inputReq.questions ?? [];

@@ -1394,7 +1394,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 */
 	private readonly _onMcpNotification = this._register(new Emitter<IMcpNotification>());
 	readonly onMcpNotification = this._onMcpNotification.event;
-	/** Next Action Prediction from the runtime, for every chat whose SDK session it serves. */
 	readonly nextActionPrediction = this._register(new CopilotNextActionPredictionHub());
 	private readonly _mcpServerLogSubscriptions = this._register(new DisposableMap<symbol, DisposableStore>());
 	private readonly _models = observableValue<readonly IAgentModelInfo[]>(this, []);

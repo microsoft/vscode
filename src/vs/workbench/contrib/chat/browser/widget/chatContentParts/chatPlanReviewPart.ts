@@ -94,7 +94,6 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 	private readonly _planReviewRegistration = this._register(new MutableDisposable());
 	private readonly _commentRowDisposables = this._register(new DisposableStore());
 
-	/** Pushed answer suggestions (Next Action Prediction), when the service exists. */
 	private readonly _answerClaim = this._register(new MutableDisposable<IChatInputAnswerSurface>());
 
 	constructor(
@@ -463,7 +462,6 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		}
 	}
 
-	/** The suggested decision for this session, while the review takes answers. */
 	private get suggestedAnswer() {
 		return this._answerClaim.value?.answer;
 	}
@@ -476,7 +474,6 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		return !!this.suggestedAnswer?.selectedOptions?.some(o => [label, decision].some(l => l?.toLowerCase() === o.toLowerCase()));
 	}
 
-	/** Suggested feedback shows as the box's placeholder; Tab takes it in. */
 	private updateFeedbackPlaceholder(): void {
 		const textarea = this._feedbackTextarea;
 		if (!textarea) {
@@ -492,7 +489,6 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		}
 	}
 
-	/** Reports the decision, so a suggestion it matches counts as accepted. */
 	private reportDecision(selected: string[], text: string | undefined, suggested = false): void {
 		if (suggested) {
 			this._answerClaim.value?.reportInteraction('accepted');
@@ -734,7 +730,6 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		return runs.find(a => a.id === InteractivePlanActionId) ?? runs[0] ?? selected;
 	}
 
-	/** A sparkle on the suggested decision; it is never chosen for the user. */
 	private markSuggestedButton(button: IButton, label: string, decision: 'Approve' | 'Request changes'): void {
 		if (!this.isSuggestedAction(label, decision)) {
 			return;

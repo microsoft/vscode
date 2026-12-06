@@ -2079,7 +2079,6 @@ export interface IRemotePendingRequest {
 }
 
 export interface IChatSendRequestOptions {
-	/** Local identity of the suggested draft that produced this submission. */
 	suggestedDraftId?: string;
 	/**
 	 * Invoked after a silent slash command has completed successfully. This is
@@ -2192,9 +2191,7 @@ export interface IChatRequestAcceptedEvent {
 	readonly modeInfo?: IChatRequestModeInfo;
 	/** Actor that produced an Agent Host message, e.g. an agent delegating to another session. Absent for direct sends. */
 	readonly agentHostMessageOrigin?: MessageOrigin;
-	/** The submitted text, as the user sent it. */
 	readonly text?: string;
-	/** Set when the submission was queued or sent as a steering message rather than sent at once. */
 	readonly queue?: ChatRequestQueueKind;
 }
 

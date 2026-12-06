@@ -1083,28 +1083,21 @@ export interface IAgentServiceCreateSessionConfig extends IAgentCreateSessionCon
 	readonly legacyChatUris: boolean | undefined;
 }
 
-/** Next Action Prediction across the host's providers, by chat. Each change carries the chat's owning session. */
 export interface IAgentServiceNextActionPrediction {
 	readonly onDidChange: Event<IAgentHostNextActionPredictionSnapshot>;
 	get(chat: URI): Promise<IAgentHostNextActionPredictionSnapshot | undefined>;
-	/** Every served chat's snapshot, with its owning session. */
 	snapshots(): readonly IAgentHostNextActionPredictionSnapshot[];
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
-	/** A client's unsent text in one of a chat's inputs, from its AHP actions. */
 	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
 	clientDisconnected(clientId: string): void;
 }
 
-/** Next Action Prediction over a client's connection to a host that advertises `vscode.nextActionPrediction`. */
 export interface IAgentConnectionNextActionPrediction {
-	/** Fires with every snapshot the host sends this connection: of every chat it serves that the client may see. */
 	readonly onDidChange: Event<IAgentHostNextActionPredictionSnapshot>;
 	get(chat: URI): Promise<IAgentHostNextActionPredictionSnapshot | undefined>;
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): Promise<void>;
-	/** Replaces where this window shows the chats the host serves. */
 	updatePresence(presence: readonly IAgentHostNextActionPredictionPresence[]): Promise<void>;
-	/** Every chat the host serves that this client may see, with its snapshot: read on connect, not waited for. */
 	list(): Promise<readonly IAgentHostNextActionPredictionSnapshot[]>;
 }
 
@@ -1156,7 +1149,6 @@ export interface IAgentService {
 	removeSessionArtifact?(session: URI, artifactId: string): Promise<ISessionArtifact | undefined>;
 	/** Stops a chat's background work entry. Resolves false when it had already finished or is not tracked. */
 	stopBackgroundWork?(chat: URI, id: string): Promise<boolean>;
-	/** Next Action Prediction from the providers' runtimes, routed by chat. */
 	readonly nextActionPrediction?: IAgentServiceNextActionPrediction;
 	/**
 	 * Removes the multi-root workspace record (`_meta.multiRoot`) from every session, loaded or stored, whose record is
@@ -1629,7 +1621,6 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	removeSessionArtifact?(session: URI, artifactId: string): Promise<void>;
 	/** Only for background work whose `_meta` the host marked stoppable. Resolves false when it had already finished. */
 	stopBackgroundWork?(chat: URI, id: string): Promise<boolean>;
-	/** Next Action Prediction, when the host advertises `vscode.nextActionPrediction` (see `supportsAgentHostNextActionPrediction`). */
 	readonly nextActionPrediction?: IAgentConnectionNextActionPrediction;
 	/**
 	 * Detaches every session, loaded or stored, that records one of `workspaceFiles` (host URI space) as its multi-root

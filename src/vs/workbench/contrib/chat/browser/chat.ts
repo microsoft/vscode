@@ -494,7 +494,6 @@ export interface IChatAcceptInputOptions {
 	 * If Steering, also sets yieldRequested on any active request to signal it should wrap up.
 	 */
 	queue?: ChatRequestQueueKind;
-	/** A pending suggested draft submitted directly from its row, not from the composer. */
 	suggestedDraftId?: string;
 	/**
 	 * Cancels the current request before sending this message instead of falling back to queueing.

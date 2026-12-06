@@ -3,16 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-/**
- * Present in the initialize result when the host serves Next Action Prediction from the Copilot runtime over VS Code's
- * extension protocol: the `vscode/nextActionPrediction/changed` notification and the `vscode/nextActionPrediction/*`
- * methods. A host without it serves no runtime suggestions.
- */
 export const AgentHostNextActionPredictionCapabilityMetaKey = 'vscode.nextActionPrediction';
 
 export const NextActionSuggestionIdMetaKey = 'copilot.nextActionSuggestionId';
 
-/** A suggestion the user took, as a message sent from it carries it. */
 export interface INextActionSuggestionTake {
 	readonly id: string;
 }
@@ -21,13 +15,11 @@ export function supportsAgentHostNextActionPrediction(result: { readonly _meta?:
 	return result?._meta?.[AgentHostNextActionPredictionCapabilityMetaKey] === true;
 }
 
-/** The take a message's `_meta` carries; an id that isn't a non-empty string reads as none. */
 export function readNextActionSuggestion(meta: Readonly<Record<string, unknown>> | undefined): INextActionSuggestionTake | undefined {
 	const id = meta?.[NextActionSuggestionIdMetaKey];
 	return typeof id === 'string' && id ? { id } : undefined;
 }
 
-/** `meta` with the take set, or removed when `take` is undefined; other entries are kept. */
 export function withNextActionSuggestion(meta: Readonly<Record<string, unknown>> | undefined, take: INextActionSuggestionTake | undefined): Record<string, unknown> | undefined {
 	const { [NextActionSuggestionIdMetaKey]: id, ...rest } = meta ?? {};
 	if (!take) {
@@ -39,22 +31,14 @@ export function withNextActionSuggestion(meta: Readonly<Record<string, unknown>>
 	return { ...rest, [NextActionSuggestionIdMetaKey]: take.id };
 }
 
-/**
- * On an AHP `Message`'s `_meta`: the SDK `source` of the `user.message` it projects, as the AHP convention names it. A
- * steer the Copilot runtime's Next Action Prediction applied in autopilot carries {@link NextActionPredictionMessageSource}:
- * clients show it as the user's assistant's message, labeled "Steered by your assistant", never as the user's own
- * (CLIENTS.md 4.4).
- */
 export const NextActionPredictionSourceMetaKey = 'copilot.source';
 
 const NextActionPredictionMessageSource = 'next-action-prediction';
 
-/** `meta` marking its message as a steer Next Action Prediction applied; other entries are kept. */
 export function withNextActionPredictionSteer(meta: Readonly<Record<string, unknown>> | undefined): Record<string, unknown> {
 	return { ...meta, [NextActionPredictionSourceMetaKey]: NextActionPredictionMessageSource };
 }
 
-/** Whether a message's `_meta` marks it as a steer Next Action Prediction applied. */
 export function isNextActionPredictionSteerMessage(meta: Readonly<Record<string, unknown>> | undefined): boolean {
 	return meta?.[NextActionPredictionSourceMetaKey] === NextActionPredictionMessageSource;
 }

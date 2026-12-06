@@ -11,10 +11,8 @@ import type { URI } from '../../../../../../base/common/uri.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import type { INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 
-/** A chat-session resource the window shows, and the agent host chat behind it. */
 export interface IAgentHostNextActionPredictionBinding {
 	readonly resource: URI;
-	/** The AHP chat URI. */
 	readonly chat: string;
 	readonly connection: IAgentConnection;
 }
@@ -29,11 +27,6 @@ export function nextActionChatKey(connection: IAgentConnection, chat: string): s
 	return JSON.stringify([connectionIds.get(connection), chat]);
 }
 
-/**
- * What the agent host session handler and the Next Action Prediction feeder share, as a registry so neither depends
- * on the other's service: which agent host chat each chat-session resource shows (the handler knows), which chats the
- * runtime serves, and the suggestion a message being sent came from (the feeder knows).
- */
 class AgentHostNextActionPredictionRegistry {
 	private readonly byResource = new ResourceMap<IAgentHostNextActionPredictionBinding>();
 	private readonly byChat = new Map<string, IAgentHostNextActionPredictionBinding>();
@@ -94,7 +87,6 @@ class AgentHostNextActionPredictionRegistry {
 		return this.byChat.get(nextActionChatKey(connection, chat));
 	}
 
-	/** Whether this window and the owning host both allow sharing client data for the session. */
 	isServed(resource: URI, connection: IAgentConnection): boolean {
 		return this.served.get(resource)?.connection === connection;
 	}
@@ -121,7 +113,6 @@ class AgentHostNextActionPredictionRegistry {
 		});
 	}
 
-	/** The take of the suggestion a message the window sends to the session came from (CLIENTS.md 3.9). */
 	attributionFor(connection: IAgentConnection, resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind): INextActionSuggestionTake | undefined {
 		return this.byResource.get(resource)?.connection === connection ? this.attribution?.(resource, text, kind) : undefined;
 	}

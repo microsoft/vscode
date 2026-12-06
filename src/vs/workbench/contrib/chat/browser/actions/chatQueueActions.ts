@@ -376,8 +376,6 @@ export class ChatRemoveAllPendingRequestsAction extends Action2 {
 	}
 }
 
-// ---- Suggested drafts (Next Action Prediction) ----
-
 function draftContext(accessor: ServicesAccessor, args: unknown[]) {
 	const [context] = args;
 	if (!isRequestVM(context) || context.pendingKind !== ChatRequestQueueKind.Draft) {
@@ -481,7 +479,6 @@ export class ChatDiscardDraftWithReasonAction extends Action2 {
 	}
 }
 
-/** The newest draft on the focused widget's session, with that widget. */
 function focusedDraft(accessor: ServicesAccessor): { widget: IChatWidget; id: string } | undefined {
 	const widget = accessor.get(IChatWidgetService).lastFocusedWidget;
 	const session = widget?.viewModel?.sessionResource;
@@ -500,7 +497,6 @@ const draftKeyWhen = ContextKeyExpr.and(
 	ChatContextKeys.currentlyEditingInput.negate(),
 );
 
-/** Tab takes the session's suggested draft into the input to edit; it is never sent for the user. */
 export class ChatTakeDraftIntoInputAction extends Action2 {
 	static readonly ID = 'workbench.action.chat.takeDraftIntoInput';
 	constructor() {
@@ -519,7 +515,6 @@ export class ChatTakeDraftIntoInputAction extends Action2 {
 	}
 }
 
-/** Escape in an empty chat input discards the session's suggested draft. */
 export class ChatDismissDraftAction extends Action2 {
 	static readonly ID = 'workbench.action.chat.dismissDraft';
 	constructor() {

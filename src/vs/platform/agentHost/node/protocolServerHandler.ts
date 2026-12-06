@@ -4058,7 +4058,6 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return this._agentService.stopBackgroundWork(chat, id).then(stopped => ({ stopped }));
 	}
 
-	/** Handles a `vscode/nextActionPrediction/*` method (CLIENTS.md 6.5 B); undefined when the host doesn't serve it. */
 	private _handleNextActionPredictionRequest(client: IConnectedClient, method: string, params: unknown): Promise<unknown> | undefined {
 		const nap = this._agentService.nextActionPrediction;
 		if (!nap || !this._servesNextActionPrediction(client.transport)) {
@@ -5591,7 +5590,6 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 	}
 
-	/** A window that just connected learns which chats the runtime serves, and what is on offer, without waiting for a change. */
 	private _sendNextActionPredictionSnapshots(client: IConnectedClient): void {
 		const nap = this._agentService.nextActionPrediction;
 		if (!nap || !this._servesNextActionPrediction(client.transport)) {

@@ -33,8 +33,6 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 		this.updateActive();
 	}
 
-	// ---- which session each surface shows ----
-
 	get activeSessions(): readonly IActiveChatSession[] {
 		return this._active;
 	}
@@ -71,7 +69,6 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 			seen.set(resource, true);
 			out.push({ resource, host: this.hostOf(w), windowKind: this.environmentService.isSessionsWindow ? 'agents' : 'editor', windowFocused: focused && w === last, inputFocused: focused && w.inputEditor.hasTextFocus() });
 		}
-		// The last-focused surface first.
 		out.sort((a, b) => Number(b.windowFocused) - Number(a.windowFocused));
 		if (JSON.stringify(out) !== JSON.stringify(this._active)) {
 			this._active = out;

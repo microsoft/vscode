@@ -42,7 +42,6 @@ KeybindingsRegistry.registerKeybindingRule({
 	when: ContextKeyExpr.and(ChatContextKeys.inChatInput, ContextKeyExpr.or(InlineCompletionContextKeys.inlineSuggestionVisible, InlineCompletionContextKeys.inlineEditVisible)),
 });
 
-/** An editor placeholder that renders nothing, set while a pushed suggestion shows. */
 const HIDDEN_PLACEHOLDER = ' ';
 
 interface IEntry {
@@ -50,17 +49,14 @@ interface IEntry {
 	readonly suggestion: IChatInputSuggestion;
 	shown: boolean;
 	accepted?: { chars: number; text: string };
-	/** Esc: gone for good; only a newer suggestion shows again. */
 	dismissed?: boolean;
 }
 
 interface ISuggestionItem extends InlineCompletion {
 	readonly entry: IEntry;
 	readonly session: URI;
-	/** The words this input offers: the whole suggestion in the chat input, a question's own in its answer box. */
 	readonly text: string;
 	readonly answerRequestId?: string;
-	/** For an answer box: the index of its carousel's question. */
 	readonly questionIndex?: number;
 }
 
@@ -70,7 +66,6 @@ interface ISuggestionList extends InlineCompletions<ISuggestionItem> {
 
 const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
 
-/** The ghost text: the suggested message, or for an answer, the picked options and any added words, a line per question. */
 function suggestionText(s: IChatInputSuggestion): string {
 	if (s.text) {
 		return s.text;
@@ -80,7 +75,6 @@ function suggestionText(s: IChatInputSuggestion): string {
 	return a ? (a.questions ? a.questions.map(line).filter(Boolean).join('\n') : line(a)) : '';
 }
 
-/** A suggested answer's own words, across its questions, in their order. */
 function answerWords(a: IChatInputSuggestion['answer']): string {
 	return a?.questions ? a.questions.map(q => q.freeform).filter(Boolean).join('\n') : a?.freeform ?? '';
 }
@@ -92,11 +86,6 @@ function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: str
 
 type AnswerKind = 'answer' | 'planDecision';
 
-/**
- * Pushed input suggestions (Next Action Prediction): ghost text in every chat
- * input bound to the session, rendered by the input's own inline-completions controller.
- * Tab puts it in the box; it is never sent on its own.
- */
 export class ChatInputSuggestionService extends Disposable implements IChatInputSuggestionService {
 	declare readonly _serviceBrand: undefined;
 
@@ -163,7 +152,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		this._register(this.chatWidgetService.onDidAddWidget(bindWidget));
 		this._register(this.chatWidgetService.onDidRemoveWidget(w => this.widgetListeners.deleteAndDispose(w)));
 
-		// Every new submission: report it, and tie it to the suggestion or draft it came from.
 		this._register(chatService.onDidAcceptRequest(e => {
 			if (e.text === undefined) {
 				return;
@@ -203,14 +191,12 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return entry;
 	}
 
-	/** The live, undismissed suggestion for the session a widget shows. */
 	private entryFor(w: IChatWidget): IEntry | undefined {
 		const session = w.viewModel?.sessionResource;
 		const entry = session ? this.composerEntry(session) : undefined;
 		return entry && !entry.dismissed ? entry : undefined;
 	}
 
-	/** Whether a visible widget's input could show its session's suggestion over what it holds now. */
 	private fits(w: IChatWidget): boolean {
 		const entry = this.entryFor(w);
 		if (!entry || !w.visible) {
@@ -220,7 +206,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return !current.trim() || norm(suggestionText(entry.suggestion)).startsWith(norm(current));
 	}
 
-	/** Shows the session's suggestion in a visible widget's input, focused or not, and keeps it on blur. */
 	private showIn(w: IChatWidget): void {
 		if (!this.entryFor(w) || !w.visible) {
 			return;
@@ -229,7 +214,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		InlineCompletionsController.get(w.inputEditor)?.model.get()?.trigger();
 	}
 
-	/** A widget switched sessions: show the new one's suggestion, or put the input back as configured. */
 	private syncWidget(w: IChatWidget): void {
 		// The input keeps an inline completion that is still valid (forward stability), so the last
 		// session's suggestion would stay over this one's until the user typed.
@@ -253,7 +237,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 	}
 
-	/** Restores the configured inline-suggestion setting and the placeholder on the inputs bound to a session. */
 	private restore(session: URI): void {
 		for (const w of this.chatWidgetService.getAllWidgets()) {
 			if (w.viewModel?.sessionResource.toString() === session.toString()) {
@@ -268,7 +251,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		this.setPlaceholderHidden(w, false);
 	}
 
-	/** The placeholder each input had before a suggestion showed in it. */
 	private readonly hiddenPlaceholders = new WeakMap<IChatWidget, string>();
 
 	/**
@@ -322,7 +304,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			this.restore(session);
 			return;
 		}
-		// Show it at once in every visible input on the session, focused or not.
 		for (const w of this.chatWidgetService.getAllWidgets()) {
 			if (w.viewModel?.sessionResource.toString() === session.toString()) {
 				this.showIn(w);
