@@ -182,6 +182,8 @@ export abstract class AbstractSyntaxTokenBackend extends Disposable {
 
 	public abstract getTokenTypeIfInsertingCharacter(lineNumber: number, column: number, character: string): StandardTokenType;
 
+	public getTokenScopesAt?(lineNumber: number, line: string, offset: number, timeLimit: number): readonly string[] | undefined;
+
 	public abstract tokenizeLinesAt(lineNumber: number, lines: string[]): LineTokens[] | null;
 
 	public abstract get hasTokens(): boolean;
