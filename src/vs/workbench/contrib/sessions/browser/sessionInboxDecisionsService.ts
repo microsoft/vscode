@@ -3,9 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { disposableTimeout, raceCancellationError } from '../../../../base/common/async.js';
+import { disposableTimeout, raceCancellationError, timeout } from '../../../../base/common/async.js';
 import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
+import { Event } from '../../../../base/common/event.js';
 import { hash } from '../../../../base/common/hash.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, IReader, IReaderWithStore, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
@@ -35,7 +36,8 @@ import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { ISessionsListModelService } from './sessionsListModelService.js';
 
 const ANSWERS_STORAGE_KEY = 'sessions.inboxDecisions.answers';
-const CLAIMS_STORAGE_KEY = 'sessions.inboxDecisions.claims';
+/** Each session's claim has its own key, so a window writing its claim can't erase another session's. */
+const CLAIM_STORAGE_KEY_PREFIX = 'sessions.inboxDecisions.claim.';
 const MAX_STORED_ANSWERS = 200;
 /** The most recently updated sessions each question asks about, so a long list doesn't spend many requests. */
 const MAX_ASKED_PER_QUESTION = 30;
@@ -48,6 +50,11 @@ const HISTORY_RETRY_MS = 60_000;
 const HISTORY_LOAD_TIMEOUT_MS = 15_000;
 const DECISIONS_TIMEOUT_MS = 60_000;
 const CLAIM_TIMEOUT_MS = HISTORY_LOAD_TIMEOUT_MS + DECISIONS_TIMEOUT_MS + 15_000;
+/**
+ * How long a window waits after claiming a session before asking. Profile storage reaches every window within a few
+ * hundred milliseconds, and the last write wins, so windows that claimed at the same moment all see one winner by then.
+ */
+const CLAIM_SETTLE_MS = 1_000;
 const MIN_RETRY_MS = 1_000;
 const PRIORITIES_HINT_DISMISSED_STORAGE_KEY = 'sessions.inboxDecisions.prioritiesHintDismissed';
 const INBOX_FILE_MAX_BYTES = 32 * 1024;
@@ -142,14 +149,19 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			}
 		}));
 		this._claims = observableFromEvent(this,
-			this.storageService.onDidChangeValue(StorageScope.PROFILE, CLAIMS_STORAGE_KEY, this._store),
+			Event.filter(this.storageService.onDidChangeValue(StorageScope.PROFILE, undefined, this._store), event => event.key.startsWith(CLAIM_STORAGE_KEY_PREFIX)),
 			() => this.loadClaims());
+		// Removes the claims of windows that closed or crashed while asking.
 		this._register(autorun(reader => {
 			const claims = this._claims.read(reader);
 			if (claims.size) {
 				const expiresAt = Math.min(...Array.from(claims.values(), claim => claim.expiresAt));
 				reader.store.add(disposableTimeout(() => {
-					this.storeClaims(new Map([...this.loadClaims()].filter(([, claim]) => claim.expiresAt > Date.now())));
+					for (const [sessionId, claim] of this.loadClaims()) {
+						if (claim.expiresAt <= Date.now()) {
+							this.storageService.remove(CLAIM_STORAGE_KEY_PREFIX + sessionId, StorageScope.PROFILE);
+						}
+					}
 				}, Math.max(0, expiresAt - Date.now())));
 			}
 		}));
@@ -330,17 +342,12 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			...(questions.areas.length ? { areas: areasKey, focusTitle: title, ...(focusArea !== undefined ? { focusArea } : {}) }
 				: { areas: previous?.areas ?? '', ...(previous?.focusTitle !== undefined ? { focusTitle: previous.focusTitle } : {}), ...(previous?.focusArea !== undefined ? { focusArea: previous.focusArea } : {}) }),
 		});
+		const claimKey = CLAIM_STORAGE_KEY_PREFIX + session.sessionId;
 		try {
-			const claims = new Map(this.loadClaims());
-			claims.set(session.sessionId, {
-				windowId: this._windowId,
-				expiresAt: Date.now() + CLAIM_TIMEOUT_MS,
-			});
-			// Profile writes are eventually consistent, so simultaneous claims can still race into a duplicate ask.
-			this.storeClaims(claims);
+			this.storageService.store(claimKey, JSON.stringify({ windowId: this._windowId, expiresAt: Date.now() + CLAIM_TIMEOUT_MS } satisfies IStoredClaim), StorageScope.PROFILE, StorageTarget.MACHINE);
 			let lastMessage: string | undefined;
 			try {
-				lastMessage = await this.readLastMessage(session);
+				[lastMessage] = await Promise.all([this.readLastMessage(session), timeout(CLAIM_SETTLE_MS, this._token)]);
 			} catch (error) {
 				if (!this._store.isDisposed && !isCancellationError(error)) {
 					this.retryHistoryLater(session.sessionId, error);
@@ -348,6 +355,11 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				return;
 			}
 			this.clearHistoryRetry(session.sessionId);
+			// Another window claimed the session at the same moment, and its claim won.
+			if (this.loadClaims().get(session.sessionId)?.windowId !== this._windowId) {
+				this.logService.trace(`[SessionInboxDecisions] Another window is asking about ${session.sessionId}`);
+				return;
+			}
 			const candidate = this.getCandidate(session);
 			if (!candidate || !this._available.get() || !this._ready.get()) {
 				return;
@@ -383,10 +395,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			this._paused.set(true, undefined);
 			this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), retryMs);
 		} finally {
-			const claims = new Map(this.loadClaims());
-			if (claims.get(session.sessionId)?.windowId === this._windowId) {
-				claims.delete(session.sessionId);
-				this.storeClaims(claims);
+			if (this.loadClaims().get(session.sessionId)?.windowId === this._windowId) {
+				this.storageService.remove(claimKey, StorageScope.PROFILE);
 			}
 			if (!this._store.isDisposed) {
 				this._asking.set(undefined, undefined);
@@ -516,17 +526,21 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		}
 	}
 
-	private storeClaims(claims: ReadonlyMap<string, IStoredClaim>): void {
-		this.storageService.store(CLAIMS_STORAGE_KEY, JSON.stringify([...claims]), StorageScope.PROFILE, StorageTarget.MACHINE);
-	}
-
 	private loadClaims(): ReadonlyMap<string, IStoredClaim> {
-		try {
-			const stored: unknown = JSON.parse(this.storageService.get(CLAIMS_STORAGE_KEY, StorageScope.PROFILE, '[]'));
-			return new Map(Array.isArray(stored) ? stored.filter(isStoredClaimEntry) : []);
-		} catch {
-			return new Map();
+		const claims = new Map<string, IStoredClaim>();
+		for (const key of this.storageService.keys(StorageScope.PROFILE, StorageTarget.MACHINE)) {
+			if (key.startsWith(CLAIM_STORAGE_KEY_PREFIX)) {
+				try {
+					const claim: unknown = JSON.parse(this.storageService.get(key, StorageScope.PROFILE, ''));
+					if (isStoredClaim(claim)) {
+						claims.set(key.slice(CLAIM_STORAGE_KEY_PREFIX.length), claim);
+					}
+				} catch {
+					// An unreadable claim doesn't stop asking.
+				}
+			}
 		}
+		return claims;
 	}
 }
 
@@ -569,10 +583,7 @@ function isStoredAnswerEntry(entry: unknown): entry is [string, IStoredAnswer] {
 		&& (answer.focusTitle === undefined || typeof answer.focusTitle === 'string');
 }
 
-function isStoredClaimEntry(entry: unknown): entry is [string, IStoredClaim] {
-	if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string') {
-		return false;
-	}
-	const claim = entry[1] as Partial<IStoredClaim> | null;
+function isStoredClaim(value: unknown): value is IStoredClaim {
+	const claim = value as Partial<IStoredClaim> | null;
 	return typeof claim === 'object' && claim !== null && typeof claim.windowId === 'string' && typeof claim.expiresAt === 'number' && Number.isFinite(claim.expiresAt);
 }

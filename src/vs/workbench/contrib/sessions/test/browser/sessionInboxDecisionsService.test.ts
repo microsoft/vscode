@@ -7,7 +7,7 @@ import { DisposableStore, toDisposable } from '../../../../../base/common/lifecy
 import type { InitializeResult } from '../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, disposableTimeout, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { constObservable, derived, ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
@@ -84,23 +84,33 @@ suite('SessionInboxDecisionsService', () => {
 		(session.session.chats as ISettableObservable<readonly IChat[]>).set([session.session.mainChat.get(), peer], undefined);
 	}
 
-	function createWindowStorage(shared: InMemoryStorageService) {
+	/**
+	 * A window's profile storage. With a delay, like real profile storage, a write reaches the shared store and other
+	 * windows later, and each window then takes the shared store's latest value, so the last write wins everywhere.
+	 */
+	function createWindowStorage(shared: InMemoryStorageService, delayMs = 0) {
 		const storage = store.add(new InMemoryStorageService());
 		const listeners = store.add(new DisposableStore());
 		let connected = true;
+		const later = (callback: () => void) => delayMs ? listeners.add(disposableTimeout(callback, delayMs)) : callback();
 		storage.storeAll(shared.keys(StorageScope.PROFILE, StorageTarget.MACHINE).map(key => ({
 			key, value: shared.get(key, StorageScope.PROFILE), scope: StorageScope.PROFILE, target: StorageTarget.MACHINE,
 		})), true);
-		listeners.add(shared.onDidChangeValue(StorageScope.PROFILE, undefined, listeners)(event => {
+		listeners.add(shared.onDidChangeValue(StorageScope.PROFILE, undefined, listeners)(event => later(() => {
 			if (connected) {
 				storage.storeAll([{
 					key: event.key, value: shared.get(event.key, StorageScope.PROFILE), scope: StorageScope.PROFILE, target: StorageTarget.MACHINE,
 				}], true);
 			}
-		}));
+		})));
 		listeners.add(storage.onDidChangeValue(StorageScope.PROFILE, undefined, listeners)(event => {
-			if (connected && !event.external) {
-				shared.store(event.key, storage.get(event.key, StorageScope.PROFILE), StorageScope.PROFILE, StorageTarget.MACHINE);
+			if (!event.external) {
+				const value = storage.get(event.key, StorageScope.PROFILE);
+				later(() => {
+					if (connected) {
+						shared.store(event.key, value, StorageScope.PROFILE, StorageTarget.MACHINE);
+					}
+				});
 			}
 		}));
 		return { storage, disconnect: () => { connected = false; } };
@@ -246,6 +256,17 @@ suite('SessionInboxDecisionsService', () => {
 		});
 	}));
 
+	test('windows claiming at the same moment ask about each session once', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const shared = store.add(new InMemoryStorageService());
+		const ask = async (): Promise<IAgentDecisionsResult> => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		const windows = [0, 1].map(() => createFixture([createSession('a', 'Which option?'), createSession('b', 'Ship it?')], undefined, ask,
+			{ needsYou: true, priorities: false, storage: createWindowStorage(shared, 150).storage }));
+		await Promise.all(windows.map(window => waitForState(window.service.decisions, decisions => decisions.has('a') && decisions.has('b'))));
+
+		const asked = windows.flatMap(window => window.requests.get()).map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.lastMessage : undefined).sort();
+		assert.deepStrictEqual(asked, ['Ship it?', 'Which option?']);
+	}));
+
 	test('asks once per finished session and activity, with inbox.md priorities, and raises confident answers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const question = createSession('question', 'Should I also handle Home and End?');
 		const summary = createSession('summary', 'Done. All tests pass.');
@@ -294,7 +315,7 @@ suite('SessionInboxDecisionsService', () => {
 		await waitForState(fixture.requests, requests => requests.length === 1);
 		await timeout(59_000);
 		const whilePaused = fixture.requests.get().length;
-		await timeout(2_000);
+		await timeout(3_000);
 
 		assert.deepStrictEqual({ whilePaused, afterMinute: fixture.requests.get().length }, { whilePaused: 1, afterMinute: 2 });
 	}));
@@ -328,7 +349,7 @@ suite('SessionInboxDecisionsService', () => {
 					{ kind: 'choice', name: 'focusArea', value: '0', tied: false, confidence: 0.9, probabilities: [] },
 				],
 			}), { needsYou, priorities });
-			await timeout(1_000);
+			await timeout(2_000);
 			return {
 				asked: fixture.requests.get().map(request => request.questions.map(question => question.name)),
 				decision: fixture.service.decisions.get().get('a'),
