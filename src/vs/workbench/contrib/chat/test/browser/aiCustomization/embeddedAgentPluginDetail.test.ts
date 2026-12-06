@@ -199,6 +199,8 @@ suite('embeddedAgentPluginDetail', () => {
 			}
 			override async uninstall(pluginId: string) {
 				calls.push(`uninstall ${pluginId}`);
+				// The harness stops listing the plugin before the uninstall completes.
+				inventory.set({ resolved: true, items: [] }, undefined);
 			}
 		}();
 		const readmeReads: string[] = [];
@@ -261,7 +263,13 @@ suite('embeddedAgentPluginDetail', () => {
 		const disabled = snapshot();
 		button('Uninstall').click();
 		await timeout(0);
-		const unavailableBeforeSessionChange = unavailable;
+		const unavailableAfterUninstall = unavailable;
+		const readmeReadsBeforeRemoval = [...readmeReads];
+		// The plugin is uninstalled elsewhere while its page is shown.
+		inventory.set({ resolved: true, items: [plugin] }, undefined);
+		detail.setInput({ plugin, operations });
+		inventory.set({ resolved: true, items: [] }, undefined);
+		const unavailableAfterRemoval = unavailable;
 		// Another session's harness releases the operations the page shows.
 		activeOperations.set(toHarnessOperations(new class extends mock<ICustomizationPluginOperations>() { override readonly plugins = inventory; }()), undefined);
 
@@ -271,7 +279,7 @@ suite('embeddedAgentPluginDetail', () => {
 			{ title: 'Hooks', items: ['sessionStart: 2 commands'] },
 			{ title: 'Automations', items: ['Nightly triage: Triages new issues'] },
 		];
-		assert.deepStrictEqual({ beforeContentDetails, enabled, disabled, calls, uninstalled, unavailable: [unavailableBeforeSessionChange, unavailable], readmeReads }, {
+		assert.deepStrictEqual({ beforeContentDetails, enabled, disabled, calls, uninstalled, unavailable: [unavailableAfterUninstall, unavailableAfterRemoval, unavailable], readmeReads: readmeReadsBeforeRemoval }, {
 			beforeContentDetails: [contains[0], contains[1], { title: 'Hooks', items: ['hooks.json'] }],
 			enabled: {
 				name: 'docs', status: [], description: 'Documentation helpers', actions: ['Disable Globally', 'Uninstall'],
@@ -281,9 +289,9 @@ suite('embeddedAgentPluginDetail', () => {
 				name: 'docs', status: ['Disabled'], description: 'Documentation helpers', actions: ['Enable Globally', 'Uninstall'],
 				facts: ['Version: 1.2.0', 'Location: /plugins/docs'], locationActions: 0, contains, links: [], readme: '# Docs',
 			},
-			calls: ['resolveContentDetails docs@awesome', 'setEnabled docs@awesome global false', 'uninstall docs@awesome'],
+			calls: ['resolveContentDetails docs@awesome', 'setEnabled docs@awesome global false', 'uninstall docs@awesome', 'resolveContentDetails docs@awesome'],
 			uninstalled: 1,
-			unavailable: [0, 1],
+			unavailable: [0, 1, 2],
 			// Enablement changes keep the README that was read from the plugin's content folder.
 			readmeReads: [URI.joinPath(contentUri, 'README.md').toString()],
 		});

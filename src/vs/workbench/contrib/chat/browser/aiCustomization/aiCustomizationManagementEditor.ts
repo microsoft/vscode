@@ -3682,7 +3682,13 @@ export class AICustomizationManagementEditor extends EditorPane {
 		}
 
 		if (origin.kind === 'pluginDetail') {
-			await this.showEmbeddedPluginDetail(origin.item, origin.origin, preserveFocus);
+			// The active session's harness may have changed while the plugin's customization was shown.
+			const item = isHarnessPluginDetailInput(origin.item) ? this.pluginListWidget?.resolveInstalledPluginDetailInput(origin.item) : origin.item;
+			if (item) {
+				await this.showEmbeddedPluginDetail(item, origin.origin, preserveFocus);
+			} else {
+				await this.restoreDetailOrigin(origin.origin, preserveFocus);
+			}
 			return;
 		}
 
@@ -4910,8 +4916,9 @@ export class AICustomizationManagementEditor extends EditorPane {
 			const plugin = this.pluginListWidget?.getInstalledPluginDetailInput(item.pluginUri);
 			if (plugin) {
 				await this.showEmbeddedPluginDetail(plugin, origin);
+				return;
 			}
-			return;
+			// The harness doesn't report the skill's plugin, for example one VS Code provides to an Agent Host session.
 		}
 
 		const source = item.source;
@@ -6344,7 +6351,8 @@ export class AICustomizationManagementEditor extends EditorPane {
 		}));
 		this.editorDisposables.add(this.embeddedPluginDetail.onDidBecomeUnavailable(() => {
 			if (this.viewMode === 'pluginDetail') {
-				this.goBackFromPluginDetail();
+				// The user didn't navigate, for example they switched to another chat, so focus only moves if it was on the page.
+				this.goBackFromPluginDetail(!!this.embeddedPluginDetail && !DOM.isAncestorOfActiveElement(this.embeddedPluginDetail.element));
 			}
 		}));
 

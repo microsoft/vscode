@@ -236,6 +236,8 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private installedPlugin: ICustomizationPlugin | undefined;
 	/** What the harness read on demand of the installed plugin's contents, which replaces what its inventory reports. */
 	private installedPluginContentDetails: Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined;
+	/** The input whose plugin this page is uninstalling, which its harness stops listing before the uninstall completes. */
+	private uninstalling: IHarnessPluginDetailInput | undefined;
 	private primaryActionButton: Button | undefined;
 	private narrowLayout = false;
 	private readonly readmeRenderGuard = new PluginReadmeRenderGuard();
@@ -366,8 +368,14 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 				this._onDidBecomeUnavailable.fire();
 				return;
 			}
-			const plugin = input.operations.plugins.read(reader).items.find(candidate => candidate.id === input.plugin.id);
+			const inventory = input.operations.plugins.read(reader);
+			const plugin = inventory.items.find(candidate => candidate.id === input.plugin.id);
 			if (this._store.isDisposed || this.current !== input) {
+				return;
+			}
+			if (!plugin && inventory.resolved && this.uninstalling !== input) {
+				// The plugin was uninstalled elsewhere.
+				this._onDidBecomeUnavailable.fire();
 				return;
 			}
 			const previous = this.installedPlugin;
@@ -602,6 +610,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 				disposables.add(this.hoverService.setupDelayedHover(uninstallButton.element, { content: uninstallAction.tooltip }, { setupKeyboardEvents: true }));
 			}
 			disposables.add(uninstallButton.onDidClick(async () => {
+				this.uninstalling = input;
 				try {
 					const removed = await uninstallAction.runAndGetResult();
 					if (removed && !this._store.isDisposed && this.current === input) {
@@ -610,6 +619,10 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 				} catch (error) {
 					if (!this._store.isDisposed && this.current === input) {
 						this.notificationService.error(localize('pluginUninstallFailed', "Unable to uninstall plugin: {0}", getErrorMessage(error)));
+					}
+				} finally {
+					if (this.uninstalling === input) {
+						this.uninstalling = undefined;
 					}
 				}
 			}));

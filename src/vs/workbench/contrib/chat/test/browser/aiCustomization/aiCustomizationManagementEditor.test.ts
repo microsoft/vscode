@@ -818,7 +818,10 @@ suite('aiCustomizationManagementEditor', () => {
 		migrationFlowId: string | undefined;
 		labelService: { getUriLabel(uri: URI, options?: { relative?: boolean }): string };
 		editorService: Pick<IEditorService, 'openEditor'>;
-		pluginListWidget: { getInstalledPluginDetailInput(contentUri: URI): IHarnessPluginDetailInput | undefined } | undefined;
+		pluginListWidget: {
+			getInstalledPluginDetailInput(contentUri: URI): IHarnessPluginDetailInput | undefined;
+			resolveInstalledPluginDetailInput?(input: IHarnessPluginDetailInput): IHarnessPluginDetailInput | undefined;
+		} | undefined;
 		mcpWorkbenchService: Pick<IMcpWorkbenchService, 'local'>;
 		customizationMigrationService: Pick<ICustomizationMigrationService, 'migrateMcpServers' | 'migratePluginMarketplaces'> & {
 			computeMigration?(session: URI, type: CustomizationMigrationType, token?: CancellationToken): Promise<CustomizationMigration>;
@@ -888,7 +891,11 @@ suite('aiCustomizationManagementEditor', () => {
 		refreshCustomizationMigrationInfoFromPromptChange(): void;
 		refreshCustomizationMigrationInfoFromMcpChange(): void;
 		refreshCustomizationMigrationInfo(): Promise<void>;
-		restoreDetailOrigin(origin: { readonly kind: 'section'; readonly section: AICustomizationManagementSection }, preserveFocus?: boolean): Promise<void>;
+		restoreDetailOrigin(origin: { readonly kind: 'section'; readonly section: AICustomizationManagementSection } | {
+			readonly kind: 'pluginDetail';
+			readonly item: PluginDetailInput;
+			readonly origin: { readonly kind: 'section'; readonly section: AICustomizationManagementSection };
+		}, preserveFocus?: boolean): Promise<void>;
 		refreshAgentMigrationRecoveries(): Promise<void>;
 		cancelCustomizationMigrationRefresh(): void;
 		registerCustomizationMigrationSessionRefresh(): void;
@@ -1672,6 +1679,36 @@ suite('aiCustomizationManagementEditor', () => {
 		assert.deepStrictEqual({ resetFocus, focusCount }, { resetFocus: [true], focusCount: 0 });
 	});
 
+	test('going back to a plugin\'s page shows the plugin as the active harness lists it, or else the page\'s origin', async () => {
+		const { editor } = createContributedSectionEditor();
+		const pluginUri = URI.file('/plugins/example');
+		// The page was opened in another session, whose harness released its operations.
+		const stale = createHarnessPluginDetailInput(pluginUri, 'Example Plugin');
+		const current = createHarnessPluginDetailInput(pluginUri, 'Example Plugin');
+		let listed = true;
+		const shown: string[] = [];
+		Object.assign(editor, {
+			updateContentVisibility() { },
+			selectSection(section: AICustomizationManagementSection) {
+				shown.push(`section ${section}`);
+			},
+			showEmbeddedPluginDetail: async (item: PluginDetailInput) => {
+				shown.push(item === current ? 'current plugin' : 'stale plugin');
+			},
+			pluginListWidget: {
+				getInstalledPluginDetailInput: () => undefined,
+				resolveInstalledPluginDetailInput: (input: IHarnessPluginDetailInput) => listed && input.plugin.id === current.plugin.id ? current : undefined,
+			},
+		});
+		const origin = { kind: 'pluginDetail', item: stale, origin: { kind: 'section', section: AICustomizationManagementSection.Plugins } } as const;
+
+		await editor.restoreDetailOrigin(origin, true);
+		listed = false;
+		await editor.restoreDetailOrigin(origin, true);
+
+		assert.deepStrictEqual(shown, ['current plugin', `section ${AICustomizationManagementSection.Plugins}`]);
+	});
+
 	test('restoring an MCP section origin can preserve focus', async () => {
 		const { editor } = createContributedSectionEditor();
 		const selections: { section: AICustomizationManagementSection; preserveFocus?: boolean }[] = [];
@@ -2270,6 +2307,34 @@ suite('aiCustomizationManagementEditor', () => {
 		});
 
 		assert.strictEqual(opened, installed);
+		editor.editorPreviewDisposables.dispose();
+	});
+
+	test('opens a plugin-provided skill itself when the harness doesn\'t report its plugin', async () => {
+		const editor = createTestEditor();
+		// For example a plugin that VS Code provides to an Agent Host session.
+		const pluginUri = URI.file('/plugins/provided');
+		const skillUri = URI.joinPath(pluginUri, 'skills', 'review', 'SKILL.md');
+		editor.pluginListWidget = { getInstalledPluginDetailInput: () => undefined };
+		editor.selectedSection = AICustomizationManagementSection.Skills;
+		editor.viewMode = 'list';
+		let opened: string | undefined;
+		editor.showCustomizationDetail = async uri => {
+			opened = uri.toString();
+		};
+
+		await editor.openCustomizationItem({
+			id: skillUri.toString(),
+			uri: skillUri,
+			name: 'Review',
+			filename: 'SKILL.md',
+			source: AICustomizationSources.plugin,
+			promptType: PromptsType.skill,
+			disabled: false,
+			pluginUri,
+		});
+
+		assert.strictEqual(opened, skillUri.toString());
 		editor.editorPreviewDisposables.dispose();
 	});
 

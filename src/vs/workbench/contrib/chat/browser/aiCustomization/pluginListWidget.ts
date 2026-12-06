@@ -1115,7 +1115,8 @@ export class PluginListWidget extends Disposable {
 		// Listen to the harness's plugins
 		this._register(autorun(reader => {
 			this.pluginOperations.read(reader)?.plugins.read(reader);
-			void this.refresh();
+			// The marketplace results only change which plugins they leave out, so they don't show as loading again.
+			void this.refresh({ quiet: true });
 		}));
 		this._register(this.pluginMarketplaceService.onDidChangeMarketplaces(() => {
 			this.marketplaceItems = [];
@@ -1163,9 +1164,10 @@ export class PluginListWidget extends Disposable {
 		void this.refresh();
 	}
 
-	private async refresh(): Promise<void> {
+	/** Shows the current results. `quiet` keeps the shown marketplace results until the new ones are ready. */
+	private async refresh(options?: { readonly quiet?: boolean }): Promise<void> {
 		if (this.browseMode) {
-			await this.queryMarketplace();
+			await this.queryMarketplace(options);
 		} else if (this.searchQuery.trim()) {
 			await this.queryPluginSearch();
 		} else {
@@ -1908,7 +1910,7 @@ export class PluginListWidget extends Disposable {
 		}
 	}
 
-	private async queryMarketplace(): Promise<void> {
+	private async queryMarketplace(options?: { readonly quiet?: boolean }): Promise<void> {
 		if (!shouldShowLegacyPluginMarketplace(this.configurationService)) {
 			return;
 		}
@@ -1917,10 +1919,11 @@ export class PluginListWidget extends Disposable {
 		const query = this.searchQuery.toLowerCase().trim();
 		const browseMode = this.browseMode;
 
-		// Show loading state
-		this.showEmptySurface();
-		this.emptyText.textContent = localize('loadingMarketplace', "Loading marketplace...");
-		this.emptySubtext.textContent = '';
+		if (!options?.quiet) {
+			this.showEmptySurface();
+			this.emptyText.textContent = localize('loadingMarketplace', "Loading marketplace...");
+			this.emptySubtext.textContent = '';
+		}
 
 		try {
 			const plugins = await this.pluginMarketplaceService.fetchMarketplacePlugins(cts.token);
@@ -2220,6 +2223,13 @@ export class PluginListWidget extends Disposable {
 	getInstalledPluginDetailInput(contentUri: URI): IHarnessPluginDetailInput | undefined {
 		const operations = this.pluginOperations.get();
 		const plugin = operations?.plugins.get().items.find(candidate => isEqual(candidate.contentUri, contentUri));
+		return operations && plugin ? { plugin, operations } : undefined;
+	}
+
+	/** The detail input of `input`'s plugin in the active harness, or `undefined` when that harness doesn't list it. */
+	resolveInstalledPluginDetailInput(input: IHarnessPluginDetailInput): IHarnessPluginDetailInput | undefined {
+		const operations = this.pluginOperations.get();
+		const plugin = operations?.plugins.get().items.find(candidate => candidate.id === input.plugin.id);
 		return operations && plugin ? { plugin, operations } : undefined;
 	}
 
