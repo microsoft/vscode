@@ -54,6 +54,7 @@ import { AgentHostLanguageModelProvider, agentHostProviderSupportsAutoModel } fr
 import { AgentHostSessionHandler } from './agentHostSessionHandler.js';
 import { AgentHostPromptCacheNotification } from './agentHostPromptCacheNotification.js';
 import { IAgentHostActiveClientService } from './agentHostActiveClientService.js';
+import { IAgentHostClientCustomizationsService } from './agentHostClientCustomizationsService.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { IAgentHostProtectedResourcesService } from './agentHostProtectedResourcesService.js';
 import { AICustomizationManagementSection } from '../../../common/aiCustomizationWorkspaceService.js';
@@ -189,6 +190,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		@ICustomizationHarnessService private readonly _customizationHarnessService: ICustomizationHarnessService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 		@IAgentHostActiveClientService private readonly _activeClientService: IAgentHostActiveClientService,
+		@IAgentHostClientCustomizationsService private readonly _clientCustomizations: IAgentHostClientCustomizationsService,
 		@IAgentHostCustomizationService private readonly _agentHostCustomizationService: IAgentHostCustomizationService,
 		@IAgentHostProtectedResourcesService private readonly _protectedResourcesService: IAgentHostProtectedResourcesService,
 		@IAgentHostEnablementService private readonly _agentHostEnablementService: IAgentHostEnablementService,
@@ -424,6 +426,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			itemProvider.listHooksNotRunning(() => this._workspaceContextService.getWorkspace().folders.map(folder => folder.uri));
 		}
 		itemProvider.setDraftCustomizations(ambientScope.customizations);
+		itemProvider.setClientPluginEnablement(pluginUri => this._clientCustomizations.getPluginEnablement(pluginUri));
 		const marketplaceInstallProvider = agent.provider === 'copilotcli'
 			? store.add(this._instantiationService.createInstance(
 				AgentHostCustomizationMarketplaceInstallProvider,
