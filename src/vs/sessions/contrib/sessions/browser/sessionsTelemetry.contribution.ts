@@ -762,8 +762,8 @@ export class SessionsTelemetryContribution extends Disposable implements IWorkbe
 
 	private _getChangesActionPayload(session: ISession, scope: ChangesScope): Promise<ChangesActionEvent> {
 		const workspace = session.workspace.get();
-		// The repositories the provider reports (each folder's own and those in its subfolders), else the folders in one
-		const repositoryCount = workspace?.repositories?.length ?? workspace?.folders.filter(folder => folder.gitRepository !== undefined).length ?? 0;
+		// The repositories the provider reports (each folder's own and those in its subfolders), else the folders that are one
+		const repositoryCount = workspace?.repositories?.length ?? workspace?.folders.filter(folder => folder.gitRepository && folder.gitRepository.isRepository?.get() !== false).length ?? 0;
 		return this._getSessionActionPayload(session).then(payload => ({ ...payload, repositoryCount, scope }));
 	}
 
@@ -1119,8 +1119,10 @@ type SessionActionEvent = {
 };
 
 /**
- * Which changes a Changes action ran on: the session's, which span all its repositories, one repository's own (see
- * `ISession.getRepositoryChangeset`), or `unknown` when the action does not say, as the Create PR form sent to chat.
+ * Which changes a Changes action ran on: `allRepositories` for the session's or chat's own changeset, which spans every
+ * repository that session or chat works in (a chat scoped to one folder then has just that folder's), `oneRepository`
+ * for one repository's own (see `ISession.getRepositoryChangeset`), or `unknown` when the action does not say, as the
+ * Create PR form sent to chat.
  */
 type ChangesScope = 'allRepositories' | 'oneRepository' | 'unknown';
 
@@ -1315,7 +1317,7 @@ type CreatePullRequestClassification = {
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
 	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
-	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s or chat\'s own changeset, which spans every repository that session or chat works in; a chat scoped to one folder then has just that folder\'s), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type CreateDraftPullRequestClassification = {
@@ -1336,7 +1338,7 @@ type CreateDraftPullRequestClassification = {
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
 	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
-	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s or chat\'s own changeset, which spans every repository that session or chat works in; a chat scoped to one folder then has just that folder\'s), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type MergePullRequestClassification = {
@@ -1357,7 +1359,7 @@ type MergePullRequestClassification = {
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
 	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
-	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s or chat\'s own changeset, which spans every repository that session or chat works in; a chat scoped to one folder then has just that folder\'s), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type MergeChangesClassification = {
@@ -1378,7 +1380,7 @@ type MergeChangesClassification = {
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
 	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
-	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s or chat\'s own changeset, which spans every repository that session or chat works in; a chat scoped to one folder then has just that folder\'s), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type CheckoutPullRequestClassification = {
@@ -1437,7 +1439,7 @@ type CommitClassification = {
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
 	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
-	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s or chat\'s own changeset, which spans every repository that session or chat works in; a chat scoped to one folder then has just that folder\'s), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type CommitAndSyncClassification = {
@@ -1458,7 +1460,7 @@ type CommitAndSyncClassification = {
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
 	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
-	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s or chat\'s own changeset, which spans every repository that session or chat works in; a chat scoped to one folder then has just that folder\'s), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type SyncChangesClassification = {
@@ -1479,7 +1481,7 @@ type SyncChangesClassification = {
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
 	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
-	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s or chat\'s own changeset, which spans every repository that session or chat works in; a chat scoped to one folder then has just that folder\'s), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type SessionRestoredClassification = {
