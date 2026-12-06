@@ -676,12 +676,22 @@ export type DiffTextChange = {
 	modified: OffsetRange;
 };
 
+/**
+ * How the texts of a structural diff request are parsed. Like in the TypeScript extension, it follows the language of
+ * the document rather than the extension of its file, which documents without a file, for example untitled ones, lack.
+ */
+export enum StructuralDiffScriptKind {
+	TS = 'ts',
+	TSX = 'tsx',
+}
+
 export interface StructuralDiffRequestArgs {
 	/**
-	 * The file whose versions are compared. Its name decides how both texts are parsed, names the
-	 * root entity and identifies test files. The file itself is not read.
+	 * The file whose versions are compared. It gives the root entity its name and identifies test files.
+	 * The file itself is not read.
 	 */
 	fileName: FilePath;
+	scriptKind: StructuralDiffScriptKind;
 	originalText: string;
 	modifiedText: string;
 	changes: readonly DiffTextChange[];

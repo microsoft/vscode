@@ -54,6 +54,19 @@ import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SE
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { isWindows } from '../../../../../../base/common/platform.js';
 import { EditorWindowSessionsContext } from '../../../browser/views/sessionsView.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryServiceShape } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
+
+/** Records the payloads of the `agents/sessionWorkspaceAction` events logged through it. */
+class WorkspaceActionTelemetryService extends NullTelemetryServiceShape {
+	readonly actions: unknown[] = [];
+
+	override publicLog2(eventName?: string, data?: unknown): void {
+		if (eventName === 'agents/sessionWorkspaceAction') {
+			this.actions.push(data);
+		}
+	}
+}
 
 suite('SessionWorkspaceEditor', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -135,6 +148,9 @@ suite('SessionWorkspaceEditor', () => {
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); }, info: message => { notices.push(String(message)); } }));
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IQuickInputService, upcastPartial<IQuickInputService>({ createQuickWidget }));
+		const telemetryService = new WorkspaceActionTelemetryService();
+		instantiationService.stub(ITelemetryService, telemetryService);
+		let failure = updateError;
 		let current: IRecentSessionWorkspace | undefined = target.kind === 'edit' ? target.workspace : undefined;
 		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', current ? [current] : []);
 		/** The workspace as the workspaces service lists it, also after a change to its file made elsewhere. */
@@ -175,8 +191,8 @@ suite('SessionWorkspaceEditor', () => {
 			updateWorkspace: async (uri, update) => {
 				calls.push(`update ${uri.path} ${describe(update)}`);
 				await whenUpdated;
-				if (updateError) {
-					throw updateError;
+				if (failure) {
+					throw failure;
 				}
 				// Saving writes the workspace's file, also one that was missing
 				const { missing: _missing, unreadable: _unreadable, ...saved } = current!;
@@ -211,7 +227,11 @@ suite('SessionWorkspaceEditor', () => {
 			button('Save').click();
 			await widget.flush();
 		};
-		return { container, widget, calls, errors, notices, state, typeName, button, addFolder, save, setWorkspace, removeWorkspace, removeGroup: (id: string) => groups.delete(id), dialogs, instantiationService, hover, hoverGroup };
+		/** The payloads of the workspace actions logged. */
+		const actions = () => telemetryService.actions;
+		/** Lets the updates that the workspaces service refuses succeed from now on. */
+		const allowUpdates = () => failure = undefined;
+		return { container, widget, calls, errors, notices, state, typeName, button, addFolder, save, setWorkspace, removeWorkspace, removeGroup: (id: string) => groups.delete(id), dialogs, instantiationService, hover, hoverGroup, actions, allowUpdates };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -707,7 +727,8 @@ suite('SessionWorkspaceEditor', () => {
 				describedBy: ['The workspace file \'Agents.code-workspace\' is missing.'],
 			},
 			calls: [
-				'command sessions.workspaces.remove /user/AgentsWorkspaces/Agents.code-workspace',
+				// Remove says that it was run from this editor
+				'command sessions.workspaces.remove /user/AgentsWorkspaces/Agents.code-workspace workspaceEditor',
 				'restore /user/AgentsWorkspaces/Agents.code-workspace',
 			],
 		});
@@ -1105,6 +1126,71 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('logs creating a workspace or a group, and closing the editor without creating it, with where it was opened and no names or paths', async () => {
+		const create = async (target: SessionWorkspaceEditorTarget, choice: 'Create' | 'close') => {
+			const { widget, typeName, button, addFolder, actions } = createWidget(target, [vscode]);
+			if (target.kind === 'new') {
+				addFolder();
+				await timeout(0);
+			}
+			typeName('Secret Name');
+			await widget.flush();
+			if (choice === 'Create') {
+				button('Create').click();
+				await widget.flush();
+			}
+			// The editor closes, also once it created the workspace or group
+			await widget.close();
+			return actions();
+		};
+
+		assert.deepStrictEqual({
+			workspace: await create({ kind: 'new', source: 'sessionsList' }, 'Create'),
+			cancelled: await create({ kind: 'new', source: 'newMenuOrCommandPalette' }, 'close'),
+			group: await create({ kind: 'newGroup', source: 'sessionsList' }, 'Create'),
+		}, {
+			workspace: [{ action: 'create', kind: 'workspace', source: 'sessionsList', outcome: 'done', errorCode: '', folderCount: 1, nameChanged: false, iconChanged: false, colorChanged: false, foldersChanged: false, defaultFolderChanged: false }],
+			cancelled: [{ action: 'create', kind: 'workspace', source: 'newMenuOrCommandPalette', outcome: 'cancelled', errorCode: '', folderCount: 1, nameChanged: false, iconChanged: false, colorChanged: false, foldersChanged: false, defaultFolderChanged: false }],
+			group: [{ action: 'create', kind: 'group', source: 'sessionsList', outcome: 'done', errorCode: '', folderCount: 0, nameChanged: false, iconChanged: false, colorChanged: false, foldersChanged: false, defaultFolderChanged: false }],
+		});
+	});
+
+	test('logs each Save of a workspace, a refused one with its reason, and which of its fields it changed, the folders whatever their order', async () => {
+		const folderAction = (container: HTMLElement, label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-folder-actions .action-label')).find(candidate => candidate.getAttribute('aria-label') === label)!;
+		const refusedThenSaved = async () => {
+			const { container, widget, typeName, save, actions, allowUpdates } = createWidget({ kind: 'edit', workspace: agents, source: 'picker' }, [], undefined, new SessionWorkspaceError('The workspace file is read-only.', 'readOnly'));
+			typeName('Secret Name');
+			pickColor(container, 'Blue');
+			await save();
+			allowUpdates();
+			await save();
+			await widget.close();
+			return actions();
+		};
+		const saved = async (change: (container: HTMLElement) => void) => {
+			const { container, widget, save, actions } = createWidget({ kind: 'edit', workspace: agents, source: 'sessionsList' });
+			change(container);
+			await widget.flush();
+			await save();
+			return actions();
+		};
+
+		assert.deepStrictEqual({
+			refusedThenSaved: await refusedThenSaved(),
+			defaultFolderRemoved: await saved(container => folderAction(container, 'Remove Folder').click()),
+			defaultFolderSet: await saved(container => folderAction(container, 'Set as Default').click()),
+		}, {
+			refusedThenSaved: [
+				{ action: 'edit', kind: 'workspace', source: 'picker', outcome: 'failed', errorCode: 'readOnly', folderCount: 2, nameChanged: true, iconChanged: false, colorChanged: true, foldersChanged: false, defaultFolderChanged: false },
+				// Closing the editor once saved is no cancel
+				{ action: 'edit', kind: 'workspace', source: 'picker', outcome: 'done', errorCode: '', folderCount: 2, nameChanged: true, iconChanged: false, colorChanged: true, foldersChanged: false, defaultFolderChanged: false },
+			],
+			defaultFolderRemoved: [{ action: 'edit', kind: 'workspace', source: 'sessionsList', outcome: 'done', errorCode: '', folderCount: 1, nameChanged: false, iconChanged: false, colorChanged: false, foldersChanged: true, defaultFolderChanged: true }],
+			// The same folders in another order
+			defaultFolderSet: [{ action: 'edit', kind: 'workspace', source: 'sessionsList', outcome: 'done', errorCode: '', folderCount: 2, nameChanged: false, iconChanged: false, colorChanged: false, foldersChanged: false, defaultFolderChanged: true }],
+		});
+	});
+
 	test('an existing workspace or group saves what the user changed, and closes, only on Save or Enter in Name; Cancel and closing the editor discard it', async () => {
 		const edit = async (target: SessionWorkspaceEditorTarget, how: 'Save' | 'Enter in Name' | 'Cancel' | 'closing') => {
 			const { container, widget, calls, typeName, button } = createWidget(target);
@@ -1324,6 +1410,25 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('logs removing a workspace, or deleting it with its file, with where Remove was run, and a cancel of its dialog', async () => {
+		const remove = async (choice: boolean | undefined) => {
+			const instantiationService = workbenchInstantiationService(undefined, disposables);
+			const telemetryService = new WorkspaceActionTelemetryService();
+			instantiationService.stub(ITelemetryService, telemetryService);
+			instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({ getWorkspace: () => agents, removeWorkspace: async () => { } }));
+			instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ detachSessionsFromWorkspace: async () => { } }));
+			instantiationService.stub(IDialogService, upcastPartial<IDialogService>({ prompt: async () => ({ result: choice }) as never }));
+			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({ getEditors: () => [] }));
+			await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(REMOVE_SESSION_WORKSPACE_COMMAND_ID)!.handler(accessor, agents.uri, 'picker'));
+			return telemetryService.actions;
+		};
+
+		assert.deepStrictEqual({ deleted: await remove(true), cancelled: await remove(undefined) }, {
+			deleted: [{ action: 'delete', kind: 'workspace', source: 'picker', outcome: 'done', errorCode: '', folderCount: 2, nameChanged: false, iconChanged: false, colorChanged: false, foldersChanged: false, defaultFolderChanged: false }],
+			cancelled: [{ action: 'remove', kind: 'workspace', source: 'picker', outcome: 'cancelled', errorCode: '', folderCount: 2, nameChanged: false, iconChanged: false, colorChanged: false, foldersChanged: false, defaultFolderChanged: false }],
+		});
+	});
+
 	test('a workspace row offers Open in Editor Window only for a workspace on this computer, and Edit and Remove only for one the workspaces service knows', () => {
 		const items = (kind: string, local: boolean, mode = 'editor') => {
 			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
@@ -1425,26 +1530,32 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('New Workspace... selects the workspace it created in the new chat it was run from in the Agents window, as picking it there does, and nothing when cancelled, after going elsewhere, or in an editor window', async () => {
-		const run = async (created: IRecentSessionWorkspace | undefined, { agentsWindow = true, newChat = true, meanwhile }: { agentsWindow?: boolean; newChat?: boolean; meanwhile?: 'otherView' | 'otherSession' } = {}) => {
+	test('New Workspace... selects the workspace it created in the new chat it was run from in the Agents window, as picking it there does, also once that new chat made a draft of its own meanwhile, and nothing when cancelled, after going elsewhere, or in an editor window', async () => {
+		const run = async (created: IRecentSessionWorkspace | undefined, { agentsWindow = true, newChat = true, draftAtOpen = true, meanwhile }: { agentsWindow?: boolean; newChat?: boolean; draftAtOpen?: boolean; meanwhile?: 'otherView' | 'otherSession' | 'otherNewChat' | 'ownDraft' } = {}) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
 			const selected: string[] = [];
 			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
 			contextKeyService.createKey(IsSessionsWindowContext.key, agentsWindow);
 			instantiationService.stub(IContextKeyService, contextKeyService);
 			const createView = (name: string) => {
-				let sessionId = `${name} draft`;
+				// A new chat, with its draft once it made one, and its workspace selection; or a session, without either
+				let shown: { sessionId: string | undefined; selectionId: number | undefined } = newChat
+					? { sessionId: draftAtOpen ? `${name} draft` : undefined, selectionId: 7 }
+					: { sessionId: `${name} session`, selectionId: undefined };
 				return {
 					view: upcastPartial<ISessionView>({
-						getSession: () => upcastPartial<ISession>({ sessionId }),
-						// The new chat's workspace selection, which the view of a session without one has not
-						getWorkspaceSelectionId: () => newChat ? 7 : undefined,
+						getSession: () => shown.sessionId === undefined ? undefined : upcastPartial<ISession>({ sessionId: shown.sessionId }),
+						getWorkspaceSelectionId: () => shown.selectionId,
+						// As the new chat does: only while its selection is the one expected
 						selectWorkspace: (folderUri: URI, options?: ISelectWorkspaceOptions) => {
+							if (options?.expectedSelectionId !== shown.selectionId) {
+								return 'notReady';
+							}
 							selected.push(`${name}: ${folderUri.path} ${options?.providerId} ${options?.selectionOrigin} ${options?.workspaceConfig?.uri.path} ${options?.workspaceConfig?.name} ${options?.workspaceConfig?.folders.map(folder => folder.path).join(',')} expecting ${options?.expectedSelectionId}`);
 							return 'applied';
 						},
 					}),
-					showOtherSession: () => { sessionId = `${name} other`; },
+					show: (other: typeof shown) => { shown = other; },
 				};
 			};
 			const origin = createView('origin');
@@ -1462,10 +1573,23 @@ suite('SessionWorkspaceEditor', () => {
 			// The editor creates the workspace, or is closed without, and closes, while the user may go elsewhere
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
 				openEditor: async input => {
-					if (meanwhile === 'otherView') {
-						active = createView('other').view;
-					} else if (meanwhile === 'otherSession') {
-						origin.showOtherSession();
+					switch (meanwhile) {
+						case 'otherView':
+							active = createView('other').view;
+							break;
+						// A session shown in the view, which has no new chat
+						case 'otherSession':
+							origin.show({ sessionId: 'origin other', selectionId: undefined });
+							break;
+						// Another new chat in the view, as after it showed a session, whose selection is another
+						case 'otherNewChat':
+							origin.show({ sessionId: 'origin other draft', selectionId: 8 });
+							break;
+						// The new chat makes a draft of its own, its first or a replacement, as its agent host gets ready; its
+						// selection stays
+						case 'ownDraft':
+							origin.show({ sessionId: 'origin own draft', selectionId: 7 });
+							break;
 					}
 					if (created) {
 						(input as SessionWorkspaceEditorInput).didApply(created);
@@ -1479,22 +1603,30 @@ suite('SessionWorkspaceEditor', () => {
 		};
 		// A workspace of one folder has no workspace file: it is the folder
 		const notes = URI.file('/work/notes');
+		const selectedAgents = `origin: ${agents.folders[0].path} local user ${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} expecting 7`;
 
 		assert.deepStrictEqual({
 			severalFolders: await run(agents),
 			oneFolder: await run({ uri: notes, name: 'Notes', folders: [notes], owned: true }),
+			// Such as right after the window opened, before the new chat's agent host was ready
+			firstDraft: await run(agents, { draftAtOpen: false, meanwhile: 'ownDraft' }),
+			replacedDraft: await run(agents, { meanwhile: 'ownDraft' }),
 			cancelled: await run(undefined),
 			otherView: await run(agents, { meanwhile: 'otherView' }),
 			otherSession: await run(agents, { meanwhile: 'otherSession' }),
+			otherNewChat: await run(agents, { meanwhile: 'otherNewChat' }),
 			// A selection made meanwhile in the same new chat is the new chat's to keep: see its expectedSelectionId
 			noNewChat: await run(agents, { newChat: false }),
 			editorWindow: await run(agents, { agentsWindow: false }),
 		}, {
-			severalFolders: [`origin: ${agents.folders[0].path} local user ${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} expecting 7`],
+			severalFolders: [selectedAgents],
 			oneFolder: ['origin: /work/notes local user /work/notes Notes /work/notes expecting 7'],
+			firstDraft: [selectedAgents],
+			replacedDraft: [selectedAgents],
 			cancelled: [],
 			otherView: [],
 			otherSession: [],
+			otherNewChat: [],
 			noNewChat: [],
 			editorWindow: [],
 		});

@@ -21,7 +21,9 @@ import { IRecordedCustomizationMarketplaceResource } from '../../../../common/cu
 
 type IAgentHostMcpServer = Parameters<typeof toMcpServer>[0];
 
-const inheritedPlugin: IAgentPluginInstallation = { name: 'docs', marketplace: 'awesome', enabled: true, repositoryEnabled: null, team: true, version: '1.0.0', description: 'Docs' };
+const inheritedPlugin: IAgentPluginInstallation = { name: 'docs', marketplace: 'awesome', enabled: true, effectiveEnabled: true, repositoryEnabled: null, team: true, version: '1.0.0', description: 'Docs' };
+/** Before the chat's session is ready, the runtime reports no activation for the chat. */
+const pendingPlugin: IAgentPluginInstallation = { name: 'pending', marketplace: 'awesome', enabled: true, repositoryEnabled: null };
 const directPlugin: IAgentPluginInstallation = { name: 'tool', marketplace: '', directSourceId: 'github:owner/tool', enabled: false, repositoryEnabled: true, effectiveEnabled: true };
 const managedPlugin: IAgentPluginInstallation = { name: 'policy', marketplace: 'corp', enabled: true, managedDesiredEnabled: true };
 
@@ -29,7 +31,7 @@ suite('AgentHostCustomizationHarness', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('maps runtime plugin installations to harness plugins', () => {
-		assert.deepStrictEqual(toPluginInventory({ resolved: true, items: [inheritedPlugin, directPlugin, managedPlugin] }), {
+		assert.deepStrictEqual(toPluginInventory({ resolved: true, items: [inheritedPlugin, directPlugin, managedPlugin, pendingPlugin] }), {
 			resolved: true,
 			items: [{
 				id: 'docs@awesome',
@@ -52,8 +54,15 @@ suite('AgentHostCustomizationHarness', () => {
 				label: 'policy',
 				scope: 'user',
 				marketplaceId: 'corp',
-				enablement: { effective: true, global: true, lockedReason: 'This plugin is managed by your organization.' },
+				enablement: { effective: true, global: true, lockedReason: 'This plugin is managed by your organization.', organizationRequiredEnabled: true },
 				removable: false,
+			}, {
+				id: 'pending@awesome',
+				label: 'pending',
+				scope: 'user',
+				marketplaceId: 'awesome',
+				enablement: { effective: true, global: true, workspace: null, lockedReason: 'Plugin enablement is unavailable until this chat\'s session is ready.' },
+				removable: true,
 			}],
 		});
 	});
