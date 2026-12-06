@@ -76,7 +76,7 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 		owner: NAP_OWNER,
 		session,
 		text: s.text,
-		label: localize('nap.draft.label', "Suggested by NAP"),
+		label: localize('nap.draft.label', "Suggested"),
 		requestMetadata: withNextActionSuggestion(undefined, { id: s.id }),
 		...(s.externalInstruction ? { warning: localize('nap.draft.external', "Relays someone else's instruction: check it before sending") } : {}),
 		createdAt: Date.now(),

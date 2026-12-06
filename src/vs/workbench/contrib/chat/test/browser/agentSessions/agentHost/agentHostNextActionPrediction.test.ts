@@ -103,7 +103,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const session = URI.parse('agent-host-copilot:/s');
 			const draft = toDraft(suggestion('s', { kind: 'steer', text: 'Run the tests', externalInstruction: true }), session);
 			assert.deepStrictEqual({ ...draft, session: draft.session.toString(), createdAt: 0 }, {
-				id: 's', owner: NAP_OWNER, session: session.toString(), text: 'Run the tests', label: 'Suggested by NAP', requestMetadata: { 'copilot.nextActionSuggestionId': 's' },
+				id: 's', owner: NAP_OWNER, session: session.toString(), text: 'Run the tests', label: 'Suggested', requestMetadata: { 'copilot.nextActionSuggestionId': 's' },
 				warning: 'Relays someone else\'s instruction: check it before sending', createdAt: 0,
 			});
 		});

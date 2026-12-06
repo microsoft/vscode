@@ -318,7 +318,7 @@ suite('Suggested draft actions', () => {
 		const resolved: unknown[] = [];
 		const instantiationService = new TestInstantiationService();
 		instantiationService.stub(IChatDraftRequestService, upcastPartial<IChatDraftRequestService>({
-			getDraft: id => ({ id, owner: 'nap', session: URI.parse('test://session'), text: 'Run the tests', label: 'Suggested by NAP', createdAt: 0 }),
+			getDraft: id => ({ id, owner: 'nap', session: URI.parse('test://session'), text: 'Run the tests', label: 'Suggested', createdAt: 0 }),
 			resolveDraft: (...args: unknown[]) => { resolved.push(args); },
 		}));
 		const row = { id: 'd1', message: 'Run the tests', pendingKind: ChatRequestQueueKind.Draft };
