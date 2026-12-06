@@ -91,7 +91,7 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 	await waitForFixtureCondition(() => !!container.querySelector('.remotes-this-computer-name')?.textContent, 'This computer should show its sharing name before capture');
 	if (state.failSharing) {
 		container.querySelector<HTMLElement>('[data-sharing-method="devTunnel"]')!.click();
-		await waitForFixtureCondition(() => !container.querySelector<HTMLElement>('.remotes-this-computer-failure')!.hidden, 'Unsuccessful sharing should show recovery guidance');
+		await waitForFixtureCondition(() => !!container.querySelector('.remotes-this-computer-status.error'), 'Unsuccessful sharing should show recovery guidance');
 	}
 }
 
