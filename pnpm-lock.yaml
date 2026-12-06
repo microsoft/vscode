@@ -1837,9 +1837,6 @@ importers:
       '@types/node':
         specifier: 24.x
         version: 24.12.4
-      '@types/vscode-webview':
-        specifier: ^1.57.0
-        version: 1.57.0
       '@vscode/codicons':
         specifier: ^0.0.36
         version: 0.0.36
