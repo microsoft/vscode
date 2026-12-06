@@ -140,7 +140,8 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 			},
 		};
 
-		super(action, { actionProvider }, actionWidgetService, keybindingService, contextKeyService, telemetryService);
+		// Its option ids hold repository root URIs, which the reporter must never include
+		super(action, { actionProvider, reporter: { id: 'ChangesRepositoryPicker', name: 'ChangesRepositoryPicker', includeOptions: false } }, actionWidgetService, keybindingService, contextKeyService, telemetryService);
 		this._changes = changes;
 		this._register(onDidChangeActions);
 		this._register(autorun(reader => {

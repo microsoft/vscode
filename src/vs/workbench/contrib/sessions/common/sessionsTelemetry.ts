@@ -137,6 +137,21 @@ export function logSessionsListCompactViewState(telemetryService: ITelemetryServ
 	telemetryService.publicLog2<SessionsListCompactViewStateEvent, SessionsListCompactViewStateClassification>('vscodeAgents.sessionsList/compactViewState', { enabled });
 }
 
+type SessionsListSeparateGroupsAndWorkspacesToggledEvent = {
+	enabled: boolean;
+};
+
+type SessionsListSeparateGroupsAndWorkspacesToggledClassification = {
+	owner: 'lszomoru';
+	comment: 'The user turned Separate Groups and Workspaces on or off in the sessions list (its overflow menu, or the phone\'s view sheet).';
+	enabled: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether groups and workspaces are separated after the toggle.' };
+};
+
+/** Logs that the user turned Separate Groups and Workspaces on or off in the sessions list. */
+export function logSessionsListSeparateGroupsAndWorkspacesToggled(telemetryService: ITelemetryService, enabled: boolean): void {
+	telemetryService.publicLog2<SessionsListSeparateGroupsAndWorkspacesToggledEvent, SessionsListSeparateGroupsAndWorkspacesToggledClassification>('vscodeAgents.sessionsList/separateGroupsAndWorkspacesToggled', { enabled });
+}
+
 export function logSessionArtifactOpen(telemetryService: ITelemetryService, sessionId: string, kind: SessionArtifactKind, isArtifact: boolean, source: SessionArtifactOpenSource = 'recorded'): void {
 	reportSessionArtifactOpen(telemetryService, { surface: 'agentsWindow', agentSessionId: hashSessionIdForTelemetry(sessionId), kind, isArtifact, source });
 }

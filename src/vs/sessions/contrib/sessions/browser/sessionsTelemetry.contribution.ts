@@ -161,22 +161,23 @@ export class SessionsTelemetryContribution extends Disposable implements IWorkbe
 			// (cheap) and only resolve the session for matched ids.
 			//
 			// The git and pull request commands below are contributed by the
-			// Copilot CLI extension for its own (`default-copilot`) sessions.
+			// Copilot CLI extension for its own (`default-copilot`) sessions,
+			// which have one repository, so they run on all of its changes.
 			// Agent host sessions invoke changeset operations instead, which
 			// are mapped in `_logChangesetOperationInvoked`.
 			let log: ((session: ISession) => void) | undefined;
 			switch (e.commandId) {
 				case 'github.copilot.chat.createPullRequestCopilotCLIAgentSession.createPR':
-					log = session => this._logCreatePullRequest(session);
+					log = session => this._logCreatePullRequest(session, 'allRepositories');
 					break;
 				case 'github.copilot.chat.createDraftPullRequestCopilotCLIAgentSession.createDraftPR':
-					log = session => this._logCreateDraftPullRequest(session);
+					log = session => this._logCreateDraftPullRequest(session, 'allRepositories');
 					break;
 				// Both merge the session's worktree branch into its base branch
 				// locally; neither merges a pull request.
 				case 'github.copilot.chat.mergeCopilotCLIAgentSessionChanges.merge':
 				case 'github.copilot.chat.mergeCopilotCLIAgentSessionChanges.mergeAndSync':
-					log = session => this._logMergeChanges(session);
+					log = session => this._logMergeChanges(session, 'allRepositories');
 					break;
 				case 'github.copilot.chat.checkoutPullRequestReroute':
 				case 'pr.checkoutFromChat':
@@ -186,13 +187,13 @@ export class SessionsTelemetryContribution extends Disposable implements IWorkbe
 					log = session => this._logInitializeRepository(session);
 					break;
 				case 'github.copilot.sessions.commit':
-					log = session => this._logCommit(session);
+					log = session => this._logCommit(session, 'allRepositories');
 					break;
 				case 'github.copilot.sessions.commitAndSync':
-					log = session => this._logCommitAndSync(session);
+					log = session => this._logCommitAndSync(session, 'allRepositories');
 					break;
 				case 'github.copilot.sessions.sync':
-					log = session => this._logSyncChanges(session);
+					log = session => this._logSyncChanges(session, 'allRepositories');
 					break;
 				case 'agentSession.restore':
 					log = session => this._logSessionRestored(session);
@@ -244,32 +245,33 @@ export class SessionsTelemetryContribution extends Disposable implements IWorkbe
 	 * a counter (`checkout`, the other pull request lifecycle operations, and
 	 * resource-scoped operations such as discarding a file) are ignored.
 	 */
-	private _logChangesetOperationInvoked({ session, operationId, metadata }: ISessionChangesetOperationInvokedEvent): void {
+	private _logChangesetOperationInvoked({ session, operationId, metadata, isRepositoryChangeset }: ISessionChangesetOperationInvokedEvent): void {
+		const scope: ChangesScope = isRepositoryChangeset ? 'oneRepository' : 'allRepositories';
 		switch (operationId) {
 			case AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID:
-				this._logCommit(session);
+				this._logCommit(session, scope);
 				break;
 			// Pulls and pushes the session branch. It commits nothing, so it is
 			// not `commitAndSync`; agent host sessions commit and sync separately.
 			case AGENT_HOST_SYNC_CHANGESET_OPERATION_ID:
-				this._logSyncChanges(session);
+				this._logSyncChanges(session, scope);
 				break;
 			// "Merge Changes" merges the worktree branch into its base branch
 			// locally; it does not touch a pull request.
 			case AGENT_HOST_MERGE_CHANGESET_OPERATION_ID:
-				this._logMergeChanges(session);
+				this._logMergeChanges(session, scope);
 				break;
 			case AgentHostPullRequestOperationId.Merge:
-				this._logMergePullRequest(session);
+				this._logMergePullRequest(session, scope);
 				break;
 			// The Create PR form sends the chosen options as metadata. Without
 			// them (hosts that cannot prepare the form) a ready pull request is
 			// created.
 			case AgentHostCreatePullRequestOperationId.Create:
 				if (isDraftPullRequestCreation(metadata)) {
-					this._logCreateDraftPullRequest(session);
+					this._logCreateDraftPullRequest(session, scope);
 				} else {
-					this._logCreatePullRequest(session);
+					this._logCreatePullRequest(session, scope);
 				}
 				break;
 			// Fixed variants that current hosts replaced with the form's options
@@ -278,11 +280,11 @@ export class SessionsTelemetryContribution extends Disposable implements IWorkbe
 			case AgentHostCreatePullRequestOperationId.CreateAutoSquash:
 			case AgentHostCreatePullRequestOperationId.CreateAutoRebase:
 			case AgentHostCreatePullRequestOperationId.CreateAgentMerge:
-				this._logCreatePullRequest(session);
+				this._logCreatePullRequest(session, scope);
 				break;
 			case AgentHostCreatePullRequestOperationId.CreateDraft:
 			case AgentHostCreatePullRequestOperationId.CreateDraftAgentMerge:
-				this._logCreateDraftPullRequest(session);
+				this._logCreateDraftPullRequest(session, scope);
 				break;
 		}
 	}
@@ -296,9 +298,9 @@ export class SessionsTelemetryContribution extends Disposable implements IWorkbe
 	private _logPullRequestChatRequest({ session, options }: ISendRequestSentEvent): void {
 		const draft = readPullRequestChatDraft(options.metadata);
 		if (draft === true) {
-			this._logCreateDraftPullRequest(session);
+			this._logCreateDraftPullRequest(session, 'unknown');
 		} else if (draft === false) {
-			this._logCreatePullRequest(session);
+			this._logCreatePullRequest(session, 'unknown');
 		}
 	}
 
@@ -412,31 +414,31 @@ export class SessionsTelemetryContribution extends Disposable implements IWorkbe
 		});
 	}
 
-	private _logCreatePullRequest(session: ISession): void {
+	private _logCreatePullRequest(session: ISession, scope: ChangesScope): void {
 		this._lifecycleTracker.bumpCounter(session, 'createPullRequest');
-		void this._getSessionActionPayload(session).then(payload => {
-			this._telemetryService.publicLog2<SessionActionEvent, CreatePullRequestClassification>('agents/createPullRequest', payload);
+		void this._getChangesActionPayload(session, scope).then(payload => {
+			this._telemetryService.publicLog2<ChangesActionEvent, CreatePullRequestClassification>('agents/createPullRequest', payload);
 		});
 	}
 
-	private _logCreateDraftPullRequest(session: ISession): void {
+	private _logCreateDraftPullRequest(session: ISession, scope: ChangesScope): void {
 		this._lifecycleTracker.bumpCounter(session, 'createDraftPullRequest');
-		void this._getSessionActionPayload(session).then(payload => {
-			this._telemetryService.publicLog2<SessionActionEvent, CreateDraftPullRequestClassification>('agents/createDraftPullRequest', payload);
+		void this._getChangesActionPayload(session, scope).then(payload => {
+			this._telemetryService.publicLog2<ChangesActionEvent, CreateDraftPullRequestClassification>('agents/createDraftPullRequest', payload);
 		});
 	}
 
-	private _logMergePullRequest(session: ISession): void {
+	private _logMergePullRequest(session: ISession, scope: ChangesScope): void {
 		this._lifecycleTracker.bumpCounter(session, 'mergePullRequest');
-		void this._getSessionActionPayload(session).then(payload => {
-			this._telemetryService.publicLog2<SessionActionEvent, MergePullRequestClassification>('agents/mergePullRequest', payload);
+		void this._getChangesActionPayload(session, scope).then(payload => {
+			this._telemetryService.publicLog2<ChangesActionEvent, MergePullRequestClassification>('agents/mergePullRequest', payload);
 		});
 	}
 
-	private _logMergeChanges(session: ISession): void {
+	private _logMergeChanges(session: ISession, scope: ChangesScope): void {
 		this._lifecycleTracker.bumpCounter(session, 'mergeChanges');
-		void this._getSessionActionPayload(session).then(payload => {
-			this._telemetryService.publicLog2<SessionActionEvent, MergeChangesClassification>('agents/mergeChanges', payload);
+		void this._getChangesActionPayload(session, scope).then(payload => {
+			this._telemetryService.publicLog2<ChangesActionEvent, MergeChangesClassification>('agents/mergeChanges', payload);
 		});
 	}
 
@@ -454,24 +456,24 @@ export class SessionsTelemetryContribution extends Disposable implements IWorkbe
 		});
 	}
 
-	private _logCommit(session: ISession): void {
+	private _logCommit(session: ISession, scope: ChangesScope): void {
 		this._lifecycleTracker.bumpCounter(session, 'commit');
-		void this._getSessionActionPayload(session).then(payload => {
-			this._telemetryService.publicLog2<SessionActionEvent, CommitClassification>('agents/commit', payload);
+		void this._getChangesActionPayload(session, scope).then(payload => {
+			this._telemetryService.publicLog2<ChangesActionEvent, CommitClassification>('agents/commit', payload);
 		});
 	}
 
-	private _logCommitAndSync(session: ISession): void {
+	private _logCommitAndSync(session: ISession, scope: ChangesScope): void {
 		this._lifecycleTracker.bumpCounter(session, 'commitAndSync');
-		void this._getSessionActionPayload(session).then(payload => {
-			this._telemetryService.publicLog2<SessionActionEvent, CommitAndSyncClassification>('agents/commitAndSync', payload);
+		void this._getChangesActionPayload(session, scope).then(payload => {
+			this._telemetryService.publicLog2<ChangesActionEvent, CommitAndSyncClassification>('agents/commitAndSync', payload);
 		});
 	}
 
-	private _logSyncChanges(session: ISession): void {
+	private _logSyncChanges(session: ISession, scope: ChangesScope): void {
 		this._lifecycleTracker.bumpCounter(session, 'syncChanges');
-		void this._getSessionActionPayload(session).then(payload => {
-			this._telemetryService.publicLog2<SessionActionEvent, SyncChangesClassification>('agents/syncChanges', payload);
+		void this._getChangesActionPayload(session, scope).then(payload => {
+			this._telemetryService.publicLog2<ChangesActionEvent, SyncChangesClassification>('agents/syncChanges', payload);
 		});
 	}
 
@@ -708,6 +710,13 @@ export class SessionsTelemetryContribution extends Disposable implements IWorkbe
 			...this._getWorkspaceFields(workspace, workspaceFileCount),
 			...changesFields,
 		}));
+	}
+
+	private _getChangesActionPayload(session: ISession, scope: ChangesScope): Promise<ChangesActionEvent> {
+		const workspace = session.workspace.get();
+		// The repositories the provider reports (each folder's own and those in its subfolders), else the folders in one
+		const repositoryCount = workspace?.repositories?.length ?? workspace?.folders.filter(folder => folder.gitRepository !== undefined).length ?? 0;
+		return this._getSessionActionPayload(session).then(payload => ({ ...payload, repositoryCount, scope }));
 	}
 
 	// -- field-group getters (reusable by other telemetry events) --------------
@@ -1059,6 +1068,18 @@ type SessionActionEvent = {
 	sessionLinesDeleted: number;
 };
 
+/**
+ * Which changes a Changes action ran on: the session's, which span all its repositories, one repository's own (see
+ * `ISession.getRepositoryChangeset`), or `unknown` when the action does not say, as the Create PR form sent to chat.
+ */
+type ChangesScope = 'allRepositories' | 'oneRepository' | 'unknown';
+
+/** The payload of the Changes actions: commit, sync, merge, and create or merge a pull request. */
+type ChangesActionEvent = SessionActionEvent & {
+	repositoryCount: number;
+	scope: ChangesScope;
+};
+
 // Classifications
 
 type SessionRequestSentClassification = {
@@ -1242,6 +1263,8 @@ type CreatePullRequestClassification = {
 	sessionFilesChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of files changed in the session at the time of the action.' };
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
+	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type CreateDraftPullRequestClassification = {
@@ -1261,6 +1284,8 @@ type CreateDraftPullRequestClassification = {
 	sessionFilesChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of files changed in the session at the time of the action.' };
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
+	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type MergePullRequestClassification = {
@@ -1280,6 +1305,8 @@ type MergePullRequestClassification = {
 	sessionFilesChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of files changed in the session at the time of the action.' };
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
+	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type MergeChangesClassification = {
@@ -1299,6 +1326,8 @@ type MergeChangesClassification = {
 	sessionFilesChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of files changed in the session at the time of the action.' };
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
+	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type CheckoutPullRequestClassification = {
@@ -1356,6 +1385,8 @@ type CommitClassification = {
 	sessionFilesChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of files changed in the session at the time of the action.' };
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
+	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type CommitAndSyncClassification = {
@@ -1375,6 +1406,8 @@ type CommitAndSyncClassification = {
 	sessionFilesChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of files changed in the session at the time of the action.' };
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
+	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type SyncChangesClassification = {
@@ -1394,6 +1427,8 @@ type SyncChangesClassification = {
 	sessionFilesChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of files changed in the session at the time of the action.' };
 	sessionLinesAdded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines added across all changed files in the session at the time of the action.' };
 	sessionLinesDeleted: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Total number of lines deleted across all changed files in the session at the time of the action.' };
+	repositoryCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of Git repositories in the session\'s folders at the time of the action.' };
+	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Which changes the action ran on: allRepositories (the session\'s, across all its repositories), oneRepository (one repository\'s own, picked in the Changes view), or unknown (the Create PR form sent to chat).' };
 };
 
 type SessionRestoredClassification = {

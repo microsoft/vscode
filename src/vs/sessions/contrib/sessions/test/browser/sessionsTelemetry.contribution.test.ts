@@ -28,7 +28,7 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { IFileQuery, ISearchComplete, ISearchService } from '../../../../../workbench/services/search/common/search.js';
 import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
 import { ISessionsTasksService } from '../../../chat/browser/sessionsTasksService.js';
-import { ChatInteractivity, IChat, ISession, ISessionFolder, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { ChatInteractivity, IChat, ISession, ISessionFolder, ISessionWorkspace, SessionRepositoryKind, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISendRequestSentEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
@@ -76,6 +76,8 @@ function isRequestSentTelemetry(data: unknown): data is IRequestSentTelemetry & 
 
 class TestTelemetryService extends NullTelemetryServiceShape {
 	readonly events: { name: string; copilotSku: unknown }[] = [];
+	/** The Changes actions, with which changes they ran on and the session's number of repositories. */
+	readonly changesActions: { name: string; scope: unknown; repositoryCount: unknown }[] = [];
 	readonly requestSentEvents: IRequestSentTelemetry[] = [];
 	readonly requestSentPayloads: unknown[] = [];
 	readonly sessionCounts: ISessionCountsTelemetry[] = [];
@@ -90,6 +92,9 @@ class TestTelemetryService extends NullTelemetryServiceShape {
 	override publicLog2(eventName?: string, data?: unknown): void {
 		if (eventName && typeof data === 'object' && data !== null) {
 			this.events.push({ name: eventName, copilotSku: Reflect.get(data, 'copilotSku') });
+			if (Object.hasOwn(data, 'scope')) {
+				this.changesActions.push({ name: eventName, scope: Reflect.get(data, 'scope'), repositoryCount: Reflect.get(data, 'repositoryCount') });
+			}
 		}
 		if (eventName === 'agents/sessionSummary') {
 			this.sessionSummaries.push(data);
@@ -754,5 +759,44 @@ suite('SessionsTelemetryContribution', () => {
 			],
 			summary: { commit: 1, commitAndSync: 1, syncChanges: 1, mergeChanges: 2, mergePullRequest: 0, createPullRequest: 1, createDraftPullRequest: 1, hasUpdatePullRequest: false },
 		});
+	});
+
+	test('reports which changes a Changes action ran on, and the session\'s number of repositories', async () => {
+		const folder = (path: string, isRepository: boolean): ISessionFolder => ({
+			root: URI.file(path),
+			workingDirectory: URI.file(path),
+			name: path,
+			description: undefined,
+			gitRepository: isRepository ? { uri: URI.file(path), workTreeUri: undefined, baseBranchName: 'main', gitHubInfo: constObservable(undefined) } : undefined,
+		});
+		// An agent host session reports its repositories: its folder's own and one in a subfolder
+		const agentHostSession = {
+			...session,
+			sessionId: 'agentHost',
+			resource: URI.parse('test:///agentHost'),
+			workspace: constObservable<ISessionWorkspace>({
+				...createWorkspace(URI.file('/mono'), [folder('/mono', true)]),
+				repositories: [
+					{ root: URI.file('/mono'), folder: URI.file('/mono'), kind: SessionRepositoryKind.Folder },
+					{ root: URI.file('/mono/lib'), folder: URI.file('/mono'), kind: SessionRepositoryKind.Nested },
+				],
+			}),
+		};
+		// A Copilot CLI session does not: its folders in a repository count
+		const cliSession = { ...session, sessionId: 'cli', resource: URI.parse('test:///cli'), workspace: constObservable(createWorkspace(URI.file('/app'), [folder('/app', true), folder('/notes', false)])) };
+		const { telemetryService, onDidInvokeChangesetOperation, onDidExecuteCommand, onDidSendRequest } = setup([agentHostSession, cliSession]);
+
+		onDidInvokeChangesetOperation.fire({ session: agentHostSession, operationId: 'commit', isRepositoryChangeset: true });
+		onDidInvokeChangesetOperation.fire({ session: agentHostSession, operationId: 'sync' });
+		onDidExecuteCommand.fire({ commandId: 'github.copilot.sessions.commit', args: [cliSession.resource] });
+		onDidSendRequest.fire({ session: agentHostSession, chat, isNewSession: false, isNewChat: false, options: { query: 'Create a pull request', metadata: createPullRequestChatMeta({ draft: false, agentMerge: false }) } });
+		await timeout(0);
+
+		assert.deepStrictEqual(telemetryService.changesActions, [
+			{ name: 'agents/commit', scope: 'oneRepository', repositoryCount: 2 },
+			{ name: 'agents/syncChanges', scope: 'allRepositories', repositoryCount: 2 },
+			{ name: 'agents/commit', scope: 'allRepositories', repositoryCount: 1 },
+			{ name: 'agents/createPullRequest', scope: 'unknown', repositoryCount: 2 },
+		]);
 	});
 });
