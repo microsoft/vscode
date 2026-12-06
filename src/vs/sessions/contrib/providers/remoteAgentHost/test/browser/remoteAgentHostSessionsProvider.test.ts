@@ -2688,6 +2688,36 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		return host;
 	}
 
+	for (const abandon of ['deleteNewSession', 'clearConnection'] as const) {
+		test(`an announced eager draft abandoned by ${abandon} releases its observed Agent Merge state`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const host = createEagerCopilotConnection();
+			host.disposeSession = async () => { throw new Error('Host unavailable'); };
+			const provider = createProvider(disposables, host, { sessionSchemeAlias: { ui: 'copilot', backend: 'ahp-session' } });
+			provider.setAuthenticationPending(false);
+			const draft = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), 'copilot');
+			await waitForSessionConfig(provider, draft, config => config?.values.mode === 'plan');
+			await timeout(0);
+			const backend = host.createdSessionUris[0].toString();
+			const subscribedBefore = host.sessionSubscribeCounts.get(backend) ?? 0;
+			const agentMerge = provider.getAgentMergeClientStateObservable(draft.sessionId);
+			disposables.add(autorun(reader => agentMerge.read(reader)));
+			const subscribed = host.sessionSubscribeCounts.get(backend) ?? 0;
+
+			if (abandon === 'deleteNewSession') {
+				provider.deleteNewSession(draft.sessionId);
+			} else {
+				provider.clearConnection();
+			}
+
+			assert.deepStrictEqual({
+				listed: provider.getSessions().map(session => session.resource.toString()),
+				agentMergeSubscribed: subscribed - subscribedBefore,
+				released: provider.getAgentMergeClientStateObservable(draft.sessionId) !== agentMerge,
+				openSubscriptions: subscribed - (host.sessionUnsubscribeCounts.get(backend) ?? 0),
+			}, { listed: [], agentMergeSubscribed: 1, released: true, openSubscriptions: 0 });
+		}));
+	}
+
 	test('CLI Copilot eager drafts retain host agents and metadata without appearing in saved sessions', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const host = createEagerCopilotConnection();
 		const existing = createSession('existing-empty-session', { session: URI.parse('ahp-session:/existing-empty-session'), provider: 'copilot', summary: 'existing-empty-session' });
@@ -2847,7 +2877,10 @@ suite('RemoteAgentHostSessionsProvider', () => {
 					activeTurn: createActiveTurn('peer-turn', { text: 'Hello', origin: { kind: MessageKind.User } }, new Date(2000).toISOString()),
 				},
 			});
+			const agentMerge = provider.getAgentMergeClientStateObservable(draft.sessionId);
+			disposables.add(autorun(reader => agentMerge.read(reader)));
 			provider.deleteNewSession(draft.sessionId);
+			const agentMergeRetained = provider.getAgentMergeClientStateObservable(draft.sessionId) === agentMerge;
 			await timeout(500);
 			await storageService.flush();
 			const restored = createProvider(disposables, host, { noConnection: true, storageService });
@@ -2857,9 +2890,11 @@ suite('RemoteAgentHostSessionsProvider', () => {
 				restored: restored.getSessions().map(session => session.resource.toString()),
 				disposed: host.disposedSessions,
 				deletedWorktrees,
+				agentMergeRetained,
 			}, {
 				listed: [draft.resource.toString()], announced: [draft.resource.toString()],
 				restored: [draft.resource.toString()], disposed: [], deletedWorktrees: [],
+				agentMergeRetained: true,
 			});
 		}));
 	}
@@ -3528,6 +3563,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const runningSession = provider.getSessions()[0];
 
 		const session = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id);
+		const agentMerge = provider.getAgentMergeClientStateObservable(session.sessionId);
 		const supportsMultipleChatsBeforeDisconnect = runningSession.capabilities.get().supportsMultipleChats;
 		provider.clearConnection();
 
@@ -3537,12 +3573,14 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			sessionTypes: provider.sessionTypes,
 			supportsMultipleChatsBeforeDisconnect,
 			supportsMultipleChatsAfterDisconnect: runningSession.capabilities.get().supportsMultipleChats,
+			agentMergeReleased: provider.getAgentMergeClientStateObservable(session.sessionId) !== agentMerge,
 		}, {
 			resolved: undefined,
 			config: undefined,
 			sessionTypes: [],
 			supportsMultipleChatsBeforeDisconnect: true,
 			supportsMultipleChatsAfterDisconnect: false,
+			agentMergeReleased: true,
 		});
 	});
 
@@ -5631,13 +5669,15 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			const session = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id);
 			provider.setAuthenticationPending(false);
 			const chat = await provider.createNewChat(session.sessionId);
+			const agentMerge = provider.getAgentMergeClientStateObservable(session.sessionId);
 
 			const error = await provider.sendRequest(session.sessionId, chat.resource, { query: 'What is on my shopping list?' }).then(() => undefined, (e: Error) => e);
 
 			assert.deepStrictEqual({
 				error: error instanceof CancellationError ? 'cancelled' : error?.message,
 				sessions: provider.getSessions().map(s => s.title.get()),
-			}, { error: expected, sessions: [] });
+				agentMergeReleased: provider.getAgentMergeClientStateObservable(session.sessionId) !== agentMerge,
+			}, { error: expected, sessions: [], agentMergeReleased: true });
 		});
 	}
 
