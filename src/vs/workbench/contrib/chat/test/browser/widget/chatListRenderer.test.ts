@@ -90,6 +90,7 @@ import { getSubagentEditorResource, OpenSubagentChatActionViewItem } from '../..
 import { ChatThinkingContentPart } from '../../../browser/widget/chatContentParts/chatThinkingContentPart.js';
 import { IChatThinkingTitleRequest, IChatThinkingTitleService } from '../../../common/chatThinkingTitleService.js';
 import { ChatMarkdownContentPart } from '../../../browser/widget/chatContentParts/chatMarkdownContentPart.js';
+import { MarkedKatexSupport } from '../../../../markdown/browser/markedKatexSupport.js';
 import { ChatTurnPillsContentPart } from '../../../browser/widget/chatContentParts/chatTurnPillsPart.js';
 import { aggregateChatEditDiffs } from '../../../browser/widget/chatContentParts/chatEditStatsButton.js';
 import { IChatOutputPartStateCache, IOutputPartState } from '../../../browser/widget/chatContentParts/chatOutputPartStateCache.js';
@@ -18551,6 +18552,73 @@ suite('ChatListRenderer', () => {
 		);
 
 		disposables.dispose();
+	});
+
+	test('opts only response markdown into chat.math.backslashDelimiters while keeping requests literal', async () => {
+		const disposables = store.add(new DisposableStore());
+		try {
+			await MarkedKatexSupport.loadExtension(mainWindow);
+			const instantiationService = workbenchInstantiationService(undefined, disposables);
+			const configurationService = new TestConfigurationService();
+			configurationService.setUserConfiguration(ChatConfiguration.EnableMath, true);
+			configurationService.setUserConfiguration(ChatConfiguration.MathBackslashDelimiters, true);
+			configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, false);
+			instantiationService.stub(IConfigurationService, configurationService);
+			instantiationService.stub(IChatService, new MockChatService());
+			instantiationService.stub(IChatModelFeedbackSurveyService, new MockChatModelFeedbackSurveyService());
+			instantiationService.stub(IChatAgentService, disposables.add(instantiationService.createInstance(ChatAgentService)));
+
+			const model = disposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+			const viewModel = disposables.add(instantiationService.createInstance(ChatViewModel, model, undefined));
+			const text = 'Press (OK) and [42]';
+			const requestModel = model.addRequest({
+				text,
+				parts: [new ChatRequestTextPart(new OffsetRange(0, text.length), new Range(1, 1, 1, text.length + 1), text)]
+			}, { variables: [] }, 0);
+			const requestVM = viewModel.getItems().find(isRequestVM)!;
+			const responseVM = viewModel.getItems().find(isResponseVM)!;
+
+			const container = mainWindow.document.createElement('div');
+			mainWindow.document.body.appendChild(container);
+			disposables.add(toDisposable(() => container.remove()));
+			const renderer = disposables.add(instantiationService.createInstance(
+				ChatListItemRenderer,
+				{} as ChatEditorOptions,
+				{},
+				{
+					getListLength: () => 2,
+					onDidScroll: () => toDisposable(() => { }),
+					container,
+					currentChatMode: () => ChatModeKind.Agent,
+					isStickyScrollEnabled: () => false,
+					refreshStickyScroll: () => { },
+					stickyScrollTopPadding: 0,
+				},
+				undefined,
+				viewModel,
+			));
+
+			const reqTemplate = renderer.renderTemplate(container);
+			disposables.add(toDisposable(() => renderer.disposeTemplate(reqTemplate)));
+			renderer.renderElement({ element: requestVM, children: [], depth: 0, visibleChildrenCount: 0, visibleChildIndex: 0, collapsible: false, collapsed: false, visible: true, filterData: undefined }, 0, reqTemplate);
+			const requestLatex = [...reqTemplate.value.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex'));
+
+			model.acceptResponseProgress(requestModel, { kind: 'markdownContent', content: new MarkdownString('See (\\(x + y\\)) and \\[42\\]') });
+			requestModel.response?.complete();
+			const resTemplate = renderer.renderTemplate(container);
+			disposables.add(toDisposable(() => renderer.disposeTemplate(resTemplate)));
+			renderer.renderElement({ element: responseVM, children: [], depth: 0, visibleChildrenCount: 0, visibleChildIndex: 0, collapsible: false, collapsed: false, visible: true, filterData: undefined }, 1, resTemplate);
+			const responseLatex = [...resTemplate.value.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex'));
+
+			assert.deepStrictEqual({ requestLatex, responseLatex }, { requestLatex: [], responseLatex: ['x + y', '42'] });
+		} finally {
+			disposables.dispose();
+			for (const element of [...mainWindow.document.head.children]) {
+				if (element.classList.contains('katex')) {
+					element.remove();
+				}
+			}
+		}
 	});
 
 });
