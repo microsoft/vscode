@@ -18,6 +18,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfigurationTarget, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IUserDataProfile, toUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { DidChangeUserDataProfileEvent } from '../../../../../workbench/services/userDataProfile/common/userDataProfile.js';
 import { IAnyWorkspaceIdentifier } from '../../../../../platform/workspace/common/workspace.js';
@@ -508,10 +509,12 @@ suite('Sessions - SessionsViewPane', () => {
 		});
 	});
 
-	test('two views of one profile, such as in two windows, show the same choice to separate groups and workspaces: the checkmark and the list follow the other view\'s toggle', () => {
+	test('two views of one profile, such as in two windows, show the same choice to separate groups and workspaces: the checkmark and the list follow the other view\'s toggle, and each toggle is reported', () => {
 		const configurationService = new TestConfigurationService();
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
 		const storageService = disposables.add(new InMemoryStorageService());
+		const logged: { readonly name: string; readonly data: unknown }[] = [];
+		const telemetryService = upcastPartial<ITelemetryService>({ publicLog2: (name: string, data?: unknown) => { logged.push({ name, data }); } });
 		const createView = () => {
 			const contextKeyService = disposables.add(new ContextKeyService(configurationService));
 			const view = {
@@ -526,6 +529,7 @@ suite('Sessions - SessionsViewPane', () => {
 				followSeparateGroupsAndWorkspaces: Reflect.get(SessionsView.prototype, 'followSeparateGroupsAndWorkspaces') as () => void,
 				setSeparateGroupsAndWorkspaces: SessionsView.prototype.setSeparateGroupsAndWorkspaces,
 				toggleSeparateGroupsAndWorkspaces: SessionsView.prototype.toggleSeparateGroupsAndWorkspaces,
+				telemetryService,
 			};
 			view.separateGroupsAndWorkspacesContextKey.set(view.groupingState.separateGroupsAndWorkspaces);
 			view.followSeparateGroupsAndWorkspaces();
@@ -537,10 +541,14 @@ suite('Sessions - SessionsViewPane', () => {
 		const onInA = state();
 		b.toggleSeparateGroupsAndWorkspaces();
 
-		assert.deepStrictEqual({ onInA, offInB: state(), stored: a.groupingState.separateGroupsAndWorkspaces }, {
+		assert.deepStrictEqual({ onInA, offInB: state(), stored: a.groupingState.separateGroupsAndWorkspaces, logged }, {
 			onInA: [{ checked: true, updates: 1 }, { checked: true, updates: 1 }],
 			offInB: [{ checked: false, updates: 2 }, { checked: false, updates: 2 }],
 			stored: false,
+			logged: [
+				{ name: 'vscodeAgents.sessionsList/separateGroupsAndWorkspacesToggled', data: { enabled: true } },
+				{ name: 'vscodeAgents.sessionsList/separateGroupsAndWorkspacesToggled', data: { enabled: false } },
+			],
 		});
 	});
 
