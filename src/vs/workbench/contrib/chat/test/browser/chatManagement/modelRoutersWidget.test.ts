@@ -360,7 +360,7 @@ suite('ModelRoutersWidget', () => {
 	test('a router opens in the form from its file, and saving keeps what the form does not show', async () => {
 		const { container, fileService, button, type, shows } = createWidget();
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
-		const content = (changes: { description: string; when: string }) => [
+		const content = (changes: { description: string; when: string; examples?: string }) => [
 			'version: 1',
 			'display-name: Daily Driver',
 			`description: ${changes.description}`,
@@ -371,27 +371,28 @@ suite('ModelRoutersWidget', () => {
 			'  - name: feature',
 			'    model: [opus, claude-opus]',
 			`    when: ${changes.when}`,
-			'    examples:',
-			'      - add a setting',
+			...(changes.examples ? ['    examples:', `      - ${changes.examples}`] : []),
 			'  - model: claude-haiku',
 			'    context-size: long',
 			'    when: Quick questions.',
 			'',
 		].join('\n');
-		await fileService.writeFile(file, VSBuffer.fromString(`# Mine\n${content({ description: 'Opus for features.', when: 'Building a feature.' })}`));
+		await fileService.writeFile(file, VSBuffer.fromString(`# Mine\n${content({ description: 'Opus for features.', when: 'Building a feature.', examples: 'add a setting' })}`));
 		const row = container.querySelector<HTMLElement>('.monaco-list-row')!;
 		row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
 		await shows(() => !!container.querySelector('.model-router-form'));
 		const shown = {
 			title: container.querySelector('.model-router-form-title')!.textContent,
 			name: container.querySelector<HTMLInputElement>('[aria-label="Router name"]')!.value,
+			// The example requests an earlier version listed are part of `when`.
+			when: container.querySelector<HTMLTextAreaElement>('[aria-label="When to use route 1"]')!.value,
 			// A model the agent does not list is offered as the file writes it, and a context size the model does not have stays.
 			selects: [...container.querySelectorAll<HTMLSelectElement>('.model-router-form select')].map(select => select.selectedOptions[0]?.textContent),
 		};
 		type('Router description', 'Opus for features, Haiku for the rest.');
 		type('When to use route 1', 'Building or changing a feature.');
 		// The file changes under the form: the save is refused, though the file is as long as it was.
-		await fileService.writeFile(file, VSBuffer.fromString(`# Ours\n${content({ description: 'Opus for features.', when: 'Building a feature.' })}`));
+		await fileService.writeFile(file, VSBuffer.fromString(`# Ours\n${content({ description: 'Opus for features.', when: 'Building a feature.', examples: 'add a setting' })}`));
 		button('Save').click();
 		await shows(() => !!container.querySelector('.model-router-form .mcp-config-form-error')!.textContent);
 		const refused = container.querySelector('.model-router-form .mcp-config-form-error')!.textContent;
@@ -404,9 +405,9 @@ suite('ModelRoutersWidget', () => {
 		button('Save').click();
 		await written;
 		assert.deepStrictEqual({ shown, refused, saved: (await fileService.readFile(file)).value.toString() }, {
-			shown: { title: 'Edit Model Router', name: 'Daily Driver', selects: ['opus', 'Default', 'Default', 'Haiku', 'Default', 'Long'] },
+			shown: { title: 'Edit Model Router', name: 'Daily Driver', when: 'Building a feature. Examples: "add a setting"', selects: ['opus', 'Default', 'Default', 'Haiku', 'Default', 'Long'] },
 			refused: 'daily-driver.model-router.yaml has changed since it was opened here. Cancel, and edit the router again.',
-			// Only what changed is written, so the file's comments stay.
+			// Only what changed is written, so the file's comments stay. A `when` that is written takes the place of the listed examples.
 			saved: `# Ours\n${content({ description: 'Opus for features, Haiku for the rest.', when: 'Building or changing a feature.' })}`,
 		});
 	});
