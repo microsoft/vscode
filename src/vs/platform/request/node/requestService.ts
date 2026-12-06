@@ -298,6 +298,7 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 			return false;
 		};
 
+		let responseUrl = options.url;
 		let body: Readable | undefined;
 		const req = rawRequest(opts, (res: http.IncomingMessage) => {
 			let stream: Readable = res;
@@ -315,7 +316,12 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 				}
 
 				body = stream;
-				resolve({ res, stream: streamToBufferReadableStream(stream) } satisfies IRequestContext);
+				resolve({
+					res,
+					stream: streamToBufferReadableStream(stream),
+					url: responseUrl,
+					requestHasAuthorization: Object.entries(options.headers ?? {}).some(([name, value]) => name.toLowerCase() === 'authorization' && !!value),
+				} satisfies IRequestContext);
 			}
 			// Cancellation aborts the request until its body has been read, not just until the headers arrive.
 			stream.on('end', () => cancellationListener.dispose());
@@ -323,6 +329,9 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 		});
 
 		req.on('error', reject);
+		if (options.isChromiumNetwork) {
+			req.on('redirect', (_statusCode: number, _method: string, url: string) => responseUrl = url);
+		}
 
 		if (options.isChromiumNetwork && manualRedirects) {
 			req.on('redirect', (statusCode: number, method: string, redirectUrl: string, headers: IHeaders) => {
