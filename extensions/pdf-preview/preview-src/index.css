@@ -8,6 +8,8 @@
 	inset: 0;
 	overflow: auto;
 	outline: none;
+	/* Keep the layers of pdf.js, such as links with their z-index, below the toolbar */
+	isolation: isolate;
 	background-color: var(--vscode-editor-background);
 	/* Outline the pages instead of the wide transparent border of pdf.js, so that they stand out in light themes */
 	--page-border: 0 solid transparent;
@@ -46,4 +48,124 @@ body:not(.vscode-high-contrast) .textLayer {
 
 #message:empty {
 	display: none;
+}
+
+#toolbar {
+	position: absolute;
+	left: 50%;
+	bottom: 16px;
+	transform: translateX(-50%);
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 6px;
+	border-radius: 6px;
+	color: var(--vscode-editorWidget-foreground);
+	background-color: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow, transparent);
+	font-family: var(--vscode-font-family);
+	font-size: var(--vscode-font-size);
+	white-space: nowrap;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 150ms ease-out;
+}
+
+#toolbar.visible {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	#toolbar {
+		transition: none;
+	}
+}
+
+#pageInput {
+	box-sizing: content-box;
+	/* Long page labels scroll in the field instead of pushing the zoom out of narrow editors */
+	max-width: 10ch;
+	padding: 2px 4px;
+	text-align: right;
+	font: inherit;
+	color: var(--vscode-input-foreground);
+	background-color: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 2px;
+}
+
+#pageInput:focus {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+#pageInput.invalid {
+	border-color: var(--vscode-inputValidation-errorBorder);
+}
+
+#pageError {
+	position: absolute;
+	left: 0;
+	bottom: calc(100% + 6px);
+	padding: 4px 8px;
+	color: var(--vscode-inputValidation-errorForeground, inherit);
+	background-color: var(--vscode-inputValidation-errorBackground);
+	border: 1px solid var(--vscode-inputValidation-errorBorder);
+}
+
+#pageError:empty {
+	display: none;
+}
+
+#toolbar .separator {
+	width: 1px;
+	height: 16px;
+	margin: 0 4px;
+	background-color: var(--vscode-editorWidget-border, var(--vscode-widget-border, currentColor));
+	opacity: 0.6;
+}
+
+#toolbar button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	color: var(--vscode-icon-foreground, inherit);
+	background: none;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+#toolbar button:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+	border-color: var(--vscode-contrastActiveBorder, transparent);
+}
+
+#toolbar button svg {
+	width: 16px;
+	height: 16px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.2;
+	stroke-linecap: round;
+}
+
+#zoomSelect {
+	padding: 2px;
+	font: inherit;
+	color: var(--vscode-dropdown-foreground);
+	background-color: var(--vscode-dropdown-background);
+	border: 1px solid var(--vscode-dropdown-border, transparent);
+	border-radius: 2px;
+}
+
+#toolbar button:focus-visible,
+#zoomSelect:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
 }

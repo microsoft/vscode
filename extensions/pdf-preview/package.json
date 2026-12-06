@@ -135,16 +135,6 @@
 			],
 			"editor/title": [
 				{
-					"command": "pdfPreview.zoomOut",
-					"when": "activeCustomEditorId == 'vscode.pdfPreview'",
-					"group": "navigation@10"
-				},
-				{
-					"command": "pdfPreview.zoomIn",
-					"when": "activeCustomEditorId == 'vscode.pdfPreview'",
-					"group": "navigation@11"
-				},
-				{
 					"command": "pdfPreview.goToSection",
 					"when": "activeCustomEditorId == 'vscode.pdfPreview' && pdfPreview.hasOutline",
 					"group": "navigation@12"

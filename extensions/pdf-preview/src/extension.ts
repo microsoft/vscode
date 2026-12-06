@@ -13,7 +13,7 @@ interface PdfSection {
 
 type WebviewMessage =
 	| { readonly type: 'ready' }
-	| { readonly type: 'loaded'; readonly pageCount: number; readonly pageLabels: readonly string[] | null; readonly outline: readonly PdfSection[] }
+	| { readonly type: 'loaded'; readonly pageCount: number; readonly outline: readonly PdfSection[] }
 	| { readonly type: 'view'; readonly page: number; readonly scale: number }
 	| { readonly type: 'find'; readonly current: number; readonly total: number }
 	| { readonly type: 'password'; readonly incorrect: boolean; readonly load: number }
@@ -24,7 +24,7 @@ type ExtensionMessage =
 	| { readonly type: 'message'; readonly text: string; readonly load?: number }
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
-	| { readonly type: 'goToPage'; readonly page: string }
+	| { readonly type: 'focusPage' }
 	| { readonly type: 'goToSection'; readonly index: number }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
@@ -32,6 +32,17 @@ type ExtensionMessage =
 // Quick input shows one prompt at a time, so a new one would close the one shown, e.g. in a diff of
 // two encrypted versions
 let passwordPrompts: Promise<unknown> = Promise.resolve();
+
+/**
+ * The zoom levels of the Select Zoom Level command and of the toolbar of the preview.
+ */
+function getZoomLevels(): { readonly label: string; readonly value: string }[] {
+	return [
+		{ label: vscode.l10n.t("Fit Width"), value: 'page-width' },
+		{ label: vscode.l10n.t("Fit Page"), value: 'page-fit' },
+		...[0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4].map(scale => ({ label: `${scale * 100}%`, value: String(scale) })),
+	];
+}
 
 export function activate(context: vscode.ExtensionContext): void {
 	new PdfPreviewManager(context.extensionUri, context.subscriptions);
@@ -63,7 +74,7 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.zoomIn': preview => preview.post({ type: 'zoom', value: 1 }),
 			'pdfPreview.zoomOut': preview => preview.post({ type: 'zoom', value: -1 }),
 			'pdfPreview.selectZoom': preview => this._selectZoom(preview),
-			'pdfPreview.goToPage': preview => this._goToPage(preview),
+			'pdfPreview.goToPage': preview => preview.focusPage(),
 			'pdfPreview.goToSection': preview => this._goToSection(preview),
 			'pdfPreview.find': preview => this._find(preview),
 			'pdfPreview.findNext': preview => findAgain(preview, false),
@@ -113,25 +124,9 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 	}
 
 	private async _selectZoom(preview: PdfPreview): Promise<void> {
-		const pick = await vscode.window.showQuickPick([
-			{ label: vscode.l10n.t("Fit Width"), value: 'page-width' },
-			{ label: vscode.l10n.t("Fit Page"), value: 'page-fit' },
-			...[0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4].map(scale => ({ label: `${scale * 100}%`, value: String(scale) })),
-		], { placeHolder: vscode.l10n.t("Select zoom level") });
+		const pick = await vscode.window.showQuickPick(getZoomLevels(), { placeHolder: vscode.l10n.t("Select zoom level") });
 		if (pick) {
 			preview.post({ type: 'zoom', value: pick.value });
-		}
-	}
-
-	private async _goToPage(preview: PdfPreview): Promise<void> {
-		const page = await vscode.window.showInputBox({
-			prompt: vscode.l10n.t("Type a page number between 1 and {0}", preview.pageCount),
-			// Page labels take precedence over page numbers, so start with the label of the current page
-			value: preview.pageLabels?.[preview.page - 1] || String(preview.page),
-			validateInput: value => preview.isPage(value) ? undefined : vscode.l10n.t("This document has no page {0}.", value),
-		});
-		if (page) {
-			preview.post({ type: 'goToPage', page });
 		}
 	}
 
@@ -179,7 +174,6 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 class PdfPreview {
 
 	public pageCount = 0;
-	public pageLabels: readonly string[] | null = null;
 	public outline: readonly PdfSection[] = [];
 	public page = 1;
 	public scale = 1;
@@ -217,11 +211,13 @@ class PdfPreview {
 	}
 
 	/**
-	 * Whether `value` is the number or the label of a page.
+	 * Moves the focus to the page number in the toolbar of the preview, where the user types the
+	 * page to go to.
 	 */
-	public isPage(value: string): boolean {
-		const page = Number(value);
-		return !!this.pageLabels?.includes(value) || (Number.isInteger(page) && page >= 1 && page <= this.pageCount);
+	public focusPage(): void {
+		// The webview needs the focus first, e.g. when the page in the status bar is clicked
+		this._panel.reveal(undefined, false);
+		this.post({ type: 'focusPage' });
 	}
 
 	public post(message: ExtensionMessage): void {
@@ -238,7 +234,7 @@ class PdfPreview {
 				void this._load();
 				break;
 			case 'loaded':
-				({ pageCount: this.pageCount, pageLabels: this.pageLabels, outline: this.outline } = message);
+				({ pageCount: this.pageCount, outline: this.outline } = message);
 				break;
 			case 'view':
 				({ page: this.page, scale: this.scale } = message);
@@ -274,7 +270,6 @@ class PdfPreview {
 
 	private _clear(): void {
 		this.pageCount = 0;
-		this.pageLabels = null;
 		this.outline = [];
 		this.findResult = undefined;
 	}
@@ -328,6 +323,10 @@ function basename(resource: vscode.Uri): string {
 function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 	const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 	const rootUri = webview.asWebviewUri(root).toString();
+	// The page count and the error take the number of pages and the typed page in the webview
+	const pageCount = escapeHtml(vscode.l10n.t("of {0}", '{0}'));
+	const noPage = escapeHtml(vscode.l10n.t("This document has no page {0}.", '{0}'));
+	const zoomOptions = getZoomLevels().map(({ label, value }) => `<option value="${value}">${escapeHtml(label)}</option>`).join('');
 	return `<!DOCTYPE html>
 <html lang="${vscode.env.language}">
 <head>
@@ -337,8 +336,21 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 </head>
 <body>
 	<div id="viewerContainer" tabindex="0"><div class="pdfViewer"></div></div>
+	<div id="toolbar" role="toolbar" inert aria-label="${escapeHtml(vscode.l10n.t("Page and Zoom"))}" data-page-count="${pageCount}" data-no-page="${noPage}">
+		<div id="pageError" role="alert"></div>
+		<input id="pageInput" type="text" autocomplete="off" spellcheck="false" aria-label="${escapeHtml(vscode.l10n.t("Page"))}" aria-describedby="pageCount" title="${escapeHtml(vscode.l10n.t("Go to Page"))}">
+		<span id="pageCount"></span>
+		<span class="separator"></span>
+		<button id="zoomOut" type="button" title="${escapeHtml(vscode.l10n.t("Zoom Out"))}" aria-label="${escapeHtml(vscode.l10n.t("Zoom Out"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg></button>
+		<select id="zoomSelect" title="${escapeHtml(vscode.l10n.t("Zoom"))}" aria-label="${escapeHtml(vscode.l10n.t("Zoom"))}"><option id="currentZoom" value="" hidden></option>${zoomOptions}</select>
+		<button id="zoomIn" type="button" title="${escapeHtml(vscode.l10n.t("Zoom In"))}" aria-label="${escapeHtml(vscode.l10n.t("Zoom In"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M8 3.5v9"/></svg></button>
+	</div>
 	<div id="message" role="alert"></div>
 	<script type="module" src="${rootUri}/index.js" nonce="${nonce}"></script>
 </body>
 </html>`;
+}
+
+function escapeHtml(text: string): string {
+	return text.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
 }

@@ -7,13 +7,14 @@ import { AnnotationEditorType, AnnotationMode, getDocument, GlobalWorkerOptions,
 import { EventBus, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './index.css';
+import { Toolbar } from './toolbar';
 
 type ExtensionMessage =
 	| { readonly type: 'load'; readonly data: Uint8Array }
 	| { readonly type: 'message'; readonly text: string; readonly load?: number }
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
-	| { readonly type: 'goToPage'; readonly page: string }
+	| { readonly type: 'focusPage' }
 	| { readonly type: 'goToSection'; readonly index: number }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
@@ -48,6 +49,7 @@ const viewer = new PDFViewer({
 		: undefined,
 });
 linkService.setViewer(viewer);
+const toolbar = new Toolbar(document.getElementById('toolbar')!, viewer, eventBus, container);
 
 let loadingTask: PDFDocumentLoadingTask | undefined;
 let loads = Promise.resolve();
@@ -100,7 +102,8 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
 		viewer.setPageLabels(pageLabels);
 		sectionDestinations = sections.map(section => section.destination);
-		vscode.postMessage({ type: 'loaded', pageCount: pdfDocument.numPages, pageLabels, outline: sections.map(({ title, level, page }) => ({ title, level, page })) });
+		toolbar.setDocument(pdfDocument.numPages, pageLabels);
+		vscode.postMessage({ type: 'loaded', pageCount: pdfDocument.numPages, outline: sections.map(({ title, level, page }) => ({ title, level, page })) });
 	} catch {
 		// Unless a newer document replaced this one
 		if (!task.destroyed) {
@@ -132,15 +135,20 @@ async function getPageNumber(pdfDocument: PDFDocumentProxy, destination: Destina
 }
 
 let view = '';
-eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; pdfOpenParams: string } }) => {
-	vscode.setState({ location: location.pdfOpenParams.slice(1) });
+/** Shows the page and the zoom in the status bar, with the current page of the toolbar. */
+function postView() {
 	// Scrolling within a page changes neither the page nor the zoom
-	const current = `${location.pageNumber} ${viewer.currentScale}`;
+	const current = `${viewer.currentPageNumber} ${viewer.currentScale}`;
 	if (current !== view) {
 		view = current;
-		vscode.postMessage({ type: 'view', page: location.pageNumber, scale: viewer.currentScale });
+		vscode.postMessage({ type: 'view', page: viewer.currentPageNumber, scale: viewer.currentScale });
 	}
+}
+eventBus.on('updateviewarea', ({ location }: { location: { pdfOpenParams: string } }) => {
+	vscode.setState({ location: location.pdfOpenParams.slice(1) });
+	postView();
 });
+eventBus.on('pagechanging', postView);
 for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
 	eventBus.on(event, ({ matchesCount }: { matchesCount: { current: number; total: number } }) => vscode.postMessage({ type: 'find', ...matchesCount }));
 }
@@ -157,6 +165,10 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 		case 'message':
 			if (data.load === undefined || data.load === latestLoad) {
 				message.textContent = data.text;
+				// The message replaces the document, e.g. an error or a request for the password
+				if (data.text) {
+					toolbar.setDocument(0, null);
+				}
 			}
 			break;
 		case 'password':
@@ -170,9 +182,11 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			} else {
 				viewer.currentScaleValue = data.value;
 			}
+			// pdf.js doesn't report a new zoom level that has the scale of the previous one
+			toolbar.updateZoom();
 			break;
-		case 'goToPage':
-			viewer.currentPageLabel = data.page;
+		case 'focusPage':
+			toolbar.focusPage();
 			break;
 		case 'goToSection':
 			void linkService.goToDestination(sectionDestinations[data.index]);
@@ -191,6 +205,7 @@ container.addEventListener('wheel', event => {
 	if (event.ctrlKey || event.metaKey) {
 		event.preventDefault();
 		viewer.updateScale({ scaleFactor: Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100), origin: [event.clientX, event.clientY], drawingDelay: 400 });
+		toolbar.updateZoom();
 	}
 }, { passive: false });
 
@@ -203,7 +218,12 @@ window.addEventListener('resize', () => {
 	viewer.update();
 });
 
-// Keyboard navigation scrolls the focused element, so move focus from the webview to the document
-window.addEventListener('focus', () => container.focus());
+// Keyboard navigation scrolls the focused element, so move focus from the webview to the document,
+// unless it moves to the toolbar, e.g. to type the page to go to
+window.addEventListener('focus', () => {
+	if (!toolbar.hasFocus) {
+		container.focus();
+	}
+});
 
 vscode.postMessage({ type: 'ready' });
