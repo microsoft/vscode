@@ -59,6 +59,7 @@ import { NotificationAccessibleView } from '../../workbench/browser/parts/notifi
 import { NotificationsCenter } from '../../workbench/browser/parts/notifications/notificationsCenter.js';
 import { NotificationsAlerts } from '../../workbench/browser/parts/notifications/notificationsAlerts.js';
 import { NotificationsStatus } from '../../workbench/browser/parts/notifications/notificationsStatus.js';
+import { getNotificationsActivityBarFocusRestorer, NotificationsActivityBarStatus } from './notificationsActivityBar.contribution.js';
 import { registerNotificationCommands } from '../../workbench/browser/parts/notifications/notificationsCommands.js';
 import { CommandsRegistry } from '../../platform/commands/common/commands.js';
 import { NotificationsToasts } from '../../workbench/browser/parts/notifications/notificationsToasts.js';
@@ -1144,9 +1145,11 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 		// Instantiate Notification components
 		const notificationsCenter = this._register(instantiationService.createInstance(NotificationsCenter, this.mainContainer, notificationService.model));
+		notificationsCenter.setFocusRestorerProvider(getNotificationsActivityBarFocusRestorer);
 		const notificationsToasts = this._register(instantiationService.createInstance(NotificationsToasts, this.mainContainer, notificationService.model));
 		this._register(instantiationService.createInstance(NotificationsAlerts, notificationService.model));
 		const notificationsStatus = this._register(instantiationService.createInstance(NotificationsStatus, notificationService.model));
+		this._register(instantiationService.createInstance(NotificationsActivityBarStatus, notificationsStatus));
 
 		// Visibility
 		this._register(notificationsCenter.onDidChangeVisibility(() => {
@@ -1712,6 +1715,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 		if (this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop) {
 			const column = this.sessionActivityBarColumn = this._register(this._createSessionActivityBarColumn());
+			const updateColumnWidth = () => this.mainContainer.style.setProperty('--session-activity-bar-column-width', `${column.minimumWidth}px`);
+			this._register(column.onDidChange(updateColumnWidth));
+			updateColumnWidth();
 			const size = this.sessionActivityBarSize = observeSessionActivityBarSize(this, this.storageService, this._register(new DisposableStore()));
 			this._register(autorun(reader => {
 				const value = size.read(reader);
