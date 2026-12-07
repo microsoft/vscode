@@ -27130,6 +27130,28 @@ suite('AgentService (node dispatcher)', () => {
 			assert.ok(copilotShutdown);
 		});
 
+		test('waits for pending Automation wake publication before shutdown completes', async () => {
+			const entered = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			const svc = disposables.add(createTestAgentService(
+				new NullLogService(), fileService, nullSessionDataService, { _serviceBrand: undefined } as IProductService, createNoopGitService(),
+				undefined, undefined, undefined, undefined, undefined, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+				publish: () => { },
+				whenIdle: async () => {
+					await entered.complete();
+					await release.p;
+				},
+			},
+			));
+			let finished = false;
+			const shutdown = svc.shutdown().then(() => { finished = true; });
+			await Promise.race([entered.p, shutdown]);
+			const completedBeforePublication = finished;
+			await release.complete();
+			await shutdown;
+			assert.strictEqual(completedBeforePublication, false);
+		});
+
 		test('preserves worktrees owned by persistent sessions', async () => {
 			const workingDirectory = URI.file(mkdtempSync(join(tmpdir(), 'agent-service-shutdown-')));
 			const worktreesRoot = getWorktreesRoot(workingDirectory);
