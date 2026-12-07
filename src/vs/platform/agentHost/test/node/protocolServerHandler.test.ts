@@ -9331,6 +9331,28 @@ suite('ProtocolServerHandler', () => {
 		}
 	}
 
+	test('relay actions queued behind a working-directory check keep the assignment context they arrived with', async () => {
+		stateManager.createSession({ ...makeSessionSummary(), workingDirectories: [] });
+		const relay = disposables.add(new MockProtocolServer());
+		const scopedHandler = disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, relay,
+			{ relayResourceRoots: () => [process.cwd()] },
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'assignment-relay', false));
+		transport.relayAuthenticated = true;
+		relay.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { clientId: 'assignment-relay', protocolVersions: [PROTOCOL_VERSION], _meta: { [AgentHostClientAssignmentContextMetaKey]: 'exp:a' } }));
+		transport.simulateMessage(notification('dispatchAction', { channel: sessionUri, clientSeq: 1, action: { type: ActionType.SessionWorkingDirectorySet, directory: URI.file(process.cwd()).toString() } }));
+		transport.simulateMessage(notification('dispatchAction', { channel: sessionUri, clientSeq: 2, action: { type: ActionType.SessionTitleChanged, title: 'Queued' } }));
+		transport.simulateMessage(notification(ClientAssignmentContextChangedNotification, { assignmentContext: 'exp:a2' }));
+		transport.simulateMessage(notification('dispatchAction', { channel: sessionUri, clientSeq: 3, action: { type: ActionType.SessionTitleChanged, title: 'After update' } }));
+		await scopedHandler.whenIdle();
+
+		assert.deepStrictEqual(agentService.handledClientContexts.map(context => context?.assignmentContext), ['exp:a', 'exp:a', 'exp:a2']);
+	});
+
 	test('relay dispatch queues are independent per client and release after dispatch completes', async () => {
 		stateManager.createSession(makeSessionSummary());
 		const relay = disposables.add(new MockProtocolServer());
