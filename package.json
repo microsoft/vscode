@@ -2,7 +2,7 @@
   "name": "code-oss-dev",
   "version": "1.150.0",
   "packageManager": "pnpm@12.16.0",
-  "distro": "6596ce0b95f01c9f9df835a79d21337fa0cef7ab",
+  "distro": "8e96b2056098bb7c3010b900aca1ddcb614d5029",
   "nativeBuild": {
     "runtime": "electron",
     "target": "43.8.13",
@@ -113,7 +113,7 @@
     "reauth-feed": "artifacts-npm-credprovider --force"
   },
   "dependencies": {
-    "@devcontainers/cli": "0.88.0",
+    "@devcontainers/cli": "0.91.0",
     "@hpke/core": "^1.9.0",
     "@microsoft/1ds-core-js": "^3.2.13",
     "@microsoft/1ds-post-js": "^3.2.13",

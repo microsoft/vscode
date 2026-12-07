@@ -8,7 +8,7 @@ import { timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { constObservable, derived } from '../../../../../../base/common/observable.js';
+import { constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -24,10 +24,23 @@ import { IMcpService, IMcpWorkbenchService } from '../../../../mcp/common/mcpTyp
 import { LocalCustomizationHarness } from '../../../browser/aiCustomization/localCustomizationHarness.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { CollisionEnablementModel, ContributionEnablementState, EnablementModel, IEnablementModel } from '../../../common/enablement.js';
-import { IAgentPlugin, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
+import { IAgentPlugin, IAgentPluginMcpServerDefinition, IAgentPluginService, IAgentPluginSkill } from '../../../common/plugins/agentPluginService.js';
+import { parseAutomationBlueprint } from '../../../common/automations/automationBlueprint.js';
 import { parseMarketplaceReference } from '../../../common/plugins/marketplaceReference.js';
 import { IInstallPluginFromSourceResult, IPluginInstallService } from '../../../common/plugins/pluginInstallService.js';
 import { IFetchMarketplacePluginsOptions, IMarketplacePlugin, IPluginMarketplaceService } from '../../../common/plugins/pluginMarketplaceService.js';
+import { HookType } from '../../../common/promptSyntax/hookTypes.js';
+
+/** A plugin that contains nothing unless a test says otherwise. */
+class TestAgentPlugin extends mock<IAgentPlugin>() {
+	override readonly hooks: IAgentPlugin['hooks'] = constObservable([]);
+	override readonly commands: IAgentPlugin['commands'] = constObservable([]);
+	override readonly skills: IAgentPlugin['skills'] = constObservable([]);
+	override readonly agents: IAgentPlugin['agents'] = constObservable([]);
+	override readonly instructions: IAgentPlugin['instructions'] = constObservable([]);
+	override readonly mcpServerDefinitions: IAgentPlugin['mcpServerDefinitions'] = constObservable([]);
+	override readonly automations: IAgentPlugin['automations'] = constObservable([]);
+}
 
 suite('LocalCustomizationHarness', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -110,7 +123,7 @@ suite('LocalCustomizationHarness', () => {
 		const [first, second] = [URI.file('/plugins/first'), URI.file('/plugins/second')];
 		const group = [first.toString(), second.toString()];
 		const enablementModel = new CollisionEnablementModel(base, constObservable(new Map(group.map(key => [key, group]))));
-		const createPlugin = (uri: URI) => new class extends mock<IAgentPlugin>() {
+		const createPlugin = (uri: URI) => new class extends TestAgentPlugin {
 			override readonly uri = uri;
 			override readonly label = 'tools';
 			override readonly enablement = derived(reader => enablementModel.readEnabled(uri.toString(), reader));
@@ -133,7 +146,7 @@ suite('LocalCustomizationHarness', () => {
 
 	test('does not uninstall a plugin the organization requires', async () => {
 		let removed = false;
-		const plugin = new class extends mock<IAgentPlugin>() {
+		const plugin = new class extends TestAgentPlugin {
 			override readonly uri = URI.file('/plugins/required');
 			override readonly label = 'Required';
 			override readonly enablement = constObservable(ContributionEnablementState.EnabledProfile);
@@ -153,6 +166,50 @@ suite('LocalCustomizationHarness', () => {
 		assert.deepStrictEqual({ removable, removed }, { removable: [false], removed: false });
 	});
 
+	test('reports what a plugin contains and follows changes to its contents', () => {
+		const pluginUri = URI.file('/plugins/tools');
+		const agentUri = URI.joinPath(pluginUri, 'agents/reviewer.agent.md');
+		const skillUri = URI.joinPath(pluginUri, 'skills/deploy/SKILL.md');
+		const hooksUri = URI.joinPath(pluginUri, 'hooks.json');
+		const mcpUri = URI.joinPath(pluginUri, '.mcp.json');
+		const automationUri = URI.joinPath(pluginUri, 'automations/triage.automation.md');
+		const skills = observableValue<IAgentPluginSkill[]>('skills', []);
+		const plugin = new class extends TestAgentPlugin {
+			override readonly uri = pluginUri;
+			override readonly label = 'Tools';
+			override readonly enablement = constObservable(ContributionEnablementState.EnabledProfile);
+			override readonly agents = constObservable([{ uri: agentUri, name: 'reviewer', description: 'Reviews changes' }]);
+			override readonly skills = skills;
+			override readonly hooks = constObservable([{ type: HookType.SessionStart, hooks: [{ command: 'one' }, { command: 'two' }], uri: hooksUri, originalId: 'sessionStart' }]);
+			override readonly mcpServerDefinitions = constObservable([new class extends mock<IAgentPluginMcpServerDefinition>() {
+				override readonly name = 'tracker';
+				override readonly uri = mcpUri;
+			}()]);
+			override readonly automations: IAgentPlugin['automations'] = constObservable([{ uri: automationUri, blueprint: parseAutomationBlueprint('---\nversion: 2\nid: triage\nname: Nightly triage\ndescription: Triages new issues\nschedule:\n  kind: manual\n---\nTriage.') }]);
+		}();
+		const reference = createHarness({ plugins: [plugin] }).acquire(URI.parse('vscode-chat-session://local/session'));
+		const plugins = reference.object.plugins.get()!;
+		const readContents = () => plugins.plugins.get().items[0].contents;
+
+		const initial = readContents();
+		skills.set([{ uri: skillUri, name: 'deploy' }], undefined);
+		const afterSkillAdded = readContents()?.skills;
+		reference.dispose();
+
+		assert.deepStrictEqual({ initial, afterSkillAdded }, {
+			initial: {
+				agents: [{ name: 'reviewer', description: 'Reviews changes', uri: agentUri }],
+				skills: [],
+				commands: [],
+				instructions: [],
+				hooks: [{ name: 'sessionStart', uri: hooksUri, commandCount: 2 }],
+				mcpServers: [{ name: 'tracker', uri: mcpUri }],
+				automations: [{ name: 'Nightly triage', description: 'Triages new issues', uri: automationUri }],
+			},
+			afterSkillAdded: [{ name: 'deploy', uri: skillUri }],
+		});
+	});
+
 	test('updates one plugin to the current marketplace descriptor and rejects cancelled installs', async () => {
 		const marketplaceReference = parseMarketplaceReference('owner/marketplace')!;
 		const marketplacePlugin = (version: string) => new class extends mock<IMarketplacePlugin>() {
@@ -160,7 +217,7 @@ suite('LocalCustomizationHarness', () => {
 			override readonly version = version;
 			override readonly marketplaceReference = marketplaceReference;
 		}();
-		const plugin = new class extends mock<IAgentPlugin>() {
+		const plugin = new class extends TestAgentPlugin {
 			override readonly uri = URI.file('/plugins/tools');
 			override readonly label = 'Tools';
 			override readonly enablement = constObservable(ContributionEnablementState.EnabledProfile);

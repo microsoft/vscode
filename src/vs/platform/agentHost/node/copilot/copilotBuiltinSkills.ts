@@ -306,21 +306,18 @@ const modelRouterExample = [
 	'switching: false           # optional: false (default) or true',
 	'routes:                    # 1 to 10 routes; the first is used when the router can\'t tell',
 	'  - model: [opus, sonnet]  # a model family, with a fallback',
-	'    when: Building or changing things over many steps, such as a feature or prototype, multi-file changes, a rebase with conflicts, a PR review, or a doc that needs research, including when the message also asks to find the cause first.',
-	'    examples:              # optional, up to 10',
-	'      - prototype this',
-	'      - review the PR and tell me what to change',
+	'    when: >',
+	'      Building or changing things over many steps, such as a feature or prototype, multi-file changes, a rebase with conflicts, a PR review, or a doc that needs research, including when the message also asks to find the cause first.',
+	'      Examples: "prototype this"; "review the PR and tell me what to change"',
 	'    effort: high           # optional; overrides the router\'s effort',
 	'  - model: haiku',
-	'    when: Quick answers and small chores that need little investigation, such as where something is, what a setting does, a one-file edit or a git command.',
-	'    examples:',
-	'      - where is the code for the login page?',
-	'      - undo that test',
+	'    when: >',
+	'      Quick answers and small chores that need little investigation, such as where something is, what a setting does, a one-file edit or a git command.',
+	'      Examples: "where is the code for the login page?"; "undo that test"',
 	'  - model: sol',
-	'    when: Figuring out why, such as debugging a failure, analyzing data or telemetry, explaining surprising numbers, or judging whether a proposal works.',
-	'    examples:',
-	'      - why is this failing?',
-	'      - why is token usage higher in treatment?',
+	'    when: >',
+	'      Figuring out why, such as debugging a failure, analyzing data or telemetry, explaining surprising numbers, or judging whether a proposal works.',
+	'      Examples: "why is this failing?"; "why is token usage higher in treatment?"',
 ].join('\n');
 
 const modelRouterNamedRoutesExample = [
@@ -362,7 +359,7 @@ ${modelRouterExample}
 - \`model\` is a model family, a model id, or a list of them that is tried in order until one is available. Among routes without a name, each model belongs to one route; routes with a name may share one (see below). Two routes without a name whose different entries end up on the same model, such as \`opus\` and the exact id it matches, are one route: the later one is dropped and is missing from the check's \`routes\`.
 - A model family is a model id without its version, such as \`opus\`, \`sol\` or \`claude-haiku\`. It is the newest released model of that family the account can use, so the router keeps working when a new version ships. Prefer a family unless the user asks for one exact version.
 - A model id is a Copilot model id from the check, or \`<vendor>/<id>\` for a model on the user's own key (for example \`anthropic/claude-haiku-4-5\`; add the group, \`<vendor>/<group>/<id>\`, if two match).
-- \`when\` says which requests the route is for, and \`examples\` gives up to 10 of them. See "Routes that route well" below.
+- \`when\` says which requests the route is for, and can end with a few of them: \`Examples:\` and the requests in quotes, with \`;\` between them. Written as a \`>\` block, as above, it needs no other quoting. See "Routes that route well" below.
 - \`effort\` levels: none, minimal, low, medium, high, xhigh, max, ultra. Only levels the model supports work; the check reports the rest. \`auto\` lets the router choose the effort when it routes a request; \`off\` leaves each model's default and ignores route \`effort\`.
 - \`switching: false\`, the default, picks a route and an effort on the first message after the router is chosen and does not pick again; \`true\` also routes later messages: a message that starts new work moves the chat to the route it fits, and a move to another model resets the prompt cache. A message that carries on with earlier work in the chat, such as a question about a reply or a request to adjust it, runs on the route of that work. A file that says \`first-turn\` or \`auto\` still works: they are the earlier words for \`false\` and \`true\`.
 - \`context-size: long\` (optional, on a route or for the whole router) runs a model on its larger context window when it has one; \`default\` uses its standard one. The check lists a model's \`contextSizes\` when it has more than one, and \`longContextCostsMore\` when the larger one is billed at a higher rate. Without the key each model keeps its own default. A chat the router has put on a long window stays on one, on every model that has one.
@@ -372,10 +369,10 @@ ${modelRouterExample}
 
 ## Routes that route well
 
-- The decision model sees the user's message and a few facts about it, never the code. So in \`when\`, describe **the work a request involves**, not just its topic: "Building or changing things over many steps, such as …" routes far better than "Planning and design". Name concrete kinds of requests, and add 2 or 3 \`examples\` in the user's own words, including short ones like "prototype this".
-- The facts the decision is given besides the message: what is attached (how many images, documents, selections and so on, and how many lines are selected), Plan mode, the custom agent the user chose (choosing one that names its own model puts the chat on that model; the router routes again once the user picks it after the agent), the workspace's name and GitHub repository, how many files have uncommitted changes when there are ten or more, whether the branch has an open pull request, and each model's cost and context window. A \`when\` can refer to them, such as "Anything sent in Plan mode", "Requests with an image attached" or "Work on a tree with many changed files". Autopilot mode is told only to a router whose \`when\`, examples or top-level \`guidance\` name it.
+- The decision model sees the user's message and a few facts about it, never the code. So in \`when\`, describe **the work a request involves**, not just its topic: "Building or changing things over many steps, such as …" routes far better than "Planning and design". Name concrete kinds of requests, and end \`when\` with 2 or 3 example requests in the user's own words, including short ones like "prototype this".
+- The facts the decision is given besides the message: what is attached (how many images, documents, selections and so on, and how many lines are selected), Plan mode, the custom agent the user chose (choosing one that names its own model puts the chat on that model; the router routes again once the user picks it after the agent), the workspace's name and GitHub repository, how many files have uncommitted changes when there are ten or more, whether the branch has an open pull request, and each model's cost and context window. A \`when\` can refer to them, such as "Anything sent in Plan mode", "Requests with an image attached" or "Work on a tree with many changed files". Autopilot mode is told only to a router whose \`when\` or top-level \`guidance\` name it.
 - The first route is used when the router can't tell which route fits that first message; a later message it can't place leaves the chat on its route. Put there the model the user wants in that case: usually their strongest everyday model, not the cheapest. Short messages often start long investigations, so don't put a catch-all route for "explanations" or "questions" first.
-- With \`switching: true\`, put short hand-off replies in the examples of the route that should do the work, such as "fix it (after finding the cause)" or "do that and open a PR" under the building route. On their own they read like quick chores.
+- With \`switching: true\`, put short hand-off replies among the example requests of the route that should do the work, such as "fix it (after finding the cause)" or "do that and open a PR" in the building route. On their own they read like quick chores.
 - A message can ask for two kinds of work, such as "brainstorm this, then build it" or "find the cause and fix it". The decision can go either way on those, so say where they go: in the \`when\` of the route that should take them ("…, including when the message also asks to build the result"), or as a rule in the top-level \`guidance\`.
 - Keep the top-level \`guidance\` for rules that hold for every request. A line like "prefer the cheapest model" pulls almost every request to the cheapest model's route.
 
@@ -386,7 +383,8 @@ When the user asks to review, clean up or improve a router, a clean check is not
 Fix these:
 
 - Routes whose \`when\` overlap or contradict each other, so that a request fits two of them. Say in one of them where those requests go.
-- A \`when\` that names a topic and not the work, or a route with no examples for the short requests it should take.
+- A \`when\` that names a topic and not the work, or one with no example of the short requests the route should take.
+- An \`examples\` list on a route, which earlier versions of the format had. It is still read, as \`Examples: "…"; "…"\` at the end of the route's \`when\`. Write the requests there in those words, as in the format above, and remove the list: the router then routes as it did.
 - No rule for requests that ask for two kinds of work.
 - Instructions for the agent in the top-level \`guidance\`, such as "run the tests". The decision model can't act on them: move them to the \`guidance\` of each route they apply to.
 - Keys the check reports as unknown, ignored or reserved.
@@ -418,9 +416,9 @@ ${modelRouterNamedRoutesExample}
 
 ## YAML rules
 
-Only plain YAML is accepted: maps and lists written one item per line, \`[a, b]\` lists with commas, plain or quoted text, \`|\` and \`>\` blocks, and comments. \`{ ... }\` maps, anchors, unknown escapes like \`"\\q"\` and duplicate keys are errors. A file is at most 32 KiB, and the guidance, \`when\` and examples together at most 64 KiB.
+Only plain YAML is accepted: maps and lists written one item per line, \`[a, b]\` lists with commas, plain or quoted text, \`|\` and \`>\` blocks, and comments. \`{ ... }\` maps, anchors, unknown escapes like \`"\\q"\` and duplicate keys are errors. A file is at most 32 KiB, and the guidance and every \`when\` together at most 64 KiB.
 
-Quote any example or \`when\` text that contains \`: \`, such as a pasted error message (\`- "CUDA error: device-side assert triggered"\`). Unquoted, YAML reads it as a key and a value.
+Write a \`when\` that contains \`: \`, such as one that ends with \`Examples: …\` or has a pasted error message, as a \`>\` block, or quote it (\`when: 'Errors from training, such as "CUDA error: device-side assert triggered".'\`). On the key's line and unquoted, YAML reads it as a key and a value.
 
 ## Workflow
 
@@ -428,7 +426,7 @@ Steps 2 and 3 are for a new router or a clean-up. A small edit makes only the ch
 
 1. Call \`check_model_router\` with no arguments to see the existing routers and the models this account can use, with their ids and effort levels. Only use ids from that list, or a family of one of them, and not a model marked \`disabledByPolicy\`. The exception is a model id the user asks for so that the router also works for someone they share it with, whose account has models this one doesn't: say that it could not be checked here.
 2. Offer to look at the user's recent Copilot chats to see what work they do. Only if they agree, read the \`user.message\` events in \`{{COPILOT_SESSION_STATE}}/*/events.jsonl\` from the last few weeks that have no \`agentId\` and whose \`data.source\` is missing, empty or \`user\`; the others are subagent prompts and injected content. Take the user's request from \`data.content\`, leaving out the \`<reminder>\`, \`<attachments>\`, \`<context>\`, \`<current_datetime>\` and similar blocks the host adds. Ignore the agent's replies and tool output. List the kinds of work they do and how often, and how they phrase short requests and hand-offs.
-3. Make sure every kind of work the user does often is named in some route's \`when\` or examples. Write the examples in their style, but never copy file paths, names, links or other details from their messages into the router.
+3. Make sure every kind of work the user does often is named in some route's \`when\`. Write its example requests in their style, but never copy file paths, names, links or other details from their messages into the router.
 4. Write or edit the file with your normal file tools.
 5. **After every edit, call \`check_model_router\` with the file's path and fix every error.** Fix warnings too unless the user wants them (for example, a fallback that is intentionally unavailable). In a router the user already had, report a warning that your edit did not cause instead of fixing it as part of a small edit, and ask before a fix that changes a route's \`model\`.
 6. Tell the user the router's name and that it appears in the model picker. A changed router is read on the next turn, but a chat that is already on a route keeps it unless \`switching\` is \`true\`: a change to which route a request goes to shows in a new chat.

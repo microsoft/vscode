@@ -23,10 +23,13 @@ import { FileSystemProviderCapabilities, IFileDeleteOptions } from '../../../../
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { parseModelRouter } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { ITextFileService } from '../../../../../services/textfile/common/textfiles.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { ModelRouterFormChangedContext } from '../../../browser/chatManagement/modelRouterForm.js';
+import { modelRouteExampleOf } from '../../../browser/chatManagement/modelRouterDecisionActions.js';
+import { isModelRouterListed } from '../../../browser/chatManagement/modelRoutersViewModel.js';
 import { ModelRoutersWidget } from '../../../browser/chatManagement/modelRoutersWidget.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -113,6 +116,7 @@ suite('ModelRoutersWidget', () => {
 		const onDidError = store.add(new Emitter<string>());
 		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
 			override error(message: string) { onDidError.fire(message); }
+			override info() { }
 		}());
 		const onDidShowMenu = store.add(new Emitter<string[]>());
 		/** The action the next menu is left with, as a click on it does. */
@@ -360,7 +364,7 @@ suite('ModelRoutersWidget', () => {
 	test('a router opens in the form from its file, and saving keeps what the form does not show', async () => {
 		const { container, fileService, button, type, shows } = createWidget();
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
-		const content = (changes: { description: string; when: string }) => [
+		const content = (changes: { description: string; when: string; examples?: string }) => [
 			'version: 1',
 			'display-name: Daily Driver',
 			`description: ${changes.description}`,
@@ -371,27 +375,28 @@ suite('ModelRoutersWidget', () => {
 			'  - name: feature',
 			'    model: [opus, claude-opus]',
 			`    when: ${changes.when}`,
-			'    examples:',
-			'      - add a setting',
+			...(changes.examples ? ['    examples:', `      - ${changes.examples}`] : []),
 			'  - model: claude-haiku',
 			'    context-size: long',
 			'    when: Quick questions.',
 			'',
 		].join('\n');
-		await fileService.writeFile(file, VSBuffer.fromString(`# Mine\n${content({ description: 'Opus for features.', when: 'Building a feature.' })}`));
+		await fileService.writeFile(file, VSBuffer.fromString(`# Mine\n${content({ description: 'Opus for features.', when: 'Building a feature.', examples: 'add a setting' })}`));
 		const row = container.querySelector<HTMLElement>('.monaco-list-row')!;
 		row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
 		await shows(() => !!container.querySelector('.model-router-form'));
 		const shown = {
 			title: container.querySelector('.model-router-form-title')!.textContent,
 			name: container.querySelector<HTMLInputElement>('[aria-label="Router name"]')!.value,
+			// The example requests an earlier version listed are part of `when`.
+			when: container.querySelector<HTMLTextAreaElement>('[aria-label="When to use route 1"]')!.value,
 			// A model the agent does not list is offered as the file writes it, and a context size the model does not have stays.
 			selects: [...container.querySelectorAll<HTMLSelectElement>('.model-router-form select')].map(select => select.selectedOptions[0]?.textContent),
 		};
 		type('Router description', 'Opus for features, Haiku for the rest.');
 		type('When to use route 1', 'Building or changing a feature.');
 		// The file changes under the form: the save is refused, though the file is as long as it was.
-		await fileService.writeFile(file, VSBuffer.fromString(`# Ours\n${content({ description: 'Opus for features.', when: 'Building a feature.' })}`));
+		await fileService.writeFile(file, VSBuffer.fromString(`# Ours\n${content({ description: 'Opus for features.', when: 'Building a feature.', examples: 'add a setting' })}`));
 		button('Save').click();
 		await shows(() => !!container.querySelector('.model-router-form .mcp-config-form-error')!.textContent);
 		const refused = container.querySelector('.model-router-form .mcp-config-form-error')!.textContent;
@@ -404,9 +409,9 @@ suite('ModelRoutersWidget', () => {
 		button('Save').click();
 		await written;
 		assert.deepStrictEqual({ shown, refused, saved: (await fileService.readFile(file)).value.toString() }, {
-			shown: { title: 'Edit Model Router', name: 'Daily Driver', selects: ['opus', 'Default', 'Default', 'Haiku', 'Default', 'Long'] },
+			shown: { title: 'Edit Model Router', name: 'Daily Driver', when: 'Building a feature. Examples: "add a setting"', selects: ['opus', 'Default', 'Default', 'Haiku', 'Default', 'Long'] },
 			refused: 'daily-driver.model-router.yaml has changed since it was opened here. Cancel, and edit the router again.',
-			// Only what changed is written, so the file's comments stay.
+			// Only what changed is written, so the file's comments stay. A `when` that is written takes the place of the listed examples.
 			saved: `# Ours\n${content({ description: 'Opus for features, Haiku for the rest.', when: 'Building or changing a feature.' })}`,
 		});
 	});
@@ -418,12 +423,68 @@ suite('ModelRoutersWidget', () => {
 		await fileService.writeFile(router('daily-driver'), VSBuffer.fromString(content('Daily Driver')));
 		await fileService.writeFile(router('broken'), VSBuffer.fromString(content('Broken')));
 		const openedName = () => container.querySelector<HTMLInputElement>('[aria-label="Router name"]')?.value;
-		await widget.openRouterOfFile(router('unlisted'));
+		const results = [await widget.openRouterOfFile(router('unlisted'))];
 		const unlisted = openedName();
-		await widget.openRouterOfFile(router('daily-driver'));
+		results.push(await widget.openRouterOfFile(router('daily-driver')));
 		const opened = openedName();
-		await widget.openRouterOfFile(router('broken'));
-		assert.deepStrictEqual({ unlisted, opened, whileAFormShows: openedName() }, { unlisted: undefined, opened: 'Daily Driver', whileAFormShows: 'Daily Driver' });
+		results.push(await widget.openRouterOfFile(router('broken')), await widget.openRouterOfFile(router('daily-driver')));
+		assert.deepStrictEqual({ unlisted, opened, whileAFormShows: openedName(), results }, {
+			unlisted: undefined, opened: 'Daily Driver', whileAFormShows: 'Daily Driver',
+			results: [
+				{ kind: 'blocked', reason: 'unlisted.model-router.yaml is not one of the model routers listed here.' },
+				{ kind: 'form' },
+				{ kind: 'blocked', reason: 'Save or cancel the model router that is open first.' },
+				{ kind: 'form' },
+			],
+		});
+	});
+
+	test('a message added to a route is one short line, cut between characters', () => {
+		assert.deepStrictEqual({
+			lines: modelRouteExampleOf('  fix the\n\tflaky test  '),
+			long: modelRouteExampleOf(`${'a '.repeat(149)}bc and more`),
+			// An emoji takes two code units, and the cut would fall between them.
+			emoji: modelRouteExampleOf(`${'a'.repeat(299)}\u{1F600} and more`),
+		}, {
+			lines: 'fix the flaky test',
+			long: `${'a '.repeat(149)}bc…`,
+			emoji: `${'a'.repeat(299)}…`,
+		});
+	});
+
+	test('a router is listed for its file only when this window\'s own agent has it', () => {
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		// A router this window registered with another agent host is read from the same file.
+		const elsewhere = model('model-router:registered', 'Daily Driver', { targetChatSessionType: 'remote-agent-host-copilot', detailsResource: file, modelRouterRoutes: [] });
+		const listed = (...rows: ILanguageModelChatMetadata[]) => isModelRouterListed({ getLanguageModelIds: () => rows.map(row => row.id), lookupLanguageModel: id => rows.find(row => row.id === id) }, file);
+		assert.deepStrictEqual({
+			own: listed(models.get('daily')!),
+			ownAndElsewhere: listed(elsewhere, models.get('daily')!),
+			onlyElsewhere: listed(elsewhere),
+			anotherFile: listed(models.get('broken')!),
+			notARouter: listed(model('claude-opus', 'Opus', { detailsResource: file })),
+		}, { own: true, ownAndElsewhere: true, onlyElsewhere: false, anotherFile: false, notARouter: false });
+	});
+
+	test('a router opened with text for a route has it at the end of that route\'s wording, as a change that is not saved', async () => {
+		const { widget, container, contextKeyService } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		const content = 'version: 1\ndescription: Two models.\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n  - model: claude-haiku\n    when: Quick questions.\n';
+		const result = widget.openRouterWithAddition({ file, router: parseModelRouter(content, 'daily-driver.model-router.yaml').router!, content }, { route: 1, text: 'what does this flag do' });
+		const wording = [...container.querySelectorAll<HTMLTextAreaElement>('[aria-label^="When to use route"]')];
+		assert.deepStrictEqual({
+			result,
+			wording: wording.map(input => input.value),
+			focused: wording.indexOf(mainWindow.document.activeElement as HTMLTextAreaElement),
+			hints: [...container.querySelectorAll('.model-router-form-route')].map(route => route.querySelector('.mcp-config-form-hint')?.textContent),
+			changed: contextKeyService.getContextKeyValue(ModelRouterFormChangedContext.key),
+		}, {
+			result: { kind: 'form' },
+			wording: ['Building a feature.', 'Quick questions. Examples: "what does this flag do"'],
+			focused: 1,
+			hints: [undefined, 'This wording is shown in Model Routers and sent with each message the router decides on.'],
+			changed: true,
+		});
 	});
 
 	test('a form follows the agent\'s models as they are listed, without taking the focus from the field being typed in', () => {
