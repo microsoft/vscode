@@ -102,7 +102,12 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
 
-		const pageLabels = await pdfDocument.getPageLabels();
+		const [pageLabels] = await Promise.all([
+			pdfDocument.getPageLabels(),
+			// The labels and the toolbar need the pages, which pdf.js creates with the first one, and
+			// if that fails it rejects only `pagesPromise`
+			Promise.race([viewer.firstPagePromise, viewer.pagesPromise]),
+		]);
 		if (id !== latestLoad) {
 			return; // A newer version of the file arrived meanwhile, and disabled the toolbar
 		}
@@ -175,6 +180,8 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 		case 'message':
 			if (data.load === undefined || data.load === latestLoad) {
 				message.textContent = data.text;
+				// The message covers the document, so the toolbar shouldn't stay usable behind it
+				toolbar.setDocument(0);
 			}
 			break;
 		case 'password':
