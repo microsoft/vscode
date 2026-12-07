@@ -27128,6 +27128,31 @@ suite('AgentService (node dispatcher)', () => {
 			assert.ok(copilotShutdown);
 		});
 
+		test('management shutdown waits for authentication cleanup even after provider timeout', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const release = new DeferredPromise<void>();
+			const order: string[] = [];
+			const authenticationController = new class extends mock<IAgentHostAuthenticationController>() {
+				override async shutdown(): Promise<void> {
+					order.push('cache');
+					await release.p;
+				}
+			}();
+			service.shutdown = async () => {
+				order.push('provider');
+				await new Promise<void>(() => { });
+			};
+			const managementService = new AgentHostManagementService(service, {} as IConnectionTrackerService, async () => { }, nullSessionDataService, new NullLogService(), disposables.add(new AgentHostSystemWakeService(new NullLogService())), new AgentHostMacAccessibilityTrustService(), NullTelemetryService, authenticationController);
+			let finished = false;
+			const shutdown = managementService.shutdown().then(() => { finished = true; });
+			await timeout(2_000);
+			const beforeDrain = { order: [...order], finished };
+			await release.complete();
+			await shutdown;
+			assert.deepStrictEqual({ beforeDrain, finished }, {
+				beforeDrain: { order: ['cache', 'provider'], finished: false }, finished: true,
+			});
+		}));
+
 		test('waits for pending Automation wake publication before shutdown completes', async () => {
 			const entered = new DeferredPromise<void>();
 			const release = new DeferredPromise<void>();
@@ -27227,7 +27252,7 @@ suite('AgentService (node dispatcher)', () => {
 			};
 			nullSessionDataService.whenIdle = async () => { flushCount++; };
 			let ingressShutdownCount = 0;
-			const managementService = new AgentHostManagementService(service, {} as IConnectionTrackerService, async () => { ingressShutdownCount++; }, nullSessionDataService, new NullLogService(), disposables.add(new AgentHostSystemWakeService(new NullLogService())), new AgentHostMacAccessibilityTrustService(), NullTelemetryService, new class extends mock<IAgentHostAuthenticationController>() { }());
+			const managementService = new AgentHostManagementService(service, {} as IConnectionTrackerService, async () => { ingressShutdownCount++; }, nullSessionDataService, new NullLogService(), disposables.add(new AgentHostSystemWakeService(new NullLogService())), new AgentHostMacAccessibilityTrustService(), NullTelemetryService, new class extends mock<IAgentHostAuthenticationController>() { override async shutdown() { } }());
 
 			const first = managementService.shutdown();
 			const second = managementService.shutdown();
@@ -27256,7 +27281,7 @@ suite('AgentService (node dispatcher)', () => {
 			};
 			service.shutdown = async () => { providerShutdownCount++; };
 			nullSessionDataService.whenIdle = async () => { flushCount++; };
-			const managementService = new AgentHostManagementService(service, {} as IConnectionTrackerService, () => stalled.p, nullSessionDataService, new NullLogService(), disposables.add(new AgentHostSystemWakeService(new NullLogService())), new AgentHostMacAccessibilityTrustService(), NullTelemetryService, new class extends mock<IAgentHostAuthenticationController>() { }());
+			const managementService = new AgentHostManagementService(service, {} as IConnectionTrackerService, () => stalled.p, nullSessionDataService, new NullLogService(), disposables.add(new AgentHostSystemWakeService(new NullLogService())), new AgentHostMacAccessibilityTrustService(), NullTelemetryService, new class extends mock<IAgentHostAuthenticationController>() { override async shutdown() { } }());
 
 			void managementService.createSessionWithExtensions({});
 			await managementService.shutdown();
@@ -27288,7 +27313,7 @@ suite('AgentService (node dispatcher)', () => {
 					warnings.push(message);
 				}
 			}();
-			const managementService = new AgentHostManagementService(service, {} as IConnectionTrackerService, async () => { }, nullSessionDataService, logService, disposables.add(new AgentHostSystemWakeService(new NullLogService())), new AgentHostMacAccessibilityTrustService(), telemetryService, new class extends mock<IAgentHostAuthenticationController>() { }());
+			const managementService = new AgentHostManagementService(service, {} as IConnectionTrackerService, async () => { }, nullSessionDataService, logService, disposables.add(new AgentHostSystemWakeService(new NullLogService())), new AgentHostMacAccessibilityTrustService(), telemetryService, new class extends mock<IAgentHostAuthenticationController>() { override async shutdown() { } }());
 
 			let shutDown = false;
 			const shutdown = managementService.shutdown().then(() => { shutDown = true; });
@@ -27346,7 +27371,7 @@ suite('AgentService (node dispatcher)', () => {
 			service.createSession = () => createSession.p;
 			service.shutdown = async () => { providerShutdownCount++; };
 			nullSessionDataService.whenIdle = async () => { flushCount++; };
-			const managementService = new AgentHostManagementService(service, {} as IConnectionTrackerService, async () => { }, nullSessionDataService, new NullLogService(), disposables.add(new AgentHostSystemWakeService(new NullLogService())), new AgentHostMacAccessibilityTrustService(), NullTelemetryService, new class extends mock<IAgentHostAuthenticationController>() { }());
+			const managementService = new AgentHostManagementService(service, {} as IConnectionTrackerService, async () => { }, nullSessionDataService, new NullLogService(), disposables.add(new AgentHostSystemWakeService(new NullLogService())), new AgentHostMacAccessibilityTrustService(), NullTelemetryService, new class extends mock<IAgentHostAuthenticationController>() { override async shutdown() { } }());
 
 			const mutation = managementService.createSessionWithExtensions({});
 			const shutdown = managementService.shutdown();

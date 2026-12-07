@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { DeferredPromise, MAX_TIMEOUT_DELAY, timeout } from '../../../../base/common/async.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { DEFAULT_SHUTDOWN_TIMEOUT_MS, flushAgentHostPersistenceBeforeShutdown, parseShutdownTimeoutArg, shutdownAgentHostBeforeDispose } from '../../node/agentHostShutdown.js';
@@ -66,6 +67,7 @@ suite('AgentHostShutdown', () => {
 			},
 			3000,
 			new NullLogService(),
+			Promise.resolve(),
 		);
 
 		assert.deepStrictEqual(steps, ['protocol drain', 'provider shutdown', 'persistence flush']);
@@ -83,10 +85,29 @@ suite('AgentHostShutdown', () => {
 			},
 			3000,
 			new NullLogService(),
+			Promise.resolve(),
 		);
 
 		assert.strictEqual(persistenceFlushed, true);
 	});
+
+	test('graceful shutdown timeout cannot bypass authentication cleanup', () => runWithFakedTimers({}, async () => {
+		const cleanup = new DeferredPromise<void>();
+		let finished = false;
+		const shutdown = shutdownAgentHostBeforeDispose(
+			() => new Promise<void>(() => { }),
+			async () => { },
+			() => [],
+			100,
+			new NullLogService(),
+			cleanup.p,
+		).then(() => { finished = true; });
+		await timeout(200);
+		const finishedBeforeCleanup = finished;
+		await cleanup.complete();
+		await shutdown;
+		assert.deepStrictEqual({ finishedBeforeCleanup, finished }, { finishedBeforeCleanup: false, finished: true });
+	}));
 
 	test('--shutdown-timeout accepts whole milliseconds up to the timer limit', () => {
 		assert.deepStrictEqual([

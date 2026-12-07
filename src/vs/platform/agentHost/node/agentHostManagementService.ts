@@ -264,13 +264,18 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 			this._logService.warn(`Agent Host management operations did not finish within ${SHUTDOWN_DRAIN_TIMEOUT_MS}ms during shutdown.`);
 		}).catch(error => this._logService.error('An in-flight Agent Host management operation failed during shutdown.', error));
 		await Promise.all([protocolDrain, managementDrain]);
-		try {
-			await raceTimeout(this._agentService.shutdown(options), PROVIDER_SHUTDOWN_TIMEOUT_MS, () => {
-				this._logService.warn(`Agent Host providers did not finish shutting down within ${PROVIDER_SHUTDOWN_TIMEOUT_MS}ms.`);
-			});
-		} catch (error) {
-			this._logService.error('Agent Host provider shutdown failed.', error);
-		}
+		await Promises.settled([
+			this._authenticationController.shutdown(),
+			(async () => {
+				try {
+					await raceTimeout(this._agentService.shutdown(options), PROVIDER_SHUTDOWN_TIMEOUT_MS, () => {
+						this._logService.warn(`Agent Host providers did not finish shutting down within ${PROVIDER_SHUTDOWN_TIMEOUT_MS}ms.`);
+					});
+				} catch (error) {
+					this._logService.error('Agent Host provider shutdown failed.', error);
+				}
+			})(),
+		]);
 		// After the providers, so telemetry they report while stopping is delivered too.
 		const telemetryFlush = flushAgentHostTelemetry(this._telemetryService, this._logService);
 		try {

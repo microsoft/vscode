@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { MAX_TIMEOUT_DELAY, raceTimeout } from '../../../base/common/async.js';
+import { MAX_TIMEOUT_DELAY, Promises, raceTimeout } from '../../../base/common/async.js';
 import type { ILogService } from '../../log/common/log.js';
 
 export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 4500;
@@ -30,7 +30,7 @@ export function parseShutdownTimeoutArg(argv: readonly string[]): { readonly tim
 }
 
 /**
- * Drains protocol requests and providers before flushing persistence, without letting shutdown block process exit indefinitely.
+ * Bounds protocol, provider and persistence shutdown, but always waits for cancellable authentication cleanup before exit.
  */
 export async function shutdownAgentHostBeforeDispose(
 	drainProtocol: () => Promise<void>,
@@ -38,22 +38,26 @@ export async function shutdownAgentHostBeforeDispose(
 	flushPersistence: () => readonly Promise<unknown>[],
 	timeoutMs: number,
 	logService: Pick<ILogService, 'error' | 'warn'>,
+	authenticationShutdown: Promise<void>,
 ): Promise<void> {
-	await raceTimeout((async () => {
-		try {
-			await drainProtocol();
-		} catch (error) {
-			logService.error('[AgentHostServer] Failed to drain protocol requests; continuing shutdown.', error);
-		}
-		try {
-			await shutdownProviders();
-		} catch (error) {
-			logService.error('[AgentHostServer] Failed to shut down providers; continuing shutdown.', error);
-		}
-		await flushAgentHostPersistenceBeforeShutdown(flushPersistence(), timeoutMs, logService);
-	})(), timeoutMs, () => {
-		logService.warn('[AgentHostServer] Timed out waiting for graceful shutdown; exiting anyway.');
-	});
+	await Promises.settled([
+		authenticationShutdown,
+		raceTimeout((async () => {
+			try {
+				await drainProtocol();
+			} catch (error) {
+				logService.error('[AgentHostServer] Failed to drain protocol requests; continuing shutdown.', error);
+			}
+			try {
+				await shutdownProviders();
+			} catch (error) {
+				logService.error('[AgentHostServer] Failed to shut down providers; continuing shutdown.', error);
+			}
+			await flushAgentHostPersistenceBeforeShutdown(flushPersistence(), timeoutMs, logService);
+		})(), timeoutMs, () => {
+			logService.warn('[AgentHostServer] Timed out waiting for graceful shutdown; exiting after authentication cleanup.');
+		}),
+	]);
 }
 
 /**

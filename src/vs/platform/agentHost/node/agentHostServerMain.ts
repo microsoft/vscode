@@ -37,6 +37,7 @@ import { AgentHostKeepAwake } from './agentHostKeepAwake.js';
 import { AgentHostPowerSaveBlocker } from './agentHostPowerSaveBlocker.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
 import { IAgentHostCompletions } from './agentHostCompletions.js';
+import { IAgentHostAuthenticationController } from './agentHostAuthenticationService.js';
 import { IAgentHostCustomizationEnablementService } from './agentHostCustomizationEnablementService.js';
 import { IAgentHostStateManager } from './agentHostStateManager.js';
 import { BANG_COMMAND_PREFIX } from './agentHostBangCommand.js';
@@ -232,6 +233,7 @@ async function main(): Promise<void> {
 		stateManager: accessor.get(IAgentHostStateManager),
 		completions: accessor.get(IAgentHostCompletions),
 		customizationEnablementService: accessor.get(IAgentHostCustomizationEnablementService),
+		authenticationController: accessor.get(IAgentHostAuthenticationController),
 	}));
 	const {
 		configurationService: agentConfigurationService,
@@ -413,6 +415,7 @@ async function main(): Promise<void> {
 			() => [sessionDataService.whenIdle(), customizationEnablementService.whenIdle(), flushAgentHostTelemetry(runtimeServices.telemetryService, logService)],
 			options.shutdownTimeoutMs,
 			logService,
+			runtimeServices.authenticationController.shutdown(),
 		);
 		disposables.dispose();
 		loggerService?.dispose();

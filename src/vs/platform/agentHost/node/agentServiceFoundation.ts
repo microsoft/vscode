@@ -21,7 +21,7 @@ import { MissionControlUseLocalCredentialsConfigKey } from '../common/missionCon
 import { hostBuildInfoFromProduct } from '../common/state/sessionState.js';
 import { AgentConfigurationService, IAgentConfigurationService } from './agentConfigurationService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationController, IAgentHostAuthenticationService } from './agentHostAuthenticationService.js';
-import type { ISecretStorageProvider } from '../../secrets/common/secrets.js';
+import type { IAgentHostAuthenticationCache } from './agentHostAuthenticationCache.js';
 import { AgentHostGitHubEndpointService, IAgentHostGitHubEndpointService } from './agentHostGitHubEndpointService.js';
 import { AgentHostManagedSettingsService, IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
 import { AgentHostProxyResolver, IAgentHostProxyResolver } from './agentHostProxyResolver.js';
@@ -121,7 +121,7 @@ export interface ICreateAgentServiceFoundationOptions {
 	readonly transientProxyConfiguration: boolean;
 	readonly proxyResolver?: IAgentHostProxyResolver;
 	readonly fetchFn?: typeof globalThis.fetch;
-	readonly authenticationCache?: ISecretStorageProvider;
+	readonly authenticationCache?: IAgentHostAuthenticationCache;
 }
 
 export function createAgentServiceFoundation(options: ICreateAgentServiceFoundationOptions): IAgentServiceFoundation {

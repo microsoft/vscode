@@ -3,20 +3,22 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { DeferredPromise, Sequencer } from '../../../base/common/async.js';
+import { DeferredPromise, raceTimeout, Sequencer } from '../../../base/common/async.js';
+import { cancelOnDispose } from '../../../base/common/cancellation.js';
 import { getExpirationTime, getRemainingTimeInSeconds, isExpired } from '../../../base/common/date.js';
+import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
-import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { getComparisonKey } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IReader } from '../../../base/common/observable.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import type { ILogService } from '../../log/common/log.js';
-import type { ISecretStorageProvider } from '../../secrets/common/secrets.js';
 import type { AuthenticateParams, AuthenticateResult, IAgent, IAgentHostAuthTokenRequest } from '../common/agent.js';
 import type { ProtectedResourceMetadata } from '../common/state/protocol/state.js';
 import { isScopedCredentialUsable, normalizeAuthenticationScopes, type IAgentHostAuthenticationScope, type IAgentHostCredentialPrincipal, type IAgentHostCredentialSource, type IAgentHostScopedCredential } from '../common/agentHostCredentials.js';
 import { AhpErrorCodes, getAuthenticateTargetIdentity, isMcpServerAuthenticateTarget, JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
+import type { IAgentHostAuthenticationCache } from './agentHostAuthenticationCache.js';
 
 export const SESSION_CREDENTIAL_PRINCIPAL_KEY = 'vscode.credentialPrincipal';
 
@@ -73,6 +75,8 @@ export interface IAgentHostAuthenticationController {
 	setHostExecutionCredentials(credentials: readonly AuthenticateParams[]): void;
 	authenticate(params: AuthenticateParams, providers: Iterable<IAgent>, scope?: IAgentHostAuthenticationScope, clientId?: string): Promise<AuthenticateResult>;
 	replay(provider: IAgent): Promise<void>;
+	/** Stops cache admission and drains or cancels native work before the host exits. */
+	shutdown(): Promise<void>;
 }
 
 interface IAccountSelectionHistory {
@@ -101,7 +105,7 @@ interface ILocalCredentialsOptions {
 }
 
 interface IAgentHostAuthenticationCacheOptions {
-	readonly storage: ISecretStorageProvider;
+	readonly storage: IAgentHostAuthenticationCache;
 	readonly isEnabled: () => boolean;
 	readonly getResource: () => ProtectedResourceMetadata;
 	readonly onDidChange: Event<void>;
@@ -159,6 +163,9 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 	private readonly _revocations = new Map<string, number>();
 	private _localCredentialPolicyGeneration = 0;
 	private readonly _cacheOperations = new Sequencer();
+	private readonly _cacheLifetime = this._register(new DisposableStore());
+	private readonly _cacheToken = cancelOnDispose(this._cacheLifetime);
+	private _cacheShutdown: Promise<void> | undefined;
 	private _cacheRecovery: Promise<boolean> | undefined;
 	private _cacheAuthentication: ICacheAuthentication | undefined;
 	private _cacheGeneration = 0;
@@ -236,8 +243,32 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 		return this._cache?.isEnabled() === true;
 	}
 
+	/** Drains accepted cache work, then cancels any remaining helper before shutdown completes. */
+	shutdown(): Promise<void> {
+		return this._cacheShutdown ??= this._shutdownCache();
+	}
+
+	private async _shutdownCache(): Promise<void> {
+		const drained = this._cacheOperations.queue(async () => { });
+		try {
+			await raceTimeout(drained, 1_000, () => {
+				this._logService.warn('[AgentHostAuthenticationService] Authentication cache shutdown timed out; cancelling pending keychain work.');
+				this._cacheLifetime.dispose();
+			});
+			await drained;
+		} finally {
+			this._cacheLifetime.dispose();
+		}
+	}
+
+	private _throwIfCacheStopped(): void {
+		if (this._cacheShutdown || this._cacheToken.isCancellationRequested) {
+			throw new CancellationError();
+		}
+	}
+
 	canRecoverCachedAuthentication(provider: IAgent, reader?: IReader): boolean {
-		if (!this.authenticationCachingEnabled || !this._cache) {
+		if (!this.authenticationCachingEnabled || !this._cache || this._cacheShutdown || this._cacheToken.isCancellationRequested) {
 			return false;
 		}
 		const resource = this._cache.getResource().resource;
@@ -259,19 +290,25 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 		if (!cache?.isEnabled()) {
 			return false;
 		}
+		this._throwIfCacheStopped();
 		const generation = this._cacheGeneration;
 		const resource = cache.getResource().resource;
 		await this.whenAuthenticationSettled(resource);
+		this._throwIfCacheStopped();
 		if (this._getCacheableCredential()) {
 			return false;
 		}
 		let cached: unknown;
 		try {
-			const raw = await this._cacheOperations.queue(() => cache.storage.get(authenticationCacheKey));
+			const raw = await this._cacheOperations.queue(() => cache.storage.get(authenticationCacheKey, this._cacheToken));
 			cached = raw ? JSON.parse(raw) : undefined;
-		} catch {
+		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
 			throw new Error('Unable to read the Agent Host authentication keychain cache.');
 		}
+		this._throwIfCacheStopped();
 		if (!cache.isEnabled() || generation !== this._cacheGeneration || this._getCacheableCredential()) {
 			return false;
 		}
@@ -290,6 +327,7 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 		this._cacheAuthentication = authentication;
 		try {
 			const result = await this.authenticate(authentication.params, authentication.providers);
+			this._throwIfCacheStopped();
 			if (!result.authenticated) {
 				await this._writeCache(undefined, generation + 1);
 			}
@@ -305,13 +343,17 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 		return resource && this._getAuthToken({ resource: resource.resource, scopes: resource.scopes_supported }, false);
 	}
 
-	private _writeCache(credential: IAgentHostAuthCredential | undefined, expectedGeneration?: number): Promise<void> {
+	private async _writeCache(credential: IAgentHostAuthCredential | undefined, expectedGeneration?: number): Promise<void> {
 		const cache = this._cache;
 		if (!cache) {
-			return Promise.resolve();
+			return;
 		}
+		this._throwIfCacheStopped();
 		const generation = this._cacheGeneration;
-		return this._cacheOperations.queue(async () => {
+		await this._cacheOperations.queue(async () => {
+			if (this._cacheToken.isCancellationRequested) {
+				throw new CancellationError();
+			}
 			if (expectedGeneration !== undefined && expectedGeneration !== this._cacheGeneration) {
 				return;
 			}
@@ -321,9 +363,9 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 					scopes: credential.scopes, expiresAt: credential.expiresAt, accountId: credential.accountId,
 				};
 				this._cacheNeedsClear = true;
-				await cache.storage.set(authenticationCacheKey, JSON.stringify(value));
+				await cache.storage.set(authenticationCacheKey, JSON.stringify(value), this._cacheToken);
 			} else {
-				await cache.storage.delete(authenticationCacheKey);
+				await cache.storage.delete(authenticationCacheKey, this._cacheToken);
 				this._cacheNeedsClear = false;
 			}
 		});

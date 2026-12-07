@@ -4,48 +4,57 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, Sequencer, timeout } from '../../../../base/common/async.js';
+import { execFile, type ChildProcess } from 'child_process';
+import { promises as fs } from 'fs';
+import { tmpdir } from 'os';
+import { DeferredPromise, raceCancellationError, Sequencer, timeout } from '../../../../base/common/async.js';
+import { cancelOnDispose, CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { join } from '../../../../base/common/path.js';
 import { mock } from '../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import type { ISecretStorageProvider } from '../../../secrets/common/secrets.js';
 import type { IAgent } from '../../common/agent.js';
 import { AuthenticateTargetKind } from '../../common/state/sessionProtocol.js';
 import { AgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
-import { AgentHostAuthenticationCache } from '../../node/agentHostAuthenticationCache.js';
+import { AgentHostAuthenticationCache, type IAgentHostAuthenticationCache } from '../../node/agentHostAuthenticationCache.js';
 import { AgentHostAuthenticationScope } from '../../node/agentHostAuthenticationScope.js';
 
-class TestKeychain implements ISecretStorageProvider {
+class TestKeychain implements IAgentHostAuthenticationCache {
 	readonly type = 'persisted';
 	value: string | undefined;
 	reads = 0;
 	writes = 0;
 	deletes = 0;
 	readGate: Promise<void> | undefined;
+	writeGate: Promise<void> | undefined;
 	deleteGate: Promise<void> | undefined;
 	fail = false;
 	pendingCleanup = false;
 
-	async get(): Promise<string | undefined> {
+	async get(_key?: string, token = CancellationToken.None): Promise<string | undefined> {
 		this.reads++;
 		const value = this.value;
-		await this.readGate;
+		await raceCancellationError(Promise.resolve(this.readGate), token);
 		if (this.fail) { throw new Error('keychain locked'); }
 		return value;
 	}
-	async set(_key: string, value: string): Promise<void> {
+	async set(_key: string, value: string, token = CancellationToken.None): Promise<void> {
 		this.writes++;
 		this.pendingCleanup = true;
+		await raceCancellationError(Promise.resolve(this.writeGate), token);
 		if (this.fail) { throw new Error('keychain locked'); }
 		this.value = value;
 	}
-	async delete(): Promise<void> {
+	async delete(_key?: string, token = CancellationToken.None): Promise<void> {
 		if (!this.pendingCleanup && this.value === undefined) {
 			return;
 		}
 		this.deletes++;
-		await this.deleteGate;
+		await raceCancellationError(Promise.resolve(this.deleteGate), token);
 		if (this.fail) { throw new Error('keychain locked'); }
 		this.value = undefined;
 		this.pendingCleanup = false;
@@ -120,6 +129,102 @@ suite('AgentHostAuthenticationCache', () => {
 		assert.deepStrictEqual({
 			settledBeforeAuthentication, results: await Promise.all(recoveries), reads: first.storage.reads,
 		}, { settledBeforeAuthentication: 0, results: [true, true], reads: 1 });
+	});
+
+	test('disposing the host cancels an in-flight cache read before provider authentication', async () => {
+		const first = create(true);
+		await first.service.authenticate(credential, [first.provider]);
+		const second = create(true, first.storage);
+		const read = new DeferredPromise<void>();
+		first.storage.readGate = read.p;
+		const recovery = second.service.recoverCachedAuthentication([second.provider]);
+		const cancelled = assert.rejects(recovery, CancellationError);
+		await timeout(0);
+		second.service.dispose();
+		await read.complete();
+		await cancelled;
+		assert.deepStrictEqual({ calls: second.calls, writes: first.storage.writes }, { calls: [], writes: 1 });
+	});
+
+	test('shutdown drains a settings-triggered write and preserves it for a fresh host', async () => {
+		const first = create();
+		await first.service.authenticate(credential, [first.provider]);
+		const written = new DeferredPromise<void>();
+		first.storage.writeGate = written.p;
+		await first.configure(true);
+		let finished = false;
+		const shutdown = first.service.shutdown().then(() => { finished = true; });
+		await timeout(0);
+		const finishedBeforeWrite = finished;
+		await written.complete();
+		await shutdown;
+		const second = create(true, first.storage);
+		const recovered = await second.service.recoverCachedAuthentication([second.provider]);
+		assert.deepStrictEqual({ finishedBeforeWrite, recovered, calls: second.calls }, {
+			finishedBeforeWrite: false, recovered: true, calls: [credential.token],
+		});
+	});
+
+	for (const operation of ['disable', 'sign-out'] as const) {
+		test(`shutdown drains pending ${operation} deletion before a fresh host starts`, async () => {
+			const first = create(true);
+			await first.service.authenticate(credential, [first.provider]);
+			const deleted = new DeferredPromise<void>();
+			first.storage.deleteGate = deleted.p;
+			const cleanup = operation === 'disable'
+				? first.configure(false)
+				: first.service.authenticate({ ...credential, token: '' }, [first.provider]);
+			let finished = false;
+			const shutdown = first.service.shutdown().then(() => { finished = true; });
+			await timeout(0);
+			const finishedBeforeDeletion = finished;
+			await deleted.complete();
+			await Promise.all([cleanup, shutdown]);
+			const second = create(false, first.storage);
+			await second.service.shutdown();
+			assert.deepStrictEqual({ finishedBeforeDeletion, cached: first.storage.value, pending: first.storage.pendingCleanup }, {
+				finishedBeforeDeletion: false, cached: undefined, pending: false,
+			});
+		});
+	}
+
+	test('shutdown cancels stalled deletion within the host budget and a fresh host retries cleanup', () => runWithFakedTimers({}, async () => {
+		const first = create(true);
+		await first.service.authenticate(credential, [first.provider]);
+		const deleted = new DeferredPromise<void>();
+		first.storage.deleteGate = deleted.p;
+		await first.configure(false);
+		const started = Date.now();
+		await first.service.shutdown();
+		const elapsed = Date.now() - started;
+		const pendingBeforeRestart = first.storage.pendingCleanup;
+		await deleted.complete();
+		const second = create(false, first.storage);
+		await second.service.shutdown();
+		assert.deepStrictEqual({ elapsed, pendingBeforeRestart, cached: first.storage.value, pending: first.storage.pendingCleanup }, {
+			elapsed: 1_000, pendingBeforeRestart: true, cached: undefined, pending: false,
+		});
+	}));
+
+	test('shutdown prevents late cached provider acceptance from rewriting the keychain', async () => {
+		const first = create(true);
+		await first.service.authenticate(credential, [first.provider]);
+		const second = create(true, first.storage);
+		const entered = new DeferredPromise<void>();
+		const accepted = new DeferredPromise<void>();
+		second.provider.authenticate = async () => {
+			await entered.complete();
+			await accepted.p;
+			return true;
+		};
+		const recovery = second.service.recoverCachedAuthentication([second.provider]);
+		const cancelled = assert.rejects(recovery, CancellationError);
+		await entered.p;
+		await second.service.shutdown();
+		await accepted.complete();
+		await cancelled;
+		await assert.rejects(second.service.recoverCachedAuthentication([second.provider]), CancellationError);
+		assert.deepStrictEqual({ writes: first.storage.writes, deletes: first.storage.deletes }, { writes: 1, deletes: 0 });
 	});
 
 	test('disabling during cached provider authentication revokes the pending credential', async () => {
@@ -316,8 +421,95 @@ suite('AgentHostAuthenticationCache', () => {
 		assert.strictEqual(service.getAuthToken(credential), undefined);
 	});
 
-	test('an unavailable native keychain bridge fails without a storage fallback', async () => {
-		const cache = new AgentHostAuthenticationCache(undefined, 'isolated-test-profile');
-		await assert.rejects(cache.get(), /requires a keychain-capable VS Code CLI/);
+	suite('native bridge', () => {
+		let directory: string;
+		let storagePath: string;
+
+		setup(async () => {
+			directory = await fs.mkdtemp(join(tmpdir(), 'vscode-agent-auth-cache-'));
+			storagePath = join(directory, 'configuration.json');
+		});
+
+		teardown(async () => {
+			await fs.rm(directory, { recursive: true, force: true });
+		});
+
+		test('reset profiles do not restore credentials without their cleanup marker', async () => {
+			let reads = 0;
+			const createCache = () => new AgentHostAuthenticationCache('test-cli', storagePath, (_command, _args, options, callback) => {
+				reads++;
+				return execFile(process.execPath, ['-e', 'process.stdout.write("synthetic-cached-value")'], {
+					...options, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+				}, callback);
+			});
+			await fs.writeFile(`${storagePath}.auth-cache`, '');
+			const beforeReset = await createCache().get();
+			await fs.rm(`${storagePath}.auth-cache`);
+			const afterReset = await createCache().get();
+			assert.deepStrictEqual({ beforeReset, afterReset, reads }, {
+				beforeReset: 'synthetic-cached-value', afterReset: undefined, reads: 1,
+			});
+		});
+
+		test('marker inspection errors do not fall through to a keychain read', async () => {
+			const cache = new AgentHostAuthenticationCache('test-cli', `${storagePath}\0`, () => {
+				throw new Error('Unexpected keychain read');
+			});
+			await assert.rejects(cache.get(), /Unable to check.*cleanup marker/);
+		});
+
+		test('an unavailable bridge does not create cleanup work for a failed first write', async () => {
+			const cache = new AgentHostAuthenticationCache(undefined, storagePath);
+			await assert.rejects(cache.set('test-key', 'synthetic-value'), /requires a keychain-capable VS Code CLI/);
+			await cache.delete();
+			assert.deepStrictEqual(await fs.readdir(directory), []);
+		});
+
+		test('an unavailable native keychain bridge preserves existing cleanup intent without a fallback', async () => {
+			await fs.writeFile(`${storagePath}.auth-cache`, '');
+			const cache = new AgentHostAuthenticationCache(undefined, storagePath);
+			await assert.rejects(cache.get(), /requires a keychain-capable VS Code CLI/);
+			await assert.rejects(cache.set('test-key', 'synthetic-value'), /requires a keychain-capable VS Code CLI/);
+			await assert.rejects(cache.delete(), /requires a keychain-capable VS Code CLI/);
+			assert.deepStrictEqual(await fs.readdir(directory), ['configuration.json.auth-cache']);
+		});
+
+		for (const failure of ['cancellation', 'input failure'] as const) {
+			test(`native ${failure} waits for the helper process to close`, async () => {
+				await fs.writeFile(`${storagePath}.auth-cache`, '');
+				const lifetime = store.add(new DisposableStore());
+				const token = cancelOnDispose(lifetime);
+				const started = new DeferredPromise<ChildProcess>();
+				const exited = new DeferredPromise<void>();
+				let closed = false;
+				const cache = new AgentHostAuthenticationCache('test-cli', storagePath, (_command, _args, options, callback) => {
+					const child = execFile(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+						...options, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+					}, callback);
+					child.once('spawn', () => { void started.complete(child); });
+					child.once('error', error => { void started.error(error); });
+					child.once('close', () => {
+						closed = true;
+						void exited.complete();
+					});
+					return child;
+				});
+				const operation = cache.get('test-key', token);
+				const rejected = assert.rejects(operation, failure === 'cancellation' ? CancellationError : /keychain input failed/);
+				try {
+					const child = await started.p;
+					if (failure === 'cancellation') {
+						lifetime.dispose();
+					} else {
+						child.stdin?.emit('error', new Error('synthetic input failure'));
+					}
+					await rejected;
+					assert.strictEqual(closed, true);
+				} finally {
+					lifetime.dispose();
+					await exited.p;
+				}
+			});
+		}
 	});
 });

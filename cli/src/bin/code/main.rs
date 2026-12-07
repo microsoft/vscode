@@ -50,19 +50,21 @@ async fn run() -> Result<i32, AnyError> {
 			}
 		});
 
-	let core = parsed.core();
-	let context_paths = LauncherPaths::migrate(core.global_options.cli_data_dir.clone()).unwrap();
-	let context_args = core.clone();
+	let context_args = parsed.core().clone();
 
 	// gets a command context without installing the global logger
-	let context_no_logger = || CommandContext {
-		http: reqwest::ClientBuilder::new()
-			.user_agent(get_default_user_agent())
-			.build()
-			.unwrap(),
-		paths: context_paths,
-		log: make_logger(&context_args),
-		args: context_args,
+	let context_no_logger = || {
+		let paths =
+			LauncherPaths::migrate(context_args.global_options.cli_data_dir.clone()).unwrap();
+		CommandContext {
+			http: reqwest::ClientBuilder::new()
+				.user_agent(get_default_user_agent())
+				.build()
+				.unwrap(),
+			paths,
+			log: make_logger(&context_args),
+			args: context_args,
+		}
 	};
 
 	// gets a command context with the global logger installer. Usually what most commands want.
@@ -123,7 +125,11 @@ async fn run() -> Result<i32, AnyError> {
 				.unwrap_or(args::AgentSubcommand::Host(agent_args.host_args))
 			{
 				args::AgentSubcommand::AuthCache(cache_args) => {
-					agent_auth_cache::agent_auth_cache(cache_args)
+					tokio::task::spawn_blocking(move || {
+						agent_auth_cache::agent_auth_cache(cache_args)
+					})
+					.await
+					.map_err(|_| wrap("keychain worker failed", "authentication cache"))?
 				}
 				args::AgentSubcommand::Sandbox(sandbox_args) => {
 					cli::commands::agent_certificate::run(context!(), sandbox_args).await
