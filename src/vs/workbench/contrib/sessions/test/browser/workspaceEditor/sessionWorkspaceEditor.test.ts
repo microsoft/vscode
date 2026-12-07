@@ -52,7 +52,9 @@ import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUp
 import { SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditor, SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
-import { IEditorGroup } from '../../../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroup, IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
+import { EditorService } from '../../../../../services/editor/browser/editorService.js';
+import { CloseAllEditorsAction } from '../../../../../browser/parts/editor/editorActions.js';
 import '../../../browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../browser/workspaceEditor/sessionWorkspaceEditorInput.js';
@@ -1508,6 +1510,10 @@ suite('SessionWorkspaceEditor', () => {
 		const open = async (target: SessionWorkspaceEditorTarget) => {
 			const context = createWidget(target, [vscode]);
 			const part = await createEditorPart(context.instantiationService, disposables.add(new DisposableStore()));
+			context.instantiationService.stub(IEditorGroupsService, part);
+			context.instantiationService.stub(IEditorService, disposables.add(context.instantiationService.createInstance(EditorService, undefined)));
+			/** Runs View: Close All Editors, which asks about all editors with unsaved changes, then closes the groups. */
+			const closeAll = () => context.instantiationService.invokeFunction(accessor => new CloseAllEditorsAction().run(accessor));
 			mainWindow.document.body.appendChild(part.element);
 			disposables.add(toDisposable(() => part.element.remove()));
 			const group = part.activeGroup;
@@ -1534,7 +1540,7 @@ suite('SessionWorkspaceEditor', () => {
 				await input.whenClosed();
 				return state;
 			};
-			return { ...context, group, input, typeName, button, focused, result };
+			return { ...context, group, input, typeName, button, focused, result, closeAll };
 		};
 		const scenarios = {
 			// Opening and closing asks nothing, also a new workspace with nothing typed
@@ -1615,6 +1621,39 @@ suite('SessionWorkspaceEditor', () => {
 				await group.closeAllEditors();
 				return result();
 			},
+			// Close All Editors asks once too: Don't Save reverts the editor before it closes, which then asks nothing more
+			closeAllDiscard: async () => {
+				const { typeName, answerSaveConfirm, closeAll, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('Platform');
+				answerSaveConfirm(ConfirmResult.DONT_SAVE);
+				await closeAll();
+				return result();
+			},
+			closeAllSave: async () => {
+				const { typeName, answerSaveConfirm, closeAll, result } = await open({ kind: 'group', group: release });
+				typeName('Release work');
+				answerSaveConfirm(ConfirmResult.SAVE);
+				await closeAll();
+				return result();
+			},
+			closeAllCancel: async () => {
+				const { typeName, answerSaveConfirm, closeAll, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('Platform');
+				answerSaveConfirm(ConfirmResult.CANCEL);
+				await closeAll();
+				return result();
+			},
+			// Reverting shows the workspace as opened, without discarding what the user changes after, which closing asks about again
+			revertThenEdit: async () => {
+				const { group, input, typeName, answerSaveConfirm, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('Platform');
+				await input.revert(group.id);
+				const reverted = { name: (group.activeEditorPane as SessionWorkspaceEditor).getContainer()!.querySelector<HTMLInputElement>('.monaco-inputbox input')!.value, asks: input.closeHandler.showConfirm() };
+				typeName('Docs');
+				answerSaveConfirm(ConfirmResult.CANCEL);
+				await group.closeEditor(input);
+				return { ...await result(), reverted };
+			},
 		};
 		const results: Record<string, unknown> = {};
 		for (const [name, scenario] of Object.entries(scenarios)) {
@@ -1632,6 +1671,10 @@ suite('SessionWorkspaceEditor', () => {
 			saveWithoutFolder: { asked: ['New Workspace'], open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
 			saveGroup: { asked: ['Release'], open: false, name: undefined, calls: ['renameGroup release Release work'] },
 			discardNewGroup: { asked: ['New Group'], open: false, name: undefined, calls: [] },
+			closeAllDiscard: { asked: ['Agents'], open: false, name: undefined, calls: [] },
+			closeAllSave: { asked: ['Release'], open: false, name: undefined, calls: ['renameGroup release Release work'] },
+			closeAllCancel: { asked: ['Agents'], open: true, name: 'Platform', calls: [] },
+			revertThenEdit: { asked: ['Agents'], open: true, name: 'Docs', calls: [], reverted: { name: 'Agents', asks: false } },
 		});
 	});
 
@@ -1687,7 +1730,7 @@ suite('SessionWorkspaceEditor', () => {
 	});
 
 	test('Remove Workspace removes it as chosen, then moves its sessions to their folders; failures show no raw error', async () => {
-		const run = async (choice: boolean | undefined, { removeError, detachError, pendingRename, renameWhileAsked }: { removeError?: Error; detachError?: Error; pendingRename?: boolean; renameWhileAsked?: boolean } = {}) => {
+		const run = async (choice: boolean | undefined, { removeError, detachError, pendingRename, renameWhileAsked, keptOpen }: { removeError?: Error; detachError?: Error; pendingRename?: boolean; renameWhileAsked?: boolean; keptOpen?: boolean } = {}) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
 			const calls: string[] = [];
 			let current: IRecentSessionWorkspace = { ...agents, previousUris: [URI.file('/user/AgentsWorkspaces/Old.code-workspace')] };
@@ -1732,9 +1775,13 @@ suite('SessionWorkspaceEditor', () => {
 			instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { calls.push(`error ${message}`); } }));
 			instantiationService.stub(ILogService, new NullLogService());
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
-				getEditors: () => pendingRename || renameWhileAsked ? [{ editor: input, groupId: 0 }] : [],
+				getEditors: () => pendingRename || renameWhileAsked || keptOpen ? [{ editor: input, groupId: 0 }] : [],
 				closeEditors: async editors => {
 					calls.push(`close ${editors.length}`);
+					// The user cancels saving the editor's changes, which keeps it open
+					if (keptOpen) {
+						return;
+					}
 					input.dispose();
 					// The rename finishes after the editor closed
 					setTimeout(() => rename.complete(), 0);
@@ -1757,6 +1804,7 @@ suite('SessionWorkspaceEditor', () => {
 			pendingRenameKeepFile: await run(false, { pendingRename: true }),
 			pendingRenameDeleteFile: await run(true, { pendingRename: true }),
 			renameWhileAsked: await run(true, { renameWhileAsked: true }),
+			keptOpen: await run(true, { keptOpen: true }),
 		}, {
 			keepFile: ['remove /user/AgentsWorkspaces/Agents.code-workspace deleteFile=false', 'detach /user/AgentsWorkspaces/Agents.code-workspace, /user/AgentsWorkspaces/Old.code-workspace'],
 			deleteFile: ['remove /user/AgentsWorkspaces/Agents.code-workspace deleteFile=true', 'detach /user/AgentsWorkspaces/Agents.code-workspace, /user/AgentsWorkspaces/Old.code-workspace'],
@@ -1771,6 +1819,8 @@ suite('SessionWorkspaceEditor', () => {
 			// An editor that renamed the workspace while the user was asked still closes and saves first
 			renameWhileAsked: ['renamed while asked', 'close 1', 'saved', 'remove /user/AgentsWorkspaces/Agents 2.code-workspace deleteFile=true', 'detach /user/AgentsWorkspaces/Agents 2.code-workspace, /user/AgentsWorkspaces/Agents.code-workspace, /user/AgentsWorkspaces/Old.code-workspace'],
 			detachFailed: ['remove /user/AgentsWorkspaces/Agents.code-workspace deleteFile=false', 'detach /user/AgentsWorkspaces/Agents.code-workspace, /user/AgentsWorkspaces/Old.code-workspace', 'error Removed the workspace \'Agents\', but some of its sessions could not be moved to their folders. See the log for details.'],
+			// An editor kept open, as when the user cancels saving its changes, keeps the workspace
+			keptOpen: ['close 1'],
 		});
 	});
 

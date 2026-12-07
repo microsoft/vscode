@@ -125,6 +125,15 @@ export class SessionWorkspaceDraftModel {
 		};
 	}
 
+	/** Makes this draft `baseline` again, such as the workspace as opened or saved last, discarding what the user changed. */
+	reset(baseline: ISessionWorkspaceDraft, nameEdited: boolean): void {
+		this._name = baseline.name;
+		this._nameEdited = nameEdited;
+		this._folders = [...baseline.folders];
+		this._icon = baseline.icon;
+		this._color = baseline.color;
+	}
+
 	/**
 	 * Whether this draft differs from `baseline`, such as the workspace as opened or saved last, in any field: its name,
 	 * also an emptied one, its icon, its color, or its folders, including their order, which sets the default folder.

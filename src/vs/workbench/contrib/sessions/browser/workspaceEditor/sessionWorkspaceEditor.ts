@@ -55,7 +55,6 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
 import { getAppearanceIconKind } from '../../../../common/appearanceCustomization/appearanceValue.js';
 import { IEditorOpenContext } from '../../../../common/editor.js';
-import { IEditorCloseHandler } from '../../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { IconPicker } from '../../../../services/userDataProfile/browser/iconPicker.js';
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
@@ -66,7 +65,7 @@ import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceErr
 import { getSessionWorkspaceColors, getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor, ISessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { ISessionWorkspaceDraft, SessionWorkspaceDraftModel } from './sessionWorkspaceDraft.js';
-import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from './sessionWorkspaceEditorInput.js';
+import { ISessionWorkspaceEditorChanges, SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from './sessionWorkspaceEditorInput.js';
 import { REMOVE_SESSION_WORKSPACE_COMMAND_ID } from './sessionWorkspaceEditorCommands.js';
 import { ISessionWorkspaceChanges, logSessionWorkspaceAction, SessionWorkspaceActionError, SessionWorkspaceActionOutcome, SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -276,6 +275,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly model: SessionWorkspaceDraftModel;
 	/** The workspace or group as the editor opened it, which a new one's changes are compared with until it is created. */
 	private readonly initial: ISessionWorkspaceDraft;
+	/** Whether the name was the user's when the editor opened, rather than following a new workspace's default folder. */
+	private readonly initialNameEdited: boolean;
 	/** Whether the user chose Cancel, which discards their changes without asking. */
 	private discarding = false;
 	/** The custom color that the system's color panel previews until the user picks it. */
@@ -381,6 +382,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				: { name: '', folders: [] };
 		this.model = new SessionWorkspaceDraftModel(initial, target.kind !== 'new', isEqual);
 		this.initial = this.model.draft;
+		this.initialNameEdited = this.model.nameEdited;
 		if (target.kind === 'edit') {
 			this.workspace = target.workspace;
 			this.applied = this.model.draft;
@@ -651,6 +653,20 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			return ConfirmResult.CANCEL;
 		}
 		return await this.submit(false) ? ConfirmResult.SAVE : ConfirmResult.CANCEL;
+	}
+
+	/**
+	 * Discards the changes that the user has not saved, as Don't Save does: the fields show what the editor opened with, or
+	 * saved last, so that closing it asks nothing more, and a change made after, such as when the close was cancelled, asks again.
+	 */
+	revert(): void {
+		if (this.submitting || this._store.isDisposed) {
+			return;
+		}
+		this.hideColors();
+		this.previewColor = undefined;
+		this.model.reset(this.applied ?? this.initial, this.applied ? true : this.initialNameEdited);
+		this.renderDraft();
 	}
 
 	/** Moves the keyboard to the field that the workspace or group still needs, its name or a folder, and says what it needs. */
@@ -1436,9 +1452,10 @@ export class SessionWorkspaceEditor extends EditorPane {
 		bindings.add(widget.onDidRequestClose(() => void this.group.closeEditor(input)));
 		bindings.add(widget.onDidChangeContentHeight(() => this.measure()));
 		// Closing the editor, other than with its Cancel, first asks whether to save the changes the user made
-		const changesCloseHandler: IEditorCloseHandler = {
+		const changesCloseHandler: ISessionWorkspaceEditorChanges = {
 			showConfirm: () => widget.hasUnsavedChanges,
 			confirm: () => widget.confirmClose(input.getName()),
+			revert: () => widget.revert(),
 		};
 		input.changesCloseHandler = changesCloseHandler;
 		bindings.add(toDisposable(() => {
