@@ -25,8 +25,7 @@ type ExtensionMessage =
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
 	| { readonly type: 'goToSection'; readonly index: number }
-	| { readonly type: 'find' }
-	| { readonly type: 'findAgain'; readonly previous: boolean };
+	| { readonly type: 'find'; readonly previous?: boolean };
 
 // Quick input shows one prompt at a time, so a new one would close the one shown, e.g. in a diff of
 // two encrypted versions
@@ -62,8 +61,8 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.goToPage': preview => this._goToPage(preview),
 			'pdfPreview.goToSection': preview => this._goToSection(preview),
 			'pdfPreview.find': preview => preview.post({ type: 'find' }),
-			'pdfPreview.findNext': preview => preview.post({ type: 'findAgain', previous: false }),
-			'pdfPreview.findPrevious': preview => preview.post({ type: 'findAgain', previous: true }),
+			'pdfPreview.findNext': preview => preview.post({ type: 'find', previous: false }),
+			'pdfPreview.findPrevious': preview => preview.post({ type: 'find', previous: true }),
 		};
 		subscriptions.push(
 			this._pageEntry,
@@ -285,6 +284,7 @@ function basename(resource: vscode.Uri): string {
 function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 	const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 	const rootUri = webview.asWebviewUri(root).toString();
+	const escapeHtml = (text: string) => text.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
 	const find = escapeHtml(vscode.l10n.t("Find"));
 	const button = (id: string, label: string, path: string) => `<button id="${id}" type="button" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg></button>`;
 	// The webview fills in the number of the current match and the number of matches
@@ -300,16 +300,13 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 	<div id="message" role="alert"></div>
 	<div id="findWidget" role="dialog" aria-label="${find}" hidden data-matches="${escapeHtml(vscode.l10n.t("{0} of {1}", '{0}', '{1}'))}" data-no-results="${escapeHtml(vscode.l10n.t("No results"))}">
 		<input id="findInput" type="text" autocomplete="off" spellcheck="false" placeholder="${find}" aria-label="${find}" aria-describedby="findCount">
-		<span id="findCount" role="status"></span>
+		<span id="findCount"></span>
 		${button('findPrevious', vscode.l10n.t("Previous Match"), 'M8 13V3.5M3.5 8 8 3.5 12.5 8')}
 		${button('findNext', vscode.l10n.t("Next Match"), 'M8 3v9.5M3.5 8 8 12.5 12.5 8')}
 		${button('findClose', vscode.l10n.t("Close"), 'M4 4l8 8M12 4l-8 8')}
 	</div>
+	<div id="findStatus" role="status"></div>
 	<script type="module" src="${rootUri}/index.js" nonce="${nonce}"></script>
 </body>
 </html>`;
-}
-
-function escapeHtml(text: string): string {
-	return text.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
 }

@@ -77,7 +77,7 @@ body:not(.vscode-high-contrast) .textLayer {
 
 #findInput {
 	width: 200px;
-	min-width: 0;
+	min-width: 60px;
 	height: 24px;
 	box-sizing: border-box;
 	padding: 0 6px;
@@ -93,9 +93,12 @@ body:not(.vscode-high-contrast) .textLayer {
 }
 
 #findCount {
-	min-width: 69px;
+	/* Like the editor's, unless the editor is too narrow for it next to the rest of the widget (186px) */
+	min-width: min(69px, 100vw - 186px);
 	padding-left: 4px;
+	overflow: hidden;
 	white-space: nowrap;
+	text-overflow: ellipsis;
 }
 
 #findCount.no-results {
@@ -121,7 +124,12 @@ body:not(.vscode-high-contrast) .textLayer {
 	outline: 1px dashed var(--vscode-toolbar-hoverOutline, transparent);
 }
 
-#findWidget :focus-visible {
+#findWidget :is(input, button):focus-visible {
 	outline: 1px solid var(--vscode-focusBorder);
 	outline-offset: -1px;
+}
+
+/* Announces the count: screen readers miss a live region that shows already filled, as when Find Next shows Find */
+#findStatus {
+	clip-path: inset(50%);
 }

@@ -15,8 +15,7 @@ type ExtensionMessage =
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
 	| { readonly type: 'goToSection'; readonly index: number }
-	| { readonly type: 'find' }
-	| { readonly type: 'findAgain'; readonly previous: boolean };
+	| { readonly type: 'find'; readonly previous?: boolean };
 
 type Destination = string | unknown[];
 
@@ -96,12 +95,13 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 			// pdf.js, restore the position again when some pages have another size
 			void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && id === latestLoad && restore());
 		}, { once: true });
+		// pdf.js drops the search of a document that another replaces, but keeps one made before the first
+		const rerun = !!viewer.pdfDocument && !findWidget.hidden && !!findInput.value;
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
-		// pdf.js drops the search of the previous version, so search this one if Find is open
 		findCount.textContent = '';
-		if (!findWidget.hidden) {
+		if (rerun) {
 			find('');
 		}
 
@@ -150,10 +150,7 @@ eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; p
 	}
 });
 
-/**
- * Searches the whole document with pdf.js. The find widget of webviews can't, as pdf.js only renders
- * the text of the pages near the viewport.
- */
+/** Searches the whole document with pdf.js, which only renders the text of the pages near the viewport. */
 function find(type: '' | 'again', findPrevious = false): void {
 	eventBus.dispatch('find', { source: null, type, query: findInput.value, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious, matchDiacritics: false });
 }
@@ -162,16 +159,6 @@ function search(): void {
 	vscode.setState({ ...vscode.getState(), findQuery: findInput.value });
 	findCount.textContent = '';
 	find('');
-}
-
-function showFind(): void {
-	if (findWidget.hidden) {
-		findWidget.hidden = false;
-		// Closing removed the highlights
-		search();
-	}
-	findInput.focus();
-	findInput.select();
 }
 
 function hideFind(): void {
@@ -203,6 +190,9 @@ for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
 			findCount.textContent = total ? findWidget.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
 				: state === FindState.NOT_FOUND ? findWidget.dataset.noResults! : '';
 			findCount.classList.toggle('no-results', state === FindState.NOT_FOUND);
+			if (!findWidget.hidden) {
+				document.getElementById('findStatus')!.textContent = findCount.textContent;
+			}
 		}
 	});
 }
@@ -262,16 +252,19 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			void linkService.goToDestination(sectionDestinations[data.index]);
 			break;
 		case 'find':
-			showFind();
-			break;
-		case 'findAgain':
-			if (findInput.value) {
+			if (data.previous !== undefined && findInput.value) {
 				// Like in the editor, Find Next shows Find without taking the focus
 				findWidget.hidden = false;
 				find('again', data.previous);
-			} else {
-				showFind();
+				break;
 			}
+			// Closing removed the highlights
+			if (findWidget.hidden && findInput.value) {
+				search();
+			}
+			findWidget.hidden = false;
+			findInput.focus();
+			findInput.select();
 			break;
 	}
 });
