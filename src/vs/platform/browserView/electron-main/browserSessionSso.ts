@@ -8,6 +8,9 @@ import { isCancellationError } from '../../../base/common/errors.js';
 import { ILogService } from '../../log/common/log.js';
 import { IBrowserWebSso, mergeRequestCookies, removeRequestCookies, WebSsoCookies } from '../common/browserWebSso.js';
 
+/** Only navigations can carry sign-in credentials. */
+const navigationFilter: Electron.WebRequestFilter = { urls: ['http://*/*', 'https://*/*'], types: ['mainFrame', 'subFrame'] };
+
 /**
  * Adds operating system sign-in credentials to sign-in navigations of an Electron session: headers, and cookies in the
  * `Cookie` header. Added headers are removed from other navigations, and added cookies from the redirects of the
@@ -24,12 +27,12 @@ export class BrowserSessionSso {
 		private readonly isEnabled: () => boolean,
 		private readonly logService: ILogService,
 	) {
-		electronSession.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'], types: ['mainFrame', 'subFrame'] }, (details, callback) => {
+		electronSession.webRequest.onBeforeSendHeaders(navigationFilter, (details, callback) => {
 			void this.handle(details, callback);
 		});
-		electronSession.webRequest.onCompleted(details => this.finish(details.id));
-		electronSession.webRequest.onErrorOccurred(details => this.finish(details.id));
-		electronSession.webRequest.onBeforeRedirect(details => this.cancel(details.id));
+		electronSession.webRequest.onCompleted(navigationFilter, details => this.finish(details.id));
+		electronSession.webRequest.onErrorOccurred(navigationFilter, details => this.finish(details.id));
+		electronSession.webRequest.onBeforeRedirect(navigationFilter, details => this.cancel(details.id));
 	}
 
 	private cancel(id: number): void {

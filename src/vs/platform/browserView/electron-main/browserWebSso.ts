@@ -98,11 +98,11 @@ export class BrowserWebSso extends Disposable implements IBrowserWebSso {
 			} catch (error) {
 				source = `unreadable: ${toErrorMessage(error)}`;
 			}
-			if (!patterns.length) {
+			if (!patterns.length && isWindows) {
 				patterns = parseSsoUrlPatterns(defaultSsoUrls);
-				source = `defaults; none reported by the OS (${source})`;
+				source = `defaults; none reported by the registry (${source})`;
 			}
-			this.logService.info(`[BrowserWebSso] Sign-in URLs: ${formatSsoUrlPatterns(patterns)} (${source}).`);
+			this.logService.info(`[BrowserWebSso] Sign-in URLs: ${patterns.length ? formatSsoUrlPatterns(patterns) : 'none'} (${source}).`);
 			return patterns;
 		})();
 		return this.ssoUrlPatterns;

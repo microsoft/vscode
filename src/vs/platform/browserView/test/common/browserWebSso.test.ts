@@ -43,6 +43,7 @@ suite('Browser Web SSO', () => {
 				'https://login.live.com/oauth20_authorize.srf',
 				'https://sts.contoso.example/adfs/ls/',
 				'https://sts.contoso.example/other/',
+				'https://sts.contoso.example/adfs-attacker/',
 				'https://login.windows.net/common/',
 				'https://login.microsoftonline.com.attacker.example/',
 				'https://login.microsoftonline.com@attacker.example/',
@@ -52,8 +53,8 @@ suite('Browser Web SSO', () => {
 				'https://login.microsoftonline.com/\r\n',
 			].map(value => matchesSsoUrlPatterns(value, patterns)),
 		}, {
-			patterns: 'https://login.microsoftonline.com, https://login.live.com, https://sts.contoso.example/adfs',
-			matches: [true, true, true, true, false, false, false, false, false, false, false, false],
+			patterns: 'https://login.microsoftonline.com, https://login.live.com, https://sts.contoso.example/adfs/',
+			matches: [true, true, true, true, false, false, false, false, false, false, false, false, false],
 		});
 	});
 
@@ -95,10 +96,10 @@ suite('Browser Web SSO', () => {
 			created: 'DIDC=new',
 			removed: 'A=1; DIDCL=other',
 			emptied: undefined,
-			described: 'login.microsoftonline.com/common/oauth2/authorize, prompt=select_account, has login_hint, sso_nonce, client_id',
-			unknownPrompt: 'login.live.com/oauth20_authorize.srf, prompt=<other>',
-			lowercaseUnknownPrompt: 'login.live.com/oauth20_authorize.srf, prompt=<other>',
-			combinedPrompt: 'login.live.com/oauth20_authorize.srf, prompt=login consent',
+			described: 'login.microsoftonline.com, prompt=select_account, has login_hint, sso_nonce, client_id',
+			unknownPrompt: 'login.live.com, prompt=<other>',
+			lowercaseUnknownPrompt: 'login.live.com, prompt=<other>',
+			combinedPrompt: 'login.live.com, prompt=login consent',
 		});
 	});
 

@@ -152,6 +152,12 @@ using CompletionFunction = Napi::TypedThreadSafeFunction<std::nullptr_t, SsoComp
 	}
 	if (@available(macOS 13.0, *)) {
 		[_controller cancel];
+	} else {
+		// The controller can't be cancelled before macOS 13, so abandon the request; `_completed` makes a late
+		// delegate callback a no-op.
+		_completed = YES;
+		_completion.Release();
+		[VSCodeBrowserWebSsoDelegate.pending removeObject:self];
 	}
 }
 

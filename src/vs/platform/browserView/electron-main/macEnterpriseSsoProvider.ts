@@ -116,7 +116,8 @@ export class MacEnterpriseSsoProvider extends Disposable implements IPlatformWeb
 		this.pending.delete(request);
 		request.store.dispose();
 		void request.result.error(error);
-		// The native request still completes, with a cancellation error that is logged and ignored.
+		// On macOS 13 and later, the native request still completes, with a cancellation error that is logged and
+		// ignored. Earlier versions abandon it without a completion.
 		request.handle.cancel();
 	}
 

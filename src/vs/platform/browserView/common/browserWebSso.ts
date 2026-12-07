@@ -57,7 +57,7 @@ export function isBrowserViewSsoEligible(owner: IBrowserViewOwner, scope: Browse
 
 const maxHeaderValueLength = 131072;
 
-/** Sign-in URLs used when the operating system reports none, as Chromium does on Windows. */
+/** Sign-in URLs used on Windows when the registry reports none, as Chromium does. macOS has no fallback. */
 export const defaultSsoUrls: readonly string[] = ['https://login.microsoftonline.com', 'https://login.live.com'];
 
 /** A sign-in origin, and the path prefix within it, whose requests may receive operating system SSO headers. */
@@ -89,8 +89,7 @@ export function parseSsoUrlPatterns(urls: readonly string[]): ISsoUrlPattern[] {
 	for (const value of urls) {
 		const url = parseSsoUrl(value.trim());
 		if (url && !url.search && !url.hash) {
-			const pathPrefix = url.pathname.replace(/\/+$/, '') || '/';
-			patterns.set(`${url.origin}${pathPrefix}`, { origin: url.origin, pathPrefix });
+			patterns.set(`${url.origin}${url.pathname}`, { origin: url.origin, pathPrefix: url.pathname });
 		}
 	}
 	return [...patterns.values()];
@@ -253,7 +252,7 @@ export function removeRequestCookies(existing: string, cookies: WebSsoCookies): 
 const knownPromptValues = new Set(['none', 'login', 'consent', 'select_account', 'create']);
 
 /**
- * Describes the sign-in request parameters that explain how the identity provider prompts, without their values,
+ * Describes the sign-in host, without its path, which can contain the tenant, and the request parameters that explain how the identity provider prompts, without their values,
  * except for `prompt`, which takes a few well-known values.
  */
 export function describeSignInRequest(value: string): string {
@@ -264,7 +263,7 @@ export function describeSignInRequest(value: string): string {
 	const prompt = url.searchParams.get('prompt');
 	const present = ['login_hint', 'domain_hint', 'sso_nonce', 'client_id'].filter(name => url.searchParams.has(name));
 	const safePrompt = prompt ? (prompt.split(' ').every(value => knownPromptValues.has(value)) ? prompt : '<other>') : 'none';
-	return `${url.hostname}${url.pathname}, prompt=${safePrompt}${present.length ? `, has ${present.join(', ')}` : ''}`;
+	return `${url.hostname}, prompt=${safePrompt}${present.length ? `, has ${present.join(', ')}` : ''}`;
 }
 
 /** A request from the main process to the Windows web SSO utility process. */
