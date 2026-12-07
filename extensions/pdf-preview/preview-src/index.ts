@@ -193,7 +193,8 @@ function getTopInPage(viewport: PageViewport, [, mode, ...args]: unknown[]): num
  * at the end of the document, whose last sections may not reach the top, the last one in the view.
  */
 function getCurrentSection(): number | undefined {
-	const atEnd = container.scrollTop + container.clientHeight >= container.scrollHeight - 1;
+	// Not when the whole document fits, whose top is in the view
+	const atEnd = container.scrollTop > 0 && container.scrollTop + container.clientHeight >= container.scrollHeight - 1;
 	// With room for the rounding of the position that pdf.js scrolls to
 	const limit = container.getBoundingClientRect().top + container.clientTop + (atEnd ? container.clientHeight : 2);
 	let current: { readonly index: number; readonly pageIndex: number; readonly top: number; readonly level: number } | undefined;
