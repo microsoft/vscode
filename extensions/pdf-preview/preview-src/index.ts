@@ -264,10 +264,11 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			if (message.textContent) {
 				break;
 			}
-			// Closed Find opens with the last search of any preview, and closing it removed the highlights
+			// Closed Find opens with the last search of any preview, and searching shows its highlights or stops an old count
 			if (findWidget.hidden) {
+				const searchAgain = data.query ? data.previous === undefined : !!findInput.value;
 				findInput.value = data.query;
-				if (data.query && data.previous === undefined) {
+				if (searchAgain) {
 					search();
 				}
 			}
