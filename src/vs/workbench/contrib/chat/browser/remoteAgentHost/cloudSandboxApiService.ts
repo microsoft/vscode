@@ -26,6 +26,7 @@ import {
 	ICloudSandboxCreateSessionRequest,
 	ICloudSandboxCreatedSession,
 	ICloudSandboxDiscoveredSession,
+	ICloudSandboxEnvironmentSessionTask,
 	ICloudSandboxDiscoveryOptions,
 	ICloudSandboxDiscoveryResult,
 	ICloudSandboxEnvironment,
@@ -85,6 +86,9 @@ const DEFAULT_WAKING_RETRY_AFTER_SECONDS = 5;
 
 /** Fallback scopes when the product does not configure `defaultChatAgent.providerScopes`. */
 const FALLBACK_SCOPES = ['read:user', 'user:email', 'repo', 'workflow'];
+
+/** Pages of 100 sessions of an environment to search for one session before giving up. */
+const MAX_ENVIRONMENT_SESSION_LOOKUP_PAGES = 20;
 
 /** Coordinates sandbox lifecycle, discovery, and recorded history. Supported operations use typed GitHub clients with host-owned execution. */
 export class CloudSandboxApiService extends Disposable implements ICloudSandboxApiService {
@@ -644,6 +648,27 @@ export class CloudSandboxApiService extends Disposable implements ICloudSandboxA
 				this._sessionResolutions.delete(taskId);
 			}
 		}
+	}
+
+	async findEnvironmentSessionTask(environmentId: string, backendSession: string, token: CancellationToken): Promise<ICloudSandboxEnvironmentSessionTask | undefined> {
+		// Sessions are listed most recently updated first, so an open session is usually on the first page.
+		let continuation: string | undefined;
+		for (let page = 0; page < MAX_ENVIRONMENT_SESSION_LOOKUP_PAGES; page++) {
+			const response = await this._withApiClient(token, { caller: 'mc.taskClient.listSessions' },
+				(client, cancellationToken, options) => client.tasks.listSessions(cancellationToken, {
+					...options, query: { environment_id: environmentId, page_size: 100 }, continuation,
+				}),
+				{ action: 'session lookup' });
+			const session = response.sessions.find(session => session.environment_id === environmentId && session.ahp_resource_uri === backendSession);
+			if (session) {
+				return session.task_id ? { taskId: session.task_id, sessionId: session.id } : undefined;
+			}
+			if (!response.nextPath || response.nextPath === continuation) {
+				return undefined;
+			}
+			continuation = response.nextPath;
+		}
+		throw new Error(localize('environmentSessionLookupIncomplete', "Couldn't find the session among the many sessions of its environment on GitHub."));
 	}
 
 	async reserveSession(request: ICloudSandboxReserveSessionRequest, token: CancellationToken): Promise<ICloudSandboxReservedSession> {

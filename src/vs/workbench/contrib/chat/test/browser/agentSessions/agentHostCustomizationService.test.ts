@@ -54,7 +54,6 @@ import { AbstractAgentHostCustomizationService, IAgentHostCustomizationTarget, W
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
-import { ContributionEnablementState } from '../../../common/enablement.js';
 import { IAgentHostActiveClientService } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { assertCodexSkillItems, createCodexSkillCustomizations } from './agentHostSkillDiscoveryTestUtils.js';
 import { createInstalledMcpServerDetailInput } from '../../../browser/aiCustomization/mcpListWidget.js';
@@ -1869,7 +1868,8 @@ suite('WorkbenchAgentHostCustomizationService', () => {
 				};
 			}
 		}();
-		const enablementChanges: Array<[string, ContributionEnablementState]> = [];
+		const enablementChanges: Array<[string, boolean]> = [];
+		const globalEnablement = new Map<string, boolean>();
 		const mcpService = {
 			servers: {
 				get: () => [{
@@ -1880,7 +1880,12 @@ suite('WorkbenchAgentHostCustomizationService', () => {
 				}],
 			},
 			enablementModel: {
-				setEnabled: (id: string, state: ContributionEnablementState) => enablementChanges.push([id, state]),
+				readProfileEnabled: (id: string) => globalEnablement.get(id) ?? true,
+				setGlobalEnabled: (id: string, enabled: boolean) => {
+					globalEnablement.set(id, enabled);
+					enablementChanges.push([id, enabled]);
+				},
+				setEnabled: () => assert.fail('Synchronization must only change the global level.'),
 			},
 		} as unknown as IMcpService;
 		const instantiationService = store.add(new TestInstantiationService());
@@ -1924,11 +1929,22 @@ suite('WorkbenchAgentHostCustomizationService', () => {
 			serverSeq: 1,
 			origin: undefined,
 		});
+		// A workspace change carries the unchanged global decision, which must not be mirrored again.
+		actions.fire({
+			channel: backendSession.toString(),
+			action: {
+				type: ActionType.SessionCustomizationToggled,
+				id: server.id,
+				enablement: [{ kind: CustomizationEnablementKind.Global, enabled: false }, { kind: CustomizationEnablementKind.Workspace, uri: 'file:///workspace', enabled: true }],
+			},
+			serverSeq: 2,
+			origin: undefined,
+		});
 
 		assert.deepStrictEqual({ visibleCustomizations, changes, enablementChanges }, {
 			visibleCustomizations: [server.id],
-			changes: 1,
-			enablementChanges: [['component-explorer', ContributionEnablementState.DisabledProfile]],
+			changes: 2,
+			enablementChanges: [['component-explorer', false]],
 		});
 	});
 
