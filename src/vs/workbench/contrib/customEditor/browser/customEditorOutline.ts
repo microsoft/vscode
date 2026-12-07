@@ -139,7 +139,7 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 	async createOutline(pane: IEditorPane): Promise<IOutline<ICustomEditorOutlineSymbol> | undefined> {
 		const input = pane.input;
 		// Only the Outline view takes the setting, the picker of the breadcrumbs always collapses
-		const collapseByDefault = this._configurationService.getValue(OutlineConfigKeys.collapseItems) === OutlineConfigCollapseItemsValues.Collapsed;
+		const collapseByDefault = this._configurationService.getValue(OutlineConfigKeys.collapseItems, { resource: input?.resource }) === OutlineConfigCollapseItemsValues.Collapsed;
 		return input instanceof CustomEditorInput && input.outline ? new CustomEditorOutlineModel(input.outline, input.resource, collapseByDefault, () => pane.group.focus()) : undefined;
 	}
 }

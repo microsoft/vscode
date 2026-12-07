@@ -121,11 +121,12 @@ suite('GotoSymbolQuickAccessProvider', () => {
 		});
 	});
 
-	test('shows the symbols of an outline of another editor again when they change, with the same filter', async () => {
+	test('shows the symbols of an outline of another editor once it has some, with the same filter, and then no longer rebuilds the picks', async () => {
 		let labels: string[] = [];
 		const changed = store.add(new Emitter<OutlineChangeEvent>());
 		const outline = new class extends mock<IOutline<string>>() {
 			override readonly onDidChange = changed.event;
+			override get isEmpty() { return labels.length === 0; }
 			override readonly config = new class extends mock<IOutlineListConfig<string>>() {
 				override readonly quickPickDataSource = { getQuickPickElements: () => labels.map(label => ({ element: label, label })) };
 			};
@@ -146,16 +147,17 @@ suite('GotoSymbolQuickAccessProvider', () => {
 		};
 		const disposable = provider.pickWithoutTextEditor(picker);
 		await timeout(0);
-		const loading = picker.items.map(item => item.label);
+		const loading = { items: picker.items.map(item => item.label), ariaLabel: picker.ariaLabel };
 		// The editor finishes loading
 		labels = ['Introduction', 'Methods'];
-		changed.fire({ affectOnlyActiveElement: true });
-		const activeOnly = picker.items.map(item => item.label);
 		changed.fire({});
-		assert.deepStrictEqual({ loading, activeOnly, loaded: picker.items.map(item => item.label) }, {
-			loading: ['No matching entries'],
-			activeOnly: ['No matching entries'],
-			loaded: ['Methods'],
+		const loaded = { items: picker.items.map(item => item.label), ariaLabel: picker.ariaLabel };
+		labels = ['Measures', 'Methods'];
+		changed.fire({});
+		assert.deepStrictEqual({ loading, loaded, later: picker.items.map(item => item.label) }, {
+			loading: { items: ['No matching entries'], ariaLabel: 'No matching entries' },
+			loaded: { items: ['Methods'], ariaLabel: undefined },
+			later: ['Methods'],
 		});
 		disposable.dispose();
 	});

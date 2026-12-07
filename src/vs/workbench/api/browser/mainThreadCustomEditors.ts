@@ -419,8 +419,10 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 		const outline = new CustomEditorOutline((version, id) => this._proxyCustomEditors.$revealCustomEditorOutlineSymbol(handle, version, id));
 		this._outlines.set(handle, outline);
 		const cleanup = new DisposableStore();
+		const lifetime = new CancellationTokenSource(token);
 		cleanup.add(toDisposable(() => {
 			providerDisposables.delete(cleanup);
+			lifetime.dispose(true);
 			this._outlines.deleteAndDispose(handle);
 			if (input.outline === outline) {
 				input.outline = undefined;
@@ -429,7 +431,7 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 		}));
 		cleanup.add(input.onWillDispose(() => cleanup.dispose()));
 		providerDisposables.add(cleanup);
-		if (await this._proxyCustomEditors.$resolveCustomEditorOutline(handle, viewType, resource, token).catch(onUnexpectedError) && !cleanup.isDisposed && !input.isDisposed()) {
+		if (await this._proxyCustomEditors.$resolveCustomEditorOutline(handle, viewType, resource, lifetime.token).catch(onUnexpectedError) && !cleanup.isDisposed && !input.isDisposed()) {
 			input.outline = outline;
 			this._outlineService.notifyOutlineChanged();
 		} else {
