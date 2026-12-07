@@ -45,7 +45,7 @@ declare module 'vscode' {
 	 */
 	export interface CustomEditorOutline extends Disposable {
 		/**
-		 * The top-level symbols, in document order.
+		 * The top-level symbols, in document order. A new array tells that the symbols changed.
 		 */
 		readonly symbols: readonly CustomEditorOutlineSymbol[];
 

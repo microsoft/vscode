@@ -65,7 +65,11 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.zoomOut': preview => preview.post({ type: 'zoom', value: -1 }),
 			'pdfPreview.selectZoom': preview => this._selectZoom(preview),
 			'pdfPreview.goToPage': preview => this._goToPage(preview),
-			'pdfPreview.goToSection': () => vscode.commands.executeCommand('workbench.action.gotoSymbol'),
+			// Go to Symbol lists the turns of a chat that has the focus, e.g. when this runs from the Command Palette
+			'pdfPreview.goToSection': async () => {
+				await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+				await vscode.commands.executeCommand('workbench.action.gotoSymbol');
+			},
 			'pdfPreview.find': preview => this._find(preview),
 			'pdfPreview.findNext': preview => findAgain(preview, false),
 			'pdfPreview.findPrevious': preview => findAgain(preview, true),

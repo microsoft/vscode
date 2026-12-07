@@ -62,6 +62,8 @@ let latestLoad = 0;
 let sections: readonly Section[] = [];
 /** The load of the document that {@link sections} come from. */
 let sectionsLoad = 0;
+/** The indices of the {@link sections} by the page that they start on. */
+const sectionsByPage = new Map<number, number[]>();
 let sectionFocus: AbortController | undefined;
 let setPassword: ((password: string) => void) | undefined;
 
@@ -105,6 +107,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		}, { once: true });
 		// The sections of the previous document don't point into this one
 		sections = [];
+		sectionsByPage.clear();
 		sectionFocus?.abort();
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
@@ -114,6 +117,11 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		viewer.setPageLabels(pageLabels);
 		sections = documentSections;
 		sectionsLoad = id;
+		sections.forEach(({ target }, index) => {
+			if (target && !sectionsByPage.get(target.pageIndex)?.push(index)) {
+				sectionsByPage.set(target.pageIndex, [index]);
+			}
+		});
 		vscode.postMessage({ type: 'loaded', load: id, pageCount: pdfDocument.numPages, pageLabels, outline: sections.map(({ title, level, target }) => ({ title, level, page: target ? target.pageIndex + 1 : undefined })) });
 		// The section of the view may have been sent for the previous document
 		view = '';
@@ -184,41 +192,54 @@ function getCurrentSection(): number | undefined {
 	const atEnd = container.scrollTop + container.clientHeight >= container.scrollHeight - 1;
 	// With room for the rounding of the position that pdf.js scrolls to
 	const limit = container.getBoundingClientRect().top + container.clientTop + (atEnd ? container.clientHeight : 2);
-	let current: { readonly index: number; readonly top: number; readonly level: number } | undefined;
-	const pageTops = new Map<number, number>();
-	sections.forEach(({ level, target }, index) => {
-		const pageView = target && viewer.getPageView(target.pageIndex) as { readonly div: HTMLDivElement; readonly viewport: PageViewport } | undefined;
-		if (!target || !pageView) {
+	let current: { readonly index: number; readonly pageIndex: number; readonly top: number; readonly level: number } | undefined;
+	// Of the sections on a page that start above `limitInPage`, the last, or of those that start at the same place, like a chapter and its first section, the deepest
+	const findOnPage = (pageIndex: number, limitInPage: number) => {
+		const viewport = (viewer.getPageView(pageIndex) as { readonly viewport: PageViewport } | undefined)?.viewport;
+		if (!viewport) {
 			return;
 		}
-		const pageTop = pageTops.get(target.pageIndex) ?? pageView.div.getBoundingClientRect().top + pageView.div.clientTop;
-		pageTops.set(target.pageIndex, pageTop);
-		const top = pageTop + getTopInPage(pageView.viewport, target.destination);
-		// Of sections that start at the same place, like a chapter and its first section, the deepest
-		if (top <= limit && (!current || top > current.top || (top === current.top && level >= current.level))) {
-			current = { index, top, level };
+		for (const index of sectionsByPage.get(pageIndex) ?? []) {
+			const { level, target } = sections[index];
+			const top = getTopInPage(viewport, target!.destination);
+			if (top <= limitInPage && (!current || pageIndex > current.pageIndex || top > current.top || (top === current.top && level >= current.level))) {
+				current = { index, pageIndex, top, level };
+			}
 		}
-	});
+	};
+	// Only the pages in the view are measured: pdf.js detaches the others of huge documents
+	for (let pageIndex = viewPage - 1; ; pageIndex++) {
+		const div = (viewer.getPageView(pageIndex) as { readonly div: HTMLDivElement } | undefined)?.div;
+		const pageTop = div?.isConnected ? div.getBoundingClientRect().top + div.clientTop : Infinity;
+		if (pageTop > limit) {
+			break;
+		}
+		findOnPage(pageIndex, limit - pageTop);
+	}
+	// Or else, the last section on an earlier page
+	for (let pageIndex = viewPage - 2; !current && pageIndex >= 0; pageIndex--) {
+		findOnPage(pageIndex, Infinity);
+	}
 	return current?.index;
 }
 
-/** Moves the focus to the text of a page for screen readers like links do, but without scrolling: now, or once it is rendered. */
+/** Moves the focus to the text of a page for screen readers like links do, but without scrolling, once the preview has the focus and the text is shown. */
 function focusTextLayer(pageNumber: number): void {
-	const textLayer = (viewer.getPageView(pageNumber - 1) as { readonly textLayer?: { readonly div: HTMLDivElement } | null } | undefined)?.textLayer?.div;
-	if (textLayer?.isConnected) {
-		textLayer.focus({ preventScroll: true });
-		return;
-	}
 	const focus = sectionFocus = new AbortController();
-	eventBus.on('textlayerrendered', (event: { pageNumber: number; source: { textLayer: { div: HTMLDivElement } } }) => {
-		if (event.pageNumber === pageNumber) {
-			focus.abort();
-			// Unless the user went elsewhere meanwhile
-			if (document.hasFocus()) {
-				event.source.textLayer.div.focus({ preventScroll: true });
+	const tryFocus = () => {
+		const textLayer = (viewer.getPageView(pageNumber - 1) as { readonly textLayer?: { readonly div: HTMLDivElement } | null } | undefined)?.textLayer?.div;
+		// Only while the preview has the focus, and done once the text takes it, which it doesn't while it is hidden to be drawn again
+		if (textLayer && document.hasFocus()) {
+			textLayer.focus({ preventScroll: true });
+			if (document.activeElement === textLayer) {
+				focus.abort();
 			}
 		}
-	}, { signal: focus.signal });
+	};
+	eventBus.on('textlayerrendered', (event: { pageNumber: number }) => event.pageNumber === pageNumber && tryFocus(), { signal: focus.signal });
+	// The webview takes the focus after the preview goes to the section
+	window.addEventListener('focus', tryFocus, { signal: focus.signal });
+	tryFocus();
 }
 
 let view = '';
