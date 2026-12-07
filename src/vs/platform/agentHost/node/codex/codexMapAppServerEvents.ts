@@ -93,6 +93,11 @@ export interface ICodexSessionMapState {
 	 */
 	readonly declinedToolCalls: Set<string>;
 	/**
+	 * The {@link declinedToolCalls} a person declined, which a server tool that keeps working without its
+	 * confirmation completes with its skip result. Drained when the call reads it and cleared per turn.
+	 */
+	readonly userDeclinedToolCalls: Set<string>;
+	/**
 	 * Assistant response actions received while a tool call is still open. Codex
 	 * can publish the following response item before the preceding tool item
 	 * completion notification, especially when replay returns the next model
@@ -172,6 +177,7 @@ export function createCodexSessionMapState(serverToolNames: ReadonlySet<string> 
 		serverToolNames,
 		mcpCustomizationIds: new Map(),
 		declinedToolCalls: new Set(),
+		userDeclinedToolCalls: new Set(),
 		deferredResponseActions: [],
 		pendingPreflight: undefined,
 		agentMessagePartCount: 0,
@@ -191,6 +197,7 @@ export function resetCodexTurnMapState(state: ICodexSessionMapState): void {
 	state.itemToToolCall.clear();
 	state.itemToReasoningPartId.clear();
 	state.declinedToolCalls.clear();
+	state.userDeclinedToolCalls.clear();
 	state.deferredResponseActions.length = 0;
 	state.pendingPreflight = undefined;
 	state.agentMessagePartCount = 0;
