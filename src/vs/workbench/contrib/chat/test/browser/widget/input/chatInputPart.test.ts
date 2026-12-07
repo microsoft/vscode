@@ -127,7 +127,7 @@ suite('ChatInputPart', () => {
 			root.style.setProperty('--vscode-codiconFontSize-compact', '12px');
 			root.style.setProperty('--vscode-button-background', 'rgb(0, 122, 204)');
 			root.style.setProperty('--vscode-button-foreground', 'rgb(255, 255, 255)');
-			root.style.setProperty('--vscode-button-hoverBackground', 'rgb(0, 98, 163)');
+			root.style.setProperty('--vscode-toolbar-hoverBackground', 'rgb(0, 98, 163)');
 			root.style.setProperty('--vscode-icon-foreground', 'rgb(128, 128, 128)');
 			const session = dom.append(root, dom.$('.interactive-session'));
 			const toolbars = dom.append(session, dom.$('.chat-input-toolbars'));
@@ -138,18 +138,12 @@ suite('ChatInputPart', () => {
 			const primary = container.querySelector<HTMLElement>('.action-container .action-label')!;
 			const primaryStyle = mainWindow.getComputedStyle(primary);
 			const primaryIcon = { fontSize: primaryStyle.fontSize, fontWeight: primaryStyle.fontWeight };
-			const primaryBounds = primary.getBoundingClientRect();
-			const buttonWidth = container.getBoundingClientRect().width;
 			const background = mainWindow.getComputedStyle(container).backgroundColor;
 			const foreground = primaryStyle.color;
-			container.classList.add('hovered');
-			const hoveredBackground = mainWindow.getComputedStyle(container).backgroundColor;
-			container.classList.remove('hovered');
 			item.focus();
 			primary.click();
 			primary.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
 			const dropdown = container.querySelector<HTMLElement>('.dropdown-action-container .action-label')!;
-			const dropdownBounds = dropdown.getBoundingClientRect();
 			const dropdownFocused = mainWindow.document.activeElement === dropdown;
 			dropdown.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', keyCode: 37, bubbles: true }));
 			const primaryFocused = mainWindow.document.activeElement === primary;
@@ -162,8 +156,7 @@ suite('ChatInputPart', () => {
 			await timeout(0);
 			assert.deepStrictEqual({
 				sharedControl: container.classList.contains('monaco-dropdown-with-default'),
-				background, hoveredBackground,
-				...(busy ? {} : { buttonWidth, primarySize: [primaryBounds.width, primaryBounds.height], dropdownSize: [dropdownBounds.width, dropdownBounds.height] }),
+				background,
 				...(busy || !hasText ? {} : { foreground, dropdownForeground: mainWindow.getComputedStyle(dropdown).color }),
 				circularSend: !!container.querySelector('.chat-submit-button'),
 				nestedButtons: container.querySelectorAll('[role="button"] [role="button"]').length,
@@ -174,10 +167,8 @@ suite('ChatInputPart', () => {
 				dropdownDisabled: dropdown.getAttribute('aria-disabled') === 'true',
 			}, {
 				sharedControl: true, circularSend: false, nestedButtons: 0,
-				background: !busy && hasText ? 'rgb(0, 122, 204)' : 'rgba(0, 0, 0, 0)',
-				hoveredBackground: !busy && hasText ? 'rgb(0, 98, 163)' : 'rgba(0, 0, 0, 0)',
-				...(busy ? {} : { buttonWidth: 44, primarySize: [22, 22], dropdownSize: [22, 22] }),
-				...(busy || !hasText ? {} : { foreground: 'rgb(255, 255, 255)', dropdownForeground: 'rgb(255, 255, 255)' }),
+				background: 'rgba(0, 0, 0, 0)',
+				...(busy || !hasText ? {} : { foreground: 'rgb(128, 128, 128)', dropdownForeground: 'rgb(128, 128, 128)' }),
 				dropdownFocused: true, primaryFocused: true,
 				labels: busy ? ['Stop and Send', 'Add to Queue', 'Steer with Message', 'Send Later...'] : extra ? ['Other', 'Send Later...'] : [],
 				sendLaterIcon: busy || extra ? { id: Codicon.clock.id, hidden: false } : undefined,
@@ -393,43 +384,46 @@ suite('ChatInputPart', () => {
 		});
 	});
 
+	test('send split button uses toolbar colors for nested codicons', () => {
+		const root = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
+		store.add(toDisposable(() => root.remove()));
+		root.style.setProperty('--vscode-button-foreground', 'rgb(255, 255, 255)');
+		root.style.setProperty('--vscode-toolbar-hoverBackground', 'rgb(0, 98, 163)');
+		root.style.setProperty('--vscode-icon-foreground', 'rgb(128, 128, 128)');
+		const session = dom.append(root, dom.$('.interactive-session'));
+		const toolbars = dom.append(session, dom.$('.chat-input-toolbars'));
+		const toolbar = dom.append(toolbars, dom.$('.chat-execute-toolbar'));
+		const actionBar = dom.append(toolbar, dom.$('.monaco-action-bar'));
+		const button = dom.append(actionBar, dom.$('.action-item.monaco-dropdown-with-default.chat-send-button'));
+		const primary = dom.append(dom.append(button, dom.$('.action-container')), dom.$('a.action-label'));
+		primary.tabIndex = 0;
+		const primaryIcon = dom.append(primary, dom.$('span.codicon.codicon-arrow-up-compact'));
+		const dropdown = dom.append(dom.append(button, dom.$('.dropdown-action-container')), dom.$('a.action-label'));
+		const dropdownIcon = dom.append(dropdown, dom.$('span.codicon.codicon-chevron-down'));
+		const appearance = () => ({
+			background: mainWindow.getComputedStyle(button).backgroundColor,
+			primaryIcon: mainWindow.getComputedStyle(primaryIcon).color,
+			dropdownIcon: mainWindow.getComputedStyle(dropdownIcon).color,
+		});
+		const resting = appearance();
+		button.classList.add('hovered');
+		const hovered = appearance();
+		button.classList.remove('hovered');
+		primary.focus();
+		const focused = appearance();
+		assert.deepStrictEqual({ resting, hovered, focused }, {
+			resting: { background: 'rgba(0, 0, 0, 0)', primaryIcon: 'rgb(128, 128, 128)', dropdownIcon: 'rgb(128, 128, 128)' },
+			hovered: { background: 'rgb(0, 98, 163)', primaryIcon: 'rgb(128, 128, 128)', dropdownIcon: 'rgb(128, 128, 128)' },
+			focused: { background: 'rgb(0, 98, 163)', primaryIcon: 'rgb(128, 128, 128)', dropdownIcon: 'rgb(128, 128, 128)' },
+		});
+	});
+
 	for (const theme of [
 		{ name: 'dark', background: 'rgb(14, 99, 156)', foreground: 'rgb(255, 255, 255)', hover: 'rgb(17, 119, 187)' },
 		{ name: 'light', background: 'rgb(0, 122, 204)', foreground: 'rgb(255, 255, 255)', hover: 'rgb(0, 98, 163)' },
 		{ name: 'high contrast dark', background: 'rgb(0, 0, 0)', foreground: 'rgb(255, 255, 255)', hover: 'rgb(15, 74, 133)' },
 		{ name: 'high contrast light', background: 'rgb(15, 74, 133)', foreground: 'rgb(255, 255, 255)', hover: 'rgb(0, 98, 163)' },
 	]) {
-		test(`send split button uses the primary palette for both actions in ${theme.name}`, () => {
-			const root = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
-			store.add(toDisposable(() => root.remove()));
-			root.style.setProperty('--vscode-button-background', theme.background);
-			root.style.setProperty('--vscode-button-foreground', theme.foreground);
-			root.style.setProperty('--vscode-button-hoverBackground', theme.hover);
-			root.style.setProperty('--vscode-icon-foreground', 'rgb(128, 128, 128)');
-			const session = dom.append(root, dom.$('.interactive-session'));
-			const toolbars = dom.append(session, dom.$('.chat-input-toolbars'));
-			const toolbar = dom.append(toolbars, dom.$('.chat-execute-toolbar'));
-			const actionBar = dom.append(toolbar, dom.$('.monaco-action-bar'));
-			const button = dom.append(actionBar, dom.$('.action-item.monaco-dropdown-with-default.chat-send-button'));
-			const primary = dom.append(dom.append(button, dom.$('.action-container')), dom.$('a.action-label.codicon'));
-			const dropdown = dom.append(dom.append(button, dom.$('.dropdown-action-container')), dom.$('a.action-label.codicon'));
-			const appearance = () => ({
-				background: mainWindow.getComputedStyle(button).backgroundColor,
-				primary: mainWindow.getComputedStyle(primary).color,
-				dropdown: mainWindow.getComputedStyle(dropdown).color,
-			});
-			const resting = appearance();
-			button.classList.add('hovered');
-			const hovered = appearance();
-			button.classList.add('disabled');
-			const disabledBackground = mainWindow.getComputedStyle(button).backgroundColor;
-			assert.deepStrictEqual({ resting, hovered, disabledBackground }, {
-				resting: { background: theme.background, primary: theme.foreground, dropdown: theme.foreground },
-				hovered: { background: theme.hover, primary: theme.foreground, dropdown: theme.foreground },
-				disabledBackground: 'rgba(0, 0, 0, 0)',
-			});
-		});
-
 		test(`labeled submit shares a primary button background across its label and arrow in ${theme.name}`, () => {
 			const root = dom.append(mainWindow.document.body, dom.$('.interactive-session'));
 			store.add(toDisposable(() => root.remove()));

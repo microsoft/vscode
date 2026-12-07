@@ -1586,39 +1586,6 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	background: var(--vscode-button-hoverBackground);
 }
 
-.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button {
-	align-items: center;
-	border-radius: var(--vscode-cornerRadius-circle);
-}
-
-.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container:not(.labeled) > .action-label,
-.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .dropdown-action-container .action-label {
-	box-sizing: border-box;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: var(--chat-input-control-height);
-	height: var(--chat-input-control-height);
-	margin-left: 0;
-}
-
-.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button:not(.disabled, .chat-submit-button-label-only) > .dropdown-action-container {
-	box-shadow: inset var(--vscode-strokeThickness) 0 var(--vscode-button-separator, transparent);
-}
-
-.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button:not(.disabled) {
-	background-color: var(--vscode-button-background);
-
-	&:is(:hover, .hovered, :focus-within) {
-		background-color: var(--vscode-button-hoverBackground);
-	}
-
-	.action-label {
-		background: transparent;
-		color: var(--vscode-button-foreground);
-	}
-}
-
 /* A host-provided label (for example "Run 3 Attempts") shares the button surface. */
 .interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar :is(.action-item, .action-container).chat-submit-button.labeled {
 	display: flex;
@@ -2397,9 +2364,13 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	max-width: 100%;
 }
 
-.monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item:not(.label-only, .chat-submit-button-label-only, .chat-send-button) .codicon,
+.monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item:not(.label-only, .chat-submit-button-label-only) .codicon,
 .monaco-workbench .interactive-session .chat-input-toolbars .action-label .codicon {
 	color: var(--vscode-icon-foreground) !important;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button:not(.disabled):is(:hover, .hovered, :focus-within) {
+	background-color: var(--vscode-toolbar-hoverBackground);
 }
 
 .monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item.disabled .codicon,
