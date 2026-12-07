@@ -385,6 +385,7 @@ export class UserDataProfilesService extends Disposable implements IUserDataProf
 		let profileCreationPromise = this.profileCreationPromises.get(name);
 		if (!profileCreationPromise) {
 			profileCreationPromise = (async () => {
+				let profile: IUserDataProfile | undefined;
 				try {
 					const existing = this.profiles.find(p => p.id === id || (id !== AGENTS_WINDOW_PROFILE_ID && !p.isTransient && !options?.transient && p.name === name));
 					if (existing) {
@@ -396,7 +397,7 @@ export class UserDataProfilesService extends Disposable implements IUserDataProf
 						options = { ...options, workspaces: [workspace] };
 					}
 
-					const profile = toUserDataProfile(
+					profile = toUserDataProfile(
 						id,
 						name,
 						this.uriIdentityService.extUri.joinPath(this.profilesHome, ...(id === AGENTS_WINDOW_PROFILE_ID ? [SYSTEM_PROFILES_HOME, id] : [id])),
@@ -418,7 +419,18 @@ export class UserDataProfilesService extends Disposable implements IUserDataProf
 						this.updateEmptyWindowAssociation(workspace, profile, !!profile.isTransient);
 					}
 					this.updateProfiles([profile], [], []);
-					return this.profiles.find(p => p.id === profile.id) ?? profile;
+					const createdProfile = profile;
+					return this.profiles.find(p => p.id === createdProfile.id) ?? createdProfile;
+				} catch (error) {
+					const profileToCleanup = profile;
+					if (profileToCleanup && !this.profiles.some(p => p.id === profileToCleanup.id)) {
+						try {
+							await this.fileService.del(profileToCleanup.location, { recursive: true });
+						} catch (cleanupError) {
+							this.logService.error(cleanupError);
+						}
+					}
+					throw error;
 				} finally {
 					this.profileCreationPromises.delete(name);
 				}
@@ -490,6 +502,8 @@ export class UserDataProfilesService extends Disposable implements IUserDataProf
 			throw new Error(`Profile '${profileToRemove.name}' does not exist`);
 		}
 
+		// Keep folders of profiles associated with a window or workspace to preserve extension cleanup (#186290).
+		const isProfileInUse = this.isProfileAssociatedToWorkspace(profile);
 		const joiners: Promise<void>[] = [];
 		this._onWillRemoveProfile.fire({
 			profile,
@@ -505,6 +519,16 @@ export class UserDataProfilesService extends Disposable implements IUserDataProf
 		}
 
 		this.updateProfiles([], [profile], []);
+
+		if (!isProfileInUse) {
+			try {
+				await this.fileService.del(profile.location, { recursive: true });
+			} catch (error) {
+				if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+					this.logService.error(error);
+				}
+			}
+		}
 
 		try {
 			await this.fileService.del(profile.cacheHome, { recursive: true });
