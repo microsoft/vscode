@@ -231,6 +231,39 @@ suite('SCMViewService', () => {
 		scmViewService.dispose();
 	}));
 
+	test('updates the default history item reference filter from configuration', () => runWithFakedTimers({}, async () => {
+		const configurationService = new TestConfigurationService({ 'scm.graph.defaultHistoryFilter': 'auto' });
+		const storageService = disposables.add(new TestStorageService());
+		const scmViewService = new SCMViewService(
+			new class extends mock<ISCMService>() {
+				override readonly onDidAddRepository = Event.None;
+				override readonly onDidRemoveRepository = Event.None;
+				override readonly repositories = [];
+			}(),
+			new MockContextKeyService(),
+			new class extends mock<IEditorService>() {
+				override readonly onDidActiveEditorChange = Event.None;
+			}(),
+			new class extends mock<IExtensionService>() {
+				override readonly onWillStop = Event.None;
+			}(),
+			new class extends mock<IInstantiationService>() {
+				override createInstance = (() => ({})) as IInstantiationService['createInstance'];
+			}(),
+			configurationService, storageService, new (mock<IWorkspaceContextService>())());
+		const states: string[] = [];
+		disposables.add(autorun(reader => { states.push(scmViewService.graphDefaultHistoryFilterConfig.read(reader)); }));
+
+		await configurationService.setUserConfiguration('scm.graph.defaultHistoryFilter', 'all');
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === 'scm.graph.defaultHistoryFilter' }));
+
+		await configurationService.setUserConfiguration('scm.graph.defaultHistoryFilter', 'heads/main');
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === 'scm.graph.defaultHistoryFilter' }));
+
+		assert.deepStrictEqual(states, ['auto', 'all', 'auto']);
+		scmViewService.dispose();
+	}));
+
 	test('sorts repositories by full path, keeping nested repositories after their parent', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const instantiationService = workbenchInstantiationService({
 			configurationService: () => new TestConfigurationService({ 'scm.repositories.sortOrder': 'path' })
