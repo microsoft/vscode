@@ -375,7 +375,13 @@ flakySuite('FoundryLocalRuntime', () => {
 			writeMarker(earlierDir, hostKey, `v1:${download.version}:${download.integrityByTarget[hostKey]}\n`);
 			fs.writeFileSync(join(earlierDir, 'prebuilds', hostKey, 'foundry_local_node.node'), 'unverified');
 
-			const restored = await ensureFoundryLocalRuntime(testDir, download, CancellationToken.None);
+			const restored = await ensureFoundryLocalRuntime(testDir, download, CancellationToken.None).catch(err => {
+				// Linux hosts with an older glibc refuse to provision before downloading.
+				if (err?.code === 'ERR_FOUNDRY_UNSUPPORTED_LIBC') {
+					this.skip();
+				}
+				throw err;
+			});
 			const reused = await ensureFoundryLocalRuntime(testDir, download, CancellationToken.None);
 			assert.deepStrictEqual({
 				restored,
