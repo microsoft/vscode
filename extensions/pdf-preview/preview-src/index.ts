@@ -64,6 +64,8 @@ let sections: readonly Section[] = [];
 let sectionsLoad = 0;
 /** The indices of the {@link sections} by the page that they start on. */
 const sectionsByPage = new Map<number, number[]>();
+/** The pages of {@link sectionsByPage}, in order. */
+let pagesWithSections: number[] = [];
 let sectionFocus: AbortController | undefined;
 let setPassword: ((password: string) => void) | undefined;
 
@@ -108,6 +110,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		// The sections of the previous document don't point into this one
 		sections = [];
 		sectionsByPage.clear();
+		pagesWithSections = [];
 		sectionFocus?.abort();
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
@@ -122,6 +125,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 				sectionsByPage.set(target.pageIndex, [index]);
 			}
 		});
+		pagesWithSections = [...sectionsByPage.keys()].sort((a, b) => a - b);
 		vscode.postMessage({ type: 'loaded', load: id, pageCount: pdfDocument.numPages, pageLabels, outline: sections.map(({ title, level, target }) => ({ title, level, page: target ? target.pageIndex + 1 : undefined })) });
 		// The section of the view may have been sent for the previous document
 		view = '';
@@ -216,9 +220,10 @@ function getCurrentSection(): number | undefined {
 		}
 		findOnPage(pageIndex, limit - pageTop);
 	}
-	// Or else, the last section on an earlier page
-	for (let pageIndex = viewPage - 2; !current && pageIndex >= 0; pageIndex--) {
-		findOnPage(pageIndex, Infinity);
+	// Or else, the last section on the nearest earlier page that has some
+	const earlierPage = current ? undefined : pagesWithSections.findLast(pageIndex => pageIndex < viewPage - 1);
+	if (earlierPage !== undefined) {
+		findOnPage(earlierPage, Infinity);
 	}
 	return current?.index;
 }
