@@ -9,10 +9,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: component-fixtures-publish-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
-  cancel-in-progress: true
-
 # This workflow runs from the default branch. Downloaded pull request artifacts are
 # untrusted data and must never be executed or used to select the target pull request.
 jobs:
@@ -25,65 +21,8 @@ jobs:
       id-token: write
     runs-on: ${{ startsWith(github.event.workflow_run.pull_requests[0].base.ref, 'release/') && 'vscode-large-runners-ubuntu-8-core-merge-queue' || 'vscode-large-runners-ubuntu-8-core' }}
     steps:
-      - name: Download screenshots
-        id: screenshots
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: screenshots
-          path: screenshots
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ github.event.workflow_run.id }}
-
-      - name: Download publication metadata
-        id: publication
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: screenshot-publication
-          path: publication
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ github.event.workflow_run.id }}
-
-      - name: Get OIDC token
-        id: oidc
-        if: steps.screenshots.outcome == 'success'
-        run: |
-          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hediet-screenshots.azurewebsites.net" \
-            | jq -r .value)
-          echo "::add-mask::$TOKEN"
-          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
-
-      - name: Upload screenshots to service
-        if: steps.oidc.outputs.token
-        run: |
-          cd screenshots
-          zip -qr "$RUNNER_TEMP/screenshots.zip" .
-          set +e
-          STATUS=$(curl -sS -o /tmp/screenshot-upload.out -w '%{http_code}' \
-            -X POST "https://hediet-screenshots.azurewebsites.net/upload" \
-            -H "Content-Type: application/zip" \
-            -H "Authorization: Bearer $SCREENSHOT_SERVICE_TOKEN" \
-            --data-binary @"$RUNNER_TEMP/screenshots.zip")
-          CURL_EXIT=$?
-          set -e
-          if [ "$CURL_EXIT" -ne 0 ]; then
-            echo "::warning::Screenshot service unreachable (curl exit $CURL_EXIT) -- skipping upload."
-          elif [ "${STATUS:0:1}" != "2" ]; then
-            echo "::warning::Screenshot service returned HTTP $STATUS -- skipping upload."
-            cat /tmp/screenshot-upload.out || true
-          else
-            echo "Uploaded screenshots (HTTP $STATUS)."
-          fi
-        env:
-          SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}
-
       - name: Check for a newer fixture run
         id: latest
-        if: steps.publication.outcome == 'success'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -106,13 +45,120 @@ jobs:
               core.info(`Skipping superseded run ${source.id} attempt ${source.run_attempt}; latest is ${latest?.id ?? 'unknown'} attempt ${latest?.run_attempt ?? 'unknown'}.`);
             }
 
-      - name: Post PR comment
+      - name: Download screenshots
+        id: screenshots
         if: steps.latest.outputs.current == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screenshots
+          path: screenshots
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Download publication metadata
+        id: publication
+        if: steps.latest.outputs.current == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screenshot-publication
+          path: publication
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Bind manifest to source run
+        id: manifest
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.screenshots.outcome == 'success' }}
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const manifestPath = 'screenshots/manifest.json';
+            const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+            const [owner, name] = process.env.GITHUB_REPOSITORY.split('/');
+            if (!manifest || typeof manifest !== 'object' || !manifest.commit || typeof manifest.commit !== 'object') {
+              throw new Error('Invalid screenshot manifest');
+            }
+            if (!/^[0-9a-f]{40}$/.test(process.env.HEAD_SHA) || !/^[0-9a-f]{40}$/.test(process.env.BASE_SHA)) {
+              throw new Error('Invalid trusted commit metadata');
+            }
+            manifest.repository = { owner, name };
+            manifest.commit.hash = process.env.HEAD_SHA;
+            manifest.commit.parentHashes = [process.env.BASE_SHA];
+            fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+          "
+
+      - name: Get OIDC token
+        id: oidc
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.manifest.outcome == 'success' }}
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hediet-screenshots.azurewebsites.net" \
+            | jq -r .value)
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Upload screenshots to service
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.oidc.outputs.token }}
+        run: |
+          cd screenshots
+          zip -qr "$RUNNER_TEMP/screenshots.zip" .
+          set +e
+          STATUS=$(curl -sS -o /tmp/screenshot-upload.out -w '%{http_code}' \
+            -X POST "https://hediet-screenshots.azurewebsites.net/upload" \
+            -H "Content-Type: application/zip" \
+            -H "Authorization: Bearer $SCREENSHOT_SERVICE_TOKEN" \
+            --data-binary @"$RUNNER_TEMP/screenshots.zip")
+          CURL_EXIT=$?
+          set -e
+          if [ "$CURL_EXIT" -ne 0 ]; then
+            echo "::warning::Screenshot service unreachable (curl exit $CURL_EXIT) -- skipping upload."
+          elif [ "${STATUS:0:1}" != "2" ]; then
+            echo "::warning::Screenshot service returned HTTP $STATUS -- skipping upload."
+            cat /tmp/screenshot-upload.out || true
+          else
+            echo "Uploaded screenshots (HTTP $STATUS)."
+          fi
+        env:
+          SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}
+
+      - name: Recheck for a newer fixture run
+        id: latest_comment
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.publication.outcome == 'success' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const source = context.payload.workflow_run;
+            const prNumber = source.pull_requests[0].number;
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: source.workflow_id,
+              event: 'pull_request',
+              branch: source.head_branch,
+              per_page: 100,
+            });
+            const latest = data.workflow_runs.find(run =>
+              (run.pull_requests || []).some(pullRequest => pullRequest.number === prNumber)
+            );
+            const current = latest?.id === source.id && latest.run_attempt === source.run_attempt;
+            core.setOutput('current', current);
+            if (!current) {
+              core.info(`Skipping comment for superseded run ${source.id} attempt ${source.run_attempt}; latest is ${latest?.id ?? 'unknown'} attempt ${latest?.run_attempt ?? 'unknown'}.`);
+            }
+
+      - name: Post PR comment
+        if: ${{ !cancelled() && steps.latest_comment.outputs.current == 'true' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           COMMENT_BODY_PATH: publication/comment-body.md
-          BASE_SHA_PATH: publication/base-sha.txt
-          CURRENT_SHA_PATH: publication/current-sha.txt
+          BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+          CURRENT_SHA: ${{ github.event.workflow_run.head_sha }}
           PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
           WORKFLOW_RUN_URL: ${{ github.event.workflow_run.html_url }}
         with:
@@ -122,8 +168,8 @@ jobs:
             const maxCommentLength = 65536;
             const read = path => fs.existsSync(path) ? fs.readFileSync(path, 'utf8').replace(/\s+$/, '') : '';
             const body = read(process.env.COMMENT_BODY_PATH);
-            const baseSha = read(process.env.BASE_SHA_PATH);
-            const currentSha = read(process.env.CURRENT_SHA_PATH);
+            const baseSha = process.env.BASE_SHA;
+            const currentSha = process.env.CURRENT_SHA;
             const issueNumber = Number(process.env.PR_NUMBER);
 
             const { data: comments } = await github.rest.issues.listComments({

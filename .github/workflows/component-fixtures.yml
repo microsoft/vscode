@@ -404,8 +404,6 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/screenshot-publication"
           cp /tmp/comment-body.md "$RUNNER_TEMP/screenshot-publication/comment-body.md"
-          printf '%s' "${{ steps.base.outputs.base_sha }}" > "$RUNNER_TEMP/screenshot-publication/base-sha.txt"
-          printf '%s' "${{ github.sha }}" > "$RUNNER_TEMP/screenshot-publication/current-sha.txt"
 
       - name: Upload publication metadata
         if: always()
