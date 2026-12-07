@@ -881,7 +881,13 @@ configurationRegistry.registerConfiguration({
 			experiment: {
 				mode: 'auto'
 			},
-			agentHost: { key: CopilotCliConfigKey.SessionSyncEnabled, scope: AgentHostConfigurationSyncScope.Local },
+			agentHost: {
+				key: CopilotCliConfigKey.SessionSyncEnabled,
+				scope: AgentHostConfigurationSyncScope.Local,
+				derivedKeys: {
+					[CopilotCliConfigKey.SessionSyncPolicy]: (_value, policy) => policy === false ? 'disabled' : policy === true ? 'enabled' : 'unmanaged',
+				},
+			},
 			policy: {
 				name: 'CopilotSessionSync',
 				category: PolicyCategory.InteractiveSession,

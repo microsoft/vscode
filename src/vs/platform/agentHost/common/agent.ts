@@ -972,6 +972,11 @@ export function protectedResourcesRequireGitHubCopilotSignIn(resources: readonly
 		resource.resource === GITHUB_COPILOT_PROTECTED_RESOURCE.resource && resource.required !== false);
 }
 
+export interface IAgentSessionSyncWorkspace {
+	readonly kind: 'folder' | 'workspace';
+	readonly uri: URI;
+}
+
 export interface IAgentCreateSessionConfig {
 	readonly credentials?: IAgentHostCredentialSource;
 	readonly provider?: AgentProvider;
@@ -998,6 +1003,8 @@ export interface IAgentCreateSessionConfig {
 	 */
 	readonly workingDirectories?: readonly URI[];
 	readonly config?: Record<string, unknown>;
+	/** Owning workspace for local session sync; sent over the desktop management channel only. */
+	readonly sessionSyncWorkspace?: IAgentSessionSyncWorkspace;
 	/**
 	 * Eagerly claim the active client role for the new session. When provided,
 	 * the server initializes the session with this client as the active
@@ -1274,6 +1281,8 @@ export function resolveAgentHostInstructions(context?: URI | IAgentChatContext):
 
 /** Fully resolved options for creating one chat. */
 export interface IAgentCreateChatOptions {
+	/** `null` means a desktop session without a known owning workspace; don't export it. */
+	readonly sessionSyncWorkspace?: IAgentSessionSyncWorkspace | null;
 	/** Whether the owning session is transient and should skip durable-only provider work. */
 	readonly isEphemeral?: boolean;
 	/**
