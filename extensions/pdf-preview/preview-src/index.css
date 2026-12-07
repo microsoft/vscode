@@ -53,10 +53,8 @@ body:not(.vscode-high-contrast) .textLayer {
 
 #toolbar {
 	position: absolute;
-	inset: auto 0 16px;
-	width: fit-content;
-	max-width: calc(100% - 16px);
-	box-sizing: border-box;
+	inset: auto 8px 16px;
+	max-width: max-content;
 	margin: auto;
 	display: flex;
 	align-items: center;

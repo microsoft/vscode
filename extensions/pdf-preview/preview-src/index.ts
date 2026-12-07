@@ -97,8 +97,6 @@ function showZoom(): void {
 eventBus.on('pagechanging', () => pageEdited || showPage());
 eventBus.on('scalechanging', showZoom);
 pageInput.addEventListener('input', () => setPageState(''));
-// Like Tab, a click selects the page, so that typing replaces it
-pageInput.addEventListener('click', () => pageInput.select());
 pageInput.addEventListener('blur', showPage);
 toolbar.addEventListener('keydown', event => {
 	const composing = event.isComposing || event.keyCode === 229;
@@ -122,9 +120,14 @@ toolbar.addEventListener('keydown', event => {
 		container.focus();
 	}
 });
-// A click leaves the focus where it is, e.g. in the document to scroll it with the keyboard, unless it is in a field
+// A click leaves the focus where it is, e.g. in the document to scroll it with the keyboard, unless it is in a field.
+// Like Tab, a click that focuses the page field selects the page, so that typing replaces it.
 toolbar.addEventListener('mousedown', event => {
-	if (!(event.target as Element).matches('input, select')) {
+	if (event.target === pageInput && document.activeElement !== pageInput) {
+		event.preventDefault();
+		pageInput.focus();
+		pageInput.select();
+	} else if (!(event.target as Element).matches('input, select')) {
 		event.preventDefault();
 	}
 });
@@ -132,7 +135,7 @@ for (const [id, steps] of [['zoomOut', -1], ['zoomIn', 1]] as const) {
 	document.getElementById(id)!.addEventListener('click', () => viewer.updateScale({ steps }));
 }
 zoomSelect.addEventListener('change', () => viewer.currentScaleValue = zoomSelect.value);
-document.addEventListener('mousemove', showToolbar);
+document.addEventListener('pointermove', showToolbar);
 container.addEventListener('scroll', showToolbar);
 
 let loadingTask: PDFDocumentLoadingTask | undefined;
@@ -187,14 +190,13 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		message.textContent = '';
 
 		// The toolbar needs the labels and the pages, not the outline. pdf.js creates the pages with the first one, and if that fails rejects only `pagesPromise`.
-		const sectionsRead = getSections(pdfDocument);
 		const [pageLabels] = await Promise.all([pdfDocument.getPageLabels(), Promise.race([viewer.firstPagePromise, viewer.pagesPromise])]);
 		if (id !== latestLoad) {
 			return; // A newer version of the file arrived meanwhile, and disabled the toolbar
 		}
 		viewer.setPageLabels(pageLabels);
 		setToolbarDocument(pdfDocument.numPages, pageLabels);
-		const sections = await sectionsRead;
+		const sections = await getSections(pdfDocument);
 		if (id !== latestLoad) {
 			return;
 		}
@@ -301,6 +303,7 @@ window.addEventListener('wheel', event => {
 		// Horizontal scrolling would leave Fit Width or Fit Page without zooming
 		if (event.deltaY) {
 			viewer.updateScale({ scaleFactor: Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100), origin: [event.clientX, event.clientY], drawingDelay: 400 });
+			showZoom(); // pdf.js reports no new zoom value when a small pinch rounds to the same scale
 		}
 	} else if (toolbar.contains(event.target as Node)) {
 		// The toolbar isn't in the document, so scroll the document under it
