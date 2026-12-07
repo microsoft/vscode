@@ -18,10 +18,11 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ISession, ISessionChangeset, SessionRepositoryKind } from '../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ISession, ISessionChangeset, ISessionGitRepository, SessionRepositoryKind } from '../../../../services/sessions/common/session.js';
 import { IChangesRepository } from '../../../sessions/common/changesRepositories.js';
 import { IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../../sessions/common/changesViewService.js';
 import { ActiveEditorContext } from '../../../../common/contextkeys.js';
@@ -97,6 +98,7 @@ suite('ChangesRepositoryPicker', () => {
 			override setRepository(root: URI | undefined) { selected.set(repositories.find(repository => repository.root === root), undefined); }
 		}());
 		instantiationService.stub(IUriIdentityService, new class extends mock<IUriIdentityService>() { override readonly extUri = new ExtUri(() => false); }());
+		instantiationService.stub(ILabelService, new class extends mock<ILabelService>() { override getUriLabel(uri: URI) { return uri.path; } }());
 		const capture = <T>(items: readonly IActionListItem<T>[]) => { shown = items as readonly IActionListItem<unknown>[] as readonly IActionListItem<IActionWidgetDropdownAction>[]; };
 		instantiationService.stub(IActionWidgetService, new class extends mock<IActionWidgetService>() {
 			override show<T>(_user: string, _supportsPreview: boolean, items: readonly IActionListItem<T>[], listDelegate: IActionListDelegate<T>) {
@@ -145,13 +147,13 @@ suite('ChangesRepositoryPicker', () => {
 		assert.deepStrictEqual(show().filter(row => row.item).map(row => row.label), ['All Repositories', 'api', 'web']);
 	});
 
-	test('offers all repositories at once, apart from the repositories, but not for Branch Changes, which are shown one repository at a time', () => {
-		const repositories = [repository('/work/api'), repository('/work/web')];
+	test('offers all repositories at once, apart from the repositories with their branch and path, but not for Branch Changes, which are shown one repository at a time', () => {
+		const repositories = [{ ...repository('/work/api'), gitRepository: upcastPartial<ISessionGitRepository>({ branchName: 'feature/api' }) }, repository('/work/web')];
 		const rowsOf = (changesetId?: string) => createPicker(repositories, changesetId ? upcastPartial<ISessionChangeset>({ id: changesetId, label: 'Branch Changes', folderFailures: undefined }) : undefined)
-			.show().map(row => row.item ? `${row.label}${row.disabled ? ' (disabled)' : ''}${row.description ? `, ${row.description}` : ''}` : row.kind);
+			.show().map(row => row.item ? `${row.label}${row.disabled ? ' (disabled)' : ''}${row.detail ? `, ${row.detail}` : ''}` : row.kind);
 		assert.deepStrictEqual({ session: rowsOf(), branch: rowsOf(BRANCH_CHANGES_CHANGESET_ID) }, {
-			session: ['All Repositories', ActionListItemKind.Separator, 'api', 'web'],
-			branch: ['All Repositories (disabled)', ActionListItemKind.Separator, 'api', 'web'],
+			session: ['All Repositories', ActionListItemKind.Separator, 'api, feature/api · /work/api', 'web, /work/web'],
+			branch: ['All Repositories (disabled)', ActionListItemKind.Separator, 'api, feature/api · /work/api', 'web, /work/web'],
 		});
 	});
 

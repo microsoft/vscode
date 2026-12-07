@@ -19,6 +19,7 @@ import { IActionWidgetDropdownAction, IActionWidgetDropdownActionProvider } from
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { ILabelService } from '../../../../platform/label/common/label.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
@@ -93,6 +94,7 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		@IChangesViewService changesViewService: IChangesViewService,
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IUriIdentityService uriIdentityService: IUriIdentityService,
+		@ILabelService labelService: ILabelService,
 	) {
 		// Without an explicit scope the picker follows the active session
 		const changes = scope?.changes ?? getActiveSessionChanges(changesViewService);
@@ -118,7 +120,7 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 					id: `${REPOSITORY_PICKER_ACTION_ID}.all`,
 					label: localize('changesRepositoryPicker.all', "All Repositories"),
 					tooltip: '',
-					icon: Codicon.repoClone,
+					icon: Codicon.repo,
 					checked: !selected,
 					enabled: !ofOneRepository,
 					// Its own category, which a separator divides from the repositories'
@@ -128,13 +130,16 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 				// A folder in no Git repository is grouped on its own but can't be picked
 				return [all, ...changes.repositoriesObs.get().filter(repository => repository.kind !== undefined).map((repository): IActionWidgetDropdownAction => {
 					const failure = changesViewService.findRepositoryFailure(repository, failures);
+					// As in the changeset picker: a second line, with the branch, or why the changes could not be loaded, and where it is
+					const path = labelService.getUriLabel(repository.root, { relative: false });
+					const state = failure?.message ?? repository.gitRepository?.branchName;
 					return {
 						...action,
 						id: `${REPOSITORY_PICKER_ACTION_ID}.${repository.root.toString()}`,
 						label: repository.description ?? repository.name,
 						tooltip: '',
 						icon: failure ? Codicon.error : this._getRepositoryIcon(repository),
-						description: failure?.message ?? repository.gitRepository?.branchName,
+						detail: state ? localize({ key: 'changesRepositoryPicker.detail', comment: ['{0} is the branch of the repository, or why its changes could not be loaded. {1} is the path of the repository.'] }, "{0} · {1}", state, path) : path,
 						ariaDescription: failure ? localize('changesRepositoryPicker.failure', "Its changes could not be loaded: {0}", failure.message) : undefined,
 						checked: !!selected && uriIdentityService.extUri.isEqual(selected.root, repository.root),
 						enabled: true,
@@ -146,7 +151,7 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		};
 
 		// Its option ids hold repository root URIs, which the reporter must never include
-		super(action, { actionProvider, reporter: { id: 'ChangesRepositoryPicker', name: 'ChangesRepositoryPicker', includeOptions: false } }, actionWidgetService, keybindingService, contextKeyService, telemetryService);
+		super(action, { actionProvider, listOptions: { detailItemHeight: 44 }, reporter: { id: 'ChangesRepositoryPicker', name: 'ChangesRepositoryPicker', includeOptions: false } }, actionWidgetService, keybindingService, contextKeyService, telemetryService);
 		this._changes = changes;
 		this._register(onDidChangeActions);
 		this._register(autorun(reader => {
@@ -181,7 +186,7 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 			return;
 		}
 		const repository = this._changes.repositoryObs.get();
-		dom.reset(this._iconElement, renderIcon(repository ? this._getRepositoryIcon(repository) : Codicon.repoClone));
+		dom.reset(this._iconElement, renderIcon(repository ? this._getRepositoryIcon(repository) : Codicon.repo));
 		this._nameElement.textContent = repository ? repository.description ?? repository.name : localize('changesRepositoryPicker.all', "All Repositories");
 		this.updateTooltip();
 		this.updateAriaLabel();
