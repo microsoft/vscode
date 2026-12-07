@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { getActiveElement, isActiveElement, isKeyboardEvent } from '../../../base/browser/dom.js';
+import { getActiveElement, isActiveElement, isHTMLElement, isKeyboardEvent } from '../../../base/browser/dom.js';
 import { IContextViewProvider } from '../../../base/browser/ui/contextview/contextview.js';
 import { IListMouseEvent, IListRenderer, IListTouchEvent, IListVirtualDelegate } from '../../../base/browser/ui/list/list.js';
 import { IPagedListOptions, IPagedRenderer, PagedList } from '../../../base/browser/ui/list/listPaging.js';
@@ -141,6 +141,14 @@ function createScopedContextKeyService(contextKeyService: IContextKeyService, wi
 	// Workbench list commands run through the window keybinding service.
 	const inputFocus = listInputFocus.bindTo(result);
 	widget.onDidFocus(() => inputFocus.set(getListControlType(getActiveElement()) === 'input'), undefined, disposables);
+	// Focus moves within a shadow root are hidden from the list. Refresh the context
+	// from the original key target before the event reaches the window keybinding service.
+	const onKeyDown = Event.fromDOMEventEmitter<KeyboardEvent>(widget.getHTMLElement(), 'keydown');
+	onKeyDown(event => {
+		if (isHTMLElement(event.target) && event.target.shadowRoot) {
+			inputFocus.set(getListEventControlType(event) === 'input');
+		}
+	}, undefined, disposables);
 	return result;
 }
 

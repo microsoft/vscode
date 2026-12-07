@@ -171,7 +171,7 @@ suite('MarkersTable', () => {
 		});
 	});
 
-	testWithNativeKeys('Down from a focused diagnostic link moves focus to the next problem', async pressKey => {
+	function createTableWithDownKeybinding() {
 		const panel = document.body.appendChild($('.markers-panel'));
 		store.add(toDisposable(() => panel.remove()));
 		const { table, instantiationService } = createTable(linkedCode, undefined, panel.appendChild($('.markers-table-container')), true);
@@ -184,9 +184,35 @@ suite('MarkersTable', () => {
 			}
 		}));
 		table.setMarkerSelection();
+		return { table, panel };
+	}
+
+	testWithNativeKeys('Down from a focused diagnostic link moves focus to the next problem', async pressKey => {
+		const { table, panel } = createTableWithDownKeybinding();
 		table.domFocus();
 		await pressKey('Tab');
 		assert.strictEqual(document.activeElement, panel.querySelector('.code a'));
+		await pressKey('ArrowDown');
+		assert.strictEqual(table.getFocus()[0]?.id, 'next');
+		assert.strictEqual(document.activeElement, panel.querySelector('.monaco-list'));
+	});
+
+	testWithNativeKeys('Down follows focus between an input and a button inside a shadow root', async pressKey => {
+		const { table, panel } = createTableWithDownKeybinding();
+		const host = panel.querySelector('.monaco-list-row .code')!.appendChild($('span'));
+		const shadow = host.attachShadow({ mode: 'open' });
+		const input = shadow.appendChild($('input'));
+		const button = shadow.appendChild($('button', {}, 'Details'));
+
+		button.focus();
+		await pressKey('Shift+Tab');
+		assert.strictEqual(shadow.activeElement, input);
+		await pressKey('ArrowDown');
+		assert.strictEqual(shadow.activeElement, input);
+		assert.strictEqual(table.getFocus()[0]?.id, 'marker');
+
+		await pressKey('Tab');
+		assert.strictEqual(shadow.activeElement, button);
 		await pressKey('ArrowDown');
 		assert.strictEqual(table.getFocus()[0]?.id, 'next');
 		assert.strictEqual(document.activeElement, panel.querySelector('.monaco-list'));
