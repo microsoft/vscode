@@ -42,6 +42,7 @@ import { OPEN_VSCODE_WINDOW_COMMAND_ID, RETURN_TO_VSCODE_EDITOR_COMMAND_ID, SHOU
 import { IChat, ISession, ISessionWorkspaceConfig, isSessionCreated } from '../../../workbench/services/sessions/common/session.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
+import { isWorkspaceIdentifier } from '../../../platform/workspace/common/workspace.js';
 
 export class OpenSessionInVSCodeAction extends Action2 {
 	static readonly ID = 'agents.openSessionInVSCode';
@@ -109,7 +110,35 @@ export async function openSessionInVSCode(accessor: ServicesAccessor, session: I
 	}
 	// Even with forceNewWindow, an editor window that already shows the workspace or folder is focused instead
 	const workspaceFile = workspace?.workspaceConfig && await getWorkspaceFileToOpen(workspace.workspaceConfig, foldersToOpen.map(folder => folder.folderUri), sessionWorkspacesService);
-	return nativeHostService.openWindow(workspaceFile ? [{ workspaceUri: workspaceFile }] : foldersToOpen, { forceNewWindow: true, chatSessionToOpen: URI.isUri(editorChatSession) ? editorChatSession : undefined });
+	const workspaceToOpen = workspaceFile ?? await findOpenWorkspaceWithFolders(foldersToOpen.map(folder => folder.folderUri), nativeHostService, sessionWorkspacesService);
+	return nativeHostService.openWindow(workspaceToOpen ? [{ workspaceUri: workspaceToOpen }] : foldersToOpen, { forceNewWindow: true, chatSessionToOpen: URI.isUri(editorChatSession) ? editorChatSession : undefined });
+}
+
+/**
+ * The workspace of an editor window that shows exactly these local folders. Opening several folders creates a new untitled
+ * workspace each time, which no window shows yet, so the workspace of a window that already shows them is opened instead.
+ */
+async function findOpenWorkspaceWithFolders(folders: readonly URI[], nativeHostService: INativeHostService, sessionWorkspacesService: ISessionWorkspacesService): Promise<URI | undefined> {
+	if (folders.length < 2 || folders.some(folder => folder.scheme !== Schemas.file)) {
+		return undefined;
+	}
+	const currentWindowId = getWindowId(mainWindow);
+	const windows = await nativeHostService.getWindows({ includeAuxiliaryWindows: false });
+	const workspaces = await Promise.all(windows.map(async window => {
+		if (window.id === currentWindowId || !isWorkspaceIdentifier(window.workspace)) {
+			return undefined;
+		}
+		try {
+			return await sessionWorkspacesService.resolveWorkspaceFile(window.workspace.configPath);
+		} catch {
+			return undefined;
+		}
+	}));
+	return workspaces.find(workspace => workspace && hasSameFolders(workspace.folders, folders))?.uri;
+}
+
+function hasSameFolders(folders: readonly URI[], other: readonly URI[]): boolean {
+	return folders.length === other.length && other.every(folder => folders.some(candidate => extUriBiasedIgnorePathCase.isEqual(candidate, folder)));
 }
 
 /**
@@ -128,10 +157,7 @@ async function getWorkspaceFileToOpen(workspaceConfig: ISessionWorkspaceConfig, 
 	} catch {
 		return undefined;
 	}
-	if (current.folders.length !== folders.length) {
-		return undefined;
-	}
-	return folders.every(folder => current.folders.some(currentFolder => extUriBiasedIgnorePathCase.isEqual(currentFolder, folder))) ? current.uri : undefined;
+	return hasSameFolders(current.folders, folders) ? current.uri : undefined;
 }
 
 /**

@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { getWindowId } from '../../../base/browser/dom.js';
+import { mainWindow } from '../../../base/browser/window.js';
 import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { INativeHostService } from '../../../platform/native/common/native.js';
@@ -112,6 +114,9 @@ suite('VS Code Actions', () => {
 	test('opens every active chat workspace folder in one editor window', async () => {
 		const calls: { folders?: { uri: string; label: string | undefined }[]; forceNewWindow?: boolean; chatSessionToOpen?: string }[] = [];
 		const nativeHostService = new class extends mock<INativeHostService>() {
+			override async getWindows(): Promise<IOpenedMainWindow[]> {
+				return [];
+			}
 			override async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions): Promise<void> {
 				calls.push({
 					folders: Array.isArray(toOpen) ? toOpen.filter(isFolderToOpen).map(openable => ({ uri: openable.folderUri.toString(), label: openable.label })) : undefined,
@@ -153,6 +158,9 @@ suite('VS Code Actions', () => {
 		}));
 		const calls: { open: string[]; forceNewWindow?: boolean; chat?: string }[] = [];
 		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+			override async getWindows(): Promise<IOpenedMainWindow[]> {
+				return [];
+			}
 			override async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions): Promise<void> {
 				calls.push({
 					open: Array.isArray(toOpen) ? toOpen.map(openable => isWorkspaceToOpen(openable) ? `workspace ${openable.workspaceUri.path}` : isFolderToOpen(openable) ? `folder ${openable.folderUri.path}` : 'other') : [],
@@ -200,6 +208,78 @@ suite('VS Code Actions', () => {
 			'workspace file deleted': folders('/work/alpha', '/work/beta'),
 			'workspace no longer known': folders('/work/alpha', '/work/beta'),
 			'worktree': folders('/work/alpha.worktrees/session', '/work/beta'),
+		});
+	});
+
+	test('focuses an editor window whose workspace has exactly the session\'s folders', async () => {
+		const alpha = URI.file('/work/alpha');
+		const beta = URI.file('/work/beta');
+		const gamma = URI.file('/work/gamma');
+		const untitled = (id: string) => URI.file(`/user-data/Workspaces/${id}/workspace.json`);
+		const saved = URI.file('/work/ab.code-workspace');
+		const files: [URI, URI[]][] = [[untitled('ab'), [alpha, beta]], [untitled('abg'), [alpha, beta, gamma]], [untitled('ag'), [alpha, gamma]], [saved, [alpha, beta]]];
+		const workspaceWindow = (id: number, workspace: string): IOpenedMainWindow => ({ ...createWindow(id), workspace: { id: workspace, configPath: untitled(workspace) } });
+		const windows: IOpenedMainWindow[] = [
+			workspaceWindow(getWindowId(mainWindow), 'ag'),
+			workspaceWindow(2, 'abg'),
+			workspaceWindow(3, 'unreadable'),
+			workspaceWindow(4, 'ab'),
+			{ ...createWindow(5), workspace: { id: 'alpha', uri: alpha } },
+		];
+		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
+			getWorkspace: uri => isEqual(uri, saved) ? { uri, name: 'ab', folders: [alpha, beta], owned: true } : undefined,
+			resolveWorkspaceFile: async uri => {
+				const folders = files.find(([file]) => isEqual(file, uri))?.[1];
+				if (!folders) {
+					throw new Error('File not found');
+				}
+				return { uri, name: uri.path, folders, owned: true };
+			},
+		}));
+		const calls: { open: string[]; forceNewWindow?: boolean; chat?: string }[] = [];
+		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+			override async getWindows(): Promise<IOpenedMainWindow[]> {
+				return windows;
+			}
+			override async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions): Promise<void> {
+				calls.push({
+					open: Array.isArray(toOpen) ? toOpen.map(openable => isWorkspaceToOpen(openable) ? `workspace ${openable.workspaceUri.path}` : isFolderToOpen(openable) ? `folder ${openable.folderUri.path}` : 'other') : [],
+					forceNewWindow: options?.forceNewWindow,
+					chat: options?.chatSessionToOpen?.toString(),
+				});
+			}
+		}());
+		const session = createSession('session', true, [alpha]);
+
+		const results: Record<string, { open: string[]; forceNewWindow?: boolean; chat?: string }> = {};
+		for (const [name, folders, workspaceFile] of [
+			['same folders in another order', [beta, alpha], undefined],
+			['three folders', [alpha, beta, gamma], undefined],
+			['only the Agents window has the folders', [alpha, gamma], undefined],
+			['no window has the folders', [beta, gamma], undefined],
+			['one folder', [alpha], undefined],
+			['workspace file the session was created in', [alpha, beta], saved],
+		] satisfies [string, URI[], URI | undefined][]) {
+			const chat = upcastPartial<IChat>({
+				resource: URI.parse('test:/chat'),
+				workspace: constObservable({
+					...session.mainChat.get().workspace.get()!,
+					folders: folders.map(folder => ({ root: folder, workingDirectory: folder, name: folder.path, description: undefined })),
+					workspaceConfig: workspaceFile && { uri: workspaceFile, name: 'ab', folders: [alpha, beta] },
+				}),
+			});
+			await instantiationService.invokeFunction(openSessionInVSCode, session, chat);
+			results[name] = calls.pop()!;
+		}
+
+		const open = (...open: string[]) => ({ open, forceNewWindow: true, chat: 'test:/chat' });
+		assert.deepStrictEqual(results, {
+			'same folders in another order': open('workspace /user-data/Workspaces/ab/workspace.json'),
+			'three folders': open('workspace /user-data/Workspaces/abg/workspace.json'),
+			'only the Agents window has the folders': open('folder /work/alpha', 'folder /work/gamma'),
+			'no window has the folders': open('folder /work/beta', 'folder /work/gamma'),
+			'one folder': open('folder /work/alpha'),
+			'workspace file the session was created in': open('workspace /work/ab.code-workspace'),
 		});
 	});
 
