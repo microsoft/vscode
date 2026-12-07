@@ -32,10 +32,12 @@ import { readNewChatDraftState } from '../../../../workbench/contrib/sessions/co
 import { IRemoteWorkspaceHandoffService } from '../../../common/remoteWorkspaceHandoff.js';
 import { IAgentsWindowRemoteWorkspace } from './agentsWindowOpenIntent.js';
 import { ISessionWorkspace, ISessionWorkspaceConfig, isSessionCreated } from '../../../../workbench/services/sessions/common/session.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchEnvironmentService } from '../../../../workbench/services/environment/common/environmentService.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { logSessionWorkspaceAction } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
 
 export const WORKSPACE_HANDOFF_TIMEOUT_MS = 15_000;
 
@@ -106,6 +108,7 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService,
 	) {
 		super();
 		this._register(lifecycleService.onWillShutdown(() => this.cancel()));
@@ -406,9 +409,11 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		try {
 			known = await this.sessionWorkspacesService.openWorkspace(this.sessionWorkspacesService.getWorkspace(workspace.file)?.uri ?? workspace.file);
 		} catch (error) {
+			logSessionWorkspaceAction(this.telemetryService, { action: 'open', kind: 'workspace', source: 'editorWindow', outcome: 'failed', errorCode: error instanceof SessionWorkspaceError ? error.code : 'unknown', folderCount: workspace.folders.length });
 			this.logService.warn('[AgentsHandoff] Could not add the editor window\'s workspace; selecting its folders', error);
 			return folders;
 		}
+		logSessionWorkspaceAction(this.telemetryService, { action: 'open', kind: 'workspace', source: 'editorWindow', outcome: 'done', folderCount: known.folders.length });
 		// A file it can't read the folders of now leaves the workspace as it last read it, marked missing, or, when it can't
 		// tell whether they are on this computer, unmarked: the editor window has the folders the file has now, so a
 		// workspace whose folders are not those selects the editor window's folders

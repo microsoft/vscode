@@ -210,7 +210,8 @@ export class ActionBar extends Disposable implements IActionRunner {
 
 		this.focusTracker = this._register(DOM.trackFocus(this.domNode));
 		this._register(this.focusTracker.onDidBlur(() => {
-			if (DOM.getActiveElement() === this.domNode || !DOM.isAncestor(DOM.getActiveElement(), this.domNode)) {
+			const activeElement = DOM.getActiveElement(this.domNode.ownerDocument);
+			if (activeElement === this.domNode || !DOM.isAncestor(activeElement, this.domNode)) {
 				this._onDidBlur.fire();
 				this.previouslyFocusedItem = this.focusedItem;
 				this.focusedItem = undefined;

@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { buildChatErrorInfoFromCopilotSdkFields, buildForwardedChatErrorFromCopilotSdkFields } from '../../node/copilot/copilotSdkChatError.js';
+import { getCopilotRuntimeOpenSslErrorMessage } from '../../node/copilot/copilotRuntimeOpenSsl.js';
 import type { IForwardedChatError } from '../../node/shared/proxyChatError.js';
 
 suite('copilotSdkChatError', () => {
@@ -55,6 +56,15 @@ suite('copilotSdkChatError', () => {
 
 	test('returns undefined for an unclassifiable error', () => {
 		assert.strictEqual(buildForwardedChatErrorFromCopilotSdkFields({ errorType: 'query', message: 'bad input' }), undefined);
+	});
+
+	test('replaces an OS OpenSSL failure with what Copilot needs', () => {
+		const message = 'Execution failed: invalid proxy TLS configuration: native certificate parsing unavailable: native OpenSSL certificate parsing unavailable: no supported OS OpenSSL runtime';
+		assert.deepStrictEqual(buildChatErrorInfoFromCopilotSdkFields({ errorType: 'query', message, stack: 'stack' }), {
+			errorType: 'query',
+			message: getCopilotRuntimeOpenSslErrorMessage(message),
+			stack: 'stack',
+		});
 	});
 
 	test('builds protocol error info with stack and structured metadata', () => {

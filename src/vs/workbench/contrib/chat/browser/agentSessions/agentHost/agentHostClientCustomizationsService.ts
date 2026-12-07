@@ -7,7 +7,9 @@ import { CancellationToken } from '../../../../../../base/common/cancellation.js
 import { Event } from '../../../../../../base/common/event.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
 import { derived } from '../../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { localize } from '../../../../../../nls.js';
 import { isCopilotAgentHostProvider, parseAgentHostHarness } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { withCustomizationEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { CustomizationEnablementKind } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -19,7 +21,7 @@ import { IWorkbenchEnvironmentService } from '../../../../../services/environmen
 import { AICustomizationSource } from '../../../common/aiCustomizationWorkspaceService.js';
 import { type ICustomizationSyncProvider } from '../../../common/customizationHarnessService.js';
 import { isContributionEnabled } from '../../../common/enablement.js';
-import { IAgentPlugin, IAgentPluginAgent, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
+import { IAgentPlugin, IAgentPluginAgent, IAgentPluginService, setAgentPluginGlobalEnablement } from '../../../common/plugins/agentPluginService.js';
 import { PromptFileSource, PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { IAgenticSkillsService } from '../../../common/promptSyntax/service/agenticSkillsService.js';
 import { IChatExtensionCustomizationsService } from '../../../common/promptSyntax/service/chatExtensionCustomizationsService.js';
@@ -84,6 +86,14 @@ export interface IClientCustomizationSnapshot {
 	readonly mcpServers: readonly ISyncableMcpServer[];
 }
 
+/** Control over the global enablement of a plugin that the client forwards, which the client owns. */
+export interface IClientPluginEnablement {
+	/** The enabled state the user's organization requires, when it manages the plugin's enablement. */
+	readonly organizationRequiredEnabled?: boolean;
+	/** Changes the client's global decision, which agent host sessions receive with their next update. */
+	setEnabled(enabled: boolean): Promise<void>;
+}
+
 /**
  * Collects the customizations that the client contributes to agent host sessions: files that only the client knows
  * (extension contributions, built-in skills, configured locations), plugins, and MCP servers.
@@ -97,6 +107,9 @@ export interface IAgentHostClientCustomizationsService {
 	readonly onDidChange: Event<void>;
 
 	collect(sessionType: string, options: IClientCustomizationCollectOptions, token: CancellationToken): Promise<IClientCustomizationSnapshot>;
+
+	/** Control over the global enablement of `pluginUri`, or `undefined` when the client doesn't forward that plugin. */
+	getPluginEnablement(pluginUri: URI): IClientPluginEnablement | undefined;
 }
 
 export class AgentHostClientCustomizationsService implements IAgentHostClientCustomizationsService {
@@ -151,6 +164,29 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 			this._collectMcpServers(sessionType, options.roots),
 		]);
 		return { files, plugins: this._collectPlugins(sessionType, options.syncProvider), mcpServers };
+	}
+
+	getPluginEnablement(pluginUri: URI): IClientPluginEnablement | undefined {
+		const plugin = this._findForwardedPlugin(pluginUri);
+		if (!plugin) {
+			return undefined;
+		}
+		const organizationRequiredEnabled = plugin.policyBlocked?.get() ? false : plugin.policyEnablement?.get();
+		return {
+			...(organizationRequiredEnabled !== undefined ? { organizationRequiredEnabled } : {}),
+			setEnabled: async enabled => {
+				const current = this._findForwardedPlugin(pluginUri);
+				if (!current) {
+					throw new Error(localize('agentHostClientPlugin.unavailable', "The plugin is no longer installed."));
+				}
+				await setAgentPluginGlobalEnablement(current, this._agentPluginService.enablementModel, enabled);
+			},
+		};
+	}
+
+	/** Plugins that a harness's runtime installed are never forwarded, see {@link _collectPlugins}. */
+	private _findForwardedPlugin(pluginUri: URI): IAgentPlugin | undefined {
+		return this._agentPluginService.plugins.get().find(plugin => plugin.discovery !== 'harness' && isEqual(plugin.uri, pluginUri));
 	}
 
 	/**
