@@ -264,9 +264,9 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			if (message.textContent) {
 				break;
 			}
-			// Closed Find opens with the last search of any preview, and searching shows its highlights or stops an old count
+			// Closed Find opens with the last search of any preview, and searching shows its highlights or stops a search pdf.js kept
 			if (findWidget.hidden) {
-				const searchAgain = data.query ? data.previous === undefined : !!findInput.value;
+				const searchAgain = data.query ? data.previous === undefined : !!findInput.value && !!viewer.findController?.state;
 				findInput.value = data.query;
 				if (searchAgain) {
 					search();
