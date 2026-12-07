@@ -53,38 +53,31 @@ body:not(.vscode-high-contrast) .textLayer {
 /* Like the find widget of the editor */
 #findWidget {
 	position: absolute;
-	top: 0;
+	top: 4px;
 	right: 28px;
-	/* Stay in narrow editors, where the input shrinks */
 	max-width: calc(100% - 36px);
 	display: flex;
 	align-items: center;
 	gap: 2px;
-	height: 33px;
+	height: 34px;
 	box-sizing: border-box;
 	padding: 0 4px 0 6px;
 	color: var(--vscode-editorWidget-foreground);
 	background-color: var(--vscode-editorWidget-background);
-	border: var(--vscode-strokeThickness) solid var(--vscode-editorWidget-border, transparent);
-	border-top: none;
-	border-radius: 0 0 var(--vscode-cornerRadius-small) var(--vscode-cornerRadius-small);
+	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border, transparent);
+	border-radius: var(--vscode-cornerRadius-large);
 	box-shadow: 0 0 8px 2px var(--vscode-widget-shadow, transparent);
-	transition: transform 200ms linear;
 }
 
-#findWidget[inert] {
-	visibility: hidden;
-	transform: translateY(calc(-100% - 10px));
-	transition: transform 200ms linear, visibility 0s 200ms;
-}
-
-body.vscode-reduce-motion #findWidget {
-	transition: none;
+/* Also while a message covers the document */
+#findWidget[hidden],
+#message:not(:empty) ~ #findWidget {
+	display: none;
 }
 
 #findInput {
 	width: 200px;
-	min-width: 60px;
+	min-width: 0;
 	height: 24px;
 	box-sizing: border-box;
 	padding: 0 6px;
@@ -92,44 +85,25 @@ body.vscode-reduce-motion #findWidget {
 	color: var(--vscode-input-foreground);
 	background-color: var(--vscode-input-background);
 	border: var(--vscode-strokeThickness) solid var(--vscode-input-border, transparent);
-	border-radius: var(--vscode-cornerRadius-xSmall);
+	border-radius: var(--vscode-cornerRadius-small);
 }
 
 #findInput::placeholder {
 	color: var(--vscode-input-placeholderForeground);
 }
 
-#findInput:focus,
-#findWidget button:focus-visible {
-	outline: 1px solid var(--vscode-focusBorder);
-	outline-offset: -1px;
-}
-
 #findCount {
 	min-width: 69px;
-	overflow: hidden;
-	padding: 0 4px 0 6px;
-	font-size: var(--vscode-fontSize-label1);
+	padding-left: 4px;
 	white-space: nowrap;
-	text-overflow: ellipsis;
 }
 
-/* Truncate the count in editors too narrow for it next to the input, so that the buttons stay in the widget */
-@media (max-width: 260px) {
-	#findCount {
-		min-width: 0;
-	}
-}
-
-#findWidget.no-results #findInput {
-	border-color: var(--vscode-inputValidation-errorBorder);
-}
-
-#findWidget.no-results #findCount {
+#findCount.no-results {
 	color: var(--vscode-errorForeground);
 }
 
 #findWidget button {
+	flex: none;
 	display: grid;
 	place-items: center;
 	width: 22px;
@@ -137,31 +111,17 @@ body.vscode-reduce-motion #findWidget {
 	padding: 0;
 	color: var(--vscode-icon-foreground);
 	background: none;
-	border: var(--vscode-strokeThickness) solid transparent;
+	border: none;
 	border-radius: var(--vscode-cornerRadius-small);
 	cursor: pointer;
 }
 
 #findWidget button:hover {
 	background-color: var(--vscode-toolbar-hoverBackground);
-	border-color: var(--vscode-contrastActiveBorder, transparent);
+	outline: 1px dashed var(--vscode-toolbar-hoverOutline, transparent);
 }
 
-#findWidget svg {
-	width: 16px;
-	height: 16px;
-	fill: none;
-	stroke: currentColor;
-	stroke-width: 1.2;
-	stroke-linecap: round;
-	stroke-linejoin: round;
-}
-
-/* Announces the number of matches, also while Find is closed */
-#findStatus {
-	position: absolute;
-	width: 1px;
-	height: 1px;
-	overflow: hidden;
-	clip-path: inset(50%);
+#findWidget :focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
 }

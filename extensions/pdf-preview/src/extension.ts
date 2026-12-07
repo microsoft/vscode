@@ -16,8 +16,7 @@ type WebviewMessage =
 	| { readonly type: 'loaded'; readonly pageCount: number; readonly pageLabels: readonly string[] | null; readonly outline: readonly PdfSection[] }
 	| { readonly type: 'view'; readonly page: number; readonly scale: number }
 	| { readonly type: 'password'; readonly incorrect: boolean; readonly load: number }
-	| { readonly type: 'find' }
-	| { readonly type: 'error'; readonly load: number };
+	| { readonly type: 'error' };
 
 type ExtensionMessage =
 	| { readonly type: 'load'; readonly data: Uint8Array }
@@ -62,7 +61,7 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.selectZoom': preview => this._selectZoom(preview),
 			'pdfPreview.goToPage': preview => this._goToPage(preview),
 			'pdfPreview.goToSection': preview => this._goToSection(preview),
-			'pdfPreview.find': preview => preview.find(),
+			'pdfPreview.find': preview => preview.post({ type: 'find' }),
 			'pdfPreview.findNext': preview => preview.post({ type: 'findAgain', previous: false }),
 			'pdfPreview.findPrevious': preview => preview.post({ type: 'findAgain', previous: true }),
 		};
@@ -179,21 +178,6 @@ class PdfPreview {
 	}
 
 	/**
-	 * Opens Find once the webview has the focus, e.g. when Find runs from the Command Palette, unless
-	 * another editor is active, e.g. one that became active while the webview asked to open Find.
-	 */
-	public async find(): Promise<void> {
-		if (!this.isActive) {
-			return;
-		}
-		// Revealing the panel would open it again, e.g. in a modal editor, so focus the group that shows it
-		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
-		if (this.isActive) {
-			this.post({ type: 'find' });
-		}
-	}
-
-	/**
 	 * Whether `value` is the number or the label of a page.
 	 */
 	public isPage(value: string): boolean {
@@ -238,11 +222,9 @@ class PdfPreview {
 					? { type: 'message', text: vscode.l10n.t("The PDF is protected with a password."), load: message.load }
 					: { type: 'password', password, load: message.load });
 			}
-			case 'find':
-				return this.find();
 			case 'error':
 				this._clear();
-				this.post({ type: 'message', text: vscode.l10n.t("The file is not a valid PDF document."), load: message.load });
+				this.post({ type: 'message', text: vscode.l10n.t("The file is not a valid PDF document.") });
 				break;
 		}
 		this._onDidChange();
@@ -304,11 +286,8 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 	const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 	const rootUri = webview.asWebviewUri(root).toString();
 	const find = escapeHtml(vscode.l10n.t("Find"));
-	const previous = escapeHtml(vscode.l10n.t("Previous Match"));
-	const next = escapeHtml(vscode.l10n.t("Next Match"));
-	const close = escapeHtml(vscode.l10n.t("Close"));
+	const button = (id: string, label: string, path: string) => `<button id="${id}" type="button" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg></button>`;
 	// The webview fills in the number of the current match and the number of matches
-	const matches = escapeHtml(vscode.l10n.t("{0} of {1}", '{0}', '{1}'));
 	return `<!DOCTYPE html>
 <html lang="${vscode.env.language}">
 <head>
@@ -318,15 +297,14 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 </head>
 <body>
 	<div id="viewerContainer" tabindex="0"><div class="pdfViewer"></div></div>
-	<div id="findWidget" role="dialog" aria-label="${find}" inert data-matches="${matches}" data-no-results="${escapeHtml(vscode.l10n.t("No results"))}">
-		<input id="findInput" type="text" autocomplete="off" spellcheck="false" placeholder="${find}" aria-label="${find}" aria-describedby="findCount">
-		<span id="findCount"></span>
-		<button id="findPrevious" type="button" title="${previous}" aria-label="${previous}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg></button>
-		<button id="findNext" type="button" title="${next}" aria-label="${next}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9.5M3.5 8 8 12.5 12.5 8"/></svg></button>
-		<button id="findClose" type="button" title="${close}" aria-label="${close}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-	</div>
-	<div id="findStatus" role="status"></div>
 	<div id="message" role="alert"></div>
+	<div id="findWidget" role="dialog" aria-label="${find}" hidden data-matches="${escapeHtml(vscode.l10n.t("{0} of {1}", '{0}', '{1}'))}" data-no-results="${escapeHtml(vscode.l10n.t("No results"))}">
+		<input id="findInput" type="text" autocomplete="off" spellcheck="false" placeholder="${find}" aria-label="${find}" aria-describedby="findCount">
+		<span id="findCount" role="status"></span>
+		${button('findPrevious', vscode.l10n.t("Previous Match"), 'M8 13V3.5M3.5 8 8 3.5 12.5 8')}
+		${button('findNext', vscode.l10n.t("Next Match"), 'M8 3v9.5M3.5 8 8 12.5 12.5 8')}
+		${button('findClose', vscode.l10n.t("Close"), 'M4 4l8 8M12 4l-8 8')}
+	</div>
 	<script type="module" src="${rootUri}/index.js" nonce="${nonce}"></script>
 </body>
 </html>`;
