@@ -11,7 +11,7 @@ import { MissionControlAccountPolicy } from '../../node/missionControl/missionCo
 suite('MissionControlAccountPolicy', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('follows the account preview-features flag, refreshing hourly and keeping the last value when a refresh fails', async () => {
+	test('follows the account preview-features flag, refreshing hourly and retrying a failed refresh with the last value after a delay', async () => {
 		let now = 0;
 		const replies: (Response | Error)[] = [];
 		const requests: string[] = [];
@@ -30,6 +30,7 @@ suite('MissionControlAccountPolicy', () => {
 		const results: boolean[] = [];
 		replies.push(new Error('offline'));
 		results.push(await check('unknown'));
+		results.push(await check('unknown'));
 		replies.push(token('tid=1;editor_preview_features=0;agent_mode=1'));
 		results.push(await check());
 		now += 30 * 60 * 1000;
@@ -37,12 +38,14 @@ suite('MissionControlAccountPolicy', () => {
 		now += 31 * 60 * 1000;
 		replies.push(new Response('', { status: 503 }));
 		results.push(await check());
-		now += 60 * 60 * 1000;
+		now += 60 * 1000;
+		results.push(await check());
+		now += 5 * 60 * 1000;
 		replies.push(token('tid=1;agent_mode=1'));
 		results.push(await check());
 
 		assert.deepStrictEqual({ results, requests: requests.length, firstRequest: requests[0], errors }, {
-			results: [false, true, true, true, false],
+			results: [false, false, true, true, true, true, false],
 			requests: 4,
 			firstRequest: 'https://api.github.com/copilot_internal/v2/token Bearer gh-token',
 			errors: ['offline', 'Copilot account policy request failed (503)'],

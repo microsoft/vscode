@@ -3777,6 +3777,22 @@ suite('Mission Control WPS', () => {
 			}, undefined, false, { getRemoteControlPolicy: async () => policy });
 		});
 
+		test('a policy denial withdraws during a Mission Control Retry-After backoff', async () => {
+			let policy: Record<string, unknown> | undefined;
+			await withEnvironment([{}, { status: 403, retryAfter: '300', body: JSON.stringify({ error_code: 'rate_limit_exceeded', limited_resource: 'api' }) }],
+				async ({ service, clock, refreshPolicy, waitForErrors, heartbeats, sockets, errors }) => {
+					await clock.tickAsync(60_000);
+					await waitForErrors(1);
+					policy = { mode: 'disabled' };
+					refreshPolicy();
+					await waitForErrors(2);
+					assert.deepStrictEqual({ enabled: service.isEnabled, closed: sockets.map(socket => socket.closed), heartbeats: heartbeats.length, errors: errors.slice(1) }, {
+						enabled: false, closed: [true], heartbeats: 2,
+						errors: ['GitHub environments are disabled by your organization\'s remote-control policy'],
+					});
+				}, undefined, false, { getRemoteControlPolicy: async () => policy });
+		});
+
 		test('re-registers a changed policy before recovering the relay', async () => {
 			const requireSSO = { mode: 'requireSSO', githubDotComOrganizations: ['octo'] };
 			let policy: Record<string, unknown> | undefined;

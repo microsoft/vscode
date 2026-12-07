@@ -640,6 +640,14 @@ export class MissionControlEnvironment extends Disposable {
 	private async _checkIn(waitForRetry?: CancellationToken): Promise<void> {
 		const notBefore = Math.max(this._requestNotBefore, waitForRetry ? 0 : this._recoveryNotBefore);
 		if (Date.now() < notBefore) {
+			// Pacing applies to Mission Control requests; a policy denial withdraws locally without waiting for it.
+			const options = this._options;
+			if (options?.live) {
+				await this._enforcePolicy(options);
+				if (this._options !== options || this._store.isDisposed) {
+					return;
+				}
+			}
 			if (waitForRetry) {
 				await timeout(notBefore - Date.now(), waitForRetry);
 				return this._checkIn(waitForRetry);

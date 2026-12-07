@@ -7,12 +7,15 @@ import { parseCopilotTokenFields } from '../../../../base/common/defaultAccount.
 
 /** Matches the desktop account-policy refresh interval. */
 const accountPolicyMaxAge = 60 * 60 * 1000;
+/** Bounds the requests, warnings and check-in delays of a refresh that keeps failing. */
+const accountPolicyRetryDelay = 5 * 60 * 1000;
 const accountPolicyRequestTimeout = 15_000;
 
 interface ICachedAccountPolicy {
-	readonly previewFeaturesEnabled: boolean;
-	readonly fetchedAt: number;
-	/** Orders overlapping requests, so an older response cannot replace a newer one. */
+	/** `undefined` until a refresh has succeeded. */
+	readonly previewFeaturesEnabled: boolean | undefined;
+	readonly refreshAt: number;
+	/** Orders overlapping requests, so an older outcome cannot replace a newer one. */
 	readonly request: number;
 }
 
@@ -22,7 +25,7 @@ interface ICachedAccountPolicy {
  * has no window to project it, so Mission Control registration reads it directly.
  *
  * Like desktop account policy, a failed refresh keeps the account's last fetched value, and an
- * account without a fetched value is not restricted.
+ * account without a fetched value is not restricted. A failed refresh is retried after a delay.
  */
 export class MissionControlAccountPolicy {
 	private readonly _cache = new Map<string, ICachedAccountPolicy>();
@@ -37,21 +40,24 @@ export class MissionControlAccountPolicy {
 	async isGitHubEnvironmentDisabled(apiBase: string, accountId: string, credential: string): Promise<boolean> {
 		const key = JSON.stringify([apiBase, accountId]);
 		const cached = this._cache.get(key);
-		if (cached && this._now() - cached.fetchedAt < accountPolicyMaxAge) {
-			return !cached.previewFeaturesEnabled;
+		if (cached && this._now() < cached.refreshAt) {
+			return cached.previewFeaturesEnabled === false;
 		}
 		const request = ++this._requests;
-		try {
-			const previewFeaturesEnabled = await this._fetchPreviewFeaturesEnabled(apiBase, credential);
+		const update = (previewFeaturesEnabled: boolean | undefined, refreshAfter: number) => {
 			const latest = this._cache.get(key);
 			if (!latest || latest.request < request) {
-				this._cache.set(key, { previewFeaturesEnabled, fetchedAt: this._now(), request });
+				this._cache.set(key, { previewFeaturesEnabled, refreshAt: this._now() + refreshAfter, request });
 			}
+		};
+		try {
+			const previewFeaturesEnabled = await this._fetchPreviewFeaturesEnabled(apiBase, credential);
+			update(previewFeaturesEnabled, accountPolicyMaxAge);
 			return !previewFeaturesEnabled;
 		} catch (error) {
 			this._onError(error);
-			const latest = this._cache.get(key);
-			return latest ? !latest.previewFeaturesEnabled : false;
+			update(this._cache.get(key)?.previewFeaturesEnabled, accountPolicyRetryDelay);
+			return this._cache.get(key)?.previewFeaturesEnabled === false;
 		}
 	}
 
