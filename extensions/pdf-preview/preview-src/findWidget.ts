@@ -32,7 +32,7 @@ export class FindWidget {
 	/** Whether a new document replaces the old one, which holds back the last search until it shows. */
 	private _replacing = false;
 	private _pending: [type: '' | 'again', findPrevious: boolean] | undefined;
-	/** Called after the first match of the search that Find reruns on a new document. */
+	/** Called when the search that Find reruns on a new document has a result, before pdf.js scrolls to it. */
 	private _onDidRefresh: (() => void) | undefined;
 
 	/** @param query The last search, which the webview keeps while the editor is hidden. */
@@ -96,10 +96,10 @@ export class FindWidget {
 				return;
 			}
 			this._showCount(matchesCount, state === notFound);
+			this._onDidRefresh?.();
+			this._onDidRefresh = undefined;
 			// pdf.js counts the matches of the page that it moved to right after this event
 			queueMicrotask(() => {
-				this._onDidRefresh?.();
-				this._onDidRefresh = undefined;
 				if (this._announceResult && this._count.textContent && document.hasFocus()) {
 					this._announceResult = false;
 					this._status.textContent = this._count.textContent;

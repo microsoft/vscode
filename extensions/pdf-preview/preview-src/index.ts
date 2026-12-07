@@ -100,12 +100,16 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
-		// Find reruns an open search, which moves to its first match. Settle the scroll that pdf.js owes
-		// to the match, which the container takes without moving, and return to the restored position.
+		// Find reruns an open search, which then scrolls to its first match. Keep the reader where they
+		// are, also after they scrolled or zoomed meanwhile: settle the scroll that pdf.js owes to the
+		// match, which the container takes without moving, and scroll back.
 		findWidget.setEnabled(true, () => {
-			const { pageIdx, matchIdx } = findController.selected!;
-			findController.scrollMatchIntoView({ element: container, pageIndex: pageIdx, matchIndex: matchIdx });
-			restore();
+			const { scrollLeft, scrollTop } = container;
+			queueMicrotask(() => {
+				const { pageIdx, matchIdx } = findController.selected!;
+				findController.scrollMatchIntoView({ element: container, pageIndex: pageIdx, matchIndex: matchIdx });
+				container.scrollTo(scrollLeft, scrollTop);
+			});
 		});
 
 		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
