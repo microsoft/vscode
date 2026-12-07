@@ -764,6 +764,17 @@ export type IActionListCloseAnimation = IContextViewCloseAnimation;
  */
 export interface IActionListOptions {
 	/**
+	 * Visible heading for presentations that show one, such as the phone
+	 * action sheet. The desktop popup does not render it.
+	 */
+	readonly title?: string;
+
+	/**
+	 * Short explanation shown under {@link title} where it is rendered.
+	 */
+	readonly description?: string;
+
+	/**
 	 * When true, shows a filter input.
 	 */
 	readonly showFilter?: boolean;

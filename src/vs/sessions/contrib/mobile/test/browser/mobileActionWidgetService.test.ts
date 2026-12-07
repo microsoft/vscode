@@ -72,6 +72,29 @@ suite('MobileActionWidgetService', () => {
 		});
 	}
 
+	test('a sheet shows the list title and description instead of the widget aria label', () => {
+		const show = (listOptions?: { title?: string; description?: string }) => {
+			const { container, service } = createHarness();
+			service.show('test', false, [{ kind: ActionListItemKind.Action, label: 'On', item: 'on' }], { onHide: () => { }, onSelect: () => { } }, container, undefined, [], { getWidgetAriaLabel: () => 'Stay in Autopilot Picker' }, listOptions);
+			const sheet = container.querySelector<HTMLElement>('.mobile-picker-sheet')!;
+			const caption = container.querySelector<HTMLElement>('.mobile-picker-sheet-caption');
+			const result = {
+				title: container.querySelector('.mobile-picker-sheet-title')?.textContent,
+				caption: caption?.textContent,
+				describedByCaption: !!caption && sheet.getAttribute('aria-describedby') === caption.id,
+			};
+			service.hide(true);
+			return result;
+		};
+		assert.deepStrictEqual({
+			withOptions: show({ title: 'Stay in Autopilot', description: 'Keep working without asking after the plan is approved.' }),
+			withoutOptions: show(),
+		}, {
+			withOptions: { title: 'Stay in Autopilot', caption: 'Keep working without asking after the plan is approved.', describedByCaption: true },
+			withoutOptions: { title: 'Stay in Autopilot Picker', caption: undefined, describedByCaption: false },
+		});
+	});
+
 	test('a shown sheet has the focus only while the focus is in it', () => {
 		const { container, service } = createHarness();
 		const outside = dom.append(container, dom.$('button'));

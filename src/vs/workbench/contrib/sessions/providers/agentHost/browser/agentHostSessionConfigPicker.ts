@@ -1290,8 +1290,10 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			},
 			isBranchPicker
 				// Count the branches rather than the items, which add the default branch's remote only for worktrees.
-				? getBranchPickerListOptions((branchCompletions ?? items).length, filterPlaceholder)
+				? { ...getBranchPickerListOptions((branchCompletions ?? items).length, filterPlaceholder), title: schema.title, description: schema.description }
 				: {
+					title: schema.title,
+					description: schema.description,
 					...(items.length > 10 ? { showFilter: true, filterPlaceholder } : {}),
 					className: isolationRecommendation?.className,
 					minWidth: isolationRecommendation?.minWidth ?? 255,
