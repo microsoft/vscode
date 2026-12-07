@@ -1,6 +1,6 @@
 {
   "name": "code-oss-dev",
-  "version": "1.150.0",
+  "version": "1.151.0",
   "packageManager": "pnpm@12.16.0",
   "distro": "8e96b2056098bb7c3010b900aca1ddcb614d5029",
   "nativeBuild": {
