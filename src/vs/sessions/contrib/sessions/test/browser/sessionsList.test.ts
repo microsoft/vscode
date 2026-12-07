@@ -717,6 +717,31 @@ suite('Sessions - SessionsList', () => {
 			return { fixture, list, hover, opened, hoverService, container };
 		}
 
+		test('keeps the original row hover registration when a sticky copy is disposed', () => {
+			const { fixture, list, hoverService } = renderKeyboardHover();
+			const nestedStatus = list.statusConfig;
+			assert.ok(nestedStatus);
+			const stickyRow = mainWindow.document.createElement('div');
+			const factory = () => ({ content: 'preview' });
+			const showInstantHover = sinon.spy(hoverService, 'showInstantHover');
+			try {
+				list.setFocusedItem({ session: fixture.session.resource });
+				list.showFocusedItemHover();
+				const originalTarget = showInstantHover.firstCall?.args[0].target;
+				assert.ok(originalTarget);
+				hoverService.hideHover(true);
+				showInstantHover.resetHistory();
+
+				const stickyRegistration = disposables.add(nestedStatus.registerRowHover(fixture.session, stickyRow, factory));
+				stickyRegistration.dispose();
+				list.showFocusedItemHover();
+				assert.strictEqual(showInstantHover.firstCall?.args[0].target, originalTarget);
+			} finally {
+				showInstantHover.restore();
+				hoverService.hideHover(true);
+			}
+		});
+
 		test('shows PR attention instead of a working icon for an in-progress nested chat', () => {
 			const fixture = buildTestSession({
 				id: 'working-ci-hover', title: 'Parent', workspace: 'project', mainChatStatus: SessionStatus.InProgress, mainChatIsRead: true,
@@ -19988,6 +20013,50 @@ suite('Sessions - SessionsList', () => {
 			// Base chat rows reserve 30px including spacing; an approval must reserve more.
 			assert.ok(parseInt(row.style.height) > 30, `expected reconciled height to reserve the approval row, got ${row.style.height}`);
 			assert.ok(row.querySelector('.session-approval-row.visible'), 'approval row should be visible on the re-rendered target');
+		});
+
+		test('tracks a main-chat approval while its session is hidden in a collapsed group', () => {
+			const fixture = buildTestSession({ id: 'collapsed-group-approval', title: 'Hidden session', workspace: 'project' });
+			const main = fixture.session.mainChat.get();
+			const pending = observableValue<IAgentSessionApprovalInfo | undefined>('pending', undefined);
+			let approvalReads = 0;
+			const approvalModel = new class extends mock<AgentSessionApprovalModel>() {
+				override getApproval(resource: URI): IObservable<IAgentSessionApprovalInfo | undefined> {
+					if (resource.toString() === main.resource.toString()) {
+						approvalReads++;
+						return pending;
+					}
+					return constObservable(undefined);
+				}
+			}();
+			const harness = createListHarness(disposables, [fixture.session]);
+			harness.instantiationService.get(IStorageService).store(
+				'sessionsListControl.sectionCollapseState',
+				JSON.stringify({ 'workspace:project': true }),
+				StorageScope.PROFILE,
+				StorageTarget.USER,
+			);
+			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(), {
+				enableNestedStatus: true,
+				grouping: () => SessionsGrouping.Workspace,
+				sorting: () => SessionsSorting.Created,
+				compact: () => true,
+				onSessionOpen: () => { },
+				approvalModel,
+			}));
+			list.layout(120, 400);
+			assert.strictEqual(list.getItemRow({ session: fixture.session.resource }), undefined, 'the session starts hidden under its collapsed group');
+
+			const readsBeforeApproval = approvalReads;
+			pending.set(terminalApproval(main, 'line one\nline two\nline three'), undefined);
+			assert.ok(approvalReads > readsBeforeApproval, 'the hidden session should stay subscribed to approval changes');
+
+			list.setHeaderCollapsed('workspace:project', false);
+			list.layout(600, 400);
+			const row = list.getItemRow({ session: fixture.session.resource });
+			assert.ok(row);
+			assert.ok(row.offsetHeight > 28, `expected the row height to reserve the approval, got ${row.offsetHeight}`);
+			assert.ok(row.querySelector('.session-approval-row.visible'));
 		});
 	});
 

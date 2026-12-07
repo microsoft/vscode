@@ -638,7 +638,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly _nestedAckVersion = observableValue(this, 0);
 	private readonly _realCollapsedSessionIds = observableValue<ReadonlySet<string>>(this, new Set());
 	private readonly _sessionRowHeights = new Map<string, number>();
-	private readonly _rowHoverFactories = new WeakMap<SessionListItem, { readonly row: HTMLElement; readonly factory: () => IDelayedHoverOptions }>();
+	private readonly _rowHoverFactories = new WeakMap<SessionListItem, Array<{ readonly row: HTMLElement; readonly factory: () => IDelayedHoverOptions }>>();
 	private readonly _keyboardRowHover = this._register(new MutableDisposable<IHoverWidget>());
 	private readonly _nestedStatusHeightRefresh = this._register(new MutableDisposable());
 	private _programmaticCollapseChange = 0;
@@ -922,10 +922,19 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private registerNestedStatusRowHover(element: SessionListItem, row: HTMLElement, factory: () => IDelayedHoverOptions): IDisposable {
 		const registration = this.hoverService.setupDelayedHover(row, factory, { groupId: 'sessions-list' });
 		const entry = { row, factory };
-		this._rowHoverFactories.set(element, entry);
+		let entries = this._rowHoverFactories.get(element);
+		if (!entries) {
+			entries = [];
+			this._rowHoverFactories.set(element, entries);
+		}
+		entries.push(entry);
 		return toDisposable(() => {
 			registration.dispose();
-			if (this._rowHoverFactories.get(element) === entry) {
+			const index = entries.indexOf(entry);
+			if (index !== -1) {
+				entries.splice(index, 1);
+			}
+			if (entries.length === 0) {
 				this._rowHoverFactories.delete(element);
 			}
 		});
@@ -936,7 +945,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			return;
 		}
 		const element = this.tree.getFocus()[0];
-		const entry = element && this._rowHoverFactories.get(element);
+		const entries = element && this._rowHoverFactories.get(element);
+		const entry = entries?.[entries.length - 1];
 		if (element && entry) {
 			const sourceId = getSessionListItemId(element);
 			this._keyboardRowHover.clear();
@@ -2664,11 +2674,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this._sessionRowHeights.delete(session.sessionId);
 			return;
 		}
+		const height = this._delegate.getHeight(session, reader);
 		if (this.nestedStatus && this.tree.getElementTop(session) === undefined) {
 			this._sessionRowHeights.delete(session.sessionId);
 			return;
 		}
-		const height = this._delegate.getHeight(session, reader);
 		if (this.nestedStatus && this._sessionRowHeights.get(session.sessionId) === height) {
 			return;
 		}
