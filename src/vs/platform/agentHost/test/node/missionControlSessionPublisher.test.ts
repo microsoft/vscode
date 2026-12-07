@@ -4,18 +4,31 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import type { CopilotSession } from '@microsoft/copilot-sdk';
 import sinon from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { FileService } from '../../../files/common/fileService.js';
+import { FileChangeType, FileChangesEvent, type IFileService } from '../../../files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import { IAgentHostGitService, type IGitRemote } from '../../common/agentHostGitService.js';
+import type { ISchema, SchemaDefinition, SchemaValue } from '../../common/agentHostSchema.js';
+import { CopilotCliConfigKey } from '../../common/copilotCliConfig.js';
+import type { ISessionDatabase, ISessionDataService } from '../../common/sessionDataService.js';
 import { ActionType, type ActionEnvelope, type ChatDeltaAction } from '../../common/state/sessionActions.js';
 import { buildDefaultChatUri, type ProjectInfo, SessionStatus } from '../../common/state/sessionState.js';
 import { AgentHostStateManager, IAgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
+import type { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
+import { CopilotSessionSync } from '../../node/copilot/copilotSessionSync.js';
 import { MissionControlSessionMirror, type MissionControlMirrorEvent } from '../../node/missionControl/missionControlSessionMirror.js';
 import { MissionControlSessionPublisher } from '../../node/missionControl/missionControlSessionPublisher.js';
 
@@ -40,14 +53,17 @@ suite('MissionControlSessionPublisher', () => {
 		workingDirectories?: string[];
 		root?: URI | false | null;
 		gate?: Promise<void>;
+		prepare?: ConstructorParameters<typeof MissionControlSessionPublisher>[3];
+		resource?: string;
 		repositoryMetadataEnabled?: boolean;
 	} = {}) {
 		const instantiation = store.add(new TestInstantiationService());
 		const log = store.add(new NullLogService());
 		const errors = sinon.spy(log, 'error');
 		const state = store.add(new AgentHostStateManager(log));
+		const resource = options.resource ?? session;
 		state.restoreSession({
-			resource: session, defaultChat: buildDefaultChatUri(session), provider: 'copilotcli',
+			resource, defaultChat: buildDefaultChatUri(resource), provider: 'copilotcli',
 			title: 'Test', status: SessionStatus.Idle, createdAt: at, modifiedAt: at,
 			project: options.project ?? localProject, workingDirectories: options.workingDirectories ?? [directory.toString()],
 		}, [], creationTimeChatStorageResource);
@@ -75,13 +91,231 @@ suite('MissionControlSessionPublisher', () => {
 		store.add(mirror.attach(event => { events.push(event); }));
 		let enabled = true;
 		let repositoryMetadataEnabled = options.repositoryMetadataEnabled ?? true;
-		const publisher = store.add(instantiation.createInstance(MissionControlSessionPublisher, mirror, () => enabled, () => repositoryMetadataEnabled));
+		const publisher = store.add(instantiation.createInstance(MissionControlSessionPublisher, mirror, () => enabled, () => repositoryMetadataEnabled, options.prepare ?? (() => undefined)));
 		return {
 			state, publisher, mirror, events, reads, errors,
 			frames: () => events.flatMap(event => event.event === 'sessionEvents' ? [event.data] : []),
 			setEnabled: (value: boolean) => { enabled = value; },
 			setRepositoryMetadataEnabled: (value: boolean) => { repositoryMetadataEnabled = value; },
 		};
+	}
+
+	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'fork from reserved session', 'workspace opt-in', 'workspace opt-out', 'workspace exclusion before registration', 'workspace exclusion after registration', 'workspace opt-in denied by policy', 'workspace unreadable', 'workspace policy disabled after registration', 'workspace opt-out on resume', 'desktop resume without workspace metadata'] as const) {
+		test(`coordinates the SDK export and the existing environment mirror: ${scenario}`, async () => {
+			const sdkId = 'c0fb9a4a-3f2a-4a43-995f-7492133be4e1';
+			const resource = URI.parse(`ahp-session:/${sdkId}`);
+			const key = resource.toString();
+			{
+				const metadata = new Map<string, string>();
+				const settings: Record<string, unknown> = {
+					[CopilotCliConfigKey.SessionSyncEnabled]: scenario !== 'workspace opt-in',
+					[CopilotCliConfigKey.SessionSyncPolicy]: scenario === 'workspace opt-in denied by policy' ? 'disabled' : 'unmanaged',
+					[CopilotCliConfigKey.SessionSyncExcludeRepositories]: scenario === 'excluded repository' ? ['test-org/*'] : [],
+				};
+				const settingsChanged = store.add(new Emitter<void>());
+				const fileChanges = store.add(new Emitter<FileChangesEvent>());
+				const files = store.add(new FileService(store.add(new NullLogService())));
+				store.add(files.registerProvider('file', store.add(new InMemoryFileSystemProvider())));
+				const workspace = scenario.startsWith('workspace ') ? scenario === 'workspace opt-in'
+					? { kind: 'workspace' as const, uri: URI.file('/workspace/test.code-workspace') }
+					: { kind: 'folder' as const, uri: directory }
+					: undefined;
+				const settingsFile = workspace?.kind === 'workspace' ? workspace.uri : URI.file('/workspace/checkout/.vscode/settings.json');
+				if (workspace && scenario !== 'workspace unreadable') {
+					const contents = {
+						'chat.sessionSync.enabled': scenario !== 'workspace opt-out',
+						'chat.sessionSync.excludeRepositories': scenario === 'workspace exclusion before registration' ? ['test-org/*'] : [],
+					};
+					await files.writeFile(settingsFile, VSBuffer.fromString(JSON.stringify(workspace.kind === 'workspace' ? { settings: contents } : contents)));
+				} else if (scenario === 'workspace unreadable') {
+					await files.writeFile(settingsFile, VSBuffer.fromString('{ "chat.sessionSync.enabled": false,'));
+				}
+				const sync = new CopilotSessionSync(
+					new class extends mock<IAgentConfigurationService>() {
+						override onDidRootConfigChange = settingsChanged.event;
+						override getRootValue<D extends SchemaDefinition, K extends keyof D & string>(schema: ISchema<D>, name: K): SchemaValue<D[K]> | undefined {
+							const value = settings[name];
+							if (value === undefined) {
+								return undefined;
+							}
+							schema.assertValid(name, value);
+							return value;
+						}
+					}(),
+					new class extends mock<ISessionDataService>() {
+						override openDatabase() {
+							return {
+								object: new class extends mock<ISessionDatabase>() {
+									override async getMetadata(name: string) { return metadata.get(name); }
+									override async setMetadata(name: string, value: string) { metadata.set(name, value); }
+								}(),
+								dispose() { },
+							};
+						}
+						override async tryOpenDatabase() { return this.openDatabase(); }
+					}(),
+					new class extends mock<IAgentHostGitService>() {
+						override async getFetchRemoteUrls() { return ['https://github.com/test-org/repository']; }
+					}(),
+					store.add(new NullLogService()),
+					new class extends mock<IFileService>() {
+						override readFile(...args: Parameters<IFileService['readFile']>) { return files.readFile(...args); }
+						override createWatcher() { return { onDidChange: fileChanges.event, dispose() { } }; }
+					}(),
+					scenario === 'desktop resume without workspace metadata',
+				);
+				if (scenario === 'workspace opt-out' || scenario === 'workspace unreadable') {
+					const otherSession = URI.parse('ahp-session:/e0946483-b638-4255-b53b-5032962d16fb');
+					assert.deepStrictEqual([await sync.reserve(resource, workspace), await sync.reserve(otherSession)], [false, true]);
+					return;
+				}
+				if (scenario === 'workspace opt-in denied by policy') {
+					assert.strictEqual(await sync.reserve(resource, workspace), false);
+					return;
+				}
+				const requests: { mode?: string }[] = [];
+				const exportStopped = new DeferredPromise<void>();
+				const workspaceRead = new DeferredPromise<void>();
+				let claim: string | undefined;
+				const disable = sinon.spy(() => {
+					if (scenario === 'sync disabled during confirmation') {
+						claim = sdkId;
+					}
+					return exportStopped.complete();
+				});
+				const delayedClaim = ['delayed claim', 'sync disabled during confirmation', 'sync disabled before claim is known'].includes(scenario);
+				const rpc = new class extends mock<CopilotSession['rpc']>() {
+					override metadata = new class extends mock<CopilotSession['rpc']['metadata']>() {
+						override snapshot = async () => {
+							return {
+								sessionId: sdkId, workspacePath: null, workingDirectory: '/workspace/checkout',
+								workspace: { id: sdkId, repository: 'test-org/repository' }, isRemote: false, alreadyInUse: false,
+								startTime: at, modifiedTime: at, currentMode: 'interactive' as const, sessionLimits: null,
+							};
+						};
+					}();
+					override remote = new class extends mock<CopilotSession['rpc']['remote']>() {
+						override enable = async (request: Parameters<CopilotSession['rpc']['remote']['enable']>[0]) => {
+							requests.push(request);
+							if (scenario === 'export refused') {
+								return { started: false, remoteSteerable: false, warning: 'Org policy refused export' };
+							}
+							if (scenario === 'lost enable response' || (scenario === 'restart after lost enable response' && requests.length === 1)) {
+								throw new Error('SDK connection lost');
+							}
+							if (!delayedClaim) {
+								claim = scenario === 'claim mismatch' ? 'different-id' : sdkId;
+							}
+							return { started: true, remoteSteerable: false };
+						};
+						override disable = disable;
+					}();
+					override workspaces = new class extends mock<CopilotSession['rpc']['workspaces']>() {
+						override getWorkspace = async () => {
+							const workspace = claim ? { id: sdkId, mc_session_id: claim, mc_task_id: 'task' } : { id: sdkId };
+							void workspaceRead.complete();
+							if (scenario === 'restart after lost enable response' && !claim) {
+								throw new Error('SDK connection closed');
+							}
+							return { workspace };
+						};
+					}();
+				}();
+				if (scenario === 'desktop resume without workspace metadata') {
+					metadata.set(`copilot.historySync.${sdkId}`, 'verified');
+					claim = sdkId;
+				} else {
+					assert.ok(await sync.reserve(resource, workspace));
+				}
+				if (scenario === 'fork from reserved session') {
+					const fork = 'ahp-session:/e0946483-b638-4255-b53b-5032962d16fb';
+					// The fixture reads the same metadata for the fork as a copied database would.
+					const f = fixture({ resource: fork, prepare: uri => sync.prepareForPublication(uri, CancellationToken.Cancelled) });
+					f.publisher.enqueue(envelope(), fork);
+					await f.publisher.registerSession(fork);
+					clock.runAll();
+					assert.deepStrictEqual(f.frames().map(frame => frame.session_id), [fork]);
+					return;
+				}
+				const f = fixture({ resource: key, prepare: (uri, token) => sync.prepareForPublication(uri, token) });
+				if (scenario === 'sync first') {
+					f.setEnabled(false);
+					f.publisher.enqueue(envelope(), key);
+				} else {
+					f.publisher.enqueue(envelope(), key);
+					clock.runAll();
+					assert.deepStrictEqual(f.events, []);
+				}
+				const sdk = { sessionId: sdkId, rpc };
+				const lifetime = store.add(new DisposableStore());
+				const start = () => sync.start(resource, sdk, lifetime, () => true, Event.None, true);
+				start();
+				if (scenario === 'delayed claim' || scenario === 'lost enable response') {
+					await workspaceRead.p;
+					assert.deepStrictEqual(f.events, []);
+					claim = sdkId;
+					await clock.tickAsync(250);
+				}
+				if (scenario === 'sync disabled during confirmation' || scenario === 'sync disabled before claim is known') {
+					await workspaceRead.p;
+					settings[CopilotCliConfigKey.SessionSyncEnabled] = false;
+					settingsChanged.fire();
+					await exportStopped.p;
+					if (scenario === 'sync disabled before claim is known') {
+						await clock.tickAsync(0);
+						assert.deepStrictEqual(f.frames(), []);
+						return;
+					}
+				}
+				if (scenario === 'restart after lost enable response') {
+					await workspaceRead.p;
+					await clock.tickAsync(0);
+					assert.deepStrictEqual(f.events, []);
+					lifetime.dispose();
+					claim = sdkId;
+					sync.start(resource, { sessionId: sdkId, rpc }, store.add(new DisposableStore()), () => true, Event.None, true);
+				}
+				if (scenario === 'sync first') {
+					await sync.prepareForPublication(resource, CancellationToken.None);
+					assert.deepStrictEqual(f.events, []);
+					f.setEnabled(true);
+					f.publisher.enqueue(envelope(), key);
+				}
+				if (scenario === 'claim mismatch') {
+					await assert.rejects(f.publisher.registerSession(key), /did not confirm/);
+				} else {
+					await f.publisher.registerSession(key);
+				}
+				if (scenario === 'sync disabled after registration') {
+					settings[CopilotCliConfigKey.SessionSyncEnabled] = false;
+					settingsChanged.fire();
+					await exportStopped.p;
+				}
+				if (scenario === 'workspace exclusion after registration') {
+					await files.writeFile(settingsFile, VSBuffer.fromString('{ "chat.sessionSync.excludeRepositories": ["test-org/*"] }'));
+					fileChanges.fire(new FileChangesEvent([{ type: FileChangeType.UPDATED, resource: settingsFile }], false));
+					await exportStopped.p;
+				}
+				if (scenario === 'workspace policy disabled after registration') {
+					settings[CopilotCliConfigKey.SessionSyncPolicy] = 'disabled';
+					settingsChanged.fire();
+					await exportStopped.p;
+				}
+				if (scenario === 'workspace opt-out on resume') {
+					lifetime.dispose();
+					await files.writeFile(settingsFile, VSBuffer.fromString('{ "chat.sessionSync.enabled": false }'));
+					sync.start(resource, { sessionId: sdkId, rpc }, store.add(new DisposableStore()), () => true, Event.None, true);
+					await clock.tickAsync(0);
+				}
+				clock.runAll();
+				await clock.tickAsync(0);
+				assert.deepStrictEqual({ requests, disabled: disable.callCount, mirrored: f.frames().map(frame => frame.session_id) }, {
+					requests: ['excluded repository', 'workspace exclusion before registration', 'desktop resume without workspace metadata'].includes(scenario) ? [] : Array.from({ length: scenario === 'restart after lost enable response' ? 2 : 1 }, () => ({ mode: 'export' })),
+					disabled: ['claim mismatch', 'sync disabled after registration', 'sync disabled during confirmation', 'workspace exclusion after registration', 'workspace policy disabled after registration'].includes(scenario) ? 1 : 0,
+					mirrored: scenario === 'claim mismatch' ? [] : [key],
+				});
+			}
+		});
 	}
 
 	for (const [remote, uri, displayName] of [

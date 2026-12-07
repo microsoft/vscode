@@ -86,12 +86,6 @@
 				"command": "pdfPreview.findPrevious",
 				"title": "%command.findPrevious%",
 				"category": "%command.category%"
-			},
-			{
-				"command": "pdfPreview.saveAs",
-				"title": "%command.saveAs%",
-				"category": "%command.category%",
-				"icon": "$(save-as)"
 			}
 		],
 		"menus": {
@@ -127,22 +121,13 @@
 				{
 					"command": "pdfPreview.findPrevious",
 					"when": "activeCustomEditorId == 'vscode.pdfPreview'"
-				},
-				{
-					"command": "pdfPreview.saveAs",
-					"when": "activeCustomEditorId == 'vscode.pdfPreview'"
 				}
 			],
 			"editor/title": [
 				{
 					"command": "pdfPreview.goToSection",
 					"when": "activeCustomEditorId == 'vscode.pdfPreview' && pdfPreview.hasOutline",
-					"group": "navigation@12"
-				},
-				{
-					"command": "pdfPreview.saveAs",
-					"when": "activeCustomEditorId == 'vscode.pdfPreview'",
-					"group": "navigation@13"
+					"group": "navigation@9"
 				}
 			]
 		},

@@ -33,9 +33,9 @@ const knownServerDataFolderNames = ['.vscode-server', '.vscode-server-insiders']
 const serverStateFolders = ['data/User/globalStorage', 'data/User/workspaceStorage', 'data/User/History', 'data/agentSessionData'];
 const homeStateFolders = ['.copilot'];
 const linkProgressPrefix = 'vscode-state:';
-const linkSteps = ['capabilities', 'rootfs', 'volume', 'stateFolder', 'migrate', 'statePath', 'stateLink', 'home', 'mountinfo', 'folders'];
+const linkSteps = ['capabilities', 'rootfs', 'volume', 'statePath', 'stateFolder', 'migrate', 'stateLink', 'home', 'mountinfo', 'folders'];
 const linkSkipReasons = ['parent', 'mounted', 'symlink', 'file', 'state', 'notMoved', 'home', 'homeUntrusted', 'running', 'untrusted'];
-const linkSkippedOutcomes = ['missingCapabilities', 'readOnlyRootfs', 'homeInaccessible', 'stateNotRootOwned', 'untrustedState'] as const;
+const linkSkippedOutcomes = ['missingCapabilities', 'readOnlyRootfs', 'readOnlyVolume', 'homeInaccessible', 'stateNotRootOwned', 'untrustedState'] as const;
 /** Capabilities root needs to manage another user's folders or to enter their home folder, by their bit in `CapEff`. */
 const linkCapabilities = { CAP_CHOWN: 0, CAP_DAC_OVERRIDE: 1, CAP_DAC_READ_SEARCH: 2, CAP_FOWNER: 3 };
 const stateOwners = ['root', 'user', 'other'] as const;
@@ -251,22 +251,66 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		`case "$owner" in 0:*) ;; *) need_cap ${linkCapabilities.CAP_DAC_OVERRIDE} CAP_DAC_OVERRIDE ;; esac`,
 		'if [ -n "$missing" ]; then progress skipped:missingCapabilities; echo "Not persisting user state: the container lacks$missing" >&2; exit 0; fi',
 		'progress step:rootfs',
+		// Whether the mount holding the physical path is read-only, either the mount or its whole file system, e.g., after
+		// errors made the kernel remount it read-only. The super block's options are the last field. Walks down from the root
+		// mount like path lookup: of a mount's child mounts holding the path, the one closest to the root is crossed first and
+		// hides the others, which were mounted before it. Mounts on the same folder stack as children of each other.
+		// Mountinfo escapes whitespace and backslashes, which such paths do not normally contain, so these count as writable.
+		'read_only() {',
+		'  test -r /proc/self/mountinfo || return 1',
+		'  case "$1" in *[[:space:]\\\\]*) return 1 ;; esac',
+		'  ro_ids=" "',
+		'  while read -r mount_id rest; do ro_ids="$ro_ids$mount_id "; done < /proc/self/mountinfo',
+		'  ro_mount=',
+		'  ro_options=',
+		'  while :; do',
+		'    ro_next=',
+		'    while read -r mount_id parent_id device root mount_point mount_options rest; do',
+		'      if [ -n "$ro_mount" ]; then [ "$parent_id" = "$ro_mount" ] && [ "$mount_id" != "$ro_mount" ] || continue',
+		'      else case "$ro_ids" in *" $parent_id "*) [ "$parent_id" = "$mount_id" ] || continue ;; esac; fi',
+		'      case "$1" in "$mount_point"|"${mount_point%/}"/*) ;; *) continue ;; esac',
+		'      if [ -z "$ro_next" ] || [ ${#mount_point} -le $ro_length ]; then ro_next=$mount_id; ro_length=${#mount_point}; ro_next_options="$mount_options,${rest##* }"; fi',
+		'    done < /proc/self/mountinfo',
+		'    [ -n "$ro_next" ] || break',
+		'    ro_mount=$ro_next',
+		'    ro_options=$ro_next_options',
+		'  done',
+		'  case ",$ro_options," in *,ro,*) return 0 ;; *) return 1 ;; esac',
+		'}',
 		// The state link is in the root folder.
-		'if [ -r /proc/self/mountinfo ]; then',
-		'  root_options=',
-		'  while read -r mount_id parent_id device root mount_point mount_options rest; do',
-		'    if [ "$mount_point" = / ]; then root_options=$mount_options; fi',
-		'  done < /proc/self/mountinfo',
-		'  case ",$root_options," in *,ro,*) progress skipped:readOnlyRootfs; echo "Not persisting user state: the root file system is read-only" >&2; exit 0 ;; esac',
-		'fi',
+		'if read_only /; then progress skipped:readOnlyRootfs; echo "Not persisting user state: the root file system is read-only" >&2; exit 0; fi',
 		// Marked before anything can skip linking, see the restore below. `mkdir` does not follow a symlink.
 		`connected=${shellQuote(devContainerConnectedPath)}`,
 		'connected_before=',
 		'if [ -e "$connected" ] || [ -L "$connected" ]; then connected_before=1; else mkdir "$connected" 2>/dev/null || :; fi',
+		// Links of the earlier layout point to the state folder itself, see `migrate_state`.
+		'is_state_link() { [ -L "$1" ] && case "$(readlink "$1")" in "$link_path/$user_uid/$2"|"$link_path/$2") true ;; *) false ;; esac; }',
+		// Removes the container user's earlier links to state they cannot trust or use, so their folders start fresh. Leaves
+		// the state and the link to it, which other users' links may use. A copy of the fresh folders is kept when the state is
+		// restored. Removes only links in folders the container user owns, which they could remove themselves, and works inside
+		// the folder it entered, so the container, which may be running, cannot redirect the removal.
+		'unlink_folder() (',
+		'  cd -P "$1/$(dirname "$2")" 2>/dev/null || exit 0',
+		'  name=${2##*/}',
+		'  if [ "$(stat -c %u .)" = "$user_uid" ] && is_state_link "$name" "$2"; then',
+		'    rm -f "$name" || exit',
+		'    echo "No longer persisting ~/$2" >&2',
+		'  fi',
+		')',
+		'unlink_state() {',
+		`  for rel in ${serverFolders.map(shellQuote).join(' ')}; do unlink_folder "$home" "$rel"; done`,
+		`  for rel in ${homeStateFolders.map(shellQuote).join(' ')}; do unlink_folder "$user_home" "$rel"; done`,
+		'}',
 		'progress step:volume',
 		'test ! -L "$volume"',
 		'test -d "$volume"',
 		'volume_real=$(cd -P "$volume" && pwd -P)',
+		// Checked before changing anything on the volume. Earlier links would leave the user's folders unwritable. Removing them
+		// fails where the home folder is read-only too, e.g., when the volume and the container share a file system.
+		'if read_only "$volume_real"; then progress skipped:readOnlyVolume; echo "Not persisting user state: $volume is read-only" >&2; unlink_state || :; exit 0; fi',
+		// Checked before changing the state folder, e.g., moving the earlier layout's folders.
+		'progress step:statePath',
+		'if [ -e "$link_path" ] && [ ! -L "$link_path" ]; then echo "$link_path exists and is not a symlink" >&2; exit 1; fi',
 		'progress step:stateFolder',
 		'test ! -L "$state"',
 		'test -d "$state" || mkdir "$state" || test -d "$state"',
@@ -282,24 +326,6 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		// The volume's root folder.
 		'volume_uid=$(stat -c %u ..)',
 		'progress "volumeOwner:$(owner_kind "$volume_uid")"',
-		// Links of the earlier layout point to the state folder itself, see `migrate_state`.
-		'is_state_link() { [ -L "$1" ] && case "$(readlink "$1")" in "$link_path/$user_uid/$2"|"$link_path/$2") true ;; *) false ;; esac; }',
-		// Removes the container user's earlier links to state they cannot trust, so their folders start fresh. Leaves the state
-		// and the link to it, which other users' links may use. A copy of the fresh folders is kept when the state is restored.
-		// Removes only links in folders the container user owns, which they could remove themselves, and works inside the folder
-		// it entered, so the container, which may be running, cannot redirect the removal.
-		'unlink_folder() (',
-		'  cd -P "$1/$(dirname "$2")" 2>/dev/null || exit 0',
-		'  name=${2##*/}',
-		'  if [ "$(stat -c %u .)" = "$user_uid" ] && is_state_link "$name" "$2"; then',
-		'    rm -f "$name"',
-		'    echo "No longer persisting ~/$2" >&2',
-		'  fi',
-		')',
-		'unlink_state() {',
-		`  for rel in ${serverFolders.map(shellQuote).join(' ')}; do unlink_folder "$home" "$rel"; done`,
-		`  for rel in ${homeStateFolders.map(shellQuote).join(' ')}; do unlink_folder "$user_home" "$rel"; done`,
-		'}',
 		// E.g., after a `chown -R` of the volume in a lifecycle command. Taking ownership again would not make the folders and
 		// symlinks the user could add meanwhile safe for this script to work in.
 		// The container user's state folder, see below.
@@ -443,8 +469,6 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		'chmod 750 "./$user_uid"',
 		'cd -P "./$user_uid"',
 		'if [ "$(pwd -P)" != "$state_real/$user_uid" ]; then echo "$user_state is not a folder on the volume" >&2; exit 1; fi',
-		'progress step:statePath',
-		'if [ -e "$link_path" ] && [ ! -L "$link_path" ]; then echo "$link_path exists and is not a symlink" >&2; exit 1; fi',
 		'progress step:stateLink',
 		'ln -sfnT "$state" "$link_path"',
 		'progress step:home',
@@ -781,6 +805,8 @@ export function getDevContainerStateLinkSkippedMessage(progress: IDevContainerSt
 			return `root lacks capabilities it needs for the container user's folders (${(progress.missingCapabilities ?? []).join(', ')}), e.g., because of cap_drop`;
 		case 'readOnlyRootfs':
 			return 'the container\'s root file system is read-only';
+		case 'readOnlyVolume':
+			return 'the volume is read-only';
 		case 'homeInaccessible':
 			return 'root cannot access the home folder';
 		case 'stateNotRootOwned':
