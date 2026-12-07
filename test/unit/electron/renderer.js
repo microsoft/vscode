@@ -78,6 +78,10 @@ if (util.inspect && util.inspect.defaultOptions) {
 globalThis._VSCODE_PRODUCT_JSON = require('../../../product.json');
 globalThis._VSCODE_PACKAGE_JSON = require('../../../package.json');
 
+Object.assign(globalThis, {
+	__pressKeyInTests: (/** @type {string} */ key) => ipcRenderer.invoke('vscode:test-press-key', key),
+});
+
 // Test file operations that are common across platforms. Used for test infra, namely snapshot tests
 Object.assign(globalThis, {
 	__readFileInTests: path => fs.promises.readFile(path, 'utf-8'),

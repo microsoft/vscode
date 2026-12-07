@@ -3,11 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isActiveElement, isKeyboardEvent } from '../../../base/browser/dom.js';
+import { getActiveElement, isActiveElement, isKeyboardEvent } from '../../../base/browser/dom.js';
 import { IContextViewProvider } from '../../../base/browser/ui/contextview/contextview.js';
 import { IListMouseEvent, IListRenderer, IListTouchEvent, IListVirtualDelegate } from '../../../base/browser/ui/list/list.js';
 import { IPagedListOptions, IPagedRenderer, PagedList } from '../../../base/browser/ui/list/listPaging.js';
-import { IKeyboardNavigationEventFilter, IListAccessibilityProvider, IListOptions, IListOptionsUpdate, IListStyles, IMultipleSelectionController, isSelectionRangeChangeEvent, isSelectionSingleChangeEvent, List, TypeNavigationMode } from '../../../base/browser/ui/list/listWidget.js';
+import { IKeyboardNavigationEventFilter, IListAccessibilityProvider, IListOptions, IListOptionsUpdate, IListStyles, IMultipleSelectionController, isSelectionRangeChangeEvent, isSelectionSingleChangeEvent, getListControlType, getListEventControlType, List, TypeNavigationMode } from '../../../base/browser/ui/list/listWidget.js';
 import { ITableColumn, ITableRenderer, ITableVirtualDelegate } from '../../../base/browser/ui/table/table.js';
 import { ITableOptions, ITableOptionsUpdate, ITableStyles, Table } from '../../../base/browser/ui/table/tableWidget.js';
 import { IAbstractTreeOptions, IAbstractTreeOptionsUpdate, RenderIndentGuides, TreeFindMatchType, TreeFindMode } from '../../../base/browser/ui/tree/abstractTree.js';
@@ -116,7 +116,8 @@ export const WorkbenchListScrollAtBottomContextKey = ContextKeyExpr.or(
 export const RawWorkbenchListFocusContextKey = new RawContextKey<boolean>('listFocus', true);
 export const WorkbenchTreeStickyScrollFocused = new RawContextKey<boolean>('treestickyScrollFocused', false);
 export const WorkbenchListSupportsMultiSelectContextKey = new RawContextKey<boolean>('listSupportsMultiselect', true);
-export const WorkbenchListFocusContextKey = ContextKeyExpr.and(RawWorkbenchListFocusContextKey, ContextKeyExpr.not(InputFocusedContextKey), WorkbenchTreeStickyScrollFocused.negate());
+const listInputFocus = new RawContextKey<boolean>('listInputFocus', false);
+export const WorkbenchListFocusContextKey = ContextKeyExpr.and(RawWorkbenchListFocusContextKey, listInputFocus.negate(), ContextKeyExpr.not(InputFocusedContextKey), WorkbenchTreeStickyScrollFocused.negate());
 export const WorkbenchListHasSelectionOrFocus = new RawContextKey<boolean>('listHasSelectionOrFocus', false);
 export const WorkbenchListDoubleSelection = new RawContextKey<boolean>('listDoubleSelection', false);
 export const WorkbenchListMultiSelection = new RawContextKey<boolean>('listMultiSelection', false);
@@ -134,9 +135,12 @@ const WorkbenchListTypeNavigationModeKey = 'listTypeNavigationMode';
  */
 const WorkbenchListAutomaticKeyboardNavigationLegacyKey = 'listAutomaticKeyboardNavigation';
 
-function createScopedContextKeyService(contextKeyService: IContextKeyService, widget: ListWidget): IScopedContextKeyService {
+function createScopedContextKeyService(contextKeyService: IContextKeyService, widget: ListWidget, disposables: DisposableStore | IDisposable[]): IScopedContextKeyService {
 	const result = contextKeyService.createScoped(widget.getHTMLElement());
 	RawWorkbenchListFocusContextKey.bindTo(result);
+	// Workbench list commands run through the window keybinding service.
+	const inputFocus = listInputFocus.bindTo(result);
+	widget.onDidFocus(() => inputFocus.set(getListControlType(getActiveElement()) === 'input'), undefined, disposables);
 	return result;
 }
 
@@ -287,7 +291,7 @@ export class WorkbenchList<T> extends List<T> {
 
 		this.disposables.add(workbenchListOptionsDisposable);
 
-		this.contextKeyService = createScopedContextKeyService(contextKeyService, this);
+		this.contextKeyService = createScopedContextKeyService(contextKeyService, this, this.disposables);
 
 		this.disposables.add(createScrollObserver(this.contextKeyService, this));
 
@@ -420,7 +424,7 @@ export class WorkbenchPagedList<T> extends PagedList<T> {
 		this.disposables = new DisposableStore();
 		this.disposables.add(workbenchListOptionsDisposable);
 
-		this.contextKeyService = createScopedContextKeyService(contextKeyService, this);
+		this.contextKeyService = createScopedContextKeyService(contextKeyService, this, this.disposables);
 
 		this.disposables.add(createScrollObserver(this.contextKeyService, this.widget));
 
@@ -546,7 +550,7 @@ export class WorkbenchTable<TRow> extends Table<TRow> {
 
 		this.disposables.add(workbenchListOptionsDisposable);
 
-		this.contextKeyService = createScopedContextKeyService(contextKeyService, this);
+		this.contextKeyService = createScopedContextKeyService(contextKeyService, this, this.disposables);
 
 		this.disposables.add(createScrollObserver(this.contextKeyService, this));
 
@@ -735,7 +739,7 @@ abstract class ResourceNavigator<T> extends Disposable {
 	}
 
 	private onMouseDblClick(element: T | undefined, browserEvent?: MouseEvent): void {
-		if (!browserEvent) {
+		if (!browserEvent || getListEventControlType(browserEvent)) {
 			return;
 		}
 
@@ -1210,7 +1214,7 @@ class WorkbenchTreeInternals<TInput, T, TFilterData> {
 		@IListService listService: IListService,
 		@IConfigurationService configurationService: IConfigurationService
 	) {
-		this.contextKeyService = createScopedContextKeyService(contextKeyService, tree);
+		this.contextKeyService = createScopedContextKeyService(contextKeyService, tree, this.disposables);
 
 		this.disposables.push(createScrollObserver(this.contextKeyService, tree));
 

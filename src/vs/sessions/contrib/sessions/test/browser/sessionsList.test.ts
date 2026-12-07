@@ -8,6 +8,7 @@ import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions
 import assert from 'assert';
 import sinon from 'sinon';
 import { $, addDisposableListener, append, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
+import { testWithNativeKeys } from '../../../../../base/test/browser/nativeKeyboard.js';
 import { DeferredPromise, retry, timeout } from '../../../../../base/common/async.js';
 import { IDelayedHoverOptions, isManagedHoverTooltipMarkdownString } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
@@ -14847,7 +14848,7 @@ suite('Sessions - SessionsList', () => {
 		}
 
 		for (const pinned of [false, true]) {
-			test(`tabs into the selected ${pinned ? 'pinned' : 'unpinned'} session toolbar without hover`, () => {
+			testWithNativeKeys(`tabs into the selected ${pinned ? 'pinned' : 'unpinned'} session toolbar without hover`, async pressKey => {
 				const session = createTestSession('Session').session;
 				const harness = createListHarness(disposables, [session], {
 					pinnedSessionIds: new Set(pinned ? [session.sessionId] : []),
@@ -14883,22 +14884,23 @@ suite('Sessions - SessionsList', () => {
 				const button = toolbar?.querySelector<HTMLElement>('[tabindex="0"]');
 				assert.ok(tree && row && toolbar && button);
 
-				const outside = mainWindow.document.createElement('button');
+				const before = mainWindow.document.createElement('input');
+				container.prepend(before);
+				const outside = mainWindow.document.createElement('input');
 				container.appendChild(outside);
 				outside.focus();
 				const unfocusedDisplay = mainWindow.getComputedStyle(toolbar).display;
 				list.focus();
 				const focusedDisplay = mainWindow.getComputedStyle(toolbar).display;
-				tree.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
+				await pressKey('Tab');
 				const toolbarFocused = mainWindow.document.activeElement === button;
 				const toolbarFocusedDisplay = mainWindow.getComputedStyle(toolbar).display;
-				const tabFromAction = new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true });
-				button.dispatchEvent(tabFromAction);
-				outside.focus();
+				await pressKey('Tab');
+				assert.strictEqual(mainWindow.document.activeElement, outside);
 				const blurredDisplay = mainWindow.getComputedStyle(toolbar).display;
 				list.focus();
-				const reverseTab = new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, shiftKey: true, bubbles: true, cancelable: true });
-				tree.dispatchEvent(reverseTab);
+				await pressKey('Shift+Tab');
+				assert.strictEqual(mainWindow.document.activeElement, before);
 
 				assert.deepStrictEqual({
 					selected: row.classList.contains('selected'),
@@ -14906,18 +14908,14 @@ suite('Sessions - SessionsList', () => {
 					focusedDisplay,
 					toolbarFocused,
 					toolbarFocusedDisplay,
-					tabFromActionPrevented: tabFromAction.defaultPrevented,
 					blurredDisplay,
-					reverseTabPrevented: reverseTab.defaultPrevented,
 				}, {
 					selected: true,
 					unfocusedDisplay: 'none',
 					focusedDisplay: 'block',
 					toolbarFocused: true,
 					toolbarFocusedDisplay: 'block',
-					tabFromActionPrevented: false,
 					blurredDisplay: 'none',
-					reverseTabPrevented: false,
 				});
 			});
 		}

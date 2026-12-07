@@ -264,8 +264,10 @@ export interface IListView<T> extends ISpliceable<T>, IDisposable {
 	onContextMenu: Event<IListMouseEvent<T>>;
 	onTouchStart: Event<IListTouchEvent<T>>;
 	onTap: Event<IListGestureEvent<T>>;
+	getItemIndexFromEventTarget(target: EventTarget | null): number | undefined;
 	element(index: number): T;
 	domElement(index: number): HTMLElement | null;
+	focusRowForTab(row: HTMLElement): void;
 	getElementDomId(index: number): string;
 	elementHeight(index: number): number;
 	elementTop(index: number): number;
@@ -341,6 +343,7 @@ export class ListView<T> implements IListView<T> {
 	private readonly currentSelectionMovementDisposable = this.disposables.add(new MutableDisposable<IDisposable>());
 	private currentSelectionBounds: IRange | undefined;
 	private activeElement: HTMLElement | undefined;
+	private tabStartingRow: HTMLElement | undefined;
 
 	private readonly _onDidChangeContentHeight = this.disposables.add(new Emitter<number>());
 	private readonly _onDidChangeContentWidth = this.disposables.add(new Emitter<number>());
@@ -485,12 +488,23 @@ export class ListView<T> implements IListView<T> {
 		}
 	}
 
+	focusRowForTab(row: HTMLElement): void {
+		this.tabStartingRow = row;
+		try {
+			row.focus({ preventScroll: true });
+		} finally {
+			this.tabStartingRow = undefined;
+		}
+	}
+
 	private _setupFocusObserver(container: HTMLElement): void {
 		this.disposables.add(addDisposableListener(container, 'focus', () => {
 			const element = getActiveElement() as HTMLElement | null;
 			if (this.activeElement !== element && element !== null) {
 				this.activeElement = element;
-				this._scrollToActiveElement(this.activeElement, container);
+				if (element !== this.tabStartingRow) {
+					this._scrollToActiveElement(element, container);
+				}
 			}
 		}, true));
 	}
@@ -1606,7 +1620,7 @@ export class ListView<T> implements IListView<T> {
 		return clamp(sector, 0, 3);
 	}
 
-	private getItemIndexFromEventTarget(target: EventTarget | null): number | undefined {
+	getItemIndexFromEventTarget(target: EventTarget | null): number | undefined {
 		const scrollableElement = this.scrollableElement.getDomNode();
 		let element: HTMLElement | SVGElement | null = target as (HTMLElement | SVGElement | null);
 
