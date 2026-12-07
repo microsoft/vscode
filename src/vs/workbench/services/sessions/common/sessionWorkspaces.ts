@@ -10,6 +10,7 @@ import type { URI } from '../../../../base/common/uri.js';
 import type { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
+import type { ISessionWorkspace } from './session.js';
 
 /** The folder of the workspace files that the Agents window owns, next to the folder of VS Code's untitled workspaces. */
 export function getOwnedSessionWorkspacesHome(environmentService: IEnvironmentService): URI {
@@ -29,6 +30,16 @@ function isOwnedSessionWorkspaceFile(uri: URI, environmentService: IEnvironmentS
  */
 export function isSessionWorkspaceFileTrustRequired(workspaceFile: URI, environmentService: IEnvironmentService): boolean {
 	return isSavedWorkspace(workspaceFile, environmentService) && !isOwnedSessionWorkspaceFile(workspaceFile, environmentService);
+}
+
+/**
+ * The name of the workspace file a session workspace was created in: the name the workspace has in `workspaces` now, also
+ * after a rename, else the name the session recorded. `undefined` for a workspace created for folders alone, which is
+ * named after its default folder. A session keeps the name after its folders change, as it keeps the workspace.
+ */
+export function getSessionWorkspaceFileName(workspace: ISessionWorkspace | undefined, workspaces?: Pick<ISessionWorkspacesService, 'getWorkspace'>): string | undefined {
+	const workspaceConfig = workspace?.workspaceConfig;
+	return workspaceConfig && (workspaces?.getWorkspace(workspaceConfig.uri)?.name || workspaceConfig.name || undefined);
 }
 
 /**
