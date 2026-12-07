@@ -78,6 +78,7 @@ import { ISessionModelsSnapshot } from '../../../../../../workbench/contrib/sess
 import { MobileChatPhoneInputPresenterContribution } from '../../browser/mobile/mobileChatPhoneInputPresenter.js';
 import { INewChatModelPickerService, NewChatModelPickerService } from '../../../../../../workbench/contrib/sessions/browser/chat/newChatModelPicker.js';
 import { ModelPicker, ModelPickerToolbarsContribution } from '../../../../../../workbench/contrib/sessions/browser/chat/modelPicker.js';
+import { AgentHostModelRouterStatusService, IAgentHostModelRouterStatusService } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { MobileChatInputConfigPickerAction, MobileChatInputConfigPickerContribution } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/mobile/mobileChatInputConfigPicker.js';
 import { isChatInputPickerResponsiveState } from '../../../../../../workbench/contrib/chat/browser/widget/input/chatInputPickerResponsiveLayout.js';
@@ -291,6 +292,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			[ILifecycleService, store.add(new TestLifecycleService())],
 			[IManagedSettingsService, upcastPartial<IManagedSettingsService>({ onDidChangeManagedSettings: Event.None })],
 			[IAgentHostService, upcastPartial<IAgentHostService>({})],
+			[IAgentHostModelRouterStatusService, AgentHostModelRouterStatusService],
 			[IAgentHostModelSourceStatusService, AgentHostModelSourceStatusService],
 			[ISessionsProvidersService, SessionsProvidersService],
 			[IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri })],

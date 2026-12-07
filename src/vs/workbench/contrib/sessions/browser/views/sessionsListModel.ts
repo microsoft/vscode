@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IPendingSessionItem, isPendingSessionItem } from './pendingSessions.js';
-import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionSection, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
+import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionPlaceholder, ISessionSection, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
 import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, IListedSessionWorkspace, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
 import { compareSessionEnvironments, getWorktreeFilterKeys } from './sessionsListFilters.js';
 import { IObjectTreeElement, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
@@ -22,6 +22,7 @@ import { getSessionComparisonHarnessLabel, ISessionComparison, SessionComparison
 import { IInboxSessionAttention, InboxNotificationPriority } from '../../common/sessionAttentionService.js';
 import { InboxPriorityOrder } from '../../common/sessionConfig.js';
 import { getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, SessionInboxState, sessionInboxSections } from '../../common/sessionInbox.js';
+import { EDIT_INBOX_PRIORITIES_COMMAND_ID, HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID, type ISessionInboxDecision } from '../../common/sessionInboxDecisions.js';
 
 export const SHOW_MORE_FOLDERS_LABEL = '__more_folders__';
 /** The section id of the placeholder a scoped list shows while none of its folders' sessions are listed. */
@@ -57,7 +58,7 @@ export function getSessionListItemId(element: SessionListItem): string {
 		return `show-more:${element.kind}:${element.mode}:${element.sectionId}`;
 	}
 	if (isSessionPlaceholder(element)) {
-		return `placeholder:${element.sectionId}`;
+		return element.id ? `placeholder:${element.sectionId}:${element.id}` : `placeholder:${element.sectionId}`;
 	}
 	if (isSessionChatItem(element)) {
 		return `chat:${element.session.sessionId}:${element.chat.resource.toString()}`;
@@ -80,12 +81,25 @@ export function getComparisonSortEntry(comparison: ISessionComparison, getSessio
 	return { sessionId: getSessionGroupSectionId(comparison.groupId), createdAt: new Date(comparison.createdAt), updatedAt: constObservable(new Date(updatedAt)) };
 }
 
+function getInboxPrioritiesHint(sectionId: string): ISessionPlaceholder {
+	return {
+		placeholder: true,
+		sectionId,
+		id: 'inboxPrioritiesHint',
+		label: localize('inboxPrioritiesHint', "Tell Inbox what matters to you"),
+		hover: localize('inboxPrioritiesHintHover', "Write your priorities in ~/.copilot/inbox.md, and Inbox lists the sessions that match them first."),
+		command: EDIT_INBOX_PRIORITIES_COMMAND_ID,
+		dismissCommand: { id: HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID, label: localize('hideInboxPrioritiesHint', "Hide") },
+	};
+}
+
 /** Computes the Inbox placement and ordering inputs for each filtered session. */
 export function computeInboxPlacements(
 	sessions: readonly ISession[],
 	attention: ReadonlyMap<string, IInboxSessionAttention>,
 	getInboxState: (session: ISession, reader?: IReader) => SessionInboxState | undefined,
 	reader?: IReader,
+	decisions?: ReadonlyMap<string, ISessionInboxDecision>,
 ): ReadonlyMap<string, IInboxPlacement> {
 	const placements = new Map<string, IInboxPlacement>();
 	for (const session of sessions) {
@@ -93,6 +107,8 @@ export function computeInboxPlacements(
 		placements.set(session.sessionId, {
 			section: getSessionInboxSection(session, getInboxState(session, reader), reader, sessionAttention),
 			priority: getSessionInboxPriority(session, sessionAttention, reader),
+			matchesPriority: decisions?.get(session.sessionId)?.focusArea !== undefined,
+			inferredNeedsYou: !!decisions?.get(session.sessionId)?.needsYou,
 			updatedAt: session.updatedAt.read(reader).getTime(),
 		});
 	}
@@ -293,6 +309,10 @@ export interface ISessionsListModelInput {
 	readonly environments: readonly ISessionEnvironment[];
 	readonly getProviderEnvironmentId: (providerId: string) => string | undefined;
 	readonly inboxAttention: ReadonlyMap<string, IInboxSessionAttention>;
+	/** Decision model answers that can raise finished sessions; see `ISessionInboxDecisionsService`. */
+	readonly inboxDecisions?: ReadonlyMap<string, ISessionInboxDecision>;
+	/** Whether Inbox starts with a row that invites the user to write their priorities. */
+	readonly inboxPrioritiesHint?: boolean;
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;
 	readonly inboxPriorityOrder: InboxPriorityOrder;
 	readonly highPrioritySessionIds?: ReadonlySet<string>;
@@ -479,6 +499,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		environments,
 		getProviderEnvironmentId,
 		inboxAttention,
+		inboxDecisions,
 		getInboxState,
 		inboxPriorityOrder,
 		collapsedSessionResources,
@@ -517,7 +538,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const inboxPlacements = precomputedInbox
 		? precomputedInbox.inboxPlacements
 		: inbox
-			? computeInboxPlacements(filtered, inboxAttention, getInboxState)
+			? computeInboxPlacements(filtered, inboxAttention, getInboxState, undefined, inboxDecisions)
 			: undefined;
 	const getInboxSection = (session: ISession): SessionInboxSection =>
 		inboxPlacements?.get(session.sessionId)?.section
@@ -525,6 +546,12 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const getInboxPriority = (session: ISession): InboxNotificationPriority =>
 		inboxPlacements?.get(session.sessionId)?.priority
 		?? getSessionInboxPriority(session, inboxAttention.get(session.sessionId));
+	const matchesInboxPriority = (session: ISession): boolean =>
+		inboxPlacements?.get(session.sessionId)?.matchesPriority
+		?? inboxDecisions?.get(session.sessionId)?.focusArea !== undefined;
+	const isInferredNeedsYou = (session: ISession): boolean =>
+		inboxPlacements?.get(session.sessionId)?.inferredNeedsYou
+		?? !!inboxDecisions?.get(session.sessionId)?.needsYou;
 
 	const comparisonsByGroupId = new Map(comparisons.map(comparison => [comparison.groupId, comparison]));
 	const getRenderedSessionGroup = (session: ISession): ISessionGroup | undefined => {
@@ -593,6 +620,8 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		listedWorkspaces,
 		now,
 		labelWorkspaces,
+		matchesInboxPriority,
+		isInferredNeedsYou,
 	);
 
 	// Standalone done chats of sessions that are not done render in the Done section.
@@ -978,8 +1007,12 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		};
 		const row = (child: IObjectTreeElement<SessionListItem>): IInboxRowOrder => ({
 			time: time(child.element),
+			matchesPriority: isSessionItem(child.element) ? matchesInboxPriority(child.element)
+				: isSessionGroupItem(child.element) && child.element.sessions.some(matchesInboxPriority),
 			needsInput: isSessionItem(child.element) ? child.element.status.get() === SessionStatus.NeedsInput
 				: isSessionGroupItem(child.element) && child.element.sessions.some(session => session.status.get() === SessionStatus.NeedsInput),
+			inferredNeedsYou: isSessionItem(child.element) ? isInferredNeedsYou(child.element)
+				: isSessionGroupItem(child.element) && child.element.sessions.some(isInferredNeedsYou),
 			priority: isSessionItem(child.element) ? getInboxPriority(child.element)
 				: isSessionGroupItem(child.element) ? Math.min(InboxNotificationPriority.Later, ...child.element.sessions.map(session => getInboxPriority(session)))
 					: InboxNotificationPriority.Later,
@@ -1227,6 +1260,9 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 							},
 						}],
 					};
+				}
+				if (id === SessionInboxSection.ReadyForYou && input.inboxPrioritiesHint && !hasFindPattern) {
+					rendered = { ...rendered, children: [{ element: getInboxPrioritiesHint(id) }, ...(rendered.children ?? [])] };
 				}
 				children.push(rendered);
 			}

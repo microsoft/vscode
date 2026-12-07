@@ -2336,6 +2336,9 @@ export interface IAgent {
 	/** Optional refresh for providers whose model catalog can change at runtime. */
 	refreshModels?(): Promise<void>;
 
+	/** Waits for any provider-owned history registration before the host mirrors the session. */
+	prepareSessionForEnvironmentPublication?(session: URI, token: CancellationToken): Promise<void>;
+
 	/** Discovers models using only the requesting connection's credentials, without changing the shared catalog. */
 	getModelsForCredentials?(credentials: IAgentHostCredentialSource, token?: CancellationToken): Promise<readonly IAgentModelInfo[]>;
 
@@ -2781,8 +2784,11 @@ export interface IAgent {
 
 	/** Optional managed-settings snapshot for providers with an enterprise policy surface. */
 	getManagedSettingsDiagnostics?(): Promise<IAgentHostManagedSettingsSnapshot>;
-	/** Canonical device remote-control policy; absence is distinct from a failed read. */
-	getRemoteControlManagedSettings?(): Promise<Record<string, unknown> | undefined>;
+	/**
+	 * Effective device and account remote-control policy for the GitHub credential that registers a Mission Control
+	 * environment. Absence is distinct from a failed or undetermined read, which rejects.
+	 */
+	getRemoteControlManagedSettings?(gitHubToken: string): Promise<Record<string, unknown> | undefined>;
 
 	/** Return the provider-owned state file for a session, when one exists. */
 	getSessionStateFile?(session: URI, chat?: URI): Promise<URI | undefined>;

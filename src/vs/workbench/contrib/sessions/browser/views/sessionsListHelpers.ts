@@ -474,6 +474,8 @@ export function groupSessionsForList(
 	listedWorkspaces: readonly IListedSessionWorkspace[] = [],
 	nowMs?: number,
 	labelWorkspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>,
+	matchesInboxPriority: (session: ISession) => boolean = () => false,
+	isInferredNeedsYou: (session: ISession) => boolean = () => false,
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
 
@@ -513,7 +515,7 @@ export function groupSessionsForList(
 		if (grouping === SessionsGrouping.Workspace && workspaces) {
 			return groupByWorkspaces(regular, workspaces);
 		} else if (grouping === SessionsGrouping.Inbox) {
-			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder);
+			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder, matchesInboxPriority, isInferredNeedsYou);
 		} else if (grouping === SessionsGrouping.Workspace) {
 			return groupByWorkspace(regular, listedWorkspaces, labelWorkspaces);
 		} else if (grouping === SessionsGrouping.Repository) {
@@ -544,11 +546,17 @@ const INBOX_PRIORITY_HEAD_START_MS: Record<InboxNotificationPriority, number> = 
 	[InboxNotificationPriority.Next]: 2 * 60 * 60 * 1000,
 	[InboxNotificationPriority.Later]: 0,
 };
+/** Less than a notification's, so a session a decision model inferred needs the user stays below a real notification of a similar age. */
+const INBOX_INFERRED_NEEDS_YOU_HEAD_START_MS = 60 * 60 * 1000;
 
 /** The inputs that order an Inbox row: whether it waits for input, its attention priority and its created or updated time, per the sorting. */
 export interface IInboxRowOrder {
+	/** Matches one of the user's `inbox.md` priorities, which outranks every other attention. */
+	readonly matchesPriority: boolean;
 	readonly needsInput: boolean;
 	readonly priority: InboxNotificationPriority;
+	/** A decision model inferred that a session that would otherwise wait for later needs the user: a tier of its own, below notifications. */
+	readonly inferredNeedsYou: boolean;
 	readonly time: number;
 }
 
@@ -558,22 +566,34 @@ export interface IInboxRowOrder {
  * Shared by session rows and comparison groups so they cannot disagree.
  */
 export function compareInboxRows(a: IInboxRowOrder, b: IInboxRowOrder, sorting: SessionsSorting, priorityOrder: InboxPriorityOrder): number {
+	const matched = Number(b.matchesPriority) - Number(a.matchesPriority);
+	if (matched) {
+		return matched;
+	}
 	if (sorting === SessionsSorting.Updated && priorityOrder === InboxPriorityOrder.HeadStart) {
 		return Number(b.needsInput) - Number(a.needsInput)
-			|| (b.time + INBOX_PRIORITY_HEAD_START_MS[b.priority]) - (a.time + INBOX_PRIORITY_HEAD_START_MS[a.priority]);
+			|| (b.time + inboxHeadStart(b)) - (a.time + inboxHeadStart(a));
 	}
-	return a.priority - b.priority || b.time - a.time;
+	return a.priority - b.priority || Number(isInferredLater(b)) - Number(isInferredLater(a)) || b.time - a.time;
+}
+
+function isInferredLater(row: IInboxRowOrder): boolean {
+	return row.inferredNeedsYou && row.priority === InboxNotificationPriority.Later;
+}
+
+function inboxHeadStart(row: IInboxRowOrder): number {
+	return isInferredLater(row) ? INBOX_INFERRED_NEEDS_YOU_HEAD_START_MS : INBOX_PRIORITY_HEAD_START_MS[row.priority];
 }
 
 /** Buckets sessions into the Inbox sections the list renders, classifying each session once. */
-function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, getInboxSection: (session: ISession) => SessionInboxSection, getInboxPriority: (session: ISession) => InboxNotificationPriority, priorityOrder: InboxPriorityOrder): ISessionSection[] {
+function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, getInboxSection: (session: ISession) => SessionInboxSection, getInboxPriority: (session: ISession) => InboxNotificationPriority, priorityOrder: InboxPriorityOrder, matchesInboxPriority: (session: ISession) => boolean, isInferredNeedsYou: (session: ISession) => boolean): ISessionSection[] {
 	const buckets = new Map<SessionInboxSection, ISession[]>(sessionInboxSections.map(id => [id, []]));
 	const rows = new Map<ISession, IInboxRowOrder>();
 	for (const session of sessions) {
 		const bucket = buckets.get(getInboxSection(session));
 		if (bucket) {
 			bucket.push(session);
-			rows.set(session, { needsInput: session.status.get() === SessionStatus.NeedsInput, priority: getInboxPriority(session), time: defaultSortKey(session, sorting) });
+			rows.set(session, { matchesPriority: matchesInboxPriority(session), needsInput: session.status.get() === SessionStatus.NeedsInput, priority: getInboxPriority(session), inferredNeedsYou: isInferredNeedsYou(session), time: defaultSortKey(session, sorting) });
 		}
 	}
 	return sessionInboxSections.map(id => ({
@@ -587,6 +607,8 @@ function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, get
 export interface IInboxPlacement {
 	readonly section: SessionInboxSection;
 	readonly priority: InboxNotificationPriority;
+	readonly matchesPriority: boolean;
+	readonly inferredNeedsYou: boolean;
 	readonly updatedAt: number;
 }
 
@@ -596,7 +618,7 @@ export function inboxPlacementsEqual(a: ReadonlyMap<string, IInboxPlacement>, b:
 	}
 	for (const [id, placement] of a) {
 		const other = b.get(id);
-		if (!other || other.section !== placement.section || other.priority !== placement.priority || other.updatedAt !== placement.updatedAt) {
+		if (!other || other.section !== placement.section || other.priority !== placement.priority || other.matchesPriority !== placement.matchesPriority || other.inferredNeedsYou !== placement.inferredNeedsYou || other.updatedAt !== placement.updatedAt) {
 			return false;
 		}
 	}

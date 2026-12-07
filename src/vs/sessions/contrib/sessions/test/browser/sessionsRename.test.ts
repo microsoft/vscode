@@ -811,12 +811,13 @@ suite('Sessions rename', () => {
 				createdInline: harness.createdGroups,
 				pinChanges: harness.pinChanges,
 			}, {
+				// The list says it created the groups, for telemetry
 				commands: [
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [session.sessionId], parentId: undefined }] },
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [session.sessionId], parentId: undefined, source: 'sessionsList' }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id, source: 'sessionsList' }] },
 					{ commandId: NEW_SESSION_WORKSPACE_COMMAND_ID, args: [] },
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: undefined }] },
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: undefined, source: 'sessionsList' }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id, source: 'sessionsList' }] },
 				],
 				emptySpace: ['New Session', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
 				inboxEmptySpace: ['New Session', 'New Session in Folder...', '---', 'New Workspace...'],

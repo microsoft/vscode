@@ -29,9 +29,12 @@ import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { autoAuthenticateMcpServer, authenticateAgentProtectedResourcesWithToken, authenticateProtectedResources, authenticateProtectedResourcesWithToken, AgentHostAuthenticationRecovery, AgentHostAuthTokenCache, resolveAuthenticationInteractively, revokeAuthenticationForRemovedSessions } from '../agentSessions/agentHost/agentHostAuth.js';
 import { AgentHostLanguageModelProvider, agentHostProviderSupportsAutoModel } from '../agentSessions/agentHost/agentHostLanguageModelProvider.js';
+import { IAgentHostModelRouterStatusService } from '../agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { AgentHostSessionHandler } from '../agentSessions/agentHost/agentHostSessionHandler.js';
 import { AgentHostDownloadProgress } from '../agentSessions/agentHost/agentHostDownloadProgress.js';
+import { AgentHostModelCatalogErrorNotification } from '../agentSessions/agentHost/agentHostModelCatalogErrorNotification.js';
 import { IAgentHostActiveClientService } from '../agentSessions/agentHost/agentHostActiveClientService.js';
+import { IAgentHostClientCustomizationsService } from '../agentSessions/agentHost/agentHostClientCustomizationsService.js';
 import { IAgentHostSessionWorkingDirectoryResolver, RequestedWorkingDirectory } from '../agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { AgentCustomizationItemProvider } from '../agentSessions/agentHost/agentCustomizationItemProvider.js';
 import { AgentHostCustomizationMarketplaceInstallProvider } from '../agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
@@ -40,7 +43,7 @@ import { AgentHostSessionListController } from '../agentSessions/agentHost/agent
 import { AgentHostSessionListStore } from '../agentSessions/agentHost/agentHostSessionListStore.js';
 import { MovedChatEditorRetargeter } from '../agentSessions/agentHost/agentHostChatMoveEditors.js';
 import { Target } from '../../common/promptSyntax/promptTypes.js';
-import { readAgentModelCatalogStatus } from '../../../../../platform/agentHost/common/agentModelCatalogStatus.js';
+import { readAgentModelCatalogError, readAgentModelCatalogStatus } from '../../../../../platform/agentHost/common/agentModelCatalogStatus.js';
 import { ChatSessionsExtensions, IAsyncChatSessionActivationRegistry, IChatSessionsService } from '../../common/chatSessionsService.js';
 import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
 import { ILanguageModelsService } from '../../common/languageModels.js';
@@ -182,12 +185,14 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		@IAgentHostTerminalService private readonly _agentHostTerminalService: IAgentHostTerminalService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@IAgentHostActiveClientService private readonly _activeClientService: IAgentHostActiveClientService,
+		@IAgentHostClientCustomizationsService private readonly _clientCustomizations: IAgentHostClientCustomizationsService,
 		@IRemoteAgentHostConnectionCustomizationService private readonly _connectionCustomizations: IRemoteAgentHostConnectionCustomizationService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 		@IAgentHostAdvertisedAuthenticationResolver private readonly _initialAuthentication: IAgentHostAdvertisedAuthenticationResolver,
 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@IEditorService editorService: IEditorService,
+		@IAgentHostModelRouterStatusService private readonly _modelRouterStatusService: IAgentHostModelRouterStatusService,
 	) {
 		super();
 		this._enableSmokeTestDriver = !!environmentService.enableSmokeTestDriver;
@@ -500,6 +505,8 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 
 		const modelCatalogueStatus = observableFromEvent(this, connection.rootState.onDidChange, () =>
 			readAgentModelCatalogStatus(connection.rootState.value, agent.provider));
+		agentStore.add(this._instantiationService.createInstance(AgentHostModelCatalogErrorNotification, sessionType, observableFromEvent(this, connection.rootState.onDidChange, () =>
+			readAgentModelCatalogError(connection.rootState.value, agent.provider))));
 
 		agentStore.add(autorun(reader => {
 			const initialized = connection.initializeResult.read(reader);
@@ -514,7 +521,6 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 						connectionAuthority: sanitized,
 						onDidChange: Event.map(connection.rootState.onDidChange, () => undefined),
 					},
-					undefined,
 				))
 				: undefined;
 			const pluginManagement = hasPlugins ? management : undefined;
@@ -533,6 +539,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			// Only the Copilot runtime runs the hooks declared in custom agent files.
 			itemProvider.setListsCustomAgentHooks(agent.provider === 'copilotcli');
 			itemProvider.setDraftCustomizations(ambientScope.customizations);
+			itemProvider.setClientPluginEnablement(pluginUri => this._clientCustomizations.getPluginEnablement(pluginUri));
 
 			const harnessDescriptor = createRemoteAgentHarnessDescriptor(
 				sessionType,
@@ -591,7 +598,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		const vendorDescriptor = { vendor, displayName, configuration: undefined, managementCommand: undefined, when: undefined };
 		this._languageModelsService.deltaLanguageModelChatProviderDescriptors([vendorDescriptor], []);
 		agentStore.add(toDisposable(() => this._languageModelsService.deltaLanguageModelChatProviderDescriptors([], [vendorDescriptor])));
-		const modelProvider = agentStore.add(new AgentHostLanguageModelProvider(sessionType, vendor, this._languageModelsService, uri => connection.resourceUris.fromAgentHost(uri)));
+		const modelProvider = agentStore.add(new AgentHostLanguageModelProvider(sessionType, vendor, this._languageModelsService, uri => connection.resourceUris.fromAgentHost(uri), this._modelRouterStatusService));
 		connState.modelProviders.set(agent.provider, modelProvider);
 		agentStore.add(toDisposable(() => connState.modelProviders.delete(agent.provider)));
 		agentStore.add(this._languageModelsService.registerLanguageModelProvider(vendor, modelProvider));

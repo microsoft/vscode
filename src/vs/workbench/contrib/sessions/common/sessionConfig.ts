@@ -63,6 +63,15 @@ export const SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING = 'sessions.list.inboxAuto
 
 export const SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING = 'sessions.list.inboxHighPriority.enabled';
 
+/** Whether a decision model marks finished sessions whose last message likely needs the user, and raises them in Inbox. */
+export const SESSIONS_LIST_NEEDS_YOU_SETTING = 'sessions.list.needsYou.enabled';
+
+/** Whether a decision model raises finished Inbox sessions that match a priority in `~/.copilot/inbox.md`. */
+export const SESSIONS_LIST_INBOX_PRIORITIES_SETTING = 'sessions.list.inboxPriorities.enabled';
+
+/** Whether Inbox invites the user to write their priorities while `~/.copilot/inbox.md` lists none. */
+export const SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING = 'sessions.list.inboxPrioritiesHint.enabled';
+
 /** How attention priority combines with recency when Inbox rows are sorted by update time. */
 export const SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING = 'sessions.list.inboxPriorityOrder';
 

@@ -2266,6 +2266,7 @@ export class TestChatWidgetService implements IChatWidgetService {
 	onDidChangeFocusedSession = Event.None;
 
 	async reveal(widget: IChatWidget, preserveFocus?: boolean): Promise<boolean> { return false; }
+	revealRequest(): void { }
 	async revealWidget(preserveFocus?: boolean): Promise<IChatWidget | undefined> { return undefined; }
 	registerWidgetRevealer(revealer: IChatWidgetRevealer): IDisposable { return Disposable.None; }
 	async revealChatView(preserveFocus?: boolean): Promise<IChatWidget | undefined> { return undefined; }

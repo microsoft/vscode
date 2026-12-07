@@ -108,7 +108,8 @@ import { IWorkbenchAssignmentService } from '../../../../../services/assignment/
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { isVirtualResource } from '../../../../../../platform/workspace/common/virtualWorkspace.js';
-import { isSavedWorkspace, IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { isSessionWorkspaceFileTrustRequired } from '../../../../../services/sessions/common/sessionWorkspaces.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { ITerminalChatService, type IChatTerminalOutputSource, type ITerminalInstance } from '../../../../terminal/browser/terminal.js';
@@ -191,7 +192,7 @@ import { ICopilotHomeService } from '../../../../../services/environment/common/
 import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
-import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecisionChat, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
+import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecision, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
@@ -4402,7 +4403,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		});
 		const responseParts$ = derived(reader => turn$.read(reader)?.responseParts ?? []);
 		const usage$ = derived(reader => turn$.read(reader)?.usage);
-		const modelRouterDecisionChat$ = derived(reader => readModelRouterDecisionChat(responseParts$.read(reader)));
+		const modelRouterDecision$ = derivedOpts({ equalsFn: equals }, reader => readModelRouterDecision(responseParts$.read(reader)));
 		const routerPickSettled$ = derived(reader => isModelRouterPickSettled(mergedState$.read(reader)?.turns ?? [], opts.turnId, modelRouterNameFromModelId(turn$.read(reader)?.message.model?.id)));
 		const previousRouted$ = derivedOpts({ equalsFn: equals }, reader => previousModelRouted(mergedState$.read(reader)?.turns ?? [], opts.turnId));
 		store.add(autorun(reader => {
@@ -4564,7 +4565,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const turn = turn$.read(reader);
 				const selectedModelId = turn?.message?.model?.id;
 				const resolution = this._createTurnModelLookup(opts.sessionResource, selectedModelId, this._hideAutoExplainability.read(reader))
-					.toAutoModeResolution?.(usage$.read(reader), lastAutoModeResolution !== undefined && !lastAutoModeResolution.resolved, previousRouted$.read(reader), modelRouterDecisionChat$.read(reader));
+					.toAutoModeResolution?.(usage$.read(reader), lastAutoModeResolution !== undefined && !lastAutoModeResolution.resolved, previousRouted$.read(reader), modelRouterDecision$.read(reader));
 				// An unresolved row is skipped for a slash command, and for a model router that already picked for this chat.
 				const skipUnresolved = !resolution?.resolved && (turn?.message.text.startsWith('/') || routerPickSettled$.read(reader));
 				if (!resolution || skipUnresolved || equals(lastAutoModeResolution, resolution)) {
@@ -7750,9 +7751,21 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				})).sort((a, b) => Range.compareRangesUsingStarts(a.range, b.range) || a.id.localeCompare(b.id)),
 			};
 		};
+		// The model that a draft with a model that was not chosen keeps: the one the channel holds, or the one a chat
+		// with history is meant to run on, when the input shows another in its place until that model is offered again.
+		const keptModel = (state: IChatModelInputState | undefined): ModelSelection | undefined => {
+			if (draftState.remoteModel) {
+				return draftState.remoteModel;
+			}
+			const intended = inputModel.intendedModel;
+			return intended && intended.modelId !== state?.selectedModel?.identifier && chatModel.getRequests().length
+				? this._createModelSelection(intended.modelId, intended.configuration)
+				: undefined;
+		};
 		let initialDraft = hasLocalDraft ? this._inputStateToDraft(sessionResource, initialInputState) : undefined;
-		if (initialDraft && draftState.remoteModel && !isInConversationModelChoice(initialInputState?.selectedModelReason)) {
-			initialDraft = { ...initialDraft, model: draftState.remoteModel };
+		const initialModel = initialDraft && !isInConversationModelChoice(initialInputState?.selectedModelReason) ? keptModel(initialInputState) : undefined;
+		if (initialDraft && initialModel) {
+			initialDraft = { ...initialDraft, model: initialModel };
 		}
 		let syncedInputState = !hasLocalDraft || equals(draftState.synced, initialDraft)
 			? inputModel.state.get()
@@ -7770,9 +7783,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			let draft = this._inputStateToDraft(sessionResource, state);
 			syncedInputState = state;
 			const chosen = isInConversationModelChoice(state?.selectedModelReason);
-			// Don't overwrite the channel's model with one we only fell back to.
-			if (draft && draftState.remoteModel && !chosen) {
-				draft = { ...draft, model: draftState.remoteModel };
+			// Don't overwrite the channel's model, or the one the chat is meant to run on, with one we only fell back to.
+			const model = draft && !chosen ? keptModel(state) : undefined;
+			if (draft && model) {
+				draft = { ...draft, model };
 			}
 			if (!draftState.shouldPublish(draft, chosen)) {
 				return;
@@ -7857,6 +7871,16 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (state.selectedModel) {
 			partialState.selectedModel = state.selectedModel;
 			partialState.modelConfiguration = state.modelConfiguration;
+		} else {
+			// The draft names a model that is not offered for now. When it is the model the chat is meant to run on, and the
+			// input shows another in its place, the input is told so, and keeps waiting for it: told nothing, it takes the
+			// model it shows meanwhile for the draft's. An input that still holds the chat's model keeps it, and its settings.
+			const intended = inputModel.intendedModel;
+			if (intended?.model && intended.modelId === this._toLanguageModelId(sessionResource, draft.model?.id) && inputModel.state.get()?.selectedModel?.identifier !== intended.modelId) {
+				partialState.selectedModel = intended.model;
+				partialState.modelConfiguration = draft.model?.config ?? intended.configuration;
+				partialState.modelConfigurationIsTransient = intended.configurationIsTransient;
+			}
 		}
 		inputModel.setState(partialState);
 	}
@@ -8033,6 +8057,16 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (targetSessionType && languageModelIdentifier.startsWith(targetSessionType + ':')) {
 			return languageModelIdentifier.substring(targetSessionType.length + 1);
 		}
+		// Such a chat keeps naming its model while that model is not offered, as a model router yet to be registered again.
+		const { sessionType, provider } = this._config;
+		if (sessionType.endsWith(provider)) {
+			for (const agent of this._getRootState()?.agents ?? []) {
+				const prefix = `${sessionType.slice(0, sessionType.length - provider.length)}${agent.provider}:`;
+				if (languageModelIdentifier.startsWith(prefix)) {
+					return languageModelIdentifier.substring(prefix.length);
+				}
+			}
+		}
 		if (languageModelIdentifier.includes('/')) {
 			// Another pool's model, e.g. regular chat's: run it only as this host publishes that same model.
 			const metadata = this._languageModelsService.lookupLanguageModel(languageModelIdentifier);
@@ -8202,7 +8236,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const modelName = knownModel ? displayName(knownModel) : rawBilledId && isCopilotFusionTier(rawBilledId) ? fusionModelName(rawBilledId) : rawBilledId;
 				return modelId && modelName ? { modelId, modelName, ...(runtimeModelConfiguration ? { runtimeModelConfiguration } : {}) } : undefined;
 			},
-			toAutoModeResolution: (usage, settlesPendingRow, previousRouted, decisionChat) => {
+			toAutoModeResolution: (usage, settlesPendingRow, previousRouted, decision) => {
 				const routed = readUsageInfoMeta(usage).modelRouted;
 				if (routed) {
 					// A chat keeps its route when the route moves to another model, such as a family's newer version or a fallback.
@@ -8211,7 +8245,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					// A turn with no effort ran on its model's default.
 					const effortChangedFrom = kept && previousRouted && previousRouted.effort !== routed.effort ? { effort: previousRouted.effort } : undefined;
 					// A turn that stayed on its model and effort has nothing new to report, but a row already showing "picking a model" still has to settle, and a decision still has its chat to open.
-					if (kept && !effortChangedFrom && !settlesPendingRow && !decisionChat) {
+					if (kept && !effortChangedFrom && !settlesPendingRow && !decision) {
 						return undefined;
 					}
 					const routedModel = lookupRawModel(routed.chosenModel);
@@ -8228,7 +8262,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						defaulted: routed.defaulted,
 						kept: kept || undefined,
 						...(effortChangedFrom ? { effortChangedFrom } : {}),
-						...(decisionChat ? { decisionChat } : {}),
+						...(decision ? { decisionChat: decision.chat, decisionRequestId: decision.turnId } : {}),
 					};
 				}
 				if (isModelRouterModelId(fallbackRawModelId)) {
@@ -8425,7 +8459,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return this._withSavedWorkspaceFile(this._resolveRequestedWorkingDirectories(sessionResource) ?? [], this._resolveSessionCreation(sessionResource)?.metadata);
 	}
 
-	/** The folders and, as an editor window trusts a workspace, the saved workspace file the session is created in. */
+	/** The folders and, as an editor window trusts a workspace, the saved workspace file the session is created in, unless the Agents window owns it. */
 	private _withSavedWorkspaceFile(folders: readonly URI[] | undefined, meta: Record<string, unknown> | undefined): { readonly folders: readonly URI[]; readonly workspaceFile?: URI } | undefined {
 		if (!folders) {
 			return undefined;
@@ -8433,7 +8467,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const recorded = readSessionMultiRootMetadata(meta)?.workspaceFile;
 		// Recorded in the host's URI space, as the folders are
 		const workspaceFile = recorded ? this._config.connection.resourceUris.fromAgentHost(URI.parse(recorded)) : undefined;
-		return { folders, workspaceFile: workspaceFile && isSavedWorkspace(workspaceFile, this._environmentService) ? workspaceFile : undefined };
+		return { folders, workspaceFile: workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, this._environmentService) ? workspaceFile : undefined };
 	}
 
 	/**

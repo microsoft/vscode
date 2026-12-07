@@ -43,7 +43,7 @@ import { onboardingScenarioRegistry } from '../../../../../workbench/contrib/onb
 import { OnboardingOutcome } from '../../../../../workbench/contrib/onboarding/common/onboardingScenario.js';
 import { IOnboardingScenarioService } from '../../../../../workbench/contrib/onboarding/common/onboardingScenarioService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
-import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { NullWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/test/common/nullAssignmentService.js';
 import { DialogService } from '../../../../../workbench/services/dialogs/common/dialogService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
@@ -576,6 +576,7 @@ interface IHandleWorkspaceSelectionHarness {
 	readonly _environment: IObservable<ISessionCreationEnvironment | undefined>;
 	readonly _workspaceOptOutEnabled: IObservable<boolean>;
 	readonly _newChatInput: Pick<SharedChatInputComposer, 'focus'>;
+	readonly _store: Pick<DisposableStore, 'isDisposed'>;
 	_isCurrentWorkspaceSelection(folderUri: URI | undefined): boolean;
 	_onWorkspaceSelected(folderUri: URI | undefined): Promise<void>;
 }
@@ -1482,6 +1483,7 @@ suite('NewChatWidget', () => {
 				_isCurrentWorkspaceSelection: () => false,
 				_onWorkspaceSelected: async () => { },
 				_newChatInput: { focus: () => { } },
+				_store: { isDisposed: false },
 			});
 			const initialEnvironment = environment.get()?.id;
 
@@ -1512,6 +1514,7 @@ suite('NewChatWidget', () => {
 				_isCurrentWorkspaceSelection: () => false,
 				_onWorkspaceSelected: async () => { },
 				_newChatInput: { focus: () => { } },
+				_store: { isDisposed: false },
 			});
 
 			await handleWorkspaceSelection.call(widget, folder);
@@ -4334,6 +4337,7 @@ suite('NewChatWidget', () => {
 		let added: URI[] = [URI.file('/lib'), URI.file('/docs')];
 		let attachments: IChatRequestVariableEntry[] = [{ kind: 'file', id: 'file:/readme', name: 'readme', value: URI.file('/readme') }];
 		const harness = {
+			_store: { isDisposed: false },
 			_syncingSessionFolderPills: false,
 			_sendingSessionFolders: false,
 			uriIdentityService: { extUri },
@@ -4368,9 +4372,44 @@ suite('NewChatWidget', () => {
 		});
 	});
 
-	test('removing the last folder pill, as the input removes it before saying which, never shows it again', async () => {
+	test('a send that ends after the widget is disposed leaves its disposed input alone, but still leaves the added folders out of the next session', () => {
+		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
+		const didSendSessionFolders = Reflect.get(NewChatWidget.prototype, '_didSendSessionFolders') as (this: object, accepted: boolean) => void;
+		let resets = 0;
+		const harness = {
+			_store: { isDisposed: true },
+			_syncingSessionFolderPills: false,
+			_sendingSessionFolders: true,
+			uriIdentityService: { extUri },
+			_workspacePicker: {
+				addedSessionFolderUris: [URI.file('/lib')],
+				resetSessionFolders: () => { resets++; },
+			},
+			_newChatInput: {
+				// As the disposed composer, whose chat widget no longer has an input
+				get attachments(): IChatRequestVariableEntry[] { throw new TypeError(`Cannot read properties of undefined (reading 'attachmentModel')`); },
+			},
+			_syncSessionFolderPills: () => syncSessionFolderPills.call(harness),
+		};
+		didSendSessionFolders.call(harness, false);
+		const afterRejected = resets;
+		didSendSessionFolders.call(harness, true);
+		assert.deepStrictEqual({ afterRejected, afterAccepted: resets }, { afterRejected: 0, afterAccepted: 1 });
+	});
+
+	test('removing the last folder pill, as the input removes it before saying which, never shows it again, and logs the removal', async () => {
 		const registerSessionFolders = Reflect.get(NewChatWidget.prototype, '_registerSessionFolders') as (this: object) => void;
 		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
+		const logSessionFoldersChanged = Reflect.get(NewChatWidget.prototype, '_logSessionFoldersChanged') as (this: object, action: string, outcome: string) => void;
+		const folderChanges: unknown[] = [];
+		const telemetryService = new class extends NullTelemetryServiceShape {
+			override publicLog2(eventName?: string, data?: unknown): void {
+				if (eventName === 'agents/sessionFoldersChanged') {
+					folderChanges.push(data);
+				}
+			}
+		}();
+		const project = URI.file('/project');
 		const lib = URI.file('/lib');
 		let added: URI[] = [lib];
 		let attachments: IChatRequestVariableEntry[] = [];
@@ -4384,9 +4423,14 @@ suite('NewChatWidget', () => {
 			_sendingSessionFolders: false,
 			uriIdentityService: { extUri },
 			chatContextPickService: { registerChatContextItem: () => Disposable.None },
+			telemetryService,
 			_workspacePicker: {
 				onDidChangeSelection: selectionChanged.event,
 				get addedSessionFolderUris() { return added; },
+				get sessionFolderUris() { return added.length ? [project, ...added] : undefined; },
+				selectedSessionWorkspace: undefined,
+				selectedFolderUri: project,
+				isNoWorkspaceSelected: () => false,
 				removeSessionFolder: (folder: URI) => { added = added.filter(candidate => !extUri.isEqual(candidate, folder)); selectionChanged.fire(); },
 			},
 			_newChatInput: {
@@ -4397,6 +4441,7 @@ suite('NewChatWidget', () => {
 				addAttachments: (...entries: IChatRequestVariableEntry[]) => { adds.push(...entries.map(entry => entry.name)); attachments = [...attachments, ...entries]; attachmentsChanged.fire(); },
 			},
 			_syncSessionFolderPills: () => syncSessionFolderPills.call(harness),
+			_logSessionFoldersChanged: (action: string, outcome: string) => logSessionFoldersChanged.call(harness, action, outcome),
 		};
 		registerSessionFolders.call(harness);
 		await timeout(0);
@@ -4408,7 +4453,11 @@ suite('NewChatWidget', () => {
 		const rightAfterRemoval = attachments.length;
 		attachmentsRemoved.fire([pill]);
 		await timeout(0);
-		assert.deepStrictEqual({ rightAfterRemoval, adds, pills: attachments.length, added }, { rightAfterRemoval: 0, adds: [], pills: 0, added: [] });
+		assert.deepStrictEqual({ rightAfterRemoval, adds, pills: attachments.length, added, folderChanges }, {
+			rightAfterRemoval: 0, adds: [], pills: 0, added: [],
+			// The session works in its folder alone again
+			folderChanges: [{ surface: 'composer', action: 'remove', outcome: 'removed', folderCountAfter: 1 }],
+		});
 	});
 
 	test('records the workspace configuration requested for a draft only for a draft created for it, so a failed creation is retried', async () => {
@@ -6120,6 +6169,7 @@ suite('NewChatWidget', () => {
 				_environment: constObservable(undefined),
 				_workspaceOptOutEnabled: constObservable(workspaceOptOutEnabled),
 				_newChatInput: { focus: () => input.focus() },
+				_store: { isDisposed: false },
 				_isCurrentWorkspaceSelection: () => current,
 				_onWorkspaceSelected: async () => {
 					selections++;
@@ -8320,32 +8370,36 @@ suite('NewChatWidget', () => {
 					const trustRequests: DeferredPromise<boolean>[] = [];
 					// The input its host keeps for it across its views.
 					const input = new ComposerInputSnapshot({ input: { inputText: 'keep me', attachments: [] } });
-					const composerOf = () => withWidgetMethods(Object.assign(hostedComposer(agents, target, requested), {
-						_workspaceOptOutEnabled: constObservable(false),
-						_preferredDevContainerFolderUri: undefined,
-						_pendingWorkspaceCreation: undefined,
-						_createdSessionId: undefined,
-						_store: { isDisposed: false },
-						uriIdentityService: { extUri },
-						_isCurrentWorkspaceSelection: () => false,
-						_newChatInput: { sessionTypePicker: { getPreferredSessionType: () => undefined, getUserPickedSessionType: () => undefined }, onDidSelectModel: agents.modelSelections.event, preparePromptOptionsRefresh: () => false, showPromptOptions: () => { }, focus: () => { } },
-						_workspacePicker: { selectedResolved: undefined, selectedFolderUri: a, selections: [] as string[], setSelectedWorkspace(folderUri: URI, options: { readonly persist?: boolean }) { this.selections.push(`${folderUri.path}${options.persist === false ? '' : ' persisted'}`); }, removeFromRecents: () => { }, ...workspaceIdentity(agents.providers) },
-						sessionsService: {
-							// As `SessionsService.openNewSession`: a cancelled open creates nothing, also once trusted.
-							openNewSession: async (options: IOpenNewSessionOptions, token: CancellationToken) => {
-								const folderUri = options.folderUri!;
-								if (!trusted.has(folderUri.path)) {
-									const request = new DeferredPromise<boolean>();
-									trustRequests.push(request);
-									if (!await request.p) {
-										return token.isCancellationRequested ? { session: undefined, trustDeclined: false } : { session: undefined, trustDeclined: true };
+					const composerOf = () => {
+						const composer = withWidgetMethods(Object.assign(hostedComposer(agents, target, requested), {
+							_workspaceOptOutEnabled: constObservable(false),
+							_preferredDevContainerFolderUri: undefined,
+							_pendingWorkspaceCreation: undefined,
+							_createdSessionId: undefined,
+							_store: { isDisposed: false },
+							uriIdentityService: { extUri },
+							_isCurrentWorkspaceSelection: () => false,
+							// As a disposed composer's input, which no longer has a chat input to focus
+							_newChatInput: { sessionTypePicker: { getPreferredSessionType: () => undefined, getUserPickedSessionType: () => undefined }, onDidSelectModel: agents.modelSelections.event, preparePromptOptionsRefresh: () => false, showPromptOptions: () => { }, focus: () => { if (composer._store.isDisposed) { throw new TypeError('Cannot read properties of undefined (reading \'focus\')'); } } },
+							_workspacePicker: { selectedResolved: undefined, selectedFolderUri: a, selections: [] as string[], setSelectedWorkspace(folderUri: URI, options: { readonly persist?: boolean }) { this.selections.push(`${folderUri.path}${options.persist === false ? '' : ' persisted'}`); }, removeFromRecents: () => { }, ...workspaceIdentity(agents.providers) },
+							sessionsService: {
+								// As `SessionsService.openNewSession`: a cancelled open creates nothing, also once trusted.
+								openNewSession: async (options: IOpenNewSessionOptions, token: CancellationToken) => {
+									const folderUri = options.folderUri!;
+									if (!trusted.has(folderUri.path)) {
+										const request = new DeferredPromise<boolean>();
+										trustRequests.push(request);
+										if (!await request.p) {
+											return token.isCancellationRequested ? { session: undefined, trustDeclined: false } : { session: undefined, trustDeclined: true };
+										}
+										trusted.add(folderUri.path);
 									}
-									trusted.add(folderUri.path);
-								}
-								return token.isCancellationRequested ? { session: undefined, trustDeclined: false } : { session: options.draftSlot!.createNewSession(folderUri, options), trustDeclined: false };
+									return token.isCancellationRequested ? { session: undefined, trustDeclined: false } : { session: options.draftSlot!.createNewSession(folderUri, options), trustDeclined: false };
+								},
 							},
-						},
-					}), ['_handleWorkspaceSelection', '_onWorkspaceSelected', '_createNewSession', '_createSessionNow', '_applyPreferredDevContainer', '_seedWorkspaceDraft', '_reopenRequestedWorkspace']);
+						}), ['_handleWorkspaceSelection', '_onWorkspaceSelected', '_createNewSession', '_createSessionNow', '_applyPreferredDevContainer', '_seedWorkspaceDraft', '_reopenRequestedWorkspace']);
+						return composer;
+					};
 
 					const first = composerOf();
 					Object.assign(first._draftHost, { input });
@@ -8355,6 +8409,7 @@ suite('NewChatWidget', () => {
 					await timeout(0);
 					first._newSessionCreation.clear();
 					first._pendingPreferredUpgrade.clear();
+					first._store.isDisposed = true;
 					trustRequests[0].complete(granted);
 					await picking;
 					const kept = agents.slot.newSession.get()?.workspace.get()?.folders[0]?.root.path;

@@ -196,6 +196,7 @@ import { MenuId, MenuRegistry, isIMenuItem, type IMenuItem } from '../../../../.
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { CHAT_SETUP_ACTION_ID } from '../../../browser/actions/chatActions.js';
 import { IAgentHostActiveClientService } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
+import { IAgentHostClientCustomizationsService } from '../../../browser/agentSessions/agentHost/agentHostClientCustomizationsService.js';
 import { toAgentHostClientCustomization } from '../../../common/agentHostSessionCustomizations.js';
 import { IAgentHostProtectedResourcesService } from '../../../browser/agentSessions/agentHost/agentHostProtectedResourcesService.js';
 import { IAgentHostMcpAppToolsService } from '../../../browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
@@ -1391,6 +1392,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		acquireSessionTools: () => ({ object: constObservable([]), dispose() { } }),
 	};
 	instantiationService.stub(IAgentHostActiveClientService, activeClientService);
+	instantiationService.stub(IAgentHostClientCustomizationsService, { getPluginEnablement: () => undefined });
 	instantiationService.stub(IAgentHostMcpAppToolsService, {
 		_serviceBrand: undefined,
 		acquire: () => { throw new Error('Unexpected app acquisition'); },
@@ -5939,6 +5941,69 @@ suite('AgentHostChatContribution', () => {
 
 			assert.deepStrictEqual(agentHostService.dispatchedActions, []);
 		}));
+
+		test('a draft keeps the model a chat with history is meant to run on while the input shows another in its place', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			// The chat is its session's own, or one backed by another agent of the host, whose models have that agent's vendor.
+			const run = async (provider: 'copilot' | 'claude') => {
+				const vendor = `agent-host-${provider}`;
+				const fallbackModel = upcastPartial<ILanguageModelChatMetadata>({ id: 'fallback', name: 'Fallback', targetChatSessionType: vendor });
+				const { sessionHandler, agentHostService, chatService } = createContribution(disposables, { languageModels: new Map([[`${vendor}:fallback`, fallbackModel]]) });
+				agentHostService.setRootState({ agents: ['copilot', 'claude'].map(provider => ({ provider, displayName: provider, description: '', models: [] })), activeSessions: 0 });
+				const backendSession = AgentSession.uri('copilot', 'stand-in-draft');
+				const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/stand-in-draft' });
+				seedDraftSession(agentHostService, backendSession, 'Stand-in Draft');
+				const sessionState = agentHostService.sessionStates.get(backendSession.toString())!;
+				const defaultChat = buildDefaultChatUri(backendSession.toString());
+				agentHostService.sessionStates.set(backendSession.toString(), { ...sessionState, defaultChat, chats: [{ resource: defaultChat, title: sessionState.title, status: sessionState.status, modifiedAt: new Date().toISOString(), origin: { kind: ChatOriginKind.User }, provider }] });
+				const { inputModel, inputState } = createDraftInputModel({ attachments: [], mode: { id: 'agent', kind: ChatModeKind.Agent }, selectedModel: undefined, inputText: '', selections: [], contrib: {} });
+				// The model the chat is meant to run on is not offered for now, as a model router that its window has yet to register again.
+				const router = { identifier: `${vendor}:model-router:daily`, metadata: upcastPartial<ILanguageModelChatMetadata>({ id: 'model-router:daily', name: 'Daily' }) };
+				Object.defineProperty(inputModel, 'intendedModel', { value: { modelId: router.identifier, model: router, reason: ModelSelectionReason.SessionRestore, configuration: { effort: 'low' }, configurationIsTransient: true } });
+				let turns = 1;
+				chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+					sessionResource,
+					inputModel,
+					onDidChangePendingRequests: Event.None,
+					getPendingRequests: () => [],
+					getRequests: () => new Array(turns).fill(upcastPartial<IChatRequestModel>({})),
+				}));
+				const chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+				disposables.add(toDisposable(() => chatSession.dispose()));
+				agentHostService.dispatchedActions.length = 0;
+				const standIn = { selectedModel: { identifier: `${vendor}:fallback`, metadata: fallbackModel }, selectedModelReason: ModelSelectionReason.FirstAvailable, modelConfiguration: { effort: 'high' }, modelConfigurationIsTransient: false };
+				const read = () => ({ model: inputState.get()?.selectedModel?.identifier, configuration: inputState.get()?.modelConfiguration, transient: inputState.get()?.modelConfigurationIsTransient });
+
+				inputModel.setState({ ...standIn, inputText: 'next' });
+				await timeout(500);
+				// A chat with no turn yet runs on the model its input shows.
+				turns = 0;
+				inputModel.setState({ ...standIn, inputText: 'first' });
+				await timeout(500);
+				// The host's draft, as after a reconnect, names the model the chat is meant to run on: the input is told so, not left with the one it shows.
+				fireRemoteDraft(agentHostService, backendSession, { text: 'from the host', origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } });
+				const whileStandInShows = read();
+				// An input that holds the chat's model keeps the settings it has.
+				inputModel.setState({ selectedModel: router, modelConfiguration: { effort: 'medium' }, modelConfigurationIsTransient: false });
+				fireRemoteDraft(agentHostService, backendSession, { text: 'from the host again', origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } });
+				const whileItsModelShows = read();
+				// A draft of the chat's model, which the user chose, names it as the host does while it is not offered.
+				inputModel.setState({ inputText: 'chosen', selectedModelReason: ModelSelectionReason.UserSelection });
+				await timeout(500);
+				return {
+					drafts: agentHostService.dispatchedActions.map(({ action }) => action.type === ActionType.ChatDraftChanged ? `${action.draft?.text}: ${action.draft?.model?.id} ${JSON.stringify(action.draft?.model?.config)}` : action.type),
+					whileStandInShows,
+					whileItsModelShows,
+				};
+			};
+			const expected = (vendor: string) => ({
+				drafts: ['next: model-router:daily {"effort":"low"}', 'first: fallback {"effort":"high"}', 'chosen: model-router:daily {"effort":"medium"}'],
+				// The model with its own settings, not those of the one the input shows.
+				whileStandInShows: { model: `${vendor}:model-router:daily`, configuration: { effort: 'low' }, transient: true },
+				whileItsModelShows: { model: `${vendor}:model-router:daily`, configuration: { effort: 'medium' }, transient: false },
+			});
+
+			assert.deepStrictEqual({ ownAgent: await run('copilot'), otherAgent: await run('claude') }, { ownAgent: expected('agent-host-copilot'), otherAgent: expected('agent-host-claude') });
+		}));
 	});
 
 	// ---- Session disposal -----------------------------------------------
@@ -10188,6 +10253,20 @@ suite('AgentHostChatContribution', () => {
 			});
 		}));
 
+		test('does not gate a send on the untrusted workspace file of a session that the Agents window owns', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const main = URI.file('/repo-main');
+			const other = URI.file('/repo-other');
+			const metadata = { multiRoot: { workspaceFile: URI.file('/AgentsWorkspaces/1/Project.code-workspace').toString() } };
+			const { sessionHandler, agentHostService, chatAgentService, trustController } = createContribution(disposables, { workingDirectoryResolver: { resolve: () => main, resolveCreation: () => ({ workingDirectories: [main, other], metadata }) } });
+			trustController.trustedUris.add(main.toString());
+			trustController.trustedUris.add(other.toString());
+			const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { message: 'Hi' });
+			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
+			await turnPromise;
+
+			assert.deepStrictEqual({ prompted: trustController.resourcesTrustUris.map(String), created: agentHostService.createSessionCalls.length }, { prompted: [], created: 1 });
+		}));
+
 		test('sends without prompting when all session folders are already trusted', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const trustedFolder = URI.file('/repo-trusted');
 			const { sessionHandler, agentHostService, chatAgentService, trustController, instantiationService } = createContribution(disposables, { workspaceFolders: [trustedFolder] });
@@ -11305,14 +11384,14 @@ suite('AgentHostChatContribution', () => {
 			const decisionChat = buildSubagentChatUri(session.toString(), 'decisions');
 
 			fire({ type: 'chat/usage', session, turnId, usage: { _meta: { modelRouted: { router: 'daily', chosenModel: 'gpt-5.4-mini' } } } } as ChatAction);
-			fire({ type: 'chat/toolCallStart', session, turnId, toolCallId: 'decision', toolName: 'model_router_decision', displayName: 'Model Router Decision', _meta: { toolKind: 'modelRouterDecision', subagentChatUri: decisionChat } } as ChatAction);
+			fire({ type: 'chat/toolCallStart', session, turnId, toolCallId: 'decision', toolName: 'model_router_decision', displayName: 'Model Router Decision', _meta: { toolKind: 'modelRouterDecision', subagentChatUri: decisionChat, 'vscode.subagentChatTurnId': 'decision-turn' } } as ChatAction);
 			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
 			await turnPromise;
 
-			assert.deepStrictEqual(collected.flat().flatMap((part): unknown[] => part.kind === 'autoModeResolution' ? [[autoModeRoutingTitle(part), part.decisionChat]] : part.kind === 'toolInvocation' ? [part.toolCallId] : []), [
-				['Daily Driver picking a model', undefined],
-				['daily picked GPT-5.4 mini', undefined],
-				['daily picked GPT-5.4 mini', decisionChat],
+			assert.deepStrictEqual(collected.flat().flatMap((part): unknown[] => part.kind === 'autoModeResolution' ? [[autoModeRoutingTitle(part), part.decisionChat, part.decisionRequestId]] : part.kind === 'toolInvocation' ? [part.toolCallId] : []), [
+				['Daily Driver picking a model', undefined, undefined],
+				['daily picked GPT-5.4 mini', undefined, undefined],
+				['daily picked GPT-5.4 mini', decisionChat, 'decision-turn'],
 			]);
 		}));
 

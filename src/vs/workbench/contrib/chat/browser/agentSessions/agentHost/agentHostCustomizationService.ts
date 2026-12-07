@@ -81,6 +81,8 @@ export interface IAgentHostCustomizationService {
 	resolveRuntimePluginEnablement?(sessionResource: URI, customizations: readonly Customization[]): Promise<readonly Customization[]>;
 	/** Returns this client's plugin source, never a foreign client's filesystem resource. */
 	getClientPluginUri(sessionResource: URI, plugin: Pick<PluginCustomization, 'uri' | 'clientId'>): URI | undefined;
+	/** Maps a resource that the host published, such as a host plugin or a plugin's child, to the client's URI space. */
+	getHostCustomizationUri(sessionResource: URI, uri: string): URI | undefined;
 
 	/**
 	 * Waits for {@link getCustomizations} to reflect the session's first state snapshot, or until the caller cancels or the subscription fails.
@@ -165,6 +167,9 @@ export class NullAgentHostCustomizationService implements IAgentHostCustomizatio
 		return [];
 	}
 	getClientPluginUri(_sessionResource: URI, _plugin: Pick<PluginCustomization, 'uri' | 'clientId'>): URI | undefined {
+		return undefined;
+	}
+	getHostCustomizationUri(_sessionResource: URI, _uri: string): URI | undefined {
 		return undefined;
 	}
 
@@ -339,6 +344,11 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	getClientPluginUri(sessionResource: URI, plugin: Pick<PluginCustomization, 'uri' | 'clientId'>): URI | undefined {
 		const target = this._resolveTarget(sessionResource);
 		return target && plugin.clientId !== undefined ? getAgentHostCustomizationUri(URI.parse(plugin.uri), target, plugin) : undefined;
+	}
+
+	getHostCustomizationUri(sessionResource: URI, uri: string): URI | undefined {
+		const target = this._resolveTarget(sessionResource);
+		return target ? getAgentHostCustomizationUri(URI.parse(uri), target) : undefined;
 	}
 
 	getMcpServers(sessionResource: URI): readonly IAgentHostMcpServer[] {
@@ -1158,10 +1168,18 @@ export class WorkbenchAgentHostCustomizationService extends AbstractAgentHostCus
 			this._logService.warn(`[AgentHostCustomizationService] Cannot synchronize global enablement for '${entry.server.name}' because multiple local MCP servers match.`);
 			return;
 		}
-		this._mcpService.enablementModel.setEnabled(
-			localServers[0].definition.id,
-			global.enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile,
-		);
+		// Every toggle carries the global decision, so only mirror a change, and only the global
+		// level: a profile state would also clear the local workspace decision and select a collision winner.
+		const model = this._mcpService.enablementModel;
+		const id = localServers[0].definition.id;
+		if (model.readProfileEnabled(id) === global.enabled) {
+			return;
+		}
+		if (model.setGlobalEnabled) {
+			model.setGlobalEnabled(id, global.enabled);
+		} else {
+			model.setEnabled(id, global.enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile);
+		}
 	}
 
 	protected override _resolveTarget(sessionResource: URI): IAgentHostCustomizationTarget | undefined {

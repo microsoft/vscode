@@ -10,7 +10,6 @@ import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import { Schemas } from '../../../../../../base/common/network.js';
-import { IObservable } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationInstallationReview, IAgentPluginInstallation, IAgentPluginUninstallRequest } from '../../../../../../platform/agentHost/common/agent.js';
@@ -29,9 +28,9 @@ import { ICustomizationMarketplaceInfo } from '../../../common/customizationHarn
 import { customizationSearchMatchesAny } from '../../../common/aiCustomizationSearch.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { ICustomizationInstallationConfigurationService } from './customizationInstallationConfigurationService.js';
-import { IAgentHostCustomizationManagement } from './agentHostCustomizationHarness.js';
+import { IAgentHostCustomizationInstallationsOptions, IAgentHostCustomizationManagement } from './agentHostCustomizationHarness.js';
 import { getGitHubMcpRegistryIcon } from '../../../common/githubMcpRegistryIcons.js';
-import { getCopilotCliPluginSourceId, ICopilotCliPluginContent } from '../../../common/plugins/copilotCliPluginInstallation.js';
+import { getCopilotCliPluginSourceId } from '../../../common/plugins/copilotCliPluginInstallation.js';
 
 const maxCachedReceiptSessions = 50;
 const maxCatalogAssociations = 1000;
@@ -78,11 +77,6 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		private readonly providerId: string,
 		private readonly resolveAuthentication: () => Promise<boolean>,
 		private readonly target: IAgentHostCustomizationMarketplaceTarget | undefined,
-		/**
-		 * Runtime plugins whose installed content the client discovered itself. Only a host that shares
-		 * the client's file system supplies them; they name and locate the host's plugin installations.
-		 */
-		private readonly discoveredPlugins: IObservable<readonly ICopilotCliPluginContent[]> | undefined,
 		@IAgentHostService agentHostService: IAgentHostService,
 		@IAgentHostConnectionsService private readonly agentHostConnectionsService: IAgentHostConnectionsService,
 		@IAgentHostCustomizationService private readonly agentHostCustomizationService: IAgentHostCustomizationService,
@@ -106,7 +100,6 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 			this._onDidChange.event,
 			this.agentHostCustomizationService.onDidChangeCustomizations,
 			hostChanged,
-			...(discoveredPlugins ? [Event.fromObservableLight(discoveredPlugins)] : []),
 		);
 		this.onDidChangeMarketplaces = Event.any(
 			this._onDidChangeMarketplaces.event,
@@ -360,10 +353,10 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		};
 	}
 
-	async getInstallations(sessionResource: URI, token: CancellationToken): Promise<readonly IRecordedCustomizationMarketplaceResource[]> {
+	async getInstallations(sessionResource: URI, token: CancellationToken, options?: IAgentHostCustomizationInstallationsOptions): Promise<readonly IRecordedCustomizationMarketplaceResource[]> {
 		this.throwIfCancelled(token);
-		const pluginInstallations = await this.getPluginInstallations(sessionResource, token);
-		if (!this.agentHostService.listCustomizationInstallations) {
+		const pluginInstallations = options?.plugins === false ? [] : await this.getPluginInstallations(sessionResource, token);
+		if (options?.receipts === false || !this.agentHostService.listCustomizationInstallations) {
 			return pluginInstallations;
 		}
 		let backendSession: URI;
@@ -863,36 +856,22 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		const result: IRecordedCustomizationMarketplaceResource[] = [];
 		for (const installation of installations) {
 			const installationId = getPluginInstallationId(installation);
-			const plugin = this.findDiscoveredPlugin(installation);
 			const resource = this.catalogAssociations.get(installationId);
-			const uri = plugin?.uri ?? (this.target ? installation.resource : undefined);
 			const uninstallUnavailableMessage = (!installation.marketplace && !installation.directSourceId || matchCounts.get(installationId) !== 1)
 				? localize('agentHost.customizationInstall.pluginRemovalIdentityUnavailable', "Uninstall is unavailable because the runtime has not reported a unique plugin installation identity. Refresh the plugin inventory and try again.")
 				: undefined;
 			result.push({
 				installationId,
-				resource: resource ?? toPluginMarketplaceResource(installation, this.logService, plugin),
+				resource: resource ?? toPluginMarketplaceResource(installation, this.logService),
 				state: {
 					kind: 'installed',
-					target: { kind: 'plugin', name: plugin?.installation.name ?? installation.name, ...(uri ? { uri } : {}) },
+					target: { kind: 'plugin', name: installation.name, ...(installation.resource ? { uri: installation.resource } : {}) },
 					...(uninstallUnavailableMessage ? { uninstallUnavailableMessage } : {}),
 				},
 			});
 		}
 		return result;
 	}
-
-	private findDiscoveredPlugin(installation: IAgentPluginInstallation): ICopilotCliPluginContent | undefined {
-		if (!this.discoveredPlugins) {
-			return undefined;
-		}
-		if (!installation.marketplace && !installation.directSourceId) {
-			return undefined;
-		}
-		const matches = this.discoveredPlugins.get().filter(plugin => getPluginInstallationId(plugin.installation) === getPluginInstallationId(installation));
-		return matches.length === 1 ? matches[0] : undefined;
-	}
-
 
 	private getSourceId(source: string | undefined): string {
 		if (!source) {
@@ -939,31 +918,26 @@ function getAppliedPluginSourceId(identity: AppliedPluginIdentity): Promise<stri
 	return getCopilotCliPluginSourceId({ kind: 'github', repository: identity.repository, sha: identity.ref, path: identity.path });
 }
 
-function toPluginMarketplaceResource(installation: IAgentPluginInstallation, logService: ILogService, plugin?: ICopilotCliPluginContent): ICustomizationMarketplaceResource {
+function toPluginMarketplaceResource(installation: IAgentPluginInstallation, logService: ILogService): ICustomizationMarketplaceResource {
 	const source = installation.verifiedSource;
-	const installedSource = plugin?.installation.source;
-	const revision = installedSource?.kind === 'github' ? installedSource.sha ?? installedSource.ref : undefined;
-	const directSource = !installation.marketplace && installedSource?.kind === 'github' && revision
-		? { kind: 'plugin' as const, repository: installedSource.repository, ref: revision, path: installedSource.path ?? '' }
-		: undefined;
 	const configured = installation.marketplace
 		? { kind: 'configuredPlugin' as const, name: installation.name, marketplace: installation.marketplace }
 		: undefined;
 	return {
 		sourceId: configured ? CustomizationMarketplaceSources.PluginMarketplaces.id : CustomizationMarketplaceSources.AgentFinderPublicFeed.id,
 		identifier: configured ? JSON.stringify([installation.marketplace, installation.name]) : installation.directSourceId ?? installation.name,
-		displayName: plugin?.label ?? installation.name,
+		displayName: installation.name,
 		description: installation.description ?? '',
 		mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
 		tags: [],
 		capabilities: [],
 		representativeQueries: [],
-		version: installation.version ?? plugin?.version,
+		version: installation.version,
 		icon: getPluginIcon(installation.iconUrl, logService),
 		repository: source
 			? URI.from({ scheme: Schemas.https, authority: 'github.com', path: `/${source.repository}` })
 			: undefined,
-		installation: configured ?? directSource,
+		installation: configured,
 	};
 }
 

@@ -1605,6 +1605,34 @@
 	}
 }
 
+/* A placeholder that invites an action, such as the Inbox priorities hint. */
+.session-placeholder.actionable {
+	cursor: pointer;
+
+	.session-placeholder-label {
+		color: var(--vscode-textLink-foreground);
+		opacity: 1;
+	}
+}
+
+/* A placeholder's own actions, such as Hide, show like a session row's: only while the row is hovered or focused. */
+.session-placeholder .session-placeholder-actions {
+	display: none;
+	flex-shrink: 0;
+
+	.action-label.codicon {
+		font-size: var(--vscode-codiconFontSize-compact);
+	}
+}
+
+.monaco-list-row:is(:hover, .hovered),
+.monaco-list-row.focused:not(.selected),
+.monaco-list:focus-within .monaco-list-row.focused {
+	.session-placeholder .session-placeholder-actions {
+		display: block;
+	}
+}
+
 /* Folders show-more/show-less: align with workspace section headers. */
 .session-show-more.session-show-more-folders {
 	justify-content: flex-start;
@@ -1636,6 +1664,8 @@
 	font-weight: var(--vscode-fontWeight-semiBold, 600);
 	color: var(--vscode-descriptionForeground);
 	padding: 0 10px;
+	/* A tinted header's label color in the current state, which a tinted icon uses too. */
+	--session-group-label-foreground: var(--session-group-interaction-foreground, var(--session-group-foreground));
 
 	.session-section-label-container {
 		flex: 1 1 auto;
@@ -1650,7 +1680,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		color: var(--session-group-interaction-foreground, var(--session-group-foreground, inherit));
+		color: var(--session-group-label-foreground, inherit);
 	}
 
 	.session-section-icon {
@@ -1765,26 +1795,31 @@
 }
 
 .sessions-list-control {
-	.monaco-list-row:is(:hover, .hovered) .session-section .session-section-label,
-	.monaco-list-row.focused .session-section .session-section-label {
-		color: var(--session-group-interaction-foreground, var(--session-group-hover-foreground, var(--vscode-strongForeground)));
+	.monaco-list-row:is(:hover, .hovered) .session-section,
+	.monaco-list-row.focused .session-section {
+		--session-group-label-foreground: var(--session-group-interaction-foreground, var(--session-group-hover-foreground));
 	}
 
-	.monaco-list .monaco-list-row.focused .session-section-label {
+	.monaco-list-row:is(:hover, .hovered) .session-section .session-section-label,
+	.monaco-list-row.focused .session-section .session-section-label {
+		color: var(--session-group-label-foreground, var(--vscode-strongForeground));
+	}
+
+	.monaco-list .monaco-list-row.focused .session-section {
 		--session-group-interaction-foreground: var(--session-group-inactive-focus-foreground);
 	}
 
-	.monaco-list .monaco-list-row.selected .session-section-label {
+	.monaco-list .monaco-list-row.selected .session-section {
 		--session-group-interaction-foreground: var(--session-group-inactive-selection-foreground);
 	}
 
-	.monaco-list:focus .monaco-list-row.focused .session-section-label,
-	.monaco-list.sticky-scroll-focused .monaco-tree-sticky-row.focused .session-section-label {
+	.monaco-list:focus .monaco-list-row.focused .session-section,
+	.monaco-list.sticky-scroll-focused .monaco-tree-sticky-row.focused .session-section {
 		--session-group-interaction-foreground: var(--session-group-focus-foreground);
 	}
 
-	.monaco-list:focus .monaco-list-row.selected .session-section-label,
-	.monaco-list.sticky-scroll-focused .monaco-tree-sticky-row.selected .session-section-label {
+	.monaco-list:focus .monaco-list-row.selected .session-section,
+	.monaco-list.sticky-scroll-focused .monaco-tree-sticky-row.selected .session-section {
 		--session-group-interaction-foreground: var(--session-group-selection-foreground);
 	}
 
