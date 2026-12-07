@@ -1495,8 +1495,9 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 
 	/**
 	 * Lists the folder containers of every available engine. An engine that fails or stalls is left out, so it can't hide
-	 * the others' containers; the listing only fails when every engine does. A folder with containers in several engines is
-	 * listed once, with the first engine that runs one, or else that has one, in the order of {@link devContainerEngines}.
+	 * the others' containers; the listing only fails when every engine does, with a cancellation only when every engine
+	 * stalled. A folder with containers in several engines is listed once, with the first engine that runs one, or else
+	 * that has one, in the order of {@link devContainerEngines}.
 	 */
 	async listFolderContainers(): Promise<readonly IDevContainerHostFolderContainer[]> {
 		// The shared process reloads dev.containers.dockerPath for the engines, see `DevContainerAgentHostMainService`.
@@ -1519,7 +1520,8 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		}
 		const failures = listings.filter((listing): listing is PromiseRejectedResult => listing.status === 'rejected');
 		if (failures.length && failures.length === listings.length) {
-			throw failures[0].reason;
+			// Clients report a cancellation, which a stalled engine's timeout causes, as the listing timing out.
+			throw (failures.find(failure => !isCancellationError(failure.reason)) ?? failures[0]).reason;
 		}
 		return [...folders.values()];
 	}

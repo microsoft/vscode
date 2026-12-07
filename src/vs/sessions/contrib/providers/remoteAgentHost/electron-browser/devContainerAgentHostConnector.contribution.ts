@@ -50,7 +50,7 @@ import { IHostService } from '../../../../../workbench/services/host/browser/hos
 import { IWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/common/assignmentService.js';
 import { ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { devContainerSourcePath, getDevContainerSourceEntry, resolveDevContainerSourceConnection } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/devContainerSource.js';
+import { DevContainerHostKind, devContainerSourcePath, getDevContainerHostKind, getDevContainerSourceEntry, resolveDevContainerSourceConnection } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/devContainerSource.js';
 import { ILanguageModelToolsService } from '../../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import { CreateDevContainerTool } from '../browser/createDevContainerTool.js';
 
@@ -179,6 +179,9 @@ type DevContainerConnectEvent = {
 	success: boolean;
 	cancelled: boolean;
 	reconnect: boolean;
+	source: 'folder' | 'sample' | 'environment';
+	initiation: 'user' | 'automatic';
+	hostKind: DevContainerHostKind;
 	stateVolume: boolean;
 	stateVolumeSource: DevContainerStateVolumeSource | undefined;
 	credentialForwarding: boolean;
@@ -195,10 +198,13 @@ type DevContainerConnectEvent = {
 
 type DevContainerConnectClassification = {
 	owner: 'chrmarti';
-	comment: 'Reports whether starting a Dev Container and its Agent Host succeeded, to compare reliability with and without the chat.agentHost.devContainer.stateVolume.enabled experiment.';
+	comment: 'Reports whether starting a Dev Container and its Agent Host succeeded, what the container is for and how the connection started, to compare reliability with and without the chat.agentHost.devContainer.stateVolume.enabled experiment and to understand how Dev Containers are used.';
 	success: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the Dev Container and its Agent Host started.' };
 	cancelled: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the attempt failed because it was cancelled.' };
 	reconnect: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether this is an automatic reconnect rather than the initial connection.' };
+	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What the container is for: folder (a folder with a Dev Container configuration), sample (a Dev Container sample) or environment (a Dev Container environment from a base image).' };
+	initiation: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How the connection started: user (by the user, or by an agent the user approved, e.g., selecting the container or opening one of its sessions) or automatic (without user action: connecting a running folder container that discovery found, an environment whose host connected, rebuilding a connection, or restoring one after stopping or removing its container failed). Reconnects keep the value of their connection.' };
+	hostKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the container runs: local (this computer), ssh, tunnel or wsl.' };
 	stateVolume: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether user state was kept on a per-container volume.' };
 	stateVolumeSource: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Fixed identifier of what decided stateVolume: setting (an explicit value), configuration (the configured value, which the experiment treatment, if any, matched), assignment (the experiment treatment, which had not reached the configuration yet) or timeout (the configured value, since the treatment did not arrive in time). Not set when the attempt failed before.' };
 	credentialForwarding: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the chat.agentHost.devContainer.credentialForwarding.enabled setting is on, which together with sandboxed explains why the Agent Host\'s agentHost.forwardingSetup event reports forwarding as withheld.' };
@@ -851,6 +857,9 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				success,
 				cancelled,
 				reconnect,
+				source: sample ? 'sample' : environment ? 'environment' : 'folder',
+				initiation: options?.automatic ? 'automatic' : 'user',
+				hostKind: getDevContainerHostKind(sourceEntry),
 				stateVolume: persistUserState,
 				stateVolumeSource,
 				credentialForwarding: this._configurationService.getValue<boolean>(DevContainerCredentialForwardingEnabledSettingId) !== false,
