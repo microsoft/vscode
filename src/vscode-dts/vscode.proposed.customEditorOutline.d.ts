@@ -9,68 +9,29 @@ declare module 'vscode' {
 
 	export interface CustomReadonlyEditorProvider<T extends CustomDocument = CustomDocument> {
 		/**
-		 * Resolve the outline of an individual custom editor after {@link CustomReadonlyEditorProvider.resolveCustomEditor resolveCustomEditor}
-		 * completes.
-		 *
-		 * The symbols of the outline show in the Outline view, in the breadcrumbs and in Go to Symbol in
-		 * Editor, like the symbols of a text editor. Symbols are always revealed in this panel, also when
-		 * the user opens them to the side. This method is not called for custom diff editors.
-		 *
-		 * The returned outline is disposed when the panel or the provider is disposed.
+		 * Resolve the outline of a custom editor after {@link CustomReadonlyEditorProvider.resolveCustomEditor resolveCustomEditor}
+		 * completes. Its symbols show in the Outline view, in the breadcrumbs and in Go to Symbol in Editor.
 		 */
-		resolveCustomEditorOutline?(document: T, webviewPanel: WebviewPanel, token: CancellationToken): Thenable<CustomEditorOutline | undefined> | CustomEditorOutline | undefined;
+		resolveCustomEditorOutline?(document: T, webviewPanel: WebviewPanel, token: CancellationToken): ProviderResult<CustomEditorOutline>;
 	}
 
-	/**
-	 * A symbol in the outline of a custom editor, such as a section of a document.
-	 */
+	/** A symbol in the outline of a custom editor, such as a section of a document. */
 	export interface CustomEditorOutlineSymbol {
 		readonly name: string;
-
-		/**
-		 * More detail for the symbol, such as the page that it starts on.
-		 */
 		readonly detail?: string;
-
-		/**
-		 * The kind of the symbol, which determines its icon.
-		 */
 		readonly kind: SymbolKind;
-
 		readonly children?: readonly CustomEditorOutlineSymbol[];
 	}
 
-	/**
-	 * The outline of one custom editor panel.
-	 */
-	export interface CustomEditorOutline extends Disposable {
-		/**
-		 * The top-level symbols, in document order. A new array tells that the symbols changed.
-		 */
+	/** The outline of one custom editor panel. */
+	export interface CustomEditorOutline {
+		/** The top-level symbols, in document order. A new array tells that the symbols changed. */
 		readonly symbols: readonly CustomEditorOutlineSymbol[];
-
-		/**
-		 * The innermost symbol that contains what the panel shows, for example the section at the top of
-		 * the view. It must be one of {@link CustomEditorOutline.symbols symbols} or their descendants.
-		 */
+		/** The innermost symbol at the position of the editor, such as the section at the top of the view. */
 		readonly activeSymbol: CustomEditorOutlineSymbol | undefined;
-
-		/**
-		 * Fires when {@link CustomEditorOutline.symbols symbols} or {@link CustomEditorOutline.activeSymbol activeSymbol}
-		 * change.
-		 */
+		/** Fires when the symbols or the active symbol change. */
 		readonly onDidChange: Event<void>;
-
-		/**
-		 * Reveal a symbol in this panel.
-		 */
-		revealSymbol(symbol: CustomEditorOutlineSymbol, options: CustomEditorOutlineRevealOptions, token: CancellationToken): Thenable<void> | void;
-	}
-
-	export interface CustomEditorOutlineRevealOptions {
-		/**
-		 * Whether the panel keeps the focus where it is.
-		 */
-		readonly preserveFocus: boolean;
+		/** Reveal a symbol in this panel. */
+		revealSymbol(symbol: CustomEditorOutlineSymbol): Thenable<void> | void;
 	}
 }

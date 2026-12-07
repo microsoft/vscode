@@ -778,10 +778,7 @@ export class BreadcrumbsControl {
 			}
 		} else {
 			this._editorGroup.focus();
-			// The placeholder of an outline without an active element is the outline itself
-			if (element.element !== element.outline) {
-				element.outline.reveal(element.element, { pinned }, group === SIDE_GROUP, false);
-			}
+			element.outline.reveal(element, { pinned }, group === SIDE_GROUP, false);
 		}
 	}
 
@@ -1139,7 +1136,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 
 		// IOutline: check if this the outline and iff so reveal element
 		const input = tree.getInput();
-		if (element !== undefined && input && typeof (<IOutline<unknown>>input).outlineKind === 'string') {
+		if (input && typeof (<IOutline<unknown>>input).outlineKind === 'string') {
 			return (<IOutline<unknown>>input).reveal(element, {
 				pinned: true,
 				preserveFocus: false

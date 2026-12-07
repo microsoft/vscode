@@ -247,13 +247,7 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				}
 			}));
 
-			const setEntries = this.installNavigablePicks(picker, disposables, this.outlineToNavigableEntries(outline));
-			// The symbols can change while the picker is open, e.g. when the editor finishes loading
-			disposables.add(outline.onDidChange(e => {
-				if (!e.affectOnlyActiveElement) {
-					setEntries(this.outlineToNavigableEntries(outline));
-				}
-			}));
+			this.installNavigablePicks(picker, disposables, this.outlineToNavigableEntries(outline));
 
 		}).catch(err => {
 			onUnexpectedError(err);
@@ -276,10 +270,8 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 		}));
 	}
 
-	/** Shows `initialEntries` in `picker`, and returns a function that replaces them. */
-	private installNavigablePicks(picker: IQuickPick<IGotoSymbolQuickPickItem, { useSeparators: true }>, disposables: DisposableStore, initialEntries: readonly INavigablePickEntry[]): (entries: readonly INavigablePickEntry[]) => void {
-		let entries = initialEntries;
-		const toItems = () => entries.map((entry, index): IGotoSymbolQuickPickItem => {
+	private installNavigablePicks(picker: IQuickPick<IGotoSymbolQuickPickItem, { useSeparators: true }>, disposables: DisposableStore, entries: readonly INavigablePickEntry[]): void {
+		const items: IGotoSymbolQuickPickItem[] = entries.map((entry, index) => {
 			return {
 				kind: SymbolKind.File,
 				index,
@@ -290,8 +282,6 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				iconClasses: entry.iconClasses
 			};
 		});
-		let items = toItems();
-		const ariaLabel = picker.ariaLabel;
 
 		disposables.add(picker.onDidAccept(() => {
 			picker.hide();
@@ -331,7 +321,6 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				picker.ariaLabel = label;
 			} else {
 				picker.items = filteredItems;
-				picker.ariaLabel = ariaLabel;
 			}
 		};
 		updatePickerItems();
@@ -348,23 +337,6 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				previewDisposable.clear();
 			}
 		}));
-
-		return newEntries => {
-			// Only new labels replace the items, which keeps the active one when the outline changes
-			// something that the picker doesn't show, e.g. the diagnostics of notebook cells
-			const changed = newEntries.length !== entries.length || newEntries.some((entry, index) => entry.label !== entries[index].label || entry.description !== entries[index].description);
-			entries = newEntries;
-			if (changed) {
-				const [active] = picker.activeItems;
-				items = toItems();
-				updatePickerItems();
-				// Keep the active item: the nearest one with the same label, or else the one in its place
-				const same = active && (items.filter(item => item.label === active.label && item.description === active.description).sort((a, b) => Math.abs(a.index - active.index) - Math.abs(b.index - active.index))[0] ?? items[active.index]);
-				if (same && picker.items.includes(same)) {
-					picker.activeItems = [same];
-				}
-			}
-		};
 	}
 }
 

@@ -294,8 +294,7 @@ export class OutlinePane extends ViewPane implements IOutlinePane {
 			}
 		};
 		updateTree();
-		// The tree doesn't change when only the active element does, which is revealed below
-		this._editorControlDisposables.add(newOutline.onDidChange(e => !e.affectOnlyActiveElement && updateTree()));
+		this._editorControlDisposables.add(newOutline.onDidChange(updateTree));
 
 		// feature: apply panel background to tree
 		this._editorControlDisposables.add(this.viewDescriptorService.onDidChangeLocation(({ views }) => {

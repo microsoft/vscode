@@ -3,13 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Event } from '../../../../base/common/event.js';
-import { IDisposable } from '../../../../base/common/lifecycle.js';
+import { Emitter } from '../../../../base/common/event.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
 import { SymbolKind } from '../../../../editor/common/languages.js';
 
-/** A symbol in the outline of a custom editor, such as a section of a document. */
+/** A symbol in the outline that an extension provides for a custom editor. */
 export interface ICustomEditorOutlineSymbol {
-	/** Identifies the symbol within its version of the outline. */
+	/** The position of the symbol in document order, in its version of the outline. */
 	readonly id: number;
 	readonly name: string;
 	readonly detail?: string;
@@ -17,20 +17,42 @@ export interface ICustomEditorOutlineSymbol {
 	readonly children?: readonly ICustomEditorOutlineSymbol[];
 }
 
-/**
- * A change of the outline of a custom editor: new symbols with a new version, or only another active
- * symbol of the current version.
- */
-export interface ICustomEditorOutlineUpdate {
-	readonly version: number;
-	readonly symbols: readonly ICustomEditorOutlineSymbol[] | undefined;
-	readonly activeSymbol: number | undefined;
-}
+/** The outline that an extension provides for a custom editor. */
+export class CustomEditorOutline extends Disposable {
 
-/** The outline that an extension provides for one custom editor panel. */
-export interface ICustomEditorOutline extends IDisposable {
-	readonly symbols: readonly ICustomEditorOutlineSymbol[];
-	readonly activeSymbol: ICustomEditorOutlineSymbol | undefined;
-	readonly onDidChange: Event<void>;
-	revealSymbol(symbol: ICustomEditorOutlineSymbol, preserveFocus: boolean): Promise<void>;
+	private readonly _onDidChange = this._register(new Emitter<{ readonly affectOnlyActiveElement?: true }>());
+	readonly onDidChange = this._onDidChange.event;
+	private _version = 0;
+	symbols: readonly ICustomEditorOutlineSymbol[] = [];
+	/** The symbols and their descendants, in document order. */
+	allSymbols: readonly ICustomEditorOutlineSymbol[] = [];
+	activeSymbol: ICustomEditorOutlineSymbol | undefined;
+
+	constructor(private readonly _reveal: (version: number, id: number) => Promise<void>) {
+		super();
+	}
+
+	/** Takes new symbols, which come with a new version, and the id of the active symbol. */
+	update(version: number, symbols: readonly ICustomEditorOutlineSymbol[] | undefined, activeSymbol: number): void {
+		if (symbols) {
+			const all: ICustomEditorOutlineSymbol[] = [];
+			const add = (symbol: ICustomEditorOutlineSymbol) => {
+				all.push(symbol);
+				symbol.children?.forEach(add);
+			};
+			symbols.forEach(add);
+			this._version = version;
+			this.symbols = symbols;
+			this.allSymbols = all;
+		}
+		this.activeSymbol = this.allSymbols.find(symbol => symbol.id === activeSymbol);
+		this._onDidChange.fire(symbols ? {} : { affectOnlyActiveElement: true });
+	}
+
+	async revealSymbol(symbol: ICustomEditorOutlineSymbol): Promise<void> {
+		// Not the symbols of an earlier version, e.g. in a picker that was open when they changed
+		if (this.allSymbols.includes(symbol)) {
+			await this._reveal(this._version, symbol.id);
+		}
+	}
 }
