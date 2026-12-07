@@ -757,10 +757,12 @@ suite('Nested session status', () => {
 		let shown: IHoverOptions | undefined;
 		let focus = false;
 		let dismiss: (() => void) | undefined;
+		let showCount = 0;
 		const actions: string[] = [];
 		const hoverService: IHoverService = {
 			...NullHoverService,
 			showInstantHover: (options, shouldFocus) => {
+				showCount++;
 				shown = options;
 				focus = !!shouldFocus;
 				let disposed = false;
@@ -789,13 +791,21 @@ suite('Nested session status', () => {
 		list.showFocusedItemHover();
 		list.statusConfig!.openChat(fixture.session, fixture.chats.get('peer')!.chat);
 		await Promise.resolve();
+		const showsBeforeDisposingRegistration = showCount;
 		registration.dispose();
 		list.showFocusedItemHover();
-		assert.deepStrictEqual({ opened, restored, actions, fallback: harness.commandService.calls.at(-1)?.commandId }, {
+		assert.deepStrictEqual({
+			opened,
+			restored,
+			actions,
+			originalHoverReused: showCount > showsBeforeDisposingRegistration,
+			fallback: harness.commandService.calls.at(-1)?.commandId,
+		}, {
 			opened: { target: true, focus: true, trap: true, sticky: true },
 			restored: fixture.session.resource.toString(),
 			actions: ['hide', 'hide', 'open'],
-			fallback: 'workbench.action.showHover',
+			originalHoverReused: true,
+			fallback: undefined,
 		});
 	});
 
