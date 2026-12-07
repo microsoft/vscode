@@ -2624,6 +2624,15 @@ suite('AgentHostSandboxNotification', () => {
 			]);
 		});
 
+		test('is offered while the repair setting is unset', async () => {
+			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxRepairEnabled, undefined);
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			assert.deepStrictEqual(snapshotWarning(service)[0].actions, ['Repair', 'Troubleshooting Guide', 'Disable Sandboxing']);
+		});
+
 		test('is not offered while the repair setting is off, even when the agent host supports it', async () => {
 			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxRepairEnabled, false);
 			const subscription = store.add(new TestSubscription());

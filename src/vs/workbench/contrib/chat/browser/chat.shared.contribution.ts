@@ -881,6 +881,7 @@ configurationRegistry.registerConfiguration({
 			experiment: {
 				mode: 'auto'
 			},
+			agentHost: { key: CopilotCliConfigKey.SessionSyncEnabled, scope: AgentHostConfigurationSyncScope.Local },
 			policy: {
 				name: 'CopilotSessionSync',
 				category: PolicyCategory.InteractiveSession,
@@ -900,6 +901,7 @@ configurationRegistry.registerConfiguration({
 			default: [],
 			markdownDescription: nls.localize('chat.sessionSync.excludeRepositories', "Repository patterns to exclude from session sync. Use exact `owner/repo` names or glob patterns like `my-org/*`. Sessions from matching repositories will only be stored locally."),
 			tags: ['experimental', 'advanced'],
+			agentHost: { key: CopilotCliConfigKey.SessionSyncExcludeRepositories, scope: AgentHostConfigurationSyncScope.Local },
 		},
 		[ChatConfiguration.AutoApproveEdits]: {
 			default: DEFAULT_EDIT_AUTO_APPROVE_PATTERNS,
@@ -2647,8 +2649,9 @@ configurationRegistry.registerConfiguration({
 		[ChatConfiguration.ModelLogos]: {
 			type: 'boolean',
 			description: nls.localize('chat.modelLogos.enabled', "Controls whether chat shows the logo of a model's provider where it names the model at work: on subagents, and when Auto or Copilot Fusion picks a model."),
-			default: product.quality !== 'stable',
+			default: true,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 		},
 		[ChatConfiguration.TerminalAgentHostEnabled]: {
 			type: 'boolean',

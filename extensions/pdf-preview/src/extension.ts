@@ -64,7 +64,6 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.find': preview => preview.find(),
 			'pdfPreview.findNext': preview => preview.post({ type: 'findAgain', previous: false }),
 			'pdfPreview.findPrevious': preview => preview.post({ type: 'findAgain', previous: true }),
-			'pdfPreview.saveAs': () => vscode.commands.executeCommand('workbench.action.files.saveAs'),
 		};
 		subscriptions.push(
 			this._pageEntry,

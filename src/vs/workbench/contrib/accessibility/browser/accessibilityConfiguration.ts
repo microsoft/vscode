@@ -55,6 +55,7 @@ export const enum AccessibilityVerbositySettingId {
 	CustomizationMigrations = 'accessibility.verbosity.customizationMigrations',
 	McpServerConfiguration = 'accessibility.verbosity.mcpServerConfiguration',
 	CustomizationDiscovery = 'accessibility.verbosity.customizationDiscovery',
+	AppearanceCustomization = 'accessibility.verbosity.appearanceCustomization',
 	Remotes = 'accessibility.verbosity.remotes',
 	InlineChat = 'accessibility.verbosity.inlineChat',
 	TerminalInlineChat = 'accessibility.verbosity.terminalChat',
@@ -181,6 +182,10 @@ const configuration: IConfigurationNode = {
 		},
 		[AccessibilityVerbositySettingId.CustomizationDiscovery]: {
 			description: localize('verbosity.customizationDiscovery.description', "Provide information about how to access accessibility help when discovering customizations."),
+			...baseVerbosityProperty
+		},
+		[AccessibilityVerbositySettingId.AppearanceCustomization]: {
+			description: localize('verbosity.appearanceCustomization.description', "Provide information about how to access accessibility help when the appearance customization flyout is focused."),
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.Remotes]: {

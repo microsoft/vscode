@@ -647,19 +647,25 @@ export class WorkspacePicker extends Disposable {
 		if (this._isSameFolderList(folders, this._addedSessionFolders)) {
 			return;
 		}
+		const previous = this._addedSessionFolders;
 		this._addedSessionFolders = folders;
-		this._persistAddedSessionFolders();
+		this._persistAddedSessionFolders(previous);
 		this._updateTriggerLabel();
 		this._onDidChangeSelection.fire();
 		// The session of the selection works in other folders now
 		this._onDidSelectWorkspace.fire(this._selectedFolderUri);
 	}
 
-	/** Records the added folders with the checked recent workspace while it is the selection, so that a restart restores them. */
-	private _persistAddedSessionFolders(): void {
+	/**
+	 * Records the added folders with the checked recent workspace while it is the selection, so that a restart restores them.
+	 * A disposed picker, such as one whose composer a send replaced, records them only while the checked recent workspace
+	 * still has the folders it had: another composer of the same folder can have recorded its own since.
+	 */
+	private _persistAddedSessionFolders(previous: readonly URI[]): void {
 		const checked = this._selectionPersisted ? this._restoreCheckedWorkspace() : undefined;
 		const folderUri = checked?.workspace.folders[0]?.root;
-		if (checked && folderUri && this.uriIdentityService.extUri.isEqual(folderUri, this._selectedFolderUri)) {
+		if (checked && folderUri && this.uriIdentityService.extUri.isEqual(folderUri, this._selectedFolderUri)
+			&& (!this._store.isDisposed || this._isSameFolderList(checked.addedSessionFolders ?? [], previous))) {
 			this.recentWorkspacesService.addRecentWorkspace(folderUri, checked.providerId, true, checked.sessionWorkspaceUri, this._addedSessionFolders);
 		}
 	}
@@ -2049,8 +2055,9 @@ export class WorkspacePicker extends Disposable {
 		const folderUri = this._selectedFolderUri;
 		const added = folderUri ? this._getAddedSessionFolders(folderUri, this._selectedSessionWorkspaceUri, this._addedSessionFolders) : this._addedSessionFolders;
 		if (!this._isSameFolderList(added, this._addedSessionFolders)) {
+			const previous = this._addedSessionFolders;
 			this._addedSessionFolders = added;
-			this._persistAddedSessionFolders();
+			this._persistAddedSessionFolders(previous);
 		}
 	}
 

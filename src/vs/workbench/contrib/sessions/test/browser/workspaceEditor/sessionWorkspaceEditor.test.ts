@@ -4,9 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Dimension } from '../../../../../../base/browser/dom.js';
+import { addDisposableListener, Dimension } from '../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
-import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
@@ -20,6 +20,8 @@ import { IDelayedHoverOptions } from '../../../../../../base/browser/ui/hover/ho
 import { IListService, ListService } from '../../../../../../platform/list/browser/listService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
+import { TestColorTheme, TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
 import { IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
 import { Emitter } from '../../../../../../base/common/event.js';
@@ -31,6 +33,8 @@ import { ISessionsManagementService } from '../../../common/sessionsManagement.j
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { AppearanceCustomizationSettings } from '../../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
 import { SessionWorkspaceEditorColorsVisibleContext, SessionWorkspacesEnabledContext } from '../../../common/contextkeys.js';
 import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../../common/contextkeys.js';
@@ -127,15 +131,16 @@ suite('SessionWorkspaceEditor', () => {
 	 * @param whenUpdated Holds each update until it resolves, as the workspaces service writes the file: the workspace is
 	 * listed as saved after, and the update resolves after that.
 	 */
-	function createWidget(target: SessionWorkspaceEditorTarget, pickedFolders: URI[] = [], whenCreated?: Promise<void>, updateError?: Error, whenUpdated?: Promise<void>) {
+	function createWidget(target: SessionWorkspaceEditorTarget, pickedFolders: URI[] = [], whenCreated?: Promise<void>, updateError?: Error, whenUpdated?: Promise<void>, appearanceEnabled = false) {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, appearanceEnabled);
 		instantiationService.stub(IListService, disposables.add(new ListService()));
 		// The hovers the editor sets up, by their target, with their group: moving within a group skips the hover delay
 		const hovers = new Map<HTMLElement, { readonly options: () => IDelayedHoverOptions; readonly groupId: string | undefined }>();
 		instantiationService.stub(IHoverService, upcastPartial<IHoverService>({
 			setupDelayedHover: (target, options, lifecycleOptions) => {
 				hovers.set(target, { options: typeof options === 'function' ? options : () => options, groupId: lifecycleOptions?.groupId });
-				return Disposable.None;
+				return toDisposable(() => hovers.delete(target));
 			},
 		}));
 		const hover = (target: HTMLElement) => hovers.get(target)?.options().content;
@@ -147,6 +152,7 @@ suite('SessionWorkspaceEditor', () => {
 		const notices: string[] = [];
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); }, info: message => { notices.push(String(message)); } }));
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IThemeService, new TestThemeService(new TestColorTheme({ 'terminal.ansiGreen': '#0dbc79' })));
 		instantiationService.stub(IQuickInputService, upcastPartial<IQuickInputService>({ createQuickWidget }));
 		const telemetryService = new WorkspaceActionTelemetryService();
 		instantiationService.stub(ITelemetryService, telemetryService);
@@ -466,6 +472,176 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('the swatches are the original six colors, which a color from them checks, and with the appearance setting the eight appearance presets', () => {
+		const shownSwatches = (appearanceEnabled: boolean) => {
+			const { container } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, undefined, appearanceEnabled);
+			openColors(container);
+			return {
+				button: shownColor(container),
+				swatches: Array.from(container.querySelectorAll('.session-workspace-editor-swatch:not(.custom)'), swatch => swatch.getAttribute('aria-label')),
+				checked: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+				customHidden: container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')!.hidden,
+			};
+		};
+
+		assert.deepStrictEqual({ off: shownSwatches(false), on: shownSwatches(true) }, {
+			off: {
+				button: 'Green',
+				swatches: ['Default', 'Red', 'Yellow', 'Green', 'Cyan', 'Blue', 'Magenta'],
+				checked: 'Green',
+				customHidden: true,
+			},
+			on: {
+				button: 'Custom Color, terminal.ansiGreen',
+				swatches: ['Default', 'Red', 'Yellow', 'Green', 'Cyan', 'Blue', 'Magenta', 'Gray', 'White'],
+				checked: 'Custom Color, #0dbc79',
+				customHidden: false,
+			},
+		});
+	});
+
+	test('theme changes refresh custom ANSI labels and hovers without replacing controls or committing a native color preview', async () => {
+		const { container, instantiationService, hover, calls, typeName, save } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, undefined, true);
+		const theme = instantiationService.get(IThemeService) as TestThemeService;
+		const input = container.querySelector<HTMLInputElement>('.session-workspace-editor-color-input')!;
+		disposables.add(addDisposableListener(input, 'click', event => event.preventDefault()));
+		openColors(container);
+		const custom = container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')!;
+		const palette = container.querySelector<HTMLElement>('.session-workspace-editor-custom-palette')!;
+		const snapshot = () => ({
+			label: custom.getAttribute('aria-label'),
+			hover: hover(custom),
+			picker: input.value,
+			checked: custom.getAttribute('aria-checked'),
+			focused: mainWindow.document.activeElement === custom,
+		});
+		palette.click();
+		const before = snapshot();
+		theme.setTheme(new TestColorTheme({ 'terminal.ansiGreen': '#123456' }));
+		palette.click();
+		const changed = snapshot();
+		input.value = '#abcdef';
+		input.dispatchEvent(new Event('input'));
+		theme.setTheme(new TestColorTheme({ 'terminal.ansiGreen': '#654321' }));
+		const preview = snapshot();
+		const controlsKept = container.querySelector('.session-workspace-editor-swatch.custom') === custom
+			&& container.querySelector('.session-workspace-editor-color-input') === input;
+		typeName('Agents Team');
+		await save();
+
+		assert.deepStrictEqual({ before, changed, preview, controlsKept, calls }, {
+			before: { label: 'Custom Color, #0dbc79', hover: 'Custom Color, #0dbc79', picker: '#0dbc79', checked: 'true', focused: true },
+			changed: { label: 'Custom Color, #123456', hover: 'Custom Color, #123456', picker: '#123456', checked: 'true', focused: true },
+			preview: { label: 'Custom Color, #abcdef', hover: 'Custom Color, #abcdef', picker: '#abcdef', checked: 'true', focused: true },
+			controlsKept: true,
+			calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Agents Team"}'],
+		});
+	});
+
+	test('the color popup follows appearance setting changes without leaking controls or losing focus and the native color input', async () => {
+		const { container, widget, calls, instantiationService, hover, save } = createWidget({ kind: 'edit', workspace: agents });
+		const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+		const configure = async (enabled: boolean) => {
+			await configuration.setUserConfiguration(AppearanceCustomizationSettings.ENABLED, enabled);
+			configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+				affectsConfiguration: key => key === AppearanceCustomizationSettings.ENABLED,
+			}));
+		};
+		const snapshot = () => ({
+			button: shownColor(container),
+			swatches: Array.from(container.querySelectorAll('.session-workspace-editor-swatch:not(.custom)'), swatch => swatch.getAttribute('aria-label')),
+			checked: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+			focus: mainWindow.document.activeElement?.getAttribute('aria-label'),
+		});
+		const input = container.querySelector<HTMLInputElement>('.session-workspace-editor-color-input')!;
+		openColors(container);
+		const before = snapshot();
+		const oldBlue = container.querySelector<HTMLElement>('.session-workspace-editor-swatch[aria-label="Blue"]')!;
+		await configure(true);
+		const oldHoverDisposed = hover(oldBlue) === undefined;
+		oldBlue.click();
+		const enabled = snapshot();
+		container.querySelector<HTMLElement>('.session-workspace-editor-color-button')!.click();
+		const nameInput = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		nameInput.focus();
+		await configure(false);
+		const externalFocusKept = mainWindow.document.activeElement === nameInput;
+		openColors(container);
+		const restored = snapshot();
+		input.value = '#123456';
+		input.dispatchEvent(new Event('change'));
+		await widget.flush();
+		const callsBeforeSave = [...calls];
+		await save();
+
+		const original = {
+			button: 'Green',
+			swatches: ['Default', 'Red', 'Yellow', 'Green', 'Cyan', 'Blue', 'Magenta'],
+			checked: 'Green',
+			focus: 'Green',
+		};
+		assert.deepStrictEqual({
+			before, enabled, restored, oldHoverDisposed, externalFocusKept,
+			nativeInputKept: container.querySelector('.session-workspace-editor-color-input') === input,
+			inputCount: container.querySelectorAll('.session-workspace-editor-color-input').length,
+			callsBeforeSave,
+			calls,
+		}, {
+			before: original,
+			enabled: {
+				button: 'Custom Color, terminal.ansiGreen',
+				swatches: ['Default', 'Red', 'Yellow', 'Green', 'Cyan', 'Blue', 'Magenta', 'Gray', 'White'],
+				checked: 'Custom Color, #0dbc79',
+				focus: 'Custom Color, #0dbc79',
+			},
+			restored: original,
+			oldHoverDisposed: true,
+			externalFocusKept: true,
+			nativeInputKept: true,
+			inputCount: 1,
+			callsBeforeSave: [],
+			calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"#123456"}'],
+		});
+	});
+
+	test('appearance palette changes preserve unsaved group color and emoji, and reset applies only on Save, not Cancel', async () => {
+		const emoji = '\u{1F680}';
+		const run = async (choice: 'Save' | 'Cancel', reset: boolean) => {
+			const group: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: emoji, color: 'terminal.ansiGreen' };
+			const { container, widget, calls, button, instantiationService } = createWidget({ kind: 'group', group });
+			const input = container.querySelector<HTMLInputElement>('.session-workspace-editor-color-input')!;
+			input.value = '#123456';
+			input.dispatchEvent(new Event('change'));
+			const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			await configuration.setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
+			configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+				affectsConfiguration: key => key === AppearanceCustomizationSettings.ENABLED,
+			}));
+			const draftColor = shownColor(container);
+			if (reset) {
+				pickColor(container, 'Default');
+			}
+			const icon = container.querySelector('.session-workspace-editor-icon')?.getAttribute('aria-label');
+			await widget.flush();
+			const beforeSave = [...calls];
+			button(choice).click();
+			await widget.close();
+			return { draftColor, icon, beforeSave, calls };
+		};
+		const unchanged = { draftColor: 'Custom Color, #123456', icon: `Group Icon: ${emoji}`, beforeSave: [] };
+		assert.deepStrictEqual({
+			save: await run('Save', false),
+			cancel: await run('Cancel', false),
+			resetSave: await run('Save', true),
+			resetCancel: await run('Cancel', true),
+		}, {
+			save: { ...unchanged, calls: ['setGroupColor release #123456'] },
+			cancel: { ...unchanged, calls: [] },
+			resetSave: { ...unchanged, calls: ['setGroupColor release undefined'] },
+			resetCancel: { ...unchanged, calls: [] },
+		});
+	});
+
 	test('while Save writes, the fields, their actions and the buttons are disabled, with the keyboard on Save, so that what the user tries meanwhile changes nothing; Save writes once, and closes the editor', async () => {
 		const saved = new DeferredPromise<void>();
 		const { container, widget, calls, dialogs, state, addFolder } = createWidget({ kind: 'edit', workspace: agents }, [URI.file('/work/extra')], undefined, undefined, saved.p);
@@ -576,7 +752,7 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('a new workspace\'s name follows its default folder until the user names it, and a previewed custom color is saved only once picked, and a preset picked meanwhile ends the preview', async () => {
+	test('a new workspace\'s name follows its default folder until the user names it, and a previewed custom color is saved only once picked, and a preset picked meanwhile ends the preview, and a color no swatch offers is the custom color', async () => {
 		const created = createWidget({ kind: 'new' }, [vscode, docs]);
 		created.addFolder();
 		await created.widget.flush();
@@ -604,26 +780,35 @@ suite('SessionWorkspaceEditor', () => {
 		pickedInput.dispatchEvent(new Event('change'));
 		await picked.save();
 
-		// A preset picked while the panel previews a color, which the user never picked, ends the preview
-		const preset = createWidget({ kind: 'edit', workspace: agents });
+		// A preset picked while the panel previews a color, which the user never picked, ends the preview. The workspace's
+		// color from an earlier palette, which no swatch offers, is its custom color.
+		const preset = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, undefined, true);
+		const shown = () => {
+			openColors(preset.container);
+			const customSwatch = preset.container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')!;
+			return {
+				checked: preset.container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+				custom: customSwatch.hidden ? 'hidden' : customSwatch.getAttribute('aria-label'),
+			};
+		};
+		const earlierColor = shown();
 		const presetInput = preset.container.querySelector<HTMLInputElement>('.session-workspace-editor-color-input')!;
 		presetInput.value = '#00ff00';
 		presetInput.dispatchEvent(new Event('input'));
 		pickColor(preset.container, 'Blue');
-		openColors(preset.container);
-		const presetShown = {
-			checked: preset.container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
-			custom: preset.container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')?.hidden ? 'hidden' : 'shown',
-		};
+		const presetShown = shown();
+		const callsBeforeSave = [...preset.calls];
 		await preset.save();
 
-		assert.deepStrictEqual({ named, created: created.calls, edited: edited.calls, picked: picked.calls, preset: preset.calls, presetShown }, {
+		assert.deepStrictEqual({ named, created: created.calls, edited: edited.calls, picked: picked.calls, preset: preset.calls, earlierColor, presetShown, callsBeforeSave }, {
 			named: 'vscode-docs',
 			created: ['create {"name":"vscode-docs","folders":["/work/vscode-docs","/work/vscode"]}'],
 			edited: ['update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode-docs","/work/vscode"]}'],
 			picked: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"#ff0000"}'],
-			preset: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}'],
-			presetShown: { checked: 'Blue', custom: 'hidden' },
+			preset: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBrightBlue"}'],
+			earlierColor: { checked: 'Custom Color, #0dbc79', custom: 'Custom Color, #0dbc79' },
+			presetShown: { checked: 'Blue', custom: 'Custom Color, #0dbc79' },
+			callsBeforeSave: [],
 		});
 	});
 
@@ -749,9 +934,35 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('the group editor renders and labels saved emoji without tinting, even when appearance customization is disabled', async () => {
+		const emoji = '\u{1F680}';
+		const group: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: emoji, color: 'terminal.ansiGreen' };
+		const { container, widget, calls, save } = createWidget({ kind: 'group', group });
+		const iconButton = container.querySelector<HTMLElement>('.session-workspace-editor-icon')!;
+		const snapshot = () => ({
+			label: iconButton.getAttribute('aria-label'),
+			text: iconButton.textContent,
+			color: (iconButton.firstElementChild as HTMLElement).style.color,
+			hidden: iconButton.firstElementChild?.getAttribute('aria-hidden'),
+		});
+		const before = snapshot();
+		pickColor(container, 'Blue');
+		await widget.flush();
+		const callsBeforeSave = [...calls];
+		await save();
+		const expected = { label: `Group Icon: ${emoji}`, text: emoji, color: '', hidden: 'true' };
+
+		assert.deepStrictEqual({ before, after: snapshot(), callsBeforeSave, calls }, {
+			before: expected,
+			after: expected,
+			callsBeforeSave: [],
+			calls: ['setGroupColor release terminal.ansiBlue'],
+		});
+	});
+
 	test('picking or resetting an icon tells screen readers, for a group as for a workspace', async () => {
 		const announced = trackAnnouncements();
-		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: 'flame' };
+		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: '\u{1F680}' };
 		const pick = async (target: SessionWorkspaceEditorTarget, icon: string | undefined) => {
 			const { container, widget } = createWidget(target);
 			container.querySelector<HTMLElement>('.session-workspace-editor-icon')!.click();

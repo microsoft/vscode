@@ -10,21 +10,55 @@ import { status } from '../aria/aria.js';
 import { IInputBoxStyles, InputBox } from '../inputbox/inputBox.js';
 import { DomScrollableElement } from '../scrollbar/scrollableElement.js';
 import { Emitter } from '../../../common/event.js';
+import { equals } from '../../../common/arrays.js';
 import { IDisposable, DisposableStore, Disposable, MutableDisposable } from '../../../common/lifecycle.js';
 import { ThemeIcon } from '../../../common/themables.js';
 import { localize } from '../../../../nls.js';
 import { ScrollbarVisibility } from '../../../common/scrollable.js';
 import { KeyCode } from '../../../common/keyCodes.js';
+import { HoverStyle, IHoverDelegate2, IHoverLifecycleOptions } from '../hover/hover.js';
 
 export interface IIconSelectBoxOptions {
 	readonly icons: ThemeIcon[];
+	/** Allows a stored or explicitly searched alias without duplicating glyphs in the browsing catalog. */
+	readonly resolveAlias?: (id: string) => ThemeIcon | undefined;
 	readonly inputBoxStyles: IInputBoxStyles;
+	/** Placeholder of the search field. Defaults to "Search icons". */
+	readonly placeholder?: string;
+	/** Hover of the search field. Defaults to the placeholder; an empty string shows no hover. */
+	readonly tooltip?: string;
+	readonly hoverDelegate?: Pick<IHoverDelegate2, 'setupDelayedHover'>;
+	readonly hoverLifecycleOptions?: IHoverLifecycleOptions;
+	/** Width and height of each icon option in pixels. Defaults to 36. */
+	readonly iconSize?: number;
+	/** Minimum spacing between icon options, with half that space at the grid edges. Defaults to zero. */
+	readonly iconGap?: number;
+	/**
+	 * Returns text options, such as an emoji typed in the search, to show before the icons that match `filter`.
+	 * `current` is the identifier passed to {@link IconSelectBox.setCurrent}. Selecting a text option fires
+	 * {@link IconSelectBox.onDidSelectText} rather than {@link IconSelectBox.onDidSelect}.
+	 */
+	readonly getTextItems?: (filter: string, current: string | undefined) => readonly IIconSelectBoxTextItem[];
+	/** Additional searchable terms for an icon. */
 	readonly getIconSearchTerms?: (icon: ThemeIcon) => readonly string[] | undefined;
 }
 
-interface IRenderedIconItem {
-	readonly icon: ThemeIcon;
-	readonly element: HTMLElement;
+/** A text glyph, such as an emoji, offered as an option alongside the icons. */
+export interface IIconSelectBoxTextItem {
+	/** The glyph shown by the option; it is also the identifier that {@link IconSelectBox.setCurrent} matches. */
+	readonly text: string;
+	/** The accessible name and hover of the option. */
+	readonly label: string;
+}
+
+type IconSelectBoxItem =
+	| { readonly icon: ThemeIcon; readonly text?: undefined }
+	| { readonly icon?: undefined; readonly text: IIconSelectBoxTextItem };
+
+type IRenderedIconItem = IconSelectBoxItem & { readonly element: HTMLElement };
+
+function getItemId(item: IconSelectBoxItem): string {
+	return item.icon ? item.icon.id : item.text.text;
 }
 
 export class IconSelectBox extends Disposable {
@@ -37,9 +71,16 @@ export class IconSelectBox extends Disposable {
 	private _onDidSelect = this._register(new Emitter<ThemeIcon>());
 	readonly onDidSelect = this._onDidSelect.event;
 
+	private _onDidSelectText = this._register(new Emitter<IIconSelectBoxTextItem>());
+	/** Fires when a text option from {@link IIconSelectBoxOptions.getTextItems} is selected. */
+	readonly onDidSelectText = this._onDidSelectText.event;
+
 	private renderedIcons: IRenderedIconItem[] = [];
 
 	private focusedItemIndex: number = 0;
+	private currentIconId: string | undefined;
+	private currentAlias: ThemeIcon | undefined;
+	private readonly iconsDisposables = this._register(new MutableDisposable<IDisposable>());
 	private numberOfElementsPerRow: number = 1;
 	private dimension: dom.Dimension | undefined;
 
@@ -48,13 +89,14 @@ export class IconSelectBox extends Disposable {
 	protected inputContainer: HTMLElement | undefined;
 	private scrollableElement: DomScrollableElement | undefined;
 	private iconsContainer: HTMLElement | undefined;
-	private readonly iconContainerWidth = 36;
-	private readonly iconContainerHeight = 36;
+	private readonly iconContainerWidth: number;
+	private readonly iconContainerHeight: number;
 
 	constructor(
 		private readonly options: IIconSelectBoxOptions,
 	) {
 		super();
+		this.iconContainerWidth = this.iconContainerHeight = options.iconSize ?? 36;
 		this.domNode = dom.$('.icon-select-box');
 		this._register(this.create());
 		this._register(dom.addDisposableListener(this.domNode, dom.EventType.KEY_DOWN, event => this.onKeyDown(event)));
@@ -100,7 +142,8 @@ export class IconSelectBox extends Disposable {
 		const iconSelectInputContainer = this.inputContainer = dom.append(iconSelectBoxContainer, dom.$('.icon-select-input-container'));
 		iconSelectInputContainer.style.paddingBottom = '10px';
 		this.inputBox = disposables.add(new InputBox(iconSelectInputContainer, undefined, {
-			placeholder: localize('iconSelect.placeholder', "Search icons"),
+			placeholder: this.options.placeholder ?? localize('iconSelect.placeholder', "Search icons"),
+			tooltip: this.options.tooltip,
 			ariaLabel: localize('iconSelect.search', "Search icons"),
 			inputBoxStyles: this.options.inputBoxStyles,
 		}));
@@ -109,25 +152,19 @@ export class IconSelectBox extends Disposable {
 		iconsContainer.role = 'listbox';
 		iconsContainer.ariaLabel = localize('iconSelect.icons', "Icons");
 		iconsContainer.tabIndex = 0;
+		if (this.options.iconGap) {
+			iconsContainer.classList.add('spaced');
+			iconsContainer.style.gap = `${this.options.iconGap}px`;
+			iconsContainer.style.paddingBlock = `${this.options.iconGap / 2}px`;
+		}
 		this.scrollableElement = disposables.add(new DomScrollableElement(iconsContainer, {
 			useShadows: false,
 			horizontal: ScrollbarVisibility.Hidden,
 		}));
 		dom.append(iconSelectBoxContainer, this.scrollableElement.getDomNode());
 
-		const iconsDisposables = disposables.add(new MutableDisposable());
-		iconsDisposables.value = this.renderIcons(this.options.icons, iconsContainer);
-		this.scrollableElement.scanDomNode();
-
-		disposables.add(this.inputBox.onDidChange(value => {
-			const icons = this.options.icons.filter(icon => this.matchesContiguous(value, icon.id) || this.options.getIconSearchTerms?.(icon)?.some(term => this.matchesContiguous(value, term)));
-			iconsDisposables.value = this.renderIcons(icons, iconsContainer);
-			if (this.dimension) {
-				this.layout(this.dimension);
-			} else {
-				this.scrollableElement?.scanDomNode();
-			}
-		}));
+		this.filterIcons();
+		disposables.add(this.inputBox.onDidChange(() => this.filterIcons()));
 
 		this.inputBox.inputElement.role = 'combobox';
 		this.inputBox.inputElement.ariaHasPopup = 'listbox';
@@ -138,33 +175,75 @@ export class IconSelectBox extends Disposable {
 		return disposables;
 	}
 
-	private renderIcons(icons: ThemeIcon[], container: HTMLElement): IDisposable {
+	private filterIcons(): void {
+		const filter = this.inputBox?.value ?? '';
+		const icons: ThemeIcon[] = [];
+		for (const icon of this.options.icons) {
+			if (this.matchesContiguous(filter, icon.id) || this.options.getIconSearchTerms?.(icon)?.some(term => this.matchesContiguous(filter, term))) {
+				icons.push(icon);
+			}
+		}
+		for (const alias of [this.currentAlias, filter ? this.options.resolveAlias?.(filter.toLowerCase()) : undefined]) {
+			if (alias && !icons.some(icon => icon.id === alias.id) && this.matchesContiguous(filter, alias.id)) {
+				icons.push(alias);
+			}
+		}
+		const items: IconSelectBoxItem[] = [
+			...this.getTextItems(filter).map(text => ({ text })),
+			...icons.map(icon => ({ icon })),
+		];
+		this.iconsDisposables.value = this.renderIcons(items, this.iconsContainer!);
+		if (this.dimension) {
+			this.layout(this.dimension);
+		} else {
+			this.scrollableElement?.scanDomNode();
+		}
+	}
+
+	private getTextItems(filter: string): readonly IIconSelectBoxTextItem[] {
+		return this.options.getTextItems?.(filter, this.currentIconId) ?? [];
+	}
+
+	private renderIcons(items: IconSelectBoxItem[], container: HTMLElement): IDisposable {
 		const disposables = new DisposableStore();
 		dom.clearNode(container);
-		const focusedIcon = this.renderedIcons[this.focusedItemIndex]?.icon;
+		const focusedItem = this.renderedIcons[this.focusedItemIndex];
 		let focusedIconIndex = 0;
 		const renderedIcons: IRenderedIconItem[] = [];
-		if (icons.length) {
-			for (let index = 0; index < icons.length; index++) {
-				const icon = icons[index];
+		if (items.length) {
+			for (let index = 0; index < items.length; index++) {
+				const item = items[index];
+				const { icon, text } = item;
 				const iconContainer = dom.append(container, dom.$('.icon-container', { id: `${this.domId}_icons_${index}` }));
 				iconContainer.style.width = `${this.iconContainerWidth}px`;
 				iconContainer.style.height = `${this.iconContainerHeight}px`;
-				iconContainer.title = icon.id;
+				if (this.options.hoverDelegate) {
+					disposables.add(this.options.hoverDelegate.setupDelayedHover(iconContainer, {
+						content: text ? text.label : localize('iconSelect.iconName', "Icon name: {0}", icon.id),
+						style: HoverStyle.Pointer,
+					}, this.options.hoverLifecycleOptions));
+				} else {
+					iconContainer.title = text ? text.label : icon.id;
+				}
 				iconContainer.role = 'option';
-				iconContainer.ariaLabel = icon.id;
+				iconContainer.ariaLabel = text ? text.label : icon.id;
 				iconContainer.ariaSelected = 'false';
-				iconContainer.setAttribute('aria-setsize', `${icons.length}`);
+				iconContainer.setAttribute('aria-setsize', `${items.length}`);
 				iconContainer.setAttribute('aria-posinset', `${index + 1}`);
-				dom.append(iconContainer, dom.$(ThemeIcon.asCSSSelector(icon))).ariaHidden = 'true';
-				renderedIcons.push({ icon, element: iconContainer });
+				this.renderCurrent(iconContainer, getItemId(item));
+				if (text) {
+					dom.append(iconContainer, dom.$('span.icon-select-text', undefined, text.text)).ariaHidden = 'true';
+				} else {
+					dom.append(iconContainer, dom.$(ThemeIcon.asCSSSelector(icon))).ariaHidden = 'true';
+				}
+				renderedIcons.push({ ...item, element: iconContainer });
 
 				disposables.add(dom.addDisposableListener(iconContainer, dom.EventType.CLICK, (e: MouseEvent) => {
 					e.stopPropagation();
 					this.setSelection(index);
 				}));
 
-				if (icon === focusedIcon) {
+				if (focusedItem && (text ? focusedItem.text?.text === text.text : icon === focusedItem.icon)) {
 					focusedIconIndex = index;
 				}
 			}
@@ -229,10 +308,13 @@ export class IconSelectBox extends Disposable {
 		}
 		const { height } = this.scrollableElement.getScrollDimensions();
 		const { scrollTop } = this.scrollableElement.getScrollPosition();
-		if (element.offsetTop + this.iconContainerHeight > scrollTop + height) {
-			this.scrollableElement.setScrollPosition({ scrollTop: element.offsetTop + this.iconContainerHeight - height });
-		} else if (element.offsetTop < scrollTop) {
-			this.scrollableElement.setScrollPosition({ scrollTop: element.offsetTop });
+		const padding = (this.options.iconGap ?? 0) / 2;
+		const top = element.offsetTop - padding;
+		const bottom = element.offsetTop + this.iconContainerHeight + padding;
+		if (bottom > scrollTop + height) {
+			this.scrollableElement.setScrollPosition({ scrollTop: bottom - height });
+		} else if (top < scrollTop) {
+			this.scrollableElement.setScrollPosition({ scrollTop: top });
 		}
 	}
 
@@ -245,13 +327,14 @@ export class IconSelectBox extends Disposable {
 		this.domNode.style.width = `${dimension.width}px`;
 		this.domNode.style.height = `${dimension.height}px`;
 
-		const iconsContainerWidth = dimension.width - 30;
-		this.numberOfElementsPerRow = Math.floor(iconsContainerWidth / this.iconContainerWidth);
+		const gap = this.options.iconGap ?? 0;
+		const iconsContainerWidth = dimension.width - 30 - gap;
+		this.numberOfElementsPerRow = Math.floor((iconsContainerWidth + gap) / (this.iconContainerWidth + gap));
 		if (this.numberOfElementsPerRow === 0) {
 			throw new Error('Insufficient width');
 		}
 
-		const extraSpace = iconsContainerWidth % this.iconContainerWidth;
+		const extraSpace = iconsContainerWidth - this.numberOfElementsPerRow * this.iconContainerWidth - (this.numberOfElementsPerRow - 1) * gap;
 		const iconElementMargin = Math.floor(extraSpace / this.numberOfElementsPerRow);
 		for (const { element } of this.renderedIcons) {
 			element.style.marginRight = `${iconElementMargin}px`;
@@ -259,8 +342,8 @@ export class IconSelectBox extends Disposable {
 
 		const containerPadding = extraSpace % this.numberOfElementsPerRow;
 		if (this.iconsContainer) {
-			this.iconsContainer.style.paddingLeft = `${Math.floor(containerPadding / 2)}px`;
-			this.iconsContainer.style.paddingRight = `${Math.ceil(containerPadding / 2)}px`;
+			this.iconsContainer.style.paddingLeft = `${Math.floor(containerPadding / 2) + gap / 2}px`;
+			this.iconsContainer.style.paddingRight = `${Math.ceil(containerPadding / 2) + gap / 2}px`;
 		}
 
 		if (this.scrollableElement) {
@@ -274,12 +357,22 @@ export class IconSelectBox extends Disposable {
 		return this.focusedItemIndex < 0 ? [] : [this.focusedItemIndex];
 	}
 
+	/** Makes the icon at {@link index} the active option without selecting it. */
+	setFocus(index: number): void {
+		this.focusIcon(index);
+	}
+
 	setSelection(index: number): void {
 		if (index < 0 || index >= this.renderedIcons.length) {
 			throw new Error(`Invalid index ${index}`);
 		}
 		this.focusIcon(index);
-		this._onDidSelect.fire(this.renderedIcons[index].icon);
+		const item = this.renderedIcons[index];
+		if (item.icon) {
+			this._onDidSelect.fire(item.icon);
+		} else {
+			this._onDidSelectText.fire(item.text);
+		}
 	}
 
 	clearInput(): void {
@@ -288,9 +381,43 @@ export class IconSelectBox extends Disposable {
 		}
 	}
 
+	/**
+	 * Marks the icon or text option with {@link id} as the current value, independently of the focused option.
+	 * Matching is by exact identifier, so an alias marks only itself. Pass `undefined` when there is no single current
+	 * value.
+	 */
+	setCurrent(id: string | undefined): void {
+		if (id === this.currentIconId) {
+			return;
+		}
+		this.currentIconId = id;
+		const alias = id && this.options.resolveAlias && !this.options.icons.some(icon => icon.id === id) ? this.options.resolveAlias(id) : undefined;
+		const renderedTextItems = this.renderedIcons.flatMap(item => item.text ? [item.text] : []);
+		// The text options may depend on the current value; only a changed set of options is rendered again
+		if (this.currentAlias?.id !== alias?.id || !equals(this.getTextItems(this.inputBox?.value ?? ''), renderedTextItems, (a, b) => a.text === b.text && a.label === b.label)) {
+			this.currentAlias = alias;
+			this.filterIcons();
+			return;
+		}
+		for (const item of this.renderedIcons) {
+			this.renderCurrent(item.element, getItemId(item));
+		}
+	}
+
+	private renderCurrent(element: HTMLElement, id: string): void {
+		const current = id === this.currentIconId;
+		element.classList.toggle('current', current);
+		if (current) {
+			element.setAttribute('aria-current', 'true');
+		} else {
+			element.removeAttribute('aria-current');
+		}
+	}
+
+	/** Focuses the search field, with the current option, or else the first option, as the active option. */
 	focus(): void {
 		this.inputBox?.focus();
-		this.focusIcon(0);
+		this.focusIcon(Math.max(0, this.renderedIcons.findIndex(item => getItemId(item) === this.currentIconId)));
 	}
 
 	focusNext(): void {
@@ -325,6 +452,7 @@ export class IconSelectBox extends Disposable {
 		this.focusIcon(this.renderedIcons.length - 1);
 	}
 
+	/** The focused icon, or `undefined` when no option or a text option is focused. */
 	getFocusedIcon(): ThemeIcon | undefined {
 		return this.renderedIcons[this.focusedItemIndex]?.icon;
 	}
