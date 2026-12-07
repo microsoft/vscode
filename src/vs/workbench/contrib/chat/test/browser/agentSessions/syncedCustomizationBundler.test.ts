@@ -17,13 +17,14 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
-import { FileSystemProviderCapabilities, FileType, IFileService, IFileWriteOptions, IStat } from '../../../../../../platform/files/common/files.js';
+import { FilePermission, FileSystemProviderCapabilities, FileType, IFileService, IFileWriteOptions, IStat } from '../../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { McpServerType, type IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { CustomizationEnablementKind, type SessionActiveClient } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { parsePlugin } from '../../../../../../platform/agentPlugins/common/pluginParsers.js';
 import { isClientPluginStandalone } from '../../../../../../platform/agentHost/common/meta/clientPluginCustomizationMeta.js';
+import { SYNCED_CUSTOMIZATION_EXECUTABLES } from '../../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
 import { type ISyncableMcpServer, type ISyncedCustomizationBundlerOptions, type ISyncedCustomizationOrigin, SyncedCustomizationBundler } from '../../../browser/agentSessions/agentHost/syncedCustomizationBundler.js';
 import { AgentCustomizationContentExpander } from '../../../browser/agentSessions/agentHost/agentCustomizationContentExpander.js';
 import { IAgentHostFileSystemService, SYNCED_CUSTOMIZATION_SCHEME } from '../../../../../../workbench/services/agentHost/common/agentHostFileSystemService.js';
@@ -33,6 +34,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 
 class TestInMemoryFileSystemProvider extends InMemoryFileSystemProvider {
 	private readonly symbolicLinks = new ResourceSet();
+	private readonly executableFiles = new ResourceSet();
 	private readonly statFailures = new ResourceSet();
 	private readonly writeFailures = new ResourceSet();
 	private statDelay = 0;
@@ -45,6 +47,14 @@ class TestInMemoryFileSystemProvider extends InMemoryFileSystemProvider {
 
 	markSymbolicLink(resource: URI): void {
 		this.symbolicLinks.add(resource);
+	}
+
+	setExecutable(resource: URI, executable: boolean): void {
+		if (executable) {
+			this.executableFiles.add(resource);
+		} else {
+			this.executableFiles.delete(resource);
+		}
 	}
 
 	delayStats(delay: number): void {
@@ -90,6 +100,7 @@ class TestInMemoryFileSystemProvider extends InMemoryFileSystemProvider {
 				...stat,
 				mtime: this.fixedMtime ?? stat.mtime,
 				type: this.symbolicLinks.has(resource) ? stat.type | FileType.SymbolicLink : stat.type,
+				permissions: this.executableFiles.has(resource) ? FilePermission.Executable : stat.permissions,
 			};
 		} finally {
 			this.activeStats--;
@@ -377,6 +388,27 @@ suite('SyncedCustomizationBundler', () => {
 		const updatedResult = await bundler.bundle([{ uri: skill, type: PromptsType.skill }]);
 		assert.notStrictEqual(updatedResult!.ref.nonce, result.ref.nonce);
 		assert.strictEqual((await fileService.readFile(referenceUri)).value.toString(), 'updated reference');
+	});
+
+	test('records executable skill files and changes the nonce when permissions change', async () => {
+		const bundler = createBundler();
+		const skill = await seedFile('/skills/my-skill/SKILL.md', 'skill content');
+		const script = await seedFile('/skills/my-skill/scripts/run', 'script content');
+		await seedFile('/skills/my-skill/scripts/data', 'data');
+		const files = [{ uri: skill, type: PromptsType.skill }];
+		const first = await bundler.bundle(files);
+		memFs.setExecutable(script, true);
+		const second = await bundler.bundle(files);
+		const metadata = URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: `/test-agent/${SYNCED_CUSTOMIZATION_EXECUTABLES}` });
+		const executable = JSON.parse((await fileService.readFile(metadata)).value.toString());
+		memFs.setExecutable(script, false);
+		const third = await bundler.bundle(files);
+		assert.deepStrictEqual({
+			executable,
+			changed: first?.ref.nonce !== second?.ref.nonce,
+			reverted: first?.ref.nonce === third?.ref.nonce,
+			after: JSON.parse((await fileService.readFile(metadata)).value.toString()),
+		}, { executable: ['skills/my-skill/scripts/run'], changed: true, reverted: true, after: [] });
 	});
 
 	test('excludes worktree metadata files from skill directories', async () => {

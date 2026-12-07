@@ -75,7 +75,8 @@ import { CodexProxyService, ICodexProxyService } from '../../node/codex/codexPro
 import { RecordingAgentSdkDownloader } from './testAgentSdkDownloader.js';
 import { IAgentHostSessionOpenTelemetry } from '../../node/agentHostSessionOpenTelemetry.js';
 import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, COPILOT_HYDRA_FUSION_MODEL_ID } from '../../common/copilotCliConfig.js';
-import { agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
+import { agentModelCatalogErrorKey, agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
+import { getCopilotRuntimeOpenSslErrorMessage } from '../../node/copilot/copilotRuntimeOpenSsl.js';
 import { isAgentModelFusion, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, readAgentModelFusionInlineChatTier } from '../../common/meta/agentModelMeta.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
 import { AgentHostGitHubMcpServerEnabledSettingId, buildAgentHostOTelEnv } from '../../common/agentService.js';
@@ -12718,6 +12719,50 @@ suite('CopilotAgent', () => {
 			await disposeAgent(agent);
 		}
 	}));
+
+	for (const failing of ['models', 'managedSettings'] as const) {
+		test(`reports an OpenSSL failure as the model catalogue error until a refresh succeeds (${failing})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const client = new TestCopilotClient([], [{
+				id: 'gpt-4o',
+				name: 'GPT-4o',
+			}]);
+			const runtimeError = 'Request models.list failed with message: GenericFailure, {"kind":"network","message":"invalid proxy TLS configuration: native certificate parsing unavailable: native OpenSSL certificate parsing unavailable: no supported OS OpenSSL runtime"}';
+			let openSslMissing = true;
+			if (failing === 'models') {
+				for (let i = 0; i < 5; i++) {
+					client.modelListErrors.push(new Error(runtimeError));
+				}
+			} else {
+				client.resolveManagedSettings = async () => {
+					if (openSslMissing) {
+						throw new Error(runtimeError);
+					}
+					return client.managedSettingsResolution;
+				};
+			}
+			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client });
+			const catalog = () => {
+				const values = configurationService.getRootConfigValues?.() ?? {};
+				return { status: values[agentModelCatalogStatusKey('copilotcli')], error: values[agentModelCatalogErrorKey('copilotcli')] };
+			};
+			try {
+				await agent.authenticate('https://api.github.com', 'token');
+				await client.waitForCalls(() => client.modelListRequests.length >= 5);
+				// In virtual time every retry timer due within these 10 ms runs first.
+				await new Promise(resolve => setTimeout(resolve, 10));
+				const failed = catalog();
+				openSslMissing = false;
+				await agent.refreshModels();
+
+				assert.deepStrictEqual({ failed, recovered: catalog() }, {
+					failed: { status: 'error', error: { errorType: 'openSslUnavailable', message: getCopilotRuntimeOpenSslErrorMessage(runtimeError) } },
+					recovered: { status: 'ready', error: null },
+				});
+			} finally {
+				await disposeAgent(agent);
+			}
+		}));
+	}
 
 	test('retains the previous model catalog when a token refresh cannot update it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const client = new TestCopilotClient([], [{

@@ -29,9 +29,7 @@ import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { acceptsModelSourceFormat, ConnectionModelSourceRegistrar, type IConnectionModelSourceUpdate, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
-
-/** Starts the registration ID of a model router that a window registers with agent hosts. */
-const MODEL_ROUTER_MODEL_SOURCE_ID_PREFIX = 'vscode.model-router/';
+import { getModelRouterModelSourceId, getModelRouterName, IAgentHostModelRouterStatusService } from './agentHostModelRouterStatusService.js';
 
 /** How long the folders are left to settle after a change before they are read again. */
 const RESCAN_DELAY_MS = 200;
@@ -90,26 +88,10 @@ function getModelRouterDefinitionKey(fileName: string, content: string): string 
 	return `sha1-${sha.digest()}`;
 }
 
-/** The name of the router in a registration ID of {@link modelRouterModelSourceFormat}, or `undefined` for any other ID. */
-function getModelRouterName(id: string): string | undefined {
-	if (!id.startsWith(MODEL_ROUTER_MODEL_SOURCE_ID_PREFIX)) {
-		return undefined;
-	}
-	const segments = id.slice(MODEL_ROUTER_MODEL_SOURCE_ID_PREFIX.length).split('/');
-	if (segments.length !== 2 || segments.some(segment => !segment)) {
-		return undefined;
-	}
-	try {
-		return decodeURIComponent(segments[1]);
-	} catch {
-		return undefined;
-	}
-}
-
 const modelRouterModelSourceFormat: IModelSourceFormat<IModelRouterModelSource> = {
 	format: MODEL_ROUTER_MODEL_SOURCE_FORMAT,
 	logName: 'model router',
-	getId: (provider, source) => `${MODEL_ROUTER_MODEL_SOURCE_ID_PREFIX}${encodeURIComponent(provider)}/${encodeURIComponent(source.name)}`,
+	getId: (provider, source) => getModelRouterModelSourceId(provider, source.name),
 	ownsId: id => getModelRouterName(id) !== undefined,
 	getDisplayName: source => source.displayName,
 	getDefinition: source => source.definition,
@@ -272,6 +254,7 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@IStorageService private readonly _storageService: IStorageService,
 		@ILogService private readonly _logService: ILogService,
+		@IAgentHostModelRouterStatusService private readonly _statusService: IAgentHostModelRouterStatusService,
 	) {
 		super();
 		this._register(Event.any<unknown>(
@@ -505,6 +488,24 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 				...(removedNames.size ? { isRemoved: (id: string) => removedNames.has(getModelRouterName(id) ?? '') } : {}),
 			});
 		}
+		this._publishStatus();
+	}
+
+	/** Says which hosts take the routers of the user's folders from this window, and where each router's file is. */
+	private _publishStatus(): void {
+		const authorities = new Set<string>();
+		const files = new Map<string, URI>();
+		if (this._reader) {
+			for (const [authority, registrar] of this._connections) {
+				if (registrar.takesRouters) {
+					authorities.add(authority);
+				}
+			}
+			for (const [name, { uri }] of this._lastRead) {
+				files.set(name, uri);
+			}
+		}
+		this._statusService.setRegistered(authorities, files);
 	}
 
 	/** A host started or stopped taking model routers: its registrar is paused before it compares, or continued. */

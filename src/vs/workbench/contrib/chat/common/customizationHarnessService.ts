@@ -30,7 +30,7 @@ import type { ICustomizationMarketplaceInstallProvider } from './customizationMa
 import type { ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery, ICustomizationMarketplaceSourceRecoveryAction } from '../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import type { IMcpServerConfiguration } from '../../../../platform/mcp/common/mcpPlatformTypes.js';
 import type { AgentModelCatalogStatus } from '../../../../platform/agentHost/common/agentModelCatalogStatus.js';
-import type { ICustomizationHarness } from './customizationHarness/customizationHarness.js';
+import type { ICustomizationHarness, ICustomizationHarnessOperations } from './customizationHarness/customizationHarness.js';
 
 
 export const ICustomizationHarnessService = createDecorator<ICustomizationHarnessService>('customizationHarnessService');
@@ -273,8 +273,8 @@ export interface IHarnessDescriptor {
 	/** Supplies authoritative marketplace inventory and mutations for this harness. */
 	readonly marketplaceManagementProvider?: ICustomizationMarketplaceManagementProvider;
 	/**
-	 * The harness's customization operations. They will replace the operation
-	 * providers above once the management UI consumes them.
+	 * The harness's customization operations. The Plugins section uses them for installed plugins; they will
+	 * replace the operation providers above as the other sections move to them.
 	 */
 	readonly operations?: ICustomizationHarness;
 }
@@ -536,6 +536,13 @@ export interface ICustomizationHarnessService {
 	readonly activeHarness: IObservable<string>;
 
 	/**
+	 * The customization operations of the active harness, bound to {@link activeSessionResource}; `undefined` when
+	 * the harness has none. Read it with a reader: the binding is released when the harness or session changes and
+	 * when nothing observes it anymore, so a value read without one may already be released.
+	 */
+	readonly activeOperations: IObservable<ICustomizationHarnessOperations | undefined>;
+
+	/**
 	 * All harnesses available in this window.
 	 * When only one harness is available the UI should hide the toggle.
 	 */
@@ -686,6 +693,7 @@ export class CustomizationHarnessServiceBase implements ICustomizationHarnessSer
 
 	private readonly _activeHarness: IObservable<string>;
 	readonly activeHarness: IObservable<string>;
+	readonly activeOperations: IObservable<ICustomizationHarnessOperations | undefined>;
 
 	private readonly _staticHarnesses: readonly IHarnessDescriptor[];
 	private readonly _externalHarnesses: IHarnessDescriptor[] = [];
@@ -719,6 +727,15 @@ export class CustomizationHarnessServiceBase implements ICustomizationHarnessSer
 		this.activeHarness = this._activeHarness;
 		this._availableHarnesses = observableValue<readonly IHarnessDescriptor[]>(this, [...this._staticHarnesses]);
 		this.availableHarnesses = this._availableHarnesses;
+		// Registering an unrelated harness keeps the same operations, so their binding survives it.
+		const activeHarnessOperations = derived(this, reader => {
+			const id = this._activeHarness.read(reader);
+			return this._availableHarnesses.read(reader).find(harness => harness.id === id)?.operations;
+		});
+		this.activeOperations = derived(this, reader => {
+			const harness = activeHarnessOperations.read(reader);
+			return harness ? reader.store.add(harness.acquire(this._activeSessionResource.read(reader))).object : undefined;
+		});
 		this._rebindProviderListeners();
 	}
 

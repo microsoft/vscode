@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -15,6 +16,7 @@ import {
 	type IFoundryDependencyVersions,
 	normalizeOrtLibraryName,
 	requiredDependencyLibraryNames,
+	verifyNugetPackageHash,
 } from '../../dictation-runtime/nuget.ts';
 import { getRuntimeVersion, resolveSdkPackageRoot, SDK_PACKAGE_NAME } from '../../dictation-runtime/common.ts';
 
@@ -85,6 +87,70 @@ suite('dictation runtime', () => {
 					/Failed to download Microsoft\.ML\.OnnxRuntime 1\.31\.0 from any feed/,
 				);
 			}
+		} finally {
+			fs.rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	test('rejects an unpinned native dependency version before fetching', async () => {
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-runtime-test-'));
+		try {
+			const binDir = path.join(directory, 'native');
+			const futureDependencies = { ...dependencies, onnxruntime: { version: '1.31.1' } };
+			await assert.rejects(
+				fetchDependencyLibraries('win32-x64', getStandardArtifacts(futureDependencies), binDir, { feeds: [] }),
+				/NuGet SHA-512 pins .* must match exactly/,
+			);
+			assert.strictEqual(fs.existsSync(binDir), false);
+		} finally {
+			fs.rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	test('rejects modified NuGet package bytes before extraction', async () => {
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-runtime-test-'));
+		try {
+			const artifact = { name: 'Microsoft.ML.OnnxRuntime', version: '1.31.0' };
+			const nupkgPath = path.join(directory, 'fixture.nupkg');
+			const original = Buffer.from('trusted package');
+			fs.writeFileSync(nupkgPath, original);
+			const expectedSha512 = createHash('sha512').update(original).digest('hex');
+			await verifyNugetPackageHash(nupkgPath, artifact, expectedSha512);
+
+			fs.writeFileSync(nupkgPath, 'modified package');
+			await assert.rejects(verifyNugetPackageHash(nupkgPath, artifact, expectedSha512), /SHA-512 mismatch for Microsoft\.ML\.OnnxRuntime 1\.31\.0/);
+		} finally {
+			fs.rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	test('rejects an unverified download before opening its ZIP', async () => {
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-runtime-test-'));
+		try {
+			const binDir = path.join(directory, 'native');
+			const baseAddress = 'https://nuget.example.test/flat/';
+			const downloadedUrls: string[] = [];
+			await assert.rejects(
+				fetchDependencyLibraries('win32-x64', getStandardArtifacts(dependencies), binDir, {
+					feeds: ['https://nuget.example.test/index.json'],
+					downloads: {
+						toString: async () => JSON.stringify({ resources: [{ '@type': 'PackageBaseAddress/3.0.0', '@id': baseAddress }] }),
+						toFile: async (url, dest) => {
+							downloadedUrls.push(url);
+							// AdmZip rejects this fixture if construction precedes hash verification.
+							fs.writeFileSync(dest, 'not a ZIP archive');
+						},
+					},
+				}),
+				/SHA-512 mismatch for Microsoft\.ML\.OnnxRuntime 1\.31\.0/,
+			);
+			assert.deepStrictEqual({
+				downloadedUrls,
+				extractedFiles: fs.readdirSync(binDir),
+			}, {
+				downloadedUrls: [`${baseAddress}microsoft.ml.onnxruntime/1.31.0/microsoft.ml.onnxruntime.1.31.0.nupkg`],
+				extractedFiles: [],
+			});
 		} finally {
 			fs.rmSync(directory, { recursive: true, force: true });
 		}

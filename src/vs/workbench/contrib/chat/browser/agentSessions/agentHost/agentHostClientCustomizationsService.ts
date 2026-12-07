@@ -7,7 +7,9 @@ import { CancellationToken } from '../../../../../../base/common/cancellation.js
 import { Event } from '../../../../../../base/common/event.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
 import { derived } from '../../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { localize } from '../../../../../../nls.js';
 import { isCopilotAgentHostProvider, parseAgentHostHarness } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { withCustomizationEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { CustomizationEnablementKind } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -19,7 +21,7 @@ import { IWorkbenchEnvironmentService } from '../../../../../services/environmen
 import { AICustomizationSource } from '../../../common/aiCustomizationWorkspaceService.js';
 import { type ICustomizationSyncProvider } from '../../../common/customizationHarnessService.js';
 import { isContributionEnabled } from '../../../common/enablement.js';
-import { IAgentPlugin, IAgentPluginAgent, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
+import { IAgentPlugin, IAgentPluginAgent, IAgentPluginService, setAgentPluginGlobalEnablement } from '../../../common/plugins/agentPluginService.js';
 import { PromptFileSource, PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { IAgenticSkillsService } from '../../../common/promptSyntax/service/agenticSkillsService.js';
 import { IChatExtensionCustomizationsService } from '../../../common/promptSyntax/service/chatExtensionCustomizationsService.js';
@@ -67,7 +69,7 @@ export interface IClientPlugin {
 	readonly plugin: IAgentPlugin;
 	/** The client's global decision for the plugin. */
 	readonly enabled: boolean;
-	/** `false` when the harness discovers the plugin natively and the client must not forward it. */
+	/** `false` for a plugin that the harness's runtime installed, which only provides agents for the picker. */
 	readonly forwarded: boolean;
 	/**
 	 * The plugin's agents that can be selected before the host reports the session's customizations: none when the
@@ -84,6 +86,14 @@ export interface IClientCustomizationSnapshot {
 	readonly mcpServers: readonly ISyncableMcpServer[];
 }
 
+/** Control over the global enablement of a plugin that the client forwards, which the client owns. */
+export interface IClientPluginEnablement {
+	/** The enabled state the user's organization requires, when it manages the plugin's enablement. */
+	readonly organizationRequiredEnabled?: boolean;
+	/** Changes the client's global decision, which agent host sessions receive with their next update. */
+	setEnabled(enabled: boolean): Promise<void>;
+}
+
 /**
  * Collects the customizations that the client contributes to agent host sessions: files that only the client knows
  * (extension contributions, built-in skills, configured locations), plugins, and MCP servers.
@@ -97,6 +107,9 @@ export interface IAgentHostClientCustomizationsService {
 	readonly onDidChange: Event<void>;
 
 	collect(sessionType: string, options: IClientCustomizationCollectOptions, token: CancellationToken): Promise<IClientCustomizationSnapshot>;
+
+	/** Control over the global enablement of `pluginUri`, or `undefined` when the client doesn't forward that plugin. */
+	getPluginEnablement(pluginUri: URI): IClientPluginEnablement | undefined;
 }
 
 export class AgentHostClientCustomizationsService implements IAgentHostClientCustomizationsService {
@@ -153,6 +166,29 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 		return { files, plugins: this._collectPlugins(sessionType, options.syncProvider), mcpServers };
 	}
 
+	getPluginEnablement(pluginUri: URI): IClientPluginEnablement | undefined {
+		const plugin = this._findForwardedPlugin(pluginUri);
+		if (!plugin) {
+			return undefined;
+		}
+		const organizationRequiredEnabled = plugin.policyBlocked?.get() ? false : plugin.policyEnablement?.get();
+		return {
+			...(organizationRequiredEnabled !== undefined ? { organizationRequiredEnabled } : {}),
+			setEnabled: async enabled => {
+				const current = this._findForwardedPlugin(pluginUri);
+				if (!current) {
+					throw new Error(localize('agentHostClientPlugin.unavailable', "The plugin is no longer installed."));
+				}
+				await setAgentPluginGlobalEnablement(current, this._agentPluginService.enablementModel, enabled);
+			},
+		};
+	}
+
+	/** Plugins that a harness's runtime installed are never forwarded, see {@link _collectPlugins}. */
+	private _findForwardedPlugin(pluginUri: URI): IAgentPlugin | undefined {
+		return this._agentPluginService.plugins.get().find(plugin => plugin.discovery !== 'harness' && isEqual(plugin.uri, pluginUri));
+	}
+
 	/**
 	 * Lists the files that only the client knows: extension contributions, built-in skills bundled with the Agents
 	 * app, files in non-default configured locations, and, for remote hosts, user prompt files. Default locations
@@ -197,23 +233,24 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 	}
 
 	/**
-	 * Lists the installed plugins. Plugins that a harness owns are forwarded only to other harnesses; Copilot
-	 * discovers its own installations natively and uses its own enablement.
+	 * Lists the installed plugins to forward. Plugins that a harness's runtime installed belong to that runtime:
+	 * they are never forwarded, and only that harness, which discovers them natively, shows their agents early.
 	 */
 	private _collectPlugins(sessionType: string, syncProvider: ICustomizationSyncProvider): readonly IClientPlugin[] {
 		const nativeHarnessPlugins = isCopilotAgentHostProvider(parseAgentHostHarness(sessionType) ?? sessionType);
-		return this._agentPluginService.plugins.get().map(plugin => {
+		return this._agentPluginService.plugins.get().flatMap(plugin => {
 			const harnessOwned = plugin.discovery === 'harness';
-			return {
+			if (harnessOwned && !nativeHarnessPlugins) {
+				return [];
+			}
+			return [{
 				selectableAgents: isContributionEnabled(plugin.enablement.get())
 					? plugin.agents.get().filter(agent => !syncProvider.isDisabled(agent.uri))
 					: [],
 				plugin,
-				enabled: harnessOwned
-					? isContributionEnabled(plugin.enablement.get())
-					: this._agentPluginService.enablementModel.readProfileEnabled(plugin.uri.toString()),
-				forwarded: !(harnessOwned && nativeHarnessPlugins),
-			};
+				enabled: this._agentPluginService.enablementModel.readProfileEnabled(plugin.uri.toString()),
+				forwarded: !harnessOwned,
+			}];
 		});
 	}
 

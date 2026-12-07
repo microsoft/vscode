@@ -25,6 +25,7 @@ export const enum AccessibleViewProviderId {
 	CustomizationMigrations = 'customizationMigrations',
 	CustomizationDiscovery = 'customizationDiscovery',
 	ModelRouters = 'modelRouters',
+	AppearanceCustomization = 'appearanceCustomization',
 	Remotes = 'remotes',
 	McpServerConfiguration = 'mcpServerConfiguration',
 	ChatTerminalOutput = 'chatTerminalOutput',

@@ -22,7 +22,7 @@ const ICON_PICKER_VISIBLE_CLASS = 'icon-picker-visible';
  * The icons that can be picked: the registered icons with a glyph of their own, each glyph once. Read it each time a
  * picker opens, so that icons registered meanwhile are offered too.
  */
-function getPickableIcons(): ThemeIcon[] {
+export function getPickableIcons(): ThemeIcon[] {
 	const characters = new Set<string>();
 	return getIconRegistry().getIcons().filter(icon => {
 		if (icon.id === 'blank' || ThemeIcon.isThemeIcon(icon.defaults) || characters.has(icon.defaults.fontCharacter)) {
@@ -50,8 +50,7 @@ export class IconPicker extends Disposable {
 			const grid = disposables.add(this.instantiationService.createInstance(WorkbenchIconSelectBox, {
 				icons: getPickableIcons(),
 				inputBoxStyles: defaultInputBoxStyles,
-				showIconInfo: true,
-				showResetButton: true,
+				showResetAction: true,
 			}));
 			picker.title = title;
 			picker.widget = grid.domNode;

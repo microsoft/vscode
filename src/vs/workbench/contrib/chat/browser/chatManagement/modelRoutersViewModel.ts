@@ -9,7 +9,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
@@ -17,13 +17,13 @@ import { ContextSizeConfigKey } from '../../../../../platform/agentHost/common/a
 import { IAgentModelRouterRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { editModelRouter, IModelRouter, isRoutableModel, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, withModelRouterSwitching, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { ReasoningEffortConfigKey, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
-import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
+import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
 import { customizationSearchMatchesAny } from '../../common/aiCustomizationSearch.js';
 import { SessionType } from '../../common/chatSessionsService.js';
-import { ILanguageModelsService } from '../../common/languageModels.js';
+import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../common/languageModels.js';
 
 /** A model router as the agent lists it among its models. */
 export interface IModelRouterItem {
@@ -51,6 +51,10 @@ export interface IRoutableModel {
 	readonly longContextTokens?: number;
 }
 
+function getExistsMessage(name: string): string {
+	return localize('modelRouters.error.exists', "A router named {0} already exists.", name);
+}
+
 /** A router as the form holds it: what the user typed, and what the form has no field for as it was read. */
 interface IModelRouterInput {
 	/** As typed, such as "Daily Driver". A new router's file is named after it, and it is the name the router shows. */
@@ -67,9 +71,24 @@ interface IModelRouterRouteInput {
 	readonly contextSize?: ModelRouterContextSize;
 	readonly when: string;
 	readonly guidance: string;
-	readonly examples: readonly string[];
 	/** The index of the route of the file the route was read from. A route without one is new. */
 	readonly from?: number;
+}
+
+/** Whether a language model is a router the Model Routers editor lists: one of this window's own agent. */
+function isListedModelRouter(metadata: ILanguageModelChatMetadata | undefined): metadata is ILanguageModelChatMetadata & { readonly modelRouterRoutes: readonly IAgentModelRouterRoute[] } {
+	return !!metadata?.modelRouterRoutes && metadata.targetChatSessionType === SessionType.AgentHostCopilot;
+}
+
+/**
+ * Whether the Model Routers editor lists the router of `file`. A router another agent host lists is read from a
+ * file of this machine too, when this window registered it there, and is only listed when this window's own agent has it.
+ */
+export function isModelRouterListed(languageModelsService: Pick<ILanguageModelsService, 'getLanguageModelIds' | 'lookupLanguageModel'>, file: URI): boolean {
+	return languageModelsService.getLanguageModelIds().some(id => {
+		const metadata = languageModelsService.lookupLanguageModel(id);
+		return isListedModelRouter(metadata) && !!metadata.detailsResource && isEqual(URI.revive(metadata.detailsResource), file);
+	});
 }
 
 /** A router's file as it was read to be changed. */
@@ -116,7 +135,7 @@ export class ModelRoutersViewModel extends Disposable {
 	private readRouters(): IModelRouterItem[] {
 		return this.languageModelsService.getLanguageModelIds().map(id => {
 			const metadata = this.languageModelsService.lookupLanguageModel(id);
-			if (!metadata?.modelRouterRoutes || metadata.targetChatSessionType !== SessionType.AgentHostCopilot) {
+			if (!isListedModelRouter(metadata)) {
 				return undefined;
 			}
 			return {
@@ -186,6 +205,18 @@ export class ModelRoutersViewModel extends Disposable {
 		});
 	}
 
+	/** Deletes a router's file, to the trash where there is one. Rejects with what is wrong, in words for the user. */
+	async deleteRouter(router: IModelRouterItem): Promise<void> {
+		const file = router.file;
+		if (!file) {
+			return;
+		}
+		await this.writes.queue(async () => {
+			this.assertSaved(file);
+			await this.fileService.del(file, { useTrash: this.fileService.hasCapability(file, FileSystemProviderCapabilities.Trash) });
+		});
+	}
+
 	/** A file with changes that an editor has not saved is left alone: writing it would leave the editor with another version. */
 	private assertSaved(file: URI): void {
 		if (this.textFileService.isDirty(file)) {
@@ -231,18 +262,40 @@ export class ModelRoutersViewModel extends Disposable {
 		return fileName ? modelRouterFile(userModelRouterFolder(this.pathService.userHome({ preferLocal: true })), fileName) : undefined;
 	}
 
+	/**
+	 * What is wrong with a router's name as typed, in words for the user. A router that is changed (`read`) keeps
+	 * its file, so its name only has to say something. A new one names its file, which no other router can have.
+	 */
+	getNameProblem(typed: string, read?: IOpenedModelRouter): string | undefined {
+		if (read) {
+			return typed.trim() ? undefined : localize('modelRouters.error.displayName', "Give the router a name.");
+		}
+		const name = modelRouterNameFromDisplayName(typed);
+		if (!name) {
+			return localize('modelRouters.error.name', "Give the router a name with letters or digits.");
+		}
+		// A router is known by its name, whichever of the agent's folders its file is in and whatever the file is called.
+		return this._routers.some(existing => existing.routerName === name) ? getExistsMessage(name) : undefined;
+	}
+
+	getDescriptionProblem(description: string): string | undefined {
+		return description.trim() ? undefined : localize('modelRouters.error.description', "Say what the router is for.");
+	}
+
+	/** Nothing is decided for a router's only route, so it can leave out when to use it. */
+	getWhenProblem(when: string, routeCount: number): string | undefined {
+		return routeCount > 1 && !when.trim() ? localize('modelRouters.error.when', "Say when to use this route.") : undefined;
+	}
+
 	/** Writes the file of a new router and resolves to it. Rejects with what is wrong, in words for the user. */
 	async createRouter(input: IModelRouterInput): Promise<URI> {
 		const name = modelRouterNameFromDisplayName(input.name);
 		const file = this.getNewRouterFile(input.name);
-		if (!file) {
-			throw new Error(localize('modelRouters.error.name', "Give the router a name with letters or digits."));
+		const nameProblem = this.getNameProblem(input.name);
+		if (!file || nameProblem) {
+			throw new Error(nameProblem);
 		}
-		const exists = localize('modelRouters.error.exists', "A router named {0} already exists.", name);
-		// A router is known by its name, whichever of the agent's folders its file is in and whatever the file is called.
-		if (this._routers.some(existing => existing.routerName === name)) {
-			throw new Error(exists);
-		}
+		const exists = getExistsMessage(name);
 		const content = this.getContent(input, file, name);
 		// An editor can still have the unsaved text of a file by that name that was deleted
 		this.assertSaved(file);
@@ -259,8 +312,9 @@ export class ModelRoutersViewModel extends Disposable {
 	 * Rejects with what is wrong, in words for the user, also when the file has changed since it was read.
 	 */
 	async saveRouter(read: IOpenedModelRouter, input: IModelRouterInput): Promise<void> {
-		if (!input.name.trim()) {
-			throw new Error(localize('modelRouters.error.displayName', "Give the router a name."));
+		const nameProblem = this.getNameProblem(input.name, read);
+		if (nameProblem) {
+			throw new Error(nameProblem);
 		}
 		const content = this.getContent(input, read.file, read.router.name, read);
 		const changed = localize('modelRouters.error.changed', "{0} has changed since it was opened here. Cancel, and edit the router again.", basename(read.file));
@@ -291,12 +345,9 @@ export class ModelRoutersViewModel extends Disposable {
 	 * its comments stay. Throws what is wrong, in words for the user.
 	 */
 	private getContent(input: IModelRouterInput, file: URI, name: string, read?: IOpenedModelRouter): string {
-		if (!input.description.trim()) {
-			throw new Error(localize('modelRouters.error.description', "Say what the router is for."));
-		}
-		// Nothing is decided for a router's only route, so it can leave out when to use it.
-		if (input.routes.length > 1 && input.routes.some(route => !route.when.trim())) {
-			throw new Error(localize('modelRouters.error.when', "Say when to use each route."));
+		const missing = this.getDescriptionProblem(input.description) ?? input.routes.map(route => this.getWhenProblem(route.when, input.routes.length)).find(isDefined);
+		if (missing) {
+			throw new Error(missing);
 		}
 		const displayName = input.name.trim();
 		const draft = {
@@ -312,7 +363,6 @@ export class ModelRoutersViewModel extends Disposable {
 				...(route.effort ? { effort: route.effort } : {}),
 				...(route.contextSize ? { contextSize: route.contextSize } : {}),
 				when: route.when.trim(),
-				examples: route.examples,
 				...(route.guidance.trim() ? { mainAgentGuidance: route.guidance.trim() } : {}),
 				...(route.from !== undefined ? { from: route.from } : {}),
 			})),
