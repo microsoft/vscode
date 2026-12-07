@@ -102,6 +102,42 @@ suite('Overlay anchors', () => {
 		assert.strictEqual(overlay.root.parentElement, container);
 	});
 
+	test('retained iframe keeps its viewport and scroll while its tab anchor is hidden', async () => {
+		const { container, anchors: [anchor] } = createAnchors(1);
+		anchor.style.cssText = 'width: 600px; height: 400px;';
+		const overlay = store.add(new OverlayLayoutElement());
+		append(container, overlay.root);
+		overlay.setAnchorElement(anchor);
+		const iframe = $<HTMLIFrameElement>('iframe', { srcdoc: '<!DOCTYPE html><style>html,body { margin: 0; height: 100%; } #editor { height: 100%; overflow: auto; } p { margin: 0; }</style><div id="editor">' + '<p>A long paragraph of Markdown content that wraps differently when the viewport gets narrower. '.repeat(120) + '</div>' });
+		iframe.style.cssText = 'width: 100%; height: 100%; border: 0;';
+		const loaded = new Promise<void>(resolve => store.add(addDisposableListener(iframe, EventType.LOAD, () => resolve())));
+		append(overlay.content, iframe);
+		await loaded;
+		const frameWindow = iframe.contentWindow!;
+		const scrollHost = iframe.contentDocument!.getElementById('editor')!;
+		const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+		scrollHost.scrollTop = 1200;
+		const before = { width: frameWindow.innerWidth, height: frameWindow.innerHeight, scrollTop: scrollHost.scrollTop };
+
+		for (let i = 0; i < 3; i++) {
+			overlay.preserveSize();
+			overlay.content.style.visibility = 'hidden';
+			anchor.style.display = 'none';
+			await nextFrame();
+			assert.deepStrictEqual({ width: frameWindow.innerWidth, height: frameWindow.innerHeight, scrollTop: scrollHost.scrollTop }, before);
+			anchor.style.display = '';
+			overlay.setAnchorElement(anchor);
+			overlay.content.style.visibility = 'visible';
+			await nextFrame();
+			assert.deepStrictEqual({ width: frameWindow.innerWidth, height: frameWindow.innerHeight, scrollTop: scrollHost.scrollTop }, before);
+		}
+
+		anchor.style.width = '700px';
+		overlay.setAnchorElement(anchor);
+		await nextFrame();
+		assert.strictEqual(frameWindow.innerWidth, 700);
+	});
+
 	test('disposed while hidden, it shows again, and what hid it no longer acts on it', () => {
 		const { container, anchors: [anchor] } = createAnchors(1);
 		const { host, calls } = createHost();
