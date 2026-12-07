@@ -1502,8 +1502,8 @@ importers:
         specifier: ^0.9.8
         version: 0.9.8(tslib@2.8.1)
       '@vscode/markdown-editor':
-        specifier: 0.0.2-189
-        version: 0.0.2-189
+        specifier: 0.0.2-193
+        version: 0.0.2-193
       '@vscode/observables':
         specifier: ^0.1.1-0
         version: 0.1.1-0
@@ -5623,8 +5623,8 @@ packages:
   '@vscode/l10n@0.0.18':
     resolution: {integrity: sha512-KYSIHVmslkaCDyw013pphY+d7x1qV8IZupYfeIfzNA+nsaWHbn5uPuQRvdRFsa9zFzGeudPuoGoZ1Op4jrJXIQ==}
 
-  '@vscode/markdown-editor@0.0.2-189':
-    resolution: {integrity: sha512-AuPGzYJD/KXtev7I7vUKFXldPJSESBpuczH5pCNqGqBjk1lGIf4GWFtvrhwkDGSl+pXv6n6Pt9GS5aVIGh/dvw==}
+  '@vscode/markdown-editor@0.0.2-193':
+    resolution: {integrity: sha512-OYW8VPq1Q5WJf9sYaXuqhFt6rgrjBLbGwXDz6MRk24bbCgLzGA0NaMXqf3w5uDMZqMVXdLRsxw+Bgwc/u02xyQ==}
 
   '@vscode/markdown-it-katex@1.1.1':
     resolution: {integrity: sha512-3KTlbsRBPJQLE2YmLL7K6nunTlU+W9T5+FjfNdWuIUKgxSS6HWLQHaO3L4MkJi7z7MpIPpY+g4N+cWNBPE/MSA==}
@@ -16199,7 +16199,7 @@ snapshots:
 
   '@vscode/l10n@0.0.18': {}
 
-  '@vscode/markdown-editor@0.0.2-189':
+  '@vscode/markdown-editor@0.0.2-193':
     dependencies:
       '@vscode/codicons': 0.0.46-36
       '@vscode/diff': 0.0.2-0
