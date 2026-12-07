@@ -578,6 +578,7 @@ interface IHandleWorkspaceSelectionHarness {
 	readonly _newChatInput: Pick<SharedChatInputComposer, 'focus'>;
 	readonly _store: Pick<DisposableStore, 'isDisposed'>;
 	_isCurrentWorkspaceSelection(folderUri: URI | undefined): boolean;
+	_isFoldersChangeOfCurrentDraft(folderUri: URI | undefined): boolean;
 	_onWorkspaceSelected(folderUri: URI | undefined): Promise<void>;
 }
 
@@ -1481,6 +1482,7 @@ suite('NewChatWidget', () => {
 					offersWorkspaces: () => true,
 				},
 				_isCurrentWorkspaceSelection: () => false,
+				_isFoldersChangeOfCurrentDraft: () => false,
 				_onWorkspaceSelected: async () => { },
 				_newChatInput: { focus: () => { } },
 				_store: { isDisposed: false },
@@ -1512,6 +1514,7 @@ suite('NewChatWidget', () => {
 					offersWorkspaces: () => true,
 				},
 				_isCurrentWorkspaceSelection: () => false,
+				_isFoldersChangeOfCurrentDraft: () => false,
 				_onWorkspaceSelected: async () => { },
 				_newChatInput: { focus: () => { } },
 				_store: { isDisposed: false },
@@ -4778,6 +4781,60 @@ suite('NewChatWidget', () => {
 		assert.deepStrictEqual(results, cases.map(({ name, reuse }) => ({ name, reuse })));
 	});
 
+	test('adding or removing a folder replaces a draft not yet sent with its choices, such as the isolation the user picked, but another selection or a started session starts afresh', async () => {
+		const project = URI.file('/project');
+		const src = URI.file('/project/src');
+		const other = URI.file('/other');
+		const cases: { name: string; roots: URI[]; added: URI[]; selected: URI; isCreated?: boolean }[] = [
+			{ name: 'folder of the same repository added', roots: [project], added: [src], selected: project },
+			{ name: 'added folder removed', roots: [project, src], added: [], selected: project },
+			{ name: 'another folder selected', roots: [project], added: [], selected: other },
+			{ name: 'added folders reset once sent', roots: [project, src], added: [], selected: project, isCreated: true },
+		];
+		const results = [];
+		for (const options of cases) {
+			const created: unknown[] = [];
+			const draft = upcastPartial<ITestSessionWithChat>({
+				sessionId: 'draft', providerId: LOCAL_AGENT_HOST_PROVIDER_ID, sessionType: 'copilot',
+				...withCreatedStatus(constObservable(!!options.isCreated)),
+				modelId: constObservable('haiku'), mode: constObservable(undefined),
+				workspace: constObservable(upcastPartial<ISessionWorkspace>({ folders: options.roots.map(root => ({ root, workingDirectory: root, name: 'project', description: undefined })) })),
+			});
+			const session = observableValue<ISession | undefined>('session', draft);
+			const composer = withWidgetMethods({
+				_session: session,
+				_environment: constObservable(undefined),
+				_workspaceOptOutEnabled: constObservable(false),
+				_newChatInput: { focus: () => { } },
+				_store: { isDisposed: false },
+				_preferredDevContainerFolderUri: undefined,
+				_pendingWorkspaceCreation: undefined,
+				_requestedWorkspaceConfig: undefined,
+				_workspaceFoldersReconciliation: undefined,
+				_workspaceFoldersReplacements: new WeakMap<ISession, ISession>(),
+				_draftsWithoutKeptChoices: new WeakSet<ISession>(),
+				_checkCarriedChoices: () => { },
+				_workspacePicker: { selectedFolderUri: options.selected, selectionId: 1, isSelectedWorkspaceUnavailable: false, selectedResolved: { providerId: LOCAL_AGENT_HOST_PROVIDER_ID }, selectedWorkspaceConfig: undefined, addedSessionFolderUris: options.added },
+				uriIdentityService: { extUri },
+				// The user picked New Worktree on a folder whose last-used isolation is Branch
+				sessionsProvidersService: { getProvider: () => ({ id: LOCAL_AGENT_HOST_PROVIDER_ID, isDevContainerEnabled: () => false, getDraftSessionConfiguration: () => ({ isolationMode: 'worktree' }) }) },
+				_onWorkspaceSelected: async (folderUri: URI, pick?: IPreferredSessionType, background?: boolean, draftOptions?: ICreateNewSessionOptions) => {
+					created.push({ folder: folderUri.path, pick, background, isolation: draftOptions?.isolationMode });
+					return undefined;
+				},
+			}, ['_handleWorkspaceSelection', '_isCurrentWorkspaceSelection', '_isFoldersChangeOfCurrentDraft', '_isSelectedWorkspaceConfig', '_getDraftWorkspaceConfig', '_handleSelectedWorkspaceFoldersChange', '_getDraftOptions']);
+			await composer._handleWorkspaceSelection(options.selected);
+			results.push({ name: options.name, created });
+		}
+		const pick = { providerId: LOCAL_AGENT_HOST_PROVIDER_ID, sessionTypeId: 'copilot' };
+		assert.deepStrictEqual(results, [
+			{ name: 'folder of the same repository added', created: [{ folder: '/project', pick, background: true, isolation: 'worktree' }] },
+			{ name: 'added folder removed', created: [{ folder: '/project', pick, background: true, isolation: 'worktree' }] },
+			{ name: 'another folder selected', created: [{ folder: '/other', pick: undefined, background: undefined, isolation: undefined }] },
+			{ name: 'added folders reset once sent', created: [{ folder: '/project', pick: undefined, background: undefined, isolation: undefined }] },
+		]);
+	});
+
 	test('replaces a draft not yet sent when its workspace\'s folders change, but not once it started or when it still matches', async () => {
 		const handleFoldersChange = Reflect.get(NewChatWidget.prototype, '_handleSelectedWorkspaceFoldersChange') as (this: object) => Promise<void>;
 		const folder = URI.file('/project');
@@ -6236,6 +6293,7 @@ suite('NewChatWidget', () => {
 				_newChatInput: { focus: () => input.focus() },
 				_store: { isDisposed: false },
 				_isCurrentWorkspaceSelection: () => current,
+				_isFoldersChangeOfCurrentDraft: () => false,
 				_onWorkspaceSelected: async () => {
 					selections++;
 					await selected.p;
@@ -8444,6 +8502,7 @@ suite('NewChatWidget', () => {
 							_store: { isDisposed: false },
 							uriIdentityService: { extUri },
 							_isCurrentWorkspaceSelection: () => false,
+							_isFoldersChangeOfCurrentDraft: () => false,
 							// As a disposed composer's input, which no longer has a chat input to focus
 							_newChatInput: { sessionTypePicker: { getPreferredSessionType: () => undefined, getUserPickedSessionType: () => undefined }, onDidSelectModel: agents.modelSelections.event, preparePromptOptionsRefresh: () => false, showPromptOptions: () => { }, focus: () => { if (composer._store.isDisposed) { throw new TypeError('Cannot read properties of undefined (reading \'focus\')'); } } },
 							_workspacePicker: { selectedResolved: undefined, selectedFolderUri: a, selections: [] as string[], setSelectedWorkspace(folderUri: URI, options: { readonly persist?: boolean }) { this.selections.push(`${folderUri.path}${options.persist === false ? '' : ' persisted'}`); }, removeFromRecents: () => { }, ...workspaceIdentity(agents.providers) },

@@ -4050,7 +4050,9 @@ export class NewChatWidget extends Disposable {
 			host.setRequestedTarget({ ...host.requestedTarget?.get(), folderUri, requireDevContainer: this._environment.get()?.kind === 'container' || undefined }, 'user');
 		}
 		if (!this._isCurrentWorkspaceSelection(folderUri)) {
-			await this._onWorkspaceSelected(folderUri);
+			// Only the folders the user added changed: the draft is replaced keeping its choices, such as its isolation,
+			// rather than created afresh with the defaults of its folder
+			await (this._isFoldersChangeOfCurrentDraft(folderUri) ? this._handleSelectedWorkspaceFoldersChange() : this._onWorkspaceSelected(folderUri));
 			// Its view can go while the selection waits, such as for the trust of the workspace
 			if (this._store.isDisposed) {
 				return;
@@ -4334,11 +4336,25 @@ export class NewChatWidget extends Disposable {
 	}
 
 	/**
+	 * Whether `folderUri` selects the workspace of the draft shown, not yet sent, in which only the folders the user added
+	 * changed, as when the user adds or removes one.
+	 */
+	private _isFoldersChangeOfCurrentDraft(folderUri: URI | undefined): boolean {
+		const session = this._session.get();
+		return !!folderUri && !!session && !isSessionCreated(session)
+			&& this.uriIdentityService.extUri.isEqual(session.workspace.get()?.folders[0]?.root, folderUri)
+			&& this._workspacePicker.selectedResolved?.providerId === session.providerId
+			&& this._isSelectedWorkspaceConfig(session, folderUri, false)
+			&& !this._isSelectedWorkspaceConfig(session, folderUri);
+	}
+
+	/**
 	 * Whether a draft is in the workspace configuration the picker selects for `folderUri`, as it was configured (the same
 	 * file with the same folders, or none), and works in the folders the user added. Not in all the configured folders,
 	 * which a provider may reduce to the first.
+	 * @param withAddedFolders Whether the draft must also work in the folders the user added.
 	 */
-	private _isSelectedWorkspaceConfig(session: ISession, folderUri: URI): boolean {
+	private _isSelectedWorkspaceConfig(session: ISession, folderUri: URI, withAddedFolders = true): boolean {
 		const extUri = this.uriIdentityService.extUri;
 		const selected = this._workspacePicker.selectedWorkspaceConfig;
 		const config = selected && extUri.isEqual(selected.folders[0], folderUri) ? selected : undefined;
@@ -4349,12 +4365,14 @@ export class NewChatWidget extends Disposable {
 			: extUri.isEqual(draftConfig.uri, config.uri)
 			&& draftConfig.folders.length === config.folders.length
 			&& draftConfig.folders.every((folder, index) => extUri.isEqual(folder, config.folders[index]));
+		if (!sameConfig || !withAddedFolders) {
+			return sameConfig;
+		}
 		// The folders the user added: those the draft works in besides its configured ones
 		const configuredFolders = draftConfig?.folders ?? [folderUri];
 		const draftAdded = (workspace?.folders ?? []).map(folder => folder.root).filter(root => !configuredFolders.some(folder => extUri.isEqual(folder, root)));
 		const added = this._workspacePicker.addedSessionFolderUris;
-		return sameConfig
-			&& draftAdded.length === added.length
+		return draftAdded.length === added.length
 			&& added.every(folder => draftAdded.some(root => extUri.isEqual(root, folder)));
 	}
 
