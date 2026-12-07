@@ -99,6 +99,7 @@ body:not(.vscode-high-contrast) .textLayer {
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
+	user-select: none;
 }
 
 #findCount.no-results {
@@ -132,4 +133,5 @@ body:not(.vscode-high-contrast) .textLayer {
 /* Announces the count: screen readers miss a live region that shows already filled, as when Find Next shows Find */
 #findStatus {
 	clip-path: inset(50%);
+	user-select: none;
 }

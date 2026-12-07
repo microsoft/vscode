@@ -26,6 +26,7 @@ const message = document.getElementById('message')!;
 const findWidget = document.getElementById('findWidget')!;
 const findInput = document.getElementById('findInput') as HTMLInputElement;
 const findCount = document.getElementById('findCount')!;
+const findStatus = document.getElementById('findStatus')!;
 
 // The worker can't load files through the service worker of the webview, so start it from its
 // source and let pdf.js load CMaps and fonts on the page (`useWorkerFetch: false`)
@@ -100,7 +101,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
-		findCount.textContent = '';
+		findCount.textContent = findStatus.textContent = '';
 		if (rerun) {
 			find('');
 		}
@@ -152,12 +153,15 @@ eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; p
 
 /** Searches the whole document with pdf.js, which only renders the text of the pages near the viewport. */
 function find(type: '' | 'again', findPrevious = false): void {
-	eventBus.dispatch('find', { source: null, type, query: findInput.value, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious, matchDiacritics: false });
+	// pdf.js extracts the text of every page first, so step only with a query; an empty search clears the highlights
+	if (!type || findInput.value) {
+		eventBus.dispatch('find', { source: null, type, query: findInput.value, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious, matchDiacritics: false });
+	}
 }
 
 function search(): void {
 	vscode.setState({ ...vscode.getState(), findQuery: findInput.value });
-	findCount.textContent = '';
+	findCount.textContent = findStatus.textContent = '';
 	find('');
 }
 
@@ -167,6 +171,7 @@ function hideFind(): void {
 		container.focus();
 	}
 	findWidget.hidden = true;
+	findStatus.textContent = '';
 	eventBus.dispatch('findbarclose', { source: null });
 }
 
@@ -191,7 +196,7 @@ for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
 				: state === FindState.NOT_FOUND ? findWidget.dataset.noResults! : '';
 			findCount.classList.toggle('no-results', state === FindState.NOT_FOUND);
 			if (!findWidget.hidden) {
-				document.getElementById('findStatus')!.textContent = findCount.textContent;
+				findStatus.textContent = findCount.textContent;
 			}
 		}
 	});
