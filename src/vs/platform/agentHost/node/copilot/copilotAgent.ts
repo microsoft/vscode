@@ -11862,13 +11862,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const scopedEntry = credentials && this._scopedModelCatalogs.get(credentials);
 		const catalog = () => scopedEntry?.catalog;
 		const availableModels = () => credentials ? catalog()?.models ?? [] : this._models.get();
-		const modelCatalogIsAuthoritative = () => {
-			if (credentials) {
-				const scopedCatalog = catalog();
-				return scopedCatalog !== undefined && !scopedCatalog.fallbackAuto;
-			}
-			return this._capiModels.length > 0 && !this._capiModels.some(model => this._fallbackAutoModels.has(model));
-		};
 		const launchModel = launchPlan.kind === 'create' ? launchPlan.model : launchPlan.fallback.model;
 		const aliasedModel = this._resolveModelSourceAlias(launchModel);
 		if (aliasedModel !== launchModel) {
@@ -11889,7 +11882,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 		launchPlan = {
 			...launchPlan,
 			availableModels,
-			modelCatalogIsAuthoritative,
 			modelPolicyModels: () => credentials ? availableModels() : this._capiModels.map(model => this._asPresented(model)),
 			autoTierSupport: () => credentials ? getScopedAutoModeTierSupport(this._getScopedModelCatalog(credentials)) : getAdvertisedAutoModeTierSupport(),
 			managedSettingsResolver: this._managedSettingsResolver,
