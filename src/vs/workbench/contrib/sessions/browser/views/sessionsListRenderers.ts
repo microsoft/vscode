@@ -2771,11 +2771,12 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				}
 			}));
 		} else if (element.workspace) {
-			// A workspace's section: the icon and color of its workspace file
+			// A workspace's section: the icon and color of its workspace file; a folder that is no workspace shows as a folder
+			const isFolder = !element.workspace.known && !!element.workspace.folder;
 			renderSessionHeaderIcon(
 				template,
 				element.sessions,
-				getSessionWorkspaceIcon(element.workspace.icon),
+				isFolder ? Codicon.folder : getSessionWorkspaceIcon(element.workspace.icon),
 				this.showUnreadInCollapsedSections,
 				this.sessionsWithFailingCI,
 				this.headerStatusTrigger,

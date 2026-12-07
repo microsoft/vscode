@@ -4744,7 +4744,7 @@ suite('Sessions - SessionsList', () => {
 		// A workspace's row id, comparing its file as the list does: with or without case, as the file system has it
 		const rowId = (harness: ReturnType<typeof createListHarness>, uri: URI) => `workspace:${harness.instantiationService.get(IUriIdentityService).extUri.getComparisonKey(uri)}`;
 
-		function render(configure?: (harness: ReturnType<typeof createListHarness>) => void, separateNavigation?: boolean, separate: () => boolean = () => true, options: { readonly usersAgentsLabel?: string; readonly pinnedTitles?: readonly string[] } = {}) {
+		function render(configure?: (harness: ReturnType<typeof createListHarness>) => void, separateNavigation?: boolean, separate: () => boolean = () => true, options: { readonly usersAgentsLabel?: string; readonly pinnedTitles?: readonly string[]; readonly extraSessions?: readonly ISession[] } = {}) {
 			// Each session a minute older than the one before, so that the order does not depend on the clock's resolution
 			const now = Date.now();
 			let age = 0;
@@ -4772,7 +4772,7 @@ suite('Sessions - SessionsList', () => {
 					sessionResource: session.resource,
 				})),
 			};
-			const harness = createListHarness(disposables, [...sessions, ...attempts], {
+			const harness = createListHarness(disposables, [...sessions, ...attempts, ...options.extraSessions ?? []], {
 				groups: [release, comparisonGroup],
 				memberships: new Map([[sessions[4].sessionId, release.id], ...attempts.map(session => [session.sessionId, comparisonGroup.id] as const)]),
 				comparisons: [comparison],
@@ -4807,6 +4807,27 @@ suite('Sessions - SessionsList', () => {
 					]
 				},
 			]);
+		});
+
+		test('a workspace row shows its workspace\'s icon, else the project icon, and a folder that is no workspace a folder, also one named like a workspace file, in both sidebar layouts', () => {
+			const extraSessions = [
+				// A folder named like a workspace file, and a workspace file that the workspaces service does not know
+				createTestSession('in a folder named like a workspace file', { folders: [URI.file('/work/app.code-workspace')], workspaceLabel: 'app.code-workspace' }).session,
+				createTestSession('in an unknown workspace file', { folders: [docs], workspaceFile: URI.file('/work/other.code-workspace'), workspaceLabel: 'other' }).session,
+			];
+			const icons = (separateNavigation: boolean) => {
+				const { container } = render(harness => {
+					(harness.instantiationService.get(ISessionWorkspacesService) as TestSessionWorkspacesService).managedWorkspaces.set([{ ...agents, icon: 'rocket' }, usersAgents], undefined);
+				}, separateNavigation, undefined, { extraSessions });
+				return [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].flatMap(row => {
+					const icon = row.querySelector('.session-section-icon');
+					const id = icon && [...icon.classList].find(name => name.startsWith('codicon-'));
+					return id ? [`${row.querySelector('.session-section-label')?.textContent}: ${id}`] : [];
+				});
+			};
+
+			const expected = ['Release: codicon-folder-library', 'Agents: codicon-rocket', 'Fix: codicon-layers', 'Agents: codicon-project', 'app.code-workspace: codicon-folder', 'other.code-workspace: codicon-project', 'tools: codicon-folder'];
+			assert.deepStrictEqual({ tree: icons(false), separateNavigation: icons(true) }, { tree: expected, separateNavigation: expected });
 		});
 
 		test('each top-level header but the first has a gap above it, and an empty workspace says so', () => {
