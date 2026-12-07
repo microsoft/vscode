@@ -192,9 +192,12 @@ async function sharedExamples(root: string, value: unknown, file: string): Promi
 		if (token.type !== 'html') {
 			return;
 		}
-		const anchor = /<a\b[^>]*\s(?:id|name)\s*=[^>]*>/i.exec(token.raw.replace(/<!--[\s\S]*?-->/g, ''));
-		if (anchor) {
-			throw new Error(`${file}: remove the HTML anchor '${anchor[0]}'; link to the heading's generated ID instead`);
+		const html = token.raw.replace(/<!--[\s\S]*?-->/g, '');
+		for (const anchor of html.matchAll(/<a(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi)) {
+			const attributes = anchor[0].replace(/"[^"]*"|'[^']*'/g, '');
+			if (/\s(?:id|name)\s*=/i.test(attributes)) {
+				throw new Error(`${file}: remove the HTML anchor '${anchor[0]}'; link to the heading's generated ID instead`);
+			}
 		}
 	});
 	// Only standalone, top-level comments are live examples; container and code tokens are not.

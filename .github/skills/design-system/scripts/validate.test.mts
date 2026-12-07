@@ -167,6 +167,10 @@ test('allows shared fixture examples in each topic kind and checks their Markdow
 		await assert.rejects(discoverDesignSpecs(root), /remove the HTML anchor '<a id="example-usage">'/);
 		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n## Usage <a name="usage"></a>');
 		await assert.rejects(discoverDesignSpecs(root), /remove the HTML anchor '<a name="usage">'/);
+		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n## Usage <a title="more > less" id="usage"></a>');
+		await assert.rejects(discoverDesignSpecs(root), /remove the HTML anchor/);
+		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n<a href="https://example.com" title="element id=example">Example</a>');
+		assert.ok((await discoverDesignSpecs(root)).some(spec => spec.path === file));
 		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n```html\n<a id="example-usage"></a>\n```\n\n    <a id="code"></a>\n\nAvoid `<a id="usage">` anchors.\n\n> ```html\n> <a id="quoted"></a>\n> ```\n\n- ~~~html\n  <a id="listed"></a>\n  ~~~');
 		assert.ok((await discoverDesignSpecs(root)).some(spec => spec.path === file));
 		await writeSpec(root, file, { title: 'Example', kind, examples: { actions: '../outside' } }, '# Example');
