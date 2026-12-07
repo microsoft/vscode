@@ -672,7 +672,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 		const exampleGroup = (streaming: boolean): ILanguageModelsProviderGroup => ({
 			name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [
 				{ id: 'gpt-x', url: PUBLIC_URL, toolCalling: true },
-				{ id: 'claude-x', url: 'https://models.example.test/v1/messages', thinking: true },
+				{ id: 'responses-x', url: 'https://models.example.test/v1/responses' },
 				{ id: 'streamless', url: PUBLIC_URL, ...(streaming ? {} : { streaming: false }) },
 			]
 		});
@@ -680,7 +680,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 			groups: [exampleGroup(false), { name: 'Grok', vendor: 'xai', apiKey: 'sk-in-settings' }],
 			metadata: new Map([
 				['customendpoint/Example/gpt-x', metadataOf('customendpoint', 'gpt-x')],
-				['customendpoint/Example/claude-x', metadataOf('customendpoint', 'claude-x')],
+				['customendpoint/Example/responses-x', metadataOf('customendpoint', 'responses-x')],
 				['customendpoint/Example/streamless', metadataOf('customendpoint', 'streamless')],
 				['xai/Grok/grok-4', metadataOf('xai', 'grok-4')],
 			]),
