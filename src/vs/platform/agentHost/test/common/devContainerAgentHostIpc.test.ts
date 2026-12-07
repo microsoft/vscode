@@ -33,7 +33,7 @@ suite('Dev Container Agent Host IPC', () => {
 		store.add(channel.listen<IDevContainerAgentHostConnectFailure>('', 'onDidFailConnect')(event => seen.push(event)));
 		events.fire({ connectionId: 'after', supported: true });
 		userState.fire({ connectionId: 'after', stage: 'link', outcome: 'failed', reason: 'script' });
-		connectFailure.fire({ connectionId: 'after', stage: 'timeout' });
-		assert.deepStrictEqual(seen, [{ connectionId: 'after', supported: true }, { connectionId: 'after', stage: 'link', outcome: 'failed', reason: 'script' }, { connectionId: 'after', stage: 'timeout' }]);
+		connectFailure.fire({ connectionId: 'after', stage: 'timeout', cause: 'timeout' });
+		assert.deepStrictEqual(seen, [{ connectionId: 'after', supported: true }, { connectionId: 'after', stage: 'link', outcome: 'failed', reason: 'script' }, { connectionId: 'after', stage: 'timeout', cause: 'timeout' }]);
 	});
 });

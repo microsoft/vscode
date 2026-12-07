@@ -61,9 +61,9 @@ import { HoverStyle, IManagedHover } from '../../../../../base/browser/ui/hover/
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { AICustomizationManagementSection, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
 import { CustomizationOrganizationPolicyNotice } from './customizationOrganizationPolicy.js';
-import { AgentPluginItemKind, IAgentPluginItem } from '../agentPluginEditor/agentPluginItems.js';
 import { CustomizationMcpServerCompatibilityKind, getCustomizationDisabledLabel, ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
 import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
+import { findAgentHostMcpServerInstallation } from '../agentSessions/agentHost/agentHostCustomizationHarness.js';
 import { CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpServerStatus } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { IOutputService } from '../../../../services/output/common/output.js';
 import { ChatConfiguration } from '../../common/constants.js';
@@ -133,16 +133,6 @@ function isCopilotExtension(id: ExtensionIdentifier): boolean {
 
 function getPluginUriFromCollectionId(collectionId: string | undefined): string | undefined {
 	return collectionId?.startsWith(PLUGIN_COLLECTION_PREFIX) ? collectionId.slice(PLUGIN_COLLECTION_PREFIX.length) : undefined;
-}
-
-export function createInstalledPluginItem(plugin: IAgentPlugin): IAgentPluginItem {
-	return {
-		kind: AgentPluginItemKind.Installed,
-		name: plugin.label,
-		description: plugin.fromMarketplace?.description ?? '',
-		marketplace: plugin.fromMarketplace?.marketplace,
-		plugin,
-	};
 }
 
 /**
@@ -1551,6 +1541,28 @@ function getWorkbenchServerMatchKeys(server: IWorkbenchMcpServer): string[] {
 	return getUniqueMcpMatchKeys([server.id, server.name, server.label]);
 }
 
+function getProviderMcpInstallation(entry: IMcpInstalledEntry, inventory: ICustomizationMarketplaceInstallationSnapshot): IRecordedCustomizationMarketplaceResource | undefined {
+	if (!inventory.installations.length || entry.type === 'connector-item' || (entry.type === 'builtin-item' && (entry.extensionId || entry.collectionId?.startsWith(PLUGIN_COLLECTION_PREFIX)))) {
+		return undefined;
+	}
+	if (entry.type === 'provider-item') {
+		const matches = inventory.installations.filter(installation =>
+			installation.installationId === entry.id && installation.state.kind === 'installed' && installation.state.target.kind === 'mcp');
+		return matches.length === 1 ? matches[0] : undefined;
+	}
+	const host = getActiveSessionServer(entry);
+	if (!host) {
+		return undefined;
+	}
+	if (entry.type !== 'session-server-item') {
+		const localSource = getMcpEntrySourceUri({ ...entry, activeSessionServer: undefined });
+		if (!localSource || !isEqual(localSource, host.sourceUri)) {
+			return undefined;
+		}
+	}
+	return findAgentHostMcpServerInstallation(host, inventory.installations);
+}
+
 export function createProviderMcpEntries(
 	installations: readonly IRecordedCustomizationMarketplaceResource[],
 	existingMatchKeys: readonly string[],
@@ -2046,7 +2058,8 @@ export class McpListWidget extends Disposable {
 	private readonly _onDidChangeItemCount = this._register(new Emitter<number>());
 	readonly onDidChangeItemCount = this._onDidChangeItemCount.event;
 
-	private readonly _onDidRequestShowPlugin = this._register(new Emitter<IAgentPluginItem>());
+	/** Fires with the content URI and name of a plugin whose detail page to show. */
+	private readonly _onDidRequestShowPlugin = this._register(new Emitter<{ readonly uri: URI; readonly name: string }>());
 	readonly onDidRequestShowPlugin = this._onDidRequestShowPlugin.event;
 
 	private readonly _onDidSelectConnector = this._register(new Emitter<ICopilotConnector>());
@@ -2366,7 +2379,7 @@ export class McpListWidget extends Disposable {
 			(getEntry, actions, disposables, updateTabbability) => this.renderMcpListActions(getEntry, actions, disposables, updateTabbability),
 			(entry, reader) => this.getMcpServerCompatibilityKind(entry, reader),
 			(entry, reader) => this.isMcpServerMigratable(entry, reader),
-			plugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)),
+			plugin => this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label }),
 			() => this._onDidRequestOpenMigrations.fire(),
 			bundleId => this._showSkillBundle(bundleId),
 		));
@@ -2837,7 +2850,7 @@ export class McpListWidget extends Disposable {
 			};
 		}
 		const definitionUnavailable = activeSessionServer && getActiveSessionServerDefinitionUnavailable(activeSessionServer, agentLabel);
-		const source = getMcpEntrySource(entry, this.labelService, this.agentPluginService, this.extensionsWorkbenchService, plugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)));
+		const source = getMcpEntrySource(entry, this.labelService, this.agentPluginService, this.extensionsWorkbenchService, plugin => this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label }));
 		const open = source?.open;
 		const provenance = source && open
 			? { label: source.label, ariaLabel: source.ariaLabel, open }
@@ -3264,12 +3277,6 @@ export class McpListWidget extends Disposable {
 		const activeSessionMatcher = new ActiveSessionMcpServerMatcher(activeSessionServers);
 		const runtimeServersById = new Map(runtimeServers.map(server => [server.definition.id, server]));
 		const marketplaceInstallations = this.marketplaceInstallService.installations.get();
-		const providerEntries = createProviderMcpEntries(marketplaceInstallations.installations, [
-			...localServers.flatMap(getWorkbenchServerMatchKeys),
-			...runtimeServers.flatMap(getRuntimeServerMatchKeys),
-			...activeSessionServers.flatMap(server => getUniqueMcpMatchKeys([server.id, server.name, server.displayName])),
-		], query);
-
 		if (query) {
 			this.filteredServers = localServers.filter(server => customizationSearchMatchesAny(query, [server.label, server.description]));
 		} else {
@@ -3351,8 +3358,10 @@ export class McpListWidget extends Disposable {
 			...otherBuiltinServers.map(({ server, activeSessionServer, extensionId }) => ({ entry: createBuiltinEntry(server, activeSessionServer, extensionId) })),
 			...connectorMcpEntries.map(entry => ({ entry })),
 			...activeSessionBuiltinEntries.map(entry => ({ entry })),
-			...providerEntries.map(entry => ({ entry })),
 		];
+		const representedInstallations = new Set(this.installedEntries.map(({ entry }) => getProviderMcpInstallation(entry, marketplaceInstallations)?.installationId));
+		const providerEntries = createProviderMcpEntries(marketplaceInstallations.installations.filter(installation => !representedInstallations.has(installation.installationId)), [], query);
+		this.installedEntries.push(...providerEntries.map(entry => ({ entry })));
 		this.installedEntries = preserveMcpEntryOrder(this.installedEntries, this.installedEntryOrder);
 		this.element.classList.toggle('show-mcp-item-icons', this.installedEntries.some(({ entry }) => hasMcpInstalledEntryIcon(entry)));
 
@@ -3598,18 +3607,34 @@ export class McpListWidget extends Disposable {
 				actions.push(outputAction);
 			}
 		}
+		const installationId = getProviderMcpInstallation(entry, this.marketplaceInstallService.installations.get())?.installationId;
+		if (installationId) {
+			const uninstall = disposables.add(this.createProviderUninstallAction(getMcpEntryLabel(entry), sessionResource, installationId));
+			const uninstallIndex = actions.findIndex(action => action.id === MCP_UNINSTALL_ACTION_ID);
+			if (uninstallIndex !== -1) {
+				actions.splice(uninstallIndex, 1, uninstall);
+			} else {
+				return Separator.join(actions, [uninstall]);
+			}
+		}
 		return actions;
+	}
+
+	private createProviderUninstallAction(label: string, sessionResource: URI, installationId: string): Action {
+		return new Action(MCP_UNINSTALL_ACTION_ID, localize('uninstallMcpServer', "Uninstall"), undefined, true, async () => {
+			try {
+				await this.marketplaceInstallService.uninstallProviderInstallation(sessionResource, installationId);
+			} catch (error) {
+				if (!isCancellationError(error)) {
+					this.notificationService.error(localize('uninstallMcpServerFailed', "Could not uninstall the MCP server '{0}': {1}", label, getErrorMessage(error)));
+				}
+			}
+		});
 	}
 
 	private getMcpServerManagementActions(entry: IMcpInstalledEntry, disposables: DisposableStore): IAction[] {
 		if (entry.type === 'provider-item') {
-			return [disposables.add(new Action(
-				MCP_UNINSTALL_ACTION_ID,
-				localize('uninstall', "Uninstall"),
-				undefined,
-				true,
-				() => this.marketplaceInstallService.uninstall(entry.marketplaceRecord.resource),
-			))];
+			return [];
 		}
 
 		if (entry.type === 'session-server-item') {
@@ -3665,7 +3690,26 @@ export class McpListWidget extends Disposable {
 				actions.push(disposables.add(sourceAction));
 			}
 
-			if (plugin) {
+			if (entry.extensionId && sourceAction) {
+				actions.push(new Separator());
+				actions.push(disposables.add(new Action(
+					'mcpServer.uninstallExtensionProvided',
+					localize('uninstallExtensionProvidedMcp', "Uninstall..."),
+					undefined,
+					true,
+					async () => {
+						const result = await this.dialogService.confirm({
+							type: 'info',
+							message: localize('cannotUninstallExtensionProvidedMcp', "This MCP server is provided by an extension."),
+							detail: localize('cannotUninstallExtensionProvidedMcpDetail', "Extension-provided servers can't be uninstalled individually. Open the extension to manage it."),
+							primaryButton: localize({ key: 'openMcpServerExtension', comment: ['&& denotes a mnemonic'] }, "&&Open Extension"),
+						});
+						if (result.confirmed) {
+							await sourceAction.run();
+						}
+					},
+				)));
+			} else if (plugin) {
 				if (actions.length > 0) {
 					actions.push(new Separator());
 				}
@@ -3675,7 +3719,7 @@ export class McpListWidget extends Disposable {
 					undefined,
 					true,
 					async () => {
-						this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin));
+						this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label });
 					}
 				)));
 				const requiredByOrganization = isPluginRequiredByPolicy(plugin);

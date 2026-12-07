@@ -17,6 +17,7 @@ export const enum CustomizationMarketplaceConfiguration {
 	MarketplaceEnabled = 'chat.customizations.marketplace.enabled',
 	AgentFinderPublicFeedEnabled = 'chat.customizations.marketplace.sources.publicFeed.enabled',
 	CopilotConnectorsEnabled = 'chat.customizations.copilotConnectors.enabled',
+	CopilotConnectorSuggestionsEnabled = 'chat.customizations.copilotConnectors.suggestions.enabled',
 }
 
 export const CustomizationMarketplaceSources = {

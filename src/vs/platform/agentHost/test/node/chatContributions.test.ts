@@ -36,6 +36,7 @@ import { readAgentMessageDelegationMeta, toAgentMessageDelegationMeta } from '..
 import { readSessionSandboxState, withSessionSandboxState } from '../../common/meta/agentSandboxStateMeta.js';
 import { SendRemoteMessageToolReferenceName, withRemoteSessionOrigin } from '../../common/meta/agentRemoteSessionMeta.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
+import { SessionServerToolName } from '../../common/serverToolNames.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { AH_CHAT_CONFIG_VALUES_DB_KEY, AH_CHAT_MODIFIED_TIME_DB_KEY } from '../../node/agentHostChatRowStore.js';
@@ -43,8 +44,9 @@ import { ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { gitHubPullRequestArtifactWorkspaceSettingsKey } from '../../common/githubPullRequestArtifact.js';
+import { toToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { ChatOriginKind, MessageAttachmentKind } from '../../common/state/protocol/state.js';
-import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_READ_DB_KEY, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChatInteractivity, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, TurnState, withSessionExternal, type ISessionGitHubState, type Message, type PendingMessage, type Turn } from '../../common/state/sessionState.js';
+import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_READ_DB_KEY, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChatInteractivity, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallStatus, TurnState, withSessionExternal, type ISessionGitHubState, type Message, type PendingMessage, type ResponsePart, type Turn } from '../../common/state/sessionState.js';
 import { AgentConfigurationService, IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import { AgentHostChatContributions } from '../../node/agentHostChatContributionsService.js';
@@ -60,6 +62,7 @@ import { IAgentHostTerminalManager } from '../../node/agentHostTerminalManager.j
 import { AgentHostLocalTurns, IAgentHostLocalTurns } from '../../node/agentHostLocalTurns.js';
 import { AgentHostTelemetryReporter, IAgentHostTelemetryReporter } from '../../node/agentHostTelemetryReporter.js';
 import { AgentHostToolCallTracker, IAgentHostToolCallTracker } from '../../node/agentHostToolCallTracker.js';
+import { IFolderIsolationService } from '../../node/chatContributions/folderIsolation/folderIsolation.js';
 import { AgentHostTurnTracker, IAgentHostTurnTracker } from '../../node/agentHostTurnTracker.js';
 import { AgentHostLocalCommands, IAgentHostLocalCommands } from '../../node/localCommands/localChatCommand.js';
 import { registerBuiltInChatContributions } from '../../node/chatContributions/builtInChatContributions.js';
@@ -79,6 +82,7 @@ import { MarkUnreadContribution } from '../../node/chatContributions/markUnread/
 import { QueueDrainContribution } from '../../node/chatContributions/queueDrain/queueDrainContribution.js';
 import { ISessionWorkspaceConversionService } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { IAgentHostScheduledChatMoves } from '../../node/chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { IAgentHostResumeAfterRestart } from '../../node/chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { IAgentHostArchivedChatWorkspaceService } from '../../node/chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { SessionWorkspaceConversionContribution } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionContribution.js';
 import { SessionTitleContribution } from '../../node/chatContributions/sessionTitle/sessionTitleContribution.js';
@@ -994,7 +998,9 @@ function createBuiltInContributions(disposables: ReturnType<typeof ensureNoDispo
 		updateSessionWorkspace: async () => { observed?.push('sessionWorkspaceConversion'); },
 	});
 	services.set(IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { observed?.push('scheduledChatMoves'); } } satisfies IAgentHostScheduledChatMoves);
+	services.set(IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart);
 	services.set(IAgentHostSessionTitleController, new RecordingTitleController(observed, enableSendInstructions ? 'rename instruction' : undefined));
+	services.set(IFolderIsolationService, { _serviceBrand: undefined, request: () => { }, onTurnEnd: () => { }, isMoving: () => false, isRequested: () => false } satisfies IFolderIsolationService);
 	const queueAgent = new MockAgent();
 	const providerService = createTestAgentHostProviderService(() => queueAgent);
 	services.set(IAgentHostProviderService, providerService);
@@ -1091,6 +1097,7 @@ function createQueueDrainContributions(disposables: ReturnType<typeof ensureNoDi
 		updateSessionWorkspace: async () => { },
 	});
 	services.set(IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { } } satisfies IAgentHostScheduledChatMoves);
+	services.set(IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart);
 	const mockAgent = new MockAgent();
 	let agent: MockAgent | undefined = mockAgent;
 	const pendingMessages: (PendingMessage | undefined)[] = [];
@@ -3002,10 +3009,15 @@ suite('AgentHostChatContributions', () => {
 			title: 'Side Chat',
 			origin: { kind: ChatOriginKind.SideChat, chat: buildDefaultChatUri(contributions.session), turnId: 'source-turn' },
 		});
+		contributions.stateManager.dispatchServerAction(contributions.session, {
+			type: ActionType.SessionServerToolsChanged,
+			tools: [{ name: SessionServerToolName.CheckoutPullRequestSession, description: 'Check out', inputSchema: { type: 'object' } }],
+		});
+		const text = 'built-in-send-order https://github.com/owner/repo/pull/1';
 		const result = await contributions.service.outgoingTurn({
 			session: contributions.session,
 			chat: sideChat,
-			message: { text: 'built-in-send-order', origin: { kind: MessageKind.User } },
+			message: { text, origin: { kind: MessageKind.User } },
 			turnId: 'built-in-send-order',
 		});
 
@@ -3022,9 +3034,12 @@ suite('AgentHostChatContributions', () => {
 			if (instruction === 'rename instruction') {
 				return 'sessionTitle';
 			}
+			if (instruction.includes('<pull_request_references>')) {
+				return 'pullRequestCheckoutHint';
+			}
 			return undefined;
-		}), ['markdownPlanRichLinks', 'chatSurface', 'remoteSessionOrigin', 'sessionTitle']);
-		assert.deepStrictEqual(result.message, { text: injectSideChatContext('built-in-send-order'), origin: { kind: MessageKind.User } });
+		}), ['markdownPlanRichLinks', 'chatSurface', 'remoteSessionOrigin', 'sessionTitle', 'pullRequestCheckoutHint']);
+		assert.deepStrictEqual(result.message, { text: injectSideChatContext(text), origin: { kind: MessageKind.User } });
 	});
 
 	test('supplies stable remote reply instructions on every turn without changing the task text', async () => {
@@ -3070,6 +3085,26 @@ suite('AgentHostChatContributions', () => {
 			noImplicitForwarding: true, requiredBeforeFinishing: true, followUps: true, noReminderRequired: true,
 			blockers: true, explicitOptOut: true, noAcknowledgementLoop: true, honestDelivery: true, visibleFailure: true,
 		});
+	});
+
+	test('a restored turn loses a model router decision call whose decisions chat is gone', async () => {
+		const { service, stateManager, session } = createBuiltInContributions(disposables);
+		const defaultChat = buildDefaultChatUri(session);
+		const kept = buildSubagentChatUri(session, 'kept');
+		stateManager.addChat(session, kept, kept, { origin: { kind: ChatOriginKind.Tool, chat: defaultChat, toolCallId: 'kept' }, interactivity: ChatInteractivity.ReadOnly });
+		const decision = (toolCallId: string, chat: string): ResponsePart => ({
+			kind: ResponsePartKind.ToolCall,
+			toolCall: {
+				status: ToolCallStatus.Completed, toolCallId, toolName: 'model_router_decision', displayName: 'Model Router Decision', invocationMessage: 'Daily: Picked quick',
+				confirmed: ToolCallConfirmationReason.NotNeeded, success: true, pastTenseMessage: 'Daily: Picked quick', _meta: toToolCallMeta({ toolKind: 'modelRouterDecision', subagentChatUri: chat }),
+			},
+		});
+		// A failed turn is saved whole, so it comes back with the decision calls it had.
+		const turns = await service.hydrateTurns(
+			{ session, chat: defaultChat, isDefaultChat: true, storageResource: creationTimeChatStorageResource(session, defaultChat, defaultChat) },
+			[{ ...hydrationTurn('failed'), responseParts: [decision('kept', kept), decision('lost', buildSubagentChatUri(session, 'lost'))] }],
+		);
+		assert.deepStrictEqual(turns.map(turn => turn.responseParts.map(part => part.kind === ResponsePartKind.ToolCall ? part.toolCall.toolCallId : part.kind)), [['kept']]);
 	});
 
 	test('restores remote reply guidance from session metadata independently of compacted history', async () => {

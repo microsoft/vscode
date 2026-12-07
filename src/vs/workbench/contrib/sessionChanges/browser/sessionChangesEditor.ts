@@ -68,9 +68,10 @@ import { localize } from '../../../../nls.js';
 import { getChangesEditorFileStats } from './changesEditorLabels.js';
 import { IDiffEditorOptionsService } from '../../../services/editor/common/diffEditorOptionsService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { bindMultiDiffEditorFileListContextKeys, MultiDiffEditorFileListEnabledContext, observableMultiDiffEditorFileListHidden, observableMultiDiffEditorFileListPosition, observableMultiDiffEditorFileListViewMode, observableWorkbenchMultiDiffEditorVariant, toggleMultiDiffEditorFileList } from '../../multiDiffEditor/common/multiDiffEditor.js';
+import { bindMultiDiffEditorFileListContextKeys, MultiDiffEditorFileListEnabledContext, MultiDiffEditorFileListViewMode, observableMultiDiffEditorFileListHidden, observableMultiDiffEditorFileListPosition, observableMultiDiffEditorFileListViewMode, observableWorkbenchMultiDiffEditorVariant, sortMultiDiffEditorFileListItems, toggleMultiDiffEditorFileList } from '../../multiDiffEditor/common/multiDiffEditor.js';
 import { MultiDiffEditorWithFileListWidget } from '../../multiDiffEditor/browser/multiDiffEditorWithFileListWidget.js';
 import { MultiDiffEditorInput } from '../../multiDiffEditor/browser/multiDiffEditorInput.js';
+import { MultiDiffEditorItem } from '../../multiDiffEditor/browser/multiDiffSourceResolverService.js';
 import { IMultiDiffEditorWidgetOptions } from '../../../../editor/browser/widget/multiDiffEditor/multiDiffEditorOptions.js';
 import { ChangesEmptyState } from './changesEmptyState.js';
 import { IDiffEditorViewModeOwner } from '../../../browser/parts/editor/diffEditorCommandsService.js';
@@ -208,6 +209,17 @@ class SessionChangesResourceLabel extends Disposable implements IResourceLabel {
 	}
 }
 
+function getMultiDiffResourceUri(resource: MultiDiffEditorItem): URI {
+	return (resource.modifiedUri ?? resource.originalUri)!;
+}
+
+type MultiDiffResourceOrder = (resources: readonly MultiDiffEditorItem[]) => readonly MultiDiffEditorItem[];
+
+const fileListResourceOrders: Record<MultiDiffEditorFileListViewMode, MultiDiffResourceOrder> = {
+	list: resources => sortMultiDiffEditorFileListItems(resources, getMultiDiffResourceUri, 'list'),
+	tree: resources => sortMultiDiffEditorFileListItems(resources, getMultiDiffResourceUri, 'tree'),
+};
+
 /**
  * Changes editor for the Agents window: a "Branch Changes" versions dropdown and
  * diff stats header sitting above an embedded multi-diff editor showing the
@@ -221,6 +233,9 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 	private fileListWidget: MultiDiffEditorWithFileListWidget | undefined;
 	/** Whether the host of this editor enables the changed files list, see {@link SessionChangesEditorFileListContext}. */
 	private fileListAvailable: IObservable<boolean> | undefined;
+	/** Diff order matching the embedded file list while the host enables it, or `undefined` to keep the source's order. */
+	private _fileListResourceOrder: IObservable<MultiDiffResourceOrder | undefined> | undefined;
+	private readonly _inputResourceOrder = this._register(new MutableDisposable());
 	private viewModel: MultiDiffEditorViewModel | undefined;
 	get hasViewModel(): boolean { return this.viewModel !== undefined; }
 	private bodyContainer: HTMLElement | undefined;
@@ -266,14 +281,15 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 	/** The multi-diff input of the view model the editor shows. */
 	private readonly _shownMultiDiffInput = observableValue<MultiDiffEditorInput | undefined>(this, undefined);
 	/**
-	 * Whether the editor shows no diffs while those of the changes of the input are still resolving: the multi-diff keeps
-	 * the documents it shows until those of all the changes resolved or failed to, then its view model computes their diffs.
+	 * Whether the diffs of the changes of the input are still resolving: the multi-diff keeps the documents it shows until
+	 * those of all the changes resolved or failed to, then its view model computes their diffs.
 	 */
-	private readonly _inputDiffsResolvingObs = derived(this, reader => {
+	private readonly _diffsResolvingObs = derived(this, reader => {
 		const viewModel = this.widget?.viewModel.read(reader);
-		return !!viewModel && viewModel.items.read(reader).length === 0
-			&& ((this._shownMultiDiffInput.read(reader)?.isResolvingDocuments.read(reader) ?? false) || viewModel.isLoading.read(reader));
+		return !!viewModel && ((this._shownMultiDiffInput.read(reader)?.isResolvingDocuments.read(reader) ?? false) || viewModel.isLoading.read(reader));
 	});
+	/** Whether the editor shows no diffs while those of the changes of the input are still resolving. */
+	private readonly _inputDiffsResolvingObs = derived(this, reader => this._diffsResolvingObs.read(reader) && this.widget?.viewModel.read(reader)?.items.read(reader).length === 0);
 	/** The input whose diffs this editor resolves to show instead of those of another input, which it no longer shows. */
 	private readonly _resolvingInput = observableValue<SessionChangesEditorInput | undefined>(this, undefined);
 	/**
@@ -462,9 +478,11 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 		const loadingEnd = this._register(new MutableDisposable());
 		let loadingSince: number | undefined;
 		this._register(autorun(reader => {
-			const loading = this._changesPendingObs.read(reader);
+			const pending = this._changesPendingObs.read(reader);
 			const visible = this._paneVisible.read(reader);
-			this.bodyContainer?.classList.toggle('changes-loading', loading);
+			this.bodyContainer?.classList.toggle('changes-loading', pending);
+			// Also while it keeps the diffs of before, such as of another changeset or base branch, until these replace them.
+			const loading = pending || this._diffsResolvingObs.read(reader);
 			this._showProgressAgain.read(reader);
 			if (loading && visible) {
 				loadingEnd.clear();
@@ -501,6 +519,9 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 		const fileListVisible = derived(this, reader => fileListAvailable.read(reader) && !fileListHidden.read(reader));
 		const fileListViewMode = observableMultiDiffEditorFileListViewMode(this, this.storageService, this._store);
 		const fileListPosition = observableMultiDiffEditorFileListPosition(this, this.storageService, this._store);
+		this._fileListResourceOrder = derived(this, reader =>
+			fileListAvailable.read(reader) ? fileListResourceOrders[fileListViewMode.read(reader)] : undefined
+		);
 		this._register(bindMultiDiffEditorFileListContextKeys(this.contextKeyService, this._paneVisible, {
 			available: fileListAvailable,
 			visible: fileListVisible,
@@ -574,7 +595,7 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 
 		// Create Pull Request (and related) actions render on the right of the header row.
 		const operations = this.hostLayoutService.editorsBindSessionContext ? append(right, $('.session-changes-editor-header-operations')) : right;
-		store.add(instantiationService.createInstance(ChangesActionsBar, operations, this._scope, new Set<string>()));
+		store.add(instantiationService.createInstance(ChangesActionsBar, operations, this._scope, new Set<string>(), undefined));
 
 		// Where no editor part offers them, the diff actions of the header row of the Agents window follow, with its More Actions.
 		if (this.hostLayoutService.editorsBindSessionContext) {
@@ -663,6 +684,12 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 				this._releaseOutgoingContent(true);
 			}
 		}
+
+		// Order diffs like the embedded file list whenever this host enables it, so the two panes never disagree.
+		const fileListResourceOrder = this._fileListResourceOrder;
+		this._inputResourceOrder.value = fileListResourceOrder
+			? autorun(reader => input.setResourceOrder(fileListResourceOrder.read(reader)))
+			: undefined;
 
 		let viewModel: MultiDiffEditorViewModel | undefined;
 		while (!viewModel) {
@@ -831,6 +858,7 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 		this._pendingFocus.clear();
 		this._pendingReveal.clear();
 		this._pendingResolve.clear();
+		this._inputResourceOrder.clear();
 		this._hasInput.set(false, undefined);
 		this._inputGeneration++;
 		this._resolvingInput.set(undefined, undefined);

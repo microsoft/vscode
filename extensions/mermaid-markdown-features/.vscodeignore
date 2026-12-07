@@ -7,3 +7,7 @@ package-lock.json
 tsconfig*.json
 **/*.tsbuildinfo
 .gitignore
+chat-webview-out
+markdown-preview-out
+notebook-out
+markdown-editor-out

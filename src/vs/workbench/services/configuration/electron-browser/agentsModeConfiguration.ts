@@ -5,6 +5,6 @@
 
 import { Extensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { agentsModeEnabledConfiguration } from '../browser/agents/agentsModeWorkspaceService.js';
+import { agentsModeEnabledConfiguration } from '../../agentsMode/common/agentsModeEnablement.js';
 
 Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfiguration(agentsModeEnabledConfiguration);

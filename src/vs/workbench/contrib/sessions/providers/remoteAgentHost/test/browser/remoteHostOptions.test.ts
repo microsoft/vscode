@@ -245,6 +245,11 @@ suite('remoteHostOptions', () => {
 			assert.ok(items.some(item => item.id === 'locationPreference'));
 		});
 
+		test('desktop: omits the location preference item for an editor-bound tunnel', () => {
+			const items = buildRemoteHostOptionItems({ address: 'tunnel:some-tunnel-id', isConnected: true, isWebPlatform: false, editorBound: true });
+			assert.ok(!items.some(item => item.id === 'locationPreference'));
+		});
+
 		test('desktop: omits the location preference item for an unsupported address', () => {
 			const items = buildRemoteHostOptionItems({ address: 'localhost:4321', isConnected: true, isWebPlatform: false });
 			assert.ok(!items.some(item => item.id === 'locationPreference'));
@@ -342,7 +347,7 @@ suite('remoteHostOptions', () => {
 			instantiationService.stub(IConfigurationService, new TestConfigurationService());
 			instantiationService.stub(ISSHRemoteAgentHostService, {});
 			instantiationService.stub(IEditorService, {});
-			instantiationService.stub(IRemoteAgentHostLocationPreferenceService, {});
+			instantiationService.stub(IRemoteAgentHostLocationPreferenceService, { isEditorBound: () => false });
 			const provider = new class extends mock<IAgentHostSessionsProvider>() {
 				override readonly remoteAddress = 'tunnel:my-host';
 				override readonly label = 'Original Host';
@@ -734,6 +739,54 @@ suite('remoteHostOptions', () => {
 			assert.strictEqual(infoMessages.length, 0);
 			assert.strictEqual(warnMessages.length, 0);
 			assert.strictEqual(errorMessages.length, 0);
+		});
+
+		test('choosing the saved preference again neither saves nor reconnects', async () => {
+			const { service: locationPreferenceService, setCalls } = createLocationPreferenceService('dedicated');
+			const { service: notificationService, infoMessages, warnMessages, errorMessages } = createNotificationService();
+			const { service: progressService, calls } = createProgressService();
+			const { service: remoteAgentHostService, reconnectCalls } = createRemoteAgentHostService();
+			let connectCalls = 0;
+			const provider = new class extends mock<IAgentHostSessionsProvider>() {
+				override readonly remoteAddress = 'tunnel:abc123';
+				override async connect() { connectCalls++; }
+			}();
+
+			await changeRemoteAgentHostLocationPreference({
+				preferenceKey: 'tunnel:abc123', hostLabel: 'My Tunnel', productName: 'Code - OSS', provider,
+				dialogService: acceptDialogService('dedicated'), locationPreferenceService,
+				notificationService, remoteAgentHostService, progressService,
+			});
+			const applied = await applyRemoteAgentHostLocationPreference({
+				preferenceKey: 'tunnel:abc123', hostLabel: 'My Tunnel', provider, locationPreferenceService, remoteAgentHostService,
+			}, 'dedicated');
+
+			assert.deepStrictEqual({ applied, setCalls, connectCalls, reconnectCalls, progress: calls.length, infoMessages, warnMessages, errorMessages }, {
+				applied: 'saved', setCalls: [], connectCalls: 0, reconnectCalls: [], progress: 0, infoMessages: [], warnMessages: [], errorMessages: [],
+			});
+		});
+
+		test('applies a choice when another window changed the preference while the dialog was open', async () => {
+			const { service: locationPreferenceService, setCalls } = createLocationPreferenceService('dedicated');
+			const { service: notificationService } = createNotificationService();
+			const { service: progressService } = createProgressService();
+			const { service: remoteAgentHostService } = createRemoteAgentHostService();
+			const dialogService = {
+				prompt: async () => {
+					locationPreferenceService.setPreference('tunnel:abc123', 'editor');
+					return { result: 'dedicated' };
+				},
+			} as unknown as IDialogService;
+
+			await changeRemoteAgentHostLocationPreference({
+				preferenceKey: 'tunnel:abc123', hostLabel: 'My Tunnel', productName: 'Code - OSS', provider: undefined,
+				dialogService, locationPreferenceService, notificationService, remoteAgentHostService, progressService,
+			});
+
+			assert.deepStrictEqual(setCalls, [
+				{ hostKey: 'tunnel:abc123', preference: 'editor' },
+				{ hostKey: 'tunnel:abc123', preference: 'dedicated' },
+			]);
 		});
 
 		test('forwards the current stored preference to the prompt', async () => {

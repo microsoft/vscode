@@ -14,7 +14,8 @@ import { IProgressService } from '../../../../../../../platform/progress/common/
 import { IViewsService } from '../../../../../../services/views/common/viewsService.js';
 import { stubChatViewHostServiceDependencies } from '../../../common/chatViewSessionsListServiceTestUtils.js';
 import { ChatViewHostService } from '../../../../browser/widgetHosts/viewPane/chatViewHostService.js';
-import { DisposableStore, MutableDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { IAction, toAction } from '../../../../../../../base/common/actions.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
@@ -226,13 +227,15 @@ suite('ChatViewPane sessions refresh', () => {
 			sessionsViewerVisible: true,
 			updateSessionsControlVisibility: () => ({ changed: false, visible: true }),
 			relayout: () => { },
+			updateActions: () => actionUpdates++,
 			sessionsControl: undefined as unknown,
 			sessionsTitleContainer: undefined as HTMLElement | undefined,
 		};
+		let actionUpdates = 0;
 		const createControl = Reflect.get(ChatViewPane.prototype, 'createSessionsControl') as (this: typeof host, parent: HTMLElement) => void;
 		createControl.call(host, document.createElement('div'));
 		const providedControl = control('provided');
-		const state = () => ({ control: host.sessionsControl === providedControl ? 'provided' : `own ${ownLists}`, sessionsOnly: seam.sessionsOnly.get(), sessionsOnlyClass: viewPaneContainer.classList.contains('sessions-only'), title: host.sessionsTitleContainer?.style.display !== 'none', disposed: disposed.splice(0) });
+		const state = () => ({ control: host.sessionsControl === providedControl ? 'provided' : `own ${ownLists}`, sessionsOnly: seam.sessionsOnly.get(), sessionsOnlyClass: viewPaneContainer.classList.contains('sessions-only'), title: host.sessionsTitleContainer?.style.display !== 'none', actionUpdates, disposed: disposed.splice(0) });
 		const steps = [state()];
 
 		const registration = seam.provide(upcastPartial<IChatViewSessionsListProvider>({
@@ -243,9 +246,9 @@ suite('ChatViewPane sessions refresh', () => {
 		steps.push(state());
 
 		assert.deepStrictEqual(steps, [
-			{ control: 'own 1', sessionsOnly: false, sessionsOnlyClass: false, title: true, disposed: [] },
-			{ control: 'provided', sessionsOnly: true, sessionsOnlyClass: true, title: false, disposed: ['own 1'] },
-			{ control: 'own 2', sessionsOnly: false, sessionsOnlyClass: false, title: true, disposed: ['provided'] },
+			{ control: 'own 1', sessionsOnly: false, sessionsOnlyClass: false, title: true, actionUpdates: 0, disposed: [] },
+			{ control: 'provided', sessionsOnly: true, sessionsOnlyClass: true, title: false, actionUpdates: 1, disposed: ['own 1'] },
+			{ control: 'own 2', sessionsOnly: false, sessionsOnlyClass: false, title: true, actionUpdates: 2, disposed: ['provided'] },
 		]);
 	});
 
@@ -275,6 +278,7 @@ suite('ChatViewPane sessions refresh', () => {
 			sessionsViewerVisible: true,
 			updateSessionsControlVisibility: () => ({ changed: false, visible: true }),
 			relayout: () => { },
+			updateActions: () => { },
 			sessionsControl: undefined as unknown,
 			sessionsTitleContainer: undefined as HTMLElement | undefined,
 		};
@@ -357,6 +361,7 @@ suite('ChatViewPane sessions refresh', () => {
 		const host = {
 			_register: <T extends { dispose(): void }>(value: T) => store.add(value),
 			setSessionsListTitleActive: () => { },
+			updateActions: () => { },
 			instantiationService: {
 				createInstance: (ctor: typeof AgentSessionsControl | typeof AgentSessionsFilter | typeof MenuWorkbenchToolBar, container?: HTMLElement) => {
 					if (ctor === AgentSessionsControl) {
@@ -521,6 +526,54 @@ suite('ChatViewPane sessions refresh', () => {
 	});
 });
 
+suite('ChatViewPane title actions', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('the sessions list fits its title actions by width only in the secondary side bar\'s title, and the title redraws as the view merges, unmerges or moves', () => {
+		const containerLocationChanged = store.add(new Emitter<{ viewContainer: object }>());
+		const container = {};
+		let location = ViewContainerLocation.AuxiliaryBar;
+		const rendered: string[] = [];
+		const host: ChatViewPane & { updateActions(): void } = Object.assign(Object.create(ChatViewPane.prototype), {
+			id: 'chat',
+			_headerVisible: false,
+			element: document.createElement('div'),
+			updateHeader: () => { },
+			_onDidChange: { fire: () => { } },
+			_register: <T extends IDisposable>(disposable: T) => store.add(disposable),
+			chatAgentService: { onDidChangeAgents: Event.None },
+			chatSessionsService: { onDidCommitSession: Event.None },
+			configurationService: { onDidChangeConfiguration: Event.None },
+			layoutService: { onDidChangePanelPosition: Event.None, onDidChangePartVisibility: Event.None },
+			viewDescriptorService: {
+				onDidChangeContainerLocation: containerLocationChanged.event,
+				getViewContainerByViewId: () => container,
+				getViewLocationById: () => location,
+			},
+			updateContextKeys: () => { },
+			updateViewPaneClasses: () => { },
+			registerSessionsListTitle: () => { },
+			sessionsControl: { createActionViewItem: (_action: IAction, _options: unknown, titleFitsWidths: boolean) => ({ titleFitsWidths }) },
+			updateActions: () => rendered.push((host.createActionViewItem(toAction({ id: 'newChat', label: 'New', run: () => { } })) as unknown as { titleFitsWidths: boolean }).titleFitsWidths ? 'split' : 'stock'),
+		});
+		const setHeaderVisible = (visible: boolean) => host.headerVisible = visible;
+		const move = (to: ViewContainerLocation) => {
+			location = to;
+			containerLocationChanged.fire({ viewContainer: container });
+		};
+		(Reflect.get(ChatViewPane.prototype, 'registerListeners') as (this: ChatViewPane) => void).call(host);
+
+		host.updateActions(); // merged in the secondary side bar
+		setHeaderVisible(true); // unmerged: the view's own header
+		setHeaderVisible(true); // unchanged: no redraw
+		setHeaderVisible(false); // merged again
+		move(ViewContainerLocation.Panel); // merged elsewhere
+		move(ViewContainerLocation.AuxiliaryBar);
+
+		assert.deepStrictEqual(rendered, ['split', 'stock', 'split', 'stock', 'split']);
+	});
+});
+
 suite('ChatViewPane session transitions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const previousResource = URI.from({ scheme: SessionType.AgentHostCopilot, path: '/previous' });
@@ -674,6 +727,40 @@ suite('ChatViewPane session transitions', () => {
 			});
 		});
 	}
+
+	test('an agents change while a chat loads does not restore the chat the view showed last over it', async () => {
+		const rig = createPane();
+		rig.nextRef.dispose();
+		const loadedResource = nextResource.with({ path: '/loaded' });
+		const lastResource = nextResource.with({ path: '/last' });
+		const reference = (resource: URI) => Object.assign(toDisposable(() => { }), { object: upcastPartial<IChatModel>({ sessionResource: resource }) });
+		const acquiring = new DeferredPromise<void>();
+		const restoring = new DeferredPromise<void>();
+		const welcomeStateChanged = store.add(new Emitter<void>());
+		Object.assign(rig.widget, { setVisible: () => { } });
+		Object.assign(rig.pane, {
+			_loadingSessionCount: 0,
+			_onDidChangeViewWelcomeState: welcomeStateChanged,
+			chatAgentService: { getDefaultAgent: () => ({}) },
+			// The chat's provider, as of an agent host that is still starting, resolves only after the load waited for it
+			chatService: { acquireOrLoadSession: async (resource: URI) => { await acquiring.p; return reference(resource); } },
+			acquireTransferredOrPersistedSession: async () => { await restoring.p; return { modelRef: reference(lastResource) }; },
+		});
+		// The window starts: the view shows no chat yet, as the load clears it while it waits
+		rig.widget.setModel(undefined);
+		const loading = rig.pane.loadSession(loadedResource);
+		await timeout(0);
+		(Reflect.get(rig.pane, 'onDidChangeAgents') as () => void).call(rig.pane);
+		await acquiring.complete();
+		await loading;
+		await restoring.complete();
+		await rig.pane.restoringSession;
+
+		assert.deepStrictEqual({ shown: rig.widget.viewModel?.sessionResource, bindings: rig.bindings }, {
+			shown: loadedResource,
+			bindings: [undefined, loadedResource],
+		});
+	});
 
 	test('reports a restored chat as restored and a chat that the user loads as opened, also one that supersedes a restore under way', async () => {
 		const shown = (rig: ReturnType<typeof createPane>) => { const value = rig.pane.shownSession.get(); return value && `${value.resource.path} ${value.reason}`; };

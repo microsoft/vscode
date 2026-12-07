@@ -343,6 +343,28 @@ suite('AgentHostConnectionsService', () => {
 		}, { frontend: undefined, first: undefined, second: undefined });
 	});
 
+	test('explicitly unregisters a deleted draft only on its owning connection and retains aliases', async () => {
+		const { service } = createService([], new Map());
+		const backend = URI.parse('host-session://owner/session?revision=one');
+		const local = service.registerSessionResource(backend, undefined, 'copilot');
+		const remote = service.registerSessionResource(backend, 'remote', 'codex');
+		const alias = URI.parse('cloud-sandbox-task:/task');
+		const registration = store.add(service.registerSessionResourceAlias(alias, backend, 'remote', 'codex'));
+		service.unregisterSessionResource(backend, 'remote');
+		await Promise.resolve();
+		const afterRemoval = {
+			local: service.findSessionResource(backend),
+			remote: service.findSessionResource(backend, 'remote'),
+			canonicalAdvertised: service.resolveSessionResourceIdentity(remote)?.backendSessionIsAdvertised,
+			aliasBackend: service.resolveSessionResourceIdentity(alias)?.backendSession,
+		};
+		registration.dispose();
+		assert.deepStrictEqual({ afterRemoval, remoteAfterRelease: service.findSessionResource(backend, 'remote') }, {
+			afterRemoval: { local, remote: alias, canonicalAdvertised: undefined, aliasBackend: backend },
+			remoteAfterRelease: undefined,
+		});
+	});
+
 	test('repeated draft creation and backend removal does not retain identity mappings', async () => {
 		const { service, notifications } = createService([], new Map());
 		const accepted = URI.parse('ahp-session:/accepted');

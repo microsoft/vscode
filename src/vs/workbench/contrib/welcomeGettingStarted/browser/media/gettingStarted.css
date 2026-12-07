@@ -11,6 +11,10 @@
 	-webkit-mask: none;
 }
 
+.file-icons-enabled .show-file-icons .vscode_getting_started_page-name-file-icon.file-icon > .monaco-file-icon {
+	display: none;
+}
+
 .monaco-workbench .part.editor > .content .gettingStartedContainer {
 	box-sizing: border-box;
 	line-height: 16px;
@@ -1207,7 +1211,7 @@
 	text-align: start;
 }
 
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer[data-welcome-sign-in="compactCard"] > .footer > .agents-banner {
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer:is([data-welcome-sign-in="compactCard"], [data-welcome-sign-in="compactModelsCard"]) > .footer > .agents-banner {
 	align-items: center;
 	padding-block: var(--vscode-spacing-size120);
 }

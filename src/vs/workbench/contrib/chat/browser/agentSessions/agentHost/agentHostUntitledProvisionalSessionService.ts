@@ -84,7 +84,8 @@ import { getAgentHostApprovalDefault, getChatDefaultConfiguration, resolveInitia
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatMode } from '../../../common/chatModes.js';
-import type { IChatModel, IChatModelInputState } from '../../../common/model/chatModel.js';
+import { ChatModeKind } from '../../../common/constants.js';
+import type { IChatModel, IChatModelInputState, IInputModel } from '../../../common/model/chatModel.js';
 import { IAgentHostNewSessionFolderService, computeDesiredWorkingDirectories, computeWorkingDirectories, hasImmutablePrimaryWorkingDirectory, supportsMultipleWorkingDirectories } from './agentHostNewSessionFolderService.js';
 import { IAgentCustomizationScope, IAgentHostActiveClientService } from './agentHostActiveClientService.js';
 import { type IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
@@ -258,6 +259,7 @@ function toComposerDraft(text: string, model: ModelSelection | undefined, agentU
  * Syncs an untitled draft's composer, debounced, to its backend default chat
  * as `chat/draftChanged`. The host keeps the draft's pre-warmed runtime
  * matching the composer's model and agent, and alive while the user composes.
+ * An agent the host selects for the draft is applied back to the composer.
  * The first send does not clear a draft, so {@link handOff} clears it before
  * the sent chat's own draft sync would restore the sent text.
  */
@@ -268,6 +270,10 @@ class ProvisionalDraftSync extends Disposable {
 	private readonly _delayer = this._register(new Delayer<void>(ProvisionalDraftSync.DebounceMs));
 	private _defaultChat: string | undefined;
 	private _latest: IChatModelInputState | undefined;
+	private _inputModel: IInputModel | undefined;
+	/** The default chat's latest draft, and the one last applied to the composer. */
+	private _hostDraft: Message | undefined;
+	private _reconciledDraft: Message | undefined;
 	/** Starts as the draft's launch selection, so a composer nobody touched dispatches nothing. */
 	private _published: Message;
 	private _dispatched = false;
@@ -279,6 +285,7 @@ class ProvisionalDraftSync extends Disposable {
 		private readonly _toDraft: (state: IChatModelInputState | undefined) => Message | undefined,
 		private readonly _agentHostService: IAgentHostService,
 		chatService: IChatService,
+		private readonly _publishes = true,
 	) {
 		super();
 		this._published = launched;
@@ -288,6 +295,7 @@ class ProvisionalDraftSync extends Disposable {
 			const defaultChat = value && !(value instanceof Error) ? value.defaultChat?.toString() : undefined;
 			if (defaultChat && !this._defaultChat) {
 				this._defaultChat = defaultChat;
+				this._followDraftAgent(defaultChat);
 				this._publish();
 			}
 		};
@@ -299,6 +307,8 @@ class ProvisionalDraftSync extends Disposable {
 			if (!inputModel) {
 				return;
 			}
+			this._inputModel = inputModel;
+			this._reconcileDraftAgent();
 			this._register(autorun(reader => {
 				this._latest = inputModel.state.read(reader);
 				this._delayer.trigger(() => this._publish()).catch(() => { /* delayer disposed */ });
@@ -328,9 +338,44 @@ class ProvisionalDraftSync extends Disposable {
 		this.dispose();
 	}
 
+	/**
+	 * Applies an agent selected elsewhere, such as by the host, to the composer: the first send
+	 * carries the composer's selection, not the draft's. When publishing, an agent changed in
+	 * this composer but not published yet wins. A draft that is already there when following
+	 * starts, or that arrives before the composer, is applied once the composer is attached.
+	 */
+	private _followDraftAgent(defaultChat: string): void {
+		const chat = this._register(this._agentHostService.getSubscription(StateComponents.Chat, URI.parse(defaultChat), 'AgentHostUntitledProvisionalSessionService.draftAgent')).object;
+		this._hostDraft = chat.value instanceof Error ? undefined : chat.value?.draft;
+		this._register(chat.onDidChange(state => {
+			this._hostDraft = state.draft;
+			this._reconcileDraftAgent();
+		}));
+		this._reconcileDraftAgent();
+	}
+
+	private _reconcileDraftAgent(): void {
+		const draft = this._hostDraft;
+		const inputModel = this._inputModel;
+		if (!draft || draft === this._reconciledDraft || !inputModel) {
+			return;
+		}
+		this._reconciledDraft = draft;
+		const agentUri = draft.agent?.uri;
+		const localAgentUri = this._toDraft(inputModel.state.get())?.agent?.uri;
+		const { agent: publishedAgent, ...published } = this._published;
+		if (agentUri === localAgentUri || (this._publishes && localAgentUri !== publishedAgent?.uri)) {
+			return;
+		}
+		if (this._publishes) {
+			this._published = agentUri ? { ...published, agent: { uri: agentUri } } : published;
+		}
+		inputModel.setState({ mode: { id: agentUri ? this._agentHostService.resourceUris.fromAgentHost(URI.parse(agentUri)).toString() : ChatMode.Agent.id, kind: ChatModeKind.Agent } });
+	}
+
 	private _publish(): void {
 		const draft = this._toDraft(this._latest);
-		if (this._store.isDisposed || !this._defaultChat || !draft || equals(draft, this._published)) {
+		if (this._store.isDisposed || !this._publishes || !this._defaultChat || !draft || equals(draft, this._published)) {
 			return;
 		}
 		this._published = draft;
@@ -972,19 +1017,21 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 	}
 
 	/**
-	 * Starts syncing an owned untitled draft's composer to its published
-	 * generation, so the host keeps the draft's pre-warmed runtime matching it.
-	 * `launchModel` is the model the generation was created with. Editor window
-	 * only: the Agents window creates its drafts elsewhere.
+	 * Starts syncing an owned untitled draft's composer with its published
+	 * generation. With pre-warming, the composer is published so the host keeps
+	 * the draft's pre-warmed runtime matching it; either way, an agent selected
+	 * on the host reaches the composer. `launchModel` is the model the
+	 * generation was created with. Editor window only: the Agents window creates
+	 * its drafts elsewhere.
 	 */
 	private _startDraftSync(sessionResource: URI, entry: IEntry, launchModel: ModelSelection | undefined): void {
 		const backendSession = entry.generation?.backendSession;
-		if (!backendSession || !entry.ownsBackend || !isUntitledChatSession(sessionResource) || this._environmentService.isSessionsWindow
-			|| this._configurationService.getValue<boolean>(AgentHostPrewarmSessionsSettingId) === false) {
+		if (!backendSession || !entry.ownsBackend || !isUntitledChatSession(sessionResource) || this._environmentService.isSessionsWindow) {
 			entry.draftSync.clear();
 			return;
 		}
-		entry.draftSync.value = new ProvisionalDraftSync(backendSession, sessionResource, toComposerDraft('', launchModel, undefined), state => this._toComposerDraft(sessionResource, state), this._agentHostService, this._chatService);
+		const publishes = this._configurationService.getValue<boolean>(AgentHostPrewarmSessionsSettingId) !== false;
+		entry.draftSync.value = new ProvisionalDraftSync(backendSession, sessionResource, toComposerDraft('', launchModel, undefined), state => this._toComposerDraft(sessionResource, state), this._agentHostService, this._chatService, publishes);
 	}
 
 	private async _retireGeneration(sessionResource: URI, entry: IEntry): Promise<void> {

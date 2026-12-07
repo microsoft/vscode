@@ -41,6 +41,7 @@ export const IsSessionsWindowContext = new RawContextKey<boolean>('isSessionsWin
 export const IsPhoneLayoutContext = new RawContextKey<boolean>('sessionsIsPhoneLayout', false, localize('sessionsIsPhoneLayout', "Whether the current layout is the phone layout"));
 
 export const HasWebFileSystemAccess = new RawContextKey<boolean>('hasWebFileSystemAccess', false, true); // Support for FileSystemAccess web APIs (https://wicg.github.io/file-system-access)
+export const IsEditContextSupportedContext = new RawContextKey<boolean>('isEditContextSupported', false, localize('isEditContextSupported', "Whether the browser supports the EditContext API"));
 
 export const EmbedderIdentifierContext = new RawContextKey<string | undefined>('embedderIdentifier', undefined, localize('embedderIdentifier', 'The identifier of the embedder according to the product service, if one is defined'));
 

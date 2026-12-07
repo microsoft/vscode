@@ -102,6 +102,7 @@ suite('AgentPlugin format detection', () => {
 		instantiationService.stub(IWorkspaceContextService, contextService);
 		instantiationService.stub(IPathService, {
 			userHome: async () => URI.file('/home/testuser'),
+			getOperatingSystem: (_resource: URI): ReturnType<IPathService['getOperatingSystem']> => Promise.resolve(undefined),
 		} as Partial<IPathService> as IPathService);
 		instantiationService.stub(IInstantiationService, instantiationService);
 	});

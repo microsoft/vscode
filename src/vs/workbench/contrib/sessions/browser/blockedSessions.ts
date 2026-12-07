@@ -6,14 +6,13 @@
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { derived, derivedOpts, IObservable, IReaderWithStore, observableFromEvent } from '../../../../base/common/observable.js';
 import { equals } from '../../../../base/common/arrays.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ILogService, LogLevel } from '../../../../platform/log/common/log.js';
-import { getSessionAgentMergeConfigurationObservable } from './sessionAgentMerge.js';
-import { ISessionsProvidersService } from './sessionsProvidersService.js';
+import { ISessionAgentMergeService, isPullRequestCIFixedByAgentMerge } from './sessionAgentMerge.js';
 import { ISession, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { IGitHubService } from './github/githubService.js';
 import { GitHubCIOverallStatus, GitHubPullRequestState } from '../common/github/types.js';
+import { getSessionPullRequests } from '../common/github/sessionGitHubReferences.js';
 
 const LOG_PREFIX = '[BlockedSessions]';
 
@@ -23,7 +22,7 @@ const LOG_PREFIX = '[BlockedSessions]';
 export const enum BlockedSessionReason {
 	/** The session is waiting for the user to provide input or approve an action. */
 	NeedsInput = 'needsInput',
-	/** The session's pull request has failing CI checks. */
+	/** One of the session's pull requests has failing CI checks. */
 	FailingCI = 'failingCI',
 }
 
@@ -40,7 +39,8 @@ export interface IBlockedSession {
  * attention. A session is considered blocked when it:
  *
  * - needs input (`SessionStatus.NeedsInput`), or
- * - has failing CI checks while not in progress and not handled by Agent Merge.
+ * - has a pull request with failing CI checks (see {@link getSessionPullRequests}) while not in progress, unless
+ *   Agent Merge fixes that pull request's CI (see {@link isPullRequestCIFixedByAgentMerge}).
  *
  * Archived (done) sessions are never reported as blocked.
  */
@@ -61,8 +61,7 @@ export class BlockedSessions extends Disposable {
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
 		@IGitHubService private readonly _gitHubService: IGitHubService,
 		@ILogService private readonly _logService: ILogService,
-		@ISessionsProvidersService private readonly _sessionsProvidersService: ISessionsProvidersService,
-		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@ISessionAgentMergeService private readonly _sessionAgentMergeService: ISessionAgentMergeService,
 	) {
 		super();
 
@@ -131,40 +130,33 @@ export class BlockedSessions extends Disposable {
 			return undefined;
 		}
 
-		const gitHubInfo = session.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader);
-		if (!gitHubInfo?.pullRequest) {
-			return undefined;
-		}
-
-		// `delayedStore` (released *after* the recompute) rather than `store`
-		// (released *before* it): these are ref-counted, shared models that are
-		// disposed once the last reference goes away. Releasing first would drop the
-		// last reference on every recompute, so each recompute would tear the loaded
-		// models down and re-create empty ones — reporting the session as unblocked
-		// until the data is fetched again.
-		const prRef = reader.delayedStore.add(this._gitHubService.createPullRequestModelReference(gitHubInfo.owner, gitHubInfo.repo, gitHubInfo.pullRequest.number));
-		const livePR = prRef.object.pullRequest.read(reader);
-		if (!livePR) {
-			return undefined;
-		}
-
-		if (livePR.isDraft || livePR.state !== GitHubPullRequestState.Open) {
-			return undefined;
-		}
-
-		const ciRef = reader.delayedStore.add(this._gitHubService.createPullRequestCIModelReference(gitHubInfo.owner, gitHubInfo.repo, livePR.number, livePR.headSha));
-		if (ciRef.object.overallStatus.read(reader) === GitHubCIOverallStatus.Failure) {
-			const agentMerge = getSessionAgentMergeConfigurationObservable(session, this._sessionsProvidersService, this._configurationService).read(reader);
-			if (agentMerge?.enabled && agentMerge.actions.fixCI) {
-				return undefined;
+		const failingHeadShas: string[] = [];
+		for (const pullRequest of getSessionPullRequests(session, reader)) {
+			// `delayedStore` (released *after* the recompute) rather than `store`
+			// (released *before* it): these are ref-counted, shared models that are
+			// disposed once the last reference goes away. Releasing first would drop the
+			// last reference on every recompute, so each recompute would tear the loaded
+			// models down and re-create empty ones — reporting the session as unblocked
+			// until the data is fetched again.
+			const prRef = reader.delayedStore.add(this._gitHubService.createPullRequestModelReference(pullRequest.owner, pullRequest.repo, pullRequest.number));
+			const livePR = prRef.object.pullRequest.read(reader);
+			if (!livePR || livePR.isDraft || livePR.state !== GitHubPullRequestState.Open) {
+				continue;
 			}
-			return {
-				session,
-				reason: BlockedSessionReason.FailingCI,
-				occurrenceId: `${BlockedSessionReason.FailingCI}:${livePR.headSha}`,
-			};
+
+			const ciRef = reader.delayedStore.add(this._gitHubService.createPullRequestCIModelReference(pullRequest.owner, pullRequest.repo, livePR.number, livePR.headSha));
+			if (ciRef.object.overallStatus.read(reader) === GitHubCIOverallStatus.Failure && !isPullRequestCIFixedByAgentMerge(session, pullRequest, this._sessionAgentMergeService, reader)) {
+				failingHeadShas.push(livePR.headSha);
+			}
 		}
-		return undefined;
+		if (failingHeadShas.length === 0) {
+			return undefined;
+		}
+		return {
+			session,
+			reason: BlockedSessionReason.FailingCI,
+			occurrenceId: `${BlockedSessionReason.FailingCI}:${failingHeadShas.join(',')}`,
+		};
 	}
 }
 

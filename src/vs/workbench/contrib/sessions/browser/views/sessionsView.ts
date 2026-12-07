@@ -11,7 +11,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { getOrSet } from '../../../../../base/common/map.js';
-import { autorun, derived, derivedOpts, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, IObservable, IReader, observableFromEvent, observableSignalFromEvent, observableValue, runOnChange } from '../../../../../base/common/observable.js';
 import { structuralEquals } from '../../../../../base/common/equals.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { getComparisonKey } from '../../../../../base/common/resources.js';
@@ -47,6 +47,7 @@ import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { IWorkspaceFolderRepositories } from '../workspaceFolderRepositories.js';
 import { SessionsInScope } from '../sessionScope.js';
 import { SessionsWindowScopeController } from './sessionsWindowScopeController.js';
+import { SessionsWindowChats } from './sessionsWindowChats.js';
 import { getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
@@ -76,7 +77,7 @@ import { isPhoneLayout } from '../../../../browser/parts/sessions/mobileLayout.j
 import { IsPhoneLayoutContext, SessionsListRearrangeContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { ISessionsHostLayoutService } from '../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionsListPresentation } from '../sessionsListPresentation.js';
-import { logSessionsListCompactViewState } from '../../common/sessionsTelemetry.js';
+import { logSessionsListCompactViewState, logSessionsListSeparateGroupsAndWorkspacesToggled } from '../../common/sessionsTelemetry.js';
 import { SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING } from '../../common/sessionConfig.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
@@ -88,8 +89,6 @@ import { ISessionsListUndoService } from '../sessionsListUndoService.js';
 import { SessionsInboxScope } from './sessionsInboxScope.js';
 import { readPaneSessions } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
-import { ChatCustomizationsLocation, resolveChatCustomizationsLocation } from '../../../chat/common/customizationsLocation.js';
-import { ChatConfiguration } from '../../../chat/common/constants.js';
 
 const $ = DOM.$;
 export const SessionsViewId = 'sessions.workbench.view.sessionsView';
@@ -150,14 +149,15 @@ export class SessionsViewGroupingState {
 
 	/**
 	 * The grouping the view opens with, of those `offered`: the one stored, else, where none is stored and there is a fallback
-	 * key, the grouping other than Inbox stored there (or `fallback`), which `seed` says the view is to store as its own. Inbox
-	 * left while the view was not there opens at the grouping Inbox returns to.
+	 * key, the grouping other than Inbox stored there, which `seed` says the view is to store as its own. Without either, none:
+	 * the view shows the default of the groupings it offers, also as they change. Inbox left while the view was not there opens
+	 * at the grouping Inbox returns to.
 	 */
 	readGrouping(offered: readonly SessionsGrouping[], fallback: SessionsGrouping): { readonly grouping: SessionsGrouping | undefined; readonly seed: boolean } {
 		const stored = this.storageService.get(this.keys.grouping, StorageScope.PROFILE);
 		if (stored === undefined && this.keys.fallbackGrouping) {
 			const seeded = getStoredSessionsGrouping(this.storageService.get(this.keys.fallbackGrouping, StorageScope.PROFILE), offered.filter(grouping => grouping !== SessionsGrouping.Inbox));
-			return { grouping: seeded ?? fallback, seed: true };
+			return { grouping: seeded, seed: seeded !== undefined };
 		}
 		const grouping = getStoredSessionsGrouping(stored, offered);
 		const inboxLeft = this.keys.inboxLeft;
@@ -233,18 +233,19 @@ export class SessionsViewGroupingState {
 }
 
 const SORTING_STORAGE_KEY = 'sessionsViewPane.sorting';
+/** Inbox remembers its own sorting, by default the most recently updated first, as the time its rows show. */
+const INBOX_SORTING_STORAGE_KEY = 'sessionsViewPane.inboxSorting';
 const COMPACT_STORAGE_KEY = 'sessionsViewPane.compact';
 const CUSTOMIZATIONS_MIN_HEIGHT = 129;
 const SESSIONS_SECTION_MIN_HEIGHT = 120;
 const SESSIONS_HEADER_ELLIPSIS_MIN_WIDTH = 8;
 export type CustomizationsPresentation = 'hidden' | 'control' | 'treatment';
 
-export function getCustomizationsPresentation(phoneLayout: boolean, aiEnabled: boolean, aiHidden: boolean, navigationIncludesCustomizations: boolean, location: ChatCustomizationsLocation = 'auto'): CustomizationsPresentation {
+export function getCustomizationsPresentation(phoneLayout: boolean, aiEnabled: boolean, aiHidden: boolean, navigationIncludesCustomizations: boolean): CustomizationsPresentation {
 	if (phoneLayout || !aiEnabled || aiHidden) {
 		return 'hidden';
 	}
-	const resolved = resolveChatCustomizationsLocation(location, true, navigationIncludesCustomizations);
-	return resolved === 'sidebar' ? 'control' : resolved === 'sessionsHeader' ? 'treatment' : 'hidden';
+	return navigationIncludesCustomizations ? 'treatment' : 'control';
 }
 
 /** The Toggle Inbox action, which the view's title shows. */
@@ -360,10 +361,8 @@ export const SessionsViewFocusedContext = ContextKeyExpr.or(FocusedViewContext.i
 
 export const SessionsViewGroupingContext = new RawContextKey<string>('sessionsViewPane.grouping', SessionsGrouping.Workspace);
 export const SessionsViewSortingContext = new RawContextKey<string>('sessionsViewPane.sorting', SessionsSorting.Created);
-/** Whether the Chat view shows the shared sessions list, whose actions contribute to the title of the Chat view. */
-export const ChatViewSessionsListContext = new RawContextKey<boolean>('chatViewSessionsList', false);
 /** The `when` of the actions of the shared sessions list in the title of the Chat view. */
-export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatViewSessionsListContext, ChatContextKeys.enabled, ChatContextKeys.agentSessionsViewerVisible)!;
+export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatContextKeys.chatViewSessionsListTitle)!;
 export const SessionsViewCompactContext = new RawContextKey<boolean>('sessionsViewPane.compact', false);
 /** Whether Group by Workspace lists the custom groups and the workspaces under headers of their own, as the user chose. */
 export const SessionsViewSeparateGroupsAndWorkspacesContext = new RawContextKey<boolean>('sessionsViewPane.separateGroupsAndWorkspaces', DEFAULT_SEPARATE_GROUPS_AND_WORKSPACES);
@@ -391,6 +390,12 @@ export function bindSessionsViewGroupings(contextKeyService: IContextKeyService,
 	}
 }
 
+/** The groupings a Sessions view offers, see the `groupings` option of the view. */
+export interface ISessionsViewGroupings {
+	readonly offered: readonly SessionsGrouping[];
+	readonly default?: SessionsGrouping;
+}
+
 /**
  * The grouping a stored value names, or `undefined` for a value this build does not know or this view does not offer:
  * a view keeps its default for a grouping that another view sharing the stored grouping offers, such as Workspace, which
@@ -413,8 +418,8 @@ export function renderSessionsHeader(
 	instantiationService: IInstantiationService,
 	contextKeyService: IContextKeyService,
 	disposables: DisposableStore,
-	onDidShowFilters?: () => void,
 	getGrouping: () => SessionsGrouping = () => SessionsGrouping.Workspace,
+	onDidShowFilters?: () => void,
 ): ISessionsHeaderElements {
 	const row = DOM.append(parent, $('.agent-sessions-header-row'));
 	const label = DOM.append(row, $('.agent-sessions-header-label'));
@@ -441,9 +446,7 @@ export function renderSessionsHeader(
 	return { row, label, actions, toolbar };
 }
 
-/** The Filter Sessions dropdown, which reports whenever it shows. */
 class SessionsFilterActionViewItem extends SubmenuEntryActionViewItem {
-
 	constructor(
 		action: SubmenuItemAction,
 		options: IDropdownMenuActionViewItemOptions | undefined,
@@ -464,7 +467,7 @@ class SessionsFilterActionViewItem extends SubmenuEntryActionViewItem {
 /** The options of the Sessions view. */
 export interface ISessionsViewOptions extends IViewPaneOptions {
 	/**
-	 * Whether the actions of the sessions header, such as New Session and Filter, show in the title of the view, as in an
+	 * Whether the actions of the sessions header, such as New Session and Grouping, show in the title of the view, as in an
 	 * editor window, rather than in a header row of its own.
 	 */
 	readonly headerInTitle?: boolean;
@@ -477,9 +480,10 @@ export interface ISessionsViewOptions extends IViewPaneOptions {
 
 	/**
 	 * The groupings it offers, and the one it shows until one of them is chosen, such as when the chosen one is not offered;
-	 * by default, {@link DEFAULT_SESSIONS_GROUPINGS}, and without a `default`, Workspace.
+	 * by default, {@link DEFAULT_SESSIONS_GROUPINGS}, and without a `default`, Workspace. They may change, such as with the
+	 * mode of the window.
 	 */
-	readonly groupings?: { readonly offered: readonly SessionsGrouping[]; readonly default?: SessionsGrouping };
+	readonly groupings?: IObservable<ISessionsViewGroupings>;
 
 	/** Whether grouping by time lists the sessions without a workspace in the "Chats" section. See the sessions list's option. */
 	readonly quickChatsInTimeGrouping?: boolean;
@@ -520,9 +524,9 @@ export class SessionsView extends ViewPane {
 	private readonly customizationsNavigationState: CustomizationsNavigationState;
 	private customizationsPresentation: CustomizationsPresentation = 'hidden';
 	private navigationShortcutsVisible = false;
-	private readonly customizationsLocation: IObservable<ChatCustomizationsLocation>;
 	private currentGrouping: SessionsGrouping | undefined;
 	private currentSorting: SessionsSorting = SessionsSorting.Created;
+	private currentInboxSorting: SessionsSorting = SessionsSorting.Updated;
 	private currentCompact = false;
 	private groupingContextKey: IContextKey | undefined;
 	private sortingContextKey: IContextKey | undefined;
@@ -541,7 +545,9 @@ export class SessionsView extends ViewPane {
 	private readonly headerInTitle: boolean;
 	private readonly inboxToggles = new Set<InboxToggleActionViewItem>();
 	private readonly hideCustomizations: boolean;
-	private readonly groupings: ISessionsViewOptions['groupings'];
+	private groupings: ISessionsViewGroupings | undefined;
+	/** Whether it offers the Worktrees filter: outside the Agents mode, such as in an editor window outside Agents mode. */
+	private readonly offersWorktreeFilter: IObservable<boolean>;
 	private readonly groupingState: SessionsViewGroupingState;
 	private readonly inboxAutoAdvance: boolean | undefined;
 	private readonly leaveInboxWithoutChat: boolean | undefined;
@@ -558,6 +564,7 @@ export class SessionsView extends ViewPane {
 	private readonly quickChatsInTimeGrouping: boolean;
 	private readonly scoped: IObservable<boolean> | undefined;
 	private readonly windowScope: SessionsWindowScopeController;
+	private readonly windowChats: SessionsWindowChats;
 
 	constructor(
 		options: ISessionsViewOptions,
@@ -579,7 +586,7 @@ export class SessionsView extends ViewPane {
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 		@ISessionsHostLayoutService private readonly hostLayoutService: ISessionsHostLayoutService,
 		@IStorageService private readonly storageService: IStorageService,
-		@ITelemetryService telemetryService: ITelemetryService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
 		@IMenuService private readonly menuService: IMenuService,
 		@ISessionsListPresentation private readonly presentation: ISessionsListPresentation,
@@ -597,16 +604,17 @@ export class SessionsView extends ViewPane {
 		this.hideCustomizations = options.showCustomizations === false;
 		this.scoped = options.scoped;
 		this.windowScope = this._register(instantiationService.createInstance(SessionsWindowScopeController));
+		this.windowChats = this._register(instantiationService.createInstance(SessionsWindowChats));
 		this._mainWindowHost = getMainWindowHost(sessionHostService);
 		this.separateNavigation = observableConfigValue(SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING, false, configurationService);
 		this.customizationsAtBottom = observableConfigValue(SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, false, configurationService);
-		this.customizationsLocation = observableConfigValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation, 'auto', configurationService);
 		this.customizationsNavigationState = this._register(instantiationService.createInstance(CustomizationsNavigationState, this.customizationsNavigationVisible));
 		this.sessionsListRearrangeContext = SessionsListRearrangeContext.bindTo(this.scopedContextKeyService);
 		InSessionsViewContext.bindTo(this.scopedContextKeyService).set(true);
 
 		// Restore persisted grouping
-		this.groupings = options.groupings;
+		this.groupings = options.groupings?.get();
+		this.offersWorktreeFilter = this.createOffersWorktreeFilter();
 		this.groupingState = options.groupingState ? instantiationService.createInstance(options.groupingState) : instantiationService.createInstance(SessionsViewGroupingState, undefined);
 		this.inboxAutoAdvance = options.inboxAutoAdvance;
 		this.leaveInboxWithoutChat = options.leaveInboxWithoutChat;
@@ -617,10 +625,7 @@ export class SessionsView extends ViewPane {
 		this._register(sessionsViewLocator.register(this));
 
 		// Restore persisted sorting
-		const storedSorting = this.storageService.get(SORTING_STORAGE_KEY, StorageScope.PROFILE);
-		if (storedSorting && Object.values(SessionsSorting).includes(storedSorting as SessionsSorting)) {
-			this.currentSorting = storedSorting as SessionsSorting;
-		}
+		this.restoreSorting();
 		this.currentCompact = this.storageService.getBoolean(COMPACT_STORAGE_KEY, StorageScope.PROFILE, false);
 		logSessionsListCompactViewState(telemetryService, this.currentCompact);
 
@@ -635,7 +640,7 @@ export class SessionsView extends ViewPane {
 			}
 		}));
 		this.sortingContextKey = SessionsViewSortingContext.bindTo(contextKeyService);
-		this.sortingContextKey.set(this.currentSorting);
+		this.sortingContextKey.set(this.sorting);
 		this.compactContextKey = SessionsViewCompactContext.bindTo(contextKeyService);
 		this.compactContextKey.set(this.currentCompact);
 		this.separateGroupsAndWorkspacesContextKey = SessionsViewSeparateGroupsAndWorkspacesContext.bindTo(contextKeyService);
@@ -644,6 +649,10 @@ export class SessionsView extends ViewPane {
 
 		// Bind workspace group capped context key (will be synced with persisted state in renderBody)
 		this.workspaceGroupCappedContextKey = IsWorkspaceGroupCappedContext.bindTo(contextKeyService);
+
+		if (options.groupings) {
+			this._register(runOnChange(options.groupings, groupings => this.setGroupings(groupings)));
+		}
 	}
 
 	private _handleSessionOpened(session: ISession): void {
@@ -681,14 +690,18 @@ export class SessionsView extends ViewPane {
 	}
 
 	private createControls(parent: HTMLElement): void {
-		const barEnabled = this.windowScope.barShown;
+		const scopePickFixed = this.windowScope.scopePickFixed;
+		const phoneLayout = isPhoneLayout(this.layoutService);
+		const inboxScopeBar = this.windowScope.inboxBarEnabled;
 		const repositories = this.workspaceFolderRepositories;
 		const scope = new SessionsInScope(
-			derived(this, reader => this.scoped?.read(reader) && !barEnabled.read(reader) ? repositories.folders.read(reader) : undefined),
+			derived(this, reader => this.scoped?.read(reader) && !scopePickFixed.read(reader) ? repositories.folders.read(reader) : undefined),
 			repositories.gitHubRepositories,
 			() => this.sessionsManagementService.getSessions(),
 			this.sessionsManagementService.onDidChangeSessions,
 			this.uriIdentityService.extUri,
+			repositories.workspaceFile,
+			repositories.previousWorkspaceFiles,
 		);
 		const sessionScope = scope.sessionIds;
 		const pendingSessionScope = derived(this, reader => {
@@ -708,13 +721,11 @@ export class SessionsView extends ViewPane {
 		// is hidden in favor of the mobile filter chip row + the (+) button in the
 		// MobileTitlebarPart. We still create the row container because the find
 		// widget mounts inside it.
-		const phoneLayout = isPhoneLayout(this.layoutService);
 		const navigationContainer = DOM.append(sessionsContent, $('.agent-sessions-navigation-container'));
 		const sessionsHeaderContainer = DOM.append(sessionsContent, $('.agent-sessions-header-container'));
 		const header = this.createSessionsHeader(sessionsHeaderContainer, phoneLayout, this._register(new DisposableStore()));
 		const topNoticesContainer = DOM.append(sessionsContent, $('.agent-sessions-top-notices'));
 
-		// Container for the tree's find widget (toggled by the toolbar's Find action)
 		const findWidgetContainer = this.findWidgetContainer = DOM.append(header.row, $('.agent-sessions-find-widget-container'));
 		findWidgetContainer.style.display = 'none';
 
@@ -762,7 +773,7 @@ export class SessionsView extends ViewPane {
 			titleOnlyQuickChatRowHeight: this.presentation.titleOnlyQuickChatRowHeight,
 			overrideStyles: this.getLocationBasedColors().listOverrideStyles,
 			grouping: () => this.grouping,
-			sorting: () => this.currentSorting,
+			sorting: () => this.sorting,
 			compact: () => this.currentCompact,
 			separateGroupsAndWorkspaces: () => this.separateGroupsAndWorkspaces,
 			showNavigationShortcuts: () => this.navigationShortcutsVisible,
@@ -777,7 +788,10 @@ export class SessionsView extends ViewPane {
 			scoped: this.scoped,
 			sessionScope,
 			pendingSessionScope,
-			scopeBar: barEnabled,
+			scopeBar: scopePickFixed,
+			scopePickFixed,
+			windowChats: this.windowChats.state,
+			inboxScopeBar,
 			findWidgetContainer,
 			quickChatsInTimeGrouping: this.quickChatsInTimeGrouping,
 			inboxAutoAdvance: this.inboxAutoAdvance,
@@ -795,9 +809,9 @@ export class SessionsView extends ViewPane {
 				return this.sessionsService.openSession(session.resource, { preserveFocus, source: 'sessionsList', forceMainChat: true }).then(onOpened).catch(onUnexpectedError);
 			},
 			canOpenSession: session => this.sessionsService.canOpenSession(session),
-			offersWorktreeFilter: this.workspaceContextService.getWorkbenchMode() !== WorkbenchMode.Agents,
-			// A window about its own folders shows no chats without a workspace while it has a folder
-			listsQuickChats: derived(reader => barEnabled.read(reader) || listsQuickChats.read(reader)),
+			offersWorktreeFilter: this.offersWorktreeFilter,
+			// A window about its own folders shows no chats without a workspace while it has a folder, outside Agents mode
+			listsQuickChats: derived(reader => scopePickFixed.read(reader) || listsQuickChats.read(reader)),
 			onChatOpen: (session, chat, preserveFocus, sideBySide) => {
 				const onOpened = () => {
 					if (isWeb && isPhoneLayout(this.layoutService)) {
@@ -825,15 +839,21 @@ export class SessionsView extends ViewPane {
 			scopeChanged.read(reader);
 			return getSessionFilterEnvironments(this.sessionsProvidersService.getProviders(), reader);
 		});
+		const inInbox = derived(this, reader => {
+			scopeChanged.read(reader);
+			return this.grouping === SessionsGrouping.Inbox;
+		});
 		const inboxScope = this._register(this.instantiationService.createInstance(SessionsInboxScope, inboxScopeContainer, sessionsControl.filters, scopeSessions,
 			derived(reader => scopeEnvironments.read(reader).environments),
 			derived(reader => scopeEnvironments.read(reader).localEnvironmentIds),
-			derived(reader => { scopeChanged.read(reader); return this.grouping === SessionsGrouping.Inbox; })));
+			inInbox, this.windowScope.windowWorkspaces, scopePickFixed));
 		this.windowScope.setScopeBarFilters(sessionsControl.filters);
-		this._register(autorun(reader => {
-			scopeChanged.read(reader);
+		const scopeVisible = derived(this, reader => {
 			const hidden = this.chatEntitlementService.sentimentObs.read(reader).hidden;
-			if (inboxScope.setVisible(barEnabled.read(reader) || (this.grouping === SessionsGrouping.Inbox && this.windowScope.isScopeBarWindow.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled)))) {
+			return inInbox.read(reader) && inboxScopeBar.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled);
+		});
+		this._register(autorun(reader => {
+			if (inboxScope.setVisible(scopeVisible.read(reader))) {
 				sessionsControl.focus();
 			}
 		}));
@@ -886,27 +906,14 @@ export class SessionsView extends ViewPane {
 			show: notice => listNotification.show(notice),
 		}));
 
-		// Toggle header label/actions visibility when find widget opens/closes
-		this._register(sessionsControl.onDidChangeFindOpenState(open => {
-			this.isFindWidgetOpen = open;
-			findWidgetContainer.style.display = open ? '' : 'none';
-			this.updateHeaderLayout();
-		}));
-		// Close find widget on Escape
-		this._register(DOM.addDisposableListener(findWidgetContainer, 'keydown', (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
-				sessionsControl.closeFind();
-				e.stopPropagation();
-			}
-		}));
-
-		// Sync workspace group capped context key with persisted state
-		this.workspaceGroupCappedContextKey?.set(sessionsControl.isWorkspaceGroupCapped());
-
 		this.registerSessionFilters(sessionsControl);
 		this.registerScheduledFilter(sessionsControl);
 		this.registerArchivedFilter(sessionsControl);
 		this.registerResetFiltersAction();
+		this.bindFind(sessionsControl, findWidgetContainer);
+
+		// Sync workspace group capped context key with persisted state
+		this.workspaceGroupCappedContextKey?.set(sessionsControl.isWorkspaceGroupCapped());
 
 		// Refresh sessions when window gets focus to compensate for missing events: while the list shows, else as it shows
 		let refreshWhenVisible = false;
@@ -1059,7 +1066,7 @@ export class SessionsView extends ViewPane {
 	}
 
 	private createSessionsHeader(parent: HTMLElement, phoneLayout: boolean, disposables: DisposableStore): ISessionsHeaderElements {
-		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.sessionsControl?.reportFilterMenuShown(), () => this.grouping);
+		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.grouping, () => this.sessionsControl?.reportFilterMenuShown());
 		this.sessionsHeaders.add(header);
 		disposables.add(toDisposable(() => this.sessionsHeaders.delete(header)));
 		this.updateHeaderLayout();
@@ -1091,14 +1098,13 @@ export class SessionsView extends ViewPane {
 		const navigation = this.separateNavigation.read(reader);
 		const navigationIncludesCustomizations = navigation && !this.customizationsAtBottom.read(reader);
 		this.updateCustomizationsPresentation(
-			this.hideCustomizations ? 'hidden' : getCustomizationsPresentation(phone, enabled, hidden, navigationIncludesCustomizations, this.customizationsLocation.read(reader)),
+			this.hideCustomizations ? 'hidden' : getCustomizationsPresentation(phone, enabled, hidden, navigationIncludesCustomizations),
 			navigation && !phone && enabled && !hidden,
 		);
 	}
 
 	private updateCustomizationsPresentation(presentation: CustomizationsPresentation, navigationShortcutsVisible = presentation === 'treatment'): void {
-		const compact = this.configurationService.getValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation) === 'sidebar';
-		if (this.customizationsPresentation === presentation && this.navigationShortcutsVisible === navigationShortcutsVisible && (presentation !== 'control' || this._customizationsWidget?.compact === compact)) {
+		if (this.customizationsPresentation === presentation && this.navigationShortcutsVisible === navigationShortcutsVisible) {
 			return;
 		}
 
@@ -1169,7 +1175,6 @@ export class SessionsView extends ViewPane {
 		store.add(toDisposable(() => customizationsSection.remove()));
 		const customizationsSizeChange = store.add(new Emitter<void>());
 		const customizationsWidget = this._customizationsWidget = store.add(this.instantiationService.createInstance(AICustomizationShortcutsWidget, customizationsSection, {
-			compact: this.configurationService.getValue<ChatCustomizationsLocation>(ChatConfiguration.ChatCustomizationsLocation) === 'sidebar',
 			onDidChangeLayout: () => {
 				customizationsSizeChange.fire();
 				this.layoutSidebarSplitView();
@@ -1252,10 +1257,9 @@ export class SessionsView extends ViewPane {
 		}));
 	}
 
-	private registerSessionFilters(sessionsControl: SessionsList): void {
-		// The Worktrees filter, of an editor window only, whose picked folder opens a session of it once allowed to, as a click
-		// in the list does
-		const offersWorktrees = this.workspaceContextService.getWorkbenchMode() !== WorkbenchMode.Agents;
+	private registerSessionFilters(sessionsControl: SessionsList) {
+		// The Worktrees filter, where worktree grouping is offered, whose picked folder opens a session of it once allowed to, as
+		// a click in the list does
 		const worktreeOpener = this._register(this.instantiationService.createInstance(SessionsWorktreeOpener,
 			this._mainWindowHost.session,
 			() => this.sessionsManagementService.getSessions().filter(session => sessionsControl.isSessionInScope(session)),
@@ -1284,7 +1288,7 @@ export class SessionsView extends ViewPane {
 				(session, reader) => sessionsControl.isSessionInScope(session, reader),
 				this.uriIdentityService.extUri,
 				reader,
-			).filter(option => offersWorktrees || option.filter.kind !== 'worktree');
+			).filter(option => this.offersWorktreeFilter.read(reader) || option.filter.kind !== 'worktree');
 			const environmentLabels = new Map(options
 				.filter(option => option.filter.kind === 'environment')
 				.map(option => [option.filter.id, option.label]));
@@ -1293,9 +1297,11 @@ export class SessionsView extends ViewPane {
 					environmentLabels.set(environment.id, environment.label);
 				}
 			}
-			const scopedByBar = this.grouping === SessionsGrouping.Inbox || this.windowScope.barShown.read(reader);
-			const isEnvironmentIncluded = (id: string) => scopedByBar
-				? !sessionsControl.filters.inboxScope.environment || sessionsControl.filters.inboxScope.environment.id === id
+			const environmentPickedByBar = sessionsControl.ignoresEnvironmentExclusions(reader);
+			// Inbox without its bar ignores the bar's environment as well, so it includes every environment
+			const barEnvironment = sessionsControl.appliesScopeBarPick(reader) ? sessionsControl.filters.inboxScope.environment : undefined;
+			const isEnvironmentIncluded = (id: string) => environmentPickedByBar
+				? !barEnvironment || barEnvironment.id === id
 				: !sessionsControl.filters.isExcluded({ kind: 'environment', id });
 			const includedEnvironments = [...environmentLabels].filter(([id]) => isEnvironmentIncluded(id));
 			const selectedWorktree = sessionsControl.filters.getSelectedWorktree(new Set(options.filter(option => option.filter.kind === 'worktree').map(option => option.filter.id)));
@@ -1311,15 +1317,13 @@ export class SessionsView extends ViewPane {
 		});
 		this._register(autorun(reader => {
 			const { options, emptySourcesTitle } = menuState.read(reader);
-			if (!this.windowScope.barShown.read(reader)) {
-				reader.store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
-					submenu: Menus.SessionsViewEnvironment,
-					title: localize('environment', "Environment"),
-					when: SessionsViewGroupingContext.notEqualsTo(SessionsGrouping.Inbox),
-					group: '2_filters',
-					order: 0,
-				}));
-			}
+			reader.store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
+				submenu: Menus.SessionsViewEnvironment,
+				title: localize('environment', "Environment"),
+				when: SessionsViewGroupingContext.notEqualsTo(SessionsGrouping.Inbox),
+				group: '2_filters',
+				order: 0,
+			}));
 			// Only while sessions work in worktrees: the sessions of all folders, or of one
 			if (options.some(option => option.filter.kind === 'worktree')) {
 				reader.store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
@@ -1383,6 +1387,25 @@ export class SessionsView extends ViewPane {
 						}
 					}
 				}));
+			}
+		}));
+		return menuState;
+	}
+
+	private bindFind(sessionsControl: SessionsList, findWidgetContainer: HTMLElement): void {
+		// Toggle header label/actions visibility when find widget opens/closes
+		this._register(sessionsControl.onDidChangeFindOpenState(open => {
+			this.isFindWidgetOpen = open;
+			findWidgetContainer.style.display = open ? '' : 'none';
+			this.updateHeaderLayout();
+			// The header row's height changes with Find, e.g. it shows only while Find is open when the header is in the view title
+			this.layoutSidebarSplitView();
+		}));
+		// Close find widget on Escape
+		this._register(DOM.addDisposableListener(findWidgetContainer, 'keydown', (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				sessionsControl.closeFind();
+				e.stopPropagation();
 			}
 		}));
 	}
@@ -1549,14 +1572,16 @@ export class SessionsView extends ViewPane {
 		this.sessionsControl?.refresh();
 	}
 
-	openFind(): void {
+	openFind(initialPattern?: string): void {
+		if (!this.sessionsControl) {
+			return;
+		}
 		this.isFindWidgetOpen = true;
 		if (this.findWidgetContainer) {
-			// Show container before opening find so the widget can be focused
 			this.findWidgetContainer.style.display = '';
 		}
 		this.updateHeaderLayout();
-		this.sessionsControl?.openFind();
+		this.sessionsControl.openFind(initialPattern);
 	}
 
 	private updateHeaderLayout(): void {
@@ -1568,7 +1593,6 @@ export class SessionsView extends ViewPane {
 			}
 			header.label.textContent = inbox ? localize('inboxHeader', "Inbox") : localize('sessionsHeader', "Sessions");
 			if (this.headerInTitle) {
-				// The title shows the label and the actions; the row only shows the find widget while it is open, at its full width
 				header.row.style.display = this.isFindWidgetOpen ? '' : 'none';
 				header.label.style.display = this.isFindWidgetOpen ? 'none' : '';
 				header.actions.style.display = this.isFindWidgetOpen ? 'none' : '';
@@ -1607,14 +1631,14 @@ export class SessionsView extends ViewPane {
 			{
 				id: SessionsSorting.Created,
 				label: localize('sortByCreated', "Sort by Created"),
-				checked: this.currentSorting === SessionsSorting.Created,
+				checked: this.sorting === SessionsSorting.Created,
 				group: 'sort',
 				groupTitle: sortTitle,
 			},
 			{
 				id: SessionsSorting.Updated,
 				label: localize('sortByUpdated', "Sort by Updated"),
-				checked: this.currentSorting === SessionsSorting.Updated,
+				checked: this.sorting === SessionsSorting.Updated,
 				group: 'sort',
 			},
 			{
@@ -1687,9 +1711,13 @@ export class SessionsView extends ViewPane {
 		return this.offeredGroupings.includes(grouping);
 	}
 
-	/** The grouping Inbox returns to: in the Chat view, the one this view left for Inbox, else the one stored. */
+	/**
+	 * The grouping Inbox returns to: in the Chat view, the one this view left for Inbox, else the one stored, of those it
+	 * offers now, such as after leaving the Agents mode, which offers Workspace.
+	 */
 	private get nonInboxGrouping(): SessionsGrouping {
-		return this.mountedNonInboxGrouping ?? this.storedNonInboxGrouping;
+		const mounted = this.mountedNonInboxGrouping;
+		return mounted !== undefined && this.offeredGroupings.includes(mounted) ? mounted : this.storedNonInboxGrouping;
 	}
 
 	private get storedNonInboxGrouping(): SessionsGrouping {
@@ -1700,6 +1728,14 @@ export class SessionsView extends ViewPane {
 		return !!this.configurationService.getValue<boolean>(SESSIONS_LIST_INBOX_ENABLED_SETTING)
 			&& !this.configurationService.getValue<boolean>('chat.disableAIFeatures')
 			&& !this.chatEntitlementService.sentiment.hidden;
+	}
+
+	/**
+	 * Whether the view offers the Worktrees filter: outside the Agents mode, such as in an editor window outside Agents mode.
+	 * Follows the mode as it changes.
+	 */
+	private createOffersWorktreeFilter(): IObservable<boolean> {
+		return observableFromEvent(this, this.workspaceContextService.onDidChangeWorkbenchMode, () => this.workspaceContextService.getWorkbenchMode() !== WorkbenchMode.Agents);
 	}
 
 	private readStoredGrouping(): { readonly grouping: SessionsGrouping | undefined; readonly seed: boolean } {
@@ -1744,7 +1780,7 @@ export class SessionsView extends ViewPane {
 
 	/**
 	 * In the Chat view ({@link ISessionsViewOptions.leaveInboxWithoutChat}), as the window switches to another profile, shows
-	 * the grouping and the filters that profile remembers, as the view would open in it, without storing anything: what the
+	 * the grouping, the sorting and the filters that profile remembers, as the view would open in it, without storing anything: what the
 	 * view remembered in the previous profile stays there. Until Chat is back after the switch restarts the extension host,
 	 * whose stopping, before the switch, left Inbox in the previous profile, it reads them again as the new profile's storage
 	 * tells the values that differ, if any, and as its settings arrive, in either order, and then once more.
@@ -1776,23 +1812,30 @@ export class SessionsView extends ViewPane {
 	}
 
 	/**
-	 * Shows the grouping and the filters stored now, as the view restores them as it opens, without storing them: Inbox even
-	 * while Chat starts, but not where Inbox is unavailable.
+	 * Shows the grouping, the sorting and the filters stored now, as the view restores them as it opens, without storing them:
+	 * Inbox even while Chat starts, but not where Inbox is unavailable.
 	 */
 	private restoreStoredGrouping(): void {
 		this.sessionsControl?.filters.reload();
 		this.groupingState.migrateWorkspacesAndGroupsGrouping();
 		this.mountedNonInboxGrouping = this.storedNonInboxGrouping;
+		const previousSorting = this.sorting;
+		this.restoreSorting();
 		const stored = this.readStoredGrouping().grouping;
 		const grouping = stored === SessionsGrouping.Inbox && !this.inboxAvailable ? this.nonInboxGrouping : stored;
 		if (this.currentGrouping === grouping) {
 			this.showSeparateGroupsAndWorkspaces();
+			if (this.sorting !== previousSorting) {
+				this.sortingContextKey?.set(this.sorting);
+				this.sessionsControl?.update();
+			}
 			return;
 		}
 		this.separateGroupsAndWorkspacesContextKey?.set(this.groupingState.separateGroupsAndWorkspaces);
 		// Read only: the sections show the collapse state the profile stores, which a reset would change, in either profile
 		this.currentGrouping = grouping;
 		this.groupingContextKey?.set(this.grouping);
+		this.sortingContextKey?.set(this.sorting);
 		this.sessionsControl?.update(true);
 		this.updateHeaderLayout();
 	}
@@ -1803,6 +1846,25 @@ export class SessionsView extends ViewPane {
 	 */
 	private get canEnterInbox(): boolean {
 		return this.inboxAvailable && (!this.leaveInboxWithoutChat || this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled));
+	}
+
+	/**
+	 * Offers `groupings` from now on, showing the stored grouping again as they offer it: the shown grouping changes without
+	 * being stored, so the stored one shows again once offered again.
+	 */
+	private setGroupings(groupings: ISessionsViewGroupings): void {
+		// The shown grouping before the change: without a stored one, it is the default of the groupings offered until now
+		const grouping = this.grouping;
+		this.groupings = groupings;
+		bindSessionsViewGroupings(this.contextKeyService, this.offeredGroupings);
+		this.currentGrouping = this.readStoredGrouping().grouping;
+		if (this.grouping === grouping) {
+			return;
+		}
+		this.groupingContextKey?.set(this.grouping);
+		this.sessionsControl?.resetSectionCollapseState();
+		this.sessionsControl?.update(true);
+		this.updateHeaderLayout();
 	}
 
 	private updateInboxAvailability(): void {
@@ -1836,8 +1898,20 @@ export class SessionsView extends ViewPane {
 		return this.grouping !== grouping;
 	}
 
+	/** The sorting of the current grouping: Inbox and the other groupings each remember their own. */
 	get sorting(): SessionsSorting {
-		return this.currentSorting;
+		return this.grouping === SessionsGrouping.Inbox ? this.currentInboxSorting : this.currentSorting;
+	}
+
+	/** Reads both sortings the profile stores, each falling back to its own default rather than to the previous profile's. */
+	private restoreSorting(): void {
+		this.currentSorting = this.readStoredSorting(SORTING_STORAGE_KEY) ?? SessionsSorting.Created;
+		this.currentInboxSorting = this.readStoredSorting(INBOX_SORTING_STORAGE_KEY) ?? SessionsSorting.Updated;
+	}
+
+	private readStoredSorting(key: string): SessionsSorting | undefined {
+		const stored = this.storageService.get(key, StorageScope.PROFILE);
+		return stored && Object.values(SessionsSorting).includes(stored as SessionsSorting) ? stored as SessionsSorting : undefined;
 	}
 
 	get compact(): boolean {
@@ -1864,6 +1938,7 @@ export class SessionsView extends ViewPane {
 		this.inProfileTransition = false;
 		this.groupingState.storeGrouping(grouping, left);
 		this.groupingContextKey?.set(this.currentGrouping);
+		this.sortingContextKey?.set(this.sorting);
 		if (!preserveCollapseState) {
 			this.sessionsControl?.resetSectionCollapseState();
 		}
@@ -1872,13 +1947,18 @@ export class SessionsView extends ViewPane {
 	}
 
 	setSorting(sorting: SessionsSorting): void {
-		if (this.currentSorting === sorting) {
+		if (this.sorting === sorting) {
 			return;
 		}
 
-		this.currentSorting = sorting;
-		this.storageService.store(SORTING_STORAGE_KEY, this.currentSorting, StorageScope.PROFILE, StorageTarget.USER);
-		this.sortingContextKey?.set(this.currentSorting);
+		if (this.grouping === SessionsGrouping.Inbox) {
+			this.currentInboxSorting = sorting;
+			this.storageService.store(INBOX_SORTING_STORAGE_KEY, sorting, StorageScope.PROFILE, StorageTarget.USER);
+		} else {
+			this.currentSorting = sorting;
+			this.storageService.store(SORTING_STORAGE_KEY, sorting, StorageScope.PROFILE, StorageTarget.USER);
+		}
+		this.sortingContextKey?.set(sorting);
 		this.sessionsControl?.update();
 	}
 
@@ -1928,5 +2008,6 @@ export class SessionsView extends ViewPane {
 
 	toggleSeparateGroupsAndWorkspaces(): void {
 		this.setSeparateGroupsAndWorkspaces(!this.groupingState.separateGroupsAndWorkspaces);
+		logSessionsListSeparateGroupsAndWorkspacesToggled(this.telemetryService, this.groupingState.separateGroupsAndWorkspaces);
 	}
 }
