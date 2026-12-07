@@ -197,11 +197,7 @@ export class SessionGridLayout extends Disposable {
 	private gap = 0;
 	private maximizedId: string | undefined;
 	private readonly _maximizedPane = observableValue<string | undefined>(this, undefined);
-	/**
-	 * The pane the grid shows maximized, which the phone layout keeps. It is maximized before the other panes hide, and stops
-	 * being maximized only once they show again, so that what the grid shows never reads as one pane while it only projects
-	 * one.
-	 */
+	/** The maximized pane: set before the other panes hide, and cleared only once they show again. */
 	readonly maximizedPane: IObservable<string | undefined> = this._maximizedPane;
 	private updatingLayout = false;
 	private flushingLayout = false;
@@ -457,18 +453,14 @@ export class SessionGridLayout extends Disposable {
 			this.dimensions = { width: Math.max(1, state.width), height: Math.max(1, state.height), top: 0, left: 0 };
 		}
 		let maximized: string | undefined;
-		let leafCount = 0;
 		const unmaximize = (node: ISerializedNode): void => {
 			if (node.type === 'branch') {
 				node.data.forEach(unmaximize);
-			} else {
-				leafCount++;
-				if (node.maximized) {
-					if (isSessionGridLeafData(node.data)) {
-						maximized = node.data.id;
-					}
-					delete node.maximized;
+			} else if (node.maximized) {
+				if (isSessionGridLeafData(node.data)) {
+					maximized = node.data.id;
 				}
+				delete node.maximized;
 			}
 		};
 		unmaximize(projected.root);
@@ -477,9 +469,8 @@ export class SessionGridLayout extends Disposable {
 			this.setGrid(SerializableGrid.deserialize(projected, {
 				fromJSON: (data: { id: string }) => this.leaves.get(data.id)!
 			}));
-			// As when toggled, a pane maximizes only beside another: one the saved grid maximized over panes it no longer has
-			// shows unmaximized, and maximizes again when a later restore finds those panes.
-			this.setMaximized(leafCount > 1 ? maximized : undefined);
+			// As when toggled, a pane maximizes only beside another.
+			this.setMaximized(this.orderedLeaves().length > 1 ? maximized : undefined);
 		});
 	}
 
@@ -638,8 +629,6 @@ export class SessionGridLayout extends Disposable {
 			if (!updatingLayout) {
 				// Structural operations finish child layout before restoring focus; sash callbacks share one frame.
 				this.flushLayouts();
-				// The panes a maximized pane hid show again before it stops being maximized. The phone layout keeps the pane it
-				// maximized, so that the grid it returns to is still maximized as soon as the layout of the window resumes.
 				this._maximizedPane.set(this.maximizedId, undefined);
 			}
 			if (owned && focused.isConnected && (this.projectedId === undefined || isAncestor(focused, this.projectionHost)) && getActiveElement() !== focused) {

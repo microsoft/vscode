@@ -601,12 +601,9 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				if (!this._editorGroupsService.mainPart.getGroup(event.groupId)) {
 					return;
 				}
-				const shown = this._ctx.shownByMainWindow();
-				const isQuickChat = isQuickChatShown(shown);
-				// The draft's last tab closes its side pane unless another session's chat is shown, also while it is maximized.
-				const isWorkspaceDraft = !!shown && !isSessionCreated(shown.session) && !isQuickChat && !!getLayoutWorkspace(shown) && !!this._ctx.ownerKeyFor(shown);
+				const isQuickChat = isQuickChatShown(this._ctx.shownByMainWindow());
 				if (
-					(!isWorkspaceDraft && !isQuickChat) ||
+					(!this._getActiveNewSessionKey(true) && !isQuickChat) ||
 					this._otherSessionShown() ||
 					this._ctx.isRestoringSessionLayout ||
 					this._layoutService.isEditorPartAutoVisibilitySuppressed() ||
@@ -627,7 +624,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		]);
 	}
 
-	private _getActiveNewSessionKey(): string | undefined {
+	private _getActiveNewSessionKey(shownOnly = false): string | undefined {
 		const shown = this._ctx.shownByMainWindow();
 		const session = shown?.session;
 		if (
@@ -636,7 +633,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			isSessionCreated(session) ||
 			isQuickChatShown(shown) ||
 			!getLayoutWorkspace(shown) ||
-			this._multipleLayoutOwnersVisible()
+			this._multipleLayoutOwnersVisible(undefined, shownOnly)
 		) {
 			return undefined;
 		}

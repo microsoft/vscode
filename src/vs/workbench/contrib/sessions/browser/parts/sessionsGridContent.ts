@@ -71,7 +71,7 @@ export class SessionsGridContent extends Disposable implements ISessionsPartCont
 		this._slotsChanged.read(reader);
 		return this._slots.reduce((count, slot) => count + slot.view.shownChatCount.read(reader), 0);
 	});
-	/** Whether a pane of the grid is maximized, hiding the others, whose chats {@link shownChatCount} does not count. */
+	/** Whether a pane is maximized, hiding the other panes, whose chats {@link shownChatCount} does not count. */
 	readonly isPaneMaximized = derived(this, reader => {
 		this._slotsChanged.read(reader);
 		return this._gridWidget?.maximizedPane.read(reader) !== undefined;

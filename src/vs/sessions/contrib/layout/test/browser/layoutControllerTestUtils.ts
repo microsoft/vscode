@@ -239,7 +239,7 @@ export interface ITestLayoutHarness {
 	ciChecksObs: ISettableObservable<readonly IGitHubCICheck[]>;
 	visibleSessionsObs: ISettableObservable<readonly (ITestSessionWithChat | undefined)[]>;
 	additionalShownChatsObs: ISettableObservable<number>;
-	/** Whether a pane of the grid is maximized; its harness hides the chats of the other panes with {@link additionalShownChatsObs}. */
+	/** Whether a pane is maximized; tests hide the chats of the other panes with {@link additionalShownChatsObs}. */
 	paneMaximizedObs: ISettableObservable<boolean>;
 	onDidChangeSessions: Emitter<ISessionsChangeEvent>;
 	onDidReplaceSession: Emitter<{ readonly from: ISession; readonly to: ISession }>;

@@ -26,9 +26,8 @@ export interface IDesktopLayoutContext {
 	/** `true` while the whole side pane (editor + aux bar) is being toggled together. */
 	readonly togglingSidePane: boolean;
 	readonly multipleSessionsVisibleObs: IObservable<boolean>;
-	/** Whether several chats are shown, counting, with chat-owned layout, those of the panes a maximized pane hides. */
 	readonly multipleChatsVisibleObs: IObservable<boolean>;
-	/** Whether several chats are actually shown, not counting those of the panes a maximized pane hides. */
+	/** Like {@link multipleChatsVisibleObs}, but not counting the panes a maximized pane hides. */
 	readonly multipleChatsShownObs: IObservable<boolean>;
 	readonly activeSessionResourceObs: IObservable<URI | undefined>;
 	hasSavedWorkingSet(sessionResource: URI): boolean;
@@ -70,9 +69,10 @@ export abstract class DesktopLayoutStrategy extends Disposable {
 		super();
 	}
 
-	protected _multipleLayoutOwnersVisible(reader?: IReader): boolean {
+	protected _multipleLayoutOwnersVisible(reader?: IReader, shownOnly = false): boolean {
+		const chats = shownOnly ? this._ctx.multipleChatsShownObs : this._ctx.multipleChatsVisibleObs;
 		const observable = this._ctx.chatLayoutActive(reader) && !this._ctx.sharedChatLayout
-			? this._ctx.multipleChatsVisibleObs
+			? chats
 			: this._ctx.multipleSessionsVisibleObs;
 		return reader ? observable.read(reader) : observable.get();
 	}
@@ -83,9 +83,6 @@ export abstract class DesktopLayoutStrategy extends Disposable {
 	 * while a chat is maximized) do not count.
 	 */
 	protected _otherSessionShown(): boolean {
-		const chatsShown = this._ctx.chatLayoutActive()
-			? this._ctx.multipleChatsShownObs
-			: this._ctx.multipleSessionsVisibleObs;
-		return this._ctx.multipleSessionsVisibleObs.get() && chatsShown.get();
+		return this._ctx.multipleSessionsVisibleObs.get() && this._multipleLayoutOwnersVisible(undefined, true);
 	}
 }

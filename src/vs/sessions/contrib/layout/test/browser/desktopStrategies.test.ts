@@ -59,7 +59,9 @@ function createStrategyTestContext(store: DisposableStore, harness: ITestLayoutH
 		},
 		endSessionLayoutRestore: () => onDidEndSessionLayoutRestore.fire(),
 	};
-	const multipleChatsShown = options?.multipleChatsShown ?? options?.multipleChatsVisible;
+	const multipleChatsVisibleObs = options?.multipleChatsVisible === undefined
+		? derived(reader => harness.visibleSessionsObs.read(reader).length + harness.additionalShownChatsObs.read(reader) > 1)
+		: constObservable(options.multipleChatsVisible);
 	const ctx: IDesktopLayoutContext = {
 		get isRestoringSessionLayout() { return state.isRestoringSessionLayout; },
 		withSessionLayoutRestore: work => {
@@ -84,12 +86,8 @@ function createStrategyTestContext(store: DisposableStore, harness: ITestLayoutH
 		onDidEndSessionLayoutRestore: onDidEndSessionLayoutRestore.event,
 		get togglingSidePane() { return state.togglingSidePane; },
 		multipleSessionsVisibleObs: derived(reader => harness.visibleSessionsObs.read(reader).length > 1),
-		multipleChatsVisibleObs: options?.multipleChatsVisible === undefined
-			? derived(reader => harness.visibleSessionsObs.read(reader).length + harness.additionalShownChatsObs.read(reader) > 1)
-			: constObservable(options.multipleChatsVisible),
-		multipleChatsShownObs: multipleChatsShown === undefined
-			? derived(reader => harness.visibleSessionsObs.read(reader).length + harness.additionalShownChatsObs.read(reader) > 1)
-			: constObservable(multipleChatsShown),
+		multipleChatsVisibleObs,
+		multipleChatsShownObs: options?.multipleChatsShown === undefined ? multipleChatsVisibleObs : constObservable(options.multipleChatsShown),
 		activeSessionResourceObs: derived(reader => harness.activeSessionObs.read(reader)?.resource),
 		hasSavedWorkingSet: sessionResource => savedWorkingSets.has(sessionResource.toString()),
 		completeChangesEditorTransition: () => { },
@@ -1028,24 +1026,18 @@ suite('Desktop layout strategies', () => {
 		});
 	});
 
-	for (const mode of ['chat', 'chat-shared'] as const) {
-		test(`New Session closes the side pane when its last editor closes while it is maximized beside another session (${mode})`, () => {
-			// A maximized grid counts as several shown chats, while only the draft's chat is actually shown.
-			const baseCtx = setup({}, { multipleChatsVisible: true, multipleChatsShown: false });
-			const ctx: IDesktopLayoutContext = {
-				...baseCtx,
-				get isRestoringSessionLayout() { return baseCtx.isRestoringSessionLayout; },
-				get togglingSidePane() { return baseCtx.togglingSidePane; },
-				chatLayoutActive: () => true,
-				sharedChatLayout: mode === 'chat-shared',
-			};
+	for (const maximized of [true, false]) {
+		test(`New Session ${maximized ? 'closes the side pane when its last editor closes while it is maximized beside another session' : 'keeps the side pane when its last editor closes beside a detached chat of another session'}`, () => {
+			const ctx = setup({}, maximized ? { multipleChatsVisible: true, multipleChatsShown: false } : undefined);
+			ctx.chatLayoutActive = () => true;
 			const draft = makeSession(URI.parse('session:/new'), { status: SessionStatus.Untitled, isCreated: false });
-			const otherSession = makeSession(URI.parse('session:/other'));
 			const editor = store.add(new TestStubEditorInput(URI.file('/repo/file.ts')));
 			harness.activeGroupEditors.push(editor);
 			createDraftStrategy(ctx);
 			harness.activeSessionObs.set(draft, undefined);
-			harness.visibleSessionsObs.set([draft, otherSession], undefined);
+			// A detached chat shows in a pane of its own, which is not a slot of the grid.
+			harness.visibleSessionsObs.set(maximized ? [draft, makeSession(URI.parse('session:/other'))] : [draft], undefined);
+			harness.additionalShownChatsObs.set(maximized ? 0 : 1, undefined);
 			harness.partVisibility.set(Parts.EDITOR_PART, true);
 			harness.partVisibility.set(Parts.AUXILIARYBAR_PART, true);
 
@@ -1057,8 +1049,8 @@ suite('Desktop layout strategies', () => {
 				editorVisible: harness.partVisibility.get(Parts.EDITOR_PART),
 				auxiliaryBarVisible: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
 			}, {
-				editorVisible: false,
-				auxiliaryBarVisible: false,
+				editorVisible: !maximized,
+				auxiliaryBarVisible: !maximized,
 			});
 		});
 	}
