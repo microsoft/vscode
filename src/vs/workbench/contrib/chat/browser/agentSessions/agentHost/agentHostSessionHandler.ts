@@ -9261,7 +9261,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (ref?.object.value instanceof Error) {
 			this._sessionSubscriptions.delete(sessionUri);
 			ref.dispose();
-			this._workingDirectoryRegistrations.deleteAndDispose(sessionUri);
+			// The working-directory registration is replaced below, which disposes
+			// it only after its replacement has taken over its pending folder edits.
 			this._shellInitRegistrations.deleteAndDispose(sessionUri);
 			ref = undefined;
 		}

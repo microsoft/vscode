@@ -28,6 +28,17 @@ import { IWorkbenchEnvironmentService } from '../../../../../services/environmen
 import { AgentHostSessionWorkingDirectorySynchronizer } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectorySynchronizer.js';
 import { testIWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 
+function applyWorkingDirectoryAction(state: SessionState, action: SessionWorkingDirectoryAction): SessionState {
+	const workingDirectories = state.workingDirectories ?? [];
+	return {
+		...state,
+		workingDirectories: action.type === ActionType.SessionWorkingDirectorySet
+			? [...workingDirectories.filter(directory => directory !== action.directory), action.directory]
+			: workingDirectories.filter(directory => directory !== action.directory),
+	};
+}
+
+/** Confirmed state with this client's unanswered actions applied on top, like the session subscription. */
 class MutableSessionSubscription extends Disposable implements IAgentSubscription<SessionState> {
 	private readonly _onDidChange = this._register(new Emitter<SessionState>());
 	readonly onDidChange = this._onDidChange.event;
@@ -35,57 +46,64 @@ class MutableSessionSubscription extends Disposable implements IAgentSubscriptio
 	readonly onWillApplyAction = this._onWillApplyAction.event;
 	private readonly _onDidApplyAction = this._register(new Emitter<ActionEnvelope>());
 	readonly onDidApplyAction = this._onDidApplyAction.event;
+	private readonly _onDidApplySnapshot = this._register(new Emitter<SessionState>());
+	readonly onDidApplySnapshot = this._onDidApplySnapshot.event;
 
-	private _state: SessionState | undefined;
+	private readonly _pending: SessionWorkingDirectoryAction[] = [];
 
 	constructor(private _verifiedState: SessionState | undefined) {
 		super();
-		this._state = _verifiedState;
 	}
 
-	get value(): SessionState | undefined { return this._state; }
+	get value(): SessionState | undefined { return this._verifiedState && this._pending.reduce(applyWorkingDirectoryAction, this._verifiedState); }
 	get verifiedValue(): SessionState | undefined { return this._verifiedState; }
+	get hasPendingActions(): boolean { return this._pending.length > 0; }
 
+	/** The host's state changes, dropping this client's unanswered actions. */
 	refresh(value: SessionState): void {
 		this._verifiedState = value;
-		this._state = value;
+		this._pending.length = 0;
 		this._onDidChange.fire(value);
 	}
 
+	/** A reconnect snapshot that discards this client's unanswered actions. */
+	snapshot(value: SessionState): void {
+		this.refresh(value);
+		this._onDidApplySnapshot.fire(value);
+	}
+
 	applyOptimistic(action: SessionWorkingDirectoryAction): void {
-		const state = this._state;
-		if (!state) {
-			return;
+		this._pending.push(action);
+		this._onDidChange.fire(this.value!);
+	}
+
+	/** The host applies (or rejects) an action of this client (`test`) or of another one. */
+	receive(action: SessionWorkingDirectoryAction, clientId = 'test', rejectionReason?: string): void {
+		const envelope: ActionEnvelope = { channel: 'copilot:/session', action, serverSeq: 1, origin: { clientId, clientSeq: 1 }, rejectionReason };
+		this._onWillApplyAction.fire(envelope);
+		if (clientId === 'test') {
+			const index = this._pending.findIndex(pending => pending.type === action.type && pending.directory === action.directory);
+			if (index !== -1) {
+				this._pending.splice(index, 1);
+			}
 		}
-		const workingDirectories = state.workingDirectories ?? [];
-		this._state = {
-			...state,
-			workingDirectories: action.type === ActionType.SessionWorkingDirectorySet
-				? [...workingDirectories, action.directory]
-				: workingDirectories.filter(directory => directory !== action.directory),
-		};
-		this._onDidChange.fire(this._state);
+		if (!rejectionReason && this._verifiedState) {
+			this._verifiedState = applyWorkingDirectoryAction(this._verifiedState, action);
+		}
+		if (this.value) {
+			this._onDidChange.fire(this.value);
+		}
+		this._onDidApplyAction.fire(envelope);
 	}
 
 	reject(action: SessionWorkingDirectoryAction): void {
-		const envelope: ActionEnvelope = {
-			channel: 'copilot:/session',
-			action,
-			serverSeq: 1,
-			origin: { clientId: 'test', clientSeq: 1 },
-			rejectionReason: 'rejected',
-		};
-		this._onWillApplyAction.fire(envelope);
-		this._state = this._verifiedState;
-		if (this._state) {
-			this._onDidChange.fire(this._state);
-		}
-		this._onDidApplyAction.fire(envelope);
+		this.receive(action, 'test', 'rejected');
 	}
 }
 
 class TestConnection extends mock<IAgentConnection>() {
 	override resourceUris = identityAgentHostResourceUriMapper;
+	override readonly clientId = 'test';
 	readonly dispatched: SessionWorkingDirectoryAction[] = [];
 
 	override readonly rootState: IAgentSubscription<RootState>;
@@ -132,8 +150,8 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 	const stale = URI.file('/workspace/stale');
 	const added = URI.file('/workspace/added');
 	const workspaceFile = URI.file('/workspace/demo.code-workspace');
-	const setAdded = { type: ActionType.SessionWorkingDirectorySet, directory: added.toString() };
-	const removeStale = { type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() };
+	const setAdded: SessionWorkingDirectoryAction = { type: ActionType.SessionWorkingDirectorySet, directory: added.toString() };
+	const removeStale: SessionWorkingDirectoryAction = { type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() };
 
 	let workspaceFolderChanges: Emitter<IWorkspaceFoldersChangeEvent>;
 	setup(() => {
@@ -317,22 +335,107 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 	test('does not redo a confirmed workspace edit that another client undoes', async () => {
 		const synchronizer = createSynchronizer(true, [primary, added]);
 		const subscription = createSubscription();
-		const state = subscription.verifiedValue!;
 		const connection = new TestConnection(subscription);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		const removeRetained: SessionWorkingDirectoryAction = { type: ActionType.SessionWorkingDirectoryRemoved, directory: retained.toString() };
 
 		editWorkspace([added], [retained]);
 		await timeout(0);
 		// The host confirms both edits, then the Agents window removes `added` and adds `retained` back
-		subscription.refresh(withFolders(state, primary, stale, added));
+		subscription.receive(setAdded);
+		subscription.receive(removeRetained);
 		await timeout(0);
-		subscription.refresh(withFolders(state, primary, stale, retained));
+		subscription.receive({ type: ActionType.SessionWorkingDirectoryRemoved, directory: added.toString() }, 'other');
+		subscription.receive({ type: ActionType.SessionWorkingDirectorySet, directory: retained.toString() }, 'other');
 		await timeout(0);
 		await synchronizer.reconcile(session, CancellationToken.None);
 
-		assert.deepStrictEqual({ actions: connection.dispatched.length, roots: subscription.value?.workingDirectories }, {
-			actions: 2,
+		assert.deepStrictEqual({ actions: connection.dispatched, roots: subscription.value?.workingDirectories }, {
+			actions: [setAdded, removeRetained],
 			roots: [primary.toString(), stale.toString(), retained.toString()],
+		});
+	});
+
+	test('keeps a folder the user adds and removes again before the host acknowledges the addition out of the session', async () => {
+		const synchronizer = createSynchronizer();
+		const subscription = createSubscription();
+		const connection = new TestConnection(subscription);
+		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		const removeAdded: SessionWorkingDirectoryAction = { type: ActionType.SessionWorkingDirectoryRemoved, directory: added.toString() };
+
+		editWorkspace([added]);
+		await timeout(0);
+		editWorkspace([], [added]);
+		await timeout(0);
+		subscription.receive(setAdded);
+		await timeout(0);
+		subscription.receive(removeAdded);
+		await synchronizer.reconcile(session, CancellationToken.None);
+
+		assert.deepStrictEqual({ actions: connection.dispatched, roots: subscription.value?.workingDirectories }, {
+			actions: [setAdded, removeAdded],
+			roots: [primary.toString(), retained.toString(), stale.toString()],
+		});
+	});
+
+	test('keeps a folder the user removes and adds again before the host acknowledges the removal in the session', async () => {
+		const synchronizer = createSynchronizer();
+		const subscription = createSubscription();
+		const connection = new TestConnection(subscription);
+		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		const setStale: SessionWorkingDirectoryAction = { type: ActionType.SessionWorkingDirectorySet, directory: stale.toString() };
+
+		editWorkspace([], [stale]);
+		await timeout(0);
+		editWorkspace([stale]);
+		await timeout(0);
+		subscription.receive(removeStale);
+		await timeout(0);
+		subscription.receive(setStale);
+		await synchronizer.reconcile(session, CancellationToken.None);
+
+		assert.deepStrictEqual({ actions: connection.dispatched, roots: subscription.value?.workingDirectories }, {
+			actions: [removeStale, setStale],
+			roots: [primary.toString(), retained.toString(), stale.toString()],
+		});
+	});
+
+	test('does not redo an acknowledged edit that another client undoes in the same replay batch', async () => {
+		const synchronizer = createSynchronizer();
+		const subscription = createSubscription();
+		const connection = new TestConnection(subscription);
+		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		editWorkspace([added]);
+		await timeout(0);
+
+		// A reconnect replays, without yielding, the host accepting the addition and another client removing the folder
+		subscription.receive(setAdded);
+		subscription.receive({ type: ActionType.SessionWorkingDirectoryRemoved, directory: added.toString() }, 'other');
+		await timeout(0);
+		await synchronizer.reconcile(session, CancellationToken.None);
+
+		assert.deepStrictEqual({ actions: connection.dispatched, roots: subscription.value?.workingDirectories }, {
+			actions: [setAdded],
+			roots: [primary.toString(), retained.toString(), stale.toString()],
+		});
+	});
+
+	test('does not redo an edit whose action a reconnect snapshot discards', async () => {
+		const synchronizer = createSynchronizer();
+		const subscription = createSubscription();
+		const state = subscription.verifiedValue!;
+		const connection = new TestConnection(subscription);
+		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		editWorkspace([added]);
+		await timeout(0);
+
+		subscription.snapshot(state);
+		await timeout(0);
+		await synchronizer.reconcile(session, CancellationToken.None);
+
+		assert.deepStrictEqual({ actions: connection.dispatched, roots: subscription.value?.workingDirectories }, {
+			actions: [setAdded],
+			roots: [primary.toString(), retained.toString(), stale.toString()],
 		});
 	});
 
@@ -354,13 +457,15 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 	test('a session registered again takes over the pending workspace edits', async () => {
 		const synchronizer = createSynchronizer();
 		const erroredSubscription = createSubscription(false);
-		disposables.add(synchronizer.register({ session, provider: 'claude', connection: new TestConnection(erroredSubscription), subscription: erroredSubscription }));
+		const erroredRegistration = synchronizer.register({ session, provider: 'claude', connection: new TestConnection(erroredSubscription), subscription: erroredSubscription });
 		editWorkspace([added], [stale]);
 		await timeout(0);
 
+		// Like the session handler, the replacement registers before the errored registration is disposed
 		const subscription = createSubscription();
 		const connection = new TestConnection(subscription);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		erroredRegistration.dispose();
 		await timeout(0);
 
 		assert.deepStrictEqual(connection.dispatched, [setAdded, removeStale]);
