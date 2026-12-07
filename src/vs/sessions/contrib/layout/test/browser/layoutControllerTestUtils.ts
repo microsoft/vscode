@@ -239,6 +239,8 @@ export interface ITestLayoutHarness {
 	ciChecksObs: ISettableObservable<readonly IGitHubCICheck[]>;
 	visibleSessionsObs: ISettableObservable<readonly (ITestSessionWithChat | undefined)[]>;
 	additionalShownChatsObs: ISettableObservable<number>;
+	/** Whether a pane of the grid is maximized; its harness hides the chats of the other panes with {@link additionalShownChatsObs}. */
+	paneMaximizedObs: ISettableObservable<boolean>;
 	onDidChangeSessions: Emitter<ISessionsChangeEvent>;
 	onDidReplaceSession: Emitter<{ readonly from: ISession; readonly to: ISession }>;
 	onDidDeleteChat: Emitter<IChatDeletedEvent>;
@@ -372,6 +374,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		ciChecksObs: observableValue<readonly IGitHubCICheck[]>('ciChecks', []),
 		visibleSessionsObs: observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []),
 		additionalShownChatsObs: observableValue('additionalShownChats', 0),
+		paneMaximizedObs: observableValue('paneMaximized', false),
 		onDidChangeSessions: store.add(new Emitter<ISessionsChangeEvent>()),
 		onDidReplaceSession: store.add(new Emitter<{ readonly from: ISession; readonly to: ISession }>()),
 		onDidDeleteChat: store.add(new Emitter<IChatDeletedEvent>()),
@@ -512,6 +515,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 	instaService.stub(ISessionsPartService, new class extends mock<ISessionsPartService>() {
 		override readonly shownChatCount = derived(reader =>
 			harness.visibleSessionsObs.read(reader).length + harness.additionalShownChatsObs.read(reader));
+		override readonly isPaneMaximized = harness.paneMaximizedObs;
 	});
 
 	instaService.stub(ISessionChangesService, new class extends mock<ISessionChangesService>() {

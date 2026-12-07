@@ -117,6 +117,7 @@ export class DesktopLayoutController extends BaseLayoutController {
 				get togglingSidePane() { return that._togglingSidePane; },
 				get multipleSessionsVisibleObs() { return that.multipleSessionsVisibleObs; },
 				get multipleChatsVisibleObs() { return that.multipleChatsVisibleObs; },
+				get multipleChatsShownObs() { return that.multipleChatsShownObs; },
 				get activeSessionResourceObs() { return that.activeSessionResourceObs; },
 				hasSavedWorkingSet: sessionResource => that._workingSets.has(sessionResource),
 				completeChangesEditorTransition: () => {

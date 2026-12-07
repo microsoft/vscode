@@ -43,7 +43,7 @@ interface ITestContextState {
 	endSessionLayoutRestore(): void;
 }
 
-function createStrategyTestContext(store: DisposableStore, harness: ITestLayoutHarness, options?: { readonly multipleChatsVisible?: boolean }): { readonly ctx: IDesktopLayoutContext; readonly state: ITestContextState } {
+function createStrategyTestContext(store: DisposableStore, harness: ITestLayoutHarness, options?: { readonly multipleChatsVisible?: boolean; readonly multipleChatsShown?: boolean }): { readonly ctx: IDesktopLayoutContext; readonly state: ITestContextState } {
 	const onDidEndSessionLayoutRestore = store.add(new Emitter<void>());
 	const savedWorkingSets = new Set<string>();
 	const state: ITestContextState = {
@@ -59,6 +59,7 @@ function createStrategyTestContext(store: DisposableStore, harness: ITestLayoutH
 		},
 		endSessionLayoutRestore: () => onDidEndSessionLayoutRestore.fire(),
 	};
+	const multipleChatsShown = options?.multipleChatsShown ?? options?.multipleChatsVisible;
 	const ctx: IDesktopLayoutContext = {
 		get isRestoringSessionLayout() { return state.isRestoringSessionLayout; },
 		withSessionLayoutRestore: work => {
@@ -86,6 +87,9 @@ function createStrategyTestContext(store: DisposableStore, harness: ITestLayoutH
 		multipleChatsVisibleObs: options?.multipleChatsVisible === undefined
 			? derived(reader => harness.visibleSessionsObs.read(reader).length + harness.additionalShownChatsObs.read(reader) > 1)
 			: constObservable(options.multipleChatsVisible),
+		multipleChatsShownObs: multipleChatsShown === undefined
+			? derived(reader => harness.visibleSessionsObs.read(reader).length + harness.additionalShownChatsObs.read(reader) > 1)
+			: constObservable(multipleChatsShown),
 		activeSessionResourceObs: derived(reader => harness.activeSessionObs.read(reader)?.resource),
 		hasSavedWorkingSet: sessionResource => savedWorkingSets.has(sessionResource.toString()),
 		completeChangesEditorTransition: () => { },
@@ -112,7 +116,7 @@ suite('Desktop layout strategies', () => {
 	teardown(() => store.clear());
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(options: ICreateOptions = {}, contextOptions?: { readonly multipleChatsVisible?: boolean }): IDesktopLayoutContext {
+	function setup(options: ICreateOptions = {}, contextOptions?: { readonly multipleChatsVisible?: boolean; readonly multipleChatsShown?: boolean }): IDesktopLayoutContext {
 		harness = createTestHarness(store, options);
 		return createStrategyTestContext(store, harness, contextOptions).ctx;
 	}
@@ -1023,6 +1027,41 @@ suite('Desktop layout strategies', () => {
 			auxiliaryBarVisible: false,
 		});
 	});
+
+	for (const mode of ['chat', 'chat-shared'] as const) {
+		test(`New Session closes the side pane when its last editor closes while it is maximized beside another session (${mode})`, () => {
+			// A maximized grid counts as several shown chats, while only the draft's chat is actually shown.
+			const baseCtx = setup({}, { multipleChatsVisible: true, multipleChatsShown: false });
+			const ctx: IDesktopLayoutContext = {
+				...baseCtx,
+				get isRestoringSessionLayout() { return baseCtx.isRestoringSessionLayout; },
+				get togglingSidePane() { return baseCtx.togglingSidePane; },
+				chatLayoutActive: () => true,
+				sharedChatLayout: mode === 'chat-shared',
+			};
+			const draft = makeSession(URI.parse('session:/new'), { status: SessionStatus.Untitled, isCreated: false });
+			const otherSession = makeSession(URI.parse('session:/other'));
+			const editor = store.add(new TestStubEditorInput(URI.file('/repo/file.ts')));
+			harness.activeGroupEditors.push(editor);
+			createDraftStrategy(ctx);
+			harness.activeSessionObs.set(draft, undefined);
+			harness.visibleSessionsObs.set([draft, otherSession], undefined);
+			harness.partVisibility.set(Parts.EDITOR_PART, true);
+			harness.partVisibility.set(Parts.AUXILIARYBAR_PART, true);
+
+			harness.activeGroupEditors.length = 0;
+			harness.editorGroupsHaveContent = false;
+			harness.onDidCloseEditor.fire({ editor, groupId: 1 });
+
+			assert.deepStrictEqual({
+				editorVisible: harness.partVisibility.get(Parts.EDITOR_PART),
+				auxiliaryBarVisible: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
+			}, {
+				editorVisible: false,
+				auxiliaryBarVisible: false,
+			});
+		});
+	}
 
 	test('Quick Chat closes the side pane when its last editor closes while another mounted session is not shown', () => {
 		const ctx = setup({}, { multipleChatsVisible: false });

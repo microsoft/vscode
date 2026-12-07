@@ -929,6 +929,40 @@ suite('Sessions - Grid Layout', () => {
 		assert.deepStrictEqual({ maximized: grid.maximized, visible: [a, b].map(entry => entry.view.visible) }, { maximized: 'b', visible: [false, true] });
 	});
 
+	test('a pane saved maximized over a pane the grid no longer has restores unmaximized, and maximizes again once that pane is back', () => {
+		const { grid, a, b } = harness();
+		grid.toggleMaximized('a');
+		const state = grid.serialize()!;
+		const published = () => ({ maximized: grid.maximized, published: grid.maximizedPane.get(), visible: [a, b].map(entry => entry.view.visible) });
+		grid.reconcile([a], 'a');
+		grid.restore(state);
+		const alone = published();
+		grid.reconcile([a, b], 'a');
+		grid.restore(state);
+		assert.deepStrictEqual({ alone, back: published() }, {
+			alone: { maximized: undefined, published: undefined, visible: [true, false] },
+			back: { maximized: 'a', published: 'a', visible: [true, false] },
+		});
+	});
+
+	test('two saved panes bound to one pane restore it unmaximized', () => {
+		const { grid, a } = harness();
+		grid.toggleMaximized('b');
+		const state = projectSessionGrid(grid.serialize()!, id => id === 'b' ? 'a' : id)!;
+		grid.reconcile([a], 'a');
+		grid.restore(state);
+		assert.deepStrictEqual({ maximized: grid.maximized, published: grid.maximizedPane.get(), visible: a.view.visible }, { maximized: undefined, published: undefined, visible: true });
+	});
+
+	test('a maximized pane stays maximized through the phone layout', () => {
+		const { grid } = harness();
+		grid.toggleMaximized('a');
+		grid.layout(390, 780, 0, 0, true);
+		const phone = grid.maximizedPane.get();
+		grid.layout(1200, 600, 0, 0, false);
+		assert.deepStrictEqual({ phone, desktop: grid.maximizedPane.get() }, { phone: 'a', desktop: 'a' });
+	});
+
 	test('state validation rejects malformed geometry before constructing a grid', () => {
 		const { grid } = harness();
 		const state: ISessionGridState = { version: 1, grid: grid.serialize()!, sessions: [{ id: 'a', resource: 'test:a', sticky: true }, { id: 'b', sticky: false }], active: 'a' };

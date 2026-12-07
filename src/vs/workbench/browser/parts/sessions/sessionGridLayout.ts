@@ -8,6 +8,7 @@ import { Direction, GridNode, IGridStyles, ISerializableView, ISerializedGrid, I
 import { Orientation } from '../../../../base/browser/ui/sash/sash.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { IObservable, observableValue } from '../../../../base/common/observable.js';
 import { isSessionGridLeafData, projectSessionGrid, ISessionGridPlacement } from './sessionGridState.js';
 import { Color } from '../../../../base/common/color.js';
 import { getGridBottomCornerViews, getGridEdgeInsets, IGridEdgeInsets, NO_GRID_EDGE_INSETS, updateGridGapSashes } from '../partGrid/partGridGap.js';
@@ -195,6 +196,13 @@ export class SessionGridLayout extends Disposable {
 	private styles: IGridStyles = { separatorBorder: Color.transparent };
 	private gap = 0;
 	private maximizedId: string | undefined;
+	private readonly _maximizedPane = observableValue<string | undefined>(this, undefined);
+	/**
+	 * The pane the grid shows maximized, which the phone layout keeps. It is maximized before the other panes hide, and stops
+	 * being maximized only once they show again, so that what the grid shows never reads as one pane while it only projects
+	 * one.
+	 */
+	readonly maximizedPane: IObservable<string | undefined> = this._maximizedPane;
 	private updatingLayout = false;
 	private flushingLayout = false;
 	private readonly pendingLayouts = new Set<SessionGridLeaf>();
@@ -299,6 +307,9 @@ export class SessionGridLayout extends Disposable {
 
 	private setMaximized(id: string | undefined): void {
 		if (this.maximizedId !== id) {
+			if (id !== undefined) {
+				this._maximizedPane.set(id, undefined);
+			}
 			this.preserveFocus(() => {
 				this.maximizedId = id;
 				this.layoutViews();
@@ -446,14 +457,18 @@ export class SessionGridLayout extends Disposable {
 			this.dimensions = { width: Math.max(1, state.width), height: Math.max(1, state.height), top: 0, left: 0 };
 		}
 		let maximized: string | undefined;
+		let leafCount = 0;
 		const unmaximize = (node: ISerializedNode): void => {
 			if (node.type === 'branch') {
 				node.data.forEach(unmaximize);
-			} else if (node.maximized) {
-				if (isSessionGridLeafData(node.data)) {
-					maximized = node.data.id;
+			} else {
+				leafCount++;
+				if (node.maximized) {
+					if (isSessionGridLeafData(node.data)) {
+						maximized = node.data.id;
+					}
+					delete node.maximized;
 				}
-				delete node.maximized;
 			}
 		};
 		unmaximize(projected.root);
@@ -462,7 +477,9 @@ export class SessionGridLayout extends Disposable {
 			this.setGrid(SerializableGrid.deserialize(projected, {
 				fromJSON: (data: { id: string }) => this.leaves.get(data.id)!
 			}));
-			this.setMaximized(maximized);
+			// As when toggled, a pane maximizes only beside another: one the saved grid maximized over panes it no longer has
+			// shows unmaximized, and maximizes again when a later restore finds those panes.
+			this.setMaximized(leafCount > 1 ? maximized : undefined);
 		});
 	}
 
@@ -621,6 +638,9 @@ export class SessionGridLayout extends Disposable {
 			if (!updatingLayout) {
 				// Structural operations finish child layout before restoring focus; sash callbacks share one frame.
 				this.flushLayouts();
+				// The panes a maximized pane hid show again before it stops being maximized. The phone layout keeps the pane it
+				// maximized, so that the grid it returns to is still maximized as soon as the layout of the window resumes.
+				this._maximizedPane.set(this.maximizedId, undefined);
 			}
 			if (owned && focused.isConnected && (this.projectedId === undefined || isAncestor(focused, this.projectionHost)) && getActiveElement() !== focused) {
 				focused.focus();

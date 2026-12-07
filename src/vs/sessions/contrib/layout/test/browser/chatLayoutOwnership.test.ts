@@ -20,6 +20,7 @@ import { IChatDeletedEvent } from '../../../../../workbench/contrib/sessions/com
 import { IChat, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { DesktopLayoutController } from '../../browser/desktopLayoutController.js';
 import { EmptyFileEditorInput } from '../../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
+import { SessionChangesEditorInput } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditorInput.js';
 import { ChatLayoutOwnerKeyRegistry } from '../../browser/chatLayoutOwnerKeys.js';
 import { addPeerChat, createTestHarness, ICreateOptions, ITestLayoutHarness, makePaneComposite, makeQuickChatWithWorkspaceChild, makeSession, makeTestWorkspace, setActiveChat, TestStubEditorInput } from './layoutControllerTestUtils.js';
 import { ITestSessionWithChat, withCreatedStatus } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
@@ -1663,6 +1664,318 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 			},
 			mainComposition: { editor: false, auxiliaryBar: true },
 			peerComposition: { editor: true, auxiliaryBar: false },
+		});
+	});
+
+	type SidePaneTabs = 'Changes' | 'Browser' | 'Changes and Browser';
+
+	/** Maximizes the focused pane as the grid does: it is maximized before the chats of the panes it hides stop showing. */
+	function maximizePane(hiddenChats: number): void {
+		harness.paneMaximizedObs.set(true, undefined);
+		harness.additionalShownChatsObs.set(harness.additionalShownChatsObs.get() - hiddenChats, undefined);
+	}
+
+	/** Restores the maximized pane as the grid does: the chats of the panes it hid show before it stops being maximized. */
+	function restorePane(hiddenChats: number): void {
+		harness.additionalShownChatsObs.set(harness.additionalShownChatsObs.get() + hiddenChats, undefined);
+		harness.paneMaximizedObs.set(false, undefined);
+	}
+
+	function paneState() {
+		return { sidePane: visible(), panel: harness.layoutService.isVisible(Parts.PANEL_PART) };
+	}
+
+	/** Shows `session` alone, saving its side pane and bottom panel open or closed, then shows `other` beside it. */
+	async function showBesideSavedLayout(session: ITestSessionWithChat, other: ITestSessionWithChat, savedOpen: boolean): Promise<void> {
+		harness.activeSessionObs.set(session, undefined);
+		harness.visibleSessionsObs.set([session], undefined);
+		await settle();
+		setVisible(true, true);
+		harness.layoutService.setPartHidden(!savedOpen, Parts.PANEL_PART);
+		if (!savedOpen) {
+			harness.layoutService.toggleSidePane();
+		}
+		await settle();
+		harness.visibleSessionsObs.set([session, other], undefined);
+		await settle();
+	}
+
+	/** Opens the side pane of `session` with only `tabs`, and the bottom panel, which several shown chats share. */
+	async function openSidePane(session: ITestSessionWithChat, tabs: SidePaneTabs): Promise<void> {
+		const changes = store.add(harness.instaService.createInstance(SessionChangesEditorInput, harness.sessionChangesService.getChangesEditorResource(session.resource)));
+		const browser = store.add(new TestStubEditorInput(URI.parse(`browser://${session.resource.path}`)));
+		harness.activeGroupEditors = tabs === 'Changes' ? [changes] : tabs === 'Browser' ? [browser] : [changes, browser];
+		harness.activeEditorInput = harness.activeGroupEditors[0];
+		harness.onDidEditorsChange.fire();
+		harness.onDidActiveEditorChange.fire();
+		setVisible(true, true);
+		harness.layoutService.setPartHidden(false, Parts.PANEL_PART);
+		await settle();
+	}
+
+	for (const savedOpen of [true, false]) {
+		for (const tabs of ['Changes', 'Browser', 'Changes and Browser'] as const) {
+			test(`[R5] enabled: maximizing and restoring a session pane keeps a side pane with ${tabs} and the bottom panel as they were (saved ${savedOpen ? 'open' : 'closed'})`, async () => {
+				const controller = createDesktopController({ chatLayoutMode: 'chat' });
+				await settle();
+				const sessionA = makeSession(URI.parse('session:a'));
+				await showBesideSavedLayout(sessionA, makeSession(URI.parse('session:b')), savedOpen);
+				const keyA = controller.ownerKeyFor(sessionA);
+				await openSidePane(sessionA, tabs);
+				const before = paneState();
+
+				maximizePane(1);
+				await settle();
+				const maximized = paneState();
+				restorePane(1);
+				await settle();
+
+				assert.deepStrictEqual({
+					maximized,
+					restored: paneState(),
+					savedA: { composition: controller.composition(keyA), panel: controller.capturedPanelVisibility(keyA) },
+				}, {
+					maximized: before,
+					restored: before,
+					savedA: { composition: { editor: savedOpen, auxiliaryBar: savedOpen }, panel: savedOpen },
+				});
+			});
+		}
+	}
+
+	test('[R5] enabled: maximizing a pane of a window that starts with two panes shown keeps its Changes-only side pane', async () => {
+		createDesktopController({ chatLayoutMode: 'chat' });
+		await settle();
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		transaction(tx => {
+			harness.activeSessionObs.set(sessionA, tx);
+			harness.visibleSessionsObs.set([sessionA, sessionB], tx);
+		});
+		await settle();
+		await openSidePane(sessionA, 'Changes');
+		const before = paneState();
+
+		maximizePane(1);
+		await settle();
+		const maximized = paneState();
+		restorePane(1);
+		await settle();
+
+		assert.deepStrictEqual({ maximized, restored: paneState() }, { maximized: before, restored: before });
+	});
+
+	test('[R5] enabled: toggling the side pane and the bottom panel of a maximized pane does not overwrite what its chat saved', async () => {
+		const controller = createDesktopController({ chatLayoutMode: 'chat' });
+		await settle();
+		const sessionA = makeSession(URI.parse('session:a'));
+		await showBesideSavedLayout(sessionA, makeSession(URI.parse('session:b')), true);
+		const keyA = controller.ownerKeyFor(sessionA);
+		await openSidePane(sessionA, 'Browser');
+		const saved = () => ({ composition: controller.composition(keyA), preHide: controller.preHideComposition(keyA), panel: controller.capturedPanelVisibility(keyA) });
+		const before = saved();
+
+		maximizePane(1);
+		await settle();
+		harness.layoutService.toggleSidePane();
+		harness.layoutService.setPartHidden(true, Parts.PANEL_PART);
+		await settle();
+		const toggled = paneState();
+		restorePane(1);
+		await settle();
+
+		assert.deepStrictEqual({ toggled, restored: paneState(), saved: saved() }, {
+			toggled: { sidePane: { editor: false, auxiliaryBar: false }, panel: false },
+			restored: { sidePane: { editor: false, auxiliaryBar: false }, panel: false },
+			saved: before,
+		});
+	});
+
+	test('[R5] enabled: closing the pane a maximized pane hides applies what the remaining chat saved', async () => {
+		createDesktopController({ chatLayoutMode: 'chat' });
+		await settle();
+		const sessionA = makeSession(URI.parse('session:a'));
+		await showBesideSavedLayout(sessionA, makeSession(URI.parse('session:b')), false);
+		await openSidePane(sessionA, 'Browser');
+		const before = paneState();
+
+		maximizePane(1);
+		await settle();
+		const maximized = paneState();
+		// The grid leaves the closed pane, whose chat it hid, then stops being maximized.
+		transaction(tx => {
+			harness.visibleSessionsObs.set([sessionA], tx);
+			harness.additionalShownChatsObs.set(0, tx);
+		});
+		harness.paneMaximizedObs.set(false, undefined);
+		await settle();
+
+		assert.deepStrictEqual({ maximized, closed: paneState() }, {
+			maximized: before,
+			closed: { sidePane: { editor: false, auxiliaryBar: false }, panel: false },
+		});
+	});
+
+	test('[R5] enabled: closing a split chat of a maximized pane keeps the side pane until the grid shows one chat', async () => {
+		createDesktopController({ chatLayoutMode: 'chat' });
+		await settle();
+		const sessionA = makeSession(URI.parse('session:a'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		harness.visibleSessionsObs.set([sessionA], undefined);
+		await settle();
+		harness.layoutService.setPartHidden(true, Parts.PANEL_PART);
+		harness.layoutService.toggleSidePane();
+		await settle();
+		// A shows a second chat split beside its own, then B shows beside A.
+		harness.additionalShownChatsObs.set(1, undefined);
+		harness.visibleSessionsObs.set([sessionA, makeSession(URI.parse('session:b'))], undefined);
+		await settle();
+		await openSidePane(sessionA, 'Changes');
+		const before = paneState();
+
+		maximizePane(1);
+		await settle();
+		harness.additionalShownChatsObs.set(-1, undefined);
+		await settle();
+		const splitClosed = paneState();
+		restorePane(1);
+		await settle();
+		const restored = paneState();
+		harness.visibleSessionsObs.set([sessionA], undefined);
+		harness.additionalShownChatsObs.set(0, undefined);
+		await settle();
+
+		assert.deepStrictEqual({ splitClosed, restored, closed: paneState() }, {
+			splitClosed: before,
+			restored: before,
+			closed: { sidePane: { editor: false, auxiliaryBar: false }, panel: false },
+		});
+	});
+
+	test('[R5] enabled: closing the other of two shown panes applies what the remaining chat saved', async () => {
+		createDesktopController({ chatLayoutMode: 'chat' });
+		await settle();
+		const sessionA = makeSession(URI.parse('session:a'));
+		await showBesideSavedLayout(sessionA, makeSession(URI.parse('session:b')), false);
+		await openSidePane(sessionA, 'Browser');
+
+		harness.visibleSessionsObs.set([sessionA], undefined);
+		await settle();
+
+		assert.deepStrictEqual(paneState(), { sidePane: { editor: false, auxiliaryBar: false }, panel: false });
+	});
+
+	test('[R5] enabled: switching the chat of a maximized pane keeps visibility window-global and does not overwrite what the other chat saved', async () => {
+		const controller = createDesktopController({ chatLayoutMode: 'chat' });
+		await settle();
+		const sessionA = makeSession(URI.parse('session:a'));
+		const a1 = sessionA.mainChat.get();
+		const a2 = addPeerChat(sessionA, URI.parse('chat:a2'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		harness.visibleSessionsObs.set([sessionA], undefined);
+		setActiveChat(sessionA, a2);
+		await settle();
+		setVisible(true, true);
+		harness.layoutService.setPartHidden(true, Parts.PANEL_PART);
+		harness.layoutService.toggleSidePane();
+		await settle();
+		const keyA2 = controller.ownerKeyFor(sessionA);
+		const savedA2 = () => ({ composition: controller.composition(keyA2), panel: controller.capturedPanelVisibility(keyA2) });
+		const saved = savedA2();
+		setActiveChat(sessionA, a1);
+		await settle();
+		harness.visibleSessionsObs.set([sessionA, makeSession(URI.parse('session:b'))], undefined);
+		await settle();
+		await openSidePane(sessionA, 'Browser');
+		const before = paneState();
+
+		maximizePane(1);
+		await settle();
+		setActiveChat(sessionA, a2);
+		await settle();
+		const switched = paneState();
+		restorePane(1);
+		await settle();
+
+		assert.deepStrictEqual({ switched, restored: paneState(), saved, savedA2: savedA2() }, {
+			switched: before,
+			restored: before,
+			saved: { composition: { editor: false, auxiliaryBar: false }, panel: false },
+			savedA2: saved,
+		});
+	});
+
+	test('[R5] enabled: a phone layout round trip of a maximized pane keeps the side pane and the bottom panel as they were', async () => {
+		const controller = createDesktopController({ chatLayoutMode: 'chat' });
+		await settle();
+		const sessionA = makeSession(URI.parse('session:a'));
+		await showBesideSavedLayout(sessionA, makeSession(URI.parse('session:b')), false);
+		const keyA = controller.ownerKeyFor(sessionA);
+		await openSidePane(sessionA, 'Browser');
+		maximizePane(1);
+		await settle();
+		const before = paneState();
+
+		// The phone layout shows the maximized pane alone, which the grid keeps maximized.
+		harness.chatLayoutIsPhoneObs.set(true, undefined);
+		await settle();
+		harness.chatLayoutIsPhoneObs.set(false, undefined);
+		await settle();
+
+		assert.deepStrictEqual({ returned: paneState(), savedA: { composition: controller.composition(keyA), panel: controller.capturedPanelVisibility(keyA) } }, {
+			returned: before,
+			savedA: { composition: { editor: false, auxiliaryBar: false }, panel: false },
+		});
+	});
+
+	test('[R5] enabled: dismissing a custom view over a maximized pane keeps the bottom panel as it was', async () => {
+		createDesktopController({ chatLayoutMode: 'chat' });
+		await settle();
+		const sessionA = makeSession(URI.parse('session:a'));
+		await showBesideSavedLayout(sessionA, makeSession(URI.parse('session:b')), false);
+		await openSidePane(sessionA, 'Browser');
+		maximizePane(1);
+		await settle();
+		const before = paneState();
+
+		harness.partVisibility.set(Parts.CUSTOM_VIEW_GRID_PART, true);
+		harness.onDidChangePartVisibility.fire({ partId: Parts.CUSTOM_VIEW_GRID_PART, visible: true });
+		await settle();
+		harness.partVisibility.set(Parts.CUSTOM_VIEW_GRID_PART, false);
+		harness.onDidChangePartVisibility.fire({ partId: Parts.CUSTOM_VIEW_GRID_PART, visible: false });
+		await settle();
+
+		assert.deepStrictEqual(paneState(), before);
+	});
+
+	test('chat-shared: a maximized Quick Chat keeps its panel toggles window-global, then shows its own panel once it is the only chat shown', async () => {
+		const controller = createDesktopController({ chatLayoutMode: 'chat-shared' });
+		await settle();
+		const quickChat = makeSession(URI.parse('session:quick'), { isQuickChat: true });
+		harness.activeSessionObs.set(quickChat, undefined);
+		harness.visibleSessionsObs.set([quickChat], undefined);
+		await settle();
+		harness.layoutService.setPartHidden(false, Parts.PANEL_PART);
+		await settle();
+		const keyQuickChat = controller.ownerKeyFor(quickChat);
+		const sharedExistingKey = URI.from({ scheme: 'vscode-chat-layout-visibility', path: '/existing' });
+		const sharedExisting = controller.capturedPanelVisibility(sharedExistingKey);
+		harness.visibleSessionsObs.set([quickChat, makeSession(URI.parse('session:existing'))], undefined);
+		await settle();
+
+		maximizePane(1);
+		await settle();
+		harness.layoutService.setPartHidden(true, Parts.PANEL_PART);
+		await settle();
+		const toggled = { panel: harness.layoutService.isVisible(Parts.PANEL_PART), quickChat: controller.capturedPanelVisibility(keyQuickChat), sharedExisting: controller.capturedPanelVisibility(sharedExistingKey) };
+		restorePane(1);
+		await settle();
+		harness.visibleSessionsObs.set([quickChat], undefined);
+		await settle();
+
+		assert.deepStrictEqual({ toggled, alone: harness.layoutService.isVisible(Parts.PANEL_PART) }, {
+			toggled: { panel: false, quickChat: true, sharedExisting },
+			alone: true,
 		});
 	});
 

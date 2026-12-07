@@ -26,7 +26,10 @@ export interface IDesktopLayoutContext {
 	/** `true` while the whole side pane (editor + aux bar) is being toggled together. */
 	readonly togglingSidePane: boolean;
 	readonly multipleSessionsVisibleObs: IObservable<boolean>;
+	/** Whether several chats are shown, counting, with chat-owned layout, those of the panes a maximized pane hides. */
 	readonly multipleChatsVisibleObs: IObservable<boolean>;
+	/** Whether several chats are actually shown, not counting those of the panes a maximized pane hides. */
+	readonly multipleChatsShownObs: IObservable<boolean>;
 	readonly activeSessionResourceObs: IObservable<URI | undefined>;
 	hasSavedWorkingSet(sessionResource: URI): boolean;
 	completeChangesEditorTransition(): void;
@@ -80,6 +83,9 @@ export abstract class DesktopLayoutStrategy extends Disposable {
 	 * while a chat is maximized) do not count.
 	 */
 	protected _otherSessionShown(): boolean {
-		return this._ctx.multipleSessionsVisibleObs.get() && this._multipleLayoutOwnersVisible();
+		const chatsShown = this._ctx.chatLayoutActive()
+			? this._ctx.multipleChatsShownObs
+			: this._ctx.multipleSessionsVisibleObs;
+		return this._ctx.multipleSessionsVisibleObs.get() && chatsShown.get();
 	}
 }

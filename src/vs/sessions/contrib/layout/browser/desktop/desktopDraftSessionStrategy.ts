@@ -601,9 +601,12 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				if (!this._editorGroupsService.mainPart.getGroup(event.groupId)) {
 					return;
 				}
-				const isQuickChat = isQuickChatShown(this._ctx.shownByMainWindow());
+				const shown = this._ctx.shownByMainWindow();
+				const isQuickChat = isQuickChatShown(shown);
+				// The draft's last tab closes its side pane unless another session's chat is shown, also while it is maximized.
+				const isWorkspaceDraft = !!shown && !isSessionCreated(shown.session) && !isQuickChat && !!getLayoutWorkspace(shown) && !!this._ctx.ownerKeyFor(shown);
 				if (
-					(!this._getActiveNewSessionKey() && !isQuickChat) ||
+					(!isWorkspaceDraft && !isQuickChat) ||
 					this._otherSessionShown() ||
 					this._ctx.isRestoringSessionLayout ||
 					this._layoutService.isEditorPartAutoVisibilitySuppressed() ||

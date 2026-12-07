@@ -107,6 +107,12 @@ export interface ISessionsPartService {
 	readonly shownChatCount: IObservable<number>;
 
 	/**
+	 * Whether a pane of the grid is maximized, hiding the other panes, whose chats {@link shownChatCount} does not count. It
+	 * is maximized before they hide and stops being maximized only once they show again.
+	 */
+	readonly isPaneMaximized: IObservable<boolean>;
+
+	/**
 	 * Reconciles the part's grid so it renders exactly the given visible
 	 * sessions (and active session). Called by the view service whenever the
 	 * visible sessions or active session change. The part is a passive renderer:
