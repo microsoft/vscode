@@ -298,6 +298,9 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 	const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 	const rootUri = webview.asWebviewUri(root).toString();
 	const find = escapeHtml(vscode.l10n.t("Find"));
+	const previous = escapeHtml(vscode.l10n.t("Previous Match"));
+	const next = escapeHtml(vscode.l10n.t("Next Match"));
+	const close = escapeHtml(vscode.l10n.t("Close"));
 	// The webview fills in the number of the current match and the number of matches
 	const matches = escapeHtml(vscode.l10n.t("{0} of {1}", '{0}', '{1}'));
 	return `<!DOCTYPE html>
@@ -312,9 +315,9 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 	<div id="findWidget" role="dialog" aria-label="${find}" inert data-matches="${matches}" data-no-results="${escapeHtml(vscode.l10n.t("No results"))}">
 		<input id="findInput" type="text" autocomplete="off" spellcheck="false" placeholder="${find}" aria-label="${find}" aria-describedby="findCount">
 		<span id="findCount"></span>
-		<button id="findPrevious" type="button" title="${escapeHtml(vscode.l10n.t("Previous Match"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg></button>
-		<button id="findNext" type="button" title="${escapeHtml(vscode.l10n.t("Next Match"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9.5M3.5 8 8 12.5 12.5 8"/></svg></button>
-		<button id="findClose" type="button" title="${escapeHtml(vscode.l10n.t("Close"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+		<button id="findPrevious" type="button" title="${previous}" aria-label="${previous}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg></button>
+		<button id="findNext" type="button" title="${next}" aria-label="${next}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9.5M3.5 8 8 12.5 12.5 8"/></svg></button>
+		<button id="findClose" type="button" title="${close}" aria-label="${close}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
 	</div>
 	<div id="findStatus" role="status"></div>
 	<div id="message" role="alert"></div>

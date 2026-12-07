@@ -150,6 +150,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 	switch (data.type) {
 		case 'load': {
 			const id = ++latestLoad;
+			findWidget.replaceDocument();
 			// A document that waits for its password would hold up the next one
 			void loadingTask?.destroy();
 			loads = loads.then(() => load(data.data, id)).catch(() => vscode.postMessage({ type: 'error', load: id }));
