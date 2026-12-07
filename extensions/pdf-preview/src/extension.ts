@@ -13,8 +13,8 @@ interface PdfSection {
 
 type WebviewMessage =
 	| { readonly type: 'ready' }
-	| { readonly type: 'loaded'; readonly pageCount: number; readonly pageLabels: readonly string[] | null; readonly outline: readonly PdfSection[] }
-	| { readonly type: 'view'; readonly page: number; readonly scale: number }
+	| { readonly type: 'loaded'; readonly load: number; readonly pageCount: number; readonly pageLabels: readonly string[] | null; readonly outline: readonly PdfSection[] }
+	| { readonly type: 'view'; readonly page: number; readonly section: number | undefined; readonly scale: number }
 	| { readonly type: 'find'; readonly current: number; readonly total: number }
 	| { readonly type: 'password'; readonly incorrect: boolean; readonly load: number }
 	| { readonly type: 'error' };
@@ -25,7 +25,7 @@ type ExtensionMessage =
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
-	| { readonly type: 'goToSection'; readonly index: number }
+	| { readonly type: 'goToSection'; readonly index: number; readonly load: number; readonly focus: boolean }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
 
@@ -46,6 +46,7 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 	private readonly _pageEntry = vscode.window.createStatusBarItem('status.pdfPreview.page', vscode.StatusBarAlignment.Right, 102);
 	private readonly _zoomEntry = vscode.window.createStatusBarItem('status.pdfPreview.zoom', vscode.StatusBarAlignment.Right, 101);
 	private _active: PdfPreview | undefined;
+	private readonly _previews = new Map<vscode.WebviewPanel, PdfPreview>();
 	private _findInput: vscode.InputBox | undefined;
 	private _findQuery = '';
 	private _hasOutline = false;
@@ -64,7 +65,7 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.zoomOut': preview => preview.post({ type: 'zoom', value: -1 }),
 			'pdfPreview.selectZoom': preview => this._selectZoom(preview),
 			'pdfPreview.goToPage': preview => this._goToPage(preview),
-			'pdfPreview.goToSection': preview => this._goToSection(preview),
+			'pdfPreview.goToSection': () => vscode.commands.executeCommand('workbench.action.gotoSymbol'),
 			'pdfPreview.find': preview => this._find(preview),
 			'pdfPreview.findNext': preview => findAgain(preview, false),
 			'pdfPreview.findPrevious': preview => findAgain(preview, true),
@@ -84,7 +85,18 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 
 	public resolveCustomEditor(document: vscode.CustomDocument, panel: vscode.WebviewPanel): void {
 		const preview: PdfPreview = new PdfPreview(this._extensionRoot, document.uri, panel, () => this._update(preview));
+		this._previews.set(panel, preview);
+		panel.onDidDispose(() => this._previews.delete(panel));
 		this._update(preview);
+	}
+
+	/**
+	 * Shows the sections of the document in the Outline view, in the breadcrumbs and in Go to Symbol in
+	 * Editor.
+	 */
+	public resolveCustomEditorOutline(_document: vscode.CustomDocument, panel: vscode.WebviewPanel): vscode.CustomEditorOutline | undefined {
+		const preview = this._previews.get(panel);
+		return preview && new PdfOutline(preview);
 	}
 
 	private _update(preview: PdfPreview): void {
@@ -135,17 +147,6 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 		}
 	}
 
-	private async _goToSection(preview: PdfPreview): Promise<void> {
-		const pick = await vscode.window.showQuickPick(preview.outline.map((section, index) => ({
-			label: '\u00a0'.repeat(section.level * 4) + section.title,
-			description: section.page ? vscode.l10n.t("Page {0}", section.page) : undefined,
-			index,
-		})), { placeHolder: vscode.l10n.t("Go to a section of the document") });
-		if (pick) {
-			preview.post({ type: 'goToSection', index: pick.index });
-		}
-	}
-
 	private _find(preview: PdfPreview): void {
 		this._findInput?.dispose();
 		const input = this._findInput = vscode.window.createInputBox();
@@ -181,11 +182,18 @@ class PdfPreview {
 	public pageCount = 0;
 	public pageLabels: readonly string[] | null = null;
 	public outline: readonly PdfSection[] = [];
+	/** The load of the document in the webview that {@link outline} comes from. */
+	public outlineLoad = 0;
 	public page = 1;
+	/** The index in {@link outline} of the section at the top of the view. */
+	public section: number | undefined;
 	public scale = 1;
 	public findResult: { readonly current: number; readonly total: number } | undefined;
 
 	private readonly _disposables: vscode.Disposable[] = [];
+	private readonly _onDidUpdate = new vscode.EventEmitter<void>();
+	/** Fires when the document, its outline or the current page change. */
+	public readonly onDidUpdate = this._onDidUpdate.event;
 	private _reloadTimer: ReturnType<typeof setTimeout> | undefined;
 	private _passwordPrompt: vscode.CancellationTokenSource | undefined;
 	private _loads = 0;
@@ -207,7 +215,14 @@ class PdfPreview {
 			watcher.onDidChange(() => this._scheduleReload()),
 			watcher.onDidCreate(() => this._scheduleReload()),
 			_panel.webview.onDidReceiveMessage((message: WebviewMessage) => this._onMessage(message)),
-			_panel.onDidChangeViewState(() => _onDidChange()),
+			_panel.onDidChangeViewState(() => {
+				// A hidden webview loses the document, which it loads again once it is visible
+				if (!_panel.visible) {
+					this._clear();
+					this._onDidUpdate.fire();
+				}
+				_onDidChange();
+			}),
 			_panel.onDidDispose(() => this._dispose()),
 		);
 	}
@@ -238,10 +253,12 @@ class PdfPreview {
 				void this._load();
 				break;
 			case 'loaded':
-				({ pageCount: this.pageCount, pageLabels: this.pageLabels, outline: this.outline } = message);
+				({ pageCount: this.pageCount, pageLabels: this.pageLabels, outline: this.outline, load: this.outlineLoad } = message);
+				// Until the webview sends the section of the new outline
+				this.section = undefined;
 				break;
 			case 'view':
-				({ page: this.page, scale: this.scale } = message);
+				({ page: this.page, section: this.section, scale: this.scale } = message);
 				break;
 			case 'find':
 				this.findResult = message;
@@ -270,12 +287,14 @@ class PdfPreview {
 				break;
 		}
 		this._onDidChange();
+		this._onDidUpdate.fire();
 	}
 
 	private _clear(): void {
 		this.pageCount = 0;
 		this.pageLabels = null;
 		this.outline = [];
+		this.section = undefined;
 		this.findResult = undefined;
 	}
 
@@ -308,7 +327,82 @@ class PdfPreview {
 		clearTimeout(this._reloadTimer);
 		this._passwordPrompt?.cancel();
 		vscode.Disposable.from(...this._disposables).dispose();
+		this._onDidUpdate.dispose();
 		this._onDidChange();
+	}
+}
+
+interface SectionSymbol extends vscode.CustomEditorOutlineSymbol {
+	readonly children: SectionSymbol[];
+}
+
+/**
+ * The outline of a PDF document as the symbols of its preview, with the section at the top of the view as
+ * the active symbol.
+ */
+class PdfOutline implements vscode.CustomEditorOutline {
+
+	private readonly _onDidChange = new vscode.EventEmitter<void>();
+	public readonly onDidChange = this._onDidChange.event;
+	public symbols: readonly SectionSymbol[] = [];
+	public activeSymbol: SectionSymbol | undefined;
+	/** The symbols of the sections of the preview, in the same order. */
+	private _sections: SectionSymbol[] = [];
+	private _outline: readonly PdfSection[] | undefined;
+	/** The load of the document in the webview that the sections come from. */
+	private _load = 0;
+	private readonly _listener: vscode.Disposable;
+
+	constructor(private readonly _preview: PdfPreview) {
+		this._update();
+		this._listener = _preview.onDidUpdate(() => this._update());
+	}
+
+	public revealSymbol(symbol: vscode.CustomEditorOutlineSymbol, options: vscode.CustomEditorOutlineRevealOptions): void {
+		const index = this._sections.indexOf(symbol as SectionSymbol);
+		if (index >= 0) {
+			this._preview.post({ type: 'goToSection', index, load: this._load, focus: !options.preserveFocus });
+		}
+	}
+
+	public dispose(): void {
+		this._listener.dispose();
+		this._onDidChange.dispose();
+	}
+
+	private _update(): void {
+		const { outline, outlineLoad, section } = this._preview;
+		let changed = false;
+		if (outline !== this._outline) {
+			this._outline = outline;
+			this._load = outlineLoad;
+			// The sections are in the order of the outline, with the level of each, so a section contains
+			// the sections that follow it with a deeper level
+			const roots: SectionSymbol[] = [];
+			const parents: SectionSymbol[] = [];
+			this._sections = outline.map(section => {
+				const symbol: SectionSymbol = {
+					name: section.title,
+					detail: section.page ? vscode.l10n.t("Page {0}", section.page) : undefined,
+					kind: vscode.SymbolKind.String,
+					children: [],
+				};
+				parents.length = Math.min(parents.length, section.level);
+				(parents.at(-1)?.children ?? roots).push(symbol);
+				parents.push(symbol);
+				return symbol;
+			});
+			this.symbols = roots;
+			changed = true;
+		}
+		const active = section === undefined ? undefined : this._sections[section];
+		if (active !== this.activeSymbol) {
+			this.activeSymbol = active;
+			changed = true;
+		}
+		if (changed) {
+			this._onDidChange.fire();
+		}
 	}
 }
 

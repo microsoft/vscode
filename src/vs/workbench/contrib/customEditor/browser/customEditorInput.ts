@@ -38,6 +38,7 @@ import { IUntitledTextEditorService } from '../../../services/untitled/common/un
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { WebviewIconPath } from '../../webviewPanel/browser/webviewEditorInput.js';
 import { ICustomTextEditorNavigation } from '../common/customTextEditorNavigation.js';
+import { ICustomEditorOutline } from '../common/customEditorOutline.js';
 import { TextEditorPaneSelection } from '../../../browser/parts/editor/textEditor.js';
 
 interface CustomEditorInputInitInfo {
@@ -64,6 +65,12 @@ export class CustomEditorInput extends LazilyResolvedWebviewEditorInput {
 			this._onDidChangeNavigation.fire();
 		}
 	}
+
+	/**
+	 * The outline that the extension provides for this editor, if it is not a text editor, or a promise
+	 * of it while the extension resolves it.
+	 */
+	outline: ICustomEditorOutline | Promise<ICustomEditorOutline | undefined> | undefined;
 
 	override getSelection(): TextEditorPaneSelection | undefined {
 		const selection = this.navigation?.selection;

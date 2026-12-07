@@ -46,6 +46,8 @@ import { IEditorGroupsService } from '../../../../services/editor/common/editorG
  * reveal/preview the underlying element.
  */
 interface INavigablePickEntry {
+	/** Identifies the element across updates of the outline, if the outline can. */
+	readonly id?: string;
 	readonly label: string;
 	readonly description?: string;
 	readonly ariaLabel?: string;
@@ -247,7 +249,13 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				}
 			}));
 
-			this.installNavigablePicks(picker, disposables, this.outlineToNavigableEntries(outline));
+			const setEntries = this.installNavigablePicks(picker, disposables, this.outlineToNavigableEntries(outline));
+			// The symbols can change while the picker is open, e.g. when the editor finishes loading
+			disposables.add(outline.onDidChange(e => {
+				if (!e.affectOnlyActiveElement) {
+					setEntries(this.outlineToNavigableEntries(outline));
+				}
+			}));
 
 		}).catch(err => {
 			onUnexpectedError(err);
@@ -260,7 +268,9 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 	}
 
 	private outlineToNavigableEntries<E>(outline: IOutline<E>): INavigablePickEntry[] {
+		const identityProvider = outline.config.options.identityProvider;
 		return outline.config.quickPickDataSource.getQuickPickElements().map(element => ({
+			id: identityProvider?.getId(element.element).toString(),
 			label: element.label,
 			description: element.description,
 			ariaLabel: element.ariaLabel,
@@ -270,8 +280,12 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 		}));
 	}
 
-	private installNavigablePicks(picker: IQuickPick<IGotoSymbolQuickPickItem, { useSeparators: true }>, disposables: DisposableStore, entries: readonly INavigablePickEntry[]): void {
-		const items: IGotoSymbolQuickPickItem[] = entries.map((entry, index) => {
+	/**
+	 * Shows `initialEntries` in `picker`, and returns a function that replaces them.
+	 */
+	private installNavigablePicks(picker: IQuickPick<IGotoSymbolQuickPickItem, { useSeparators: true }>, disposables: DisposableStore, initialEntries: readonly INavigablePickEntry[]): (entries: readonly INavigablePickEntry[]) => void {
+		let entries = initialEntries;
+		const toItems = () => entries.map((entry, index): IGotoSymbolQuickPickItem => {
 			return {
 				kind: SymbolKind.File,
 				index,
@@ -282,6 +296,8 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				iconClasses: entry.iconClasses
 			};
 		});
+		let items = toItems();
+		const ariaLabel = picker.ariaLabel;
 
 		disposables.add(picker.onDidAccept(() => {
 			picker.hide();
@@ -321,6 +337,7 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				picker.ariaLabel = label;
 			} else {
 				picker.items = filteredItems;
+				picker.ariaLabel = ariaLabel;
 			}
 		};
 		updatePickerItems();
@@ -337,6 +354,29 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				previewDisposable.clear();
 			}
 		}));
+
+		return newEntries => {
+			// When the outline changes something that the picker doesn't show, e.g. the diagnostics of
+			// notebook cells, keep the items and with them the active one
+			const isShownAlike = (a: INavigablePickEntry, b: INavigablePickEntry) => a.id === b.id && a.label === b.label && a.description === b.description && a.ariaLabel === b.ariaLabel && a.iconClasses?.join(' ') === b.iconClasses?.join(' ');
+			if (newEntries.length === entries.length && newEntries.every((entry, index) => isShownAlike(entry, entries[index]))) {
+				entries = newEntries;
+				return;
+			}
+			const [active] = picker.activeItems;
+			const activeId = active && entries[active.index]?.id;
+			// An id that more entries share, e.g. the cell of a notebook, doesn't tell which one was active
+			const isUnique = (id: string | undefined, of: readonly INavigablePickEntry[]) => id !== undefined && of.filter(entry => entry.id === id).length === 1;
+			const keep = isUnique(activeId, entries) && isUnique(activeId, newEntries);
+			entries = newEntries;
+			items = toItems();
+			updatePickerItems();
+			// Keep the active entry when it is still there
+			const same = keep ? items.find(item => entries[item.index].id === activeId) : undefined;
+			if (same && picker.items.includes(same)) {
+				picker.activeItems = [same];
+			}
+		};
 	}
 }
 
