@@ -25,7 +25,7 @@ type ExtensionMessage =
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
-	| { readonly type: 'goToSection'; readonly index: number; readonly load: number }
+	| { readonly type: 'goToSection'; readonly index: number; readonly load: number; readonly preserveFocus: boolean }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
 
@@ -347,10 +347,10 @@ class PdfOutline implements vscode.CustomEditorOutline {
 		this._listener = _preview.onDidUpdate(() => this._update());
 	}
 
-	public revealSymbol(symbol: vscode.CustomEditorOutlineSymbol): void {
+	public revealSymbol(symbol: vscode.CustomEditorOutlineSymbol, { preserveFocus }: vscode.CustomEditorOutlineRevealOptions): void {
 		const index = this._sections.indexOf(symbol as SectionSymbol);
 		if (index >= 0) {
-			this._preview.post({ type: 'goToSection', index, load: this._load });
+			this._preview.post({ type: 'goToSection', index, load: this._load, preserveFocus });
 		}
 	}
 

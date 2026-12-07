@@ -14,7 +14,7 @@ type ExtensionMessage =
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
-	| { readonly type: 'goToSection'; readonly index: number; readonly load: number }
+	| { readonly type: 'goToSection'; readonly index: number; readonly load: number; readonly preserveFocus: boolean }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
 
@@ -62,6 +62,7 @@ let latestLoad = 0;
 let sections: readonly Section[] = [];
 /** The load of the document that {@link sections} come from. */
 let sectionsLoad = 0;
+let sectionFocus: AbortController | undefined;
 let setPassword: ((password: string) => void) | undefined;
 
 async function load(data: Uint8Array, id: number): Promise<void> {
@@ -104,6 +105,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		}, { once: true });
 		// The sections of the previous document don't point into this one
 		sections = [];
+		sectionFocus?.abort();
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
@@ -183,18 +185,37 @@ function getCurrentSection(): number | undefined {
 	// With room for the rounding of the position that pdf.js scrolls to
 	const limit = container.getBoundingClientRect().top + container.clientTop + (atEnd ? container.clientHeight : 2);
 	let current: { readonly index: number; readonly top: number; readonly level: number } | undefined;
+	const pageTops = new Map<number, number>();
 	sections.forEach(({ level, target }, index) => {
 		const pageView = target && viewer.getPageView(target.pageIndex) as { readonly div: HTMLDivElement; readonly viewport: PageViewport } | undefined;
 		if (!target || !pageView) {
 			return;
 		}
-		const top = pageView.div.getBoundingClientRect().top + pageView.div.clientTop + getTopInPage(pageView.viewport, target.destination);
+		const pageTop = pageTops.get(target.pageIndex) ?? pageView.div.getBoundingClientRect().top + pageView.div.clientTop;
+		pageTops.set(target.pageIndex, pageTop);
+		const top = pageTop + getTopInPage(pageView.viewport, target.destination);
 		// Of sections that start at the same place, like a chapter and its first section, the deepest
 		if (top <= limit && (!current || top > current.top || (top === current.top && level >= current.level))) {
 			current = { index, top, level };
 		}
 	});
 	return current?.index;
+}
+
+/** Moves the focus to the text of a page for screen readers like links do, but without scrolling: now, or once it is rendered. */
+function focusTextLayer(pageNumber: number): void {
+	const textLayer = (viewer.getPageView(pageNumber - 1) as { readonly textLayer?: { readonly div: HTMLDivElement } | null } | undefined)?.textLayer?.div;
+	if (textLayer?.isConnected) {
+		textLayer.focus({ preventScroll: true });
+		return;
+	}
+	const focus = sectionFocus = new AbortController();
+	eventBus.on('textlayerrendered', (event: { pageNumber: number; source: { textLayer: { div: HTMLDivElement } } }) => {
+		if (event.pageNumber === pageNumber) {
+			focus.abort();
+			event.source.textLayer.div.focus({ preventScroll: true });
+		}
+	}, { signal: focus.signal });
 }
 
 let view = '';
@@ -248,11 +269,14 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			viewer.currentPageLabel = data.page;
 			break;
 		case 'goToSection': {
-			// An index of the outline of another load would lead to another section. Unlike links, the
-			// section doesn't focus its page, which pdf.js would scroll into view again
+			sectionFocus?.abort();
+			// An index of the outline of another load would lead to another section
 			const target = data.load === sectionsLoad ? sections[data.index]?.target : undefined;
 			if (target) {
 				viewer.scrollPageIntoView({ pageNumber: target.pageIndex + 1, destArray: target.destination });
+				if (!data.preserveFocus) {
+					focusTextLayer(target.pageIndex + 1);
+				}
 			}
 			break;
 		}
@@ -282,7 +306,11 @@ window.addEventListener('resize', () => {
 	viewer.update();
 });
 
-// Keyboard navigation scrolls the focused element, so move focus from the webview to the document
-window.addEventListener('focus', () => container.focus());
+// Keyboard navigation scrolls the focused element, so move focus from the webview into the document
+window.addEventListener('focus', () => {
+	if (!container.contains(document.activeElement)) {
+		container.focus();
+	}
+});
 
 vscode.postMessage({ type: 'ready' });

@@ -176,16 +176,20 @@ suite('GotoSymbolQuickAccessProvider', () => {
 		elements = [{ label: 'Introduction' }, { label: 'Methods' }];
 		changed.fire({});
 		const kept = picker.items === items;
-		// The label of another symbol changes while the second one is active
+		// While the second symbol is active, another label changes, a symbol is added before it, and its own label changes
 		picker.activeItems = [picker.items[1] as IGotoSymbolQuickPickItem];
-		elements = [{ label: '$(check) Introduction' }, { label: 'Methods' }];
-		changed.fire({});
+		const active: string[] = [];
+		for (const labels of [['$(check) Introduction', 'Methods'], ['Abstract', '$(check) Introduction', 'Methods'], ['Abstract', '$(check) Introduction', '$(check) Methods']]) {
+			elements = labels.map(label => ({ label }));
+			changed.fire({});
+			active.push(...picker.activeItems.map(item => item.label));
+		}
 		picker.selectedItems = picker.activeItems;
 		accepted.fire({ inBackground: false });
-		assert.deepStrictEqual({ ariaLabels, kept, active: picker.activeItems.map(item => item.label), revealedLatest: revealed[0] === elements[1] }, {
+		assert.deepStrictEqual({ ariaLabels, kept, active, revealedLatest: revealed[0] === elements[2] }, {
 			ariaLabels: ['No matching entries', undefined],
 			kept: true,
-			active: ['Methods'],
+			active: ['Methods', 'Methods', '$(check) Methods'],
 			revealedLatest: true,
 		});
 		disposable.dispose();

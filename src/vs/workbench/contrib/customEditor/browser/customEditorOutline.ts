@@ -24,6 +24,7 @@ import { SideBySideEditor } from '../../../browser/parts/editor/sideBySideEditor
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IEditorPane } from '../../../common/editor.js';
 import { IBreadcrumbsOutlineElement, IOutline, IOutlineCreator, IOutlineListConfig, IOutlineService, OutlineChangeEvent, OutlineConfigCollapseItemsValues, OutlineConfigKeys, OutlineTarget } from '../../../services/outline/browser/outline.js';
+import { DocumentSymbolFilter } from '../../codeEditor/browser/outline/documentSymbolsTree.js';
 import { ICustomEditorOutline, ICustomEditorOutlineSymbol } from '../common/customEditorOutline.js';
 import { CustomEditorInput } from './customEditorInput.js';
 
@@ -100,7 +101,13 @@ export class CustomEditorOutlineModel implements IOutline<ICustomEditorOutlineEn
 	) {
 		this._update();
 		this._disposables.add(_outline.onDidChange(() => this._onDidChange.fire(this._update() ? {} : { affectOnlyActiveElement: true })));
-
+		this._disposables.add(configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(uri, 'outline') || e.affectsConfiguration(uri, 'breadcrumbs')) {
+				this._onDidChange.fire({});
+			}
+		}));
+		const isShown = (entry: ICustomEditorOutlineEntry, view: 'outline' | 'breadcrumbs') => configurationService.getValue<boolean>(uri, `${view}.${DocumentSymbolFilter.kindToConfigName[entry.symbol.kind]}`) !== false;
+		const view = target === OutlineTarget.OutlinePane ? 'outline' : target === OutlineTarget.Breadcrumbs ? 'breadcrumbs' : undefined;
 		const collapseItems = configurationService.getValue<OutlineConfigCollapseItemsValues>(uri, OutlineConfigKeys.collapseItems);
 		this.config = {
 			treeDataSource: { getChildren: element => hasKey(element, { symbol: true }) ? element.children : this._entries },
@@ -119,7 +126,8 @@ export class CustomEditorOutlineModel implements IOutline<ICustomEditorOutlineEn
 					for (let entry = this.activeElement; entry; entry = entry.parent) {
 						path.unshift({ element: entry, label: entry.symbol.name });
 					}
-					return path;
+					const hidden = path.findIndex(({ element }) => !isShown(element, 'breadcrumbs'));
+					return hidden === -1 ? path : path.slice(0, hidden);
 				},
 			},
 			delegate: { getHeight: () => 22, getTemplateId: () => CustomEditorOutlineRenderer.templateId },
@@ -139,6 +147,7 @@ export class CustomEditorOutlineModel implements IOutline<ICustomEditorOutlineEn
 				},
 				identityProvider: { getId: entry => entry.index },
 				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: entry => entry.symbol.name },
+				filter: view ? { filter: entry => isShown(entry, view) } : undefined,
 			},
 		};
 	}
