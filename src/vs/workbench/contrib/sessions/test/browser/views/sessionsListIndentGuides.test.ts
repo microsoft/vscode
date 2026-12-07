@@ -134,10 +134,12 @@ suite('Sessions list indent guide colors', () => {
 		}, [guides.wrapRenderer(renderer)], { renderIndentGuides: RenderIndentGuides.Always, indent: 16 }));
 		tree.style({ ...defaultListStyles, treeInactiveIndentGuidesStroke: '#888888', treeIndentGuidesStroke: '#aaaaaa' });
 		tree.layout(200, 300);
-		tree.setChildren(null, [{ element: workspaces, children: [
-			{ element: first, children: [{ element: firstSession }] },
-			{ element: second, children: [{ element: secondSession }] },
-		] }]);
+		tree.setChildren(null, [{
+			element: workspaces, children: [
+				{ element: first, children: [{ element: firstSession }] },
+				{ element: second, children: [{ element: secondSession }] },
+			]
+		}]);
 		const readPaint = () => {
 			guides.refresh();
 			return [firstSession, secondSession].map(session => {
