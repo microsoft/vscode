@@ -167,7 +167,8 @@ export class McpResourceFilesystem extends Disposable implements IWorkbenchContr
 		if (forSameURI.length > 0) {
 			throw createFileSystemProviderError(`File is not a directory`, FileSystemProviderErrorCode.FileNotADirectory);
 		}
-		const resourcePathParts = resourceURI.pathname.split('/');
+		// URL keeps `/` as the root pathname of special schemes such as `file:`, even after `_decodeURI` strips it.
+		const resourcePathParts = resourceURI.pathname === '/' ? [''] : resourceURI.pathname.split('/');
 
 		const output = new Map<string, FileType>();
 		for (const content of contents) {

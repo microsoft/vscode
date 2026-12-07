@@ -146,14 +146,13 @@ export class McpResourcePickHelper extends Disposable {
 
 			// Convert all the children to IMcpResource objects
 			const childResources: IMcpResource[] = stat.children!.map(child => {
-				const mcpUri = McpResourceURI.fromServer(server.definition, child.resource.toString());
 				return {
-					uri: mcpUri,
-					mcpUri: child.resource.path,
+					uri: child.resource,
+					mcpUri: McpResourceURI.toServer(child.resource).resourceURL.toString(),
 					name: child.name,
 					title: child.name,
 					description: resource.description,
-					mimeType: undefined,
+					mimeType: child.isDirectory ? 'inode/directory' : undefined,
 					sizeInBytes: child.size,
 					icons: McpIcons.fromParsed(undefined)
 				};
