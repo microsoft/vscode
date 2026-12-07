@@ -4,52 +4,73 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { IViewportRange, IBufferRange, IBufferLine, IBuffer, IBufferCell, IBufferCellPosition } from '@xterm/xterm';
+import { findFirstIdxMonotonousOrArrLen } from '../../../../../base/common/arraysFind.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
 import { OperatingSystem } from '../../../../../base/common/platform.js';
 import { IPath, posix, win32 } from '../../../../../base/common/path.js';
 import { ITerminalCapabilityStore, TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { ITerminalLogService } from '../../../../../platform/terminal/common/terminal.js';
 
-/** Maps a UTF-16 range on a logical line to xterm's inclusive, 1-based buffer cells. */
-export function convertLinkRangeToBuffer(
-	lines: IBufferLine[],
-	bufferWidth: number,
-	range: IRange,
-	startLine: number
-): IBufferRange {
-	let cell: IBufferCell | undefined;
-	function getPosition(column: number, lineNumber: number, isEnd: boolean): IBufferCellPosition {
-		let row = 0;
-		while (row < lines.length - 1 && lines[row]) {
-			// Match getXtermLineContent: padding left by an early wrap is not part of the string.
-			const length = lines[row].translateToString(true, 0, bufferWidth).length;
-			if (column <= length) {
-				break;
-			}
-			column -= length;
-			row++;
-		}
+/** The text searched by one detector request and its mapping to visible buffer cells. */
+export class TerminalLinkLine {
+	readonly text: string;
+	private readonly _rowEnds: number[] = [];
 
-		let x = 0;
-		while (column > 0 && x < bufferWidth && (cell = lines[row]?.getCell(x, cell))) {
-			const length = cell.getChars().length || 1;
-			const width = cell.getWidth() || 1;
-			if (column <= length) {
-				return { x: x + (isEnd ? width : 1), y: startLine + lineNumber + row };
+	constructor(
+		private readonly _lines: readonly IBufferLine[],
+		private readonly _cols: number,
+		private readonly _startLine: number,
+	) {
+		let text = '';
+		const maxRows = Math.min(_lines.length, Math.max(2048, _cols * 2) + 1);
+		for (let row = 0; row < maxRows; row++) {
+			const line = _lines[row];
+			if (line) {
+				text += getVisibleLineText(line, _cols);
+				if (row < maxRows - 1 && this._rowEnds.length === row) {
+					this._rowEnds.push(text.length);
+				}
 			}
-			column -= length;
-			x += width;
+		}
+		this.text = text;
+	}
+
+	getBufferRange(range: IRange): IBufferRange {
+		return {
+			start: this._getPosition(range.startColumn, range.startLineNumber, false),
+			end: this._getPosition(range.endColumn - 1, range.endLineNumber, true)
+		};
+	}
+
+	private _cell: IBufferCell | undefined;
+	private _row = -1;
+	private _x = 0;
+	private _column = 1;
+
+	private _getPosition(column: number, lineNumber: number, isEnd: boolean): IBufferCellPosition {
+		const row = findFirstIdxMonotonousOrArrLen(this._rowEnds, end => end >= column);
+		// Ordered links can resume at the previous cell; overlaps and out-of-order links can rewind.
+		if (row !== this._row || column < this._column) {
+			this._row = row;
+			this._x = 0;
+			this._column = (row ? this._rowEnds[row - 1] : 0) + 1;
+		}
+		const y = this._startLine + lineNumber + row;
+		const line = this._lines[row];
+		while (column >= this._column && this._x < this._cols && (this._cell = line?.getCell(this._x, this._cell))) {
+			const length = this._cell.getChars().length || 1;
+			const width = this._cell.getWidth() || 1;
+			if (column < this._column + length) {
+				return { x: isEnd ? Math.min(this._x + width, this._cols) : this._x + 1, y };
+			}
+			this._column += length;
+			this._x += width;
 		}
 
 		// Preserve the unadjusted remainder if the buffer no longer contains the requested cells.
-		const offset = x + column - 1;
-		return { x: offset % bufferWidth + 1, y: startLine + lineNumber + row + Math.trunc(offset / bufferWidth) };
+		const offset = this._x + column - this._column;
+		return { x: offset % this._cols + 1, y: y + Math.trunc(offset / this._cols) };
 	}
-
-	return {
-		start: getPosition(range.startColumn, range.startLineNumber, false),
-		end: getPosition(range.endColumn - 1, range.endLineNumber, true)
-	};
 }
 
 export function convertBufferRangeToViewport(bufferRange: IBufferRange, viewportY: number): IViewportRange {
@@ -65,21 +86,9 @@ export function convertBufferRangeToViewport(bufferRange: IBufferRange, viewport
 	};
 }
 
-export function getXtermLineContent(buffer: IBuffer, lineStart: number, lineEnd: number, cols: number): string {
-	// Cap the maximum number of lines generated to prevent potential performance problems. This is
-	// more of a sanity check as the wrapped line should already be trimmed down at this point.
-	const maxLineLength = Math.max(2048, cols * 2);
-	lineEnd = Math.min(lineEnd, lineStart + maxLineLength);
-	let content = '';
-	for (let i = lineStart; i <= lineEnd; i++) {
-		// Make sure only 0 to cols are considered as resizing when windows mode is enabled will
-		// retain buffer data outside of the terminal width as reflow is disabled.
-		const line = buffer.getLine(i);
-		if (line) {
-			content += line.translateToString(true, 0, cols);
-		}
-	}
-	return content;
+export function getVisibleLineText(line: IBufferLine, cols: number): string {
+	// Non-reflowing buffers can retain cells beyond the visible width after a resize.
+	return line.translateToString(true, 0, cols);
 }
 
 export function getXtermRangesByAttr(buffer: IBuffer, lineStart: number, lineEnd: number, cols: number): IBufferRange[] {
