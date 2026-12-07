@@ -11,7 +11,7 @@ import { ILogService } from '../../platform/log/common/log.js';
 import { createURITransformer } from '../../base/common/uriTransformer.js';
 import { RemoteAgentConnectionContext } from '../../platform/remote/common/remoteAgentEnvironment.js';
 import { DiskFileSystemProvider } from '../../platform/files/node/diskFileSystemProvider.js';
-import { posix, delimiter } from '../../base/common/path.js';
+import { delimiter } from '../../base/common/path.js';
 import { IServerEnvironmentService } from './serverEnvironmentService.js';
 import { AbstractDiskFileSystemProviderChannel, AbstractSessionFileWatcher, ISessionFileWatcher } from '../../platform/files/node/diskFileSystemProviderServer.js';
 import { IRecursiveWatcherOptions } from '../../platform/files/common/watcher.js';
@@ -90,7 +90,7 @@ class SessionFileWatcher extends AbstractSessionFileWatcher {
 		if (environmentService.extensionsPath) {
 			// when opening the $HOME folder, we end up watching the extension folder
 			// so simply exclude watching the extensions folder
-			return [posix.join(environmentService.extensionsPath, '**')];
+			return [environmentService.extensionsPath];
 		}
 
 		return undefined;
