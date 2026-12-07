@@ -66,6 +66,7 @@ import { isManagedSettingsPermissions } from '../common/agentHostManagedSettings
 import { isAnnotationsUri } from '../common/annotationsUri.js';
 import { hasChangesetPath } from '../common/changesetUri.js';
 import { type IAgentService } from '../common/agentService.js';
+import { getModelSourceRegistrationDigest } from '../common/agentHostCredentialSealing.js';
 import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey } from '../common/agentHostExtensionProtocol.js';
 import { CleanupManagedWorktreeExtensionMethod, cleanupManagedWorktreeParamsValidator, ListManagedWorktreesExtensionMethod, listManagedWorktreesParamsValidator, PrepareSessionWorktreeCleanupExtensionMethod, prepareSessionWorktreeCleanupParamsValidator, SessionWorktreeCleanupExtensionMethod, sessionWorktreeCleanupParamsValidator } from '../common/agentHostWorktreeCleanup.js';
 import { AgentHostWorktreeCleanupCapabilityMetaKey, ForceWorktreeCleanupCapabilityMetaKey, ManagedWorktreesCapabilityMetaKey, PrepareSessionWorktreeCleanupCapabilityMetaKey } from '../common/meta/agentHostWorktreeCleanupMeta.js';
@@ -710,6 +711,8 @@ export interface IProtocolServerConfig {
 	readonly ahpLogDirectory?: URI;
 	/** When set, only these providers' model lists are advertised on this server's ingress. */
 	readonly advertisedModelProviders?: readonly string[];
+	/** Relay clients are the host's owner and seal model source keys to it, so authenticated, non-passive ones may register model sources. */
+	readonly relayModelSources?: boolean;
 	readonly sessionConfigAdapter?: ISessionConfigAdapter;
 	/** Filters session summaries in discovery responses and catalogue notifications for this listener. */
 	readonly sessionSummaryFilter?: (summary: SessionSummary) => boolean;
@@ -2945,9 +2948,30 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return {};
 		},
 		authenticate: async (_client, params) => {
-			// Model sources are shared across the host, so a relay client's key or source would reach other principals.
 			if (isModelSourceAuthenticateTarget(params.target) && (_client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials)) {
-				throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Model source credentials are not accepted from relay clients');
+				if (!this._acceptsRelayModelSources(_client) || !_client.transport.relayAuthenticate) {
+					throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Model source credentials are not accepted from relay clients');
+				}
+				const checkModelSourceAuthorization = this._captureRelayAuthorization(_client);
+				const { modelSourceRegistration, ...opened } = await _client.transport.relayAuthenticate(params);
+				if (_client.disposables.isDisposed) {
+					throw new ProtocolError(AHP_AUTH_REQUIRED, 'Relay connection ended during authentication');
+				}
+				checkModelSourceAuthorization();
+				// The sealed digest names the source and registration its sender meant, so a relay can't redirect the key.
+				const target = params.target;
+				const findSource = () => this._stateManager.rootState.modelSources?.find(modelSource => modelSource.id === target.modelSourceId);
+				const source = findSource();
+				const registration = source?.registration;
+				if (!source || !registration || modelSourceRegistration !== await getModelSourceRegistrationDigest(target.modelSourceId, { provider: source.provider, registration })) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'The sealed model source credential is for another registration');
+				}
+				checkModelSourceAuthorization();
+				if (_client.disposables.isDisposed || findSource()?.registration !== registration) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'The model source changed during authentication');
+				}
+				await this._agentService.authenticate(opened, undefined, _client.clientId);
+				return {};
 			}
 			if (this._config.scopedRelayCredentials) {
 				if (_client.transport.relayPassive && params.resource !== _client.transport.relayAuthentication?.resource) {
@@ -3289,8 +3313,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			rejection = `Server-only action: ${action.type}`;
 		} else if (isClientModelSourceAction(action) && !this._agentService.dispatchModelSourceAction) {
 			rejection = `Unsupported action: ${action.type}`;
-		} else if (isClientModelSourceAction(action) && (client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials)) {
-			// Model sources are shared across the host, so a relay client's source would reach other principals.
+		} else if (isClientModelSourceAction(action) && (client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials) && !this._acceptsRelayModelSources(client)) {
+			// Model sources are shared across the host, so only the owner's relay clients may register them.
 			rejection = 'Model sources are unavailable to relay clients';
 		}
 		if (!rejection && client.transport.relayClientId !== undefined && this._config.relayResourceRoots && action.type === ActionType.SessionWorkingDirectorySet) {
@@ -3802,9 +3826,22 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _projectScopedModels(client: IConnectedClient, agents: RootState['agents']): RootState['agents'] {
-		return this._config.scopedRelayCredentials
-			? agents.map(agent => ({ ...agent, models: [...(client.scopedModels?.get(agent.provider) ?? [])] }))
-			: agents;
+		if (!this._config.scopedRelayCredentials) {
+			return agents;
+		}
+		return agents.map(agent => {
+			const models = client.scopedModels?.get(agent.provider);
+			// Model sources serve all of the owner's connections.
+			const sourced = models && this._config.relayModelSources
+				? agent.models.filter(model => model.modelSourceId !== undefined && !models.some(candidate => candidate.id === model.id))
+				: [];
+			return { ...agent, models: [...(models ?? []), ...sourced] };
+		});
+	}
+
+	private _acceptsRelayModelSources(client: IConnectedClient): boolean {
+		return this._config.relayModelSources === true && client.transport.relayPassive !== true
+			&& client.transport.relayAuthentication?.authenticated === true;
 	}
 
 	private _logRelayAuthorizationFailure(client: IConnectedClient, error: unknown, phase: 'admission' | 'recheck'): void {

@@ -9787,6 +9787,26 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('a caller with its own credential may choose a registered model source\'s model, which its own catalog does not list', async () => {
+			const { agent } = setup();
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'scoped-model-source');
+			const chat = defaultChatUri(session);
+			const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'caller-token', expiresAt: undefined, revision: 1 }) };
+			const context = { ...exactChatContext(session, chat, session), credentials };
+			await agent.getModelsForCredentials(credentials);
+			const endpoint = { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' } as const;
+			agent.setModelSources([{ id: 'vscode.byok/copilotcli/customendpoint/Example', format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, credential: 'key-1', definition: { requiresCredential: true, models: [{ id: 'gpt-x', endpoint }] } }]);
+			const sourceModel = agent.models.get().find(model => model.modelSourceId !== undefined);
+			assert.ok(sourceModel);
+			await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [URI.file(process.cwd())] });
+			const choose = (id: string) => agent.chats.changeModel(chat, { id }, context).then(() => 'chosen', (error: Error) => error.message);
+			assert.deepStrictEqual({ sourceModel: await choose(sourceModel.id), unlisted: await choose('missing-model') }, {
+				sourceModel: 'chosen',
+				unlisted: 'Model \'missing-model\' is not available.',
+			});
+		});
+
 		test('scoped model catalogs isolate grants and refresh after rotation without changing host models', async () => {
 			const { agent, clients } = setup(undefined, [], [], undefined, {
 				onClientCreated: (client, options) => {

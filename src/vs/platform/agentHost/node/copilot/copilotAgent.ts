@@ -5475,6 +5475,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return source ? { ...model, id: source.id } : model;
 	}
 
+	/** Model source models serve every connection of the host's owner, including Mission Control ones. */
+	private _getPublishedModelSourceModels(): readonly IAgentModelInfo[] {
+		return this._models.get().filter(model => model.modelSourceId !== undefined);
+	}
+
 	private _getModelSourceRows(): IAgentModelInfo[] {
 		// A draining source's models are withdrawn from the catalog; only turns already running on them continue.
 		return this._modelSourceModels.filter(candidate => !candidate.draining).map(({ id, modelSourceId, model }): IAgentModelInfo => {
@@ -11429,7 +11434,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (credentials) {
 			const catalog = this._getScopedModelCatalog(credentials);
 			const models = catalog?.models ?? [];
-			if (!catalog?.fallbackAuto && models.length && !models.some(candidate => candidate.id === model.id)) {
+			if (!catalog?.fallbackAuto && models.length && !models.some(candidate => candidate.id === model.id) && !this._getPublishedModelSourceModels().some(candidate => candidate.id === model.id)) {
 				throw new Error(localize('copilotAgent.modelNotAvailable', "Model '{0}' is not available.", model.id));
 			}
 			return;
@@ -11861,7 +11866,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const credentials = this._credentialSources.get(identity.chatChannelUri.toString());
 		const scopedEntry = credentials && this._scopedModelCatalogs.get(credentials);
 		const catalog = () => scopedEntry?.catalog;
-		const availableModels = () => credentials ? catalog()?.models ?? [] : this._models.get();
+		const availableModels = () => credentials ? [...catalog()?.models ?? [], ...this._getPublishedModelSourceModels()] : this._models.get();
 		const launchModel = launchPlan.kind === 'create' ? launchPlan.model : launchPlan.fallback.model;
 		const aliasedModel = this._resolveModelSourceAlias(launchModel);
 		if (aliasedModel !== launchModel) {
@@ -11882,7 +11887,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		launchPlan = {
 			...launchPlan,
 			availableModels,
-			modelPolicyModels: () => credentials ? availableModels() : this._capiModels.map(model => this._asPresented(model)),
+			modelPolicyModels: () => credentials ? catalog()?.models ?? [] : this._capiModels.map(model => this._asPresented(model)),
 			autoTierSupport: () => credentials ? getScopedAutoModeTierSupport(this._getScopedModelCatalog(credentials)) : getAdvertisedAutoModeTierSupport(),
 			managedSettingsResolver: this._managedSettingsResolver,
 			modelSources: (selectedModel, hasActiveTurn) => this._getModelSourceSessionConfig(selectedModel, hasActiveTurn),

@@ -44,6 +44,7 @@ import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomati
 import type { ActionEnvelope, ClientAutomationAction, ClientAutomationRunAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, ChatAction, TerminalAction, ClientAnnotationsAction, ClientChangesetAction } from './state/sessionActions.js';
 import type { ContentEncoding, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWatchState, ResourceWriteParams, ResourceWriteResult, CreateResourceWatchParams, CreateResourceWatchResult, IStateSnapshot } from './state/sessionProtocol.js';
 import { ComponentToState, StateComponents, type RootState } from './state/sessionState.js';
+import type { ModelSourceRegistration } from './state/protocol/state.js';
 import type { ISessionArtifact } from './sessionArtifacts.js';
 import { type AgentCanvasDefinitionSnapshot, type AgentProvider, type AgentSandboxCertificateOperation, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AuthenticateParams, type AuthenticateResult, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentHostManagedSettingsSnapshot, type IAgentHostNetworkEndpoint, type IAgentManagedPluginRetryEntry, type IAgentModelInfo, type IAgentPluginInstallation, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type IMcpNotification, type IAgentImportChatOptions, type IAgentHostShutdownOptions } from './agent.js';
 
@@ -945,8 +946,16 @@ export interface IMissionControlOptions {
 export interface IMissionControlCredentialSealingRequest {
 	readonly token: string;
 	readonly resource: string;
-	readonly key: { readonly key_id: string; readonly use: 'auth-token' | 'mcp-auth-token'; readonly algorithm: string; readonly public_key: string };
+	readonly key: { readonly key_id: string; readonly use: 'auth-token' | 'mcp-auth-token' | 'model-source-token'; readonly algorithm: string; readonly public_key: string };
 	readonly challenge?: string;
+	/** For a `model-source-token` credential: `getModelSourceRegistrationDigest` of the source it is for, bound as `ctx.registration`. */
+	readonly registration?: string;
+}
+
+/** A model source's registration as the client that registered it means it, rather than as a relay may report it. */
+export interface IAgentHostModelSourceRegistration {
+	readonly provider: string;
+	readonly registration: ModelSourceRegistration;
 }
 
 /**
@@ -1574,7 +1583,19 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	registerMcpAuthenticationHandler?(handler: (request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>): IDisposable;
 	/** Registers a source of the folders this client recently used on this connection's host, in client space. */
 	registerRecentFoldersProvider?(provider: () => readonly URI[]): IDisposable;
-	authenticate(params: AuthenticateParams): Promise<AuthenticateResult>;
+	/**
+	 * Sends `params` to the host. For a model source target, also pass `modelSource`: this client's own registration of
+	 * that source. It isn't sent; through a relay, the credential is sealed to it, so a relay that changes the
+	 * registration on its way to the host can't redirect the credential.
+	 */
+	authenticate(params: AuthenticateParams, modelSource?: IAgentHostModelSourceRegistration): Promise<AuthenticateResult>;
+	/**
+	 * Whether {@link authenticate} can send model source credentials, such as BYOK API keys, over this connection. Check
+	 * it before registering model sources with the host, and again when {@link rootState} changes: it's always true over
+	 * a direct connection, but over a relay only once the host advertises a key to seal them to that this client has
+	 * verified with Mission Control. Absent means only over a direct connection.
+	 */
+	canSendModelSourceCredentials?(): boolean;
 	listSessions(): Promise<IAgentSessionMetadata[]>;
 	createSession(config?: IAgentCreateSessionConfig): Promise<URI>;
 	/** Requires the Automation history capability; returns exact backend session URIs deleted by this request. */

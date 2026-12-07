@@ -353,14 +353,17 @@ function groupKey(vendor: string, group: string): string {
  * source only when the user removes it from the configuration.
  *
  * A remote agent host gets only the endpoints it can reach the same way this
- * machine does. Relayed connections are never used, since a relay could read
- * the keys.
+ * machine does. A relayed connection is used only when it seals each key to
+ * the host's own key, verified apart from the relay, so that the relay never
+ * reads the keys.
  */
 export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.agentHostModelSourceRegistrar';
 
 	private readonly _connections = this._register(new DisposableMap<IAgentConnection, ByokConnectionModelSourceRegistrar>());
+	/** For each relayed connection, a listener that updates it when it can or can no longer seal model source keys. */
+	private readonly _relayCapabilities = this._register(new DisposableMap<IAgentConnection>());
 	private _sources: readonly IByokModelSource[] = [];
 	private _configurationReady = false;
 	/** The `accountId` of each configured group's key, by {@link groupKey}. */
@@ -491,11 +494,21 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 				this._connections.deleteAndDispose(connection);
 			}
 		}
+		for (const connection of [...this._relayCapabilities.keys()]) {
+			if (!live.has(connection)) {
+				this._relayCapabilities.deleteAndDispose(connection);
+			}
+		}
 		const allowed = areByokModelSourcesAllowed(this._configurationService, this._chatEntitlementService);
 		for (const connection of live) {
 			const kind = connection.clientConnectionKind;
-			// A relay sees what passes through it, and an unknown connection may be one.
-			if (kind === AgentHostClientConnectionKind.WebPubSub || kind === AgentHostClientConnectionKind.MissionControl || kind === AgentHostClientConnectionKind.Unknown) {
+			const relayed = kind === AgentHostClientConnectionKind.WebPubSub || kind === AgentHostClientConnectionKind.MissionControl;
+			if (relayed) {
+				this._watchRelayCapability(connection);
+			}
+			// A relay sees what passes through it unless the key is sealed, and an unknown connection may be one.
+			if (kind === AgentHostClientConnectionKind.Unknown || (relayed && connection.canSendModelSourceCredentials?.() !== true)) {
+				this._connections.deleteAndDispose(connection);
 				continue;
 			}
 			let registrar = this._connections.get(connection);
@@ -511,12 +524,26 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			this._logExperimentTrigger(isLocal);
 			registrar.update({
 				sources: isLocal ? this._sources : getRemoteSources(this._sources),
-				// Only this installation's windows use the local host, and the policy and setting are theirs too.
+				// When this installation's policy or setting turns off, its windows withdraw what they left on the local host.
 				removeAll: isLocal && !allowed,
 				...(removedGroups.size ? { isRemoved: id => isRemovedGroup(id, removedGroups) } : {}),
 			});
 		}
 		this._publishServedModels();
+	}
+
+	/** Updates the registrations when the connection's host advertises, or stops advertising, a model source key this window can seal to. */
+	private _watchRelayCapability(connection: IAgentConnection): void {
+		if (this._relayCapabilities.has(connection)) {
+			return;
+		}
+		let capable = connection.canSendModelSourceCredentials?.() === true;
+		this._relayCapabilities.set(connection, connection.rootState.onDidChange(() => {
+			if ((connection.canSendModelSourceCredentials?.() === true) !== capable) {
+				capable = !capable;
+				this._updateConnections();
+			}
+		}));
 	}
 
 	/**
@@ -745,6 +772,9 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 				...(credential.expiresIn !== undefined ? { expiresIn: credential.expiresIn } : {}),
 				...(source.accountId !== undefined ? { accountId: source.accountId } : {}),
 				target: { kind: AuthenticateTargetKind.ModelSource, modelSourceId: existing.id },
+			}, {
+				// This window's own registration, rather than the host's reported copy, which a relay could have changed.
+				provider: entry.request.provider, registration: entry.request.registration,
 			});
 			// Renewed well before the lease ends. A lease that ends anyway, such as while the window sleeps, is reported as expired.
 			if (credential.expiresIn !== undefined && isCurrent()) {

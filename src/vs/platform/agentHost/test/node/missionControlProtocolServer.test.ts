@@ -3215,7 +3215,7 @@ suite('Mission Control WPS', () => {
 			}, 120_000);
 		});
 
-		test('registers and heartbeats the same four purpose-specific keys advertised to AHP clients', async () => {
+		test('registers and heartbeats the same six purpose-specific keys advertised to AHP clients', async () => {
 			await withEnvironment([], async ({ clock, requests, attachments }) => {
 				await clock.tickAsync(60_000);
 				const registration = requests.find(request => request.path.endsWith('/register'))?.body?.encryption_keys;
@@ -3234,6 +3234,8 @@ suite('Mission Control WPS', () => {
 						['auth-token', 'hpke-x25519-hkdf-sha256-aes256gcm'],
 						['mcp-auth-token', 'x25519-sealedbox'],
 						['mcp-auth-token', 'hpke-x25519-hkdf-sha256-aes256gcm'],
+						['model-source-token', 'x25519-sealedbox'],
+						['model-source-token', 'hpke-x25519-hkdf-sha256-aes256gcm'],
 					],
 					rootKeys: keys, heartbeats: [registration, registration],
 				});

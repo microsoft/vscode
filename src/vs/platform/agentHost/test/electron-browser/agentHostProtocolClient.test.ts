@@ -74,6 +74,7 @@ import type { IConnectionDiagnosticEvent } from '../../common/connectionDiagnost
 import type { IAgentHostFirstResponseDiagnostic } from '../../common/otel/agentHostTiming.js';
 import { AgentHostAuthenticationPendingError } from '../../common/agentHostAdvertisedAuthentication.js';
 import type { IMissionControlCredentialSealingRequest } from '../../common/agentService.js';
+import { getModelSourceRegistrationDigest } from '../../common/agentHostCredentialSealing.js';
 import { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement, AgentHostCatalogManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
 import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 
@@ -6986,6 +6987,49 @@ suite('AgentHostProtocolClient', () => {
 					assert.deepStrictEqual({
 						sealed, authenticationSent: transports[0].sentMessages.some(message => hasKey(message, { method: true }) && message.method === 'authenticate'),
 					}, { sealed: [], authenticationSent: false });
+				}
+			});
+		}
+
+		for (const scenario of ['sealed', 'missing-key', 'untrusted', 'unbound'] as const) {
+			test(`model source credentials cross a relay only sealed to a trusted key, bound to their source and registration: ${scenario}`, async () => {
+				const sealed: IMissionControlCredentialSealingRequest[] = [];
+				const { client, transports } = createFactoryClient(undefined, undefined, undefined, undefined, undefined, undefined, scenario === 'untrusted' ? {} : {
+					sealAuthenticationToken: async request => {
+						sealed.push(request);
+						return 'copilot-sealed.v1.key.ciphertext';
+					},
+				}, undefined, AgentHostClientConnectionKind.MissionControl);
+				const challenge = 'a'.repeat(32);
+				const key = { keyId: 'key', publicKey: 'public-key', algorithm: 'x25519-sealedbox', use: 'model-source-token' };
+				const connecting = client.connect();
+				await initializeAdvertised(transports[0], { 'copilot.encryptionKeys': scenario === 'missing-key' ? [] : [key] }, { 'copilot.authChallenge': { challenge } });
+				await connecting;
+				const resource = 'https://models.example.test';
+				const target = { kind: AuthenticateTargetKind.ModelSource as const, modelSourceId: 'source' };
+				const modelSource = { provider: 'copilotcli', registration: { format: 'format', definition: { endpoint: resource } } };
+				const capable = client.canSendModelSourceCredentials();
+				const authenticating = client.authenticate({ resource, token: 'api-key', target }, scenario === 'unbound' ? undefined : modelSource);
+				if (scenario === 'sealed') {
+					const request = await waitForRequestAtWithin(transports[0], 'authenticate', 0);
+					transports[0].fireMessage({ jsonrpc: '2.0', id: request.id, result: {} });
+					const subscription = await waitForRequestAtWithin(transports[0], 'subscribe', 0);
+					transports[0].fireMessage({ jsonrpc: '2.0', id: subscription.id, result: { snapshot: { resource: ROOT_STATE_URI, fromSeq: 0, state: client.rootState.value } } });
+					await authenticating;
+					const params = request.params as { token: string; target: unknown };
+					assert.deepStrictEqual({ capable, sealed, sent: { token: params.token, target: params.target } }, {
+						capable: true,
+						sealed: [{
+							token: 'api-key', resource, key: { key_id: 'key', public_key: 'public-key', algorithm: 'x25519-sealedbox', use: 'model-source-token' }, challenge,
+							registration: await getModelSourceRegistrationDigest('source', modelSource),
+						}],
+						sent: { token: 'copilot-sealed.v1.key.ciphertext', target },
+					});
+				} else {
+					await assert.rejects(authenticating, scenario === 'unbound' ? /only bound to the registration/ : /only sealed to an independently trusted host key/);
+					assert.deepStrictEqual({
+						capable, sealed, authenticationSent: transports[0].sentMessages.some(message => hasKey(message, { method: true }) && message.method === 'authenticate'),
+					}, { capable: scenario === 'unbound', sealed: [], authenticationSent: false });
 				}
 			});
 		}
