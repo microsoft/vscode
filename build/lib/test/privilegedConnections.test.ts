@@ -111,6 +111,7 @@ test('only builds of main and release/* branches get the privileged service conn
 		},
 	});
 });
+
 test('the Windows package step gets the job access token only when it signs', async () => {
 	const document = load(await readFile(new URL('../../azure-pipelines/win32/steps/product-build-win32-package.yml', import.meta.url), 'utf8')) as { steps: YamlObject[] };
 	const step = document.steps.find(step => String(step.powershell).includes('win32/package.ts'));
@@ -135,4 +136,3 @@ test('the Windows package step gets the job access token only when it signs', as
 		output: 'imported',
 	});
 });
-
