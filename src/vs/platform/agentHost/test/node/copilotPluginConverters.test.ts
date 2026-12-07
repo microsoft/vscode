@@ -396,7 +396,7 @@ suite('copilotPluginConverters', () => {
 			assert.deepStrictEqual(agent, {
 				name: getSdkCustomAgentName(agentUri),
 				displayName: 'unknown-properties',
-				description: 'Test agent',
+				description: 'unknown-properties: Test agent',
 				tools: null,
 				prompt: 'Body.',
 			});

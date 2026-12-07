@@ -199,22 +199,17 @@ function customAgentDescription(name: string, description?: string): string {
 /** Known CustomAgentConfig properties that can be forwarded from frontmatter. */
 const customAgentConfigFields = new Set([
 	'maxToolTurns',
-	'hooks',
-	'name',
-	'displayName',
-	'description',
-	'tools',
-	'prompt',
 	'mcpServers',
-	'infer',
-	'skills',
-	'model',
 	'modelPolicy',
-	'reasoningEffort',
-	'disableModelInvocation',
 ]);
 
-/** Forwards frontmatter fields that the host does not explicitly normalize. */
+/**
+ * Forwards frontmatter fields that the host does not explicitly normalize, but only
+ * if they are known to CustomAgentConfig. This whitelist prevents invalid properties
+ * (e.g., user-invented `models` with `roleInstructions`) from reaching the runtime,
+ * which would cause deserialization failures. The runtime expects strict types and
+ * does not gracefully skip unknown fields with type mismatches.
+ */
 function getAdditionalCustomAgentConfig(md: MarkdownNode): Record<string, unknown> {
 	if (md.header?.type !== 'map') {
 		return {};
@@ -223,7 +218,7 @@ function getAdditionalCustomAgentConfig(md: MarkdownNode): Record<string, unknow
 	const config: [string, unknown][] = [];
 	for (const property of md.header.properties) {
 		const key = property.key.value.replace(/-([a-z])/g, (_match, character: string) => character.toUpperCase());
-		if (!customAgentConfigFields.has(key)) {
+		if (customAgentConfigFields.has(key)) {
 			config.push([key, yamlNodeToValue(property.value)]);
 		}
 	}
