@@ -90,7 +90,7 @@ import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionSupportsMultiple
 import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../../workbench/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
-import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ICustomViewService, type ICustomViewDescriptor } from '../../../../../workbench/contrib/sessions/browser/customView.js';
@@ -7443,20 +7443,29 @@ suite('Sessions - SessionsList', () => {
 			});
 		}
 
-		for (const { count, index, expected, mode, screenReader } of [
+		for (const { count, index, expected, mode, screenReader, tabs = false } of [
 			{ count: 3, index: 0, expected: 'reply-1', mode: undefined, screenReader: false },
 			{ count: 3, index: 1, expected: 'reply-2', mode: undefined, screenReader: false },
 			{ count: 3, index: 2, expected: 'reply-1', mode: undefined, screenReader: false },
 			{ count: 1, index: 0, expected: undefined, mode: undefined, screenReader: false },
 			{ count: 3, index: 0, expected: 'reply-1', mode: 'auto', screenReader: false },
 			{ count: 3, index: 0, expected: 'reply-1', mode: 'on', screenReader: true },
+			{ count: 3, index: 0, expected: 'reply-1', mode: undefined, screenReader: false, tabs: true },
+			{ count: 1, index: 0, expected: undefined, mode: undefined, screenReader: false, tabs: true },
 		]) {
-			test(`Inbox replies advance from item ${index + 1} of ${count} after acceptance (mode: ${mode}, screen reader: ${screenReader})`, async () => {
+			test(`Inbox replies advance from item ${index + 1} of ${count} after acceptance (mode: ${mode}, screen reader: ${screenReader}, tabs: ${tabs})`, async () => {
 				const built = Array.from({ length: count }, (_, i) => buildTestSession({ id: `reply-${i}`, title: `Reply ${i}`, minutesAgo: i }));
 				const source = built[index];
 				const shown = observableValue<ITestShownChat | undefined>('shown', { session: source.session, chat: source.session.mainChat.get() });
 				const harness = createListHarness(disposables, built.map(item => item.session));
 				await (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, mode);
+				if (tabs) {
+					const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+					await configuration.setUserConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING, true);
+					const contextKeys = disposables.add(new ContextKeyService(configuration));
+					harness.instantiationService.stub(IContextKeyService, contextKeys);
+					ChatContextKeys.enabled.bindTo(contextKeys).set(true);
+				}
 				harness.instantiationService.stub(IAccessibilityService, new class extends TestAccessibilityService {
 					override isScreenReaderOptimized(): boolean { return screenReader; }
 				});
@@ -7489,11 +7498,13 @@ suite('Sessions - SessionsList', () => {
 					sourceSection: getSessionInboxSection(source.session, model.getInboxState(source.session)),
 					emptyInboxFocused: !!list.getItemRow({ section: SessionInboxSection.ReadyForYou })?.classList.contains('focused'),
 					treeFocused: mainWindow.document.activeElement === list.element.querySelector('.monaco-list'),
+					categoryFocused: mainWindow.document.activeElement === list.element.querySelector('.sessions-list-inbox-tabs [aria-checked="true"]'),
 				}, {
 					opened: expected ? [{ id: expected, preserveFocus: false }] : [],
 					sourceSection: SessionInboxSection.Working,
-					emptyInboxFocused: !expected,
-					treeFocused: !expected,
+					emptyInboxFocused: !expected && !tabs,
+					treeFocused: !expected && !tabs,
+					categoryFocused: !expected && tabs,
 				});
 			});
 		}
@@ -14029,6 +14040,98 @@ suite('Sessions - SessionsList', () => {
 				refresh();
 				return { ...harness, container, list, model, notices, commands, refresh, sections, setGrouping: (value: SessionsGrouping) => { grouping = value; refresh(); } };
 			}
+
+			test('Inbox tabs switch categories by keyboard, reveal sessions, and restore groups live', async () => {
+				const ready = createTestSession('Ready').session;
+				const working = createTestSession('Running', { status: SessionStatus.InProgress }).session;
+				const h = renderInbox([ready, working], {}, new Map(), harness => {
+					const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+					void configuration.setUserConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING, true);
+					const contextKeys = disposables.add(new ContextKeyService(configuration));
+					harness.instantiationService.stub(IContextKeyService, contextKeys);
+					ChatContextKeys.enabled.bindTo(contextKeys).set(true);
+				});
+				const configuration = h.instantiationService.get(IConfigurationService) as TestConfigurationService;
+				const tabs = h.container.querySelector<HTMLElement>('.sessions-list-inbox-tabs')!;
+				const buttons = [...tabs.querySelectorAll<HTMLElement>('[role="radio"]')];
+				const rows = () => h.list.getVisibleSessions().map(session => session.sessionId);
+				const snapshot = () => ({
+					rows: rows(),
+					selected: buttons.filter(button => button.getAttribute('aria-checked') === 'true').map(button => button.getAttribute('aria-label')),
+					categories: h.sections().filter(section => section.id.startsWith('inbox:')),
+				});
+				const inbox = snapshot();
+				buttons[0].focus();
+				buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+				const running = snapshot();
+				const keyboardFocus = mainWindow.document.activeElement === buttons[1];
+				h.list.reveal(ready.resource);
+				const revealed = snapshot();
+				buttons[0].focus();
+				await configuration.setUserConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING, false);
+				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+					affectedKeys: new Set([SESSIONS_LIST_INBOX_TABS_SETTING]),
+					affectsConfiguration: key => key === SESSIONS_LIST_INBOX_TABS_SETTING,
+				}));
+				assert.deepStrictEqual({
+					inbox, running, keyboardFocus, revealed, hidden: tabs.hidden,
+					focusRestored: h.container.querySelector('.monaco-list') === mainWindow.document.activeElement,
+					restoredCategories: h.sections().map(section => section.id),
+				}, {
+					inbox: { rows: ['Ready'], selected: ['Inbox'], categories: [] },
+					running: { rows: ['Running'], selected: ['Working'], categories: [] },
+					keyboardFocus: true,
+					revealed: { rows: ['Ready'], selected: ['Inbox'], categories: [] },
+					hidden: true, focusRestored: true,
+					restoredCategories: [SessionInboxSection.ReadyForYou, SessionInboxSection.Working],
+				});
+			});
+
+			test('Inbox tabs use icons only while labels do not fit and preserve keyboard navigation', () => {
+				const h = renderInbox([], {}, new Map(), harness => {
+					const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+					void configuration.setUserConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING, true);
+					const contextKeys = disposables.add(new ContextKeyService(configuration));
+					harness.instantiationService.stub(IContextKeyService, contextKeys);
+					ChatContextKeys.enabled.bindTo(contextKeys).set(true);
+				});
+				h.container.style.setProperty('--vscode-spacing-size60', '6px');
+				const tabs = h.container.querySelector<HTMLElement>('.sessions-list-inbox-tabs')!;
+				const buttons = [...tabs.querySelectorAll<HTMLElement>('[role="radio"]')];
+				const states = [720, 220, 220, 200, 720].map(width => {
+					h.container.style.width = `${width}px`;
+					h.list.layout(600, width);
+					const icons = buttons.map(button => button.querySelector<HTMLElement>('.codicon')!);
+					const labels = buttons.map(button => button.querySelector<HTMLElement>('[data-label]')!);
+					return {
+						width,
+						iconsVisible: icons.every(icon => mainWindow.getComputedStyle(icon).display !== 'none'),
+						labelsVisible: labels.every(label => mainWindow.getComputedStyle(label).visibility === 'visible'),
+						labelsFit: labels.every(label => label.scrollWidth <= label.clientWidth),
+					};
+				});
+				h.container.style.width = '280px';
+				h.list.layout(600, 280);
+				buttons[0].focus();
+				buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+				assert.deepStrictEqual({
+					states,
+					names: buttons.map(button => button.getAttribute('aria-label')),
+					selected: buttons[1].getAttribute('aria-checked'),
+					focused: mainWindow.document.activeElement === buttons[1],
+				}, {
+					states: [
+						{ width: 720, iconsVisible: false, labelsVisible: true, labelsFit: true },
+						{ width: 220, iconsVisible: true, labelsVisible: false, labelsFit: false },
+						{ width: 220, iconsVisible: true, labelsVisible: false, labelsFit: false },
+						{ width: 200, iconsVisible: true, labelsVisible: false, labelsFit: false },
+						{ width: 720, iconsVisible: false, labelsVisible: true, labelsFit: true },
+					],
+					names: ['Inbox', 'Working', 'On hold', 'Acknowledged'],
+					selected: 'true',
+					focused: true,
+				});
+			});
 
 			for (const target of ['header', 'row']) {
 				test(`drops selected sessions onto an Inbox hold ${target} with undo and without changing saved organization`, async () => {
