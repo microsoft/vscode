@@ -106,11 +106,19 @@ body.vscode-reduce-motion #findWidget {
 }
 
 #findCount {
-	flex: none;
 	min-width: 69px;
+	overflow: hidden;
 	padding: 0 4px 0 6px;
 	font-size: var(--vscode-fontSize-label1);
 	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+/* Truncate the count in editors too narrow for it next to the input, so that the buttons stay in the widget */
+@media (max-width: 260px) {
+	#findCount {
+		min-width: 0;
+	}
 }
 
 #findWidget.no-results #findInput {
