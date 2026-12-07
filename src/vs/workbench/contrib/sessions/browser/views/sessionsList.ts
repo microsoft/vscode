@@ -2987,7 +2987,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (parent && isSessionGroupItem(parent)) {
 			return { kind: 'group', groupId: parent.group.id };
 		}
-		return parent && isSessionSection(parent) ? getSectionPlacement(parent.id) : undefined;
+		if (parent && isSessionSection(parent)) {
+			return getSectionPlacement(parent.id);
+		}
+		return !parent && this.hasInboxTabs() ? getSectionPlacement(this.inboxSection.get()) : undefined;
 	}
 
 	private getVisibleChatRows(session: ISession): readonly ISessionChatItem[] {

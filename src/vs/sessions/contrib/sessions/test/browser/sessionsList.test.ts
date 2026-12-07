@@ -12623,6 +12623,34 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('Inbox tabs reveal comparison participants in the comparison category', () => {
+			const ordinary = createTestSession('Ordinary', { status: SessionStatus.InProgress }).session;
+			const { list, container, attempt1, attempt2 } = renderComparison(undefined, 'all', new Set(), false, SessionsGrouping.Inbox, undefined, harness => {
+				harness.managementService.sessions.push(ordinary);
+				harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
+				const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+				void configuration.setUserConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING, true);
+				const contextKeys = disposables.add(new ContextKeyService(configuration));
+				harness.instantiationService.stub(IContextKeyService, contextKeys);
+				ChatContextKeys.enabled.bindTo(contextKeys).set(true);
+			});
+			attempt1.status.set(SessionStatus.NeedsInput, undefined);
+			list.update(true);
+			const selectedTab = () => container.querySelector('.sessions-list-inbox-tabs [aria-checked="true"]')?.getAttribute('aria-label');
+			const ordinaryRevealed = list.reveal(ordinary.resource);
+			const workingTab = selectedTab();
+			const preserved = list.reveal(attempt2.session.resource, true);
+			const tabAfterPreservedReveal = selectedTab();
+			const comparisonRevealed = list.reveal(attempt2.session.resource);
+			assert.deepStrictEqual({
+				ordinaryRevealed, workingTab, preserved, tabAfterPreservedReveal, comparisonRevealed,
+				selectedTab: selectedTab(), selected: list.getSelectedItems(),
+			}, {
+				ordinaryRevealed: true, workingTab: 'Working', preserved: false, tabAfterPreservedReveal: 'Working',
+				comparisonRevealed: true, selectedTab: 'Inbox', selected: [{ session: attempt2.session.resource }],
+			});
+		});
+
 		for (const priorityOrder of [InboxPriorityOrder.HeadStart, InboxPriorityOrder.Strict]) {
 			test(`inbox orders comparison groups and ordinary sessions alike by attention priority and activity (${priorityOrder})`, async () => {
 				const { list, attempt1 } = renderComparison(undefined, 'all', new Set(), false, SessionsGrouping.Inbox, undefined, harness => {
@@ -14063,6 +14091,48 @@ suite('Sessions - SessionsList', () => {
 					revealed: { rows: ['Ready'], selected: ['Inbox'], categories: [] },
 					hidden: true, focusRestored: true,
 					restoredCategories: [SessionInboxSection.ReadyForYou, SessionInboxSection.Working],
+				});
+			});
+
+			test('Inbox tabs accept drops onto populated category rows', async () => {
+				const ready = createTestSession('Ready').session;
+				const pinned = createTestSession('Pinned').session;
+				const archived = createTestSession('Archived', { isArchived: true });
+				const held = createTestSession('Held').session;
+				const h = renderInbox([ready, pinned, archived.session, held], {}, new Map(), harness => {
+					const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+					void configuration.setUserConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING, true);
+					const contextKeys = disposables.add(new ContextKeyService(configuration));
+					harness.instantiationService.stub(IContextKeyService, contextKeys);
+					ChatContextKeys.enabled.bindTo(contextKeys).set(true);
+				});
+				h.model.pinSession(pinned);
+				h.model.setInboxState([held], 'hold');
+				sinon.stub(h.managementService, 'unarchiveSession').callsFake(async session => {
+					assert.strictEqual(session, archived.session);
+					archived.isArchived.set(false, undefined);
+				});
+				h.refresh();
+				drag(sessionRow(h.container, 'Pinned'), sessionRow(h.container, 'Ready'), h.container);
+				await timeout(0);
+				h.refresh();
+				const unpinned = !h.model.isSessionPinned(pinned);
+				drag(sessionRow(h.container, 'Archived'), sessionRow(h.container, 'Ready'), h.container);
+				await timeout(0);
+				h.refresh();
+				const restored = !archived.isArchived.get();
+				h.model.pinSession(pinned);
+				h.refresh();
+				const buttons = [...h.container.querySelectorAll<HTMLElement>('.sessions-list-inbox-tabs [role="radio"]')];
+				buttons[2].click();
+				drag(sessionRow(h.container, 'Pinned'), sessionRow(h.container, 'Held'), h.container);
+				await timeout(0);
+				assert.deepStrictEqual({
+					unpinned, restored, held: h.model.getInboxState(pinned)?.kind,
+					commands: h.commands.getCalls().map(call => call.args[0]),
+				}, {
+					unpinned: true, restored: true, held: 'hold',
+					commands: ['sessionsViewPane.inboxResume', 'sessionsViewPane.inboxResume', 'sessionsViewPane.inboxHold'],
 				});
 			});
 
