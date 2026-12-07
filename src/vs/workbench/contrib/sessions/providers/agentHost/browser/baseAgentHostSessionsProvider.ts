@@ -3067,9 +3067,9 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		return didChange;
 	}
 
-	refreshWorkspace(): boolean {
+	refreshWorkspace(tx?: ITransaction): boolean {
 		let didChange = false;
-		transaction(tx => {
+		subtransaction(tx, tx => {
 			didChange = this._setWorkspace(this._computeWorkspace(), tx);
 		});
 		return didChange;
@@ -4992,15 +4992,18 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 
 	protected _refreshSessionWorkspaces(): void {
 		const changed: ISession[] = [];
-		for (const session of this._sessionCache.values()) {
-			try {
-				if (session.refreshWorkspace()) {
-					changed.push(session);
+		// One transaction, so that observers of every session, such as the sessions list, update once rather than once per session
+		transaction(tx => {
+			for (const session of this._sessionCache.values()) {
+				try {
+					if (session.refreshWorkspace(tx)) {
+						changed.push(session);
+					}
+				} catch (error) {
+					this._logService.error(`[${this.id}] Failed to refresh workspace for session '${session.sessionId}'.`, error);
 				}
-			} catch (error) {
-				this._logService.error(`[${this.id}] Failed to refresh workspace for session '${session.sessionId}'.`, error);
 			}
-		}
+		});
 		if (changed.length > 0) {
 			this._onDidChangeSessions.fire({ added: [], removed: [], changed });
 		}
