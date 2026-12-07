@@ -302,6 +302,50 @@ suite('FileIconThemeData', () => {
 	test('modern TypeScript and JavaScript tiles match their monochrome cutouts', async () => {
 		const directory = URI.joinPath(FileAccess.asFileUri(''), '../extensions/theme-modern-icons/fileicons');
 		const paths = ['images-color/javascript.svg', 'images/javascript.svg', 'images-color/typescript.svg', 'images/typescript.svg'];
+		// Color fills and masks can rasterize their edges differently.
+		const documents = await Promise.all(paths.map(async path => {
+			const svg = await __readFileInTests(URI.joinPath(directory, path).fsPath);
+			return new DOMParser().parseFromString(svg, 'image/svg+xml');
+		}));
+		const letterAttributes = (path: Element) => Array.from(path.attributes)
+			.filter(attribute => attribute.name !== 'fill')
+			.map(({ name, value }) => [name, value])
+			.sort(([first], [second]) => first.localeCompare(second));
+		for (const [index, fill] of [[0, 'black'], [2, '#FEFEFE']] as const) {
+			const color = documents[index];
+			const monochrome = documents[index + 1];
+			const colorLetters = [...color.querySelectorAll('path')].filter(path => path.getAttribute('fill') === fill);
+			const mask = monochrome.querySelector('mask');
+			const cutouts = [...(mask?.querySelectorAll('path') ?? [])];
+			const maskId = mask?.getAttribute('id');
+			assert.deepStrictEqual({
+				viewBox: monochrome.documentElement.getAttribute('viewBox'),
+				colorLetterCount: colorLetters.length,
+				hasGlyphData: colorLetters.every(path => !!path.getAttribute('d')),
+				cutouts: cutouts.map(path => ({ attributes: letterAttributes(path), fill: path.getAttribute('fill') })),
+				maskBounds: ['x', 'y', 'width', 'height'].map(attribute => mask?.getAttribute(attribute)),
+				maskUnits: mask?.getAttribute('maskUnits'),
+				maskContentUnits: mask?.getAttribute('maskContentUnits') ?? 'userSpaceOnUse',
+				maskType: mask?.style.getPropertyValue('mask-type'),
+				maskBackground: mask?.querySelector('rect')?.getAttribute('fill'),
+				hasMaskId: !!maskId,
+				maskReference: monochrome.querySelector('[mask]')?.getAttribute('mask'),
+				transforms: [color.querySelectorAll('[transform]').length, monochrome.querySelectorAll('[transform]').length],
+			}, {
+				viewBox: color.documentElement.getAttribute('viewBox'),
+				colorLetterCount: 2,
+				hasGlyphData: true,
+				cutouts: colorLetters.map(path => ({ attributes: letterAttributes(path), fill: 'black' })),
+				maskBounds: ['0', '0', '16', '16'],
+				maskUnits: 'userSpaceOnUse',
+				maskContentUnits: 'userSpaceOnUse',
+				maskType: 'luminance',
+				maskBackground: 'white',
+				hasMaskId: true,
+				maskReference: `url(#${maskId})`,
+				transforms: [0, 0],
+			}, paths[index]);
+		}
 		const failures: string[] = [];
 		for (const size of [16, 32, 160]) {
 			const icons = await Promise.all(paths.map(path => rasterizeIcon(directory, path, size)));
@@ -321,24 +365,20 @@ suite('FileIconThemeData', () => {
 				if (tileDifferences > Math.max(1, Math.ceil(size / 32))) {
 					failures.push(`${paths[index + 1]} at ${size}px: ${tileDifferences} tile pixels differ`);
 				}
-			}
-			for (const index of [0, 2]) {
-				let letterDifferences = 0;
-				for (let y = size * 7 / 16; y < size * 15 / 16; y++) {
-					for (let x = size * 3 / 16; x < size * 15 / 16; x++) {
-						const offset = (y * size + x) * 4;
-						const alpha = icons[index + 1][offset + 3];
-						if (alpha > 15 && alpha < 240) {
-							continue;
-						}
-						const colorLetter = index === 0 ? icons[index][offset] < 128 : icons[index][offset] > 150;
-						if (colorLetter !== (alpha <= 15)) {
-							letterDifferences++;
+				for (const [letter, left] of [3, 9].entries()) {
+					let colorPixels = 0;
+					let cutoutPixels = 0;
+					for (let y = size * 7 / 16; y < size * 15 / 16; y++) {
+						for (let x = size * left / 16; x < size * (left + 6) / 16; x++) {
+							const offset = (y * size + x) * 4;
+							colorPixels += (index === 0 ? icons[index][offset] < 128 : icons[index][offset] > 150) ? 1 : 0;
+							cutoutPixels += icons[index + 1][offset + 3] < 128 ? 1 : 0;
 						}
 					}
-				}
-				if (letterDifferences) {
-					failures.push(`${paths[index]} at ${size}px: ${letterDifferences} letter pixels differ`);
+					const minimumPixels = Math.ceil(4 * (size / 16) ** 2);
+					if (colorPixels < minimumPixels || cutoutPixels < minimumPixels) {
+						failures.push(`${paths[index]} at ${size}px: letter ${letter + 1} has ${colorPixels} color and ${cutoutPixels} cutout pixels`);
+					}
 				}
 			}
 		}
