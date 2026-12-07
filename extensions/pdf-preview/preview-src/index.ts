@@ -108,7 +108,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 	} catch {
 		// Unless a newer document replaced this one
 		if (!task.destroyed) {
-			vscode.postMessage({ type: 'error' });
+			vscode.postMessage({ type: 'error', load: id });
 		}
 	}
 }
@@ -152,7 +152,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			const id = ++latestLoad;
 			// A document that waits for its password would hold up the next one
 			void loadingTask?.destroy();
-			loads = loads.then(() => load(data.data, id)).catch(() => vscode.postMessage({ type: 'error' }));
+			loads = loads.then(() => load(data.data, id)).catch(() => vscode.postMessage({ type: 'error', load: id }));
 			break;
 		}
 		case 'message':
@@ -183,7 +183,10 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			findWidget.show();
 			break;
 		case 'findAgain':
-			findWidget.findAgain(data.previous);
+			// Without a search, Find opens, so let the extension focus the editor group first
+			if (!findWidget.findAgain(data.previous)) {
+				vscode.postMessage({ type: 'find' });
+			}
 			break;
 	}
 });

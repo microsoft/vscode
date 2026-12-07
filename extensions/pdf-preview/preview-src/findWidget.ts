@@ -38,10 +38,22 @@ export class FindWidget {
 		onDidChangeQuery: (query: string) => void,
 	) {
 		this._input.value = query;
-		this._input.addEventListener('input', () => {
-			onDidChangeQuery(this._input.value);
-			this._find('', false);
+		const update = () => {
+			// Some browsers also send an input event after the composition ends
+			if (this._input.value !== query) {
+				query = this._input.value;
+				onDidChangeQuery(query);
+				this._showCount({ current: 0, total: 0 });
+				this._find('', false);
+			}
+		};
+		// Search only the text that an input method editor commits
+		this._input.addEventListener('input', event => {
+			if (!(event as InputEvent).isComposing) {
+				update();
+			}
 		});
+		this._input.addEventListener('compositionend', update);
 		this._element.addEventListener('keydown', event => {
 			const ctrl = event.ctrlKey || event.metaKey;
 			// An input method editor composes text with keys such as Enter and Escape
@@ -74,14 +86,18 @@ export class FindWidget {
 		// The count grows while pdf.js searches the pages
 		_eventBus.on('updatefindmatchescount', ({ matchesCount }: { matchesCount: MatchesCount }) => this._showCount(matchesCount));
 		_eventBus.on('updatefindcontrolstate', ({ state, matchesCount }: { state: number; matchesCount: MatchesCount }) => {
-			this._showCount(matchesCount, state === notFound);
-			if (this._announceResult && state !== pending) {
-				this._announceResult = false;
-				// pdf.js counts the matches of the page that it moved to right after this event
-				queueMicrotask(() => {
-					this._status.textContent = this._count.textContent;
-				});
+			// A pending search still has the count of the last one
+			if (state === pending) {
+				return;
 			}
+			this._showCount(matchesCount, state === notFound);
+			// pdf.js counts the matches of the page that it moved to right after this event
+			queueMicrotask(() => {
+				if (this._announceResult && this._count.textContent && document.hasFocus()) {
+					this._announceResult = false;
+					this._status.textContent = this._count.textContent;
+				}
+			});
 		});
 	}
 
@@ -136,16 +152,15 @@ export class FindWidget {
 	}
 
 	/**
-	 * Moves to the next or the previous match of the last search, or shows the widget when there is
-	 * no search.
+	 * Moves to the next or the previous match of the last search. Returns false when there is no
+	 * search, so that Find has to open instead.
 	 */
-	public findAgain(previous: boolean): void {
-		if (!this._enabled) {
-			return;
-		}
+	public findAgain(previous: boolean): boolean {
 		if (!this._input.value) {
-			this.show();
-			return;
+			return false;
+		}
+		if (!this._enabled) {
+			return true;
 		}
 		if (this._element.inert) {
 			// Announce the match that it moves to, even when it reads like the last one
@@ -153,6 +168,7 @@ export class FindWidget {
 			this._status.textContent = '';
 		}
 		this._find('again', previous);
+		return true;
 	}
 
 	private _find(type: '' | 'again', findPrevious: boolean): void {
@@ -165,7 +181,8 @@ export class FindWidget {
 			? this._element.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
 			: noResults ? this._element.dataset.noResults! : '';
 		this._element.classList.toggle('no-results', noResults);
-		if (!this._element.inert) {
+		// Only the focused preview announces its count, e.g. not the other side of a split
+		if (!this._element.inert && document.hasFocus()) {
 			this._status.textContent = this._count.textContent;
 		}
 	}

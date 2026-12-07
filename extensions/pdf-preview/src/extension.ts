@@ -16,7 +16,8 @@ type WebviewMessage =
 	| { readonly type: 'loaded'; readonly pageCount: number; readonly pageLabels: readonly string[] | null; readonly outline: readonly PdfSection[] }
 	| { readonly type: 'view'; readonly page: number; readonly scale: number }
 	| { readonly type: 'password'; readonly incorrect: boolean; readonly load: number }
-	| { readonly type: 'error' };
+	| { readonly type: 'find' }
+	| { readonly type: 'error'; readonly load: number };
 
 type ExtensionMessage =
 	| { readonly type: 'load'; readonly data: Uint8Array }
@@ -61,9 +62,9 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.selectZoom': preview => this._selectZoom(preview),
 			'pdfPreview.goToPage': preview => this._goToPage(preview),
 			'pdfPreview.goToSection': preview => this._goToSection(preview),
-			'pdfPreview.find': preview => preview.find({ type: 'find' }),
-			'pdfPreview.findNext': preview => preview.find({ type: 'findAgain', previous: false }),
-			'pdfPreview.findPrevious': preview => preview.find({ type: 'findAgain', previous: true }),
+			'pdfPreview.find': preview => preview.find(),
+			'pdfPreview.findNext': preview => preview.post({ type: 'findAgain', previous: false }),
+			'pdfPreview.findPrevious': preview => preview.post({ type: 'findAgain', previous: true }),
 		};
 		subscriptions.push(
 			this._pageEntry,
@@ -178,12 +179,12 @@ class PdfPreview {
 	}
 
 	/**
-	 * Sends a find message once the webview has the focus, e.g. when Find runs from the Command Palette.
+	 * Opens Find once the webview has the focus, e.g. when Find runs from the Command Palette.
 	 */
-	public async find(message: ExtensionMessage): Promise<void> {
+	public async find(): Promise<void> {
 		// Revealing the panel would open it again, e.g. in a modal editor, so focus the group that shows it
 		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
-		this.post(message);
+		this.post({ type: 'find' });
 	}
 
 	/**
@@ -231,9 +232,11 @@ class PdfPreview {
 					? { type: 'message', text: vscode.l10n.t("The PDF is protected with a password."), load: message.load }
 					: { type: 'password', password, load: message.load });
 			}
+			case 'find':
+				return this.find();
 			case 'error':
 				this._clear();
-				this.post({ type: 'message', text: vscode.l10n.t("The file is not a valid PDF document.") });
+				this.post({ type: 'message', text: vscode.l10n.t("The file is not a valid PDF document."), load: message.load });
 				break;
 		}
 		this._onDidChange();
