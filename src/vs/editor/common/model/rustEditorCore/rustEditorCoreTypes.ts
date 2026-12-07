@@ -505,11 +505,15 @@ export interface RustViewModelLines<T extends RustInjectedText> {
 	/** Per position: `[outputLineIndex, column]` within its model line's view lines, then its view `[lineNumber, column]`. */
 	getViewPositionsOfModelPositions(modelLineNumbers: ArrayLike<number>, modelColumns: ArrayLike<number>): Float64Array;
 	getViewLineContent(viewLineNumber: number): string;
+	/** `strings.getCharContainingOffset` on a view line at `column`: the start column and text of that character; absent from older builds. */
+	getViewLineCharContainingColumn?(viewLineNumber: number, column: number): [startColumn: number, text: string];
 	getViewLineLength(viewLineNumber: number): number;
 	getViewLineMinColumn(viewLineNumber: number): number;
 	getViewLineMaxColumn(viewLineNumber: number): number;
 	getViewLineContinuesWithWrappedLine(viewLineNumber: number): boolean;
 	getViewLinesData(viewStartLineNumber: number, viewEndLineNumber: number, needed: readonly boolean[], tokens: RustViewLinesTokens<T>): (RustViewLineData<T> | null)[];
+	/** The metadata of the token at `column` of a view line, as its `getViewLinesData` tokens find it; absent from older builds. */
+	getViewLineTokenMetadataAt?(viewLineNumber: number, column: number, tokens: RustViewLinesTokens<T>): number;
 	convertViewPositionToModelPosition(viewLineNumber: number, viewColumn: number): void;
 	convertViewRangeToModelRange(viewRange: RustTextRange): void;
 	validateViewPosition(viewLineNumber: number, viewColumn: number, expectedModelPosition: { readonly lineNumber: number; readonly column: number }): void;

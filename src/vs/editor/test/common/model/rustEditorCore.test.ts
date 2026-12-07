@@ -48,6 +48,7 @@ import { IViewWhitespaceViewportData, ViewLineData } from '../../../common/viewM
 import { InlineDecoration } from '../../../common/viewModel/inlineDecorations.js';
 import { MonospaceLineBreaksComputerFactory } from '../../../common/viewModel/monospaceLineBreaksComputer.js';
 import { ViewModel } from '../../../common/viewModel/viewModelImpl.js';
+import { IViewModelLines } from '../../../common/viewModel/viewModelLines.js';
 import { TestLanguageConfigurationService } from '../modes/testLanguageConfigurationService.js';
 import { createModelServices, createTextModel, instantiateTextModel } from '../testTextModel.js';
 
@@ -228,21 +229,22 @@ function createViewModel(model: TextModel, configuration: IEditorConfiguration, 
 }
 
 /** `core` counting the view model lines it creates. */
-function countingViewModelLines(core: IEditorCore): { core: IEditorCore; readonly created: number } {
-	const result = {
+function countingViewModelLines(core: IEditorCore): { core: IEditorCore; readonly created: number; readonly lines: IViewModelLines | undefined } {
+	const result: { core: IEditorCore; created: number; lines: IViewModelLines | undefined } = {
 		created: 0,
+		lines: undefined,
 		core: {
 			...core,
 			createViewModelLines: (...args: Parameters<NonNullable<IEditorCore['createViewModelLines']>>) => {
 				result.created++;
-				return core.createViewModelLines!(...args);
+				return result.lines = core.createViewModelLines!(...args);
 			},
 		},
 	};
 	return result;
 }
 
-const VIEW_TEXTS = ['', ' ', '\t', 'ab', 'word ', '{', '}', '(x)', '😀', '\uD83D', '中文字', ' a long line of words that wraps ', '\n', '\n\t', '\r\n  '];
+const VIEW_TEXTS = ['', ' ', '\t', 'ab', 'word ', '{', '}', '(x)', '😀', '\uD83D', 'e\u0301', '中文字', ' a long line of words that wraps ', '\n', '\n\t', '\r\n  '];
 
 function randomViewText(random: Random): string {
 	return Array.from({ length: 2 + random.int(12) }, () => random.pick(VIEW_TEXTS)).join('');
@@ -460,6 +462,11 @@ function observeViewLines(viewModel: ViewModel, random: Random) {
 		activeIndentGuide: viewModel.getActiveIndentGuide(1 + random.int(lineCount), 1, lineCount),
 		bracketGuides: JSON.stringify(viewModel.getBracketGuidesInRangeByLine(1, lineCount, randomViewPosition(), bracketGuideOptions)),
 		decorations: viewModel.getDecorationsInViewport(new Range(1, 1, lineCount, viewModel.getLineMaxColumn(lineCount))).map(d => `${d.range}${d.options.description}`).sort(),
+		// What a rendered cursor reads at a column of each line.
+		cursorCharacters: Array.from({ length: lineCount }, (_, i) => {
+			const column = 1 + random.int(viewModel.getLineMaxColumn(i + 1));
+			return `${column} ${viewModel.getLineCharContainingColumn(i + 1, column).join(':')} ${viewModel.getLineTokenMetadataAt(i + 1, column)}`;
+		}),
 	};
 }
 
@@ -647,6 +654,8 @@ suite('Rust editor core', () => {
 					seen.injectedTexts += actual.lines.filter(line => line?.inlineDecorations.length).length;
 					seen.hiddenAreas += actual.hiddenAreas.length;
 				}
+				const rustLines = rust.lines!;
+				assert.ok(rustLines.getViewLineCharContainingColumn?.(1, 1) && rustLines.getViewLineTokenMetadataAt?.(1, 1) !== undefined, 'the Rust view lines answer what a rendered cursor reads');
 			} finally {
 				viewStore.dispose();
 				modelStore.dispose();

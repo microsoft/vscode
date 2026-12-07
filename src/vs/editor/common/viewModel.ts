@@ -76,6 +76,13 @@ export interface IViewModel extends ICursorSimpleModel, ISimpleModel {
 	getLineCount(): number;
 	getLineContent(lineNumber: number): string;
 	getLineLength(lineNumber: number): number;
+	/**
+	 * The character (grapheme cluster) of a line that contains `column`, as `strings.getCharContainingOffset`
+	 * finds it: its start column and its text, empty at the end of the line.
+	 */
+	getLineCharContainingColumn(lineNumber: number, column: number): [startColumn: number, text: string];
+	/** The metadata of the token at `column` of a line, as `getViewLineData(lineNumber).tokens` finds it. */
+	getLineTokenMetadataAt(lineNumber: number, column: number): number;
 	getActiveIndentGuide(lineNumber: number, minLineNumber: number, maxLineNumber: number): IActiveIndentGuideInfo;
 	getLinesIndentGuides(startLineNumber: number, endLineNumber: number): number[];
 	getBracketGuidesInRangeByLine(startLineNumber: number, endLineNumber: number, activePosition: IPosition | null, options: BracketGuideOptions): IndentGuide[][];

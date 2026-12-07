@@ -378,6 +378,11 @@ export class RustViewModelLines implements IViewModelLines {
 		return this._lines.getViewLineContent(viewLineNumber);
 	}
 
+	public getViewLineCharContainingColumn(viewLineNumber: number, column: number): [startColumn: number, text: string] | undefined {
+		// The cursor asks at valid columns; `getCharContainingOffset` at negative offsets is left to the TS.
+		return column >= 1 ? this._lines.getViewLineCharContainingColumn?.(viewLineNumber, column) : undefined;
+	}
+
 	public getViewLineLength(viewLineNumber: number): number {
 		return this._lines.getViewLineLength(viewLineNumber);
 	}
@@ -396,6 +401,10 @@ export class RustViewModelLines implements IViewModelLines {
 
 	public getViewLineData(viewLineNumber: number): ViewLineData {
 		return this.getViewLinesData(viewLineNumber, viewLineNumber, [true])[0]!;
+	}
+
+	public getViewLineTokenMetadataAt(viewLineNumber: number, column: number): number | undefined {
+		return column >= 1 ? this._lines.getViewLineTokenMetadataAt?.(viewLineNumber, column, this._tokens) : undefined;
 	}
 
 	public getViewLinesData(viewStartLineNumber: number, viewEndLineNumber: number, needed: boolean[]): Array<ViewLineData | null> {

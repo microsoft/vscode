@@ -47,6 +47,17 @@ export interface IViewModelLines extends IDisposable {
 	getViewLineContinuesWithWrappedLine(viewLineNumber: number): boolean;
 	getViewLineData(viewLineNumber: number): ViewLineData;
 	getViewLinesData(viewStartLineNumber: number, viewEndLineNumber: number, needed: boolean[]): Array<ViewLineData | null>;
+	/**
+	 * `strings.getCharContainingOffset` on a view line at `column`: the start column and text of the character
+	 * (grapheme cluster) there, empty at the end of the line, when these lines find it without handing out the
+	 * whole line. `undefined` otherwise.
+	 */
+	getViewLineCharContainingColumn?(viewLineNumber: number, column: number): [startColumn: number, text: string] | undefined;
+	/**
+	 * The metadata of the token at `column` of a view line, as `getViewLineData(viewLineNumber).tokens` finds it,
+	 * when these lines find it without building the line's data. `undefined` otherwise.
+	 */
+	getViewLineTokenMetadataAt?(viewLineNumber: number, column: number): number | undefined;
 	/** The Rust editor core's lines, when these are they (see `IViewModel.getRustViewLines`). */
 	getRustSource?(): RustViewLinesSource;
 	/** The editor core's cursor operations over these lines, for the view model `host`, when the core keeps them. */

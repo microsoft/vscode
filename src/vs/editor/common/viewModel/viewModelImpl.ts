@@ -887,6 +887,25 @@ export class ViewModel extends Disposable implements IViewModel {
 		return this._lines.getViewLineContent(lineNumber);
 	}
 
+	public getLineCharContainingColumn(lineNumber: number, column: number): [startColumn: number, text: string] {
+		const fromLines = this._lines.getViewLineCharContainingColumn?.(lineNumber, column);
+		if (fromLines) {
+			return fromLines;
+		}
+		const lineContent = this._lines.getViewLineContent(lineNumber);
+		const [startOffset, endOffset] = strings.getCharContainingOffset(lineContent, column - 1);
+		return [startOffset + 1, lineContent.substring(startOffset, endOffset)];
+	}
+
+	public getLineTokenMetadataAt(lineNumber: number, column: number): number {
+		const fromLines = this._lines.getViewLineTokenMetadataAt?.(lineNumber, column);
+		if (fromLines !== undefined) {
+			return fromLines;
+		}
+		const tokens = this._lines.getViewLineData(lineNumber).tokens;
+		return tokens.getMetadata(tokens.findTokenIndexAtOffset(column - 1));
+	}
+
 	public getLineLength(lineNumber: number): number {
 		return this._lines.getViewLineLength(lineNumber);
 	}
