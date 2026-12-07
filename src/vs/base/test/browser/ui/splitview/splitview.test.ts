@@ -84,8 +84,19 @@ class PathIndependentTestView extends TestView {
 	readonly pathIndependentLayout = true;
 }
 
+class SnapTestView extends TestView {
+	readonly snap = true;
+}
+
 function getSashes(splitview: SplitView): Sash[] {
 	return splitview.sashItems.map((i: any) => i.sash) as Sash[];
+}
+
+function dragSash(sash: Element, delta: number): void {
+	const targetWindow = getWindow(sash);
+	sash.dispatchEvent(new targetWindow.MouseEvent('mousedown', { bubbles: true, clientX: 300, clientY: 300 }));
+	targetWindow.dispatchEvent(new targetWindow.MouseEvent('mousemove', { clientX: 300 + delta, clientY: 300 + delta }));
+	targetWindow.dispatchEvent(new targetWindow.MouseEvent('mouseup', { clientX: 300 + delta, clientY: 300 + delta }));
 }
 
 suite('Splitview', () => {
@@ -830,6 +841,59 @@ suite('Splitview', () => {
 			pointerEvents: [...container.querySelectorAll<HTMLElement>('.split-view-view')].map(e => e.style.pointerEvents),
 			sizes: [view3.size, view1.size, view2.size]
 		}, { pointerEvents: ['', '', ''], sizes: [100, 150, 50] });
+	});
+
+	test('dragging a sash does not show a hidden snap view that a resizable view past it takes the drag from (#190972)', () => {
+
+		// Mirrors the workbench with the panel on the right of the editor and hidden, beside the secondary side bar
+		const editor = store.add(new TestView(50, Number.POSITIVE_INFINITY));
+		const panel = store.add(new SnapTestView(100, Number.POSITIVE_INFINITY));
+		const auxiliaryBar = store.add(new SnapTestView(100, Number.POSITIVE_INFINITY));
+		const splitview = store.add(new SplitView(container, { proportionalLayout: false }));
+		splitview.layout(600);
+
+		splitview.addView(editor, 400);
+		splitview.addView(panel, Sizing.Invisible(150));
+		splitview.addView(auxiliaryBar, 200);
+
+		const read = () => ({ panelVisible: splitview.isViewVisible(1), sizes: [0, 1, 2].map(i => splitview.getViewSize(i)) });
+		assert.deepStrictEqual(read(), { panelVisible: false, sizes: [400, 0, 200] });
+
+		const resets: number[] = [];
+		store.add(splitview.onDidSashReset(index => resets.push(index)));
+		const sash = container.querySelectorAll('.monaco-split-view2 > .sash-container > .monaco-sash')[1];
+
+		dragSash(sash, -50);
+		assert.deepStrictEqual(read(), { panelVisible: false, sizes: [350, 0, 250] });
+
+		dragSash(sash, 50);
+		assert.deepStrictEqual(read(), { panelVisible: false, sizes: [400, 0, 200] });
+
+		sash.dispatchEvent(new (getWindow(sash).MouseEvent)('dblclick', { bubbles: true }));
+		assert.deepStrictEqual(resets, [1]);
+	});
+
+	test('dragging a sash shows the hidden snap view at the end of the split view once dragged past half its minimum size', () => {
+
+		// Mirrors the workbench with the panel on the right of the editor, and both it and the secondary side bar hidden
+		const editor = store.add(new TestView(50, Number.POSITIVE_INFINITY));
+		const panel = store.add(new SnapTestView(100, Number.POSITIVE_INFINITY));
+		const auxiliaryBar = store.add(new SnapTestView(100, Number.POSITIVE_INFINITY));
+		const splitview = store.add(new SplitView(container, { proportionalLayout: false }));
+		splitview.layout(600);
+
+		splitview.addView(editor, 600);
+		splitview.addView(panel, Sizing.Invisible(150));
+		splitview.addView(auxiliaryBar, Sizing.Invisible(200));
+
+		const read = () => ({ panelVisible: splitview.isViewVisible(1), auxiliaryBarVisible: splitview.isViewVisible(2) });
+		const sash = container.querySelectorAll('.monaco-split-view2 > .sash-container > .monaco-sash')[1];
+
+		dragSash(sash, -30);
+		assert.deepStrictEqual(read(), { panelVisible: false, auxiliaryBarVisible: false });
+
+		dragSash(sash, -80);
+		assert.deepStrictEqual(read(), { panelVisible: false, auxiliaryBarVisible: true });
 	});
 
 	test('context propagates to views', () => {
