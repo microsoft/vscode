@@ -5,7 +5,8 @@
 
 import assert from 'assert';
 import type * as vscode from 'vscode';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -40,7 +41,7 @@ suite('ExtHostCustomEditorOutline', () => {
 			symbols: [introduction, methods] as vscode.CustomEditorOutlineSymbol[],
 			activeSymbol: background as vscode.CustomEditorOutlineSymbol | undefined,
 			onDidChange: outlineChanged.event,
-			revealSymbol: (symbol: vscode.CustomEditorOutlineSymbol, options: vscode.CustomEditorOutlineRevealOptions) => { revealed.push({ name: symbol.name, preserveFocus: options.preserveFocus }); },
+			revealSymbol: (symbol: vscode.CustomEditorOutlineSymbol, options: vscode.CustomEditorOutlineRevealOptions, _token: vscode.CancellationToken): Thenable<void> | void => { revealed.push({ name: symbol.name, preserveFocus: options.preserveFocus }); },
 			dispose: () => { disposeCount++; },
 		};
 		type Panel = ReturnType<ExtHostWebviewPanels['createNewWebviewPanel']>;
@@ -110,6 +111,35 @@ suite('ExtHostCustomEditorOutline', () => {
 		}, {
 			changes: [{ version: 1, activeSymbol: 0, names: undefined }, { version: 2, activeSymbol: 0, names: ['Methods'] }],
 			revealed: [{ name: 'Background', preserveFocus: false }, { name: 'Methods', preserveFocus: false }],
+		});
+		await fixture.editors.$disposeCustomEditorOutline('panel');
+		await fixture.editors.$disposeCustomDocument(resource, viewType);
+	});
+
+	test('a reveal ends when it is cancelled, also when the extension does not stop', async () => {
+		const fixture = setup();
+		await fixture.open();
+		const revealing = new DeferredPromise<void>();
+		const tokens: vscode.CancellationToken[] = [];
+		fixture.controller.revealSymbol = (_symbol, _options, token) => {
+			tokens.push(token);
+			return revealing.p;
+		};
+		const cts = new CancellationTokenSource();
+		let settled = false;
+		const reveal = fixture.editors.$revealCustomEditorOutlineSymbol('panel', 1, 0, false, cts.token).then(() => { settled = true; });
+		await timeout(0);
+		const settledBeforeCancellation = settled;
+		cts.cancel();
+		await timeout(0);
+		const settledOnCancellation = settled;
+		revealing.complete();
+		await reveal;
+		cts.dispose();
+		assert.deepStrictEqual({ settledBeforeCancellation, settledOnCancellation, cancelled: tokens.map(token => token.isCancellationRequested) }, {
+			settledBeforeCancellation: false,
+			settledOnCancellation: true,
+			cancelled: [true],
 		});
 		await fixture.editors.$disposeCustomEditorOutline('panel');
 		await fixture.editors.$disposeCustomDocument(resource, viewType);

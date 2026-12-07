@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../base/common/buffer.js';
+import { raceCancellation } from '../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError, onUnexpectedError } from '../../../base/common/errors.js';
 import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
@@ -549,7 +550,8 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		// The ids of an older version can belong to other symbols
 		const symbol = entry?.version === version ? entry.symbols.get(symbolId) : undefined;
 		if (entry?.controller && symbol && !token.isCancellationRequested) {
-			await entry.controller.revealSymbol(symbol, { preserveFocus }, token);
+			// The request ends when it is cancelled, also if the extension doesn't stop
+			await raceCancellation(Promise.resolve(entry.controller.revealSymbol(symbol, { preserveFocus }, token)), token);
 		}
 	}
 

@@ -242,7 +242,7 @@ suite('CustomEditorOutlineCreator', () => {
 		const model = await creator.createOutline(panes.pane, OutlineTarget.OutlinePane, CancellationToken.None);
 		const sideModel = await creator.createOutline(panes.sidePane, OutlineTarget.OutlinePane, CancellationToken.None);
 		assert.ok(model instanceof CustomEditorOutlineModel && sideModel instanceof CustomEditorOutlineModel);
-		return { model, outline, sideModel, sideOutline, sidePane, pinned, dispose: () => { model.dispose(); sideModel.dispose(); } };
+		return { model, outline, sideModel, sideOutline, pane: panes.pane, sidePane, pinned, dispose: () => { model.dispose(); sideModel.dispose(); } };
 	}
 
 	test('reveals in the editor to the side only the symbol that the user chose there last, to the side or in place', async () => {
@@ -267,15 +267,22 @@ suite('CustomEditorOutlineCreator', () => {
 		dispose();
 	});
 
-	test('reveals a symbol in place, and pins the editor, only when opening to the side shows the editor itself', async () => {
+	test('reveals in place, and pins the editor, only when opening to the side shows the editor itself and no newer symbol was chosen there', async () => {
 		let open = async (_panes: ITestPanes): Promise<ITextDiffEditorPane | undefined> => undefined;
-		const { model, outline, sideOutline, pinned, dispose } = await createOutlines(panes => open(panes));
+		const { model, outline, sideOutline, pane, pinned, dispose } = await createOutlines(panes => open(panes));
 		// Another editor opens in the group meanwhile, which opens none to the side
 		await model.reveal(model.entries[0], { pinned: true }, true, false);
-		open = async ({ pane }) => pane;
+		open = async panes => panes.pane;
 		await model.reveal(model.entries[1], { pinned: true }, true, false);
+		// Opening to the side shows the editor itself only once the user chose another symbol there
+		const opening = new DeferredPromise<ITextDiffEditorPane | undefined>();
+		open = () => opening.p;
+		const revealing = model.reveal(model.entries[1].children[0], { pinned: true }, true, false);
+		await model.reveal(model.entries[0], {}, false, false);
+		opening.complete(pane);
+		await revealing;
 		assert.deepStrictEqual({ revealed: outline.revealed, revealedAside: sideOutline.revealed, pinned: pinned.length }, {
-			revealed: [{ name: 'Methods', preserveFocus: false }],
+			revealed: [{ name: 'Methods', preserveFocus: false }, { name: 'Introduction', preserveFocus: false }],
 			revealedAside: [],
 			pinned: 1,
 		});

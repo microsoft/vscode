@@ -383,14 +383,17 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 		}
 		// The editor in the group, which is a comparison when the custom editor is a side of one
 		const { group, input: editor } = pane;
-		const willRevealInPlace = (options: IEditorOptions) => {
-			// The symbol that the user chose in the editor replaces any that waits to be revealed there
-			this._claimReveal(input, ++this._revealRequests, undefined);
+		const pin = (options: IEditorOptions) => {
 			if (options.pinned && editor) {
 				group.pinEditor(editor);
 			}
 		};
-		return this._instantiationService.createInstance(CustomEditorOutlineModel, outline, input.resource, target, (entry, options) => this._revealAside(input, entry, options), willRevealInPlace);
+		const willRevealInPlace = (options: IEditorOptions) => {
+			// The symbol that the user chose in the editor replaces any that waits to be revealed there
+			this._claimReveal(input, ++this._revealRequests, undefined);
+			pin(options);
+		};
+		return this._instantiationService.createInstance(CustomEditorOutlineModel, outline, input.resource, target, (entry, options) => this._revealAside(input, outline, entry, options, pin), willRevealInPlace);
 	}
 
 	/**
@@ -422,10 +425,11 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 	/**
 	 * Opens another editor of the document of `input` to the side, like text editors do, and reveals
 	 * `entry` in it once its outline has the same symbol. Returns `false` to reveal it in place instead
-	 * where there can't be another editor: when the provider doesn't allow one, the window has a single
-	 * editor group, or opening to the side shows `input` itself.
+	 * where there can't be another editor, when the provider doesn't allow one or the window has a single
+	 * editor group. When opening to the side shows `input` itself, reveals `entry` in its `outline` and
+	 * pins it with `pin` as `options` ask to, unless the user chose another symbol there meanwhile.
 	 */
-	private async _revealAside(input: CustomEditorInput, entry: CustomEditorOutlineEntry, options: IEditorOptions): Promise<boolean> {
+	private async _revealAside(input: CustomEditorInput, outline: ICustomEditorOutline, entry: CustomEditorOutlineEntry, options: IEditorOptions, pin: (options: IEditorOptions) => void): Promise<boolean> {
 		if (!this._editorGroupsService.supportsSplitting || input.hasCapability(EditorInputCapabilities.Singleton)) {
 			return false;
 		}
@@ -442,11 +446,14 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 				return true;
 			}
 			const sideInput = getCustomEditorInput(pane);
-			if (sideInput === input) {
-				return false;
-			}
 			// Only the symbol that the user chose last for the editor is revealed there
 			if (!sideInput || !this._claimReveal(sideInput, request, cts)) {
+				return true;
+			}
+			if (sideInput === input) {
+				// Opening to the side showed the editor itself, where the symbol is revealed in place
+				pin(options);
+				await raceCancellation(outline.revealSymbol(entry.symbol, !!options.preserveFocus, cts.token), cts.token);
 				return true;
 			}
 			store.add(sideInput.onWillDispose(() => cts.cancel()));
