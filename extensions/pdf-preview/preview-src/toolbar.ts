@@ -63,7 +63,10 @@ export class Toolbar {
 			const button = document.getElementById(id)!;
 			// A click leaves the focus where it is, e.g. in the document to scroll it with the keyboard
 			button.addEventListener('mousedown', event => event.preventDefault());
-			button.addEventListener('click', () => _viewer.updateScale({ steps }));
+			button.addEventListener('click', () => {
+				_viewer.updateScale({ steps });
+				this.updateZoom();
+			});
 		}
 		this._zoomSelect.addEventListener('change', () => _viewer.currentScaleValue = this._zoomSelect.value);
 
@@ -115,19 +118,21 @@ export class Toolbar {
 		// Like the viewer, prefer a page label over a page number, and the typed label over a trimmed one
 		const exact = typed ? labels.indexOf(typed) : -1;
 		const index = exact >= 0 ? exact : labels.findIndex(label => value && label.trim() === value);
-		const page = index >= 0 ? index + 1 : Number(value);
-		if (Number.isInteger(page) && page >= 1 && page <= this._pages) {
+		const page = index >= 0 ? index + 1 : /^\d+$/.test(value) ? Number(value) : 0;
+		if (page >= 1 && page <= this._pages) {
 			this._viewer.currentPageNumber = page;
-			this._container.focus();
-		} else {
+		} else if (value) {
 			// A function, so that `$&` in the typed page isn't a replacement pattern
 			this._setError(this._element.dataset.noPage!.replace('{0}', () => value));
+			return;
 		}
+		this._container.focus();
 	}
 
 	private _resetPage(): void {
-		// Selected, so that typing replaces it. Some documents have empty page labels.
-		this._pageInput.setRangeText(this._viewer.currentPageLabel || String(this._viewer.currentPageNumber), 0, this._pageInput.value.length, 'select');
+		const label = this._viewer.currentPageLabel;
+		// Selected, so that typing replaces it. Some documents have empty or blank page labels.
+		this._pageInput.setRangeText(label?.trim() ? label : String(this._viewer.currentPageNumber), 0, this._pageInput.value.length, 'select');
 		this._edited = false;
 		this._setError('');
 	}

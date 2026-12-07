@@ -68,16 +68,12 @@ body:not(.vscode-high-contrast) .textLayer {
 	background-color: var(--vscode-editorWidget-background);
 	box-shadow: 0 2px 8px var(--vscode-widget-shadow);
 	opacity: 0;
-	/* Only the controls take the pointer, so that the wheel scrolls the document around them */
 	pointer-events: none;
 }
 
 /* Shown for a while after the pointer moves or the document scrolls, and while it has the pointer or the focus */
-#toolbar:is(.visible, :hover, :focus-within) {
+#toolbar:not([inert]):is(.visible, :hover, :focus-within) {
 	opacity: 1;
-}
-
-#toolbar:is(.visible, :hover, :focus-within) > * {
 	pointer-events: auto;
 }
 

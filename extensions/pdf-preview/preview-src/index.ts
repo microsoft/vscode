@@ -201,8 +201,11 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 window.addEventListener('wheel', event => {
 	if (event.ctrlKey || event.metaKey) {
 		event.preventDefault();
-		viewer.updateScale({ scaleFactor: Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100), origin: [event.clientX, event.clientY], drawingDelay: 400 });
-		toolbar.updateZoom();
+		// Horizontal scrolling would leave Fit Width or Fit Page without zooming
+		if (event.deltaY) {
+			viewer.updateScale({ scaleFactor: Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100), origin: [event.clientX, event.clientY], drawingDelay: 400 });
+			toolbar.updateZoom();
+		}
 	} else if (!container.contains(event.target as Node)) {
 		// The toolbar is outside of the document, so scroll the document under it, in pixels like scrollBy
 		const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? container.clientHeight : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
