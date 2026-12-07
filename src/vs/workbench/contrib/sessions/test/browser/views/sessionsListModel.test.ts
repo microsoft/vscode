@@ -332,6 +332,56 @@ suite('Sessions - SessionsListModel', () => {
 		});
 	});
 
+	test('Inbox tabs show only the selected category without its header and retain pinned sessions', () => {
+		const ready = createSession('ready');
+		const working = createSession('working', { status: SessionStatus.InProgress });
+		const pinned = createSession('pinned');
+		const input = createInput({
+			grouping: SessionsGrouping.Inbox,
+			sessions: [ready, working, pinned],
+			isSessionPinned: session => session === pinned,
+			savedSectionCollapseState: new Map([[SessionInboxSection.Working, true]]),
+			activeSession: ready,
+		});
+		const build = (inboxSection: ISessionsListModelInput['inboxSection']) => describeNodes(buildSessionsListModel({ ...input, inboxSection }).children);
+		assert.deepStrictEqual({
+			inbox: build(SessionInboxSection.ReadyForYou),
+			working: build(SessionInboxSection.Working),
+			empty: build(SessionInboxSection.OnHold),
+		}, {
+			inbox: [{ section: 'pinned', children: [{ session: 'pinned' }] }, { session: 'ready' }],
+			working: [{ section: 'pinned', children: [{ session: 'pinned' }] }, { session: 'working' }],
+			empty: [{ section: 'pinned', children: [{ session: 'pinned' }] }, { placeholder: SessionInboxSection.OnHold }],
+		});
+	});
+
+	test('Inbox tabs retain comparison groups and apply search within the selected category', () => {
+		const working = createSession('working', { status: SessionStatus.InProgress });
+		const ready = createSession('ready');
+		const group: ISessionGroup = { id: 'comparison', name: 'Comparison', createdAt: NOW };
+		const comparison: ISessionComparison = {
+			id: 'comparison', groupId: group.id, title: 'Comparison', prompt: 'Compare', createdAt: NOW,
+			participants: [{
+				id: 'attempt', role: SessionComparisonParticipantRole.Attempt,
+				harness: { providerId: 'test', sessionTypeId: 'test', label: 'Test' }, sessionResource: working.resource,
+			}],
+		};
+		const input = createInput({
+			grouping: SessionsGrouping.Inbox,
+			inboxSection: SessionInboxSection.Working,
+			sessions: [working, ready],
+			groups: createGroups([group], new Map([[working.sessionId, group.id]])),
+			comparisons: [comparison],
+		});
+		assert.deepStrictEqual({
+			comparison: describeNodes(buildSessionsListModel(input).children),
+			search: describeNodes(buildSessionsListModel({ ...input, comparisons: [], groups: createGroups(), hasFindPattern: true, matchesSearch: () => false }).children),
+		}, {
+			comparison: [{ group: group.id, depth: 0, comparison: comparison.id, children: [{ session: working.sessionId }] }],
+			search: [{ placeholder: SessionInboxSection.Working }],
+		});
+	});
+
 	test('reports legacy collapse migrations and experiment triggers without mutating input state', () => {
 		const archived = createSession('arch', { workspaceLabel: 'Repo', archived: true });
 		const external = createSession('ext', { workspaceLabel: 'Repo', external: true });
