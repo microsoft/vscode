@@ -5,7 +5,7 @@
 
 import { IPendingSessionItem, isPendingSessionItem } from './pendingSessions.js';
 import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionPlaceholder, ISessionSection, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
-import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, IListedSessionWorkspace, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
+import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, IListedSessionWorkspace, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isSessionWorkspaceFolder, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
 import { compareSessionEnvironments, getWorktreeFilterKeys } from './sessionsListFilters.js';
 import { IObjectTreeElement, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
 import { distinct } from '../../../../../base/common/arrays.js';
@@ -700,11 +700,13 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				? comparisonSessions.map(session => sessionWorkspaceLabel(session, labelWorkspaces)).find(label => label !== localize('unknown', "Unknown"))
 				?? getWorkspaceLabel(comparison.workspace)
 				: localize('chatsSection', "Chats");
-			// Under the separate Workspaces header, a comparison lists in the row of its sessions' workspace, as they would
+			// Under the separate Workspaces header, a comparison lists in the row of its sessions' workspace, as they would;
+			// without them, in the row of its folder
+			const workspaceRowSession = listWorkspaces && comparison.workspace ? comparisonSessions.find(session => getSessionWorkspaceUri(session)) : undefined;
 			const workspaceRowUri = listWorkspaces && comparison.workspace
-				? comparisonSessions.map(getSessionWorkspaceUri).find(isDefined) ?? comparison.workspace
+				? (workspaceRowSession && getSessionWorkspaceUri(workspaceRowSession)) ?? comparison.workspace
 				: undefined;
-			const workspaceRow = listWorkspaces && workspaceRowUri ? createWorkspaceRow(workspaceRowUri, listWorkspaces) : undefined;
+			const workspaceRow = listWorkspaces && workspaceRowUri ? createWorkspaceRow(workspaceRowUri, listWorkspaces, !workspaceRowSession || isSessionWorkspaceFolder(workspaceRowSession)) : undefined;
 			const workspaceRowId = workspaceRow?.id;
 			const groupingSectionId = inbox
 				? sessionInboxSections.find(id => comparisonSessions.some(session => getInboxSection(session) === id)) ?? (comparisonSessions.length === 0 ? SessionInboxSection.Working : undefined)
