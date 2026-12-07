@@ -20,7 +20,7 @@ import { ILabelService, type ResourceLabelFormatter } from '../../../label/commo
 import { AgentsWindowRemoteAgentHostService, EditorWindowRemoteAgentHostService, RemoteAgentHostService } from '../../browser/remoteAgentHostServiceImpl.js';
 import { WebSocketConnectionFactory } from '../../browser/webSocketConnectionFactory.js';
 import { InitialAuthenticationError, type IAgentHostProtocolClientOptions } from '../../browser/agentHostProtocolClient.js';
-import { addSSHRemoteAgentHostEntry, addWebSocketRemoteAgentHostEntry, getEntryAddress, getEntryTypeConfig, removeWebSocketRemoteAgentHostEntry, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, WorkspaceRemoteAgentHostsSettingId, type IRawRemoteAgentHostEntry, type IRemoteAgentHostConnectionAttempt, type IRemoteAgentHostConnectionFactory, type IRemoteAgentHostConnectOptions, type IRemoteAgentHostCreatedConnection, type IRemoteAgentHostEntry, type IRemoteAgentHostProtocolClient, type RemoteAgentHostConnectionObserver } from '../../common/remoteAgentHostService.js';
+import { addSSHRemoteAgentHostEntry, addWebSocketRemoteAgentHostEntry, getEntryAddress, getEntryTypeConfig, removeWebSocketRemoteAgentHostEntry, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, setRemoteAgentHostDisconnected, WorkspaceRemoteAgentHostsSettingId, type IRawRemoteAgentHostEntry, type IRemoteAgentHostConnectionAttempt, type IRemoteAgentHostConnectionFactory, type IRemoteAgentHostConnectOptions, type IRemoteAgentHostCreatedConnection, type IRemoteAgentHostEntry, type IRemoteAgentHostProtocolClient, type RemoteAgentHostConnectionObserver } from '../../common/remoteAgentHostService.js';
 import { parseRemoteAgentHostInput } from '../../common/remoteAgentHostAddress.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../common/agentHostUri.js';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
@@ -534,6 +534,7 @@ suite('RemoteAgentHostService', () => {
 			RemoteAgentHostEntryType.Extension,
 			extensionRemoteAgentHosts.connectableEntries,
 			() => agentsWindowAgentHostClientInfo,
+			undefined,
 		))));
 		await waitForCreatedClients(1);
 		createdClients[0].connectDeferred.complete();
@@ -560,6 +561,28 @@ suite('RemoteAgentHostService', () => {
 			disconnected: { entries: 0, connections: [] },
 			reconnected: [{ address: '127.0.0.1:8445', name: 'Extension Host', status: 'connecting' }],
 			unregistered: [],
+		});
+	});
+
+	test('does not dial the user\'s WebSocket hosts while disconnected, unlike the hosts an editor window\'s workspace lists', async () => {
+		setRemoteAgentHostDisconnected(storageService, 'host1:8080', true);
+		configService.setEntries([
+			{ name: 'Host 1', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://host1:8080' } },
+			{ name: 'Host 2', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://host2:8080' } },
+		]);
+		await waitForCreatedClients(1);
+		const disconnected = { entries: service.configuredEntries.map(getEntryAddress), dialed: createdClients.length };
+		setRemoteAgentHostDisconnected(storageService, 'ws://host1:8080', false);
+		await waitForCreatedClients(2);
+		const reconnected = { entries: service.configuredEntries.map(getEntryAddress), dialed: createdClients.length };
+		setRemoteAgentHostDisconnected(storageService, 'workspace:8080', true);
+		const editorWindow = disposables.add(instantiationService.createInstance(EditorWindowRemoteAgentHostService));
+		configService.setWorkspaceEntries([{ name: 'Workspace host', address: 'ws://workspace:8080' }]);
+
+		assert.deepStrictEqual({ disconnected, reconnected, editorWindow: editorWindow.configuredEntries.map(getEntryAddress) }, {
+			disconnected: { entries: ['host2:8080'], dialed: 1 },
+			reconnected: { entries: ['host1:8080', 'host2:8080'], dialed: 2 },
+			editorWindow: ['workspace:8080'],
 		});
 	});
 
