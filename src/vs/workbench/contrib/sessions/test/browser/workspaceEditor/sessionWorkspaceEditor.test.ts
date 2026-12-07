@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { addDisposableListener, Dimension } from '../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
-import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
@@ -14,7 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { IDialogService, IFileDialogService, IOpenDialogOptions } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { ConfirmResult, IDialogService, IFileDialogService, IOpenDialogOptions } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IDelayedHoverOptions } from '../../../../../../base/browser/ui/hover/hover.js';
 import { IListService, ListService } from '../../../../../../platform/list/browser/listService.js';
@@ -24,10 +24,10 @@ import { IThemeService } from '../../../../../../platform/theme/common/themeServ
 import { TestColorTheme, TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
 import { IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
-import { Emitter } from '../../../../../../base/common/event.js';
+import { Emitter, Event as BaseEvent } from '../../../../../../base/common/event.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
-import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { createEditorPart, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { EditorInputCapabilities } from '../../../../../common/editor.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
@@ -146,7 +146,13 @@ suite('SessionWorkspaceEditor', () => {
 		const hover = (target: HTMLElement) => hovers.get(target)?.options().content;
 		const hoverGroup = (target: HTMLElement) => hovers.get(target)?.groupId;
 		const dialogs: IOpenDialogOptions[] = [];
-		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({ showOpenDialog: async options => { dialogs.push(options); return pickedFolders; } }));
+		// What the editor asked before closing with unsaved changes, and what the user answers
+		const saveConfirms: string[] = [];
+		let saveConfirmAnswer: Promise<ConfirmResult> = Promise.resolve(ConfirmResult.CANCEL);
+		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({
+			showOpenDialog: async options => { dialogs.push(options); return pickedFolders; },
+			showSaveConfirm: async names => { saveConfirms.push(names.map(name => String(name)).join(', ')); return saveConfirmAnswer; },
+		}));
 		const calls: string[] = [];
 		const errors: string[] = [];
 		const notices: string[] = [];
@@ -237,7 +243,9 @@ suite('SessionWorkspaceEditor', () => {
 		const actions = () => telemetryService.actions;
 		/** Lets the updates that the workspaces service refuses succeed from now on. */
 		const allowUpdates = () => failure = undefined;
-		return { container, widget, calls, errors, notices, state, typeName, button, addFolder, save, setWorkspace, removeWorkspace, removeGroup: (id: string) => groups.delete(id), dialogs, instantiationService, hover, hoverGroup, actions, allowUpdates };
+		/** Answers the question whether to save the changes before closing, from now on. */
+		const answerSaveConfirm = (answer: ConfirmResult | Promise<ConfirmResult>) => saveConfirmAnswer = Promise.resolve(answer);
+		return { container, widget, calls, errors, notices, state, typeName, button, addFolder, save, setWorkspace, removeWorkspace, removeGroup: (id: string) => groups.delete(id), dialogs, saveConfirms, answerSaveConfirm, instantiationService, hover, hoverGroup, actions, allowUpdates };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -1447,6 +1455,183 @@ suite('SessionWorkspaceEditor', () => {
 				cancel: discarded(1),
 				closing: discarded(0),
 			},
+		});
+	});
+
+	test('the editor has unsaved changes only while its fields differ from what it opened with or saved last: looking changes nothing, and undoing an edit undoes it', async () => {
+		const run = async (target: SessionWorkspaceEditorTarget, name: string, color: string) => {
+			const { container, widget, typeName, addFolder, save } = createWidget(target, [vscode]);
+			const changes: Record<string, boolean> = { opened: widget.hasUnsavedChanges };
+			openColors(container);
+			// The color button again closes the colors, without picking one
+			container.querySelector<HTMLElement>('.session-workspace-editor-color-button')!.click();
+			changes.looked = widget.hasUnsavedChanges;
+			typeName('Platform');
+			changes.named = widget.hasUnsavedChanges;
+			typeName(name);
+			changes.nameUndone = widget.hasUnsavedChanges;
+			pickColor(container, 'Blue');
+			changes.colored = widget.hasUnsavedChanges;
+			pickColor(container, color);
+			changes.colorUndone = widget.hasUnsavedChanges;
+			if (target.kind === 'new') {
+				addFolder();
+				await timeout(0);
+				changes.withFolder = widget.hasUnsavedChanges;
+			} else if (target.kind === 'edit' || target.kind === 'group') {
+				typeName('');
+				changes.nameCleared = widget.hasUnsavedChanges;
+				typeName('Platform');
+				await save();
+				changes.saved = widget.hasUnsavedChanges;
+			}
+			return changes;
+		};
+		const clean = { opened: false, looked: false, named: true, nameUndone: false, colored: true, colorUndone: false };
+
+		assert.deepStrictEqual({
+			newWorkspace: await run({ kind: 'new' }, '', 'Default'),
+			editWorkspace: await run({ kind: 'edit', workspace: agents }, 'Agents', 'Green'),
+			newGroup: await run({ kind: 'newGroup' }, '', 'Default'),
+			editGroup: await run({ kind: 'group', group: { id: 'release', name: 'Release', createdAt: 1 } }, 'Release', 'Default'),
+		}, {
+			newWorkspace: { ...clean, withFolder: true },
+			editWorkspace: { ...clean, nameCleared: true, saved: false },
+			newGroup: clean,
+			editGroup: { ...clean, nameCleared: true, saved: false },
+		});
+	});
+
+	test('closing the editor with unsaved changes asks once whether to save them, by Close, Escape or a click outside it, but not by Cancel; Save saves them, or keeps the editor open on the field it still needs', async () => {
+		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
+		/** Opens the editor in an editor group, as the modal does, whose Close closes it, and Escape and a click outside it close all its editors. */
+		const open = async (target: SessionWorkspaceEditorTarget) => {
+			const context = createWidget(target, [vscode]);
+			const part = await createEditorPart(context.instantiationService, disposables.add(new DisposableStore()));
+			mainWindow.document.body.appendChild(part.element);
+			disposables.add(toDisposable(() => part.element.remove()));
+			const group = part.activeGroup;
+			const input = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
+			await group.openEditor(input, { pinned: true });
+			const container = (group.activeEditorPane as SessionWorkspaceEditor).getContainer()!;
+			const nameInput = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const typeName = (value: string) => {
+				nameInput.value = value;
+				nameInput.dispatchEvent(new Event('input'));
+			};
+			const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
+			const focused = () => {
+				const active = mainWindow.document.activeElement;
+				return active === nameInput ? 'Name' : container.querySelector('.session-workspace-editor-add-folder')?.contains(active) ? 'Add Folder' : 'elsewhere';
+			};
+			/** What happened, after which the editor closes, without saving, and lets go of its widget. */
+			const result = async () => {
+				const state = { asked: [...context.saveConfirms], open: group.contains(input), name: group.contains(input) ? nameInput.value : undefined, calls: [...context.calls] };
+				if (group.contains(input)) {
+					context.answerSaveConfirm(ConfirmResult.DONT_SAVE);
+					await group.closeAllEditors();
+				}
+				await input.whenClosed();
+				return state;
+			};
+			return { ...context, group, input, typeName, button, focused, result };
+		};
+		const scenarios = {
+			// Opening and closing asks nothing, also a new workspace with nothing typed
+			clean: async () => {
+				const { group, result } = await open({ kind: 'edit', workspace: agents });
+				await group.closeAllEditors();
+				return result();
+			},
+			cleanNew: async () => {
+				const { group, result } = await open({ kind: 'new' });
+				await group.closeAllEditors();
+				return result();
+			},
+			// Cancel in the question keeps the editor open, with what the user changed
+			keep: async () => {
+				const { group, input, typeName, answerSaveConfirm, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('Platform');
+				answerSaveConfirm(ConfirmResult.CANCEL);
+				await group.closeEditor(input);
+				return result();
+			},
+			// Close and Escape at once ask once, and Don't Save discards the changes
+			discard: async () => {
+				const { group, input, typeName, answerSaveConfirm, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('Platform');
+				const answer = new DeferredPromise<ConfirmResult>();
+				answerSaveConfirm(answer.p);
+				const closing = Promise.all([group.closeEditor(input), group.closeAllEditors()]);
+				await timeout(0);
+				answer.complete(ConfirmResult.DONT_SAVE);
+				await closing;
+				return result();
+			},
+			// Cancel in the editor discards the changes without asking
+			cancel: async () => {
+				const { group, typeName, button, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('Platform');
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				return result();
+			},
+			save: async () => {
+				const { group, typeName, answerSaveConfirm, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('Platform');
+				answerSaveConfirm(ConfirmResult.SAVE);
+				await group.closeAllEditors();
+				return result();
+			},
+			// Save without a name, or without a folder, keeps the editor open on the field it needs, and saves nothing
+			saveWithoutName: async () => {
+				const { group, typeName, answerSaveConfirm, focused, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('');
+				answerSaveConfirm(ConfirmResult.SAVE);
+				await group.closeAllEditors();
+				const focus = focused();
+				return { ...await result(), focused: focus };
+			},
+			saveWithoutFolder: async () => {
+				const { group, typeName, answerSaveConfirm, focused, result } = await open({ kind: 'new' });
+				typeName('Platform');
+				answerSaveConfirm(ConfirmResult.SAVE);
+				await group.closeAllEditors();
+				const focus = focused();
+				return { ...await result(), focused: focus };
+			},
+			saveGroup: async () => {
+				const { group, input, typeName, answerSaveConfirm, result } = await open({ kind: 'group', group: release });
+				typeName('Release work');
+				answerSaveConfirm(ConfirmResult.SAVE);
+				await group.closeEditor(input);
+				return result();
+			},
+			discardNewGroup: async () => {
+				const { group, typeName, answerSaveConfirm, result } = await open({ kind: 'newGroup' });
+				typeName('Ops');
+				answerSaveConfirm(ConfirmResult.DONT_SAVE);
+				await group.closeAllEditors();
+				return result();
+			},
+		};
+		const results: Record<string, unknown> = {};
+		for (const [name, scenario] of Object.entries(scenarios)) {
+			results[name] = await scenario();
+		}
+
+		assert.deepStrictEqual(results, {
+			clean: { asked: [], open: false, name: undefined, calls: [] },
+			cleanNew: { asked: [], open: false, name: undefined, calls: [] },
+			keep: { asked: ['Agents'], open: true, name: 'Platform', calls: [] },
+			discard: { asked: ['Agents'], open: false, name: undefined, calls: [] },
+			cancel: { asked: [], open: false, name: undefined, calls: [] },
+			save: { asked: ['Agents'], open: false, name: undefined, calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform"}'] },
+			saveWithoutName: { asked: ['Agents'], open: true, name: '', calls: [], focused: 'Name' },
+			saveWithoutFolder: { asked: ['New Workspace'], open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
+			saveGroup: { asked: ['Release'], open: false, name: undefined, calls: ['renameGroup release Release work'] },
+			discardNewGroup: { asked: ['New Group'], open: false, name: undefined, calls: [] },
 		});
 	});
 

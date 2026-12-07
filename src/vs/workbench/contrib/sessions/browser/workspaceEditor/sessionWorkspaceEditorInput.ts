@@ -9,10 +9,11 @@ import { IExtUri } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
+import { ConfirmResult } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
 import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { EditorInputCapabilities, IUntypedEditorInput } from '../../../../common/editor.js';
-import { EditorInput } from '../../../../common/editor/editorInput.js';
+import { EditorInput, IEditorCloseHandler } from '../../../../common/editor/editorInput.js';
 import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionGroup } from '../sessionGroupsService.js';
 import { SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
@@ -48,6 +49,17 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	private _target: SessionWorkspaceEditorTarget;
 	private readonly _closed = new DeferredPromise<IRecentSessionWorkspace | undefined>();
 	private _pendingApply: Promise<unknown> = Promise.resolve();
+
+	/**
+	 * Set by the editor while it shows this input: whether it has changes that are not saved, and what to do with them
+	 * before the editor closes, which every way to close it but the editor's own Cancel asks.
+	 */
+	changesCloseHandler: IEditorCloseHandler | undefined;
+
+	override readonly closeHandler: IEditorCloseHandler = {
+		showConfirm: () => !!this.changesCloseHandler?.showConfirm(),
+		confirm: async editors => this.changesCloseHandler?.confirm(editors) ?? ConfirmResult.DONT_SAVE,
+	};
 
 	/**
 	 * @param extUri compares workspace files as the workspaces service does, such as without case where paths ignore it
