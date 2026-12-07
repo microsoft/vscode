@@ -214,9 +214,10 @@ class PdfPreview {
 	 * Moves the focus to the page number in the toolbar of the preview, where the user types the
 	 * page to go to.
 	 */
-	public focusPage(): void {
-		// The webview needs the focus first, e.g. when the page in the status bar is clicked
-		this._panel.reveal(undefined, false);
+	public async focusPage(): Promise<void> {
+		// The webview needs the focus first, e.g. when the page in the status bar is clicked. Revealing
+		// the panel would open it again, e.g. in a modal editor, so focus the group that shows it.
+		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
 		this.post({ type: 'focusPage' });
 	}
 

@@ -83,6 +83,11 @@ body:not(.vscode-high-contrast) .textLayer {
 	}
 }
 
+/* The Reduce Motion setting of VS Code */
+body.vscode-reduce-motion #toolbar {
+	transition: none;
+}
+
 #pageInput {
 	box-sizing: content-box;
 	/* Long page labels scroll in the field instead of pushing the zoom out of narrow editors */

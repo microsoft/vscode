@@ -48,11 +48,22 @@ export class Toolbar {
 		this._pageInput.addEventListener('input', () => this._setError(undefined));
 		this._pageInput.addEventListener('blur', () => this._resetPage());
 		this._pageInput.addEventListener('keydown', event => {
-			if (event.key === 'Enter') {
+			const modifier = event.ctrlKey || event.metaKey;
+			if (event.key === 'Enter' && !modifier && !event.altKey && !event.shiftKey) {
 				event.preventDefault();
+				// The webview would also send the key to the workbench, which could run a keybinding
+				event.stopPropagation();
 				this._goToPage(this._pageInput.value);
-			} else if (event.key === 'Escape') {
+			} else if (modifier && !event.altKey && (event.keyCode === 90 || (event.keyCode === 89 && !event.shiftKey))) {
+				// The webview would undo in the workbench instead of in the field. Like the webview, use
+				// the key codes of Z and Y, which keyboard layouts with other letters also have.
+				event.stopPropagation();
+			}
+		});
+		_element.addEventListener('keydown', event => {
+			if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
 				event.preventDefault();
+				event.stopPropagation();
 				this._container.focus();
 			}
 		});
