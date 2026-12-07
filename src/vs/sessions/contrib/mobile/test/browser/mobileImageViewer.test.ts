@@ -1,0 +1,80 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { mainWindow } from '../../../../../base/browser/window.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { timeout } from '../../../../../base/common/async.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IOpenImageCarouselCollectionArgs } from '../../../../../workbench/contrib/imageCarousel/browser/imageCarouselCommand.js';
+import { MobileImageViewer } from '../../browser/mobileImageViewer.js';
+
+suite('MobileImageViewer', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	let container: HTMLElement;
+
+	setup(() => {
+		container = mainWindow.document.createElement('div');
+		mainWindow.document.body.appendChild(container);
+	});
+
+	teardown(() => {
+		container.remove();
+	});
+
+	const args: IOpenImageCarouselCollectionArgs = {
+		collection: {
+			id: 'collection',
+			title: 'Chat Images',
+			sections: [{
+				title: 'Turn 1',
+				images: [
+					{ id: 'a', name: 'first.png', mimeType: 'image/png', data: VSBuffer.wrap(new Uint8Array([1])) },
+					{ id: 'b', name: 'second.png', mimeType: 'image/png', uri: URI.file('/missing.png'), caption: 'A caption' },
+				],
+			}],
+		},
+		startIndex: 1,
+	};
+
+	function snapshot() {
+		const overlay = container.querySelector('.mobile-image-viewer');
+		return overlay ? {
+			label: overlay.getAttribute('aria-label'),
+			title: overlay.querySelector('.mobile-overlay-header-title')?.textContent,
+			position: overlay.querySelector('.mobile-overlay-header-subtitle')?.textContent,
+			caption: overlay.classList.contains('no-caption') ? undefined : overlay.querySelector('.mobile-image-viewer-caption')?.textContent,
+			slides: [...overlay.querySelectorAll('.mobile-image-viewer-slide')].map(slide => ({
+				name: slide.getAttribute('aria-label'),
+				hidden: slide.getAttribute('aria-hidden'),
+				state: slide.classList.contains('error') ? 'error' : slide.classList.contains('loading') ? 'loading' : 'loaded',
+			})),
+		} : undefined;
+	}
+
+	test('opens on the requested image, loads its neighbors, and closes on Escape', async () => {
+		const viewer = store.add(new MobileImageViewer(container, args, async () => { throw new Error('not found'); }));
+		let closed = 0;
+		store.add(viewer.onDidDispose(() => closed++));
+		await timeout(0);
+
+		assert.deepStrictEqual(snapshot(), {
+			label: 'Chat Images',
+			title: 'second.png',
+			position: '2 of 2',
+			caption: 'A caption',
+			slides: [
+				{ name: 'first.png', hidden: 'true', state: 'loaded' },
+				{ name: 'second.png', hidden: 'false', state: 'error' },
+			],
+		});
+
+		container.querySelector('.mobile-image-viewer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+		assert.deepStrictEqual({ overlay: snapshot(), closed }, { overlay: undefined, closed: 1 });
+	});
+});
