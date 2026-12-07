@@ -2411,14 +2411,14 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 }
 
-.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container {
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container:not(.labeled) {
 	box-sizing: border-box;
 	flex: 0 0 var(--chat-input-control-height);
 	width: var(--chat-input-control-height);
 	height: var(--chat-input-control-height);
 }
 
-.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container > .action-label {
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container:not(.labeled) > .action-label {
 	box-sizing: border-box;
 	display: flex;
 	align-items: center;

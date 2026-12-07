@@ -515,6 +515,49 @@ suite('ChatInputPart', () => {
 		});
 	}
 
+	test('send split button fits labels without overlapping the dropdown', () => {
+		const root = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
+		store.add(toDisposable(() => root.remove()));
+		root.style.setProperty('--chat-input-control-height', '22px');
+		root.style.setProperty('--vscode-spacing-size40', '4px');
+		root.style.setProperty('--vscode-spacing-size80', '8px');
+		root.style.setProperty('--vscode-fontSize-label1', '11px');
+		root.style.setProperty('--vscode-strokeThickness', '1px');
+		root.style.setProperty('--vscode-button-separator', 'rgb(200, 200, 200)');
+		const session = dom.append(root, dom.$('.interactive-session'));
+		const toolbars = dom.append(session, dom.$('.chat-input-toolbars'));
+		const toolbar = dom.append(toolbars, dom.$('.chat-execute-toolbar'));
+		const actionBar = dom.append(toolbar, dom.$('.monaco-action-bar'));
+		const button = dom.append(actionBar, dom.$('.action-item.monaco-dropdown-with-default.chat-send-button.chat-submit-button-label-only'));
+		const primary = dom.append(button, dom.$('.action-container.menu-entry.chat-submit-button.labeled.label-only'));
+		const arrow = dom.append(primary, dom.$('a.action-label.codicon.codicon-arrow-up-compact'));
+		const label = dom.append(primary, dom.$('span.chat-submit-button-label'));
+		arrow.textContent = label.textContent = 'Send in 3 hours';
+		const dropdown = dom.append(button, dom.$('.dropdown-action-container'));
+		dom.append(dom.append(dom.append(dropdown, dom.$('.monaco-dropdown')), dom.$('.dropdown-label')), dom.$('a.action-label.codicon.codicon-chevron-down'));
+		const geometry = (visibleLabel: HTMLElement) => {
+			const primaryBounds = primary.getBoundingClientRect();
+			const dropdownBounds = dropdown.getBoundingClientRect();
+			const range = mainWindow.document.createRange();
+			range.selectNodeContents(visibleLabel);
+			const textBounds = range.getBoundingClientRect();
+			return {
+				textFits: textBounds.left >= primaryBounds.left && textBounds.right <= primaryBounds.right,
+				actionsDoNotOverlap: primaryBounds.right <= dropdownBounds.left,
+				dropdownWidth: dropdownBounds.width,
+			};
+		};
+		const textOnly = geometry(arrow);
+		primary.classList.remove('label-only');
+		button.classList.remove('chat-submit-button-label-only');
+		arrow.textContent = '';
+		const textAndArrow = geometry(label);
+		assert.deepStrictEqual({ textOnly, textAndArrow }, {
+			textOnly: { textFits: true, actionsDoNotOverlap: true, dropdownWidth: 22 },
+			textAndArrow: { textFits: true, actionsDoNotOverlap: true, dropdownWidth: 22 },
+		});
+	});
+
 	test('uses only visible platform bounds beneath the pet', () => {
 		const root = dom.append(mainWindow.document.body, dom.$('div'));
 		root.style.cssText = 'position:fixed;left:40px;top:80px;width:400px;height:240px';
