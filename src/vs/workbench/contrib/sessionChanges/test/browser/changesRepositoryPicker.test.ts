@@ -147,13 +147,13 @@ suite('ChangesRepositoryPicker', () => {
 		assert.deepStrictEqual(show().filter(row => row.item).map(row => row.label), ['All Repositories', 'api', 'web']);
 	});
 
-	test('offers all repositories at once, apart from the repositories with their branch and path, but not for Branch Changes, which are shown one repository at a time', () => {
+	test('offers all repositories at once, apart from the repositories with their path, but not for Branch Changes, which are shown one repository at a time', () => {
 		const repositories = [{ ...repository('/work/api'), gitRepository: upcastPartial<ISessionGitRepository>({ branchName: 'feature/api' }) }, repository('/work/web')];
 		const rowsOf = (changesetId?: string) => createPicker(repositories, changesetId ? upcastPartial<ISessionChangeset>({ id: changesetId, label: 'Branch Changes', folderFailures: undefined }) : undefined)
 			.show().map(row => row.item ? `${row.label}${row.disabled ? ' (disabled)' : ''}${row.detail ? `, ${row.detail}` : ''}` : row.kind);
 		assert.deepStrictEqual({ session: rowsOf(), branch: rowsOf(BRANCH_CHANGES_CHANGESET_ID) }, {
-			session: ['All Repositories', ActionListItemKind.Separator, 'api, feature/api · /work/api', 'web, /work/web'],
-			branch: ['All Repositories (disabled)', ActionListItemKind.Separator, 'api, feature/api · /work/api', 'web, /work/web'],
+			session: ['All Repositories', ActionListItemKind.Separator, 'api, /work/api', 'web, /work/web'],
+			branch: ['All Repositories (disabled)', ActionListItemKind.Separator, 'api, /work/api', 'web, /work/web'],
 		});
 	});
 

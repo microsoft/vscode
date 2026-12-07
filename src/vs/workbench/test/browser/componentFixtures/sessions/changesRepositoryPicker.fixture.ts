@@ -133,7 +133,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/repositoryPick
 	}),
 	Open: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The picker is open below its trigger: "All Repositories" disabled with a repository icon, as Uncommitted Changes are shown one repository at a time, a separator, then "vscode" selected with its branch and path on a second line, then "vscode-docs" with an error icon and its failure message and path on a second line.'],
+		expectedVisualDescriptions: ['The picker is open below its trigger: "All Repositories" disabled with a repository icon, as Uncommitted Changes are shown one repository at a time, a separator, then "vscode" selected with its path on a second line, then "vscode-docs" with an error icon and its failure message and path on a second line.'],
 		render: ctx => renderPicker(ctx, REPOSITORIES[0], { open: true }),
 	}),
 	OneRepository: defineComponentFixture({
