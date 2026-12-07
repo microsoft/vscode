@@ -226,13 +226,17 @@ suite('GotoSymbolQuickAccessProvider', () => {
 	test('keeps the active one of symbols that share an id, like the headings of a notebook cell', async () => {
 		const { picker, revealed, setElements, accept, dispose } = await pickOutlineSymbols();
 		const code: ITestElement = { id: 'cell1', label: 'print()' };
-		const headings: ITestElement[] = [{ id: 'cell2', label: 'Introduction' }, { id: 'cell2', label: 'Methods' }];
-		setElements([code, ...headings]);
+		const introduction: ITestElement = { id: 'cell2', label: 'Introduction' };
+		const methods: ITestElement = { id: 'cell2', label: 'Methods' };
+		setElements([code, introduction, methods]);
 		picker.activeItems = [picker.items[2] as IGotoSymbolQuickPickItem];
 		// Another row changes, e.g. the execution state of a code cell
-		setElements([{ ...code, description: 'Running' }, ...headings]);
+		setElements([{ ...code, description: 'Running' }, introduction, methods]);
+		const active = picker.activeItems.map(item => item.label);
+		// A heading is added before the active one in its cell
+		setElements([code, { id: 'cell2', label: 'Abstract' }, introduction, methods]);
 		accept();
-		assert.deepStrictEqual(revealed, [headings[1]]);
+		assert.deepStrictEqual({ active, revealed }, { active: ['Methods'], revealed: [methods] });
 		dispose();
 	});
 });

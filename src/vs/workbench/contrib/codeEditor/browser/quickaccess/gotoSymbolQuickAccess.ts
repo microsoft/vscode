@@ -364,13 +364,12 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				return;
 			}
 			const [active] = picker.activeItems;
-			const activeKey = active && toKeys(entries)[active.index];
+			const sameEntry = active && findSameEntry(entries, active.index, newEntries);
 			entries = newEntries;
 			items = toItems();
 			updatePickerItems();
 			// Keep the active entry when it is still there
-			const keys = toKeys(entries);
-			const same = activeKey !== undefined ? items.find(item => keys[item.index] === activeKey) : undefined;
+			const same = sameEntry && items.find(item => entries[item.index] === sameEntry);
 			if (same && picker.items.includes(same)) {
 				picker.activeItems = [same];
 			}
@@ -379,19 +378,18 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 }
 
 /**
- * Returns keys that identify `entries` across updates of the outline: their ids, which some entries share,
- * e.g. the headings of a notebook cell, with their place among the entries of the same id.
+ * Returns the entry of `newEntries` that the entry at `index` of `entries` became, by its id. Of entries
+ * that share an id, e.g. the headings of a notebook cell, it is the one with the same label and place
+ * among those with that label, or else the one at the same place among those with that id.
  */
-function toKeys(entries: readonly INavigablePickEntry[]): (string | undefined)[] {
-	const occurrences = new Map<string, number>();
-	return entries.map(entry => {
-		if (entry.id === undefined) {
-			return undefined;
-		}
-		const occurrence = occurrences.get(entry.id) ?? 0;
-		occurrences.set(entry.id, occurrence + 1);
-		return `${occurrence}:${entry.id}`;
-	});
+function findSameEntry(entries: readonly INavigablePickEntry[], index: number, newEntries: readonly INavigablePickEntry[]): INavigablePickEntry | undefined {
+	const entry = entries[index];
+	if (entry?.id === undefined) {
+		return undefined;
+	}
+	const find = (isAlike: (other: INavigablePickEntry) => boolean) => newEntries.filter(isAlike)[entries.slice(0, index).filter(isAlike).length];
+	const hasId = (other: INavigablePickEntry) => other.id === entry.id;
+	return find(other => hasId(other) && other.label === entry.label) ?? find(hasId);
 }
 
 class GotoSymbolAction extends Action2 {

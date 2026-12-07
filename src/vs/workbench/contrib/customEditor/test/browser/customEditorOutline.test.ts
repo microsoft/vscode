@@ -5,38 +5,52 @@
 
 import assert from 'assert';
 import { TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/runWithFakedTimers.js';
 import { SymbolKind } from '../../../../../editor/common/languages.js';
 import { ITextResourceConfigurationService } from '../../../../../editor/common/services/textResourceConfiguration.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
-import { OutlineChangeEvent, OutlineTarget } from '../../../../services/outline/browser/outline.js';
-import { CustomEditorOutlineModel } from '../../browser/customEditorOutline.js';
+import { IEditorPane, ITextDiffEditorPane } from '../../../../common/editor.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
+import { IOutlineService, OutlineChangeEvent, OutlineTarget } from '../../../../services/outline/browser/outline.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { IOverlayWebview } from '../../../webview/browser/webview.js';
+import { IWebviewWorkbenchService } from '../../../webviewPanel/browser/webviewWorkbenchService.js';
+import { CustomEditorInput } from '../../browser/customEditorInput.js';
+import { CustomEditorOutlineCreator, CustomEditorOutlineModel } from '../../browser/customEditorOutline.js';
+import { ICustomEditorService } from '../../common/customEditor.js';
 import { ICustomEditorOutline, ICustomEditorOutlineSymbol } from '../../common/customEditorOutline.js';
+
+const background: ICustomEditorOutlineSymbol = { id: 2, name: 'Background', detail: 'Page 2', kind: SymbolKind.String };
+const methods: ICustomEditorOutlineSymbol = { id: 1, name: 'Methods', detail: 'Page 2', kind: SymbolKind.Module, children: [background] };
+const introduction: ICustomEditorOutlineSymbol = { id: 0, name: 'Introduction', detail: 'Page 1', kind: SymbolKind.String };
+
+class TestOutline extends Disposable implements ICustomEditorOutline {
+	readonly changed = this._register(new Emitter<void>());
+	readonly onDidChange = this.changed.event;
+	readonly disposed = this._register(new Emitter<void>());
+	readonly onDidDispose = this.disposed.event;
+	readonly revealed: { name: string; preserveFocus: boolean }[] = [];
+	symbols: readonly ICustomEditorOutlineSymbol[] = [introduction, methods];
+	activeSymbol: ICustomEditorOutlineSymbol | undefined = background;
+	/** Until when the extension takes to reveal a symbol, if it doesn't at once. */
+	waitForReveal: ((token: CancellationToken) => Promise<unknown>) | undefined;
+	async revealSymbol(symbol: ICustomEditorOutlineSymbol, preserveFocus: boolean, token: CancellationToken): Promise<void> {
+		this.revealed.push({ name: symbol.name, preserveFocus });
+		await this.waitForReveal?.(token);
+	}
+}
 
 suite('CustomEditorOutlineModel', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
-
-	const background: ICustomEditorOutlineSymbol = { id: 2, name: 'Background', detail: 'Page 2', kind: SymbolKind.String };
-	const methods: ICustomEditorOutlineSymbol = { id: 1, name: 'Methods', detail: 'Page 2', kind: SymbolKind.Module, children: [background] };
-	const introduction: ICustomEditorOutlineSymbol = { id: 0, name: 'Introduction', detail: 'Page 1', kind: SymbolKind.String };
-
-	class TestOutline extends Disposable implements ICustomEditorOutline {
-		readonly changed = this._register(new Emitter<void>());
-		readonly onDidChange = this.changed.event;
-		readonly disposed = this._register(new Emitter<void>());
-		readonly onDidDispose = this.disposed.event;
-		readonly revealed: { name: string; preserveFocus: boolean }[] = [];
-		symbols: readonly ICustomEditorOutlineSymbol[] = [introduction, methods];
-		activeSymbol: ICustomEditorOutlineSymbol | undefined = background;
-		async revealSymbol(symbol: ICustomEditorOutlineSymbol, preserveFocus: boolean): Promise<void> {
-			this.revealed.push({ name: symbol.name, preserveFocus });
-		}
-	}
 
 	function configuration(values: Record<string, unknown>): ITextResourceConfigurationService {
 		return new class extends mock<ITextResourceConfigurationService>() {
@@ -155,4 +169,109 @@ suite('CustomEditorOutlineModel', () => {
 		});
 		model.dispose();
 	});
+});
+
+suite('CustomEditorOutlineCreator', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	class TestCustomEditorInput extends CustomEditorInput {
+		override async resolve(): Promise<null> {
+			return null;
+		}
+	}
+
+	/**
+	 * Returns the outline of a custom editor whose symbols open to the side in another editor of the
+	 * document, which `open` returns, with the outline of that editor.
+	 */
+	async function createOutlines(open: (sidePane: ITextDiffEditorPane) => Promise<ITextDiffEditorPane | undefined>) {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(ICustomEditorService, new class extends mock<ICustomEditorService>() {
+			override getCustomEditorCapabilities() {
+				return { supportsMultipleEditorsPerDocument: true };
+			}
+		}());
+		instantiationService.stub(IWebviewWorkbenchService, new class extends mock<IWebviewWorkbenchService>() { }());
+		const createInput = (outline: ICustomEditorOutline) => {
+			const webview = new class extends mock<IOverlayWebview>() {
+				override setTitle(): void { }
+				override dispose(): void { }
+			}();
+			const input = store.add(instantiationService.createInstance(TestCustomEditorInput, { resource: URI.file('/document.pdf'), viewType: 'test', webviewTitle: undefined, preferredName: undefined, iconPath: undefined }, webview, {}));
+			input.outline = outline;
+			return input;
+		};
+		const outline = store.add(new TestOutline());
+		const sideOutline = store.add(new TestOutline());
+		sideOutline.symbols = [];
+		const sidePane = new class extends mock<ITextDiffEditorPane>() {
+			override readonly input = createInput(sideOutline);
+		};
+		const creator = store.add(new CustomEditorOutlineCreator(
+			new class extends mock<IOutlineService>() {
+				override registerOutlineCreator() { return Disposable.None; }
+			},
+			new class extends mock<IEditorService>() {
+				override readonly activeEditorPane = sidePane;
+				override openEditor() { return open(sidePane); }
+			},
+			new class extends mock<IEditorGroupsService>() {
+				override readonly supportsSplitting = true;
+			},
+			new class extends mock<IWorkbenchLayoutService>() {
+				override hasFocus() { return true; }
+			},
+			instantiationService,
+		));
+		const pane = new class extends mock<IEditorPane>() {
+			override readonly input = createInput(outline);
+		};
+		const model = await creator.createOutline(pane, OutlineTarget.OutlinePane, CancellationToken.None);
+		assert.ok(model instanceof CustomEditorOutlineModel);
+		return { model, outline, sidePane, sideOutline };
+	}
+
+	test('reveals in the editor to the side only the symbol that was opened there last, once the editor has it', async () => {
+		const { model, outline, sideOutline } = await createOutlines(async sidePane => sidePane);
+		const revealing = [model.reveal(model.entries[1].children[0], {}, true, false), model.reveal(model.entries[0], {}, true, false)];
+		// Both wait for the editor to the side, which finds the symbols over time
+		await timeout(0);
+		sideOutline.symbols = [introduction];
+		sideOutline.changed.fire();
+		sideOutline.symbols = [introduction, methods];
+		sideOutline.changed.fire();
+		await Promise.all(revealing);
+		assert.deepStrictEqual({ revealed: outline.revealed, revealedAside: sideOutline.revealed }, {
+			revealed: [],
+			revealedAside: [{ name: 'Introduction', preserveFocus: false }],
+		});
+		model.dispose();
+	});
+
+	test('stops opening a symbol to the side at a deadline, also while the editor opens or the extension reveals the symbol', () => runWithFakedTimers({}, async () => {
+		const opened = new DeferredPromise<ITextDiffEditorPane | undefined>();
+		let open = (_sidePane: ITextDiffEditorPane) => opened.p;
+		const { model, outline, sidePane, sideOutline } = await createOutlines(pane => open(pane));
+		sideOutline.symbols = [introduction, methods];
+		// The extension reveals a symbol only once the reveal is cancelled
+		sideOutline.waitForReveal = token => new Promise(resolve => {
+			const listener = token.onCancellationRequested(() => {
+				listener.dispose();
+				resolve(undefined);
+			});
+		});
+		// The editor to the side opens after the deadline
+		const late = model.reveal(model.entries[0], {}, true, false);
+		await timeout(31_000);
+		opened.complete(sidePane);
+		await late;
+		// The editor to the side opens at once, but the extension doesn't reveal the symbol before the deadline
+		open = async pane => pane;
+		await model.reveal(model.entries[0], {}, true, false);
+		assert.deepStrictEqual({ revealed: outline.revealed, revealedAside: sideOutline.revealed }, {
+			revealed: [],
+			revealedAside: [{ name: 'Introduction', preserveFocus: false }],
+		});
+		model.dispose();
+	}));
 });

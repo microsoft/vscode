@@ -86,15 +86,18 @@ let pendingFocus: AbortController | undefined;
  * its page knows when the view went elsewhere meanwhile.
  */
 let navigations = 0;
+/** Restores the position again once the sizes of all pages are known, unless the view changes meanwhile. */
+let pendingRestore: AbortController | undefined;
 let setPassword: ((password: string) => void) | undefined;
 
 /**
- * Cancels the jump to a section that waits for its page, and the focus that a jump moves to its page,
- * when the view goes elsewhere.
+ * Cancels the jump to a section that waits for its page, the focus that a jump moves to its page, and
+ * the restore of the position that waits for the pages, when the view goes elsewhere.
  */
 function supersedeJump(): void {
 	navigations++;
 	pendingFocus?.abort();
+	pendingRestore?.abort();
 }
 
 async function load(data: Uint8Array, id: number): Promise<void> {
@@ -133,9 +136,10 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 			restore();
 			// Until all pages are known, pages have the size of the first one, so like the viewer of
 			// pdf.js, restore the position again when some pages have another size, unless the
-			// preview went to a section or the user went elsewhere meanwhile
-			const navigationsAtInit = navigations;
-			void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && id === latestLoad && navigations === navigationsAtInit && restore());
+			// preview went to a section, or the user went elsewhere or zoomed meanwhile
+			pendingRestore?.abort();
+			const restoring = pendingRestore = new AbortController();
+			void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && id === latestLoad && !restoring.signal.aborted && restore());
 		}, { once: true });
 		// The sections of the previous document don't point into this one
 		sections = [];
@@ -374,6 +378,8 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			}
 			break;
 		case 'zoom':
+			// Restoring the position again would restore the zoom too
+			pendingRestore?.abort();
 			if (typeof data.value === 'number') {
 				viewer.updateScale({ steps: data.value });
 			} else {
