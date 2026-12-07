@@ -68,15 +68,18 @@ function setToolbarDocument(pageCount: number, pageLabels: readonly string[] | n
 		container.focus();
 	}
 	toolbar.inert = !pageCount;
-	document.getElementById('pageCount')!.textContent = toolbar.dataset.pageCount!.replace('{0}', String(pageCount));
 	pageInput.size = Math.min(10, (pageLabels ?? []).reduce((size, label) => Math.max(size, label.length), Math.max(2, String(pageCount).length)));
 	showPage();
 	showToolbar();
 }
 
 function showPage(): void {
+	const page = String(viewer.currentPageNumber);
 	// Selected, so that typing replaces it. Some documents have empty page labels.
-	pageInput.setRangeText(viewer.currentPageLabel || String(viewer.currentPageNumber), 0, pageInput.value.length, 'select');
+	const label = viewer.currentPageLabel || page;
+	pageInput.setRangeText(label, 0, pageInput.value.length, 'select');
+	// Like the viewer of pdf.js, show the page number next to a different page label
+	document.getElementById('pageCount')!.textContent = toolbar.dataset[label === page ? 'pageCount' : 'pageOfPages']!.replace('{0}', page).replace('{1}', String(viewer.pagesCount));
 	setPageState('', false);
 }
 
@@ -132,7 +135,7 @@ toolbar.addEventListener('mousedown', event => {
 	}
 });
 for (const [id, steps] of [['zoomOut', -1], ['zoomIn', 1]] as const) {
-	document.getElementById(id)!.addEventListener('click', () => viewer.updateScale({ steps }));
+	document.getElementById(id)!.addEventListener('click', () => { viewer.updateScale({ steps }); showZoom(); });
 }
 zoomSelect.addEventListener('change', () => viewer.currentScaleValue = zoomSelect.value);
 document.addEventListener('pointermove', showToolbar);
@@ -281,8 +284,11 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			showZoom(); // pdf.js reports no new zoom value with the same scale
 			break;
 		case 'focusPage':
-			pageInput.focus();
-			pageInput.select();
+			// During a reload, once the new document enables the toolbar
+			void loads.then(() => {
+				pageInput.focus();
+				pageInput.select();
+			});
 			break;
 		case 'goToSection':
 			void linkService.goToDestination(sectionDestinations[data.index]);
@@ -306,8 +312,9 @@ window.addEventListener('wheel', event => {
 			showZoom(); // pdf.js reports no new zoom value when a small pinch rounds to the same scale
 		}
 	} else if (toolbar.contains(event.target as Node)) {
-		// The toolbar isn't in the document, so scroll the document under it
-		container.scrollBy(event.deltaX, event.deltaY);
+		// The toolbar isn't in the document, so scroll the document under it, by pixels like scrollBy
+		const unit = [1, 16, container.clientHeight][event.deltaMode];
+		container.scrollBy(event.deltaX * unit, event.deltaY * unit);
 	}
 }, { passive: false });
 
