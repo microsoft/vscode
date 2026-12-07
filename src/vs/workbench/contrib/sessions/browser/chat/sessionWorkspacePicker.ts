@@ -510,6 +510,11 @@ export class WorkspacePicker extends Disposable {
 			: undefined;
 	}
 
+	/** The current default folder of a workspace of the Workspaces group, while it is listed. */
+	getSessionWorkspaceFolder(uri: URI): URI | undefined {
+		return this._workspacesEnabled.get() ? this.sessionWorkspacesService.getWorkspace(uri)?.folders[0] : undefined;
+	}
+
 	/** The workspace configuration to create the session in: that of the picked workspace's file, when it has one that could be read. */
 	get selectedWorkspaceConfig(): ISessionWorkspaceConfig | undefined {
 		const workspace = this.selectedSessionWorkspace;
