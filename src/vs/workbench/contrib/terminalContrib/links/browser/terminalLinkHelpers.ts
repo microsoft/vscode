@@ -3,124 +3,53 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { IViewportRange, IBufferRange, IBufferLine, IBuffer, IBufferCellPosition } from '@xterm/xterm';
+import type { IViewportRange, IBufferRange, IBufferLine, IBuffer, IBufferCell, IBufferCellPosition } from '@xterm/xterm';
 import { IRange } from '../../../../../editor/common/core/range.js';
 import { OperatingSystem } from '../../../../../base/common/platform.js';
 import { IPath, posix, win32 } from '../../../../../base/common/path.js';
 import { ITerminalCapabilityStore, TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { ITerminalLogService } from '../../../../../platform/terminal/common/terminal.js';
 
-/**
- * Converts a possibly wrapped link's range (comprised of string indices) into a buffer range that plays nicely with xterm.js
- *
- * @param lines A single line (not the entire buffer)
- * @param bufferWidth The number of columns in the terminal
- * @param range The link range - string indices
- * @param startLine The absolute y position (on the buffer) of the line
- */
+/** Maps a UTF-16 range on a logical line to xterm's inclusive, 1-based buffer cells. */
 export function convertLinkRangeToBuffer(
 	lines: IBufferLine[],
 	bufferWidth: number,
 	range: IRange,
 	startLine: number
 ): IBufferRange {
-	const bufferRange: IBufferRange = {
-		start: {
-			x: range.startColumn,
-			y: range.startLineNumber + startLine
-		},
-		end: {
-			x: range.endColumn - 1,
-			y: range.endLineNumber + startLine
+	let cell: IBufferCell | undefined;
+	function getPosition(column: number, lineNumber: number, isEnd: boolean): IBufferCellPosition {
+		let row = 0;
+		while (row < lines.length - 1 && lines[row]) {
+			// Match getXtermLineContent: padding left by an early wrap is not part of the string.
+			const length = lines[row].translateToString(true, 0, bufferWidth).length;
+			if (column <= length) {
+				break;
+			}
+			column -= length;
+			row++;
 		}
+
+		let x = 0;
+		while (column > 0 && x < bufferWidth && (cell = lines[row]?.getCell(x, cell))) {
+			const length = cell.getChars().length || 1;
+			const width = cell.getWidth() || 1;
+			if (column <= length) {
+				return { x: x + (isEnd ? width : 1), y: startLine + lineNumber + row };
+			}
+			column -= length;
+			x += width;
+		}
+
+		// Preserve the unadjusted remainder if the buffer no longer contains the requested cells.
+		const offset = x + column - 1;
+		return { x: offset % bufferWidth + 1, y: startLine + lineNumber + row + Math.trunc(offset / bufferWidth) };
+	}
+
+	return {
+		start: getPosition(range.startColumn, range.startLineNumber, false),
+		end: getPosition(range.endColumn - 1, range.endLineNumber, true)
 	};
-
-	// Shift start range right for each wide character before the link
-	let startOffset = 0;
-	const startWrappedLineCount = Math.ceil(range.startColumn / bufferWidth);
-	for (let y = 0; y < Math.min(startWrappedLineCount); y++) {
-		const lineLength = Math.min(bufferWidth, (range.startColumn - 1) - y * bufferWidth);
-		let lineOffset = 0;
-		const line = lines[y];
-		// Sanity check for line, apparently this can happen but it's not clear under what
-		// circumstances this happens. Continue on, skipping the remainder of start offset if this
-		// happens to minimize impact.
-		if (!line) {
-			break;
-		}
-		for (let x = 0; x < Math.min(bufferWidth, lineLength + lineOffset); x++) {
-			const cell = line.getCell(x);
-			// This is unexpected but it means the character doesn't exist, so we shouldn't add to
-			// the offset
-			if (!cell) {
-				break;
-			}
-			const width = cell.getWidth();
-			if (width === 2) {
-				lineOffset++;
-			}
-			const char = cell.getChars();
-			if (char.length > 1) {
-				lineOffset -= char.length - 1;
-			}
-		}
-		startOffset += lineOffset;
-	}
-
-	// Shift end range right for each wide character inside the link
-	let endOffset = 0;
-	const endWrappedLineCount = Math.ceil(range.endColumn / bufferWidth);
-	for (let y = Math.max(0, startWrappedLineCount - 1); y < endWrappedLineCount; y++) {
-		const start = (y === startWrappedLineCount - 1 ? (range.startColumn - 1 + startOffset) % bufferWidth : 0);
-		const lineLength = Math.min(bufferWidth, range.endColumn + startOffset - y * bufferWidth);
-		let lineOffset = 0;
-		const line = lines[y];
-		// Sanity check for line, apparently this can happen but it's not clear under what
-		// circumstances this happens. Continue on, skipping the remainder of start offset if this
-		// happens to minimize impact.
-		if (!line) {
-			break;
-		}
-		for (let x = start; x < Math.min(bufferWidth, lineLength + lineOffset); x++) {
-			const cell = line.getCell(x);
-			// This is unexpected but it means the character doesn't exist, so we shouldn't add to
-			// the offset
-			if (!cell) {
-				break;
-			}
-			const width = cell.getWidth();
-			const chars = cell.getChars();
-			// Offset for null cells following wide characters
-			if (width === 2) {
-				lineOffset++;
-			}
-			// Offset for early wrapping when the last cell in row is a wide character
-			if (x === bufferWidth - 1 && chars === '') {
-				lineOffset++;
-			}
-			// Offset multi-code characters like emoji
-			if (chars.length > 1) {
-				lineOffset -= chars.length - 1;
-			}
-		}
-		endOffset += lineOffset;
-	}
-
-	// Apply the width character offsets to the result
-	bufferRange.start.x += startOffset;
-	bufferRange.end.x += startOffset + endOffset;
-
-	// Convert back to wrapped lines
-	while (bufferRange.start.x > bufferWidth) {
-		bufferRange.start.x -= bufferWidth;
-		bufferRange.start.y++;
-	}
-	while (bufferRange.end.x > bufferWidth) {
-		bufferRange.end.x -= bufferWidth;
-		bufferRange.end.y++;
-	}
-
-	return bufferRange;
 }
 
 export function convertBufferRangeToViewport(bufferRange: IBufferRange, viewportY: number): IViewportRange {
