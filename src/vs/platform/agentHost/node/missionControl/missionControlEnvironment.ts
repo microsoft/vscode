@@ -9,7 +9,7 @@ import { join } from '../../../../base/common/path.js';
 import { disposableLongTimeout, raceTimeout, Sequencer, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { combinedDisposable, Disposable, DisposableStore, MutableDisposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
-import type { Event } from '../../../../base/common/event.js';
+import { Emitter, type Event } from '../../../../base/common/event.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { Promises as FSPromises } from '../../../../base/node/pfs.js';
 import { CloudSandboxRequestError } from '../../common/cloudSandboxAgentHost.js';
@@ -25,7 +25,7 @@ import { MissionControlProtocolServer, type IMissionControlRelayDetails, type IM
 import { MissionControlAuthentication, MissionControlSealing, resolveMissionControlOwner } from './missionControlAuthentication.js';
 import { MissionControlSessionMirror } from './missionControlSessionMirror.js';
 import type { AhpJsonlLogger } from '../../common/ahpJsonlLogger.js';
-import { MissionControlOwnerMismatchError } from '../../common/missionControlEnvironment.js';
+import { MissionControlOwnerMismatchError, MissionControlPolicyDisabledError } from '../../common/missionControlEnvironment.js';
 import { CategorizedConnectionError, type CategorizedConnectionErrorCode } from '../../common/connectionTelemetry.js';
 
 interface IEnvironmentResponse {
@@ -70,7 +70,10 @@ export interface IMissionControlEnvironmentHost {
 	readonly onPublishDiagnostic?: MissionControlPublishDiagnosticObserver;
 	readonly socketFactory?: (url: string, protocol: string) => IMissionControlSocket;
 	readonly getSessionCount?: () => Promise<number>;
-	readonly getRemoteControlPolicy?: () => Promise<Record<string, unknown> | undefined>;
+	/** Effective device and account remote-control policy for the registering credential; rejects when it cannot be established. */
+	readonly getRemoteControlPolicy?: (credential: string) => Promise<Record<string, unknown> | undefined>;
+	/** Whether account policy prohibits GitHub environments for the registering account. */
+	readonly isDisabledByAccountPolicy?: (apiBase: string, accountId: string, credential: string) => Promise<boolean>;
 	readonly onReady?: (environmentId: string) => void;
 	readonly getIdentityApiBase?: () => string;
 	readonly onDidChangeIdentityAuthority?: Event<void>;
@@ -207,6 +210,10 @@ export class MissionControlEnvironment extends Disposable {
 	private _tokenExpiresAt: number | undefined;
 	private _requiresBootstrap = false;
 
+	private readonly _onDidWithdrawForPolicy = this._register(new Emitter<string>());
+	/** Fires with the reason when enterprise policy withdraws an existing registration. */
+	readonly onDidWithdrawForPolicy = this._onDidWithdrawForPolicy.event;
+
 	constructor(private readonly _host: IMissionControlEnvironmentHost) {
 		super();
 		this._register(toDisposable(() => {
@@ -282,6 +289,46 @@ export class MissionControlEnvironment extends Disposable {
 			...(this._sealing.value ? { encryption_keys: this._sealing.value.advertisedKeys } : {}),
 			...(remoteControl ? { managed_settings: { remoteControl } } : {}),
 		};
+	}
+
+	/** Returns the remote-control policy to forward, or throws when either policy prohibits this registration. */
+	private async _enforcePolicy(options: IMissionControlOptions): Promise<Record<string, unknown> | undefined> {
+		if (!this._host.getRemoteControlPolicy) {
+			throw new CategorizedConnectionError('AgentHostUnavailable', 'Cannot register before reading remote-control policy');
+		}
+		const [remoteControl, account] = await Promise.allSettled([
+			this._boundedRegistrationWork(this._host.getRemoteControlPolicy(options.credential), 'remote-control policy'),
+			this._boundedRegistrationWork(this._host.isDisabledByAccountPolicy?.(this._identityApiBase ?? this._getIdentityApiBase(), options.accountId, options.credential) ?? Promise.resolve(false), 'account policy'),
+		]);
+		if (this._options !== options || this._store.isDisposed) {
+			return undefined;
+		}
+		// An explicit denial from either source takes precedence over the other source failing.
+		const reason = account.status === 'fulfilled' && account.value
+			? 'GitHub environments are disabled because your organization has disabled preview features'
+			: remoteControl.status === 'fulfilled' && remoteControl.value?.mode === 'disabled'
+				? 'GitHub environments are disabled by your organization\'s remote-control policy'
+				: undefined;
+		if (reason) {
+			this._withdrawForPolicy(reason);
+			throw new MissionControlPolicyDisabledError(reason);
+		}
+		if (remoteControl.status === 'rejected') {
+			throw remoteControl.reason;
+		}
+		if (account.status === 'rejected') {
+			throw account.reason;
+		}
+		// Mission Control enforces the other remote-control modes.
+		return remoteControl.value;
+	}
+
+	private _withdrawForPolicy(reason: string): void {
+		const registered = this._environment !== undefined;
+		void this.configure(undefined).catch(this._host.onError);
+		if (registered) {
+			this._onDidWithdrawForPolicy.fire(reason);
+		}
 	}
 
 	private _withdraw(): void {
@@ -372,15 +419,10 @@ export class MissionControlEnvironment extends Disposable {
 		}
 		if (this._options) {
 			this._roots = [...new Set([...this._roots, ...roots])];
-			const remoteControlPolicyOverrideChanged = (this._options.ignoreRemoteControlPolicy === true) !== (options.ignoreRemoteControlPolicy === true);
-			if (remoteControlPolicyOverrideChanged) {
-				this._policyRefresh++;
-			}
 			if (this._options.credential !== options.credential
 				|| this._options.defaultDirectory !== options.defaultDirectory
 				|| executionAuthenticationChanged
-				|| (this._options.useLocalCredentials === true) !== (options.useLocalCredentials === true)
-				|| remoteControlPolicyOverrideChanged) {
+				|| (this._options.useLocalCredentials === true) !== (options.useLocalCredentials === true)) {
 				this._generation++;
 				this._handler.clear();
 				this._mirrorAttachment.clear();
@@ -584,7 +626,8 @@ export class MissionControlEnvironment extends Disposable {
 		try {
 			await this._checkIn(token);
 		} catch (error) {
-			if (!token.isCancellationRequested || epoch === this._configurationEpoch && !this._store.isDisposed) {
+			// A policy refusal withdraws, and so cancels, this configuration; the caller still needs to see it.
+			if (error instanceof MissionControlPolicyDisabledError || !token.isCancellationRequested || epoch === this._configurationEpoch && !this._store.isDisposed) {
 				throw error;
 			}
 		} finally {
@@ -597,6 +640,14 @@ export class MissionControlEnvironment extends Disposable {
 	private async _checkIn(waitForRetry?: CancellationToken): Promise<void> {
 		const notBefore = Math.max(this._requestNotBefore, waitForRetry ? 0 : this._recoveryNotBefore);
 		if (Date.now() < notBefore) {
+			// Pacing applies to Mission Control requests; a policy denial withdraws locally without waiting for it.
+			const options = this._options;
+			if (options?.live) {
+				await this._enforcePolicy(options);
+				if (this._options !== options || this._store.isDisposed) {
+					return;
+				}
+			}
 			if (waitForRetry) {
 				await timeout(notBefore - Date.now(), waitForRetry);
 				return this._checkIn(waitForRetry);
@@ -675,7 +726,15 @@ export class MissionControlEnvironment extends Disposable {
 		if (waiting && !refreshToken && this._appliedPolicyRefresh === policyRefresh) {
 			return false;
 		}
-		if (refreshToken && this._environment) {
+		// Policy gates relay recovery and credential refreshes too, not only registration and heartbeats.
+		const remoteControl = options.live ? await this._enforcePolicy(options) : undefined;
+		if (generation !== this._generation || this._options !== options || this._store.isDisposed) {
+			return false;
+		}
+		const policy = JSON.stringify(remoteControl ?? null);
+		// A changed policy must reach Mission Control through registration before the relay reconnects.
+		const policyChanged = !!options.live && this._environment !== undefined && policy !== this._policy;
+		if (refreshToken && this._environment && !policyChanged) {
 			const reply = await this._request(`cmc_internal/api/agents/environments/${encodeURIComponent(this._environment.id)}/token`, {}, options);
 			if (generation !== this._generation || this._options !== options || this._store.isDisposed) {
 				return false;
@@ -707,18 +766,10 @@ export class MissionControlEnvironment extends Disposable {
 			}
 		}
 		const capabilities = { ahp_version: PROTOCOL_VERSION, features: [], current_sessions: await this._boundedRegistrationWork(this._host.getSessionCount?.() ?? Promise.resolve(0), 'session count') };
-		let remoteControl: Record<string, unknown> | undefined;
-		if (options.live && options.ignoreRemoteControlPolicy !== true) {
-			if (!this._host.getRemoteControlPolicy) {
-				throw new CategorizedConnectionError('AgentHostUnavailable', 'Cannot register before reading device remote-control policy');
-			}
-			remoteControl = await this._boundedRegistrationWork(this._host.getRemoteControlPolicy(), 'remote-control policy');
-		}
 		if (generation !== this._generation || this._options !== options || this._store.isDisposed) {
 			return false;
 		}
-		const policy = JSON.stringify(remoteControl ?? null);
-		const register = !this._environment || (options.live && policy !== this._policy);
+		const register = !this._environment || policyChanged;
 		if (waiting && !register) {
 			this._appliedPolicyRefresh = policyRefresh;
 			if (recovering) {

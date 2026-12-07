@@ -22,6 +22,7 @@ import { ChatMoveConfigKey, ChatMoveSettingId } from '../../common/agentHostChat
 import { chatMoveConfigurationProperties } from '../../common/chatMoveConfiguration.js';
 import product from '../../../product/common/product.js';
 import { gitHubPullRequestMarkReadyIgnoredChecksSetting } from '../../common/githubPullRequestArtifact.js';
+import { AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY, automationBackgroundConfigurationProperties, CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING } from '../../common/automationConfig.js';
 
 const ALL_HOSTS_SETTING = 'test.agentHostSync.allHosts';
 const LOCAL_SETTING = 'test.agentHostSync.local';
@@ -53,6 +54,7 @@ suite('AgentHostConfigurationSync', () => {
 		id: 'testAgentHostSync',
 		type: 'object' as const,
 		properties: {
+			...automationBackgroundConfigurationProperties,
 			...artifactToolsConfigurationProperties,
 			...chatMoveConfigurationProperties,
 			...computerUseConfigurationProperties,
@@ -93,7 +95,7 @@ suite('AgentHostConfigurationSync', () => {
 				type: 'string' as const,
 				enum: ['none', 'all'],
 				default: 'none',
-				agentHost: { key: 'enumValue', derivedKeys: { legacyEnumAll: (value: unknown) => value === 'all' } },
+				agentHost: { key: 'enumValue', derivedKeys: { legacyEnumAll: (value: unknown) => value === 'all', enumPolicySet: (_value: unknown, policy?: unknown) => policy !== undefined } },
 			},
 			[FREEFORM_SETTING]: {
 				type: 'string' as const,
@@ -120,6 +122,25 @@ suite('AgentHostConfigurationSync', () => {
 				[AgentHostComputerUseEnabledSettingId]: { userValue: enabled, workspaceValue: !enabled },
 			}), target)[AgentHostComputerUseEnabledConfigKey]));
 		assert.deepStrictEqual(results, [[false, true], [false, true], [false, true]]);
+	});
+
+	test('mirrors background Automation opt-in, revocation and removal to every host without accepting workspace opt-in', () => {
+		const layers: IConfigurationValue<boolean>[] = [
+			{},
+			{ workspaceValue: true, workspaceFolderValue: true },
+			{ userValue: true },
+			{ userValue: false, workspaceValue: true },
+			{},
+		];
+		const results = [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.RemoteExtensionHost, AgentHostConfigurationSyncTarget.Remote].map(target =>
+			layers.map(value => resolveAgentHostConfigurationSyncPatch(createConfigurationService({
+				[CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING]: value,
+			}), target)[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]));
+		assert.deepStrictEqual(results, [
+			[false, false, true, false, false],
+			[false, false, true, false, false],
+			[false, false, true, false, false],
+		]);
 	});
 
 	for (const target of [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.Remote]) {
@@ -241,11 +262,16 @@ suite('AgentHostConfigurationSync', () => {
 	});
 
 	test('writes derived keys alongside the mirrored key', () => {
-		const patch = resolveAgentHostConfigurationSyncPatch(createConfigurationService({
-			[ENUM_SETTING]: { defaultValue: 'none', userValue: 'all' },
-		}), AgentHostConfigurationSyncTarget.Local);
-
-		assert.deepStrictEqual({ enumValue: patch.enumValue, legacyEnumAll: patch.legacyEnumAll }, { enumValue: 'all', legacyEnumAll: true });
+		const results = ['all', undefined].map(policyValue => {
+			const patch = resolveAgentHostConfigurationSyncPatch(createConfigurationService({
+				[ENUM_SETTING]: { defaultValue: 'none', userValue: 'all', policyValue },
+			}), AgentHostConfigurationSyncTarget.Local);
+			return { enumValue: patch.enumValue, legacyEnumAll: patch.legacyEnumAll, enumPolicySet: patch.enumPolicySet };
+		});
+		assert.deepStrictEqual(results, [
+			{ enumValue: 'all', legacyEnumAll: true, enumPolicySet: true },
+			{ enumValue: 'all', legacyEnumAll: true, enumPolicySet: false },
+		]);
 	});
 
 	test('mirrors BYOK enabled by default while preserving explicit opt-out', () => {

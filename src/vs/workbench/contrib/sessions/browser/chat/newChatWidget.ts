@@ -212,6 +212,15 @@ interface IPendingWorktreePlacement {
 	readonly isPreference?: boolean;
 }
 
+/** The workspace selected in an environment, to select again when the user returns to it. */
+interface IEnvironmentWorkspaceSelection {
+	readonly folderUri: URI;
+	/** The workspace, of the Workspaces group, whose default folder was {@link folderUri}. */
+	readonly sessionWorkspaceUri: URI | undefined;
+	/** The folders the user added to the session, besides the folder and its workspace's folders. */
+	readonly addedSessionFolders: readonly URI[];
+}
+
 /**
  * Whether focus is in an input, a textarea or an editor. A workspace selection the user didn't make, such as
  * the folder handoff of an Agents window that finishes during startup, must not move focus away from there, or
@@ -260,7 +269,7 @@ export class NewChatWidget extends Disposable {
 	private readonly _backgroundSendStatus = observableValue<BackgroundSendStatus | undefined>(this, undefined);
 	private _lastBackgroundSendOptions: ISendRequestOptions | undefined;
 	private readonly _pickedEnvironment = observableValue<ISessionCreationEnvironment | undefined>(this, undefined);
-	private readonly _environmentWorkspaces = new Map<string, URI>();
+	private readonly _environmentWorkspaces = new Map<string, IEnvironmentWorkspaceSelection>();
 	private readonly _environmentWorkspaceChanged = observableSignal(this);
 	private readonly _environment: IObservable<ISessionCreationEnvironment | undefined>;
 	private readonly _environments: IObservable<readonly ISessionCreationEnvironment[]>;
@@ -2744,13 +2753,15 @@ export class NewChatWidget extends Disposable {
 
 	/** Starts the next session without the folders the user added, once a sent one has taken them. */
 	private _didSendSessionFolders(accepted: boolean): void {
-		// A send can end after the widget is disposed, such as when the session it started replaced the widget.
-		if (this._store.isDisposed) {
-			return;
-		}
 		this._sendingSessionFolders = false;
 		if (accepted) {
+			// Also once the widget is disposed: its disposed picker still forgets the folders in the saved selection, which
+			// the next composer and a restart restore, unless another composer saved its own since
 			this._workspacePicker.resetSessionFolders();
+		}
+		// A send can end after the widget is disposed, such as when the session it started replaced the widget, whose input is gone.
+		if (this._store.isDisposed) {
+			return;
 		}
 		this._syncSessionFolderPills();
 	}
@@ -3142,13 +3153,24 @@ export class NewChatWidget extends Disposable {
 		const selectedFolderUri = this._workspacePicker.selectedFolderUri;
 		if (previousEnvironment) {
 			if (selectedFolderUri) {
-				this._environmentWorkspaces.set(previousEnvironment.id, selectedFolderUri);
+				this._environmentWorkspaces.set(previousEnvironment.id, {
+					folderUri: selectedFolderUri,
+					sessionWorkspaceUri: this._workspacePicker.selectedSessionWorkspace?.uri,
+					addedSessionFolders: this._workspacePicker.addedSessionFolderUris,
+				});
 			} else {
 				this._environmentWorkspaces.delete(previousEnvironment.id);
 			}
 		}
-		const workspace = this._workspacePicker.getEnvironmentWorkspace(environment, undefined, this._environmentWorkspaces.get(environment.id));
+		const remembered = this._environmentWorkspaces.get(environment.id);
+		// The workspace selected in the environment is selected again as it is now: its folders may have changed meanwhile
+		const rememberedWorkspaceFolderUri = remembered?.sessionWorkspaceUri && this._workspacePicker.getSessionWorkspaceFolder(remembered.sessionWorkspaceUri);
+		const preferredFolderUri = rememberedWorkspaceFolderUri || remembered?.folderUri;
+		const workspace = this._workspacePicker.getEnvironmentWorkspace(environment, undefined, preferredFolderUri);
 		const folderUri = workspace?.workspace.folders[0]?.root;
+		const restored = remembered && folderUri && this.uriIdentityService.extUri.isEqual(preferredFolderUri, folderUri) ? remembered : undefined;
+		const restoredWorkspaceUri = restored && rememberedWorkspaceFolderUri ? restored.sessionWorkspaceUri : undefined;
+		const restoredSessionFolders = folderUri && restored?.addedSessionFolders.length ? [folderUri, ...restored.addedSessionFolders] : undefined;
 		this._pickedEnvironment.set(environment, undefined);
 		this._requestTarget(target => ({ ...target, requireDevContainer: environment.kind === 'container' || undefined }));
 		if (!folderUri || !workspace) {
@@ -3168,7 +3190,7 @@ export class NewChatWidget extends Disposable {
 			}
 		} else {
 			this._preferredDevContainerFolderUri = environment.kind === 'container' ? folderUri : undefined;
-			this._workspacePicker.setSelectedWorkspace(folderUri, { fireEvent: false, providerId: workspace.providerId, preferDevContainer: environment.kind === 'container' });
+			this._workspacePicker.setSelectedWorkspace(folderUri, { fireEvent: false, providerId: workspace.providerId, preferDevContainer: environment.kind === 'container', sessionWorkspaceUri: restoredWorkspaceUri, sessionFolders: restoredSessionFolders });
 			const pick = session && this._isPreferredServable(folderUri, { sessionTypeId: session.sessionType })
 				? { sessionTypeId: session.sessionType }
 				: undefined;
@@ -4028,7 +4050,13 @@ export class NewChatWidget extends Disposable {
 			host.setRequestedTarget({ ...host.requestedTarget?.get(), folderUri, requireDevContainer: this._environment.get()?.kind === 'container' || undefined }, 'user');
 		}
 		if (!this._isCurrentWorkspaceSelection(folderUri)) {
-			await this._onWorkspaceSelected(folderUri);
+			// Only the folders the user added changed: the draft is replaced keeping its choices, such as its isolation,
+			// rather than created afresh with the defaults of its folder
+			await (this._isFoldersChangeOfCurrentDraft(folderUri) ? this._handleSelectedWorkspaceFoldersChange() : this._onWorkspaceSelected(folderUri));
+			// Its view can go while the selection waits, such as for the trust of the workspace
+			if (this._store.isDisposed) {
+				return;
+			}
 		}
 		if ((folderUri || !this._workspaceOptOutEnabled.get()) && !(notByUser && isTypingInEditableElement())) {
 			this._newChatInput.focus();
@@ -4308,11 +4336,25 @@ export class NewChatWidget extends Disposable {
 	}
 
 	/**
+	 * Whether `folderUri` selects the workspace of the draft shown, not yet sent, in which only the folders the user added
+	 * changed, as when the user adds or removes one.
+	 */
+	private _isFoldersChangeOfCurrentDraft(folderUri: URI | undefined): boolean {
+		const session = this._session.get();
+		return !!folderUri && !!session && !isSessionCreated(session)
+			&& this.uriIdentityService.extUri.isEqual(session.workspace.get()?.folders[0]?.root, folderUri)
+			&& this._workspacePicker.selectedResolved?.providerId === session.providerId
+			&& this._isSelectedWorkspaceConfig(session, folderUri, false)
+			&& !this._isSelectedWorkspaceConfig(session, folderUri);
+	}
+
+	/**
 	 * Whether a draft is in the workspace configuration the picker selects for `folderUri`, as it was configured (the same
 	 * file with the same folders, or none), and works in the folders the user added. Not in all the configured folders,
 	 * which a provider may reduce to the first.
+	 * @param withAddedFolders Whether the draft must also work in the folders the user added.
 	 */
-	private _isSelectedWorkspaceConfig(session: ISession, folderUri: URI): boolean {
+	private _isSelectedWorkspaceConfig(session: ISession, folderUri: URI, withAddedFolders = true): boolean {
 		const extUri = this.uriIdentityService.extUri;
 		const selected = this._workspacePicker.selectedWorkspaceConfig;
 		const config = selected && extUri.isEqual(selected.folders[0], folderUri) ? selected : undefined;
@@ -4323,12 +4365,14 @@ export class NewChatWidget extends Disposable {
 			: extUri.isEqual(draftConfig.uri, config.uri)
 			&& draftConfig.folders.length === config.folders.length
 			&& draftConfig.folders.every((folder, index) => extUri.isEqual(folder, config.folders[index]));
+		if (!sameConfig || !withAddedFolders) {
+			return sameConfig;
+		}
 		// The folders the user added: those the draft works in besides its configured ones
 		const configuredFolders = draftConfig?.folders ?? [folderUri];
 		const draftAdded = (workspace?.folders ?? []).map(folder => folder.root).filter(root => !configuredFolders.some(folder => extUri.isEqual(folder, root)));
 		const added = this._workspacePicker.addedSessionFolderUris;
-		return sameConfig
-			&& draftAdded.length === added.length
+		return draftAdded.length === added.length
 			&& added.every(folder => draftAdded.some(root => extUri.isEqual(root, folder)));
 	}
 
