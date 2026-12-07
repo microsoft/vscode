@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { once } from 'events';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import type * as httpType from 'http';
@@ -88,11 +89,15 @@ async function startServer(body: Buffer): Promise<ITestServer> {
 		server.listen(0, '127.0.0.1', () => {
 			const addr = server.address();
 			const port = typeof addr === 'object' && addr ? addr.port : 0;
+			let closePromise: Promise<void> | undefined;
 			resolve({
 				get port() { return port; },
 				get requestCount() { return state.count; },
 				get lastPath() { return state.lastPath; },
-				close: () => new Promise(res => server.close(() => res())),
+				close: () => closePromise ??= new Promise<void>((resolve, reject) => {
+					server.close(error => error ? reject(error) : resolve());
+					server.closeAllConnections();
+				}),
 			});
 		});
 	});
@@ -274,6 +279,30 @@ suite('AgentSdkDownloader', () => {
 			storage,
 		));
 	}
+
+	test('test server closes an active connection', async () => {
+		const net = await import('net');
+		const socket = net.createConnection(server.port, '127.0.0.1');
+		try {
+			await once(socket, 'connect');
+			socket.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100000\r\n\r\nx');
+			await once(socket, 'data');
+
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await Promise.race([
+					server.close(),
+					new Promise<never>((_, reject) => {
+						timer = setTimeout(() => reject(new Error('Server did not close the active connection')), 1000);
+					}),
+				]);
+			} finally {
+				clearTimeout(timer);
+			}
+		} finally {
+			socket.destroy();
+		}
+	});
 
 	test('isAvailable: false when no env override and no product config', () => {
 		assert.strictEqual(makeDownloader(null).isAvailable(ClaudeSdkPackage), false);
