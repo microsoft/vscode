@@ -43,7 +43,7 @@ import { CommandsRegistry, ICommandService } from '../../../../../platform/comma
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
-import { SessionGroupAppearancePicker } from '../../../../../workbench/contrib/sessions/browser/views/sessionGroupAppearancePicker.js';
+import { AppearanceCustomization } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomization.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
@@ -3151,10 +3151,11 @@ suite('Sessions - SessionsList', () => {
 				container.style.setProperty('--vscode-terminal-ansiYellow', '#e5e510');
 				const label = () => [...container.querySelectorAll<HTMLElement>('.session-section-label')]
 					.find(label => label.textContent === (customGroup ? group.name : 'Workspace'))!;
+				const header = () => label().closest<HTMLElement>('.session-section')!;
 				const appearance = () => ({
-					color: label().style.getPropertyValue('--session-group-foreground'),
+					color: header().style.getPropertyValue('--session-group-foreground'),
 					interactionColors: ['focus', 'selection', 'inactive-focus', 'inactive-selection']
-						.map(state => label().style.getPropertyValue(`--session-group-${state}-foreground`)),
+						.map(state => header().style.getPropertyValue(`--session-group-${state}-foreground`)),
 				});
 				const initial = appearance();
 				const groupsService = harness.instantiationService.get(ISessionGroupsService);
@@ -3174,8 +3175,8 @@ suite('Sessions - SessionsList', () => {
 						const base = Color.fromHex(background);
 						const hover = theme.getColor('list.hoverBackground')!.flatten(base);
 						contrasts.push(
-							base.getContrastRatio(Color.fromHex(label().style.getPropertyValue('--session-group-foreground'))) >= 4.5,
-							hover.getContrastRatio(Color.fromHex(label().style.getPropertyValue('--session-group-hover-foreground'))) >= 4.5,
+							base.getContrastRatio(Color.fromHex(header().style.getPropertyValue('--session-group-foreground'))) >= 4.5,
+							hover.getContrastRatio(Color.fromHex(header().style.getPropertyValue('--session-group-hover-foreground'))) >= 4.5,
 						);
 					}
 				}
@@ -3193,7 +3194,7 @@ suite('Sessions - SessionsList', () => {
 					return [[], ['hovered'], ['focused'], ['selected'], ['focused', 'hovered'], ['selected', 'hovered']].map(classes => {
 						row.classList.remove('focused', 'selected', 'hovered');
 						row.classList.add(...classes);
-						const icon = label().closest('.session-section')!.querySelector<HTMLElement>('.session-section-icon')!;
+						const icon = header().querySelector<HTMLElement>('.session-section-icon')!;
 						return {
 							label: mainWindow.getComputedStyle(label()).color,
 							icon: mainWindow.getComputedStyle(icon).color,
@@ -3224,6 +3225,99 @@ suite('Sessions - SessionsList', () => {
 					highContrast: Array(2).fill({ color: '', interactionColors: ['', '', '', ''] }),
 					translucentBackgrounds: Array(3).fill({ color: '', interactionColors: ['', '', '', ''] }),
 					reset: { color: '', interactionColors: ['', '', '', ''] },
+				});
+			});
+		}
+
+		test('group icon uses the contrast-corrected label color in every interaction state', () => {
+			const session = createTestSession('Session').session;
+			const group: ISessionGroup = { id: 'group', name: 'Custom Group', createdAt: 1 };
+			const harness = createListHarness(disposables, [session], {
+				groups: [group],
+				memberships: new Map([[session.sessionId, group.id]]),
+			});
+			// Both colors fall short of 4.5:1 on every surface, so each state lightens them differently.
+			const themeService = new TestThemeService(new TestColorTheme({
+				'agents.background': '#181818',
+				'list.hoverBackground': '#88888822',
+				'list.inactiveSelectionBackground': '#37373d',
+				'terminal.ansiBlue': '#2472c8',
+			}));
+			harness.instantiationService.stub(IThemeService, themeService);
+			const container = harness.createContainer();
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+				grouping: () => SessionsGrouping.Workspace,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+			}));
+			list.layout(700, 400);
+			container.style.setProperty('--vscode-terminal-ansiBlue', '#2472c8');
+			const groupsService = harness.instantiationService.get(ISessionGroupsService);
+			const label = () => [...container.querySelectorAll<HTMLElement>('.session-section-label')].find(label => label.textContent === group.name)!;
+			const colors = Object.fromEntries(['terminal.ansiBlue', '#000080'].map(color => {
+				groupsService.setGroupColor(group.id, color);
+				const row = label().closest<HTMLElement>('.monaco-list-row')!;
+				const states = Object.fromEntries([[], ['hovered'], ['selected'], ['selected', 'hovered']].map(classes => {
+					row.classList.remove('focused', 'selected', 'hovered');
+					row.classList.add(...classes);
+					const icon = label().closest('.session-section')!.querySelector<HTMLElement>('.session-section-icon')!;
+					return [classes.join('+') || 'rest', { label: mainWindow.getComputedStyle(label()).color, icon: mainWindow.getComputedStyle(icon).color }];
+				}));
+				row.classList.remove('focused', 'selected', 'hovered');
+				return [color, states];
+			}));
+			// Where the label is not tinted, the icon keeps the raw color as the header's only color cue.
+			groupsService.setGroupColor(group.id, 'terminal.ansiBlue');
+			themeService.setTheme(new TestColorTheme({ 'terminal.ansiBlue': '#2472c8' }, ColorScheme.HIGH_CONTRAST_DARK));
+			const highContrastIcon = mainWindow.getComputedStyle(label().closest('.session-section')!.querySelector<HTMLElement>('.session-section-icon')!).color;
+			const same = (color: string) => ({ label: color, icon: color });
+			assert.deepStrictEqual({ colors, highContrastIcon }, {
+				colors: {
+					'terminal.ansiBlue': { rest: same('rgb(78, 142, 211)'), hovered: same('rgb(96, 154, 216)'), selected: same('rgb(112, 165, 220)'), 'selected+hovered': same('rgb(112, 165, 220)') },
+					'#000080': { rest: same('rgb(135, 135, 198)'), hovered: same('rgb(135, 135, 198)'), selected: same('rgb(158, 158, 210)'), 'selected+hovered': same('rgb(158, 158, 210)') },
+				},
+				highContrastIcon: 'rgb(36, 114, 200)',
+			});
+		});
+
+		for (const customGroup of [false, true]) {
+			test(`emoji icons keep the default foreground while their labels stay tinted (${customGroup ? 'custom group' : 'workspace'})`, () => {
+				const session = createTestSession('Session').session;
+				const group: ISessionGroup = { id: 'group', name: 'Custom Group', createdAt: 1 };
+				const harness = createListHarness(disposables, [session], customGroup ? {
+					groups: [group],
+					memberships: new Map([[session.sessionId, group.id]]),
+				} : {});
+				const container = harness.createContainer();
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+					grouping: () => SessionsGrouping.Workspace,
+					sorting: () => SessionsSorting.Created,
+					onSessionOpen: () => { },
+				}));
+				list.layout(700, 400);
+				const groupsService = harness.instantiationService.get(ISessionGroupsService);
+				const setIcon = (icon: string) => customGroup
+					? groupsService.setGroupAppearance(group.id, { icon, color: '#aa4582' })
+					: groupsService.setSectionAppearance('workspace:Workspace', { icon, color: '#aa4582' });
+				const snapshot = () => {
+					const label = [...container.querySelectorAll<HTMLElement>('.session-section-label')]
+						.find(label => label.textContent === (customGroup ? group.name : 'Workspace'))!;
+					const header = label.closest('.session-section')!;
+					const icon = header.querySelector<HTMLElement>('.session-section-icon')!;
+					return { text: icon.textContent, tint: icon.style.color, color: mainWindow.getComputedStyle(icon).color, labelColor: mainWindow.getComputedStyle(label).color };
+				};
+				const defaultColor = snapshot().color;
+				setIcon('rocket');
+				const codicon = snapshot();
+				const emojiIcons = ['\u2764', '\u{1f680}'];
+				const emojis = emojiIcons.map(icon => {
+					setIcon(icon);
+					return snapshot();
+				});
+				setIcon('rocket');
+				assert.deepStrictEqual({ emojis, restored: snapshot() }, {
+					emojis: emojiIcons.map(text => ({ text, tint: '', color: defaultColor, labelColor: codicon.labelColor })),
+					restored: codicon,
 				});
 			});
 		}
@@ -3392,8 +3486,7 @@ suite('Sessions - SessionsList', () => {
 			const snapshot = () => {
 				const header = getHeader(container, group.name);
 				const icon = header.querySelector<HTMLElement>('.session-section-icon')!;
-				const label = header.querySelector<HTMLElement>('.session-section-label')!;
-				return { rocket: icon.classList.contains('codicon-rocket'), color: icon.style.color, unread: !!icon.querySelector('.codicon-circle-filled'), labelColor: label.style.getPropertyValue('--session-group-foreground') };
+				return { rocket: icon.classList.contains('codicon-rocket'), color: icon.style.color, unread: !!icon.querySelector('.codicon-circle-filled'), labelColor: header.style.getPropertyValue('--session-group-foreground') };
 			};
 			const expanded = snapshot();
 			list.collapseAllSections();
@@ -3401,9 +3494,9 @@ suite('Sessions - SessionsList', () => {
 			isRead.set(true, undefined);
 			const collapsedRead = snapshot();
 			assert.deepStrictEqual({ expanded, collapsedUnread, collapsedRead }, {
-				expanded: { rocket: true, color: 'var(--vscode-charts-blue)', unread: false, labelColor: 'var(--vscode-charts-blue)' },
+				expanded: { rocket: true, color: 'var(--session-group-label-foreground, var(--vscode-charts-blue))', unread: false, labelColor: 'var(--vscode-charts-blue)' },
 				collapsedUnread: { rocket: false, color: '', unread: true, labelColor: 'var(--vscode-charts-blue)' },
-				collapsedRead: { rocket: true, color: 'var(--vscode-charts-blue)', unread: false, labelColor: 'var(--vscode-charts-blue)' },
+				collapsedRead: { rocket: true, color: 'var(--session-group-label-foreground, var(--vscode-charts-blue))', unread: false, labelColor: 'var(--vscode-charts-blue)' },
 			});
 		});
 
@@ -3421,9 +3514,9 @@ suite('Sessions - SessionsList', () => {
 			const collapsedUnread = snapshot();
 			isRead.set(true, undefined);
 			assert.deepStrictEqual({ expanded, collapsedUnread, collapsedRead: snapshot() }, {
-				expanded: { rocket: true, color: 'var(--vscode-terminal-ansiBlue)', unread: false },
+				expanded: { rocket: true, color: 'var(--session-group-label-foreground, var(--vscode-terminal-ansiBlue))', unread: false },
 				collapsedUnread: { rocket: false, color: '', unread: true },
-				collapsedRead: { rocket: true, color: 'var(--vscode-terminal-ansiBlue)', unread: false },
+				collapsedRead: { rocket: true, color: 'var(--session-group-label-foreground, var(--vscode-terminal-ansiBlue))', unread: false },
 			});
 		});
 
@@ -6554,9 +6647,9 @@ suite('Sessions - SessionsList', () => {
 			[SessionsGrouping.Repository, 'repository:microsoft/vscode', 'vscode', true],
 			[SessionsGrouping.Environment, 'environment:host', 'My Host', false],
 		] as const) {
-			test(`${grouping} headers support independent appearance and reset while nested`, async () => {
-				const resetPicker = sinon.stub(SessionGroupAppearancePicker.prototype, 'changeIcon').callsFake(async setIcon => setIcon(undefined));
-				disposables.add(toDisposable(() => resetPicker.restore()));
+			test(`${grouping} headers support independent appearance and per-property reset while nested`, () => {
+				const createRows = sinon.spy(AppearanceCustomization.prototype, 'createMenuActions');
+				disposables.add(toDisposable(() => createRows.restore()));
 				const parent: ISessionGroup = { id: 'parent', name: 'Parent', createdAt: 1 };
 				const { rowOf, contextMenus } = render([repositorySession('Session', 'host', 1)], {
 					groups: [parent],
@@ -6570,18 +6663,22 @@ suite('Sessions - SessionsList', () => {
 				const before = snapshot();
 				rowOf(label).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
 				const actions = contextMenus.at(-1)!;
-				await actions.find(action => action.id === 'sessions.changeGroupIcon')!.run();
+				const getOptions = createRows.lastCall.args[0];
+				getOptions().resetProperty('color');
+				const colorReset = snapshot();
+				getOptions().resetProperty('icon');
 				assert.deepStrictEqual({
 					before,
-					appearanceActions: actions.filter(action => ['sessions.changeGroupIcon', 'sessions.changeGroupColor', 'sessions.resetGroupIcon'].includes(action.id)).map(action => ({ id: action.id, enabled: action.enabled })),
+					appearanceActions: actions.filter(action => action.id.startsWith('appearanceCustomization.')).map(action => ({ id: action.id, enabled: action.enabled })),
+					colorReset,
 					after: snapshot(),
 				}, {
-					before: { icon: 'session-section-icon codicon codicon-rocket', color: 'var(--vscode-terminal-ansiCyan)' },
+					before: { icon: 'session-section-icon codicon codicon-rocket', color: 'var(--session-group-label-foreground, var(--vscode-terminal-ansiCyan))' },
 					appearanceActions: [
-						{ id: 'sessions.changeGroupIcon', enabled: true },
-						{ id: 'sessions.changeGroupColor', enabled: true },
+						{ id: 'appearanceCustomization.appearance', enabled: true },
 					],
-					after: { icon: `session-section-icon codicon codicon-${grouping === SessionsGrouping.Workspace ? 'folder' : grouping === SessionsGrouping.Repository ? 'repo' : 'remote'}`, color: 'var(--vscode-terminal-ansiCyan)' },
+					colorReset: { icon: 'session-section-icon codicon codicon-rocket', color: '' },
+					after: { icon: `session-section-icon codicon codicon-${grouping === SessionsGrouping.Workspace ? 'folder' : grouping === SessionsGrouping.Repository ? 'repo' : 'remote'}`, color: '' },
 				});
 			});
 		}

@@ -108,7 +108,8 @@ import { IWorkbenchAssignmentService } from '../../../../../services/assignment/
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { isVirtualResource } from '../../../../../../platform/workspace/common/virtualWorkspace.js';
-import { isSavedWorkspace, IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { isSessionWorkspaceFileTrustRequired } from '../../../../../services/sessions/common/sessionWorkspaces.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { ITerminalChatService, type IChatTerminalOutputSource, type ITerminalInstance } from '../../../../terminal/browser/terminal.js';
@@ -8460,7 +8461,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return this._withSavedWorkspaceFile(this._resolveRequestedWorkingDirectories(sessionResource) ?? [], this._resolveSessionCreation(sessionResource)?.metadata);
 	}
 
-	/** The folders and, as an editor window trusts a workspace, the saved workspace file the session is created in. */
+	/** The folders and, as an editor window trusts a workspace, the saved workspace file the session is created in, unless the Agents window owns it. */
 	private _withSavedWorkspaceFile(folders: readonly URI[] | undefined, meta: Record<string, unknown> | undefined): { readonly folders: readonly URI[]; readonly workspaceFile?: URI } | undefined {
 		if (!folders) {
 			return undefined;
@@ -8468,7 +8469,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const recorded = readSessionMultiRootMetadata(meta)?.workspaceFile;
 		// Recorded in the host's URI space, as the folders are
 		const workspaceFile = recorded ? this._config.connection.resourceUris.fromAgentHost(URI.parse(recorded)) : undefined;
-		return { folders, workspaceFile: workspaceFile && isSavedWorkspace(workspaceFile, this._environmentService) ? workspaceFile : undefined };
+		return { folders, workspaceFile: workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, this._environmentService) ? workspaceFile : undefined };
 	}
 
 	/**

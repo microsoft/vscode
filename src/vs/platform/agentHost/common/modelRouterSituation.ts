@@ -136,7 +136,7 @@ function oneLine(name: string | undefined): string | undefined {
  * router whose own text names it is told.
  */
 export function modelRouterSituationFor(router: Pick<IModelRouter, 'guidance' | 'routes'>, situation: IModelRouterSituation | undefined): IModelRouterSituation | undefined {
-	if (situation?.mode !== 'autopilot' || [router.guidance, ...router.routes.flatMap(route => [route.when, ...route.examples])].some(text => /autopilot/i.test(text))) {
+	if (situation?.mode !== 'autopilot' || [router.guidance, ...router.routes.map(route => route.when)].some(text => /autopilot/i.test(text))) {
 		return situation;
 	}
 	return { ...situation, mode: undefined };
