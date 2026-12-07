@@ -52,6 +52,11 @@ export interface IAgentPermissionResponseContext {
 	readonly userFeedback?: string;
 }
 
+/** Whether a permission response is a person's answer: a response without a source is the user's, as provider runtimes read it. */
+export function isUserPermissionDecision(context: IAgentPermissionResponseContext | undefined): boolean {
+	return !context?.userNotAvailable && (context?.decisionSource === undefined || context.decisionSource === 'human_response');
+}
+
 /** Error returned when the Agent Host process cannot be started. */
 export class AgentHostStartError extends Error {
 	constructor(message: string, readonly fatal = false) {
