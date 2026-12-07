@@ -55,6 +55,7 @@ const pageInput = document.getElementById('pageInput') as HTMLInputElement;
 const zoomSelect = document.getElementById('zoomSelect') as HTMLSelectElement;
 let toolbarTimer: ReturnType<typeof setTimeout> | undefined;
 let pageEdited = false;
+let pendingFocusPage = false;
 
 function showToolbar(): void {
 	toolbar.classList.add('visible');
@@ -71,16 +72,23 @@ function setToolbarDocument(pageCount: number, pageLabels: readonly string[] | n
 	pageInput.size = Math.min(10, (pageLabels ?? []).reduce((size, label) => Math.max(size, label.length), Math.max(2, String(pageCount).length)));
 	showPage();
 	showToolbar();
+	if (pageCount && pendingFocusPage && document.hasFocus()) {
+		pageInput.focus();
+		pageInput.select();
+	}
+	pendingFocusPage &&= !pageCount;
 }
 
-function showPage(): void {
+function showPage(keepTyped = false): void {
 	const page = String(viewer.currentPageNumber);
-	// Selected, so that typing replaces it. Some documents have empty page labels.
-	const label = viewer.currentPageLabel || page;
-	pageInput.setRangeText(label, 0, pageInput.value.length, 'select');
+	const label = viewer.currentPageLabel || page; // Some documents have empty page labels
+	if (!keepTyped) {
+		// Selected, so that typing replaces it
+		pageInput.setRangeText(label, 0, pageInput.value.length, 'select');
+		setPageState('', false);
+	}
 	// Like the viewer of pdf.js, show the page number next to a different page label
 	document.getElementById('pageCount')!.textContent = toolbar.dataset[label === page ? 'pageCount' : 'pageOfPages']!.replace('{0}', page).replace('{1}', String(viewer.pagesCount));
-	setPageState('', false);
 }
 
 /** Shows an error about the page field, or none, and whether it has a typed page instead of the current one. */
@@ -97,10 +105,10 @@ function showZoom(): void {
 	zoomSelect.selectedIndex = Math.max(0, zoomSelect.selectedIndex);
 }
 
-eventBus.on('pagechanging', () => pageEdited || showPage());
+eventBus.on('pagechanging', () => showPage(pageEdited));
 eventBus.on('scalechanging', showZoom);
 pageInput.addEventListener('input', () => setPageState(''));
-pageInput.addEventListener('blur', showPage);
+pageInput.addEventListener('blur', () => showPage());
 toolbar.addEventListener('keydown', event => {
 	const composing = event.isComposing || event.keyCode === 229;
 	const plain = !composing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
@@ -267,6 +275,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 		case 'message':
 			if (data.load === undefined || data.load === latestLoad) {
 				message.textContent = data.text;
+				pendingFocusPage = false;
 				setToolbarDocument(0);
 			}
 			break;
@@ -284,11 +293,10 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			showZoom(); // pdf.js reports no new zoom value with the same scale
 			break;
 		case 'focusPage':
-			// During a reload, once the new document enables the toolbar
-			void loads.then(() => {
-				pageInput.focus();
-				pageInput.select();
-			});
+			// While no document shows, once one enables the toolbar, if the preview keeps the focus
+			pendingFocusPage = toolbar.inert;
+			pageInput.focus();
+			pageInput.select();
 			break;
 		case 'goToSection':
 			void linkService.goToDestination(sectionDestinations[data.index]);
@@ -313,8 +321,8 @@ window.addEventListener('wheel', event => {
 		}
 	} else if (toolbar.contains(event.target as Node)) {
 		// The toolbar isn't in the document, so scroll the document under it, by pixels like scrollBy
-		const unit = [1, 16, container.clientHeight][event.deltaMode];
-		container.scrollBy(event.deltaX * unit, event.deltaY * unit);
+		const [x, y] = [[1, 1], [16, 16], [container.clientWidth, container.clientHeight]][event.deltaMode];
+		container.scrollBy(event.deltaX * x, event.deltaY * y);
 	}
 }, { passive: false });
 
@@ -334,5 +342,6 @@ window.addEventListener('focus', () => {
 		container.focus();
 	}
 });
+window.addEventListener('blur', () => pendingFocusPage = false);
 
 vscode.postMessage({ type: 'ready' });
