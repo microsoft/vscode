@@ -705,9 +705,10 @@ suite('SessionsChatAccessibilityHelp', () => {
 				TOGGLE_MAXIMIZE_SESSION_COMMAND_ID,
 			].filter(commandId => !sessionGridHelp?.includes(`<keybinding:${commandId}>`)),
 			openInGrid: content.includes('Open in Grid'),
+			repeat: content.split('\n').some(line => line.startsWith('For one second after a focus, move, or dock shortcut, pressing its last key again, with any arrow, repeats the command')),
 			splitView: content.includes('choose Split View from the Open in submenu of the session row\'s context menu'),
 			editorWindow: content.includes('choose Editor Window from the Open in submenu of its context menu in the Sessions list'),
-		}, { missingKeybindings: [], openInGrid: false, splitView: true, editorWindow: true });
+		}, { missingKeybindings: [], openInGrid: false, repeat: true, splitView: true, editorWindow: true });
 	});
 
 	test('provides the focused Judge result as plain text and restores focus', () => {

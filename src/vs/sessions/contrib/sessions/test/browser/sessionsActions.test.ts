@@ -18,6 +18,7 @@ import { OperatingSystem } from '../../../../../base/common/platform.js';
 import { extUri, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import '../../../../../editor/browser/coreCommands.js';
 import '../../../../../editor/contrib/wordOperations/browser/wordOperations.js';
 import { isICommandActionToggleInfo } from '../../../../../platform/action/common/action.js';
 import { isIMenuItem, isISubmenuItem, MenuId, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
@@ -93,6 +94,7 @@ import { ICustomViewService, ICustomViewDescriptor } from '../../../../../workbe
 import { WindowCanvasInput, IWindowCanvasService } from '../../../../../workbench/contrib/sessions/browser/windowCanvas.js';
 import { ITestSessionsService, ITestSessionWithChat, ITestShownChat, stubMissingSessionHostsFromSessionsService, stubPaneHost, testGridPane, testGridPanes, withCreatedStatus } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ISessionGridPane, SessionGridPaneKind } from '../../../../../workbench/services/sessions/browser/sessionGridPane.js';
+import { SESSION_GRID_KEY_ARGS } from '../../browser/sessionGridKeyRepeat.js';
 import '../../browser/views/sessionsViewActions.js';
 
 suite('Sessions - Actions', () => {
@@ -1547,6 +1549,15 @@ suite('Sessions - Actions', () => {
 		return new KeybindingResolver(items, [], () => { });
 	}
 
+	/** The command `keybinding`, of one or two chords, resolves to in `context`: `none` without one, `nothing` for a key reserved without a command. */
+	function resolveKeys(resolver: KeybindingResolver, context: IContextKeyService, keybinding: number, os: OperatingSystem): string {
+		const [first, second] = USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(keybinding, os)!, os)[0].getDispatchChords() as string[];
+		const contextValue = context.getContext(mainWindow.document.documentElement);
+		const started = resolver.resolve(contextValue, [], first);
+		const result = started.kind === ResultKind.MoreChordsNeeded ? resolver.resolve(contextValue, [first], second) : started;
+		return result.kind !== ResultKind.KbFound ? 'none' : result.commandId || 'nothing';
+	}
+
 	test('macOS Alt-arrow aliases preserve word movement in composers and native inputs', () => {
 		const configuration = new TestConfigurationService();
 		disposables.add(configuration.onDidChangeConfigurationEmitter);
@@ -1596,13 +1607,7 @@ suite('Sessions - Actions', () => {
 				list: ['multipleSessionsVisible'],
 				editor: ['multipleSessionsVisible', 'editorAreaFocus', 'inputFocus', 'textInputFocus'],
 			};
-			const resolve = (keybinding: number) => {
-				const [first, second] = USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(keybinding, os)!, os)[0].getDispatchChords() as string[];
-				const contextValue = context.getContext(mainWindow.document.documentElement);
-				const started = resolver.resolve(contextValue, [], first);
-				const result = started.kind === ResultKind.MoreChordsNeeded ? resolver.resolve(contextValue, [first], second) : started;
-				return result.kind !== ResultKind.KbFound ? 'none' : result.commandId || 'nothing';
-			};
+			const resolve = (keybinding: number) => resolveKeys(resolver, context, keybinding, os);
 			const mac = os === OperatingSystem.Macintosh;
 			const keys: Record<string, number> = {
 				'Focus Left Editor Group': KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.LeftArrow),
@@ -1639,6 +1644,46 @@ suite('Sessions - Actions', () => {
 				'Toggle Vertical/Horizontal Editor Layout': blocked,
 				'Move Editor into Next Group': blocked,
 				'Move Editor into First Group': blocked,
+			});
+		});
+	}
+
+	for (const os of [OperatingSystem.Macintosh, OperatingSystem.Windows, OperatingSystem.Linux]) {
+		test(`only the chords of Focus, Move and Dock Session reach them, with the argument that opens the repeat window; their arrow keys alone do what they do otherwise (${os})`, () => {
+			const gridCommands: readonly string[] = [SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SESSION_GRID_DOCK_COMMANDS].flatMap(commands => Object.values(commands));
+			const resolver = createKeybindingResolver(os, [...gridCommands, 'cursorRight', 'cursorEnd', 'cursorWordEndRight', 'cursorRightSelect']);
+			// The chat input of a session pane beside others has focus.
+			const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
+			IsSessionsWindowContext.bindTo(context).set(true);
+			ChatContextKeys.enabled.bindTo(context).set(true);
+			for (const key of ['sessionsFocus', 'multipleSessionsVisible', 'inputFocus', 'textInputFocus']) {
+				context.createKey(key, true);
+			}
+			const keys: Record<string, number> = {
+				'CtrlCmd+Right': KeyMod.CtrlCmd | KeyCode.RightArrow,
+				'Right': KeyCode.RightArrow,
+				'Shift+Right': KeyMod.Shift | KeyCode.RightArrow,
+				'CtrlCmd+K CtrlCmd+Right': KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.RightArrow),
+				'CtrlCmd+K Right': KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.RightArrow),
+				'CtrlCmd+K Shift+Right': KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.Shift | KeyCode.RightArrow),
+			};
+
+			assert.deepStrictEqual({
+				resolved: Object.fromEntries(Object.entries(keys).map(([name, keybinding]) => [name, resolveKeys(resolver, context, keybinding, os)])),
+				keybindings: KeybindingsRegistry.getDefaultKeybindingsForOS(os)
+					.filter(binding => binding.command && gridCommands.includes(binding.command))
+					.map(binding => ({ chords: binding.keybinding?.chords.length, args: binding.commandArgs })),
+			}, {
+				resolved: {
+					'CtrlCmd+Right': os === OperatingSystem.Macintosh ? 'cursorEnd' : 'cursorWordEndRight',
+					'Right': 'cursorRight',
+					'Shift+Right': 'cursorRightSelect',
+					'CtrlCmd+K CtrlCmd+Right': SESSION_GRID_FOCUS_COMMANDS.right,
+					'CtrlCmd+K Right': SESSION_GRID_MOVE_COMMANDS.right,
+					'CtrlCmd+K Shift+Right': SESSION_GRID_DOCK_COMMANDS.right,
+				},
+				// One chord for each operation and direction.
+				keybindings: Array(12).fill({ chords: 2, args: SESSION_GRID_KEY_ARGS }),
 			});
 		});
 	}

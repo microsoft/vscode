@@ -79,6 +79,7 @@ import { logSessionsInteraction, SessionsInteractionSource } from '../../../../w
 import { NEW_SESSION_ACTION_ID, NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { IWindowCommandContext } from '../../../../workbench/common/windowCommandContext.js';
 import { groupSessionsForPicker } from './sessionsPicker.js';
+import { SESSION_GRID_KEY_ARGS, SESSION_GRID_KEY_MODIFIERS } from './sessionGridKeyRepeat.js';
 import { getSessionConversationActionId, SESSION_CONVERSATION_SIDE_CHATS_GROUP } from '../../../../workbench/contrib/sessions/browser/sessionConversationGroups.js';
 import { SessionsList } from '../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
 import { ISessionChatItem, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemCanRenameContext, SessionChatItemHasMoveDestinationContext, SessionChatItemIsUntitledContext, SessionItemHasMoveDestinationContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionsGrouping, SessionsListFocusedChatItemContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
@@ -2558,14 +2559,16 @@ for (const item of sessionGridActions) {
 						when: MultipleSessionsVisibleContext,
 					},
 					keybinding: operation === 'focus' ? {
-						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | item.key),
+						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, SESSION_GRID_KEY_MODIFIERS.focus | item.key),
 						weight: KeybindingWeight.SessionsContrib,
 						when: SessionsFocusContext,
+						args: SESSION_GRID_KEY_ARGS,
 					} : operation !== 'resize' ? {
 						// Move: the chords of Move Editor Group, which take precedence while a session pane has focus. Dock adds Shift.
-						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, (operation === 'dock' ? KeyMod.Shift : 0) | item.key),
+						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, SESSION_GRID_KEY_MODIFIERS[operation] | item.key),
 						weight: KeybindingWeight.SessionsContrib,
 						when: ContextKeyExpr.and(SessionsFocusContext, notInPlainTextFieldWhen),
+						args: SESSION_GRID_KEY_ARGS,
 					} : undefined,
 				});
 			}
