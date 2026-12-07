@@ -88,6 +88,8 @@ suite('Browser Web SSO', () => {
 			emptied: removeRequestCookies('DIDC=new', { DIDC: 'new' }),
 			described: describeSignInRequest(`${url}&prompt=select_account&login_hint=secret%40contoso.example&client_id=id`),
 			unknownPrompt: describeSignInRequest('https://login.live.com/oauth20_authorize.srf?prompt=Secret-Value'),
+			lowercaseUnknownPrompt: describeSignInRequest('https://login.live.com/oauth20_authorize.srf?prompt=private account name'),
+			combinedPrompt: describeSignInRequest('https://login.live.com/oauth20_authorize.srf?prompt=login consent'),
 		}, {
 			merged: 'A=1; DIDC=new; DIDCL=x',
 			created: 'DIDC=new',
@@ -95,6 +97,8 @@ suite('Browser Web SSO', () => {
 			emptied: undefined,
 			described: 'login.microsoftonline.com/common/oauth2/authorize, prompt=select_account, has login_hint, sso_nonce, client_id',
 			unknownPrompt: 'login.live.com/oauth20_authorize.srf, prompt=<other>',
+			lowercaseUnknownPrompt: 'login.live.com/oauth20_authorize.srf, prompt=<other>',
+			combinedPrompt: 'login.live.com/oauth20_authorize.srf, prompt=login consent',
 		});
 	});
 

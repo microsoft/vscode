@@ -249,6 +249,9 @@ export function removeRequestCookies(existing: string, cookies: WebSsoCookies): 
 	return remaining.length ? remaining.join('; ') : undefined;
 }
 
+/** The OpenID Connect and Microsoft Entra `prompt` values that are safe to log. */
+const knownPromptValues = new Set(['none', 'login', 'consent', 'select_account', 'create']);
+
 /**
  * Describes the sign-in request parameters that explain how the identity provider prompts, without their values,
  * except for `prompt`, which takes a few well-known values.
@@ -260,7 +263,7 @@ export function describeSignInRequest(value: string): string {
 	}
 	const prompt = url.searchParams.get('prompt');
 	const present = ['login_hint', 'domain_hint', 'sso_nonce', 'client_id'].filter(name => url.searchParams.has(name));
-	const safePrompt = prompt && /^[a-z_ ]{1,40}$/.test(prompt) ? prompt : prompt ? '<other>' : 'none';
+	const safePrompt = prompt ? (prompt.split(' ').every(value => knownPromptValues.has(value)) ? prompt : '<other>') : 'none';
 	return `${url.hostname}${url.pathname}, prompt=${safePrompt}${present.length ? `, has ${present.join(', ')}` : ''}`;
 }
 
