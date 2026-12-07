@@ -2747,7 +2747,7 @@ export class NewChatWidget extends Disposable {
 		this._sendingSessionFolders = false;
 		if (accepted) {
 			// Also once the widget is disposed: its disposed picker still forgets the folders in the saved selection, which
-			// the next composer and a restart restore
+			// the next composer and a restart restore, unless another composer saved its own since
 			this._workspacePicker.resetSessionFolders();
 		}
 		// A send can end after the widget is disposed, such as when the session it started replaced the widget, whose input is gone.
