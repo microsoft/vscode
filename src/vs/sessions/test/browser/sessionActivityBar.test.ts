@@ -9,6 +9,7 @@ import { $, append, getActiveElement, IDimension } from '../../../base/browser/d
 import { mainWindow } from '../../../base/browser/window.js';
 import { timeout } from '../../../base/common/async.js';
 import { Codicon } from '../../../base/common/codicons.js';
+import { Color } from '../../../base/common/color.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { Separator, toAction } from '../../../base/common/actions.js';
@@ -30,6 +31,8 @@ import { TestConfigurationService } from '../../../platform/configuration/test/c
 import { IContextMenuMenuDelegate, IContextMenuService, IContextViewService } from '../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../platform/hover/browser/hoverService.js';
+import { IThemeService } from '../../../platform/theme/common/themeService.js';
+import { TestThemeService } from '../../../platform/theme/test/common/testThemeService.js';
 import { ILayoutService } from '../../../platform/layout/browser/layoutService.js';
 import { workbenchInstantiationService } from '../../../workbench/test/browser/workbenchTestServices.js';
 import { ChatViewSessionActivityBar, SessionActivityBar } from '../../../workbench/contrib/sessions/browser/parts/sessionActivityBar.js';
@@ -55,6 +58,8 @@ import '../../../workbench/contrib/modernUI/browser/media/connectedEditorTabs.cs
 import { LayoutModeContext } from '../../../workbench/common/contextkeys.js';
 import { IWindowCommandContext } from '../../../workbench/common/windowCommandContext.js';
 import { stubSessionsHostLayout } from './sessionsHostLayoutTestUtils.js';
+import { ColorThemeData } from '../../../workbench/services/themes/common/colorThemeData.js';
+import { MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_TAB_HOVER_BACKGROUND } from '../../../workbench/common/theme.js';
 
 interface ITestEntry {
 	readonly id: string;
@@ -76,13 +81,17 @@ suite('Sessions - Session Activity Bar', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	teardown(() => sinon.restore());
 
-	function createActivityBar(disposables: Pick<DisposableStore, 'add'>, initialEntries: readonly ITestEntry[], options?: { readonly realHovers?: boolean }) {
+	function createActivityBar(disposables: Pick<DisposableStore, 'add'>, initialEntries: readonly ITestEntry[], options?: { readonly realHovers?: boolean; readonly themeService?: TestThemeService }) {
 		const testStore = disposables.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, testStore);
 
 		const root = append(mainWindow.document.body, $('.monaco-workbench'));
 		testStore.add(toDisposable(() => root.remove()));
 		const container = append(root, $('.content'));
+
+		if (options?.themeService) {
+			instantiationService.stub(IThemeService, options.themeService);
+		}
 
 		const ran: string[] = [];
 		const ranWith: { readonly id: string; readonly args: unknown[] }[] = [];
@@ -224,6 +233,84 @@ suite('Sessions - Session Activity Bar', () => {
 
 	function key(target: Element, keyCode: number, key: string): void {
 		target.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true }));
+	}
+
+	test('preserves customized activity bar hover colors and restores the toolbar palette', () => {
+		const theme = ColorThemeData.createUnloadedTheme('vs', {
+			[MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND]: '#111111',
+			[MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND]: '#eeeeee'
+		});
+		const themeService = new TestThemeService(theme);
+		const { root, activityBar } = createActivityBar(store, [changes], { themeService });
+		activityBar.setFloating(false);
+		for (const [name, value] of [
+			['icon-foreground', '#ffffff'],
+			['toolbar-hoverBackground', '#dddddd'],
+			['modernActivityBarItem-hoverForeground', '#000000'],
+			['modernActivityBarItem-hoverBackground', '#ffffff'],
+		]) {
+			root.style.setProperty(`--vscode-${name}`, value);
+		}
+		const palette = () => {
+			const style = mainWindow.getComputedStyle(activityBar.element);
+			return [
+				style.getPropertyValue('--menu-activity-bar-hover-foreground').trim(),
+				style.getPropertyValue('--menu-activity-bar-hover-background').trim(),
+			];
+		};
+		const toolbar = palette();
+		theme.setCustomColors({ [MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND]: '#000000' });
+		themeService.fireThemeChange();
+		const customized = palette();
+		theme.setCustomColors({ 'modernActivityBar.hoverBackground': '#ffffff' });
+		themeService.fireThemeChange();
+		const legacy = palette();
+		theme.setCustomColors({});
+		theme.setTransientColors({ [MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND]: Color.fromHex('#000000') });
+		themeService.fireThemeChange();
+		const transient = palette();
+		activityBar.setFloating(true);
+		const floating = palette();
+		activityBar.setFloating(false);
+		theme.setTransientColors(undefined);
+		themeService.fireThemeChange();
+		assert.deepStrictEqual({ toolbar, customized, legacy, transient, floating, restored: palette() }, {
+			toolbar: ['#ffffff', '#dddddd'],
+			customized: ['#000000', '#ffffff'],
+			legacy: ['#000000', '#ffffff'],
+			transient: ['#000000', '#ffffff'],
+			floating: ['currentColor', '#dddddd'],
+			restored: ['#ffffff', '#dddddd'],
+		});
+	});
+
+	for (const themeId of ['vs', 'vs-dark', 'hc-black', 'hc-light']) {
+		test(`preserves inherited transient hover colors and restores the toolbar palette in ${themeId}`, () => {
+			const theme = ColorThemeData.createUnloadedTheme(themeId, {});
+			const themeService = new TestThemeService(theme);
+			const { root, activityBar } = createActivityBar(store, [changes], { themeService });
+			activityBar.setFloating(false);
+			root.style.setProperty('--vscode-toolbar-hoverBackground', '#dddddd');
+			const background = () => {
+				root.style.setProperty('--vscode-modernActivityBarItem-hoverBackground', theme.getColor(MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND)!.toString());
+				return mainWindow.getComputedStyle(activityBar.element).getPropertyValue('--menu-activity-bar-hover-background').trim();
+			};
+			const toolbar = background();
+			theme.setTransientColors({ [MODERN_TAB_HOVER_BACKGROUND]: Color.fromHex('#123456') });
+			themeService.fireThemeChange();
+			const inherited = background();
+			theme.setTransientColors({ [MODERN_TAB_HOVER_BACKGROUND]: Color.fromHex('#654321') });
+			themeService.fireThemeChange();
+			const replaced = background();
+			theme.setTransientColors(undefined);
+			themeService.fireThemeChange();
+			assert.deepStrictEqual({ toolbar, inherited, replaced, restored: background() }, {
+				toolbar: '#dddddd',
+				inherited: '#123456',
+				replaced: '#654321',
+				restored: '#dddddd',
+			});
+		});
 	}
 
 	test('does not subscribe to chat actions while the activity bar is disabled', () => {

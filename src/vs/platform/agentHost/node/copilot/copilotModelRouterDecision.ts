@@ -8,14 +8,16 @@ import { escapeMarkdownSyntaxTokens } from '../../../../base/common/htmlContent.
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import type { IAgentTurnModelDecision } from '../../common/agent.js';
-import { AgentSystemNotificationKind, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
+import { AgentSystemNotificationKind, toAgentSystemNotificationMeta, type ModelRouterDecisionAction, type ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
 import { getReasoningEffortLabel } from '../../common/reasoningEffort.js';
-import { MessageKind, ResponsePartKind, TurnState, type IModelRoutedInfo, type ResponsePart } from '../../common/state/sessionState.js';
+import { MessageKind, ResponsePartKind, TurnState, type IModelRoutedInfo } from '../../common/state/sessionState.js';
 import type { IModelRouterPick, IModelRouterPickCall, IModelRouterPickRequest } from './copilotModelRouter.js';
 
 export interface IModelRouterDecisionInput {
-	/** The router's name, which its file is found by. */
+	/** The key of the router in its model id, which it is found by. */
 	readonly router: string;
+	/** The model id the turn selected, `model-router:<key>`. */
+	readonly routerModelId: string;
 	readonly routerLabel: string;
 	readonly request: IModelRouterPickRequest;
 	readonly call: IModelRouterPickCall;
@@ -26,36 +28,40 @@ export interface IModelRouterDecisionInput {
 	readonly routed: IModelRoutedInfo;
 	/** The effort the route sets itself, which the decision's effort does not change. */
 	readonly routeEffort: string | undefined;
-	/** Why the router did not follow the answer, when it did not. */
-	readonly note?: string;
+	readonly reason: ModelRouterDecisionReason;
 }
 
 const BAR_CELLS = 10;
 
 /**
- * A decision model call as a chat shows it: the message is what was sent, and the reply is the
- * rest of the request, folded away, and each route's score.
+ * A decision model call as a chat shows it: the message is what was sent, and the reply is what the
+ * router did and why, each route's score, and the rest folded away as its details.
  */
 export function describeModelRouterDecision(input: IModelRouterDecisionInput): IAgentTurnModelDecision {
-	const { call, pick } = input;
-	const markdown = (content: string): ResponsePart => ({ kind: ResponsePartKind.Markdown, id: generateUuid(), content });
-	const sent = describeSent(input);
+	const { call, pick, routed, reason } = input;
+	const action = actionOf(input);
 	return {
 		decider: input.router,
 		label: input.routerLabel,
-		outcome: describeOutcome(input),
+		outcome: describeAction(action, input.route),
 		...(pick ? {} : { failed: true }),
 		turn: {
 			id: generateUuid(),
 			message: { text: call.text, origin: { kind: MessageKind.Tool } },
 			responseParts: [
-				...(sent ? [markdown(sent)] : []),
-				...describeDetails(input).map((content): ResponsePart => ({
+				{ kind: ResponsePartKind.Markdown, id: generateUuid(), content: describeAnswer(input, action) },
+				{
 					kind: ResponsePartKind.SystemNotification,
-					content: { markdown: content },
-					_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }),
-				})),
-				markdown(describeAnswer(input)),
+					content: { markdown: describeDetails(input) },
+					_meta: toAgentSystemNotificationMeta({
+						kind: AgentSystemNotificationKind.ModelRouterDecisionDetail,
+						modelRouterDecision: {
+							router: input.routerModelId, action, reason, route: input.route,
+							...(routed.routeName ? { routeName: routed.routeName } : {}),
+							...(routed.routeReference ? { routeReference: routed.routeReference } : {}),
+						},
+					}),
+				},
 			],
 			usage: undefined,
 			duration: call.durationMs,
@@ -64,111 +70,142 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 	};
 }
 
-/** What the router did, in a few words. */
-function describeOutcome({ route, routed, request }: IModelRouterDecisionInput): string {
+/** What the router did with the turn, from how it was routed. */
+function actionOf({ routed, request }: IModelRouterDecisionInput): ModelRouterDecisionAction {
 	if (routed.kept) {
-		return localize('modelRouterDecision.outcome.kept', "Stayed on {0}", route);
+		return 'stayed';
 	}
 	if (routed.defaulted) {
-		return localize('modelRouterDecision.outcome.defaulted', "Used {0}, the first route", route);
+		return 'usedFirst';
 	}
-	return request.followUp
-		? localize('modelRouterDecision.outcome.moved', "Moved to {0}", route)
-		: localize('modelRouterDecision.outcome.picked', "Picked {0}", route);
+	return request.followUp ? 'moved' : 'picked';
 }
 
-/** The short facts that went with the message. */
-function describeSent({ call, request: { followUp } }: IModelRouterDecisionInput): string | undefined {
-	const rows: [string, string][] = [];
-	if (call.facts.length) {
-		rows.push([localize('modelRouterDecision.sent.facts', "Facts"), call.facts.map(inline).join(' · ')]);
+/** What the router did, in a few words. */
+function describeAction(action: ModelRouterDecisionAction, route: string): string {
+	switch (action) {
+		case 'stayed': return localize('modelRouterDecision.outcome.kept', "Stayed on {0}", route);
+		case 'usedFirst': return localize('modelRouterDecision.outcome.defaulted', "Used {0}, the first route", route);
+		case 'moved': return localize('modelRouterDecision.outcome.moved', "Moved to {0}", route);
+		case 'picked': return localize('modelRouterDecision.outcome.picked', "Picked {0}", route);
 	}
-	if (followUp) {
-		// The route the chat is on is not sent, so that it does not pull the routes' scores towards it.
-		if (followUp.currentEffort) {
-			rows.push([localize('modelRouterDecision.sent.effort', "Current effort"), getReasoningEffortLabel(followUp.currentEffort)]);
+}
+
+/** Why the router did it, in a line. */
+function describeReason({ reason, route, call, pick }: IModelRouterDecisionInput): string {
+	const name = inline(route);
+	switch (reason) {
+		case 'freshPick': return localize('modelRouterDecision.why.freshPick', "{0} fit best.", name);
+		case 'newWork':
+		case 'sameRouteWon': return localize('modelRouterDecision.why.fits', "New work that fits {0}.", name);
+		case 'carriedOn': return localize('modelRouterDecision.why.carriedOn', "Carries on with the {0} work.", name);
+		case 'wentBack': return localize('modelRouterDecision.why.wentBack', "Carries on with earlier {0} work.", name);
+		case 'noRouteWon': return localize('modelRouterDecision.why.noRouteWon', "No route stood out.");
+		case 'routeUnavailable': return localize('modelRouterDecision.why.routeUnavailable', "The route it fit can't be used.");
+		case 'noAnswer': return localize('modelRouterDecision.noAnswer', "{0} gave no answer after {1}.", inline(call.decisionModel), getDurationString(call.durationMs));
+		case 'noClearFit': {
+			const closest = Object.entries(pick?.probabilities ?? {}).sort(([, a], [, b]) => b - a).at(0)?.[0];
+			return closest && closest !== route
+				? localize('modelRouterDecision.why.noClearFitClosest', "No route was a clear fit. {0} came closest.", inline(closest))
+				: localize('modelRouterDecision.why.noClearFit', "No route was a clear fit.");
 		}
-		rows.push([
-			localize('modelRouterDecision.sent.soFar', "So far"),
-			localize('modelRouterDecision.sent.soFarValue', "Turns: {0} · Last turn: {1} · Tool calls: {2}, failed: {3}", followUp.turns, inline(followUp.lastTurnState ?? '-'), followUp.lastTurnToolCalls, followUp.lastTurnFailedToolCalls),
-		]);
 	}
-	return rows.length ? table([localize('modelRouterDecision.sent', "Sent with the message"), ''], rows) : undefined;
 }
 
-/** The long parts of the request. Each is a summary line with its details under it, which a chat shows folded. */
-function describeDetails({ call }: IModelRouterDecisionInput): string[] {
-	const details: string[] = [];
-	if (call.recentTurns.length) {
-		const user = localize('modelRouterDecision.turn.user', "User:");
-		const agent = localize('modelRouterDecision.turn.agent', "Agent:");
-		const route = localize('modelRouterDecision.turn.route', "Route:");
-		details.push([
-			localize('modelRouterDecision.turns', "Earlier turns ({0})", call.recentTurns.length),
-			'',
-			...call.recentTurns.map((turn, index) => `${index + 1}. **${user}** ${inline(turn.prompt)}\n\n   **${agent}** ${inline(turn.response)}\n${turn.route ? `\n   **${route}** ${inline(turn.route)}\n` : ''}`),
-		].join('\n'));
-	}
-	details.push([
-		localize('modelRouterDecision.routes', "Routes offered ({0})", call.routes.length),
-		'',
-		...call.routes.map(route => `- **${inline(route.id)}**: ${inline(route.description)}`),
-	].join('\n'));
-	for (const question of call.questions) {
-		details.push([
-			localize('modelRouterDecision.instructions', "Instructions: {0}", inline(question.name)),
-			'',
-			...question.instructions.split(/\n+/).map(inline).filter(line => line).flatMap(line => [line, '']),
-		].join('\n'));
-	}
-	return details;
+/** Whether the routes' scores decided: a message that carries on with an earlier turn runs on that turn's route whatever they are. */
+function usedScores(reason: ModelRouterDecisionReason): boolean {
+	return reason !== 'carriedOn' && reason !== 'wentBack';
 }
 
-/** What the router did, which earlier turn a follow-up carries on with, each route's score with the route the turn runs on marked, and what became of the effort the decision gave. */
-function describeAnswer(input: IModelRouterDecisionInput): string {
-	const { call, pick, request, route, routed, routeEffort, note } = input;
-	const outcome = `**${inline(describeOutcome(input))}**`;
-	if (!pick) {
-		return [outcome, '', localize('modelRouterDecision.noAnswer', "{0} gave no answer after {1}.", inline(call.decisionModel), getDurationString(call.durationMs))].join('\n');
+/** What the router did, why, and each route's score when the scores decided. */
+function describeAnswer(input: IModelRouterDecisionInput, action: ModelRouterDecisionAction): string {
+	const scores = usedScores(input.reason) ? describeScores(input) : undefined;
+	return [`**${inline(describeAction(action, input.route))}**`, '', describeReason(input), ...(scores ? ['', scores] : [])].join('\n');
+}
+
+/** Each route's score, with the route the turn runs on marked. */
+function describeScores({ pick, request, route, routed }: IModelRouterDecisionInput): string | undefined {
+	const scores = Object.entries(pick?.probabilities ?? {}).sort(([, a], [, b]) => b - a);
+	if (!scores.length) {
+		return undefined;
 	}
 	const previous = routed.kept ? undefined : request.followUp?.currentModel;
-	const lines = [
-		outcome,
-		'',
-		localize('modelRouterDecision.answered', "{0} answered in {1}:", inline(call.decisionModel), getDurationString(call.durationMs)),
-		'',
-		...(pick.carriesOn ? [
-			pick.carriesOn.route
-				? localize('modelRouterDecision.carriesOn', "Carries on with earlier work on {0}: {1}", `**${inline(pick.carriesOn.route)}**`, pick.carriesOn.probability.toFixed(2))
-				: localize('modelRouterDecision.newWork', "New work, not carrying on with an earlier turn: {0}", pick.carriesOn.probability.toFixed(2)),
-			'',
-		] : []),
-		table(
-			[localize('modelRouterDecision.route', "Route"), localize('modelRouterDecision.score', "Score"), ''],
-			Object.entries(pick.probabilities).sort(([, a], [, b]) => b - a).map(([name, probability]) => {
-				const filled = Math.round(Math.max(0, Math.min(1, probability)) * BAR_CELLS);
-				return [
-					name === route ? `**${inline(name)}**` : inline(name),
-					// No-break spaces, so the bar and its number stay on one line.
-					`\`${'\u2588'.repeat(filled)}${'\u2591'.repeat(BAR_CELLS - filled)}\`\u00a0${probability.toFixed(2)}`,
-					name === route ? localize('modelRouterDecision.ran', "This turn") : name === previous ? localize('modelRouterDecision.was', "The chat was here") : '',
-				];
-			}),
-		),
-	];
-	if (pick.effortScore !== undefined) {
+	return table(
+		[localize('modelRouterDecision.route', "Route"), localize('modelRouterDecision.score', "Score"), ''],
+		scores.map(([name, probability]) => {
+			const filled = Math.round(Math.max(0, Math.min(1, probability)) * BAR_CELLS);
+			return [
+				name === route ? `**${inline(name)}**` : inline(name),
+				// No-break spaces, so the bar and its number stay on one line.
+				`\`${'\u2588'.repeat(filled)}${'\u2591'.repeat(BAR_CELLS - filled)}\`\u00a0${probability.toFixed(2)}`,
+				name === route ? localize('modelRouterDecision.ran', "This turn") : name === previous ? localize('modelRouterDecision.was', "The chat was here") : '',
+			];
+		}),
+	);
+}
+
+/** The rest of the decision. A chat shows the first line, and the others folded under it. */
+function describeDetails(input: IModelRouterDecisionInput): string {
+	const { call, pick, request: { followUp }, route, routed, routeEffort } = input;
+	const blocks: string[] = [localize('modelRouterDecision.details', "Decision details")];
+	if (pick) {
+		blocks.push(localize('modelRouterDecision.answeredIn', "{0} answered in {1}.", inline(call.decisionModel), getDurationString(call.durationMs)));
+	}
+	if (pick?.carriesOn) {
+		blocks.push(pick.carriesOn.route
+			? localize('modelRouterDecision.carriesOn', "Carries on with earlier work on {0}: {1}", `**${inline(pick.carriesOn.route)}**`, pick.carriesOn.probability.toFixed(2))
+			: localize('modelRouterDecision.newWork', "New work, not carrying on with an earlier turn: {0}", pick.carriesOn.probability.toFixed(2)));
+	}
+	const unusedScores = usedScores(input.reason) ? undefined : describeScores(input);
+	if (unusedScores) {
+		blocks.push(localize('modelRouterDecision.scoresNotUsed', "The routes' scores, which were not used:"), unusedScores);
+	}
+	if (pick?.effortScore !== undefined) {
 		const score = localize('modelRouterDecision.effort', "Effort: {0} on a scale from 0 (low) to 4 (max).", pick.effortScore.toFixed(1));
 		const use = routeEffort
 			? localize('modelRouterDecision.effort.fixed', "Not used: the {0} route sets {1}.", inline(route), getReasoningEffortLabel(routeEffort))
 			: routed.effort
 				? localize('modelRouterDecision.effort.used', "The turn runs on {0} effort.", getReasoningEffortLabel(routed.effort))
 				: '';
-		lines.push('', `${score} ${use}`.trim());
+		blocks.push(`${score} ${use}`.trim());
 	}
-	if (note) {
-		lines.push('', inline(note));
+	const sent: [string, string][] = [];
+	if (call.facts.length) {
+		sent.push([localize('modelRouterDecision.sent.facts', "Facts"), call.facts.map(inline).join(' · ')]);
 	}
-	return lines.join('\n');
+	if (followUp) {
+		// The route the chat is on is not sent, so that it does not pull the routes' scores towards it.
+		if (followUp.currentEffort) {
+			sent.push([localize('modelRouterDecision.sent.effort', "Current effort"), getReasoningEffortLabel(followUp.currentEffort)]);
+		}
+		sent.push([
+			localize('modelRouterDecision.sent.soFar', "So far"),
+			localize('modelRouterDecision.sent.soFarValue', "Turns: {0} · Last turn: {1} · Tool calls: {2}, failed: {3}", followUp.turns, inline(followUp.lastTurnState ?? '-'), followUp.lastTurnToolCalls, followUp.lastTurnFailedToolCalls),
+		]);
+	}
+	if (sent.length) {
+		blocks.push(table([localize('modelRouterDecision.sent', "Sent with the message"), ''], sent));
+	}
+	if (call.recentTurns.length) {
+		const user = localize('modelRouterDecision.turn.user', "User:");
+		const agent = localize('modelRouterDecision.turn.agent', "Agent:");
+		const routeLabel = localize('modelRouterDecision.turn.route', "Route:");
+		blocks.push(
+			`**${localize('modelRouterDecision.turns', "Earlier turns ({0})", call.recentTurns.length)}**`,
+			call.recentTurns.map((turn, index) => `${index + 1}. **${user}** ${inline(turn.prompt)}\n\n   **${agent}** ${inline(turn.response)}\n${turn.route ? `\n   **${routeLabel}** ${inline(turn.route)}\n` : ''}`).join('\n'),
+		);
+	}
+	blocks.push(
+		`**${localize('modelRouterDecision.routes', "Routes offered ({0})", call.routes.length)}**`,
+		call.routes.map(offered => `- **${inline(offered.id)}**: ${inline(offered.description)}`).join('\n'),
+	);
+	for (const question of call.questions) {
+		blocks.push(
+			`**${localize('modelRouterDecision.instructions', "Instructions: {0}", inline(question.name))}**`,
+			question.instructions.split(/\n+/).map(inline).filter(line => line).join('\n\n'),
+		);
+	}
+	return blocks.join('\n\n');
 }
 
 function table(header: string[], rows: string[][]): string {

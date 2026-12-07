@@ -5,16 +5,17 @@
 
 import assert from 'assert';
 import * as cp from 'child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
+import { timeout } from '../../../../../base/common/async.js';
 import { join } from '../../../../../base/common/path.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { getWorkingDirectoryScopeId } from '../../../common/agentHostWorkingDirectories.js';
-import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildSessionChangesetUri } from '../../../common/changesetUri.js';
+import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildSessionChangesetUri, buildUncommittedChangesetUri, ChangesetKind } from '../../../common/changesetUri.js';
 import { ListSessionsResult, SubscribeResult } from '../../../common/state/protocol/commands.js';
 import type { ChangesetContentChangedAction, SessionAddedParams, SessionSummaryChangedParams } from '../../../common/state/sessionActions.js';
 import { PROTOCOL_VERSION } from '../../../common/state/protocol/version/registry.js';
-import { ChangesetStatus, ROOT_STATE_URI, type ChangesetState, type SessionState } from '../../../common/state/sessionState.js';
+import { ChangesetStatus, ROOT_STATE_URI, type ChangesetState, type ChatState, type SessionState } from '../../../common/state/sessionState.js';
 import { defaultChatChannel } from '../hostDefaultChats.js';
 import {
 	dispatchTurnStarted,
@@ -285,6 +286,102 @@ const hasGit = (() => {
 		}, {
 			notified: changes,
 			listed: changes,
+		});
+	});
+});
+
+(hasGit ? suite : suite.skip)('Protocol WebSocket — changesets of each repository of a session of several', function () {
+
+	let server: IServerHandle;
+	let client: TestProtocolClient;
+	let tmpRoot: string;
+	let userDataDir: string;
+
+	suiteSetup(async function () {
+		this.timeout(getAgentHostE2ETestTimeout(15_000, 60_000));
+		userDataDir = mkdtempSync(join(tmpdir(), 'agent-host-proto-repositories-user-data-'));
+		server = await startServer({ userDataDir, env: { VSCODE_AGENT_HOST_MOCK_MULTIPLE_WORKING_DIRECTORIES: '1' } });
+	});
+
+	suiteTeardown(async function () {
+		this.timeout(getAgentHostE2ETestTimeout(20_000, 50_000));
+		await stopServer(server);
+		rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+	});
+
+	setup(async function () {
+		tmpRoot = mkdtempSync(join(tmpdir(), 'agent-host-proto-repositories-'));
+		client = new TestProtocolClient(server.port);
+		await client.connect();
+	});
+
+	teardown(function () {
+		client.close();
+		try {
+			rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		} catch {
+			// Best-effort, as a Windows file lock can outlive the test
+		}
+	});
+
+	function createRepository(name: string): string {
+		const root = join(tmpRoot, name);
+		const run = (...args: string[]) => cp.execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+		mkdirSync(root);
+		run('init', '-q', '-b', 'main');
+		run('config', 'user.name', 'Agent Host Test');
+		run('config', 'user.email', 'agent-host-test@example.com');
+		writeFileSync(join(root, 'README.md'), `# ${name}\n`);
+		run('add', '.');
+		run('commit', '-q', '-m', 'init');
+		return root;
+	}
+
+	/** The changeset once it is computed and its Commit is (or is still not) offered, or as it is after a while. */
+	async function readChangeset(channel: string, expectCommit: boolean): Promise<{ readonly commit: boolean; readonly files: readonly (string | undefined)[] }> {
+		const hasCommit = (state: ChangesetState) => state.operations?.some(operation => operation.id === 'commit') ?? false;
+		const isPending = (state: ChangesetState) => state.status === ChangesetStatus.Computing || state.status === ChangesetStatus.Recomputing;
+		const read = async () => (await client.call<SubscribeResult>('subscribe', { channel })).snapshot!.state as ChangesetState;
+		let state = await read();
+		for (let attempt = 0; (isPending(state) || hasCommit(state) !== expectCommit) && attempt < 50; attempt++) {
+			await timeout(100);
+			state = await read();
+		}
+		return { commit: hasCommit(state), files: state.files.map(file => (file.edit.after?.uri ?? file.edit.before?.uri)?.split('/').pop()) };
+	}
+
+	test('a session on a folder with repositories inside it lists their Uncommitted changes, and each repository offers Commit on its own', async function () {
+		this.timeout(getAgentHostE2ETestTimeout(30_000, 120_000));
+		const [frontend, backend] = [createRepository('frontend'), createRepository('backend')];
+		await client.call('initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'test-nested-repository-commit' });
+		const session = nextSessionUri();
+		await client.call('createSession', { channel: session, provider: 'mock', workingDirectories: [URI.file(tmpRoot).toString()], config: { isolation: 'folder' } });
+		await client.call('subscribe', { channel: session });
+		const chat = defaultChatChannel(session);
+		await client.call('subscribe', { channel: chat });
+		for (const [turnId, root] of [['turn-frontend', frontend], ['turn-backend', backend]] as const) {
+			dispatchTurnStarted(client, session, turnId, `terminal-edit:${join(root, 'README.md')}`, 1);
+			await client.waitForNotification(n => isActionNotification(n, 'chat/turnComplete') && (getActionEnvelope(n).action as { readonly turnId?: string }).turnId === turnId, getAgentHostE2ETestTimeout(10_000, 30_000));
+		}
+		// The repositories inside the folder are found in the background
+		const catalogue = async () => ((await client.call<SubscribeResult>('subscribe', { channel: chat })).snapshot!.state as ChatState).changesets?.map(changeset => changeset.changeKind) ?? [];
+		let kinds = await catalogue();
+		for (let attempt = 0; !kinds.includes(ChangesetKind.Uncommitted) && attempt < 50; attempt++) {
+			await timeout(100);
+			kinds = await catalogue();
+		}
+
+		const uncommittedOf = (root: string) => buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(session, getWorkingDirectoryScopeId([URI.file(root).toString()])));
+		assert.deepStrictEqual({
+			listsUncommitted: kinds.includes(ChangesetKind.Uncommitted),
+			frontend: await readChangeset(uncommittedOf(frontend), true),
+			backend: await readChangeset(uncommittedOf(backend), true),
+			all: await readChangeset(buildUncommittedChangesetUri(chat), false),
+		}, {
+			listsUncommitted: true,
+			frontend: { commit: true, files: ['README.md'] },
+			backend: { commit: true, files: ['README.md'] },
+			all: { commit: false, files: ['README.md', 'README.md'] },
 		});
 	});
 });

@@ -443,6 +443,7 @@
 
 /* Show toolbar on hover and last response. Keep it visible when keyboard focus moves inside the response. */
 .interactive-item-container.interactive-response.chat-most-recent-response:not(.chat-response-loading) .chat-footer-toolbar,
+.interactive-item-container.interactive-response.chat-persistent-footer:not(.chat-response-loading) .chat-footer-toolbar,
 .interactive-item-container.interactive-response:not(.chat-response-loading):focus-within .chat-footer-toolbar,
 .interactive-item-container.interactive-response:not(.chat-response-loading):focus-within .chat-footer-toolbar .chat-footer-details,
 .interactive-item-container.interactive-response:not(.chat-response-loading).group-hovered .chat-footer-toolbar,
@@ -2831,6 +2832,17 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	-webkit-mask-position: center;
 }
 
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label > .monaco-file-icon {
+	width: var(--vscode-codiconFontSize-compact);
+	height: var(--vscode-codiconFontSize-compact);
+	margin-right: 0;
+	align-self: center;
+	background-size: contain;
+	background-position: center;
+	--file-icon-mask-size: contain;
+	--file-icon-mask-position: center;
+}
+
 .interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.predefined-file-icon::before {
 	padding: 0 0 0 2px;
 	align-content: center;
@@ -4578,6 +4590,10 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	.interactive-item-container.interactive-request .value {
 		display: flex !important;
 		flex-direction: column !important;
+	}
+
+	/* System-initiated requests are notices, which keep the left-hand layout of the agent's own messages. */
+	.interactive-item-container.interactive-request:not(.system-initiated-request) .value {
 		align-items: flex-end !important;
 	}
 

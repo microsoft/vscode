@@ -336,11 +336,16 @@ async function startAgentHost(): Promise<void> {
 	// management IPC channel.
 	const connectionCountEmitter = disposables.add(new Emitter<number>());
 	const githubEnvironmentRegisteredEmitter = disposables.add(new Emitter<boolean>());
+	const githubEnvironmentPolicyWithdrawnEmitter = disposables.add(new Emitter<string>());
 	let dynamicSocketInfo: IAgentHostSocketInfo | undefined;
 	const configuredWebSocketServer = new DeferredPromise<void>();
+	const clientConnections = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostClientConnectionService));
 	const connectionTrackerService: IConnectionTrackerService = {
 		onDidChangeConnectionCount: connectionCountEmitter.event,
 		onDidChangeGitHubEnvironmentRegistered: githubEnvironmentRegisteredEmitter.event,
+		onDidWithdrawGitHubEnvironmentForPolicy: githubEnvironmentPolicyWithdrawnEmitter.event,
+		onDidChangeRemoteDeviceCount: clientConnections.onDidChangeRemoteDeviceCount,
+		getRemoteDeviceCount: async () => clientConnections.getRemoteDeviceCount(),
 		waitForConfiguredWebSocketServer: () => configuredWebSocketServer.p,
 		async startWebSocketServer(): Promise<IAgentHostSocketInfo> {
 			if (protocolIngressDisposables.isDisposed) {
@@ -460,9 +465,11 @@ async function startAgentHost(): Promise<void> {
 		},
 	);
 	management.setMissionControl(missionControl.environment);
+	protocolIngressDisposables.add(missionControl.environment.onDidWithdrawForPolicy(reason => githubEnvironmentPolicyWithdrawnEmitter.fire(reason)));
 	server.registerChannel(AgentHostIpcChannels.Management, ProxyChannel.fromService(management, disposables));
 	if (!(server instanceof UtilityProcessServer)) {
-		server.registerChannel(AgentHostIpcChannels.ConnectionTracker, ProxyChannel.fromService(connectionTrackerService, disposables));
+		// No client of this channel watches the device count, so emissions must not accumulate before one listens.
+		server.registerChannel(AgentHostIpcChannels.ConnectionTracker, ProxyChannel.fromService(connectionTrackerService, disposables, { unbufferedEvents: ['onDidChangeRemoteDeviceCount'] }));
 	}
 
 	if (server instanceof UtilityProcessServer) {
@@ -478,6 +485,7 @@ async function startAgentHost(): Promise<void> {
 			terminalCommandPrefix: BANG_COMMAND_PREFIX,
 			otlpLogEmitter,
 			allowExtensionMethods: false,
+			allowCustomizationManagement: true,
 		};
 		try {
 			// Handler for the renderer's MessagePort data plane.
@@ -613,7 +621,7 @@ async function startAgentHost(): Promise<void> {
 		githubEnvironment,
 		() => {
 			logService.info('[AgentHost] Restarting at a client\'s request');
-			void management.shutdown().catch(error => logService.error('[AgentHost] Shutdown before restart failed', error))
+			void management.shutdown({ restart: true }).catch(error => logService.error('[AgentHost] Shutdown before restart failed', error))
 				.finally(() => process.exit(AgentHostRestartRequestedExitCode));
 		},
 	);

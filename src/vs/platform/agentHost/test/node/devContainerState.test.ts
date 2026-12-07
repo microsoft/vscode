@@ -7,7 +7,7 @@ import assert from 'assert';
 import { spawnSync } from 'child_process';
 import { isWindows } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { buildLinkDevContainerStateCommand, devContainerStateFallbackTarget, devContainerStateWorkspacesTarget, DevContainerUpErrorCause, findDevContainerStateMount, getDefaultDevContainerIdLabels, getDevContainerId, getDevContainerSecurityOptions, getDevContainerStateLinkSkippedMessage, getDevContainerStateMountTarget, getDevContainerStateVolumeLabels, getDevContainerStateVolumeName, getDevContainerUpErrorCause, IDevContainerStateLinkOptions, isDevContainerStateVolumeFor, parseLinkDevContainerStateOutput, sanitizeDevContainerStateErrorMessage } from '../../node/devContainerState.js';
+import { buildLinkDevContainerStateCommand, devContainerStateFallbackTarget, devContainerStateWorkspacesTarget, DevContainerUpConfigErrorCause, DevContainerUpErrorCause, findDevContainerStateMount, getDefaultDevContainerIdLabels, getDevContainerId, getDevContainerSecurityOptions, getDevContainerStateLinkSkippedMessage, getDevContainerStateMountTarget, getDevContainerStateVolumeLabels, getDevContainerStateVolumeName, getDevContainerUpConfigErrorCause, getDevContainerUpErrorCause, IDevContainerStateLinkOptions, isDevContainerStateVolumeFor, parseLinkDevContainerStateOutput, sanitizeDevContainerStateErrorMessage } from '../../node/devContainerState.js';
 
 suite('DevContainerState', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -219,6 +219,8 @@ suite('DevContainerState', () => {
 		assert.strictEqual(getDevContainerStateLinkSkippedMessage(parseLinkDevContainerStateOutput('vscode-state:step:home\nvscode-state:missing:CAP_DAC_OVERRIDE\nvscode-state:missing:CAP_DAC_READ_SEARCH\nvscode-state:skipped:missingCapabilities\n')), 'root lacks capabilities it needs to enter the home folder (CAP_DAC_OVERRIDE or CAP_DAC_READ_SEARCH), e.g., because of cap_drop');
 		assert.strictEqual(getDevContainerStateLinkSkippedMessage(parseLinkDevContainerStateOutput('vscode-state:step:folders\nvscode-state:missing:CAP_FOWNER\nvscode-state:skipped:missingCapabilities\n')), 'root lacks capabilities it needs to copy the container user\'s folders to the volume (CAP_FOWNER), e.g., because of cap_drop');
 		assert.strictEqual(getDevContainerStateLinkSkippedMessage(parseLinkDevContainerStateOutput('vscode-state:step:stateFolder\nvscode-state:skipped:untrustedState\n')), 'another user can change the state folder or the volume\'s root folder');
+		assert.deepStrictEqual(parseLinkDevContainerStateOutput('vscode-state:step:volume\nvscode-state:skipped:readOnlyVolume\n'), { step: 'volume', homeFound: true, skipped: 'readOnlyVolume', ...folders });
+		assert.strictEqual(getDevContainerStateLinkSkippedMessage(parseLinkDevContainerStateOutput('vscode-state:step:volume\nvscode-state:skipped:readOnlyVolume\n')), 'the volume is read-only');
 		assert.strictEqual(getDevContainerStateLinkSkippedMessage(parseLinkDevContainerStateOutput('vscode-state:step:stateFolder\nvscode-state:stateOwner:user\nvscode-state:skipped:stateNotRootOwned\n')), 'the volume\'s .vscode-state folder, or the container user\'s folder in it, is not owned by root, e.g., after a lifecycle command ran `chown -R` on the volume. To keep its state, give it and its contents back to root if you trust them, or remove it to start fresh');
 	});
 
@@ -307,20 +309,68 @@ suite('DevContainerState', () => {
 
 	test('classifies devcontainer up error causes the failed command does not identify', () => {
 		const setup = 'An error occurred setting up the container.';
+		const build = { description: 'An error occurred building the image.', message: 'Command failed: docker buildx build .' };
+		const compose = { description: 'An error occurred starting Docker Compose up.', message: 'Command failed: docker compose up -d' };
+		const run = { description: setup, message: 'Command failed: docker run image' };
 		const cases: [Parameters<typeof getDevContainerUpErrorCause>, DevContainerUpErrorCause][] = [
 			[[{ description: setup, message: 'Command failed: docker run -a STDOUT --mount type=volume,src=s,dst=/workspaces image' }, '[2 ms] docker: Error response from daemon: Duplicate mount point: /workspaces.'], 'duplicateMount'],
 			[[undefined, '\x1b[31mCannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\x1b[0m'], 'daemon'],
 			[[{ description: 'The postStartCommand in the devcontainer.json failed.' }, 'Error response from daemon: invalid mount config'], 'lifecycle'],
-			[[{ description: '`setup` of postCreateCommand from devcontainer.json failed.' }], 'lifecycle'],
+			[[{ description: '`setup` of initializeCommand from devcontainer.json failed.' }], 'lifecycle'],
 			[[{ description: 'Dev container config (/home/me/project/.devcontainer/devcontainer.json) not found.' }], 'config'],
 			[[{ description: setup, message: 'Failed to download package for ghcr.io/devcontainers/features/node' }], 'feature'],
-			[[{ description: setup, message: 'Command failed: docker run image' }, 'Error response from daemon: invalid mount config for type "volume": invalid mount path'], 'volume'],
-			[[{ description: setup, message: 'Command failed: docker run image' }, 'Error response from daemon: invalid mount config for type "bind": bind source path does not exist: /home/me/.ssh'], 'mount'],
-			// The failed command identifies build errors.
-			[[{ description: 'An error occurred building the image.', message: 'Command failed: docker buildx build .' }, 'ERROR: failed to solve: process "/bin/sh -c exit 1" did not complete successfully: exit code: 1'], 'other'],
+			[[{ description: 'An error occurred building the image.', message: 'Command failed: docker buildx build --load -f /tmp/Dockerfile-with-features .' }, '#9 12.34 ERROR: Feature "Node.js (via nvm), yarn and pnpm" (ghcr.io/devcontainers/features/node) failed to install! Look at the documentation at https://github.com/devcontainers/features/tree/main/src/node for help troubleshooting this error.'], 'feature'],
+			[[run, 'Error response from daemon: invalid mount config for type "volume": invalid mount path'], 'volume'],
+			[[run, 'Error response from daemon: invalid mount config for type "bind": bind source path does not exist: /home/me/.ssh'], 'mount'],
+			[[build, '#5 ERROR: failed to copy: write /var/lib/docker/tmp/layer: no space left on device'], 'disk'],
+			[[build, 'ERROR: failed to solve: process "/bin/sh -c npm ci" did not complete successfully: exit code: 137'], 'memory'],
+			// The credential helper fails before the registry is contacted.
+			[[build, 'ERROR: failed to solve: mcr.microsoft.com/devcontainers/base:ubuntu: failed to resolve source metadata for mcr.microsoft.com/devcontainers/base:ubuntu: error getting credentials - err: exec: "docker-credential-desktop.exe": executable file not found in $PATH, out: ``'], 'credentials'],
+			[[build, 'ERROR: failed to solve: node:20: failed to resolve source metadata for docker.io/library/node:20: failed to authorize: failed to fetch anonymous token: Get "https://auth.docker.io/token": dial tcp: lookup auth.docker.io: no such host'], 'network'],
+			[[run, 'Unable to find image \'acme/app:latest\' locally\ndocker: Error response from daemon: pull access denied for acme/app, repository does not exist or may require \'docker login\': denied: requested access to the resource is denied.'], 'registry'],
+			[[run, 'docker: Error response from daemon: Head "https://ghcr.io/v2/acme/app/manifests/latest": unauthorized.'], 'registry'],
+			[[run, 'docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: exec: "/bin/sh": exec format error: unknown.'], 'platform'],
+			[[build, 'ERROR: failed to solve: acme/app:latest: failed to resolve source metadata for docker.io/acme/app:latest: no match for platform in manifest: not found'], 'platform'],
+			[[run, 'docker: Error response from daemon: no matching manifest for linux/arm64/v8 in the manifest list entries.'], 'platform'],
+			[[run, 'docker: Error response from daemon: image with reference acme/app:latest was found but its platform (linux/amd64) does not match the specified platform (linux/arm64).'], 'platform'],
+			[[run, 'docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: error running hook #0: error running hook: exit status 1, stdout: , stderr: Auto-detected mode as \'legacy\'\nnvidia-container-cli: initialization error: WSL environment detected but no adapters were found: unknown.'], 'gpu'],
+			[[compose, 'Error response from daemon: driver failed programming external connectivity on endpoint app-1: Bind for 0.0.0.0:3000 failed: port is already allocated'], 'port'],
+			[[run, 'docker: Error response from daemon: Conflict. The container name "/app" is already in use by container "0123456789ab". You have to remove (or rename) that container to be able to reuse that name.'], 'nameConflict'],
+			[[run, 'docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: unable to apply cgroup configuration: unknown.'], 'runtime'],
+			[[{ description: 'The expected container does not exist.' }], 'noContainer'],
+			[[build, 'ERROR: failed to solve: process "/bin/sh -c exit 1" did not complete successfully: exit code: 1'], 'build'],
+			[[compose, 'service "app" exited with code 1'], 'compose'],
+			[[run, 'docker: Error response from daemon: unknown error.'], 'other'],
+			[[undefined, 'Error: unexpected end of parent stream'], 'noResult'],
 			// Command lines and their start and stop logs are not classified.
 			[[{ description: setup, message: 'Command failed: docker create --mount type=volume,src=no such volume,dst=/data image' }, '[3 ms] Start: Run: docker run -l "Duplicate mount point" image\n[4 ms] Stop (1 ms): Run: docker run -l "Duplicate mount point" image'], 'other'],
+			[[build, 'Running Dev Containers CLI:   up --workspace-folder /home/me/invalid mount/project\nERROR: failed to solve: process "/bin/sh -c exit 1" did not complete successfully: exit code: 1'], 'build'],
+			// Errors that aren't fatal are not classified.
+			[[build, '[5 ms] Error fetching image details: getaddrinfo ENOTFOUND registry.example.com\n[6 ms] [httpOci] Failed to query for \'ghcr.io\' credential from \'docker-credential-desktop\': Error: error getting credentials\nERROR: failed to solve: process "/bin/sh -c exit 1" did not complete successfully: exit code: 1'], 'build'],
 		];
 		assert.deepStrictEqual(cases.map(([args]) => getDevContainerUpErrorCause(...args)), cases.map(([, cause]) => cause));
+	});
+
+	test('classifies devcontainer up configuration errors', () => {
+		const cases: [Parameters<typeof getDevContainerUpConfigErrorCause>[0], DevContainerUpConfigErrorCause | undefined][] = [
+			[{ description: 'Dev container config (/home/me/project/.devcontainer/devcontainer.json) not found.' }, 'configNotFound'],
+			[{ description: 'Dev container config (/home/me/project/.devcontainer/devcontainer.json) is missing one of "image", "dockerFile" or "dockerComposeFile" properties.' }, 'configInvalid'],
+			[{ description: 'Dev container config (/home/me/project/.devcontainer/devcontainer.json) must contain a JSON object literal.' }, 'configInvalid'],
+			[{ description: 'No dev container config and no workspace found.' }, 'noConfig'],
+			[{ description: 'A Dev Container using Docker Compose requires a workspace folder.' }, 'composeNoWorkspace'],
+			[{ description: 'Dockerfile (/home/me/project/.devcontainer/Dockerfile) not found.' }, 'dockerfileNotFound'],
+			[{ description: 'Service \'app\' configured in devcontainer.json not found in Docker Compose configuration.' }, 'serviceNotFound'],
+			[{ description: 'An error occurred retrieving the Docker Compose configuration.', message: 'Command failed: docker compose -f /home/me/project/docker-compose.yml config' }, 'composeConfig'],
+			[{ description: 'No image information specified in devcontainer.json.' }, 'noImage'],
+			[{ description: '--platform or --push require BuildKit enabled.' }, 'buildKit'],
+			[{ description: 'Failed to read/parse secrets' }, 'secrets'],
+			[{ message: '\'${localEnv:}\' in devcontainer.json can not be resolved because no environment variable name is given.' }, 'envVarName'],
+			// Lifecycle errors take precedence.
+			[{ description: 'The postCreateCommand in the devcontainer.json failed.', message: 'Dockerfile (/home/me/project/Dockerfile) not found.' }, undefined],
+			[{ description: 'An error occurred building the image.' }, undefined],
+			[undefined, undefined],
+		];
+		assert.deepStrictEqual(cases.map(([result]) => getDevContainerUpConfigErrorCause(result)), cases.map(([, cause]) => cause));
+		assert.deepStrictEqual(cases.map(([result]) => getDevContainerUpErrorCause(result) === 'config'), cases.map(([, cause]) => !!cause));
 	});
 });

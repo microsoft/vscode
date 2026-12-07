@@ -36,6 +36,7 @@ import { readAgentMessageDelegationMeta, toAgentMessageDelegationMeta } from '..
 import { readSessionSandboxState, withSessionSandboxState } from '../../common/meta/agentSandboxStateMeta.js';
 import { SendRemoteMessageToolReferenceName, withRemoteSessionOrigin } from '../../common/meta/agentRemoteSessionMeta.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
+import { SessionServerToolName } from '../../common/serverToolNames.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { AH_CHAT_CONFIG_VALUES_DB_KEY, AH_CHAT_MODIFIED_TIME_DB_KEY } from '../../node/agentHostChatRowStore.js';
@@ -81,6 +82,7 @@ import { MarkUnreadContribution } from '../../node/chatContributions/markUnread/
 import { QueueDrainContribution } from '../../node/chatContributions/queueDrain/queueDrainContribution.js';
 import { ISessionWorkspaceConversionService } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { IAgentHostScheduledChatMoves } from '../../node/chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { IAgentHostResumeAfterRestart } from '../../node/chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { IAgentHostArchivedChatWorkspaceService } from '../../node/chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { SessionWorkspaceConversionContribution } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionContribution.js';
 import { SessionTitleContribution } from '../../node/chatContributions/sessionTitle/sessionTitleContribution.js';
@@ -996,6 +998,7 @@ function createBuiltInContributions(disposables: ReturnType<typeof ensureNoDispo
 		updateSessionWorkspace: async () => { observed?.push('sessionWorkspaceConversion'); },
 	});
 	services.set(IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { observed?.push('scheduledChatMoves'); } } satisfies IAgentHostScheduledChatMoves);
+	services.set(IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart);
 	services.set(IAgentHostSessionTitleController, new RecordingTitleController(observed, enableSendInstructions ? 'rename instruction' : undefined));
 	services.set(IFolderIsolationService, { _serviceBrand: undefined, request: () => { }, onTurnEnd: () => { }, isMoving: () => false, isRequested: () => false } satisfies IFolderIsolationService);
 	const queueAgent = new MockAgent();
@@ -1094,6 +1097,7 @@ function createQueueDrainContributions(disposables: ReturnType<typeof ensureNoDi
 		updateSessionWorkspace: async () => { },
 	});
 	services.set(IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { } } satisfies IAgentHostScheduledChatMoves);
+	services.set(IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart);
 	const mockAgent = new MockAgent();
 	let agent: MockAgent | undefined = mockAgent;
 	const pendingMessages: (PendingMessage | undefined)[] = [];
@@ -3005,10 +3009,15 @@ suite('AgentHostChatContributions', () => {
 			title: 'Side Chat',
 			origin: { kind: ChatOriginKind.SideChat, chat: buildDefaultChatUri(contributions.session), turnId: 'source-turn' },
 		});
+		contributions.stateManager.dispatchServerAction(contributions.session, {
+			type: ActionType.SessionServerToolsChanged,
+			tools: [{ name: SessionServerToolName.CheckoutPullRequestSession, description: 'Check out', inputSchema: { type: 'object' } }],
+		});
+		const text = 'built-in-send-order https://github.com/owner/repo/pull/1';
 		const result = await contributions.service.outgoingTurn({
 			session: contributions.session,
 			chat: sideChat,
-			message: { text: 'built-in-send-order', origin: { kind: MessageKind.User } },
+			message: { text, origin: { kind: MessageKind.User } },
 			turnId: 'built-in-send-order',
 		});
 
@@ -3025,9 +3034,12 @@ suite('AgentHostChatContributions', () => {
 			if (instruction === 'rename instruction') {
 				return 'sessionTitle';
 			}
+			if (instruction.includes('<pull_request_references>')) {
+				return 'pullRequestCheckoutHint';
+			}
 			return undefined;
-		}), ['markdownPlanRichLinks', 'chatSurface', 'remoteSessionOrigin', 'sessionTitle']);
-		assert.deepStrictEqual(result.message, { text: injectSideChatContext('built-in-send-order'), origin: { kind: MessageKind.User } });
+		}), ['markdownPlanRichLinks', 'chatSurface', 'remoteSessionOrigin', 'sessionTitle', 'pullRequestCheckoutHint']);
+		assert.deepStrictEqual(result.message, { text: injectSideChatContext(text), origin: { kind: MessageKind.User } });
 	});
 
 	test('supplies stable remote reply instructions on every turn without changing the task text', async () => {

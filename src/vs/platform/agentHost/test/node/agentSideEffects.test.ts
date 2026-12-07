@@ -24,7 +24,7 @@ import { createInMemoryFileService } from '../../../files/test/common/inMemoryFi
 import { InstantiationService } from '../../../instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
-import { AgentPermissionKind, AgentSession, AgentSignal, IAgent, resolveAgentHostInstructions, resolveSubagentChatParent, SubagentChatSignal, type IAgentChatContext, type IAgentPermissionResponseContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnModelRequest, type IAgentTurnModelResolution } from '../../common/agent.js';
+import { AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, IAgent, resolveAgentHostInstructions, resolveSubagentChatParent, SubagentChatSignal, type IAgentChatContext, type IAgentPermissionResponseContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnModelRequest, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
 import { buildDefaultChangesetCatalog } from '../../common/changesetUri.js';
 import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
@@ -80,6 +80,7 @@ import { AgentSessionRegistry, IAgentSessionRegistry } from '../../node/agentSes
 import { AdditionalWorktreeLifecycleService, IAdditionalWorktreeLifecycleService } from '../../node/chatContributions/additionalWorktreeLifecycle/additionalWorktreeLifecycleService.js';
 import { ISessionWorkspaceConversionService } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { IAgentHostScheduledChatMoves } from '../../node/chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { IAgentHostResumeAfterRestart } from '../../node/chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { IAgentHostArchivedChatWorkspaceService } from '../../node/chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { AgentHostTelemetryReporter, IAgentHostTelemetryReporter, type IAgentHostAskQuestionsToolInvokedEvent, type IAgentHostTurnCompletedEvent } from '../../node/agentHostTelemetryReporter.js';
 import { IAgentHostSessionPromptService } from '../../node/agentHostSessionPromptService.js';
@@ -318,6 +319,7 @@ function createTestSideEffects(
 		updateSessionWorkspace: async () => { },
 	});
 	services.set(IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { } } satisfies IAgentHostScheduledChatMoves);
+	services.set(IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart);
 	const titleController = disposables.add(new AgentHostSessionTitleController(stateManager, {
 		sessionDataService: options.sessionDataService,
 		getInitialTitleGenerationStrategy: () => options.initialTitleGenerationStrategy ?? 'deferred',
@@ -4290,7 +4292,7 @@ suite('AgentSideEffects', () => {
 				});
 			});
 
-			test('shows a chat\'s model decisions as the turns of one read-only chat that each routed turn names, and does not tell the agent', async () => {
+			test('shows a chat\'s model decisions as the turns of one read-only chat that each routed turn names with the turn of its decision, and does not tell the agent', async () => {
 				setupSession();
 				const decision = (id: string) => ({ decider: 'daily', label: 'Daily', outcome: 'Picked quick', turn: { id, message: { text: 'hello', origin: { kind: MessageKind.Tool } }, responseParts: [], usage: undefined, state: TurnState.Complete } satisfies Turn });
 				let asked = 0;
@@ -4309,15 +4311,15 @@ suite('AgentSideEffects', () => {
 
 				const chatState = stateManager.getChatState(defaultChatUri);
 				const named = [...chatState?.turns ?? [], ...(chatState?.activeTurn ? [chatState.activeTurn] : [])]
-					.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [readToolCallMeta(part.toolCall).subagentChatUri] : []));
+					.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [readToolCallMeta(part.toolCall)] : []));
 				const chats = stateManager.getSessionState(sessionUri.toString())?.chats.filter(chat => chat.origin?.kind === ChatOriginKind.Tool) ?? [];
 				assert.deepStrictEqual({
 					chats: chats.map(chat => ({ title: chat.title, parent: chat.origin?.kind === ChatOriginKind.Tool ? chat.origin.chat : undefined, interactivity: chat.interactivity, status: chat.status, turns: stateManager.getChatState(chat.resource)?.turns.map(turn => turn.id) })),
-					named: named.map(chat => chat === chats[0]?.resource),
+					named: named.map(meta => [meta.subagentChatUri === chats[0]?.resource, meta['vscode.subagentChatTurnId']]),
 					toldAgent: agent.clientToolCallCompleteCalls,
 				}, {
-					chats: [{ title: 'Daily routing decisions', parent: defaultChatUri, interactivity: ChatInteractivity.ReadOnly, status: SessionStatus.Idle | SessionStatus.IsRead, turns: ['decision-1', 'decision-2'] }],
-					named: [true, true],
+					chats: [{ title: 'Daily routing decisions', parent: defaultChatUri, interactivity: ChatInteractivity.ReadOnly, status: SessionStatus.Idle | SessionStatus.IsRead, turns: ['modelRouterDecision:turn-1:0', 'modelRouterDecision:turn-2:0'] }],
+					named: [[true, 'modelRouterDecision:turn-1:0'], [true, 'modelRouterDecision:turn-2:0']],
 					toldAgent: [],
 				});
 			});
@@ -4364,6 +4366,25 @@ suite('AgentSideEffects', () => {
 				startRoutedTurn();
 				await new Promise(r => setTimeout(r, 10));
 				assert.deepStrictEqual({ models: agent.changeModelCalls, sent: agent.sendMessageCalls.length }, { models: [], sent: 1 });
+			});
+
+			test('a router whose model source is unavailable fails the turn without sending it', async () => {
+				setupSession();
+				const errors: { errorType: string; errorCode?: number; message: string; resumable?: boolean }[] = [];
+				disposables.add(stateManager.onDidEmitEnvelope(({ action }) => {
+					if (action.type === ActionType.ChatError && action.part.kind === ResponsePartKind.Error) {
+						const { errorType, errorCode, message } = action.part.error;
+						errors.push({ errorType, errorCode, message, resumable: action.part.resumable });
+					}
+				}));
+				routeWith(() => Promise.reject(new AgentModelSourceUnavailableError('The router is gone.')));
+				startRoutedTurn();
+				await new Promise(r => setTimeout(r, 10));
+				assert.deepStrictEqual({ models: agent.changeModelCalls, sent: agent.sendMessageCalls.length, errors }, {
+					models: [], sent: 0,
+					// As for any model of an unavailable source: the agent never received the prompt, so there is nothing to resume.
+					errors: [{ errorType: 'modelSourceUnavailable', errorCode: AhpErrorCodes.ModelSourceUnavailable, message: 'The router is gone.', resumable: undefined }],
+				});
 			});
 
 			for (const [name, resolve] of [

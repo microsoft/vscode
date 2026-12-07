@@ -38,6 +38,7 @@ import { IOpenNewSessionResult, ISessionsService } from '../sessionsService.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { ISessionDraftConfiguration, ISessionsProvider, ISessionWorktreeConfiguration } from '../../common/sessionsProvider.js';
+import { logSessionFoldersChanged, SessionFoldersChangeAction, SessionFoldersChangeOutcome } from '../../common/sessionsTelemetry.js';
 import { getNoWorkspaceDescription, getQuickChatProviderLabel, getRemoteQuickChatSelectedLabel } from './noWorkspaceChoice.js';
 import { shouldShowGitHubWorkspaceGroupSignIn } from '../../../../services/sessions/browser/sessionsAuthGate.js';
 import { AGENTIC_SIGN_IN_COMMAND_ID, FOCUS_NEW_SESSION_ENVIRONMENT_PICKER_COMMAND_ID, FOCUS_NEW_SESSION_HARNESS_PICKER_COMMAND_ID, FOCUS_NEW_SESSION_WORKSPACE_PICKER_COMMAND_ID } from '../../common/sessionCommands.js';
@@ -698,7 +699,10 @@ export class NewChatWidget extends Disposable {
 			sendRequest: async ({ query, attachments, background, userInteraction }) => this._send(query, attachments, background, userInteraction),
 			inputSnapshot: this._draftHost?.input,
 			// The composer of its pane's draft is gone once the draft is sent; a send that didn't start goes to the composer that shows now.
-			restoreUnsentInput: this._detached ? undefined : input => !!this.newSessionComposerService.activeComposer.get()?.restoreUnsentInput?.(input),
+			restoreUnsentInput: this._detached ? undefined : input => {
+				const composer = this.newSessionComposerService.activeComposer.get();
+				return !composer?.restoreUnsentInput ? 'gone' : composer.restoreUnsentInput(input) ? 'restored' : 'busy';
+			},
 			getSavedDraftId: () => this._savedDraftComposer && this.sessionDraftsService.getDraftRevision(this._savedDraftComposer) ? this._savedDraftComposer.id : undefined,
 			onDidChangeDraft: this._savedDraftComposer ? input => this._savedDraftComposer!.updateInput(input) : undefined,
 			onWillSendDraft: input => {
@@ -1860,8 +1864,8 @@ export class NewChatWidget extends Disposable {
 			if (placement) {
 				void creation.then(result => this._bindWorktreePlacement(placement, result), () => this._bindWorktreePlacement(placement, undefined));
 			}
-		} else if (this._inEditorWindow) {
-			// An editor window has no chat without a workspace: the draft works in the window's folder
+		} else if (this._inEditorWindow && !(target.noWorkspace && this._draftHost?.offersQuickChat?.get() === true)) {
+			// An editor window's draft works in the window's folder, unless it asks for a chat without a workspace where its host offers one
 			const folderUri = this._getEditorWindowFolder();
 			if (folderUri) {
 				this._seedRequestedTarget({ ...target, folderUri });
@@ -2664,7 +2668,11 @@ export class NewChatWidget extends Disposable {
 			// Only in this composer, while its session can work in more folders
 			isEnabled: widget => widget === this._newChatInput.widget && this._workspacePicker.canAddSessionFolders,
 			asAttachment: async () => {
-				await this._workspacePicker.promptForSessionFolders();
+				const canAdd = this._workspacePicker.canAddSessionFolders;
+				const added = await this._workspacePicker.promptForSessionFolders();
+				if (canAdd) {
+					this._logSessionFoldersChanged('add', added ? 'added' : 'cancelled');
+				}
 				return undefined;
 			},
 		}));
@@ -2672,7 +2680,12 @@ export class NewChatWidget extends Disposable {
 		this._register(this._newChatInput.onDidRemoveAttachments(removed => {
 			for (const pill of removed) {
 				if (pill.id.startsWith(SESSION_FOLDER_CONTEXT_ID_PREFIX) && URI.isUri(pill.value)) {
+					const before = this._workspacePicker.addedSessionFolderUris.length;
 					this._workspacePicker.removeSessionFolder(pill.value);
+					// Not for a pill of a folder the session no longer had, such as one the pills are synced to drop
+					if (this._workspacePicker.addedSessionFolderUris.length < before) {
+						this._logSessionFoldersChanged('remove', 'removed');
+					}
 				}
 			}
 		}));
@@ -2681,6 +2694,16 @@ export class NewChatWidget extends Disposable {
 		const syncAfterAttachmentChange = this._register(new RunOnceScheduler(() => this._syncSessionFolderPills(), 0));
 		this._register(this._newChatInput.onDidChangeAttachments(() => syncAfterAttachmentChange.schedule()));
 		this._syncSessionFolderPills();
+	}
+
+	/** Logs a change the user made to the folders of the session of the selection. */
+	private _logSessionFoldersChanged(action: SessionFoldersChangeAction, outcome: SessionFoldersChangeOutcome): void {
+		logSessionFoldersChanged(this.telemetryService, {
+			surface: 'composer',
+			action,
+			outcome,
+			folderCountAfter: this._workspacePicker.sessionFolderUris?.length ?? this._workspacePicker.selectedSessionWorkspace?.folders.length ?? (this._workspacePicker.selectedFolderUri && !this._workspacePicker.isNoWorkspaceSelected() ? 1 : 0),
+		});
 	}
 
 	private _syncingSessionFolderPills = false;
@@ -2723,7 +2746,13 @@ export class NewChatWidget extends Disposable {
 	private _didSendSessionFolders(accepted: boolean): void {
 		this._sendingSessionFolders = false;
 		if (accepted) {
+			// Also once the widget is disposed: its disposed picker still forgets the folders in the saved selection, which
+			// the next composer and a restart restore, unless another composer saved its own since
 			this._workspacePicker.resetSessionFolders();
+		}
+		// A send can end after the widget is disposed, such as when the session it started replaced the widget, whose input is gone.
+		if (this._store.isDisposed) {
+			return;
 		}
 		this._syncSessionFolderPills();
 	}
@@ -3718,6 +3747,16 @@ export class NewChatWidget extends Disposable {
 		const hostTracking = background && this._draftHost
 			? this._draftHost.trackBackgroundSend({ session, query, attachedContext: attachedContext?.slice(), requestedInBackground, isLatest: () => composer.deref()?._lastBackgroundSendOptions === sendOptions })
 			: undefined;
+		// A foreground send that the host's slot lets go of while it is prepared, such as as the composer closes, goes on in
+		// the background, where the host follows it and reports how it ends.
+		const draftSlot = !background ? this._draftHost?.slot : undefined;
+		const sentSessionId = session.sessionId;
+		let releasedToHost = false;
+		const releaseListener = draftSlot && this.sessionsManagementService.onDidAcceptNewSessionRequest(event => {
+			if (event.background && event.owner === draftSlot && event.session.sessionId === sentSessionId) {
+				releasedToHost = true;
+			}
+		});
 
 		try {
 			userInteraction?.handoff(session, session.mainChat.get());
@@ -3733,9 +3772,19 @@ export class NewChatWidget extends Disposable {
 			}
 			if (!isCancellationError(e) && !(e instanceof WorkspaceNotTrustedError)) {
 				this.logService.error('Failed to send request:', e);
+				if (releasedToHost) {
+					return false;
+				}
+				// Once the composer is gone, such as after the user left a session that was starting, the composer reports the
+				// failure as it gives the prompt back, offering it when it cannot.
+				if (this._store.isDisposed && !this._detached && !isErrorWithActions(e)) {
+					throw e;
+				}
 				this.notificationService.error(isErrorWithActions(e) ? e : localize('newSession.sendFailed', "Failed to start session: {0}", toErrorMessage(e)));
 			}
 			return false;
+		} finally {
+			releaseListener?.dispose();
 		}
 
 		if (!background) {
@@ -3982,6 +4031,10 @@ export class NewChatWidget extends Disposable {
 		}
 		if (!this._isCurrentWorkspaceSelection(folderUri)) {
 			await this._onWorkspaceSelected(folderUri);
+			// Its view can go while the selection waits, such as for the trust of the workspace
+			if (this._store.isDisposed) {
+				return;
+			}
 		}
 		if ((folderUri || !this._workspaceOptOutEnabled.get()) && !(notByUser && isTypingInEditableElement())) {
 			this._newChatInput.focus();

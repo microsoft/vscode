@@ -7,7 +7,7 @@ import type { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import { AhpErrorCodes, JsonRpcErrorCodes } from './state/protocol/errors.js';
 
 type ConnectionTelemetryErrorCategory = 'authentication' | 'authorization' | 'notFound' | 'offline' | 'timeout' | 'cancelled' | 'connectionClosed' | 'dns' | 'tls' | 'network' | 'throttled' | 'httpClient' | 'httpServer' | 'protocol'
-	| 'invalidConfiguration' | 'conflict' | 'fileSystem' | 'invalidResponse' | 'unavailable' | 'unknown';
+	| 'invalidConfiguration' | 'conflict' | 'fileSystem' | 'invalidResponse' | 'unavailable' | 'policy' | 'unknown';
 
 const categorizedConnectionErrorCodes = {
 	AgentHostInvalidConfiguration: 'invalidConfiguration',
@@ -17,6 +17,7 @@ const categorizedConnectionErrorCodes = {
 	AgentHostUnavailable: 'unavailable',
 	AgentHostThrottled: 'throttled',
 	MissionControlOwnerMismatch: 'conflict',
+	MissionControlPolicyDisabled: 'policy',
 } as const satisfies Record<string, ConnectionTelemetryErrorCategory>;
 
 export type CategorizedConnectionErrorCode = keyof typeof categorizedConnectionErrorCodes;
@@ -50,7 +51,7 @@ const knownProtocolCodeSet = new Set<unknown>(knownProtocolCodes);
 const connectionTelemetryErrorCategories: Record<ConnectionTelemetryErrorCategory, true> = {
 	authentication: true, authorization: true, notFound: true, offline: true, timeout: true, cancelled: true, connectionClosed: true, dns: true,
 	tls: true, network: true, throttled: true, httpClient: true, httpServer: true, protocol: true,
-	invalidConfiguration: true, conflict: true, fileSystem: true, invalidResponse: true, unavailable: true, unknown: true,
+	invalidConfiguration: true, conflict: true, fileSystem: true, invalidResponse: true, unavailable: true, policy: true, unknown: true,
 };
 
 function isConnectionTelemetryErrorCategory(value: unknown): value is ConnectionTelemetryErrorCategory {

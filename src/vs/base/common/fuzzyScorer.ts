@@ -428,7 +428,7 @@ function getCacheHash(label: string, description: string | undefined, allowNonCo
 	return hashVal;
 }
 
-export function scoreItemFuzzy<T>(item: T, query: IPreparedQuery, allowNonContiguousMatches: boolean, accessor: IItemAccessor<T>, cache: FuzzyScorerCache): IItemScore {
+export function scoreItemFuzzy<T>(item: T, query: IPreparedQuery, allowNonContiguousMatches: boolean, accessor: IItemAccessor<T>, cache?: FuzzyScorerCache): IItemScore {
 	if (!item || !query.normalized) {
 		return NO_ITEM_SCORE; // we need an item and query to score on at least
 	}
@@ -439,6 +439,9 @@ export function scoreItemFuzzy<T>(item: T, query: IPreparedQuery, allowNonContig
 	}
 
 	const description = accessor.getItemDescription(item);
+	if (!cache) {
+		return doScoreItemFuzzy(label, description, accessor.getItemPath(item), query, allowNonContiguousMatches);
+	}
 
 	// in order to speed up scoring, we cache the score with a unique hash based on:
 	// - label
@@ -663,13 +666,12 @@ export function compareItemsByFuzzyScore<T>(itemA: T, itemB: T, query: IPrepared
 }
 
 /**
- * Creates a comparator that orders items like {@link compareItemsByFuzzyScore}, but scores
- * every item only once. Use it for a single sort only: items and query must not change while
- * it is in use.
+ * Creates a single-sort comparator that orders items like {@link compareItemsByFuzzyScore} but scores each item only once.
+ * Items and query must not change during the sort; pass a shared cache to reuse scores across sorts.
  */
-export function createItemsByFuzzyScoreComparator<T>(query: IPreparedQuery, allowNonContiguousMatches: boolean, accessor: IItemAccessor<T>, cache: FuzzyScorerCache): (itemA: T, itemB: T) => number {
+export function createItemsByFuzzyScoreComparator<T>(query: IPreparedQuery, allowNonContiguousMatches: boolean, accessor: IItemAccessor<T>, cache?: FuzzyScorerCache): (itemA: T, itemB: T) => number {
 	if (!query.normalized) {
-		return (itemA, itemB) => compareItemsByFuzzyScore(itemA, itemB, query, allowNonContiguousMatches, accessor, cache);
+		return (itemA, itemB) => fallbackCompare(itemA, itemB, query, accessor);
 	}
 
 	const itemScores = new Map<T, IItemScore>();

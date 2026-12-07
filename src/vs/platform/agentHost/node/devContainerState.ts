@@ -33,9 +33,9 @@ const knownServerDataFolderNames = ['.vscode-server', '.vscode-server-insiders']
 const serverStateFolders = ['data/User/globalStorage', 'data/User/workspaceStorage', 'data/User/History', 'data/agentSessionData'];
 const homeStateFolders = ['.copilot'];
 const linkProgressPrefix = 'vscode-state:';
-const linkSteps = ['capabilities', 'rootfs', 'volume', 'stateFolder', 'migrate', 'statePath', 'stateLink', 'home', 'mountinfo', 'folders'];
+const linkSteps = ['capabilities', 'rootfs', 'volume', 'statePath', 'stateFolder', 'migrate', 'stateLink', 'home', 'mountinfo', 'folders'];
 const linkSkipReasons = ['parent', 'mounted', 'symlink', 'file', 'state', 'notMoved', 'home', 'homeUntrusted', 'running', 'untrusted'];
-const linkSkippedOutcomes = ['missingCapabilities', 'readOnlyRootfs', 'homeInaccessible', 'stateNotRootOwned', 'untrustedState'] as const;
+const linkSkippedOutcomes = ['missingCapabilities', 'readOnlyRootfs', 'readOnlyVolume', 'homeInaccessible', 'stateNotRootOwned', 'untrustedState'] as const;
 /** Capabilities root needs to manage another user's folders or to enter their home folder, by their bit in `CapEff`. */
 const linkCapabilities = { CAP_CHOWN: 0, CAP_DAC_OVERRIDE: 1, CAP_DAC_READ_SEARCH: 2, CAP_FOWNER: 3 };
 const stateOwners = ['root', 'user', 'other'] as const;
@@ -251,22 +251,66 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		`case "$owner" in 0:*) ;; *) need_cap ${linkCapabilities.CAP_DAC_OVERRIDE} CAP_DAC_OVERRIDE ;; esac`,
 		'if [ -n "$missing" ]; then progress skipped:missingCapabilities; echo "Not persisting user state: the container lacks$missing" >&2; exit 0; fi',
 		'progress step:rootfs',
+		// Whether the mount holding the physical path is read-only, either the mount or its whole file system, e.g., after
+		// errors made the kernel remount it read-only. The super block's options are the last field. Walks down from the root
+		// mount like path lookup: of a mount's child mounts holding the path, the one closest to the root is crossed first and
+		// hides the others, which were mounted before it. Mounts on the same folder stack as children of each other.
+		// Mountinfo escapes whitespace and backslashes, which such paths do not normally contain, so these count as writable.
+		'read_only() {',
+		'  test -r /proc/self/mountinfo || return 1',
+		'  case "$1" in *[[:space:]\\\\]*) return 1 ;; esac',
+		'  ro_ids=" "',
+		'  while read -r mount_id rest; do ro_ids="$ro_ids$mount_id "; done < /proc/self/mountinfo',
+		'  ro_mount=',
+		'  ro_options=',
+		'  while :; do',
+		'    ro_next=',
+		'    while read -r mount_id parent_id device root mount_point mount_options rest; do',
+		'      if [ -n "$ro_mount" ]; then [ "$parent_id" = "$ro_mount" ] && [ "$mount_id" != "$ro_mount" ] || continue',
+		'      else case "$ro_ids" in *" $parent_id "*) [ "$parent_id" = "$mount_id" ] || continue ;; esac; fi',
+		'      case "$1" in "$mount_point"|"${mount_point%/}"/*) ;; *) continue ;; esac',
+		'      if [ -z "$ro_next" ] || [ ${#mount_point} -le $ro_length ]; then ro_next=$mount_id; ro_length=${#mount_point}; ro_next_options="$mount_options,${rest##* }"; fi',
+		'    done < /proc/self/mountinfo',
+		'    [ -n "$ro_next" ] || break',
+		'    ro_mount=$ro_next',
+		'    ro_options=$ro_next_options',
+		'  done',
+		'  case ",$ro_options," in *,ro,*) return 0 ;; *) return 1 ;; esac',
+		'}',
 		// The state link is in the root folder.
-		'if [ -r /proc/self/mountinfo ]; then',
-		'  root_options=',
-		'  while read -r mount_id parent_id device root mount_point mount_options rest; do',
-		'    if [ "$mount_point" = / ]; then root_options=$mount_options; fi',
-		'  done < /proc/self/mountinfo',
-		'  case ",$root_options," in *,ro,*) progress skipped:readOnlyRootfs; echo "Not persisting user state: the root file system is read-only" >&2; exit 0 ;; esac',
-		'fi',
+		'if read_only /; then progress skipped:readOnlyRootfs; echo "Not persisting user state: the root file system is read-only" >&2; exit 0; fi',
 		// Marked before anything can skip linking, see the restore below. `mkdir` does not follow a symlink.
 		`connected=${shellQuote(devContainerConnectedPath)}`,
 		'connected_before=',
 		'if [ -e "$connected" ] || [ -L "$connected" ]; then connected_before=1; else mkdir "$connected" 2>/dev/null || :; fi',
+		// Links of the earlier layout point to the state folder itself, see `migrate_state`.
+		'is_state_link() { [ -L "$1" ] && case "$(readlink "$1")" in "$link_path/$user_uid/$2"|"$link_path/$2") true ;; *) false ;; esac; }',
+		// Removes the container user's earlier links to state they cannot trust or use, so their folders start fresh. Leaves
+		// the state and the link to it, which other users' links may use. A copy of the fresh folders is kept when the state is
+		// restored. Removes only links in folders the container user owns, which they could remove themselves, and works inside
+		// the folder it entered, so the container, which may be running, cannot redirect the removal.
+		'unlink_folder() (',
+		'  cd -P "$1/$(dirname "$2")" 2>/dev/null || exit 0',
+		'  name=${2##*/}',
+		'  if [ "$(stat -c %u .)" = "$user_uid" ] && is_state_link "$name" "$2"; then',
+		'    rm -f "$name" || exit',
+		'    echo "No longer persisting ~/$2" >&2',
+		'  fi',
+		')',
+		'unlink_state() {',
+		`  for rel in ${serverFolders.map(shellQuote).join(' ')}; do unlink_folder "$home" "$rel"; done`,
+		`  for rel in ${homeStateFolders.map(shellQuote).join(' ')}; do unlink_folder "$user_home" "$rel"; done`,
+		'}',
 		'progress step:volume',
 		'test ! -L "$volume"',
 		'test -d "$volume"',
 		'volume_real=$(cd -P "$volume" && pwd -P)',
+		// Checked before changing anything on the volume. Earlier links would leave the user's folders unwritable. Removing them
+		// fails where the home folder is read-only too, e.g., when the volume and the container share a file system.
+		'if read_only "$volume_real"; then progress skipped:readOnlyVolume; echo "Not persisting user state: $volume is read-only" >&2; unlink_state || :; exit 0; fi',
+		// Checked before changing the state folder, e.g., moving the earlier layout's folders.
+		'progress step:statePath',
+		'if [ -e "$link_path" ] && [ ! -L "$link_path" ]; then echo "$link_path exists and is not a symlink" >&2; exit 1; fi',
 		'progress step:stateFolder',
 		'test ! -L "$state"',
 		'test -d "$state" || mkdir "$state" || test -d "$state"',
@@ -282,24 +326,6 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		// The volume's root folder.
 		'volume_uid=$(stat -c %u ..)',
 		'progress "volumeOwner:$(owner_kind "$volume_uid")"',
-		// Links of the earlier layout point to the state folder itself, see `migrate_state`.
-		'is_state_link() { [ -L "$1" ] && case "$(readlink "$1")" in "$link_path/$user_uid/$2"|"$link_path/$2") true ;; *) false ;; esac; }',
-		// Removes the container user's earlier links to state they cannot trust, so their folders start fresh. Leaves the state
-		// and the link to it, which other users' links may use. A copy of the fresh folders is kept when the state is restored.
-		// Removes only links in folders the container user owns, which they could remove themselves, and works inside the folder
-		// it entered, so the container, which may be running, cannot redirect the removal.
-		'unlink_folder() (',
-		'  cd -P "$1/$(dirname "$2")" 2>/dev/null || exit 0',
-		'  name=${2##*/}',
-		'  if [ "$(stat -c %u .)" = "$user_uid" ] && is_state_link "$name" "$2"; then',
-		'    rm -f "$name"',
-		'    echo "No longer persisting ~/$2" >&2',
-		'  fi',
-		')',
-		'unlink_state() {',
-		`  for rel in ${serverFolders.map(shellQuote).join(' ')}; do unlink_folder "$home" "$rel"; done`,
-		`  for rel in ${homeStateFolders.map(shellQuote).join(' ')}; do unlink_folder "$user_home" "$rel"; done`,
-		'}',
 		// E.g., after a `chown -R` of the volume in a lifecycle command. Taking ownership again would not make the folders and
 		// symlinks the user could add meanwhile safe for this script to work in.
 		// The container user's state folder, see below.
@@ -443,8 +469,6 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		'chmod 750 "./$user_uid"',
 		'cd -P "./$user_uid"',
 		'if [ "$(pwd -P)" != "$state_real/$user_uid" ]; then echo "$user_state is not a folder on the volume" >&2; exit 1; fi',
-		'progress step:statePath',
-		'if [ -e "$link_path" ] && [ ! -L "$link_path" ]; then echo "$link_path exists and is not a symlink" >&2; exit 1; fi',
 		'progress step:stateLink',
 		'ln -sfnT "$state" "$link_path"',
 		'progress step:home',
@@ -535,6 +559,20 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		'    set -- "$1" ! -user 0 ! -user "$user_uid"',
 		'  fi',
 		'  { find "$@" -print 2>&1 || echo failed; } | { read -r line; }',
+		'}',
+		// Replaces an earlier link in one rename, so the container, which may be running, cannot create the folder in between,
+		// e.g., the Copilot CLI writing ~/.copilot. Renaming a symlink does not replace a folder, and `-T` keeps `mv` from
+		// moving it into one. BusyBox before 1.34 has no `mv -T`, so the earlier link is removed first there.
+		'link_folder() {',
+		'  if [ -z "$earlier_link" ]; then ln -sT "$target" "$src"; return; fi',
+		'  link_tmp="$src.linking.$$"',
+		'  if [ -L "$link_tmp" ]; then rm -f "$link_tmp"; fi',
+		'  if ln -sT "$target" "$link_tmp" 2>/dev/null; then',
+		'    if mv -fT "$link_tmp" "$src" 2>/dev/null; then return 0; fi',
+		'    rm -f "$link_tmp"',
+		'  fi',
+		'  if [ "$(readlink "$src")" = "$link_path/$rel" ]; then rm -f "$src"; fi',
+		'  ln -sT "$target" "$src"',
 		'}',
 		'link_state() {',
 		'  rel=$1',
@@ -641,9 +679,8 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		'  test -d "$dst" || mkdir "$dst" || test -d "$dst"',
 		// The folder itself first, unlike GNU `chown -R`, so an interrupted change still shows in its owner.
 		'  if [ "$(stat -c %u:%g "$dst")" != "$owner" ]; then chown -h "$owner" "$dst"; chown -R "$owner" "$dst"; fi',
-		'  if [ -n "$earlier_link" ]; then rm -f "$src"; fi',
-		'  if [ ! -L "$src" ]; then',
-		'    ln -sT "$target" "$src" || test "$(readlink "$src")" = "$target"',
+		'  if [ -n "$earlier_link" ] || [ ! -L "$src" ]; then',
+		'    link_folder || test "$(readlink "$src")" = "$target"',
 		'    echo "Persisting ~/$rel in $user_state/$rel" >&2',
 		'  fi',
 		'  progress "folder:$result"',
@@ -768,6 +805,8 @@ export function getDevContainerStateLinkSkippedMessage(progress: IDevContainerSt
 			return `root lacks capabilities it needs for the container user's folders (${(progress.missingCapabilities ?? []).join(', ')}), e.g., because of cap_drop`;
 		case 'readOnlyRootfs':
 			return 'the container\'s root file system is read-only';
+		case 'readOnlyVolume':
+			return 'the volume is read-only';
 		case 'homeInaccessible':
 			return 'root cannot access the home folder';
 		case 'stateNotRootOwned':
@@ -945,38 +984,99 @@ export function isDevContainerDuplicateMountError(errorText: string, target: str
 }
 
 /**
- * Cause of a `devcontainer up` failure that the failed command doesn't identify, e.g., a mount error of `docker run`
- * or a configuration error without a failed command. Reported instead of the error message.
+ * Cause of a `devcontainer up` failure, reported instead of the CLI's error, which can contain local values. The error
+ * message only shows the CLI's command line, not the command that failed or its output.
  */
-export type DevContainerUpErrorCause = 'duplicateMount' | 'volume' | 'mount' | 'daemon' | 'config' | 'lifecycle' | 'feature' | 'other';
+export type DevContainerUpErrorCause = 'duplicateMount' | 'volume' | 'mount' | 'daemon' | 'config' | 'lifecycle' | 'feature'
+	| 'disk' | 'memory' | 'credentials' | 'network' | 'registry' | 'platform' | 'gpu' | 'port' | 'nameConflict' | 'runtime'
+	| 'noContainer' | 'build' | 'compose' | 'noResult' | 'other';
+
+/** Which configuration error a `devcontainer up` failure with the cause `config` is, see `getDevContainerUpConfigErrorCause`. */
+export type DevContainerUpConfigErrorCause = 'configNotFound' | 'configInvalid' | 'noConfig' | 'composeNoWorkspace' | 'dockerfileNotFound'
+	| 'serviceNotFound' | 'composeConfig' | 'noImage' | 'buildKit' | 'secrets' | 'envVarName';
 
 const upErrorLifecyclePattern = /\b(?:initialize|onCreate|updateContent|postCreate|postStart|postAttach)Command\b.*\bfailed\.$/;
-const upErrorConfigPattern = /^(?:Dev container config \(.*\) (?:not found|is missing one of|must contain a JSON object literal)|No dev container config and no workspace found|A Dev Container using Docker Compose requires a workspace folder|Dockerfile \(.*\) not found|Service '.*' configured in devcontainer\.json not found|An error occurred retrieving the Docker Compose configuration|No image information specified|--platform or --push require BuildKit|Failed to read\/parse secrets)|can not be resolved because no environment variable name is given/m;
+const upErrorConfigPatterns: [DevContainerUpConfigErrorCause, RegExp][] = [
+	['configNotFound', /^Dev container config \(.*\) not found/m],
+	['configInvalid', /^Dev container config \(.*\) (?:is missing one of|must contain a JSON object literal)/m],
+	['noConfig', /^No dev container config and no workspace found/m],
+	['composeNoWorkspace', /^A Dev Container using Docker Compose requires a workspace folder/m],
+	['dockerfileNotFound', /^Dockerfile \(.*\) not found/m],
+	['serviceNotFound', /^Service '.*' configured in devcontainer\.json not found/m],
+	['composeConfig', /^An error occurred retrieving the Docker Compose configuration/m],
+	['noImage', /^No image information specified/m],
+	['buildKit', /^--platform or --push require BuildKit/m],
+	['secrets', /^Failed to read\/parse secrets/m],
+	['envVarName', /can not be resolved because no environment variable name is given/m],
+];
 const upErrorTextPatterns: [DevContainerUpErrorCause, RegExp][] = [
 	['feature', /^Cannot use the '.*' Feature since it was reported to be problematic|Legacy feature '.*' not supported|Failure resolving Features|Feature '.*' (?:in 'overrideFeatureInstallOrder' )?could not be processed|Failed to download package for|Digest did not match for|Failed to compute Feature installation order|cannot be read for Feature|Feature ".*" \(.*\) failed to install!/m],
 	['duplicateMount', /Duplicate mount point|duplicate mount destination/i],
 	['daemon', /Cannot connect to the Docker daemon|Is the docker daemon running|failed to connect to the docker API|error during connect|permission denied while trying to connect to the Docker daemon|Cannot connect to Podman|unable to connect to Podman/i],
 	['volume', /invalid mount config for type "volume"|error while mounting volume|external volume .* not found|refers to undefined volume|invalid volume specification|no such volume|volume .* is in use/i],
 	['mount', /invalid mount|bind source path does not exist|error (?:while )?mounting|Mounts denied|trying to mount a directory onto a file/i],
+	['disk', /no space left on device|\bENOSPC\b|not enough space on the disk/i],
+	['memory', /\bOOMKilled\b|cannot allocate memory|out of memory|\bexit(?:ed with)? code:? 137\b/i],
+	// Docker's credential helper, e.g., one configured for Docker Desktop that is not available in WSL.
+	['credentials', /error getting credentials|error (?:storing|saving) credentials/i],
+	['network', /\bdial tcp\b|\bi\/o timeout\b|TLS handshake timeout|Client\.Timeout exceeded|connection reset by peer|\bno such host\b|proxyconnect tcp|\bx509: |tls: failed to verify certificate|unable to get local issuer certificate|self[- ]signed certificate|net\/http: request canceled|network is unreachable|Temporary failure (?:in name resolution|resolving)|Could not resolve host|\b(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b/i],
+	['platform', /exec format error|no matching manifest for|no match for platform in manifest|does not match the specified platform/i],
+	// BuildKit wraps errors such as the above in "failed to resolve source metadata".
+	['registry', /pull access denied|requested access to the resource is denied|\bunauthorized: |": (?:unauthorized|denied)\b|no basic auth credentials|manifest unknown|manifest for \S+ not found|repository does not exist|toomanyrequests|pull rate limit|failed to resolve source metadata|failed to authorize|failed to fetch (?:anonymous|oauth) token|Could not resolve image due to policy/i],
+	['gpu', /could not select device driver .* with capabilities: \[\[gpu\]\]|nvidia-container-cli: /i],
+	['port', /port is already allocated|address already in use|ports are not available|Only one usage of each socket address/i],
+	['nameConflict', /is already in use by container/i],
+	// Wraps errors such as the above.
+	['runtime', /OCI runtime (?:create|exec|start) failed|failed to create (?:shim )?task\b/i],
+];
+// Generic descriptions of steps that fail with errors such as the above.
+const upErrorDescriptionPatterns: [DevContainerUpErrorCause, RegExp][] = [
+	['noContainer', /^The expected container does not exist\./],
+	['build', /^An error occurred building the (?:image|Docker Compose images)\./],
+	['compose', /^An error occurred starting Docker Compose up\./],
 ];
 
 /**
  * Classifies a failed `devcontainer up` from the CLI's error result and output. Lifecycle and configuration errors,
- * which the CLI's description identifies, take precedence over errors in the output of the commands they run.
+ * which the CLI's description identifies, take precedence over errors in the output of the commands they run. Errors
+ * in the output take precedence over the step that failed, e.g., a network error over the image build. `noResult`
+ * reports that the CLI exited without a result, e.g., because it couldn't start, crashed or was killed.
  */
 export function getDevContainerUpErrorCause(result: { readonly description?: unknown; readonly message?: unknown } | undefined, output = ''): DevContainerUpErrorCause {
-	const description = typeof result?.description === 'string' ? result.description : '';
-	const message = typeof result?.message === 'string' ? result.message : '';
+	const { description, message } = getUpErrorResultText(result);
 	if (upErrorLifecyclePattern.test(description)) {
 		return 'lifecycle';
 	}
-	if (upErrorConfigPattern.test(`${description}\n${message}`)) {
+	if (getDevContainerUpConfigErrorCause(result)) {
 		return 'config';
 	}
 	// Command lines, including the Dev Containers extension's log of the CLI invocation, can contain arguments such as mounts.
+	// Looking up an image in its registry before pulling it and looking up registry credentials log errors that aren't fatal.
 	const text = `${description}\n${message}\n${output}`.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split(/\r?\n/)
-		.filter(line => !/^\s*(?:\[\d+ ms\]\s*)?(?:Start: |Stop \(\d+ ms\): |Running Dev Containers CLI: )/.test(line))
+		.filter(line => !/^\s*(?:\[\d+ ms\]\s*)?(?:Start: |Stop \(\d+ ms\): |Running Dev Containers CLI: |Error fetching image details: |\[httpOci\] )/.test(line))
 		.map(line => line.replace(new RegExp(`${failedCommandPattern}.*`), '$1'))
 		.join('\n');
-	return upErrorTextPatterns.find(([, pattern]) => pattern.test(text))?.[0] || 'other';
+	return upErrorTextPatterns.find(([, pattern]) => pattern.test(text))?.[0]
+		|| upErrorDescriptionPatterns.find(([, pattern]) => pattern.test(description))?.[0]
+		|| (result ? 'other' : 'noResult');
+}
+
+/**
+ * Classifies the configuration error of a failed `devcontainer up` from the CLI's error result, reported instead of the
+ * error, which can contain paths and names. Undefined unless `getDevContainerUpErrorCause` returns `config`.
+ */
+export function getDevContainerUpConfigErrorCause(result: { readonly description?: unknown; readonly message?: unknown } | undefined): DevContainerUpConfigErrorCause | undefined {
+	const { description, message } = getUpErrorResultText(result);
+	if (upErrorLifecyclePattern.test(description)) {
+		return undefined;
+	}
+	const text = `${description}\n${message}`;
+	return upErrorConfigPatterns.find(([, pattern]) => pattern.test(text))?.[0];
+}
+
+function getUpErrorResultText(result: { readonly description?: unknown; readonly message?: unknown } | undefined): { description: string; message: string } {
+	return {
+		description: typeof result?.description === 'string' ? result.description : '',
+		message: typeof result?.message === 'string' ? result.message : '',
+	};
 }

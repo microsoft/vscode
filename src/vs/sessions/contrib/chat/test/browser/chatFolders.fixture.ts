@@ -11,6 +11,7 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
@@ -56,6 +57,7 @@ async function renderRunningChatWithAddedFolders(context: ComponentFixtureContex
 				instantiationService,
 				instantiationService.invokeFunction(accessor => accessor.get(ILabelService)),
 				instantiationService.invokeFunction(accessor => accessor.get(IUriIdentityService)),
+				NullTelemetryService,
 			));
 		},
 	});

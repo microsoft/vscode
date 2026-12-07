@@ -2,10 +2,6 @@
 title: "Theming"
 kind: "foundation"
 isDraft: true
-order: 7
-presentation: "theming"
-specimens:
-  specimen: "Semantic roles stay the same while theme values change."
 ---
 
 # Theming
@@ -14,12 +10,10 @@ specimens:
 
 Preserve semantic roles and readable interaction states across light, dark, and high-contrast themes. Use the [theming skill](../../ux-theming/SKILL.md) for color registration, widget styles, and implementation checks.
 
-<a id="theming-guidance"></a>
 ## Keep meaning in high contrast
 
 Use solid backgrounds, explicit contrast borders, and visible focus indicators. Do not rely on shadows or color alone.
 
-<a id="theming-comparison"></a>
 ## Theme comparisons
 
 For every UI or color change, verify the affected surfaces in these four built-in themes with their out-of-box defaults:

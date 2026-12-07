@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { spy } from 'sinon';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
@@ -563,6 +564,35 @@ suite('SessionGroupsService', () => {
 			child: { ...child, name: 'Renamed', icon: 'beaker', color: 'charts.green' },
 			membership: child.id,
 		});
+	});
+
+	test('appearance patches persist once, keep omitted fields and preserve unrecognized stored values on load', () => {
+		const group = service.createGroup('Release');
+		const section = 'repository:project';
+		const writes = spy(storageService, 'store');
+		const events: boolean[] = [];
+		disposables.add(service.onDidChange(e => events.push(e.groupsChanged)));
+		try {
+			service.setGroupAppearance(group.id, { icon: '🚀', color: '#Ab12ef' });
+			service.setSectionAppearance(section, { icon: 'future-icon', color: 'future-tint' });
+			service.setGroupAppearance(group.id, { color: '#AB12EF' });
+			service.setSectionAppearance(section, {});
+			const reloaded = disposables.add(instantiationService.createInstance(SessionGroupsService));
+			const loaded = [reloaded.getGroup(group.id), reloaded.getSectionAppearance(section)];
+			disposables.add(reloaded.onDidChange(e => events.push(e.groupsChanged)));
+			reloaded.setGroupAppearance(group.id, { icon: undefined });
+			reloaded.setSectionAppearance(section, { color: undefined });
+			const reset = [reloaded.getGroup(group.id), reloaded.getSectionAppearance(section)];
+			reloaded.setSectionAppearance(section, { icon: undefined, color: undefined });
+			const stateWrites = writes.getCalls().filter(call => call.args[0] === 'sessionsListControl.localGroups').length;
+			assert.deepStrictEqual({ loaded, reset, section: reloaded.getSectionAppearance(section), writes: stateWrites, events }, {
+				loaded: [{ ...group, icon: '🚀', color: '#ab12ef' }, { icon: 'future-icon', color: 'future-tint' }],
+				reset: [{ ...group, icon: undefined, color: '#ab12ef' }, { icon: 'future-icon', color: undefined }],
+				section: undefined, writes: 5, events: [true, false, true, false, false],
+			});
+		} finally {
+			writes.restore();
+		}
 	});
 
 	test('icon and color reset independently and unchanged appearance does not emit', () => {
@@ -1456,6 +1486,47 @@ suite('SessionGroupsService', () => {
 
 		assert.strictEqual(service.getGroupOfSession('a-draft'), a.id);
 		assert.strictEqual(service.getGroupOfSession('b-draft'), undefined);
+	});
+
+	test('a request of the main composer takes the pending group as its draft is published; its later events, such as after a preparation that outlasted the composer\'s draft, do not take a group picked since for another draft', () => {
+		const a = service.createGroup('A');
+		const b = service.createGroup('B');
+		// As the management service publishes a draft while its request runs, also its prepared replacement.
+		const publish = (session: ISession) => {
+			sessions = [...sessions, session];
+			inFlightSessions = [...inFlightSessions, session];
+			sessionsChangedEmitter.fire({ added: [session], removed: [], changed: [] });
+		};
+		const prepare = (draft: ISession, prepared: ISession) => {
+			newDraftSessionReplacedEmitter.fire({ from: draft, to: prepared });
+			publish(prepared);
+			sessions = sessions.filter(session => session !== draft);
+			inFlightSessions = inFlightSessions.filter(session => session !== draft);
+			sessionsChangedEmitter.fire({ added: [], removed: [], changed: [] });
+			willSendRequestEmitter.fire(prepared);
+			sessionStartedEmitter.fire(prepared);
+		};
+		const grouped = createSession('grouped');
+		const ungrouped = createSession('ungrouped');
+
+		service.setPendingNewSessionGroup(a.id);
+		publish(grouped);
+		publish(ungrouped);
+		// New Session in group B while both still prepare
+		service.setPendingNewSessionGroup(b.id);
+		prepare(ungrouped, createSession('ungrouped-prepared'));
+		prepare(grouped, createSession('grouped-prepared'));
+		sendNewSession('next');
+
+		assert.deepStrictEqual({
+			grouped: service.getGroupOfSession('grouped-prepared'),
+			ungrouped: service.getGroupOfSession('ungrouped-prepared'),
+			next: service.getGroupOfSession('next'),
+		}, {
+			grouped: a.id,
+			ungrouped: undefined,
+			next: b.id,
+		});
 	});
 
 	test('discarding the new session clears the pending group', () => {

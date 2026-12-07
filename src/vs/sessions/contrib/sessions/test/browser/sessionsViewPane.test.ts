@@ -18,6 +18,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfigurationTarget, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IUserDataProfile, toUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { DidChangeUserDataProfileEvent } from '../../../../../workbench/services/userDataProfile/common/userDataProfile.js';
 import { IAnyWorkspaceIdentifier } from '../../../../../platform/workspace/common/workspace.js';
@@ -39,7 +40,6 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { ChatCustomizationsLocation } from '../../../../../workbench/contrib/chat/common/customizationsLocation.js';
 import '../../../../../workbench/contrib/sessions/browser/media/sessionsViewPane.css';
 
 const CHAT_GROUPINGS = { offered: [...EDITOR_WINDOW_SESSIONS_GROUPINGS.offered, SessionsGrouping.Inbox], default: SessionsGrouping.Date };
@@ -113,9 +113,8 @@ suite('Sessions - SessionsViewPane', () => {
 		});
 	});
 
-	test('layout refresh keeps the chosen placement independent of navigation and phone transitions', () => {
+	test('layout refresh places Customizations in the navigation only when separate navigation keeps it at the top', () => {
 		const container = mainWindow.document.createElement('div');
-		const location = observableValue<ChatCustomizationsLocation>(disposables, 'chatInput');
 		const navigation = observableValue(disposables, true);
 		const customizationsAtBottom = observableValue(disposables, false);
 		const calls: Array<[string, boolean]> = [];
@@ -125,7 +124,6 @@ suite('Sessions - SessionsViewPane', () => {
 			chatEntitlementService: { sentimentObs: constObservable({ hidden: false }) },
 			separateNavigation: navigation,
 			customizationsAtBottom,
-			customizationsLocation: location,
 			updateCustomizationsPresentation: (presentation: string, shortcuts: boolean) => calls.push([presentation, shortcuts]),
 		};
 		const refresh = Reflect.get(SessionsView.prototype, 'refreshCustomizationsPresentation') as (this: typeof host) => void;
@@ -134,19 +132,17 @@ suite('Sessions - SessionsViewPane', () => {
 		refresh.call(host);
 		container.classList.remove('phone-layout');
 		refresh.call(host);
-		location.set('sessionsHeader', undefined);
 		navigation.set(false, undefined);
 		refresh.call(host);
-		location.set('sidebar', undefined);
 		navigation.set(true, undefined);
-		refresh.call(host);
-		location.set('auto', undefined);
 		refresh.call(host);
 		customizationsAtBottom.set(true, undefined);
 		refresh.call(host);
 		navigation.set(false, undefined);
 		refresh.call(host);
-		assert.deepStrictEqual(calls, [['hidden', true], ['hidden', false], ['hidden', true], ['treatment', false], ['control', true], ['treatment', true], ['control', true], ['control', false]]);
+		customizationsAtBottom.set(false, undefined);
+		refresh.call(host);
+		assert.deepStrictEqual(calls, [['treatment', true], ['hidden', false], ['treatment', true], ['control', false], ['treatment', true], ['control', true], ['control', false], ['control', false]]);
 	});
 
 	test('floating toolbar view items follow their own draft rather than the focused session', () => {
@@ -513,10 +509,12 @@ suite('Sessions - SessionsViewPane', () => {
 		});
 	});
 
-	test('two views of one profile, such as in two windows, show the same choice to separate groups and workspaces: the checkmark and the list follow the other view\'s toggle', () => {
+	test('two views of one profile, such as in two windows, show the same choice to separate groups and workspaces: the checkmark and the list follow the other view\'s toggle, and each toggle is reported', () => {
 		const configurationService = new TestConfigurationService();
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
 		const storageService = disposables.add(new InMemoryStorageService());
+		const logged: { readonly name: string; readonly data: unknown }[] = [];
+		const telemetryService = upcastPartial<ITelemetryService>({ publicLog2: (name: string, data?: unknown) => { logged.push({ name, data }); } });
 		const createView = () => {
 			const contextKeyService = disposables.add(new ContextKeyService(configurationService));
 			const view = {
@@ -531,6 +529,7 @@ suite('Sessions - SessionsViewPane', () => {
 				followSeparateGroupsAndWorkspaces: Reflect.get(SessionsView.prototype, 'followSeparateGroupsAndWorkspaces') as () => void,
 				setSeparateGroupsAndWorkspaces: SessionsView.prototype.setSeparateGroupsAndWorkspaces,
 				toggleSeparateGroupsAndWorkspaces: SessionsView.prototype.toggleSeparateGroupsAndWorkspaces,
+				telemetryService,
 			};
 			view.separateGroupsAndWorkspacesContextKey.set(view.groupingState.separateGroupsAndWorkspaces);
 			view.followSeparateGroupsAndWorkspaces();
@@ -542,10 +541,14 @@ suite('Sessions - SessionsViewPane', () => {
 		const onInA = state();
 		b.toggleSeparateGroupsAndWorkspaces();
 
-		assert.deepStrictEqual({ onInA, offInB: state(), stored: a.groupingState.separateGroupsAndWorkspaces }, {
+		assert.deepStrictEqual({ onInA, offInB: state(), stored: a.groupingState.separateGroupsAndWorkspaces, logged }, {
 			onInA: [{ checked: true, updates: 1 }, { checked: true, updates: 1 }],
 			offInB: [{ checked: false, updates: 2 }, { checked: false, updates: 2 }],
 			stored: false,
+			logged: [
+				{ name: 'vscodeAgents.sessionsList/separateGroupsAndWorkspacesToggled', data: { enabled: true } },
+				{ name: 'vscodeAgents.sessionsList/separateGroupsAndWorkspacesToggled', data: { enabled: false } },
+			],
 		});
 	});
 
@@ -1082,19 +1085,6 @@ suite('Sessions - SessionsViewPane', () => {
 			aiDisabled: 'hidden',
 			aiHidden: 'hidden',
 		});
-	});
-
-	test('explicit customization locations override either sidebar arrangement', () => {
-		assert.deepStrictEqual([false, true].map(navigation => ({
-			sidebar: getCustomizationsPresentation(false, true, false, navigation, 'sidebar'),
-			header: getCustomizationsPresentation(false, true, false, navigation, 'sessionsHeader'),
-			toolbar: getCustomizationsPresentation(false, true, false, navigation, 'chatToolbar'),
-			input: getCustomizationsPresentation(false, true, false, navigation, 'chatInput'),
-			hidden: getCustomizationsPresentation(false, true, true, navigation, 'sidebar'),
-		})), [
-			{ sidebar: 'control', header: 'treatment', toolbar: 'hidden', input: 'hidden', hidden: 'hidden' },
-			{ sidebar: 'control', header: 'treatment', toolbar: 'hidden', input: 'hidden', hidden: 'hidden' },
-		]);
 	});
 
 	test('preserves Customizations and Automations focus while switching presentations', () => {

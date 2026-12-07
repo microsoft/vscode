@@ -121,8 +121,17 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" != merge_group ]; then
             echo "PLAN_BASE=HEAD^1" >> "$GITHUB_ENV"
-          elif base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${MERGE_GROUP_BASE_REF#refs/heads/}...$MERGE_GROUP_HEAD_SHA" --jq .merge_base_commit.sha) \
-            && { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"; }; then
+            exit 0
+          fi
+          # The compare API sometimes answers with an empty body, so it gets three tries.
+          for delay in 10 20 0; do
+            if base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${MERGE_GROUP_BASE_REF#refs/heads/}...$MERGE_GROUP_HEAD_SHA" --jq .merge_base_commit.sha) && [ -n "$base" ]; then
+              break
+            fi
+            base=
+            sleep "$delay"
+          done
+          if [ -n "$base" ] && { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"; }; then
             echo "PLAN_BASE=$base" >> "$GITHUB_ENV"
             echo "merge-group-base=$base" >> "$GITHUB_OUTPUT"
           else
@@ -310,6 +319,7 @@ jobs:
         name: Download the workspace image scripts
         id: image-scripts
         continue-on-error: true
+        timeout-minutes: 3
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -324,7 +334,7 @@ jobs:
           for file in "${files[@]}"; do
             args+=(-o "$dir/${file#.github/workflows/workspace_image/}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA")
           done
-          curl -fsSL --retry 3 --parallel --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
+          curl -fsSL --fail-early --retry 3 --connect-timeout 10 --max-time 30 --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
           for file in "${files[@]}"; do
             [ -s "$dir/${file#.github/workflows/workspace_image/}" ]
           done
@@ -666,8 +676,15 @@ jobs:
           base=HEAD^1
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             # The commit of the base branch that the group forks from, like Detect Changes finds it. Never the merge group
-            # ahead in the queue, which would leave out the dependencies of the pull requests ahead of this one.
-            base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${MERGE_GROUP_BASE_REF#refs/heads/}...$MERGE_GROUP_HEAD_SHA" --jq .merge_base_commit.sha) || base=
+            # ahead in the queue, which would leave out the dependencies of the pull requests ahead of this one. The compare
+            # API sometimes answers with an empty body, so it gets three tries.
+            for delay in 10 20 0; do
+              if base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${MERGE_GROUP_BASE_REF#refs/heads/}...$MERGE_GROUP_HEAD_SHA" --jq .merge_base_commit.sha) && [ -n "$base" ]; then
+                break
+              fi
+              base=
+              sleep "$delay"
+            done
             if [ -z "$base" ]; then
               echo "::error::Could not find the commit of $MERGE_GROUP_BASE_REF that the merge group forks from."
               exit 1

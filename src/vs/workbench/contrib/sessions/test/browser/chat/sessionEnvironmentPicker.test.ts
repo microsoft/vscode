@@ -7,7 +7,6 @@ import assert from 'assert';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { IAction, toAction } from '../../../../../../base/common/actions.js';
-import { IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -18,7 +17,7 @@ import { IMenuService, MenuItemAction } from '../../../../../../platform/actions
 import { IExtensionRemoteAgentHostsService } from '../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IMissionControlEnvironmentService, IMissionControlHost } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, NullRemoteAgentHostService, readWebSocketRemoteAgentHostEntries, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -37,13 +36,10 @@ import { OPEN_REMOTES_EDITOR_COMMAND_ID } from '../../../common/sessionCommands.
 import { getDefaultSessionCreationEnvironment, getEnvironmentWorkspaceProvider, getPickedSessionCreationEnvironment, getRemoteSessionCreationEnvironment, getSessionCreationEnvironments, ISessionCreationEnvironment, SessionEnvironmentPicker } from '../../../browser/chat/sessionEnvironmentPicker.js';
 import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING } from '../../../common/chatConstants.js';
 import { isWindows } from '../../../../../../base/common/platform.js';
+import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 
 suite('SessionEnvironmentPicker', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
-	// As the Agents window registers it, which opens the Remote Environments editor that Manage Remote Environments opens
-	let remotesEditorCommand: IDisposable | undefined;
-	setup(() => remotesEditorCommand = CommandsRegistry.registerCommand(OPEN_REMOTES_EDITOR_COMMAND_ID, () => { }));
-	teardown(() => remotesEditorCommand?.dispose());
 	const folder = URI.file('/project');
 	const workspace = upcastPartial<ISessionWorkspace>({ uri: folder });
 	const local: ISessionCreationEnvironment = { id: 'local', kind: 'local', label: 'This Computer', icon: Codicon.deviceDesktop, providerIds: [LOCAL_AGENT_HOST_PROVIDER_ID] };
@@ -98,6 +94,24 @@ suite('SessionEnvironmentPicker', () => {
 			{ id: 'local', kind: 'local', providerIds: [LOCAL_AGENT_HOST_PROVIDER_ID, 'another-local'], description: undefined },
 			{ id: 'cloud', kind: 'cloud', providerIds: ['cloud'], description: undefined },
 			{ id: 'agenthost-remote-visible', kind: 'remote', providerIds: ['agenthost-remote-visible'], description: 'Connected' },
+		]);
+	});
+
+	test('sorts remote environments naturally by label after local and cloud', () => {
+		const remotes = ['agents-10', 'agents-2', 'agents-wsl', 'agents-1', 'agents-linux', 'agents-2'].map((label, index) => upcastPartial<IAgentHostSessionsProvider>({
+			...provider(`agenthost-remote-${index}`, 'remote'), label,
+			connectionStatus: constObservable(RemoteAgentHostConnectionStatus.connected),
+		}));
+		const providers = [remotes[0], provider('cloud', 'cloud'), remotes[1], provider(LOCAL_AGENT_HOST_PROVIDER_ID, 'local'), ...remotes.slice(2)];
+		assert.deepStrictEqual(getSessionCreationEnvironments(providers).map(({ id, label }) => ({ id, label })), [
+			{ id: 'local', label: 'This Computer' },
+			{ id: 'cloud', label: 'Cloud' },
+			{ id: 'agenthost-remote-3', label: 'agents-1' },
+			{ id: 'agenthost-remote-1', label: 'agents-2' },
+			{ id: 'agenthost-remote-5', label: 'agents-2' },
+			{ id: 'agenthost-remote-0', label: 'agents-10' },
+			{ id: 'agenthost-remote-4', label: 'agents-linux' },
+			{ id: 'agenthost-remote-2', label: 'agents-wsl' },
 		]);
 	});
 
@@ -252,6 +266,7 @@ suite('SessionEnvironmentPicker', () => {
 		instantiation.stub(IRemoteAgentHostService, new NullRemoteAgentHostService());
 		instantiation.stub(IMissionControlEnvironmentService, { enabled: false, hosts: constObservable([]) });
 		instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
+		instantiation.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
 		const picker = store.add(instantiation.createInstance(SessionEnvironmentPicker, constObservable([local, cloud]), selected, async environment => selected.set(environment, undefined), () => [], () => undefined));
 		const container = dom.$('div');
 		dom.append(container, dom.$('span', undefined, 'Repository'));
@@ -306,6 +321,7 @@ suite('SessionEnvironmentPicker', () => {
 		instantiation.stub(IRemoteAgentHostService, new NullRemoteAgentHostService());
 		instantiation.stub(IMissionControlEnvironmentService, { enabled: false, hosts: constObservable([]) });
 		instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
+		instantiation.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
 		const picker = store.add(instantiation.createInstance(SessionEnvironmentPicker, constObservable([local, cloud]), observableValue<ISessionCreationEnvironment | undefined>('environment', local), async () => { }, () => [], environment => environment === cloud ? 'Uses only one folder' : undefined));
 		store.add(picker.render(dom.$('div')));
 		picker.showPicker();
@@ -339,6 +355,7 @@ suite('SessionEnvironmentPicker', () => {
 		instantiation.stub(IRemoteAgentHostService, { configuredEntries: entries.filter(entry => entry.connection.type !== RemoteAgentHostEntryType.CloudSandbox && entry.connection.type !== RemoteAgentHostEntryType.Extension) });
 		instantiation.stub(IMissionControlEnvironmentService, { enabled: true, accountKey: 'account', hosts: constObservable([{ id: 'remote', name: 'desktop', kind: 'user-local', status: 'online' }]) });
 		instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([{ name: 'Jobs', address: '127.0.0.1:8445', extensionId: 'publisher.jobs', extensionDisplayName: 'Job_runner' }]) });
+		instantiation.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
 		instantiation.stub(ITelemetryService, new TestExperimentTriggerTelemetryService());
 		instantiation.stub(IContextKeyService, new MockContextKeyService());
 		instantiation.stub(IHoverService, NullHoverService);
@@ -368,11 +385,11 @@ suite('SessionEnvironmentPicker', () => {
 			{ hover: 'Run this session directly on this computer', aria: 'This Computer, Run this session directly on this computer' },
 			{ hover: 'Run this session in the cloud on GitHub', aria: 'Cloud, Run this session in the cloud on GitHub' },
 			remote('build-box', 'Run this session on build-box over SSH'),
-			remote('laptop', 'Run this session on laptop through a dev tunnel'),
-			remote('Ubuntu', 'Run this session on Ubuntu in WSL'),
 			remote('desktop', 'Run this session on desktop, shared through GitHub Environments'),
-			remote('my_host*', 'Run this session on my_host*', 'Run this session on my\\_host\\*'),
 			remote('Jobs', 'Run this session on Jobs, registered by the Job_runner extension', 'Run this session on Jobs, registered by the Job\\_runner extension'),
+			remote('laptop', 'Run this session on laptop through a dev tunnel'),
+			remote('my_host*', 'Run this session on my_host*', 'Run this session on my\\_host\\*'),
+			remote('Ubuntu', 'Run this session on Ubuntu in WSL'),
 			{ hover: 'Run this session in a dev container for the selected folder', aria: 'Dev Container for Folder, Run this session in a dev container for the selected folder' },
 			{ hover: 'Connect over \\*SSH\\*', aria: 'SSH..., Connect over *SSH*' },
 			{ hover: undefined, aria: 'Other...' },
@@ -381,7 +398,6 @@ suite('SessionEnvironmentPicker', () => {
 	});
 
 	test('a window that cannot open the Remote Environments editor, such as an editor window, offers no Manage Remote Environments and keeps each remote\'s own actions', () => {
-		remotesEditorCommand?.dispose();
 		const instantiation = store.add(new TestInstantiationService());
 		const configuration = new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true, [ENVIRONMENT_PICKER_SETTING]: true, [ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: true });
 		store.add(configuration.onDidChangeConfigurationEmitter);
@@ -392,6 +408,7 @@ suite('SessionEnvironmentPicker', () => {
 		instantiation.stub(IRemoteAgentHostService, { configuredEntries: [entry] });
 		instantiation.stub(IMissionControlEnvironmentService, { enabled: false, accountKey: undefined, hosts: constObservable([]) });
 		instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
+		instantiation.stub(IWorkbenchEnvironmentService, { isSessionsWindow: false }); // An editor window, which has no Remote Environments editor
 		const telemetry = new TestExperimentTriggerTelemetryService();
 		instantiation.stub(ITelemetryService, telemetry);
 		instantiation.stub(IContextKeyService, new MockContextKeyService());
@@ -475,6 +492,7 @@ suite('SessionEnvironmentPicker', () => {
 				let configuredEntries = entries.filter(entry => entry.connection.type !== RemoteAgentHostEntryType.CloudSandbox);
 				instantiation.stub(IRemoteAgentHostService, { get configuredEntries() { return configuredEntries; } });
 				instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
+				instantiation.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
 				const telemetry = new TestExperimentTriggerTelemetryService();
 				instantiation.stub(ITelemetryService, telemetry);
 				instantiation.stub(IContextKeyService, new MockContextKeyService());
@@ -532,19 +550,20 @@ suite('SessionEnvironmentPicker', () => {
 				}, {
 					menu: [
 						{ label: 'This Computer', separator: false },
-						...providers.map(provider => ({ label: provider.label, separator: false })),
+						...['Dev Container', 'Environment', 'Future Environment', 'Managed Sandbox', 'Secure WebSocket', 'SSH', 'Tunnel', 'Unknown', 'WebSocket', 'WSL'].map(label => ({ label, separator: false })),
 						{ label: '', separator: true },
 						{ label: 'Connect via SSH...', separator: false },
 						...(showManage ? [{ label: '', separator: true }, { label: 'Manage Remote Environments...', separator: false }] : []),
 					],
 					hideDefaultKeybindingTooltip: true,
 					remoteSubmenus: [
+						['Manage Dev Container'],
+						showManage ? undefined : ['Manage Environment'],
+						['Manage Future Environment'], ['Manage Managed Sandbox'], ['Manage Secure WebSocket'],
 						showManage ? undefined : ['Manage SSH'],
 						showManage ? undefined : ['Manage Tunnel'],
+						['Manage Unknown'], ['Manage WebSocket'],
 						showManage && isWindows ? undefined : ['Manage WSL'],
-						showManage ? undefined : ['Manage Environment'],
-						['Manage Dev Container'], ['Manage WebSocket'], ['Manage Secure WebSocket'], ['Manage Unknown'],
-						['Manage Managed Sandbox'], ['Manage Future Environment'],
 					],
 					calls: ['manage:WebSocket', ...(showManage ? ['hide', `command:${OPEN_REMOTES_EDITOR_COMMAND_ID}:`] : [])],
 					selected: 'local', expanded: showManage ? 'false' : 'true',
@@ -554,9 +573,10 @@ suite('SessionEnvironmentPicker', () => {
 				configuredEntries = [...entries];
 				await configuration.setUserConfiguration(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, !manageEnabled);
 				trigger.click();
+				const submenuFor = (label: string) => submenus[menu.findIndex(item => item.label === label)];
 				assert.deepStrictEqual({
 					visibleAfterSettingChange: menu.some(item => item.label === 'Manage Remote Environments...'),
-					sshSubmenu: submenus[1], environmentSubmenu: submenus[4], websocketSubmenu: submenus[6],
+					sshSubmenu: submenuFor('SSH'), environmentSubmenu: submenuFor('Environment'), websocketSubmenu: submenuFor('WebSocket'),
 					triggers: telemetry.triggers,
 				}, {
 					visibleAfterSettingChange: remotesEnabled && environmentPickerEnabled && !manageEnabled,
@@ -570,7 +590,7 @@ suite('SessionEnvironmentPicker', () => {
 					const environmentSubmenu = () => {
 						hide?.();
 						trigger.click();
-						return submenus[4];
+						return submenuFor('Environment');
 					};
 					await configuration.setUserConfiguration(ENVIRONMENT_PICKER_SETTING, false);
 					const pickerDisabled = environmentSubmenu();
@@ -579,7 +599,7 @@ suite('SessionEnvironmentPicker', () => {
 					const pickerReenabled = environmentSubmenu();
 					hosts.set(hosts.get().map(host => ({ ...host, status: 'offline' })), undefined);
 					const offline = environmentSubmenu();
-					accept!(4);
+					accept!(menu.findIndex(item => item.label === 'Environment'));
 					await Promise.resolve();
 					const selectedEnvironment = selected.get()?.id;
 					inventory.enabled = false;
@@ -592,7 +612,7 @@ suite('SessionEnvironmentPicker', () => {
 					const withdrawn = environmentSubmenu();
 					assert.deepStrictEqual({ pickerDisabled, manageWithoutPicker, pickerReenabled, offline, selectedEnvironment, disabled, signedOut, withdrawn }, {
 						pickerDisabled: ['Manage Environment'], manageWithoutPicker: false, pickerReenabled: undefined,
-						offline: undefined, selectedEnvironment: remoteEnvironments[3].id,
+						offline: undefined, selectedEnvironment: providers.find(provider => provider.label === 'Environment')?.id,
 						disabled: ['Manage Environment'], signedOut: ['Manage Environment'], withdrawn: ['Manage Environment'],
 					});
 				}
