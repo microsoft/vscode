@@ -66,7 +66,7 @@ import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetRegistry } from '../
 import { computeScrollDownState, getAnchoredScrollTop, AutoScrollHolds, UserToggleResizeState, ChatListWidget, IChatListWidgetOptions, getChatContextMenuTargetContext, isChatBackgroundContextMenuTarget, shouldShowChatLinkOpenWith } from '../../../browser/widget/chatListWidget.js';
 import { ChatEditorOptions } from '../../../browser/widget/chatOptions.js';
 import { ChatListItemRenderer, IChatListItemTemplate } from '../../../browser/widget/chatListRenderer.js';
-import { registerPersistentChatResponseFooterCommand, registerPersistentChatResponseFooterSubmenu } from '../../../browser/widget/chatResponseFooterActions.js';
+import { registerPersistentChatResponseFooterCommand } from '../../../browser/widget/chatResponseFooterActions.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { ChatRequestQueueKind, IChatService } from '../../../common/chatService/chatService.js';
 import { IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
@@ -202,9 +202,9 @@ suite('ChatListWidget', () => {
 				}));
 				store.add(registerPersistentChatResponseFooterCommand('test.persistentFooterAction'));
 			} else if (persistent === 'submenu') {
-				// Like Web and Mobile, a dropdown with more than one action.
+				// Like Continue on Web in the Share menu, which shows as a dropdown with Copy.
 				const submenu = new MenuId('test.persistentFooterSubmenu');
-				for (const id of ['test.persistentFooterWeb', 'test.persistentFooterMobile']) {
+				for (const id of ['test.persistentFooterCopy', 'test.persistentFooterAction']) {
 					store.add(registerAction2(class extends Action2 {
 						constructor() {
 							super({ id, title: id, menu: { id: submenu, group: 'navigation' } });
@@ -212,8 +212,8 @@ suite('ChatListWidget', () => {
 						run() { }
 					}));
 				}
-				store.add(MenuRegistry.appendMenuItem(MenuId.ChatMessageFooter, { submenu, title: 'Persistent', icon: Codicon.share, group: 'navigation', when }));
-				store.add(registerPersistentChatResponseFooterSubmenu(submenu));
+				store.add(MenuRegistry.appendMenuItem(MenuId.ChatMessageFooter, { submenu, title: 'Share', icon: Codicon.share, group: 'navigation', when }));
+				store.add(registerPersistentChatResponseFooterCommand('test.persistentFooterAction'));
 			}
 			const addRequest = (text: string) => model.addRequest({ text, parts: [] }, { variables: [] }, 0);
 			const responseOf = (request: ChatRequestModel) => viewModel.getItems().filter(isResponseVM).find(response => response.requestId === request.id)!;

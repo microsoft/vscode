@@ -2095,7 +2095,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	private updatePersistentFooter(templateData: IChatListItemTemplate): void {
 		const element = templateData.currentElement;
 		const persistent = isResponseVM(element) && element.id === this.delegate.getLastCompleteResponseId?.()
-			&& hasPersistentChatResponseFooterAction(commandId => templateData.footerToolbar.hasPrimaryAction(commandId));
+			&& hasPersistentChatResponseFooterAction(commandId => templateData.footerToolbar.hasPrimaryOrSubmenuAction(commandId));
 		templateData.rowContainer.classList.toggle(persistentFooterClassName, persistent);
 	}
 
