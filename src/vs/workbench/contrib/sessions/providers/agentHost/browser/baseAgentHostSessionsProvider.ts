@@ -48,7 +48,7 @@ import { supportsAgentHostWorktreeDiskUsage } from '../../../../../../platform/a
 import { supportsAgentHostManagedWorktrees, supportsAgentHostWorktreeCleanup, supportsForceWorktreeCleanup, supportsPrepareSessionWorktreeCleanup } from '../../../../../../platform/agentHost/common/meta/agentHostWorktreeCleanupMeta.js';
 import { getCustomizationDisabledReason, isCustomizationEnabled, withCustomizationEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { readCodexAccountInfo } from '../../../../../../platform/agentHost/common/codexAccount.js';
-import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangesetUri, ChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { branchChangesetLabel, buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangeset, ChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../../../platform/github/common/githubUrls.js';
 import { getEffectiveAgents } from '../../../../../../platform/agentHost/common/customAgents.js';
@@ -134,7 +134,7 @@ import { IPullRequestIconCache } from '../../../browser/github/pullRequestIconCa
 import { computePullRequestIcon, GitHubPullRequestState } from '../../../common/github/types.js';
 import { getSessionRecordedPullRequests } from '../../../common/github/sessionGitHubReferences.js';
 import { mapProtocolStatus } from './agentHostDiffs.js';
-import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
+import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
 import { getSessionWorkingDirectories, readSessionWorkspaceConfig, withSessionFolderState, withSessionWorkspaceConfig } from './agentHostSessionFolders.js';
 import { createSessionOutputObs, ISessionOutputObs } from './agentHostSessionFiles.js';
 import { AgentHostSessionSandbox } from './agentHostSessionSandbox.js';
@@ -1460,6 +1460,16 @@ function isShownInWindow(sessionHostService: ISessionHostService, resource: URI,
 		(host.kind === SessionHostKind.MainWindow || host.kind === SessionHostKind.ChatWindow) && isEqual(host.session.read(reader)?.resource, resource));
 }
 
+/**
+ * The catalogue entries of the changesets a repository's own scope has, by changeset id, named as the chats' are: those of
+ * its Git state, its Branch changeset (its branch, base branch and pull request) and its Uncommitted changeset (whose
+ * Commit commits that repository's changes only). Its other changesets are its chats'.
+ */
+const REPOSITORY_CHANGESET_ENTRIES: ReadonlyMap<string, (owner: string) => IAgentHostChangeset> = new Map([
+	[BRANCH_CHANGES_CHANGESET_ID, owner => ({ label: branchChangesetLabel(), uriTemplate: buildBranchChangesetUri(owner), changeKind: ChangesetKind.Branch })],
+	[UNCOMMITTED_CHANGES_CHANGESET_ID, buildUncommittedChangeset],
+]);
+
 export class AgentHostSessionAdapter extends Disposable implements ISession {
 
 	readonly sessionId: string;
@@ -1709,7 +1719,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	readonly isActiveSessionObs: IObservable<boolean>;
 	/** How many presentations outside a window, such as Changes editors, observe the changes of any of this session's chats. */
 	private readonly _externalChangesObservers = observableValue(this, 0);
-	/** The changesets of the session's repositories on their own, by changeset kind and working-directory scope id: created when first asked for. */
+	/** The changesets of the session's repositories on their own, by changeset id and working-directory scope id: created when first asked for. */
 	private readonly _repositoryChangesets = new Map<string, ISessionChangeset>();
 
 	constructor(
@@ -2044,30 +2054,20 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	}
 
 	getRepositoryChangeset(repositoryRoot: URI, changesetId: string): ISessionChangeset | undefined {
-		// A repository's own scope has its own Branch changeset (its Git state, base branch and pull request) and its own
-		// Uncommitted changeset (whose Commit commits that repository's changes only)
-		const kind = changesetId === BRANCH_CHANGES_CHANGESET_ID ? ChangesetKind.Branch : changesetId === UNCOMMITTED_CHANGES_CHANGESET_ID ? ChangesetKind.Uncommitted : undefined;
-		const hostRoot = kind !== undefined ? this._getRepositoryScopeRoot(repositoryRoot) : undefined;
-		if (kind === undefined || hostRoot === undefined) {
+		const buildEntry = REPOSITORY_CHANGESET_ENTRIES.get(changesetId);
+		const hostRoot = buildEntry ? this._getRepositoryScopeRoot(repositoryRoot) : undefined;
+		if (!buildEntry || hostRoot === undefined) {
 			return undefined;
 		}
 		const scopeId = getWorkingDirectoryScopeId([hostRoot]);
-		const key = `${kind}:${scopeId}`;
+		const key = `${changesetId}:${scopeId}`;
 		let changeset = this._repositoryChangesets.get(key);
 		if (!changeset) {
 			const owner = buildFolderChangesetOwnerUri(this.backendUri.toString(), scopeId);
 			// As the chats' changes: while a window shows the session, or a presentation outside one observes its changes
 			const subscribed = derived(this, reader => this.isActiveSessionObs.read(reader) || this._externalChangesObservers.read(reader) > 0);
 			const options: IAgentHostAdapterOptions = { ...this._options, onDidInvokeChangesetOperation: (operationId, metadata) => this._options.onDidInvokeChangesetOperation?.(operationId, metadata, true) };
-			changeset = createChangesets(this.backendUri, options, subscribed, [kind === ChangesetKind.Branch ? {
-				changeKind: ChangesetKind.Branch,
-				label: localize('repositoryBranchChanges', "Branch Changes"),
-				uriTemplate: buildBranchChangesetUri(owner),
-			} : {
-				changeKind: ChangesetKind.Uncommitted,
-				label: localize('repositoryUncommittedChanges', "Uncommitted Changes"),
-				uriTemplate: buildUncommittedChangesetUri(owner),
-			}])[0];
+			changeset = createChangesets(this.backendUri, options, subscribed, [buildEntry(owner)])[0];
 			this._repositoryChangesets.set(key, changeset);
 		}
 		return changeset;
