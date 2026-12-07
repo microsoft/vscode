@@ -214,8 +214,6 @@ export interface ISessionGitRepository {
 	readonly baseBranchName: string | undefined;
 	/** Full ref of the base branch Branch Changes compares against (e.g. `refs/remotes/origin/main`), shown without its `refs/heads/` or `refs/remotes/` prefix. {@link baseBranchName} is the branch it names, without its remote. Absent when the host does not report it. */
 	readonly baseBranchRef?: string;
-	/** Whether the base branch is protected (drives PR vs merge workflow). */
-	readonly baseBranchProtected?: boolean;
 	/** Whether the repository has any Git remote. */
 	readonly hasGitRemote?: boolean;
 	/** Whether the repository has a github.com remote. */
@@ -1576,7 +1574,6 @@ export function sessionGitRepositoryEqual(a: ISessionGitRepository | undefined, 
 		&& a.branchName === b.branchName
 		&& a.baseBranchName === b.baseBranchName
 		&& a.baseBranchRef === b.baseBranchRef
-		&& a.baseBranchProtected === b.baseBranchProtected
 		&& a.hasGitRemote === b.hasGitRemote
 		&& a.hasGitHubRemote === b.hasGitHubRemote
 		&& a.upstreamBranchName === b.upstreamBranchName

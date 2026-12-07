@@ -217,7 +217,7 @@ suite('Sessions - SessionsListModel', () => {
 		assert.deepStrictEqual({
 			withHint: describeNodes(build(true))[0],
 			withoutHint: describeNodes(build(false))[0],
-			commands: isSessionPlaceholder(hint) ? [hint.command, hint.dismissCommand?.id] : undefined,
+			commands: isSessionPlaceholder(hint) ? [hint.notification?.action.id, hint.notification?.dismiss.id] : undefined,
 		}, {
 			withHint: { section: SessionInboxSection.ReadyForYou, children: [{ placeholder: SessionInboxSection.ReadyForYou }, { session: 'r1' }] },
 			withoutHint: { section: SessionInboxSection.ReadyForYou, children: [{ session: 'r1' }] },

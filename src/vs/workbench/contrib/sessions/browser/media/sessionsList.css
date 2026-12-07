@@ -1813,32 +1813,13 @@
 	}
 }
 
-/* A placeholder that invites an action, such as the Inbox priorities hint. */
-.session-placeholder.actionable {
-	cursor: pointer;
-
-	.session-placeholder-label {
-		color: var(--vscode-textLink-foreground);
-		opacity: 1;
-	}
-}
-
-/* A placeholder's own actions, such as Hide, show like a session row's: only while the row is hovered or focused. */
-.session-placeholder .session-placeholder-actions {
-	display: none;
-	flex-shrink: 0;
-
-	.action-label.codicon {
-		font-size: var(--vscode-codiconFontSize-compact);
-	}
-}
-
-.monaco-list-row:is(:hover, .hovered),
-.monaco-list-row.focused:not(.selected),
-.monaco-list:focus-within .monaco-list-row.focused {
-	.session-placeholder .session-placeholder-actions {
-		display: block;
-	}
+.session-notification {
+	box-sizing: border-box;
+	height: auto;
+	min-width: 0;
+	padding: 0 var(--vscode-spacing-size80);
+	line-height: normal;
+	white-space: normal;
 }
 
 /* Folders show-more/show-less: align with workspace section headers. */
