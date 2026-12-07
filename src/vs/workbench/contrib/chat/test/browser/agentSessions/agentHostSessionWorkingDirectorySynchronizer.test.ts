@@ -132,20 +132,39 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 	const stale = URI.file('/workspace/stale');
 	const added = URI.file('/workspace/added');
 	const workspaceFile = URI.file('/workspace/demo.code-workspace');
+	const setAdded = { type: ActionType.SessionWorkingDirectorySet, directory: added.toString() };
+	const removeStale = { type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() };
+
+	let workspaceFolderChanges: Emitter<IWorkspaceFoldersChangeEvent>;
+	setup(() => {
+		workspaceFolderChanges = disposables.add(new Emitter<IWorkspaceFoldersChangeEvent>());
+	});
+
+	function toWorkspaceFolder(uri: URI, index: number): IWorkspaceFolder {
+		return { uri, index, name: uri.path, toResource: path => URI.joinPath(uri, path) } as IWorkspaceFolder;
+	}
+
+	/** The user adds folders to and removes folders from the window's workspace. */
+	function editWorkspace(addedFolders: readonly URI[], removedFolders: readonly URI[] = []): void {
+		workspaceFolderChanges.fire({ added: addedFolders.map(toWorkspaceFolder), removed: removedFolders.map(toWorkspaceFolder), changed: [] });
+	}
+
+	function withFolders(state: SessionState, ...directories: URI[]): SessionState {
+		return { ...state, workingDirectories: directories.map(directory => directory.toString()) };
+	}
 
 	function createSynchronizer(
 		trusted: boolean | ((uri: URI) => boolean | Promise<boolean>) = true,
 		folders = [retained, added],
-		onDidChangeWorkspaceFolders: Event<IWorkspaceFoldersChangeEvent> = Event.None,
 		onDidChangeTrustedFolders: Event<void> = Event.None,
 	) {
 		const workspaceContextService = new class extends mock<IWorkspaceContextService>() {
-			override readonly onDidChangeWorkspaceFolders = onDidChangeWorkspaceFolders;
+			override readonly onDidChangeWorkspaceFolders = workspaceFolderChanges.event;
 			override getWorkspace(): IWorkspace {
 				return testIWorkspace({
 					id: 'workspace',
 					configuration: workspaceFile,
-					folders: folders.map((uri, index) => ({ uri, index, name: uri.path, toResource: path => URI.joinPath(uri, path) } as IWorkspaceFolder)),
+					folders: folders.map(toWorkspaceFolder),
 				});
 			}
 		};
@@ -189,7 +208,7 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 	}
 
 	for (const kind of agentHostConnectionKinds) {
-		test(`compares workspace roots in client space and dispatches host-space deltas (${kind.name})`, async () => {
+		test(`dispatches the user's client-space workspace edits as host-space deltas (${kind.name})`, async () => {
 			const clientRoot = kind.toClient;
 			const trustedRoots: string[] = [];
 			const synchronizer = createSynchronizer(uri => { trustedRoots.push(uri.toString()); return true; }, [clientRoot(retained), clientRoot(added)]);
@@ -197,13 +216,11 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 			const connection = new TestConnection(subscription);
 			connection.resourceUris = kind.resourceUris;
 			disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+			editWorkspace([clientRoot(added)], [clientRoot(stale)]);
 			await synchronizer.reconcile(session, CancellationToken.None);
 			await synchronizer.reconcile(session, CancellationToken.None);
 			assert.deepStrictEqual({ actions: connection.dispatched, roots: subscription.value?.workingDirectories, trustedRoots }, {
-				actions: [
-					{ type: ActionType.SessionWorkingDirectorySet, directory: added.toString() },
-					{ type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() },
-				],
+				actions: [setAdded, removeStale],
 				roots: [primary.toString(), retained.toString(), added.toString()],
 				trustedRoots: [clientRoot(added).toString()],
 			});
@@ -215,6 +232,7 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		const subscription = createSubscription();
 		const connection = new TestConnection(subscription);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		editWorkspace([added], [stale]);
 
 		await synchronizer.reconcile(session, CancellationToken.None);
 		await synchronizer.reconcile(session, CancellationToken.None);
@@ -224,26 +242,22 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 			effective: subscription.value?.workingDirectories,
 			confirmed: subscription.verifiedValue?.workingDirectories,
 		}, {
-			actions: [
-				{ type: ActionType.SessionWorkingDirectorySet, directory: added.toString() },
-				{ type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() },
-			],
+			actions: [setAdded, removeStale],
 			effective: [primary.toString(), retained.toString(), added.toString()],
 			confirmed: [primary.toString(), retained.toString(), stale.toString()],
 		});
 	});
 
-	test('does not remove the immutable primary when it leaves the workspace', async () => {
+	test('does not remove the immutable primary when the user removes it from the workspace', async () => {
 		const synchronizer = createSynchronizer(true, [retained]);
 		const subscription = createSubscription();
 		const connection = new TestConnection(subscription);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		editWorkspace([], [primary, stale]);
 
 		await synchronizer.reconcile(session, CancellationToken.None);
 
-		assert.deepStrictEqual(connection.dispatched, [
-			{ type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() },
-		]);
+		assert.deepStrictEqual(connection.dispatched, [removeStale]);
 	});
 
 	test('does not reconcile without the immutable-primary capability', async () => {
@@ -251,48 +265,105 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		const subscription = createSubscription();
 		const connection = new TestConnection(subscription, 'claude', '0.7.0', false);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		editWorkspace([added], [stale]);
 
 		await synchronizer.reconcile(session, CancellationToken.None);
 
 		assert.deepStrictEqual(connection.dispatched, []);
 	});
 
-	test('subscription refresh converges without another workspace event or user send', async () => {
+	test('leaves folders another client adds to or removes from the session', async () => {
+		const synchronizer = createSynchronizer(true, [primary, retained]);
+		const subscription = createSubscription();
+		const state = subscription.verifiedValue!;
+		const connection = new TestConnection(subscription);
+		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+
+		// Showing the session leaves `stale`, which the workspace doesn't have
+		await timeout(0);
+		// The Agents window adds `added`, then removes `retained`, which the workspace still has
+		subscription.refresh(withFolders(state, primary, retained, stale, added));
+		await timeout(0);
+		subscription.refresh(withFolders(state, primary, stale, added));
+		await timeout(0);
+		await synchronizer.reconcile(session, CancellationToken.None);
+
+		assert.deepStrictEqual({ actions: connection.dispatched, roots: subscription.value?.workingDirectories }, {
+			actions: [],
+			roots: [primary.toString(), stale.toString(), added.toString()],
+		});
+	});
+
+	test('pushes the folders the user adds to or removes from the workspace', async () => {
+		const synchronizer = createSynchronizer(true, [primary, added]);
+		const subscription = createSubscription();
+		const connection = new TestConnection(subscription);
+		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		await timeout(0);
+
+		editWorkspace([added], [retained]);
+		await timeout(0);
+		await synchronizer.reconcile(session, CancellationToken.None);
+
+		assert.deepStrictEqual({ actions: connection.dispatched, roots: subscription.value?.workingDirectories }, {
+			actions: [
+				setAdded,
+				{ type: ActionType.SessionWorkingDirectoryRemoved, directory: retained.toString() },
+			],
+			roots: [primary.toString(), stale.toString(), added.toString()],
+		});
+	});
+
+	test('does not redo a confirmed workspace edit that another client undoes', async () => {
+		const synchronizer = createSynchronizer(true, [primary, added]);
+		const subscription = createSubscription();
+		const state = subscription.verifiedValue!;
+		const connection = new TestConnection(subscription);
+		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+
+		editWorkspace([added], [retained]);
+		await timeout(0);
+		// The host confirms both edits, then the Agents window removes `added` and adds `retained` back
+		subscription.refresh(withFolders(state, primary, stale, added));
+		await timeout(0);
+		subscription.refresh(withFolders(state, primary, stale, retained));
+		await timeout(0);
+		await synchronizer.reconcile(session, CancellationToken.None);
+
+		assert.deepStrictEqual({ actions: connection.dispatched.length, roots: subscription.value?.workingDirectories }, {
+			actions: 2,
+			roots: [primary.toString(), stale.toString(), retained.toString()],
+		});
+	});
+
+	test('applies workspace edits once the session state arrives', async () => {
 		const synchronizer = createSynchronizer();
 		const subscription = createSubscription(false);
 		const state = createSubscription().verifiedValue!;
 		const connection = new TestConnection(subscription);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		editWorkspace([added], [stale]);
+		await timeout(0);
 
 		subscription.refresh(state);
 		await timeout(0);
 
-		assert.deepStrictEqual(connection.dispatched, [
-			{ type: ActionType.SessionWorkingDirectorySet, directory: added.toString() },
-			{ type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() },
-		]);
+		assert.deepStrictEqual(connection.dispatched, [setAdded, removeStale]);
 	});
 
-	test('registration and workspace changes schedule reconciliation', async () => {
-		const folders = [retained];
-		const onDidChangeWorkspaceFolders = disposables.add(new Emitter<IWorkspaceFoldersChangeEvent>());
-		const synchronizer = createSynchronizer(true, folders, onDidChangeWorkspaceFolders.event);
+	test('a session registered again takes over the pending workspace edits', async () => {
+		const synchronizer = createSynchronizer();
+		const erroredSubscription = createSubscription(false);
+		disposables.add(synchronizer.register({ session, provider: 'claude', connection: new TestConnection(erroredSubscription), subscription: erroredSubscription }));
+		editWorkspace([added], [stale]);
+		await timeout(0);
+
 		const subscription = createSubscription();
 		const connection = new TestConnection(subscription);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
-
 		await timeout(0);
-		assert.deepStrictEqual(connection.dispatched, [
-			{ type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() },
-		]);
 
-		folders.push(added);
-		onDidChangeWorkspaceFolders.fire({ added: [], removed: [], changed: [] });
-		await timeout(0);
-		assert.deepStrictEqual(connection.dispatched, [
-			{ type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() },
-			{ type: ActionType.SessionWorkingDirectorySet, directory: added.toString() },
-		]);
+		assert.deepStrictEqual(connection.dispatched, [setAdded, removeStale]);
 	});
 
 	test('does not dispatch working-directory actions to a pre-0.7 host', async () => {
@@ -300,6 +371,7 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		const subscription = createSubscription();
 		const connection = new TestConnection(subscription, 'claude', '0.5.2');
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		editWorkspace([added], [stale]);
 
 		await synchronizer.reconcile(session, CancellationToken.None);
 
@@ -311,6 +383,7 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		const subscription = createSubscription();
 		const connection = new TestConnection(subscription, 'claude', null);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		editWorkspace([added], [stale]);
 
 		await timeout(0);
 		assert.deepStrictEqual(connection.dispatched, []);
@@ -318,32 +391,25 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		connection.setProtocolVersion('0.7.0');
 		await timeout(0);
 
-		assert.deepStrictEqual(connection.dispatched, [
-			{ type: ActionType.SessionWorkingDirectorySet, directory: added.toString() },
-			{ type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() },
-		]);
+		assert.deepStrictEqual(connection.dispatched, [setAdded, removeStale]);
 	});
 
 	test('rejects untrusted additions but still dispatches safe removals', async () => {
 		let trusted = false;
 		const onDidChangeTrustedFolders = disposables.add(new Emitter<void>());
-		const synchronizer = createSynchronizer(() => trusted, undefined, undefined, onDidChangeTrustedFolders.event);
+		const synchronizer = createSynchronizer(() => trusted, undefined, onDidChangeTrustedFolders.event);
 		const subscription = createSubscription();
 		const connection = new TestConnection(subscription);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		editWorkspace([added], [stale]);
 
 		await assert.rejects(synchronizer.reconcile(session, CancellationToken.None), /is not trusted/);
-		assert.deepStrictEqual(connection.dispatched, [
-			{ type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() },
-		]);
+		assert.deepStrictEqual(connection.dispatched, [removeStale]);
 
 		trusted = true;
 		onDidChangeTrustedFolders.fire();
 		await timeout(0);
-		assert.deepStrictEqual(connection.dispatched, [
-			{ type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() },
-			{ type: ActionType.SessionWorkingDirectorySet, directory: added.toString() },
-		]);
+		assert.deepStrictEqual(connection.dispatched, [removeStale, setAdded]);
 	});
 
 	test('does not dispatch through a registration disposed while folder trust is pending', async () => {
@@ -359,6 +425,7 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		const subscription = createSubscription();
 		const connection = new TestConnection(subscription);
 		const registration = synchronizer.register({ session, provider: 'claude', connection, subscription });
+		editWorkspace([added], [stale]);
 
 		await trustStarted;
 		registration.dispose();
@@ -374,6 +441,8 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		const subscription = createSubscription();
 		const connection = new TestConnection(subscription);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		editWorkspace([added], [stale]);
+		await timeout(0);
 
 		await synchronizer.reconcile(session, CancellationToken.None);
 		subscription.reject(connection.dispatched[0]);
@@ -395,6 +464,7 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 			const connection = new TestConnection(subscription);
 			connection.resourceUris = kind.resourceUris;
 			disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+			editWorkspace([], [kind.toClient(stale)]);
 
 			await synchronizer.reconcile(session, CancellationToken.None);
 			const whileScoped = [...connection.dispatched];
@@ -403,20 +473,19 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 
 			assert.deepStrictEqual({ whileScoped, afterScopeDropped: connection.dispatched }, {
 				whileScoped: [],
-				afterScopeDropped: [{ type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() }],
+				afterScopeDropped: [removeStale],
 			});
 		});
 	}
 
 	test('does not redispatch a refused removal until an input changes', async () => {
-		const onDidChangeWorkspaceFolders = disposables.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 		const onDidChangeTrustedFolders = disposables.add(new Emitter<void>());
-		const synchronizer = createSynchronizer(true, [retained], onDidChangeWorkspaceFolders.event, onDidChangeTrustedFolders.event);
+		const synchronizer = createSynchronizer(true, [retained], onDidChangeTrustedFolders.event);
 		const subscription = createSubscription();
 		const state = subscription.verifiedValue!;
 		const connection = new TestConnection(subscription);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
-		const removeStale = { type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() };
+		editWorkspace([], [stale]);
 		const counts: number[] = [];
 		const settle = async () => { await timeout(0); counts.push(connection.dispatched.length); };
 
@@ -429,7 +498,7 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		// The move is released, which leaves the session's chats as they were: the next workspace change retries
 		subscription.refresh(state);
 		await settle();
-		onDidChangeWorkspaceFolders.fire({ added: [], removed: [], changed: [] });
+		editWorkspace([]);
 		await settle();
 		// Refused again; that move fails, which also leaves the chats as they were: the next trusted-folders change retries
 		subscription.reject(connection.dispatched[1]);
@@ -457,7 +526,7 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		const state = subscription.verifiedValue!;
 		const connection = new TestConnection(subscription);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
-		const removeStale = { type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() };
+		editWorkspace([], [stale]);
 		const counts: number[] = [];
 		const settle = async () => { await timeout(0); counts.push(connection.dispatched.length); };
 
@@ -493,29 +562,22 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		const state = subscription.verifiedValue!;
 		const connection = new TestConnection(subscription);
 		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
-		const removeStale = { type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() };
+		editWorkspace([added], [stale]);
 		const counts: number[] = [];
 		const settle = async () => { await timeout(0); counts.push(connection.dispatched.length); };
-
-		const folders = (...directories: URI[]) => ({ ...state, workingDirectories: directories.map(directory => directory.toString()) });
 
 		// Adds `added` and removes `stale`; the host takes the addition and refuses the removal, whose rollback is not a change
 		await settle();
 		subscription.reject(connection.dispatched[1]);
-		subscription.refresh(folders(primary, retained, stale, added));
+		subscription.refresh(withFolders(state, primary, retained, stale, added));
 		await settle();
-		// Another client removes `retained` from the session: its folders changed, so the removal is tried again
-		subscription.refresh(folders(primary, stale, added));
+		// Another client removes `retained` from the session: its folders changed, so the removal is tried again, and `retained` stays removed
+		subscription.refresh(withFolders(state, primary, stale, added));
 		await settle();
 
 		assert.deepStrictEqual({ counts, actions: connection.dispatched }, {
-			counts: [2, 2, 4],
-			actions: [
-				{ type: ActionType.SessionWorkingDirectorySet, directory: added.toString() },
-				removeStale,
-				{ type: ActionType.SessionWorkingDirectorySet, directory: retained.toString() },
-				removeStale,
-			],
+			counts: [2, 2, 3],
+			actions: [setAdded, removeStale, removeStale],
 		});
 	});
 
@@ -524,12 +586,10 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		const subscription = createSubscription();
 		const connection = new TestConnection(subscription, 'copilotcli');
 		disposables.add(synchronizer.register({ session, provider: 'copilotcli', connection, subscription }));
+		editWorkspace([added], [stale]);
 
 		await synchronizer.reconcile(session, CancellationToken.None);
 
-		assert.deepStrictEqual(connection.dispatched, [
-			{ type: ActionType.SessionWorkingDirectorySet, directory: added.toString() },
-			{ type: ActionType.SessionWorkingDirectoryRemoved, directory: stale.toString() },
-		]);
+		assert.deepStrictEqual(connection.dispatched, [setAdded, removeStale]);
 	});
 });
