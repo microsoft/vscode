@@ -92,7 +92,7 @@ export const sessionsListConfigurationProperties = {
 	[SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING]: {
 		type: 'boolean',
 		tags: ['experimental'],
-		markdownDescription: localize('sessions.list.inboxPrioritiesHint.enabled', "In Inbox Mode, while `#sessions.list.inboxPriorities.enabled#` is on and `~/.copilot/inbox.md` lists no priorities, shows a row at the top of Inbox that opens the file so you can write them."),
+		markdownDescription: localize('sessions.list.inboxPrioritiesHint.enabled', "In Inbox Mode, while `#sessions.list.inboxPriorities.enabled#` is on and `~/.copilot/inbox.md` lists no priorities, shows a notification at the top of Inbox with an action to open the file so you can write them."),
 		default: false,
 		experiment: { mode: 'auto' },
 	},
