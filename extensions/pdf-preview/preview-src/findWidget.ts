@@ -29,8 +29,8 @@ export class FindWidget {
 	private _enabled = true;
 	/** Whether to announce the result of Find Next or Find Previous while Find is closed. */
 	private _announceResult = false;
-	/** Whether a new document replaces the old one, which holds back the last search until it shows. */
-	private _replacing = false;
+	/** Whether the first or a new document loads, which holds back the last search until it shows. */
+	private _replacing = true;
 	private _pending: [type: '' | 'again', findPrevious: boolean] | undefined;
 	/** Called when the search that Find reruns on a new document has a result, before pdf.js scrolls to it. */
 	private _onDidRefresh: (() => void) | undefined;
@@ -89,10 +89,14 @@ export class FindWidget {
 		document.getElementById('findClose')!.addEventListener('click', () => this.hide());
 
 		// The count grows while pdf.js searches the pages
-		_eventBus.on('updatefindmatchescount', ({ matchesCount }: { matchesCount: MatchesCount }) => this._showCount(matchesCount));
+		_eventBus.on('updatefindmatchescount', ({ matchesCount }: { matchesCount: MatchesCount }) => {
+			if (!this._replacing) {
+				this._showCount(matchesCount);
+			}
+		});
 		_eventBus.on('updatefindcontrolstate', ({ state, matchesCount }: { state: number; matchesCount: MatchesCount }) => {
-			// A pending search still has the count of the last one
-			if (state === pending) {
+			// A pending search still has the count of the last one, and the document being replaced its own
+			if (state === pending || this._replacing) {
 				return;
 			}
 			this._showCount(matchesCount, state === notFound);
@@ -117,22 +121,23 @@ export class FindWidget {
 	}
 
 	/**
-	 * Holds back searches while a new document replaces the old one.
+	 * Holds back searches while a new document replaces the old one, whose matches no longer apply.
 	 */
 	public replaceDocument(): void {
 		this._replacing = true;
+		this._showCount({ current: 0, total: 0 });
+		this._status.textContent = '';
 	}
 
 	/**
-	 * Enables Find when a document shows, which drops the matches of the previous one and runs the
-	 * search held back meanwhile or reruns an open search, or closes and disables it while an error
-	 * or a request for the password covers the preview.
+	 * Enables Find when a document shows, which runs the search held back meanwhile or reruns an open
+	 * search, or closes and disables it while an error or a request for the password covers the
+	 * preview.
 	 */
 	public setEnabled(enabled: boolean, onDidRefresh?: () => void): void {
 		this._enabled = enabled;
 		if (enabled) {
 			this._replacing = false;
-			this._showCount({ current: 0, total: 0 });
 			if (this._pending) {
 				this._find(...this._pending);
 			} else if (!this._element.inert && this._input.value) {
@@ -180,11 +185,11 @@ export class FindWidget {
 	 * search, so that Find has to open instead.
 	 */
 	public findAgain(previous: boolean): boolean {
-		if (!this._input.value) {
-			return false;
-		}
 		if (!this._enabled) {
 			return true;
+		}
+		if (!this._input.value) {
+			return false;
 		}
 		if (this._element.inert) {
 			// Announce the match that it moves to, even when it reads like the last one

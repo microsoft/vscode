@@ -179,12 +179,18 @@ class PdfPreview {
 	}
 
 	/**
-	 * Opens Find once the webview has the focus, e.g. when Find runs from the Command Palette.
+	 * Opens Find once the webview has the focus, e.g. when Find runs from the Command Palette, unless
+	 * another editor is active, e.g. one that became active while the webview asked to open Find.
 	 */
 	public async find(): Promise<void> {
+		if (!this.isActive) {
+			return;
+		}
 		// Revealing the panel would open it again, e.g. in a modal editor, so focus the group that shows it
 		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
-		this.post({ type: 'find' });
+		if (this.isActive) {
+			this.post({ type: 'find' });
+		}
 	}
 
 	/**
