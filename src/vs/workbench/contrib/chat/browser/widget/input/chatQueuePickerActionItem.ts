@@ -146,6 +146,8 @@ export class ChatQueuePickerActionItem extends BaseActionViewItem {
 	override render(container: HTMLElement): void {
 		super.render(container);
 		container.classList.add('monaco-dropdown-with-default');
+		container.classList.toggle('chat-send-button', !this._primaryActionAction);
+		this.updateEnabled();
 
 		// Primary action button
 		const primaryContainer = $('.action-container');
@@ -180,6 +182,10 @@ export class ChatQueuePickerActionItem extends BaseActionViewItem {
 		} else {
 			this._primaryAction.focus();
 		}
+	}
+
+	protected override updateEnabled(): void {
+		this.element?.classList.toggle('disabled', !this.action.enabled);
 	}
 
 	override blur(): void {
