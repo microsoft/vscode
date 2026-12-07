@@ -13,8 +13,8 @@ declare module 'vscode' {
 		 * completes.
 		 *
 		 * The symbols of the outline show in the Outline view, in the breadcrumbs and in Go to Symbol in
-		 * Editor, like the symbols of a text editor. Navigation always targets this panel, including when
-		 * the document is shown in multiple panels. This method is not called for custom diff editors.
+		 * Editor, like the symbols of a text editor. Symbols are always revealed in this panel, also when
+		 * the user opens them to the side. This method is not called for custom diff editors.
 		 *
 		 * The returned outline is disposed when the panel or the provider is disposed.
 		 */
@@ -25,9 +25,6 @@ declare module 'vscode' {
 	 * A symbol in the outline of a custom editor, such as a section of a document.
 	 */
 	export interface CustomEditorOutlineSymbol {
-		/**
-		 * The name of the symbol.
-		 */
 		readonly name: string;
 
 		/**
@@ -40,9 +37,6 @@ declare module 'vscode' {
 		 */
 		readonly kind: SymbolKind;
 
-		/**
-		 * The symbols that this symbol contains.
-		 */
 		readonly children?: readonly CustomEditorOutlineSymbol[];
 	}
 
@@ -57,8 +51,7 @@ declare module 'vscode' {
 
 		/**
 		 * The innermost symbol that contains what the panel shows, for example the section at the top of
-		 * the view, or `undefined`. It must be one of {@link CustomEditorOutline.symbols symbols} or one of
-		 * their descendants.
+		 * the view. It must be one of {@link CustomEditorOutline.symbols symbols} or their descendants.
 		 */
 		readonly activeSymbol: CustomEditorOutlineSymbol | undefined;
 
@@ -69,8 +62,7 @@ declare module 'vscode' {
 		readonly onDidChange: Event<void>;
 
 		/**
-		 * Reveal a symbol in this panel. Respect `preserveFocus` and stop work when cancellation is
-		 * requested.
+		 * Reveal a symbol in this panel.
 		 */
 		revealSymbol(symbol: CustomEditorOutlineSymbol, options: CustomEditorOutlineRevealOptions, token: CancellationToken): Thenable<void> | void;
 	}

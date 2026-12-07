@@ -46,8 +46,6 @@ import { IEditorGroupsService } from '../../../../services/editor/common/editorG
  * reveal/preview the underlying element.
  */
 interface INavigablePickEntry {
-	/** Identifies the element across updates of the outline, if the outline can. */
-	readonly id?: string;
 	readonly label: string;
 	readonly description?: string;
 	readonly ariaLabel?: string;
@@ -268,9 +266,7 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 	}
 
 	private outlineToNavigableEntries<E>(outline: IOutline<E>): INavigablePickEntry[] {
-		const identityProvider = outline.config.options.identityProvider;
 		return outline.config.quickPickDataSource.getQuickPickElements().map(element => ({
-			id: identityProvider?.getId(element.element).toString(),
 			label: element.label,
 			description: element.description,
 			ariaLabel: element.ariaLabel,
@@ -280,9 +276,7 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 		}));
 	}
 
-	/**
-	 * Shows `initialEntries` in `picker`, and returns a function that replaces them.
-	 */
+	/** Shows `initialEntries` in `picker`, and returns a function that replaces them. */
 	private installNavigablePicks(picker: IQuickPick<IGotoSymbolQuickPickItem, { useSeparators: true }>, disposables: DisposableStore, initialEntries: readonly INavigablePickEntry[]): (entries: readonly INavigablePickEntry[]) => void {
 		let entries = initialEntries;
 		const toItems = () => entries.map((entry, index): IGotoSymbolQuickPickItem => {
@@ -356,40 +350,16 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 		}));
 
 		return newEntries => {
-			// When the outline changes something that the picker doesn't show, e.g. the diagnostics of
-			// notebook cells, keep the items and with them the active one
-			const isShownAlike = (a: INavigablePickEntry, b: INavigablePickEntry) => a.id === b.id && a.label === b.label && a.description === b.description && a.ariaLabel === b.ariaLabel && a.iconClasses?.join(' ') === b.iconClasses?.join(' ');
-			if (newEntries.length === entries.length && newEntries.every((entry, index) => isShownAlike(entry, entries[index]))) {
-				entries = newEntries;
-				return;
-			}
-			const [active] = picker.activeItems;
-			const sameEntry = active && findSameEntry(entries, active.index, newEntries);
+			// Only new labels replace the items, which keeps the active one when the outline changes
+			// something that the picker doesn't show, e.g. the diagnostics of notebook cells
+			const changed = newEntries.length !== entries.length || newEntries.some((entry, index) => entry.label !== entries[index].label || entry.description !== entries[index].description);
 			entries = newEntries;
-			items = toItems();
-			updatePickerItems();
-			// Keep the active entry when it is still there
-			const same = sameEntry && items.find(item => entries[item.index] === sameEntry);
-			if (same && picker.items.includes(same)) {
-				picker.activeItems = [same];
+			if (changed) {
+				items = toItems();
+				updatePickerItems();
 			}
 		};
 	}
-}
-
-/**
- * Returns the entry of `newEntries` that the entry at `index` of `entries` became, by its id. Of entries
- * that share an id, e.g. the headings of a notebook cell, it is the one with the same label and place
- * among those with that label, or else the one at the same place among those with that id.
- */
-function findSameEntry(entries: readonly INavigablePickEntry[], index: number, newEntries: readonly INavigablePickEntry[]): INavigablePickEntry | undefined {
-	const entry = entries[index];
-	if (entry?.id === undefined) {
-		return undefined;
-	}
-	const find = (isAlike: (other: INavigablePickEntry) => boolean) => newEntries.filter(isAlike)[entries.slice(0, index).filter(isAlike).length];
-	const hasId = (other: INavigablePickEntry) => other.id === entry.id;
-	return find(other => hasId(other) && other.label === entry.label) ?? find(hasId);
 }
 
 class GotoSymbolAction extends Action2 {

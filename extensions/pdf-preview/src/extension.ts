@@ -25,7 +25,7 @@ type ExtensionMessage =
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
-	| { readonly type: 'goToSection'; readonly index: number; readonly load: number; readonly focus: boolean }
+	| { readonly type: 'goToSection'; readonly index: number; readonly load: number }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
 
@@ -90,10 +90,6 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 		this._update(preview);
 	}
 
-	/**
-	 * Shows the sections of the document in the Outline view, in the breadcrumbs and in Go to Symbol in
-	 * Editor.
-	 */
 	public resolveCustomEditorOutline(_document: vscode.CustomDocument, panel: vscode.WebviewPanel): vscode.CustomEditorOutline | undefined {
 		const preview = this._previews.get(panel);
 		return preview && new PdfOutline(preview);
@@ -215,14 +211,7 @@ class PdfPreview {
 			watcher.onDidChange(() => this._scheduleReload()),
 			watcher.onDidCreate(() => this._scheduleReload()),
 			_panel.webview.onDidReceiveMessage((message: WebviewMessage) => this._onMessage(message)),
-			_panel.onDidChangeViewState(() => {
-				// A hidden webview loses the document, which it loads again once it is visible
-				if (!_panel.visible) {
-					this._clear();
-					this._onDidUpdate.fire();
-				}
-				_onDidChange();
-			}),
+			_panel.onDidChangeViewState(() => _onDidChange()),
 			_panel.onDidDispose(() => this._dispose()),
 		);
 	}
@@ -337,16 +326,16 @@ interface SectionSymbol extends vscode.CustomEditorOutlineSymbol {
 }
 
 /**
- * The outline of a PDF document as the symbols of its preview, with the section at the top of the view as
- * the active symbol.
+ * The sections of a PDF document as the symbols of its preview, with the section at the top of the view
+ * as the active symbol.
  */
 class PdfOutline implements vscode.CustomEditorOutline {
 
 	private readonly _onDidChange = new vscode.EventEmitter<void>();
 	public readonly onDidChange = this._onDidChange.event;
-	public symbols: readonly SectionSymbol[] = [];
+	public symbols: SectionSymbol[] = [];
 	public activeSymbol: SectionSymbol | undefined;
-	/** The symbols of the sections of the preview, in the same order. */
+	/** The symbols of the sections, in the order of the outline of the preview. */
 	private _sections: SectionSymbol[] = [];
 	private _outline: readonly PdfSection[] | undefined;
 	/** The load of the document in the webview that the sections come from. */
@@ -358,10 +347,10 @@ class PdfOutline implements vscode.CustomEditorOutline {
 		this._listener = _preview.onDidUpdate(() => this._update());
 	}
 
-	public revealSymbol(symbol: vscode.CustomEditorOutlineSymbol, options: vscode.CustomEditorOutlineRevealOptions): void {
+	public revealSymbol(symbol: vscode.CustomEditorOutlineSymbol): void {
 		const index = this._sections.indexOf(symbol as SectionSymbol);
 		if (index >= 0) {
-			this._preview.post({ type: 'goToSection', index, load: this._load, focus: !options.preserveFocus });
+			this._preview.post({ type: 'goToSection', index, load: this._load });
 		}
 	}
 
@@ -372,35 +361,24 @@ class PdfOutline implements vscode.CustomEditorOutline {
 
 	private _update(): void {
 		const { outline, outlineLoad, section } = this._preview;
-		let changed = false;
-		if (outline !== this._outline) {
+		const changed = outline !== this._outline;
+		if (changed) {
 			this._outline = outline;
 			this._load = outlineLoad;
-			// The sections are in the order of the outline, with the level of each, so a section contains
-			// the sections that follow it with a deeper level
-			const roots: SectionSymbol[] = [];
+			// A section contains the sections that follow it with a deeper level
 			const parents: SectionSymbol[] = [];
-			this._sections = outline.map(section => {
-				const symbol: SectionSymbol = {
-					name: section.title,
-					detail: section.page ? vscode.l10n.t("Page {0}", section.page) : undefined,
-					kind: vscode.SymbolKind.String,
-					children: [],
-				};
-				parents.length = Math.min(parents.length, section.level);
-				(parents.at(-1)?.children ?? roots).push(symbol);
+			this.symbols = [];
+			this._sections = outline.map(({ title, level, page }) => {
+				const symbol: SectionSymbol = { name: title, detail: page ? vscode.l10n.t("Page {0}", page) : undefined, kind: vscode.SymbolKind.String, children: [] };
+				parents.length = Math.min(parents.length, level);
+				(parents.at(-1)?.children ?? this.symbols).push(symbol);
 				parents.push(symbol);
 				return symbol;
 			});
-			this.symbols = roots;
-			changed = true;
 		}
 		const active = section === undefined ? undefined : this._sections[section];
-		if (active !== this.activeSymbol) {
+		if (changed || active !== this.activeSymbol) {
 			this.activeSymbol = active;
-			changed = true;
-		}
-		if (changed) {
 			this._onDidChange.fire();
 		}
 	}

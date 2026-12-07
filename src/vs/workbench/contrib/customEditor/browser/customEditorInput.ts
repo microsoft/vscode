@@ -66,11 +66,8 @@ export class CustomEditorInput extends LazilyResolvedWebviewEditorInput {
 		}
 	}
 
-	/**
-	 * The outline that the extension provides for this editor, if it is not a text editor, or a promise
-	 * of it while the extension resolves it.
-	 */
-	outline: ICustomEditorOutline | Promise<ICustomEditorOutline | undefined> | undefined;
+	/** The outline that the extension provides for this editor, once it is resolved. */
+	outline: Promise<ICustomEditorOutline | undefined> | undefined;
 
 	override getSelection(): TextEditorPaneSelection | undefined {
 		const selection = this.navigation?.selection;

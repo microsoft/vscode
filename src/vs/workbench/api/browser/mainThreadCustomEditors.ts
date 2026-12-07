@@ -14,7 +14,7 @@ import { ISelection } from '../../../editor/common/core/selection.js';
 import { IOutlineService } from '../../services/outline/browser/outline.js';
 import { MainThreadCustomTextEditorNavigation } from './mainThreadCustomTextEditorNavigation.js';
 import { MainThreadCustomEditorOutline } from './mainThreadCustomEditorOutline.js';
-import { ICustomEditorOutline, ICustomEditorOutlineUpdate } from '../../contrib/customEditor/common/customEditorOutline.js';
+import { ICustomEditorOutlineUpdate } from '../../contrib/customEditor/common/customEditorOutline.js';
 import { Schemas } from '../../../base/common/network.js';
 import { basename } from '../../../base/common/path.js';
 import { isEqual, isEqualOrParent, toLocalResource } from '../../../base/common/resources.js';
@@ -40,7 +40,6 @@ import { ExtensionKeyedWebviewOriginStore, WebviewExtensionDescription } from '.
 import { WebviewInput } from '../../contrib/webviewPanel/browser/webviewEditorInput.js';
 import { IWebviewWorkbenchService } from '../../contrib/webviewPanel/browser/webviewWorkbenchService.js';
 import { EditorGroupColumn, editorGroupToColumn } from '../../services/editor/common/editorGroupColumn.js';
-import { SideBySideEditorInput } from '../../common/editor/sideBySideEditorInput.js';
 import { IEditorGroupsService } from '../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../services/environment/common/environmentService.js';
@@ -90,8 +89,6 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 	private readonly _navigation = this._register(new DisposableMap<extHostProtocol.WebviewHandle, MainThreadCustomTextEditorNavigation>());
 	private readonly _pendingNavigation = new Map<extHostProtocol.WebviewHandle, { selection: ISelection | undefined; changed: boolean }>();
 	private readonly _outlines = this._register(new DisposableMap<extHostProtocol.WebviewHandle, MainThreadCustomEditorOutline>());
-	/** The updates of the outlines that are being resolved, which can change meanwhile. */
-	private readonly _pendingOutlines = new Map<extHostProtocol.WebviewHandle, ICustomEditorOutlineUpdate[]>();
 
 	private readonly _editorRenameBackups = new Map<string, CustomDocumentBackupData>();
 	private readonly _pendingSideBySideDiffResolutions = new Map<string, PendingCustomEditorSideBySideDiffResolution>();
@@ -333,8 +330,7 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 							await this.resolveCustomTextEditorNavigation(webviewInput, handle, viewType, actualResource, resolvedModelRef.object, cancellation, disposables);
 						}
 						if (modelType === CustomEditorModelType.Custom && capabilities.supportsOutline && !cancellation.isCancellationRequested && !webviewInput.isDisposed()) {
-							// The editor doesn't wait for its outline
-							void this.resolveCustomEditorOutline(webviewInput, handle, viewType, actualResource, cancellation, disposables);
+							this.resolveCustomEditorOutline(webviewInput, handle, viewType, actualResource, cancellation, disposables);
 						}
 					}
 				} catch (error) {
@@ -419,25 +415,17 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 		}
 	}
 
-	private async resolveCustomEditorOutline(input: CustomEditorInput, handle: extHostProtocol.WebviewHandle, viewType: string, resource: URI, token: CancellationToken, providerDisposables: DisposableStore): Promise<void> {
+	private resolveCustomEditorOutline(input: CustomEditorInput, handle: extHostProtocol.WebviewHandle, viewType: string, resource: URI, token: CancellationToken, providerDisposables: DisposableStore): void {
 		const lifetime = new CancellationTokenSource(token);
-		this._pendingOutlines.set(handle, []);
-		// The Outline view, the breadcrumbs and Go to Symbol in Editor wait for the outline
-		const resolved = new DeferredPromise<ICustomEditorOutline | undefined>();
-		input.outline = resolved.p;
-		this._outlineService.notifyOutlineChanged();
+		// Created first, to take the symbols that the extension sends while it resolves the outline
+		const outline = new MainThreadCustomEditorOutline(handle, this._proxyCustomEditors);
+		this._outlines.set(handle, outline);
 		const cleanup = new DisposableStore();
-		const clear = () => {
-			cleanup.dispose();
-		};
+		const clear = () => cleanup.dispose();
 		cleanup.add(toDisposable(() => {
 			providerDisposables.delete(cleanup);
 			lifetime.dispose(true);
-			this._pendingOutlines.delete(handle);
 			this._outlines.deleteAndDispose(handle);
-			if (!resolved.isSettled) {
-				resolved.complete(undefined);
-			}
 			if (input.outline) {
 				input.outline = undefined;
 				this._outlineService.notifyOutlineChanged();
@@ -446,40 +434,23 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 		cleanup.add(input.onWillDispose(clear));
 		cleanup.add(input.webview.onDidDispose(clear));
 		providerDisposables.add(cleanup);
-		try {
-			const data = await raceCancellation(this._proxyCustomEditors.$resolveCustomEditorOutline(handle, viewType, resource, lifetime.token), lifetime.token);
-			if (!data || lifetime.token.isCancellationRequested || input.isDisposed()) {
-				this._proxyCustomEditors.$disposeCustomEditorOutline(handle);
-				clear();
-				return;
+		// The Outline view, the breadcrumbs and Go to Symbol in Editor wait for the outline
+		input.outline = raceCancellation(this._proxyCustomEditors.$resolveCustomEditorOutline(handle, viewType, resource, lifetime.token), lifetime.token).then(hasOutline => {
+			if (hasOutline) {
+				return outline;
 			}
-			const outline = new MainThreadCustomEditorOutline(data, handle, this._proxyCustomEditors, () => {
-				const group = input.group === undefined ? undefined : this._editorGroupService.getGroup(input.group);
-				const active = group?.activeEditor;
-				// Only when the user is still in this editor, or in a comparison that shows it
-				if (group && group === this._editorGroupService.activeGroup && (active === input || (active instanceof SideBySideEditorInput && (active.primary === input || active.secondary === input)))) {
-					group.focus();
-				}
-			});
-			for (const update of this._pendingOutlines.get(handle) ?? []) {
-				outline.update(update);
-			}
-			this._outlines.set(handle, outline);
-			input.outline = outline;
-			resolved.complete(outline);
-		} catch (error) {
 			clear();
-			if (!isCancellationError(error)) {
-				onUnexpectedError(error);
-			}
-		} finally {
-			this._pendingOutlines.delete(handle);
-		}
+			return undefined;
+		}, error => {
+			clear();
+			onUnexpectedError(error);
+			return undefined;
+		});
+		this._outlineService.notifyOutlineChanged();
 	}
 
 	$onDidChangeCustomEditorOutline(handle: extHostProtocol.WebviewHandle, update: ICustomEditorOutlineUpdate): void {
 		this._outlines.get(handle)?.update(update);
-		this._pendingOutlines.get(handle)?.push(update);
 	}
 
 	private resolveCustomEditorSideBySideDiff(

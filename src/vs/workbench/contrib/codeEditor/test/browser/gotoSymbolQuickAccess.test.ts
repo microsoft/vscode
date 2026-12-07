@@ -17,7 +17,7 @@ import { IOutlineModelService } from '../../../../../editor/contrib/documentSymb
 import { IGotoSymbolQuickAccessProviderOptions, IGotoSymbolQuickPickItem } from '../../../../../editor/contrib/quickAccess/browser/gotoSymbolQuickAccess.js';
 import { IQuickAccessTextEditorContext } from '../../../../../editor/contrib/quickAccess/browser/editorNavigationQuickAccess.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IKeyMods, IQuickPick, IQuickPickDidAcceptEvent, IQuickPickSeparator } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IKeyMods, IQuickPick, IQuickPickDidAcceptEvent } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IVisibleEditorPane } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
@@ -120,37 +120,25 @@ suite('GotoSymbolQuickAccessProvider', () => {
 		});
 	});
 
-	interface ITestElement { readonly id: string; readonly label: string; readonly description?: string }
-
-	/**
-	 * Opens Go to Symbol in Editor on an outline of another editor, and returns the picker with functions
-	 * that change the elements of the outline and accept the active item.
-	 */
-	async function pickOutlineSymbols() {
-		let elements: ITestElement[] = [];
-		const revealed: ITestElement[] = [];
+	test('shows the symbols of an outline of another editor as they change', async () => {
+		let elements: { readonly label: string }[] = [];
+		const revealed: object[] = [];
 		const changed = store.add(new Emitter<OutlineChangeEvent>());
 		const accepted = store.add(new Emitter<IQuickPickDidAcceptEvent>());
-		const outline = new class extends mock<IOutline<ITestElement>>() {
+		const outline = new class extends mock<IOutline<object>>() {
 			override readonly onDidChange = changed.event;
-			override readonly config = new class extends mock<IOutlineListConfig<ITestElement>>() {
-				override readonly quickPickDataSource = { getQuickPickElements: () => elements.map(element => ({ element, label: element.label, description: element.description })) };
-				override readonly options = {
-					accessibilityProvider: { getAriaLabel: (element: ITestElement) => element.label, getWidgetAriaLabel: () => '' },
-					identityProvider: { getId: (element: ITestElement) => element.id },
-				};
+			override readonly config = new class extends mock<IOutlineListConfig<object>>() {
+				override readonly quickPickDataSource = { getQuickPickElements: () => elements.map(element => ({ element, label: element.label })) };
 			};
 			override captureViewState() { return Disposable.None; }
-			override preview() { return Disposable.None; }
-			override async reveal(element: ITestElement) { revealed.push(element); }
+			override async reveal(element: object) { revealed.push(element); }
 			override dispose() { }
 		};
-		const created = new DeferredPromise<IOutline<ITestElement>>();
-		const pane = new class extends mock<IVisibleEditorPane>() { };
+		const created = new DeferredPromise<IOutline<object>>();
 		const provider = new TestGotoSymbolQuickAccessProvider(
 			new class extends mock<IEditorService>() {
 				override readonly onDidActiveEditorChange = Event.None;
-				override readonly activeEditorPane = pane;
+				override readonly activeEditorPane = new class extends mock<IVisibleEditorPane>() { };
 			},
 			new TestConfigurationService(),
 			new class extends mock<ILanguageFeaturesService>() { },
@@ -163,80 +151,32 @@ suite('GotoSymbolQuickAccessProvider', () => {
 			new class extends mock<IEditorGroupsService>() { },
 		);
 		const picker = new class extends mock<IQuickPick<IGotoSymbolQuickPickItem, { useSeparators: true }>>() {
-			private _items: readonly (IGotoSymbolQuickPickItem | IQuickPickSeparator)[] = [];
 			override value = '@';
-			override activeItems: readonly IGotoSymbolQuickPickItem[] = [];
 			override selectedItems: readonly IGotoSymbolQuickPickItem[] = [];
-			override ariaLabel: string | undefined = undefined;
-			override busy = false;
 			override readonly onDidAccept = accepted.event;
 			override readonly onDidChangeValue = Event.None;
 			override readonly onDidChangeActive = Event.None;
-			override get items() { return this._items; }
-			// Like the quick pick, new items make the first one active
-			override set items(items: readonly (IGotoSymbolQuickPickItem | IQuickPickSeparator)[]) {
-				this._items = items;
-				this.activeItems = items.slice(0, 1) as IGotoSymbolQuickPickItem[];
-			}
 			override hide() { }
 		};
 		const disposable = provider.pickWithoutTextEditor(picker);
 		created.complete(outline);
 		await created.p;
-		return {
-			picker,
-			revealed,
-			setElements(newElements: ITestElement[]) {
-				elements = newElements;
-				changed.fire({});
-			},
-			accept() {
-				picker.selectedItems = picker.activeItems;
-				accepted.fire({ inBackground: false });
-			},
-			dispose: () => disposable.dispose(),
-		};
-	}
-
-	test('shows the symbols of an outline of another editor as they change, and keeps the active one', async () => {
-		const { picker, revealed, setElements, accept, dispose } = await pickOutlineSymbols();
 		const ariaLabels = [picker.ariaLabel];
 		// The editor loads its symbols
-		const first: ITestElement = { id: 'first', label: 'Example', description: 'Page 1' };
-		const second: ITestElement = { id: 'second', label: 'Example', description: 'Page 1' };
-		setElements([first, second]);
+		elements = [{ label: 'Introduction' }];
+		changed.fire({});
 		ariaLabels.push(picker.ariaLabel);
-		picker.activeItems = [picker.items[1] as IGotoSymbolQuickPickItem];
-		// Only something that the picker doesn't show changes
+		// Something that the picker doesn't show changes
 		const items = picker.items;
-		setElements([{ ...first }, { ...second }]);
-		const kept = picker.items === items;
-		// A symbol is added before the active one, which has the same label as another
-		setElements([{ id: 'abstract', label: 'Abstract' }, first, second]);
-		accept();
-		assert.deepStrictEqual({ ariaLabels, kept, labels: picker.items.map(item => item.label), revealed }, {
+		elements = [{ label: 'Introduction' }];
+		changed.fire({});
+		picker.selectedItems = [picker.items[0] as IGotoSymbolQuickPickItem];
+		accepted.fire({ inBackground: false });
+		assert.deepStrictEqual({ ariaLabels, kept: picker.items === items, revealedLatest: revealed[0] === elements[0] }, {
 			ariaLabels: ['No matching entries', undefined],
 			kept: true,
-			labels: ['Abstract', 'Example', 'Example'],
-			revealed: [second],
+			revealedLatest: true,
 		});
-		dispose();
-	});
-
-	test('keeps the active one of symbols that share an id, like the headings of a notebook cell', async () => {
-		const { picker, revealed, setElements, accept, dispose } = await pickOutlineSymbols();
-		const code: ITestElement = { id: 'cell1', label: 'print()' };
-		const introduction: ITestElement = { id: 'cell2', label: 'Introduction' };
-		const methods: ITestElement = { id: 'cell2', label: 'Methods' };
-		setElements([code, introduction, methods]);
-		picker.activeItems = [picker.items[2] as IGotoSymbolQuickPickItem];
-		// Another row changes, e.g. the execution state of a code cell
-		setElements([{ ...code, description: 'Running' }, introduction, methods]);
-		const active = picker.activeItems.map(item => item.label);
-		// A heading is added before the active one in its cell
-		setElements([code, { id: 'cell2', label: 'Abstract' }, introduction, methods]);
-		accept();
-		assert.deepStrictEqual({ active, revealed }, { active: ['Methods'], revealed: [methods] });
-		dispose();
+		disposable.dispose();
 	});
 });

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { AnnotationEditorType, AnnotationMode, getDocument, GlobalWorkerOptions, PasswordResponses, PixelsPerInch, type PageViewport, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist';
+import { AnnotationEditorType, AnnotationMode, getDocument, GlobalWorkerOptions, PasswordResponses, type PageViewport, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
 import { EventBus, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './index.css';
@@ -14,34 +14,17 @@ type ExtensionMessage =
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
-	| { readonly type: 'goToSection'; readonly index: number; readonly load: number; readonly focus: boolean }
+	| { readonly type: 'goToSection'; readonly index: number; readonly load: number }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
 
 type Destination = string | unknown[];
 
-/**
- * A section of the outline of the document, with the place it points to when pdf.js could resolve it.
- */
 interface Section {
 	readonly title: string;
 	readonly level: number;
+	/** Where the section starts, if pdf.js can resolve it: its page, from 0, and its explicit destination. */
 	readonly target: { readonly pageIndex: number; readonly destination: unknown[] } | undefined;
-}
-
-/** The parts of a page view of pdf.js that the preview reads. */
-interface PageView {
-	readonly div: HTMLDivElement;
-	readonly viewport: PageViewport;
-	/** The rotation of the viewer, without the rotation of the page itself. */
-	readonly rotation: number;
-	readonly scale: number;
-	readonly width: number;
-	readonly height: number;
-	readonly textLayer?: { readonly div: HTMLDivElement } | null;
-	/** The page, once pdf.js loaded it. */
-	readonly pdfPage: PDFPageProxy | null;
-	setPdfPage(pdfPage: PDFPageProxy): void;
 }
 
 const vscode = acquireVsCodeApi<{ readonly location: string }>();
@@ -79,26 +62,7 @@ let latestLoad = 0;
 let sections: readonly Section[] = [];
 /** The load of the document that {@link sections} come from. */
 let sectionsLoad = 0;
-/** Moves the focus to a page that is being rendered. */
-let pendingFocus: AbortController | undefined;
-/**
- * Counts the jumps to sections and the other ways the view goes elsewhere, so that a jump that waits for
- * its page knows when the view went elsewhere meanwhile.
- */
-let navigations = 0;
-/** Restores the position again once the sizes of all pages are known, unless the view changes meanwhile. */
-let pendingRestore: AbortController | undefined;
 let setPassword: ((password: string) => void) | undefined;
-
-/**
- * Cancels the jump to a section that waits for its page, the focus that a jump moves to its page, and
- * the restore of the position that waits for the pages, when the view goes elsewhere.
- */
-function supersedeJump(): void {
-	navigations++;
-	pendingFocus?.abort();
-	pendingRestore?.abort();
-}
 
 async function load(data: Uint8Array, id: number): Promise<void> {
 	await workerStarted;
@@ -135,15 +99,11 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		eventBus.on('pagesinit', () => {
 			restore();
 			// Until all pages are known, pages have the size of the first one, so like the viewer of
-			// pdf.js, restore the position again when some pages have another size, unless the
-			// preview went to a section, or the user went elsewhere or zoomed meanwhile
-			pendingRestore?.abort();
-			const restoring = pendingRestore = new AbortController();
-			void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && id === latestLoad && !restoring.signal.aborted && restore());
+			// pdf.js, restore the position again when some pages have another size
+			void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && id === latestLoad && restore());
 		}, { once: true });
 		// The sections of the previous document don't point into this one
 		sections = [];
-		pendingFocus?.abort();
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
@@ -168,173 +128,73 @@ async function load(data: Uint8Array, id: number): Promise<void> {
  * Returns the sections of the outline of `pdfDocument` that point to a place in the document.
  */
 async function getSections(pdfDocument: PDFDocumentProxy): Promise<Section[]> {
-	const items: { title: string; level: number; destination: Destination }[] = [];
-	const visit = (outline: Awaited<ReturnType<PDFDocumentProxy['getOutline']>> | null, level: number) => {
-		for (const item of outline ?? []) {
+	const sections: { title: string; level: number; destination: Destination }[] = [];
+	const visit = (items: Awaited<ReturnType<PDFDocumentProxy['getOutline']>> | null, level: number) => {
+		for (const item of items ?? []) {
 			if (item.dest) {
-				items.push({ title: item.title, level, destination: item.dest });
+				sections.push({ title: item.title, level, destination: item.dest });
 			}
 			// The items of a bookmark that leads nowhere take its place
 			visit(item.items, item.dest ? level + 1 : level);
 		}
 	};
 	visit(await pdfDocument.getOutline(), 0);
-	return Promise.all(items.map(async ({ title, level, destination }) => ({ title, level, target: await resolveDestination(pdfDocument, destination).catch(() => undefined) })));
+	return Promise.all(sections.map(async ({ title, level, destination }) => ({ title, level, target: await resolveDestination(pdfDocument, destination).catch(() => undefined) })));
 }
 
-/**
- * Returns the page of `destination`, from 0, and its explicit form, which says where it is on the page.
- */
-async function resolveDestination(pdfDocument: PDFDocumentProxy, destination: Destination): Promise<{ pageIndex: number; destination: unknown[] }> {
-	const explicit = typeof destination === 'string' ? await pdfDocument.getDestination(destination) : destination;
-	if (!Array.isArray(explicit)) {
-		throw new Error('The destination is not in the document');
-	}
+async function resolveDestination(pdfDocument: PDFDocumentProxy, destination: Destination): Promise<NonNullable<Section['target']>> {
+	const explicit = (typeof destination === 'string' ? await pdfDocument.getDestination(destination) : destination) ?? [];
 	const [page] = explicit;
 	return { pageIndex: typeof page === 'number' ? page : await pdfDocument.getPageIndex(page as Parameters<PDFDocumentProxy['getPageIndex']>[0]), destination: explicit };
 }
 
 /**
- * Returns how far below the top of its page pdf.js scrolls to `destination`, in pixels of the page,
- * like `PDFViewer.scrollPageIntoView` computes it.
+ * Returns how far below the top of its page `PDFViewer.scrollPageIntoView` goes to `destination`, in
+ * pixels, for a viewer that isn't rotated.
  */
-function getTopInPage(pageView: PageView, destination: unknown[]): number {
-	const [, mode, ...args] = destination;
-	const value = (index: number) => typeof args[index] === 'number' ? args[index] : null;
-	// pdf.js uses the size of the page in its units for positions that are missing
-	const rotated = pageView.rotation % 180 !== 0;
-	const pageWidth = (rotated ? pageView.height : pageView.width) / pageView.scale / PixelsPerInch.PDF_TO_CSS_UNITS;
-	const pageHeight = (rotated ? pageView.width : pageView.height) / pageView.scale / PixelsPerInch.PDF_TO_CSS_UNITS;
-	let x = 0;
-	let y = 0;
-	let width = 0;
-	let height = 0;
+function getTopInPage(viewport: PageViewport, [, mode, ...args]: unknown[]): number {
+	const [x, y, x2, y2] = args.map(arg => typeof arg === 'number' ? arg : undefined);
+	const pageHeight = viewport.height / viewport.scale;
+	let corners: [number, number][];
 	switch ((mode as { name?: unknown } | null)?.name) {
 		case 'XYZ':
-			x = value(0) ?? 0;
-			y = value(1) ?? pageHeight;
+			corners = [[x ?? 0, y ?? pageHeight]];
 			break;
 		case 'FitH':
-		case 'FitBH': {
-			// Without a top, pdf.js keeps the position of the view, which a section can't follow, so
-			// the section starts at the top of the page
-			const top = value(0);
-			y = top !== null && top >= 0 ? top : pageHeight;
-			break;
-		}
-		case 'FitV':
-		case 'FitBV':
-			x = value(0) ?? 0;
-			width = pageWidth;
-			height = pageHeight;
+		case 'FitBH':
+			// The only argument is the top, without which pdf.js goes to the top of the page
+			corners = [[0, x !== undefined && x >= 0 ? x : pageHeight]];
 			break;
 		case 'FitR':
-			x = value(0) ?? 0;
-			y = value(1) ?? 0;
-			width = (value(2) ?? 0) - x;
-			height = (value(3) ?? 0) - y;
+			corners = [[x ?? 0, y ?? 0], [x2 ?? 0, y2 ?? 0]];
 			break;
 		default:
 			return 0; // The top of the page
 	}
-	const { viewport } = pageView;
-	return Math.max(0, Math.min(viewport.convertToViewportPoint(x, y)[1], viewport.convertToViewportPoint(x + width, y + height)[1]));
+	return Math.max(0, Math.min(...corners.map(([left, top]) => viewport.convertToViewportPoint(left, top)[1])));
 }
 
 /**
- * Returns the index of the section at the top of the view: the section that starts the nearest above
- * it. At the end of the document, whose last sections may not reach the top, it is the last section
- * that starts in the view.
+ * Returns the index of the section at the top of the view: the one that starts the nearest above it, or
+ * at the end of the document, whose last sections may not reach the top, the last one in the view.
  */
 function getCurrentSection(): number | undefined {
-	// pdf.js may only show some of the pages, so only the pages at the top of the view are measured, and
-	// sections on other pages are compared by their page
-	let pageIndex = viewPage - 1;
-	let pageView = viewer.getPageView(pageIndex) as PageView | undefined;
-	if (!pageView?.div.isConnected) {
-		return undefined;
-	}
-	// At the end of the document, when pdf.js shows its last page and can't scroll further
-	const lastPage = viewer.getPageView(viewer.pagesCount - 1) as PageView | undefined;
-	const atEnd = !!lastPage?.div.isConnected && container.scrollTop + container.clientHeight >= container.scrollHeight - 1;
-	// The top of the view, with room for the rounding of the position that pdf.js scrolls to, or at the
-	// end of the document, its bottom
+	const atEnd = container.scrollTop + container.clientHeight >= container.scrollHeight - 1;
+	// With room for the rounding of the position that pdf.js scrolls to
 	const limit = container.getBoundingClientRect().top + container.clientTop + (atEnd ? container.clientHeight : 2);
-	const getPageTop = (view: PageView) => view.div.getBoundingClientRect().top + view.div.clientTop;
-	for (let next = viewer.getPageView(pageIndex + 1) as PageView | undefined; next?.div.isConnected && getPageTop(next) <= limit; next = viewer.getPageView(pageIndex + 1) as PageView | undefined) {
-		pageIndex++;
-		pageView = next;
-	}
-	const limitInPage = limit - getPageTop(pageView);
-	let current: { readonly index: number; readonly pageIndex: number; readonly top: number; readonly level: number } | undefined;
+	let current: { readonly index: number; readonly top: number; readonly level: number } | undefined;
 	sections.forEach(({ level, target }, index) => {
-		const sectionPage = target && viewer.getPageView(target.pageIndex) as PageView | undefined;
-		if (!target || !sectionPage || target.pageIndex > pageIndex) {
+		const pageView = target && viewer.getPageView(target.pageIndex) as { readonly div: HTMLDivElement; readonly viewport: PageViewport } | undefined;
+		if (!target || !pageView) {
 			return;
 		}
-		const top = getTopInPage(sectionPage, target.destination);
-		if (target.pageIndex === pageIndex && top > limitInPage) {
-			return;
-		}
-		// The nearest section, and of sections that start at the same place, like a chapter and its
-		// first section, the deepest
-		if (!current || target.pageIndex > current.pageIndex || (target.pageIndex === current.pageIndex && (top > current.top || (top === current.top && level >= current.level)))) {
-			current = { index, pageIndex: target.pageIndex, top, level };
+		const top = pageView.div.getBoundingClientRect().top + pageView.div.clientTop + getTopInPage(pageView.viewport, target.destination);
+		// Of sections that start at the same place, like a chapter and its first section, the deepest
+		if (top <= limit && (!current || top > current.top || (top === current.top && level >= current.level))) {
+			current = { index, top, level };
 		}
 	});
 	return current?.index;
-}
-
-/**
- * Goes to a section like pdf.js goes to the destination of a link, but without its focus on the text
- * layer of the page once it is rendered, which scrolls the page into view again, away from the section.
- */
-async function goToSection(target: NonNullable<Section['target']>, focus: boolean): Promise<void> {
-	supersedeJump();
-	const jump = navigations;
-	// Before waiting for the page, so that input of the user meanwhile keeps the focus where it is
-	const focusing = focus ? pendingFocus = new AbortController() : undefined;
-	const pageView = viewer.getPageView(target.pageIndex) as PageView | undefined;
-	const pdfDocument = viewer.pdfDocument;
-	// Until pdf.js loads a page, its view has the size of the first page, which may put the section
-	// elsewhere, so load it like pdf.js does before it renders a page
-	if (pageView && !pageView.pdfPage && pdfDocument) {
-		const pdfPage = await pdfDocument.getPage(target.pageIndex + 1).catch(() => undefined);
-		if (jump !== navigations || viewer.pdfDocument !== pdfDocument) {
-			return; // The view went elsewhere or another document came meanwhile
-		}
-		if (pdfPage && !pageView.pdfPage) {
-			pageView.setPdfPage(pdfPage);
-		}
-	}
-	viewer.scrollPageIntoView({ pageNumber: target.pageIndex + 1, destArray: target.destination });
-	if (focusing && !focusing.signal.aborted) {
-		focusTextLayer(target.pageIndex + 1, focusing);
-	}
-}
-
-/**
- * Moves the focus to the text of a page, like pdf.js does after going to a link so that screen readers
- * continue there, but without scrolling the page into view again. The webview doesn't take the focus:
- * the text gets it once it is rendered and the webview has the focus, unless `controller` aborts.
- */
-function focusTextLayer(pageNumber: number, controller: AbortController): void {
-	const focus = () => {
-		const textLayer = (viewer.getPageView(pageNumber - 1) as PageView | undefined)?.textLayer?.div;
-		if (textLayer?.isConnected && document.hasFocus()) {
-			textLayer.focus({ preventScroll: true });
-			if (document.activeElement === textLayer) {
-				controller.abort();
-			}
-		}
-	};
-	eventBus.on('textlayerrendered', ({ pageNumber: rendered }: { pageNumber: number }) => {
-		if (rendered === pageNumber) {
-			focus();
-		}
-	}, { signal: controller.signal });
-	window.addEventListener('focus', focus, { signal: controller.signal });
-	focus();
 }
 
 let view = '';
@@ -378,8 +238,6 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			}
 			break;
 		case 'zoom':
-			// Restoring the position again would restore the zoom too
-			pendingRestore?.abort();
 			if (typeof data.value === 'number') {
 				viewer.updateScale({ steps: data.value });
 			} else {
@@ -387,20 +245,18 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			}
 			break;
 		case 'goToPage':
-			supersedeJump();
 			viewer.currentPageLabel = data.page;
 			break;
 		case 'goToSection': {
-			// An index of the outline of another load would lead to another section
+			// An index of the outline of another load would lead to another section. Unlike links, the
+			// section doesn't focus its page, which pdf.js would scroll into view again
 			const target = data.load === sectionsLoad ? sections[data.index]?.target : undefined;
 			if (target) {
-				void goToSection(target, data.focus);
+				viewer.scrollPageIntoView({ pageNumber: target.pageIndex + 1, destArray: target.destination });
 			}
 			break;
 		}
 		case 'find':
-			// Finding goes to a match
-			supersedeJump();
 			eventBus.dispatch('find', { source: null, type: data.again ? 'again' : '', query: data.query, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: data.previous, matchDiacritics: false });
 			break;
 		case 'findClose':
@@ -426,17 +282,7 @@ window.addEventListener('resize', () => {
 	viewer.update();
 });
 
-// Keyboard navigation scrolls the focused element, so move focus from the webview to the document, unless
-// it is in the document already, e.g. on the page of a section that the preview went to
-window.addEventListener('focus', () => {
-	if (!container.contains(document.activeElement)) {
-		container.focus();
-	}
-});
-// Where the user goes, e.g. with a link or by scrolling, or puts the focus, the preview doesn't go to a
-// section or move the focus there any more
-for (const type of ['pointerdown', 'keydown', 'wheel']) {
-	window.addEventListener(type, supersedeJump, true);
-}
+// Keyboard navigation scrolls the focused element, so move focus from the webview to the document
+window.addEventListener('focus', () => container.focus());
 
 vscode.postMessage({ type: 'ready' });

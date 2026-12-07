@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { raceCancellation } from '../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError, onUnexpectedError } from '../../../base/common/errors.js';
 import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
@@ -25,7 +24,7 @@ import { Cache } from './cache.js';
 import * as extHostProtocol from './extHost.protocol.js';
 import * as extHostTypes from './extHostTypes.js';
 import { checkProposedApiEnabled, isProposedApiEnabled } from '../../services/extensions/common/extensions.js';
-import { ICustomEditorOutlineData, ICustomEditorOutlineSymbol, ICustomEditorOutlineUpdate } from '../../contrib/customEditor/common/customEditorOutline.js';
+import { ICustomEditorOutlineSymbol } from '../../contrib/customEditor/common/customEditorOutline.js';
 
 interface CustomTextEditorNavigationEntry {
 	readonly viewType: string;
@@ -39,18 +38,11 @@ interface CustomEditorOutlineEntry {
 	readonly viewType: string;
 	readonly disposables: DisposableStore;
 	controller?: vscode.CustomEditorOutline;
-	/** The version of the symbols that the main thread has, their ids, and the active one it knows. */
+	/** What the main thread knows: the version of the symbols, their JSON, and the active one. */
 	version: number;
-	symbols: Map<number, vscode.CustomEditorOutlineSymbol>;
 	signature: string;
 	activeSymbol: number | undefined;
-}
-
-/** The symbols of an outline with ids, and a signature that changes when they change. */
-interface ConvertedCustomEditorOutline {
-	readonly symbols: ICustomEditorOutlineSymbol[];
-	readonly activeSymbol: number | undefined;
-	readonly signature: string;
+	symbols: vscode.CustomEditorOutlineSymbol[];
 }
 
 
@@ -432,126 +424,79 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		entry?.pendingStates.delete(stateId);
 	}
 
-	async $resolveCustomEditorOutline(handle: extHostProtocol.WebviewHandle, viewType: string, resource: UriComponents, token: CancellationToken): Promise<ICustomEditorOutlineData | undefined> {
+	async $resolveCustomEditorOutline(handle: extHostProtocol.WebviewHandle, viewType: string, resource: UriComponents, token: CancellationToken): Promise<boolean> {
 		const provider = this._editorProviders.get(viewType);
 		const panel = this._extHostWebviewPanels.getWebviewPanel(handle);
-		if (provider?.type !== CustomEditorType.Custom || !provider.provider.resolveCustomEditorOutline || !panel || token.isCancellationRequested) {
-			return undefined;
+		if (provider?.type !== CustomEditorType.Custom || !provider.provider.resolveCustomEditorOutline || !panel) {
+			return false;
 		}
-		checkProposedApiEnabled(provider.extension, 'customEditorOutline');
 		this.$disposeCustomEditorOutline(handle);
-		const entry: CustomEditorOutlineEntry = { viewType, disposables: new DisposableStore(), version: 0, symbols: new Map(), signature: '', activeSymbol: undefined };
+		const entry: CustomEditorOutlineEntry = { viewType, disposables: new DisposableStore(), version: 0, signature: '', activeSymbol: undefined, symbols: [] };
 		this._outlines.set(handle, entry);
-		const cancellation = new CancellationTokenSource(token);
-		entry.disposables.add(toDisposable(() => cancellation.dispose(true)));
 		entry.disposables.add(panel.onDidDispose(() => this.$disposeCustomEditorOutline(handle)));
+		// Unless the outline resolves, the main thread disposes the entry
 		try {
 			const { document } = this.getCustomDocumentEntry(viewType, URI.revive(resource));
-			const controller = await provider.provider.resolveCustomEditorOutline(document, panel, cancellation.token);
-			if (!controller || cancellation.token.isCancellationRequested || this._outlines.get(handle) !== entry) {
+			const controller = await provider.provider.resolveCustomEditorOutline(document, panel, token);
+			if (!controller || this._outlines.get(handle) !== entry) {
 				controller?.dispose();
-				if (this._outlines.get(handle) === entry) {
-					this.$disposeCustomEditorOutline(handle);
-				}
-				return undefined;
+				return false;
 			}
 			entry.controller = controller;
 			entry.disposables.add(controller);
-			entry.disposables.add(controller.onDidChange(() => {
-				if (this._outlines.get(handle) === entry) {
-					const update = this.toOutlineUpdate(entry, controller);
-					if (update) {
-						this._proxy.$onDidChangeCustomEditorOutline(handle, update);
-					}
-				}
-			}));
-			return this.toOutlineData(entry, controller);
+			// The symbols go through the same channel as their changes, so they arrive in order
+			const update = () => this.updateCustomEditorOutline(handle, entry, controller);
+			entry.disposables.add(controller.onDidChange(update));
+			update();
+			return true;
 		} catch (error) {
-			if (this._outlines.get(handle) === entry) {
-				this.$disposeCustomEditorOutline(handle);
-			}
-			if (!isCancellationError(error)) {
-				onUnexpectedError(error);
-			}
-			return undefined;
+			onUnexpectedError(error);
+			return false;
 		}
 	}
 
 	/**
-	 * Returns the symbols of `controller` with a new version.
+	 * Sends the symbols of `controller` with a new version when they changed, or else its active symbol
+	 * when it changed. The ids of the symbols are their positions in document order.
 	 */
-	private toOutlineData(entry: CustomEditorOutlineEntry, controller: vscode.CustomEditorOutline): ICustomEditorOutlineData {
-		return this.toNewOutlineVersion(entry, this.convertOutline(entry, controller));
-	}
-
-	/**
-	 * Returns what the main thread doesn't know yet about `controller`: its symbols with a new version
-	 * when they changed, or else its active symbol, if it changed.
-	 */
-	private toOutlineUpdate(entry: CustomEditorOutlineEntry, controller: vscode.CustomEditorOutline): ICustomEditorOutlineUpdate | undefined {
-		const outline = this.convertOutline(entry, controller);
-		if (outline.signature !== entry.signature) {
-			return this.toNewOutlineVersion(entry, outline);
-		}
-		if (outline.activeSymbol !== entry.activeSymbol) {
-			entry.activeSymbol = outline.activeSymbol;
-			return { version: entry.version, symbols: undefined, activeSymbol: outline.activeSymbol };
-		}
-		return undefined;
-	}
-
-	private toNewOutlineVersion(entry: CustomEditorOutlineEntry, { symbols, activeSymbol, signature }: ConvertedCustomEditorOutline): ICustomEditorOutlineData {
-		entry.version++;
-		entry.signature = signature;
-		entry.activeSymbol = activeSymbol;
-		return { version: entry.version, symbols, activeSymbol };
-	}
-
-	/**
-	 * Gives the symbols of `controller` ids, in document order. Equal symbols keep their ids, which then
-	 * find the current objects of the symbols.
-	 */
-	private convertOutline(entry: CustomEditorOutlineEntry, controller: vscode.CustomEditorOutline): ConvertedCustomEditorOutline {
-		const symbols = new Map<number, vscode.CustomEditorOutlineSymbol>();
-		const ids = new Map<vscode.CustomEditorOutlineSymbol, number>();
-		const convert = (symbol: vscode.CustomEditorOutlineSymbol): ICustomEditorOutlineSymbol[] => {
-			// A symbol that appears twice, e.g. as its own descendant, is only shown once
-			if (ids.has(symbol)) {
-				return [];
-			}
-			const id = symbols.size;
-			symbols.set(id, symbol);
-			ids.set(symbol, id);
-			return [{
-				id,
-				name: symbol.name,
-				detail: symbol.detail,
-				kind: typeConverters.SymbolKind.from(symbol.kind),
-				children: symbol.children?.flatMap(convert),
-			}];
-		};
-		const data = controller.symbols.flatMap(convert);
+	private updateCustomEditorOutline(handle: extHostProtocol.WebviewHandle, entry: CustomEditorOutlineEntry, controller: vscode.CustomEditorOutline): void {
+		const symbols: vscode.CustomEditorOutlineSymbol[] = [];
+		const convert = (symbol: vscode.CustomEditorOutlineSymbol): ICustomEditorOutlineSymbol => ({
+			id: symbols.push(symbol) - 1,
+			name: symbol.name,
+			detail: symbol.detail,
+			kind: typeConverters.SymbolKind.from(symbol.kind),
+			children: symbol.children?.map(convert),
+		});
+		const data = controller.symbols.map(convert);
+		const signature = JSON.stringify(data);
+		const active = controller.activeSymbol ? symbols.indexOf(controller.activeSymbol) : -1;
+		const activeSymbol = active === -1 ? undefined : active;
+		// Equal symbols keep their ids, which then find their current objects
 		entry.symbols = symbols;
-		const active = controller.activeSymbol;
-		return { symbols: data, activeSymbol: active ? ids.get(active) : undefined, signature: JSON.stringify(data) };
+		const changed = signature !== entry.signature;
+		if (!changed && activeSymbol === entry.activeSymbol) {
+			return;
+		}
+		if (changed) {
+			entry.version++;
+			entry.signature = signature;
+		}
+		entry.activeSymbol = activeSymbol;
+		this._proxy.$onDidChangeCustomEditorOutline(handle, { version: entry.version, symbols: changed ? data : undefined, activeSymbol });
 	}
 
 	$disposeCustomEditorOutline(handle: extHostProtocol.WebviewHandle): void {
-		const entry = this._outlines.get(handle);
-		if (entry) {
-			this._outlines.delete(handle);
-			entry.symbols.clear();
-			entry.disposables.dispose();
-		}
+		this._outlines.get(handle)?.disposables.dispose();
+		this._outlines.delete(handle);
 	}
 
 	async $revealCustomEditorOutlineSymbol(handle: extHostProtocol.WebviewHandle, version: number, symbolId: number, preserveFocus: boolean, token: CancellationToken): Promise<void> {
 		const entry = this._outlines.get(handle);
-		// The ids of an older version can belong to other symbols
-		const symbol = entry?.version === version ? entry.symbols.get(symbolId) : undefined;
-		if (entry?.controller && symbol && !token.isCancellationRequested) {
-			// The request ends when it is cancelled, also if the extension doesn't stop
-			await raceCancellation(Promise.resolve(entry.controller.revealSymbol(symbol, { preserveFocus }, token)), token);
+		// The ids of other versions can belong to other symbols
+		const symbol = entry?.version === version ? entry.symbols[symbolId] : undefined;
+		if (entry?.controller && symbol) {
+			await entry.controller.revealSymbol(symbol, { preserveFocus }, token);
 		}
 	}
 
