@@ -114,8 +114,6 @@ registerAction2(class extends Action2 {
 
 		// Connect
 		try {
-			// Adding the address again connects a host the user disconnected.
-			setRemoteAgentHostDisconnected(storageService, parsed.parsed.address, false);
 			await addWebSocketRemoteAgentHostEntry(configurationService, {
 				name: name.trim(),
 				connectionToken: parsed.parsed.connectionToken,
@@ -124,6 +122,9 @@ registerAction2(class extends Action2 {
 					address: parsed.parsed.address,
 				},
 			});
+			// Adding the address again connects a host the user disconnected. Cleared only after the entry
+			// is saved, so the connection this starts uses the new entry, such as its connection token.
+			setRemoteAgentHostDisconnected(storageService, parsed.parsed.address, false);
 			await remoteAgentHostService.waitForConnection(parsed.parsed.address);
 		} catch {
 			notificationService.error(localize('addRemoteFailed', "Failed to connect to remote agent host {0}.", parsed.parsed.address));

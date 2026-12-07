@@ -365,9 +365,11 @@ suite('Remote Agent Host actions', () => {
 		const events: string[] = [];
 		const storage = store.add(new InMemoryStorageService());
 		setRemoteAgentHostDisconnected(storage, 'desktop:8089', true);
+		const marked = () => JSON.stringify([...readDisconnectedRemoteAgentHostAddresses(storage)]);
 		const configuration = new class extends TestConfigurationService {
 			override async updateValue(key: string, value: unknown): Promise<void> {
-				events.push(`updated ${key} with ${JSON.stringify(value)}`);
+				// Saved while still marked, so no connection starts with the previous token.
+				events.push(`updated ${key} with ${JSON.stringify(value)} while marked ${marked()}`);
 				await this.setUserConfiguration(key, value);
 			}
 		}({ [RemoteAgentHostsSettingId]: [{ name: 'Kith', address: 'desktop:8089', connectionToken: 'old-token' }] });
@@ -378,13 +380,13 @@ suite('Remote Agent Host actions', () => {
 		instantiation.stub(IQuickInputService, { input: async () => inputs.shift() });
 		instantiation.stub(IRemoteAgentHostService, {
 			waitForConnection: async address => {
-				events.push(`waited for ${address} while marked ${JSON.stringify([...readDisconnectedRemoteAgentHostAddresses(storage)])}`);
+				events.push(`waited for ${address} while marked ${marked()}`);
 				return { address, name: 'Kith', status: RemoteAgentHostConnectionStatus.connected };
 			},
 		});
 		await instantiation.invokeFunction(accessor => CommandsRegistry.getCommand(RemoteAgentHostCommandIds.addRemoteAgentHost)!.handler(accessor));
 		assert.deepStrictEqual(events, [
-			`updated ${RemoteAgentHostsSettingId} with [{"address":"desktop:8089","name":"Kith","connectionToken":"new-token"}]`,
+			`updated ${RemoteAgentHostsSettingId} with [{"address":"desktop:8089","name":"Kith","connectionToken":"new-token"}] while marked ["desktop:8089"]`,
 			'waited for desktop:8089 while marked []',
 		]);
 	});
