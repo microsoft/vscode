@@ -5,13 +5,14 @@
 
 import assert from 'assert';
 import * as cp from 'child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { timeout } from '../../../../../base/common/async.js';
 import { join } from '../../../../../base/common/path.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { getWorkingDirectoryScopeId } from '../../../common/agentHostWorkingDirectories.js';
 import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildSessionChangesetUri, buildUncommittedChangesetUri, ChangesetKind } from '../../../common/changesetUri.js';
+import { ChangesetOperationTargetKind } from '../../../common/state/protocol/channels-changeset/commands.js';
 import { ListSessionsResult, SubscribeResult } from '../../../common/state/protocol/commands.js';
 import type { ChangesetContentChangedAction, SessionAddedParams, SessionSummaryChangedParams } from '../../../common/state/sessionActions.js';
 import { PROTOCOL_VERSION } from '../../../common/state/protocol/version/registry.js';
@@ -337,17 +338,35 @@ const hasGit = (() => {
 		return root;
 	}
 
-	/** The changeset once it is computed and its Commit is (or is still not) offered, or as it is after a while. */
-	async function readChangeset(channel: string, expectCommit: boolean): Promise<{ readonly commit: boolean; readonly files: readonly (string | undefined)[] }> {
-		const hasCommit = (state: ChangesetState) => state.operations?.some(operation => operation.id === 'commit') ?? false;
+	interface IChangesetSnapshot {
+		readonly operations: readonly string[];
+		readonly files: readonly (string | undefined)[];
+	}
+
+	/** The changeset once it is computed and is as `expected`, or as it is after a while. */
+	async function readChangeset(channel: string, expected: IChangesetSnapshot): Promise<IChangesetSnapshot & { readonly uris: readonly string[] }> {
 		const isPending = (state: ChangesetState) => state.status === ChangesetStatus.Computing || state.status === ChangesetStatus.Recomputing;
-		const read = async () => (await client.call<SubscribeResult>('subscribe', { channel })).snapshot!.state as ChangesetState;
-		let state = await read();
-		for (let attempt = 0; (isPending(state) || hasCommit(state) !== expectCommit) && attempt < 50; attempt++) {
+		const read = async () => {
+			const state = (await client.call<SubscribeResult>('subscribe', { channel })).snapshot!.state as ChangesetState;
+			const uris = state.files.map(file => file.edit.after?.uri ?? file.edit.before?.uri ?? '').sort();
+			return { state, uris, snapshot: { operations: (state.operations ?? []).map(operation => operation.id).sort(), files: uris.map(uri => uri.split('/').pop()) } };
+		};
+		let result = await read();
+		for (let attempt = 0; (isPending(result.state) || JSON.stringify(result.snapshot) !== JSON.stringify(expected)) && attempt < 100; attempt++) {
 			await timeout(100);
-			state = await read();
+			result = await read();
 		}
-		return { commit: hasCommit(state), files: state.files.map(file => (file.edit.after?.uri ?? file.edit.before?.uri)?.split('/').pop()) };
+		return { ...result.snapshot, uris: result.uris };
+	}
+
+	const snapshotOf = ({ operations, files }: IChangesetSnapshot): IChangesetSnapshot => ({ operations, files });
+	const uncommittedOf = (session: string, root: string) => buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(session, getWorkingDirectoryScopeId([URI.file(root).toString()])));
+	const withCommit = (...files: string[]): IChangesetSnapshot => ({ operations: ['commit', 'discard-changes'], files });
+	const withoutCommit = (...files: string[]): IChangesetSnapshot => ({ operations: files.length ? ['discard-changes'] : [], files });
+
+	async function runTerminalEdit(session: string, turnId: string, file: string): Promise<void> {
+		dispatchTurnStarted(client, session, turnId, `terminal-edit:${file}`, 1);
+		await client.waitForNotification(n => isActionNotification(n, 'chat/turnComplete') && (getActionEnvelope(n).action as { readonly turnId?: string }).turnId === turnId, getAgentHostE2ETestTimeout(10_000, 30_000));
 	}
 
 	test('a session on a folder with repositories inside it lists their Uncommitted changes, and each repository offers Commit on its own', async function () {
@@ -360,8 +379,7 @@ const hasGit = (() => {
 		const chat = defaultChatChannel(session);
 		await client.call('subscribe', { channel: chat });
 		for (const [turnId, root] of [['turn-frontend', frontend], ['turn-backend', backend]] as const) {
-			dispatchTurnStarted(client, session, turnId, `terminal-edit:${join(root, 'README.md')}`, 1);
-			await client.waitForNotification(n => isActionNotification(n, 'chat/turnComplete') && (getActionEnvelope(n).action as { readonly turnId?: string }).turnId === turnId, getAgentHostE2ETestTimeout(10_000, 30_000));
+			await runTerminalEdit(session, turnId, join(root, 'README.md'));
 		}
 		// The repositories inside the folder are found in the background
 		const catalogue = async () => ((await client.call<SubscribeResult>('subscribe', { channel: chat })).snapshot!.state as ChatState).changesets?.map(changeset => changeset.changeKind) ?? [];
@@ -371,17 +389,55 @@ const hasGit = (() => {
 			kinds = await catalogue();
 		}
 
-		const uncommittedOf = (root: string) => buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(session, getWorkingDirectoryScopeId([URI.file(root).toString()])));
 		assert.deepStrictEqual({
 			listsUncommitted: kinds.includes(ChangesetKind.Uncommitted),
-			frontend: await readChangeset(uncommittedOf(frontend), true),
-			backend: await readChangeset(uncommittedOf(backend), true),
-			all: await readChangeset(buildUncommittedChangesetUri(chat), false),
+			frontend: snapshotOf(await readChangeset(uncommittedOf(session, frontend), withCommit('README.md'))),
+			backend: snapshotOf(await readChangeset(uncommittedOf(session, backend), withCommit('README.md'))),
+			// The chat's has no Git state of its own, so offers no operation on the changes of every repository
+			all: snapshotOf(await readChangeset(buildUncommittedChangesetUri(chat), { operations: [], files: ['README.md', 'README.md'] })),
 		}, {
 			listsUncommitted: true,
-			frontend: { commit: true, files: ['README.md'] },
-			backend: { commit: true, files: ['README.md'] },
-			all: { commit: false, files: ['README.md', 'README.md'] },
+			frontend: withCommit('README.md'),
+			backend: withCommit('README.md'),
+			all: { operations: [], files: ['README.md', 'README.md'] },
+		});
+	});
+	test('a session of several folders gives the repository of a folder other than the first its own Uncommitted changes, with Commit and Discard, as Git changes them', async function () {
+		this.timeout(getAgentHostE2ETestTimeout(60_000, 180_000));
+		const [frontend, backend] = [createRepository('frontend'), createRepository('backend')];
+		await client.call('initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'test-folder-repository-uncommitted' });
+		const session = nextSessionUri();
+		await client.call('createSession', { channel: session, provider: 'mock', workingDirectories: [frontend, backend].map(root => URI.file(root).toString()), config: { isolation: 'folder' } });
+		await client.call('subscribe', { channel: session });
+		await client.call('subscribe', { channel: defaultChatChannel(session) });
+		await runTerminalEdit(session, 'turn-frontend', join(frontend, 'README.md'));
+		await runTerminalEdit(session, 'turn-backend', join(backend, 'README.md'));
+		const [ofFrontend, ofBackend] = [uncommittedOf(session, frontend), uncommittedOf(session, backend)];
+		const steps: Record<string, { readonly frontend: IChangesetSnapshot; readonly backend: IChangesetSnapshot }> = {};
+		const record = async (step: string, frontendExpected: IChangesetSnapshot, backendExpected: IChangesetSnapshot) => {
+			steps[step] = { frontend: snapshotOf(await readChangeset(ofFrontend, frontendExpected)), backend: snapshotOf(await readChangeset(ofBackend, backendExpected)) };
+		};
+
+		await record('edited', withCommit('README.md'), withCommit('README.md'));
+		// A change made outside a turn
+		writeFileSync(join(backend, 'notes.md'), 'notes\n');
+		await record('editedOutsideTurn', withCommit('README.md'), withCommit('README.md', 'notes.md'));
+		// Discard one file of the second folder's repository
+		const notes = (await readChangeset(ofBackend, withCommit('README.md', 'notes.md'))).uris.find(uri => uri.endsWith('/notes.md'))!;
+		await client.call('invokeChangesetOperation', { channel: ofBackend, operationId: 'discard-changes', target: { kind: ChangesetOperationTargetKind.Resource, resource: notes } }, getAgentHostE2ETestTimeout(10_000, 30_000));
+		await record('discarded', withCommit('README.md'), withCommit('README.md'));
+		// A commit made outside the agent host
+		cp.execFileSync('git', ['commit', '-q', '-am', 'backend edit'], { cwd: backend, stdio: 'pipe' });
+		await record('committed', withCommit('README.md'), withoutCommit());
+
+		assert.deepStrictEqual({ steps, notesExists: existsSync(join(backend, 'notes.md')) }, {
+			steps: {
+				edited: { frontend: withCommit('README.md'), backend: withCommit('README.md') },
+				editedOutsideTurn: { frontend: withCommit('README.md'), backend: withCommit('README.md', 'notes.md') },
+				discarded: { frontend: withCommit('README.md'), backend: withCommit('README.md') },
+				committed: { frontend: withCommit('README.md'), backend: withoutCommit() },
+			},
+			notesExists: false,
 		});
 	});
 });

@@ -1858,6 +1858,58 @@ suite('ChangesViewService', () => {
 		});
 	});
 
+	test('shows the Uncommitted Changes of a picked repository with that repository\'s own Commit, and the Last Turn Changes of one repository with the chat\'s operations on its files', () => {
+		const repository = (path: string) => {
+			const uri = URI.file(path);
+			return upcastPartial<ISessionFolder>({ root: uri, workingDirectory: uri, name: path.split('/').pop(), gitRepository: upcastPartial<ISessionGitRepository>({ uri, branchName: 'feature', baseBranchName: 'main', gitHubInfo: constObservable(undefined) }) });
+		};
+		const workspace = upcastPartial<ISessionWorkspace>({ uri: URI.file('/work/api'), folders: [repository('/work/api'), repository('/work/web')] });
+		const changes = constObservable([URI.file('/work/api/a.ts'), URI.file('/work/web/b.ts')].map(modifiedUri => ({ modifiedUri, insertions: 1, deletions: 0 })));
+		const operation = (id: string, scope: SessionChangesetOperationScope): ISessionChangesetOperation => ({ id, label: id, scopes: [scope], status: SessionChangesetOperationStatus.Idle });
+		const changesetOf = (id: string, operations: readonly ISessionChangesetOperation[]) => upcastPartial<ISessionChangeset>({ ...createChangeset(operations, { changes }), id, label: id, isDefault: constObservable(id === UNCOMMITTED_CHANGES_CHANGESET_ID) });
+		// The chat's changesets cover both repositories: their Commit, which commits the first only, is not offered for one
+		const chatChangesets = [changesetOf(UNCOMMITTED_CHANGES_CHANGESET_ID, [operation('discard', SessionChangesetOperationScope.Resource)]), changesetOf(TURN_CHANGES_CHANGESET_ID, [operation('discard', SessionChangesetOperationScope.Resource), operation('keep', SessionChangesetOperationScope.Changeset)])];
+		// As an agent host gives each repository: its own Branch and Uncommitted changesets only
+		const repositoryChangesets = new Map(['/work/api', '/work/web'].map(path => [path, createChangeset([operation('commit', SessionChangesetOperationScope.Changeset), operation('discard', SessionChangesetOperationScope.Resource)])]));
+		const asked: string[] = [];
+		const session = createSession('uncommitted', { workspace, changesets: chatChangesets });
+		const { service } = createHarness({
+			...session,
+			getRepositoryChangeset: (root, changesetId) => {
+				asked.push(`${root.path} ${changesetId}`);
+				return changesetId === UNCOMMITTED_CHANGES_CHANGESET_ID ? repositoryChangesets.get(root.path) : undefined;
+			},
+		});
+		const snapshot = () => {
+			const operationsChangeset = service.activeSessionOperationsChangesetObs.get();
+			return {
+				repository: service.activeSessionRepositoryObs.get()?.name ?? 'all',
+				changes: service.activeSessionChangesObs.get().map(change => (change as { modifiedUri: URI }).modifiedUri.path),
+				operations: service.activeSessionChangesetOperationsObs.get().map(candidate => candidate.id),
+				operationsOf: [...repositoryChangesets].find(([, changeset]) => changeset === operationsChangeset)?.[0] ?? 'chat',
+			};
+		};
+
+		const steps: Record<string, ReturnType<typeof snapshot>> = { uncommitted: snapshot() };
+		service.setRepository(URI.file('/work/web'));
+		steps.uncommittedWeb = snapshot();
+		service.setChangesetId(TURN_CHANGES_CHANGESET_ID);
+		steps.turn = snapshot();
+		service.setRepository(URI.file('/work/web'));
+		steps.turnWeb = snapshot();
+
+		assert.deepStrictEqual({ steps, asked: [...new Set(asked)] }, {
+			steps: {
+				// The repository of the default folder, as Uncommitted is shown one repository at a time
+				uncommitted: { repository: 'api', changes: ['/work/api/a.ts'], operations: ['commit', 'discard'], operationsOf: '/work/api' },
+				uncommittedWeb: { repository: 'web', changes: ['/work/web/b.ts'], operations: ['commit', 'discard'], operationsOf: '/work/web' },
+				turn: { repository: 'all', changes: ['/work/api/a.ts', '/work/web/b.ts'], operations: ['discard', 'keep'], operationsOf: 'chat' },
+				turnWeb: { repository: 'web', changes: ['/work/web/b.ts'], operations: ['discard'], operationsOf: 'chat' },
+			},
+			asked: ['/work/api uncommitted', '/work/web uncommitted', '/work/web turn'],
+		});
+	});
+
 	test('labels the changes of the default repository and of a picked repository with their own base branches', () => {
 		const repository = (path: string, baseBranchRef: string) => {
 			const uri = URI.file(path);
