@@ -13,6 +13,7 @@ import { SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Event as CommonEvent } from '../../../../base/common/event.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
@@ -583,19 +584,22 @@ suite('ActionListWidget', () => {
 			return { reused: icon === originalIcon, inlineColor: icon.style.color, color: mainWindow.getComputedStyle(icon).color };
 		};
 		const states = [iconState()];
-		const icons = [
-			Codicon.shield,
-			{ ...Codicon.warning, color: { id: 'problemsWarningIcon.foreground' } },
-			Codicon.shield,
+		const warning = { ...Codicon.warning, color: { id: 'problemsWarningIcon.foreground' } };
+		const icons: { icon: ThemeIcon; iconColor?: string }[] = [
+			{ icon: Codicon.shield },
+			{ icon: warning },
+			{ icon: warning, iconColor: '#00ff00' },
+			{ icon: Codicon.shield },
 		];
-		for (const icon of icons) {
-			widget.updateItems([{ ...action(icon.id), group: { title: '', icon } }]);
+		for (const { icon, iconColor } of icons) {
+			widget.updateItems([{ ...action(icon.id), group: { title: '', icon }, iconColor }]);
 			states.push(iconState());
 		}
 		assert.deepStrictEqual(states, [
 			{ reused: true, inlineColor: 'var(--vscode-editorLightBulb-foreground)', color: 'rgb(255, 204, 0)' },
 			{ reused: true, inlineColor: '', color: 'rgb(18, 52, 86)' },
 			{ reused: true, inlineColor: 'var(--vscode-problemsWarningIcon-foreground)', color: 'rgb(255, 170, 0)' },
+			{ reused: true, inlineColor: 'rgb(0, 255, 0)', color: 'rgb(0, 255, 0)' },
 			{ reused: true, inlineColor: '', color: 'rgb(18, 52, 86)' },
 		]);
 	});
