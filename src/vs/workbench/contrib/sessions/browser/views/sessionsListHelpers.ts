@@ -20,7 +20,7 @@ import { compareSessionEnvironments, getSessionEnvironments } from './sessionsLi
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { InboxNotificationPriority } from '../../common/sessionAttentionService.js';
 import { InboxPriorityOrder } from '../../common/sessionConfig.js';
-import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionWorkspaceFileName, IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
 
 export const NEW_SESSION_SECTION_ID = 'newSession';
@@ -640,9 +640,7 @@ function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number
  * workspace's label, which a provider can keep as its default folder's.
  */
 export function sessionWorkspaceLabel(session: ISession, workspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
-	const workspace = session.workspace.get();
-	const file = workspace?.workspaceConfig?.uri;
-	return (file && workspaces?.getWorkspace(file)?.name) || sessionWorkspaceGroupLabel(workspace);
+	return sessionWorkspaceGroupLabel(session.workspace.get(), workspaces);
 }
 
 /**
@@ -656,8 +654,8 @@ export function getListedSessionWorkspaceLabel(workspace: IRecentSessionWorkspac
 /**
  * The workspace group label of a session's workspace (see {@link sessionWorkspaceLabel}).
  */
-export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefined): string {
-	return workspace?.workspaceConfig?.name || workspace?.label || localize('unknown', "Unknown");
+export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefined, workspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
+	return getSessionWorkspaceFileName(workspace, workspaces) || workspace?.label || localize('unknown', "Unknown");
 }
 
 /** A workspace that lists under its label even without sessions, as the user's own workspaces do. */
