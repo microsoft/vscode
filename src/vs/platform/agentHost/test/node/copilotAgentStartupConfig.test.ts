@@ -28,6 +28,24 @@ suite('CopilotAgentStartupConfig', () => {
 		});
 	});
 
+	test('restarts for model routers while client decisions already turn on the decisions flag', () => {
+		const config = (modelRouter: boolean, clientDecisions: boolean) => new CopilotAgentStartupConfig(
+			true, false, false, 30_000, 'info', undefined, undefined, true, true, {}, true,
+			false, '', false, false, undefined, false, undefined, false, modelRouter, clientDecisions,
+		);
+		const decisionsOnly = config(false, true);
+		const withRouters = config(true, true);
+		assert.deepStrictEqual({
+			flags: [config(false, false), decisionsOnly, config(true, false), withRouters].map(current => current.decisionsApi),
+			equal: withRouters.equals(decisionsOnly),
+			description: withRouters.describeChangesFrom(decisionsOnly),
+		}, {
+			flags: [false, true, true, true],
+			equal: false,
+			description: 'modelRouter=true',
+		});
+	});
+
 	test('compares policy helper additions, changes and removal without disclosing values', () => {
 		const config = (policyHelper?: string) => new CopilotAgentStartupConfig(
 			true, false, false, 30_000, 'info', undefined, undefined, true, true, {}, true,

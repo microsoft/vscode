@@ -103,10 +103,10 @@ export interface IDevContainerAgentHostUserStateReport {
 	readonly stage: 'mount' | 'up' | 'link' | 'userCommands';
 	/**
 	 * `mount`: added, existingContainer, skipped, failed. `link`: linked, noMount, homeNotFound, missingCapabilities, readOnlyRootfs,
-	 * homeInaccessible, stateNotRootOwned, untrustedState, failed. `up`, `userCommands`: succeeded, failed.
+	 * readOnlyVolume, homeInaccessible, stateNotRootOwned, untrustedState, failed. `up`, `userCommands`: succeeded, failed.
 	 */
 	readonly outcome: string;
-	/** Fixed identifier of what failed or why the stage was skipped. */
+	/** Fixed identifier of what failed or why the stage was skipped. `mount` with outcome added: `composeContainer` when looking up an existing Compose container failed. */
 	readonly reason?: string;
 	/** Cause of a failed `up` or `userCommands` that its failed command doesn't identify, see `getDevContainerUpErrorCause`. */
 	readonly errorCause?: string;
@@ -140,7 +140,7 @@ export interface IDevContainerAgentHostUserStateReport {
 	readonly usernsMode?: boolean;
 	readonly readonlyRootfs?: boolean;
 	readonly runtime?: string;
-	/** Sanitized error message of a failed stage, see `sanitizeDevContainerStateErrorMessage`. */
+	/** Sanitized error message of a failed stage or of the failed operation that `reason` names, see `sanitizeDevContainerStateErrorMessage`. */
 	readonly errorMessage?: string;
 }
 
@@ -152,7 +152,10 @@ export type DevContainerConnectStage = 'readConfig' | 'prepare' | 'mount' | 'up'
 
 const devContainerConnectFailureCauses = [
 	// Recognized in the Dev Container CLI's error result or the container engine's output, see `getDevContainerUpErrorCause`.
-	'duplicateMount', 'volume', 'mount', 'daemon', 'config', 'lifecycle', 'feature',
+	// `daemon` is also a WSLc that a check after an otherwise unknown failure finds not working, see `engineErrorCode`.
+	// `noResult` is a Dev Container CLI that exited without an error result.
+	'duplicateMount', 'volume', 'mount', 'daemon', 'config', 'lifecycle', 'feature', 'disk', 'memory', 'credentials', 'network',
+	'registry', 'platform', 'gpu', 'port', 'nameConflict', 'runtime', 'noContainer', 'build', 'compose', 'noResult',
 	// The container was stopped or deleted, or a connection that must not start it found it not running.
 	'stopped', 'removed', 'notRunning',
 	// Docker or WSLc could not be found, a process could not be spawned, or another system call failed.
@@ -178,12 +181,47 @@ export function isDevContainerConnectFailureCause(value: unknown): value is DevC
 	return devContainerConnectFailureCauses.includes(value as DevContainerConnectFailureCause);
 }
 
+/** Recognized in the Dev Container CLI's error result, see `getDevContainerUpConfigErrorCause`. */
+const devContainerConnectConfigFailureCauses = [
+	'configNotFound', 'configInvalid', 'noConfig', 'composeNoWorkspace', 'dockerfileNotFound', 'serviceNotFound', 'composeConfig',
+	'noImage', 'buildKit', 'secrets', 'envVarName',
+] as const;
+
+/** Which configuration error a connection attempt with the cause `config` failed with, a fixed identifier, for telemetry. */
+export type DevContainerConnectConfigFailureCause = typeof devContainerConnectConfigFailureCauses[number];
+
+export function isDevContainerConnectConfigFailureCause(value: unknown): value is DevContainerConnectConfigFailureCause {
+	return devContainerConnectConfigFailureCauses.includes(value as DevContainerConnectConfigFailureCause);
+}
+
+/**
+ * A container engine's error code, a fixed identifier: a symbol of a Windows or WSL error namespace, such as WSLc's
+ * `WSLC_E_SESSION_NOT_FOUND`, `E_UNEXPECTED`, `ERROR_TIMEOUT` or `WSAECONNREFUSED`, or an HRESULT such as `0x80070005`,
+ * optionally after the contexts it occurred in, such as `Wsl/Service/CreateInstance/`. Other identifiers, which may be
+ * names or paths, are not codes.
+ */
+export const devContainerEngineErrorCodePattern = String.raw`(?:(?:[A-Z][A-Za-z]*|\?\(\d+\))/){0,10}(?:(?:WSLC?|HCS|HCN|HTTP|WININET|TRUST|VM|REGDB|FVE|CO|CERT)_E_[A-Z0-9_]+|(?:E|ERROR|STATUS|RPC_[A-Z])_[A-Z0-9_]+|WSAE[A-Z]+|0x[0-9a-fA-F]{1,8})`;
+const devContainerEngineErrorCodeRegExp = new RegExp(`^${devContainerEngineErrorCodePattern}$`);
+
+/** Whether a value is an {@link IDevContainerAgentHostConnectFailure.engineErrorCode}, which hosts may send. */
+export function isDevContainerEngineErrorCode(value: string): boolean {
+	return value === 'unknown' || value === 'timeout' || value.length <= 200 && devContainerEngineErrorCodeRegExp.test(value);
+}
+
 /** A connection attempt failed, for telemetry. Not reported for cancelled attempts. */
 export interface IDevContainerAgentHostConnectFailure {
 	readonly connectionId: string;
 	readonly stage: DevContainerConnectStage;
 	/** Optional for older hosts. */
 	readonly cause?: DevContainerConnectFailureCause;
+	/** Which configuration error it was if the cause is `config`; optional for older hosts. */
+	readonly configCause?: DevContainerConnectConfigFailureCause;
+	/**
+	 * The error code of a WSLc that a check after a failure with an otherwise unknown cause found not working, which
+	 * makes the cause `daemon`: see {@link devContainerEngineErrorCodePattern}, `unknown` if WSLc printed none, or
+	 * `timeout` if it did not answer.
+	 */
+	readonly engineErrorCode?: string;
 }
 
 export const IDevContainerAgentHostMainService = createDecorator<IDevContainerAgentHostMainService>('devContainerAgentHostMainService');

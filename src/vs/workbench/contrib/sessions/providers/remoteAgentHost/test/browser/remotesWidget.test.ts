@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { assignHostSandboxProfile } from '../../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import { assignHostSandboxProfile, shouldPushSandboxProfileToHost } from '../../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { useFakeTimers } from 'sinon';
 import * as dom from '../../../../../../../base/browser/dom.js';
 import '../../../../../../../base/browser/ui/codicons/codiconStyles.js';
@@ -35,7 +35,7 @@ import { INotification, INotificationActions, INotificationService, NoOpNotifica
 import { IProgress } from '../../../../../../../platform/progress/common/progress.js';
 import { IOpenerService } from '../../../../../../../platform/opener/common/opener.js';
 import { IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { AgentHostSandboxConfigKey } from '../../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, type ISandboxProfileAssignment } from '../../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { TestSandboxProfilesHost } from '../../../../../../../platform/agentHost/test/common/sandboxProfilesTestUtils.js';
 import { SeparatorSelectOption } from '../../../../../../../base/browser/ui/selectBox/selectBox.js';
 import { ISandboxProfile, readSandboxProfiles, writeSandboxProfiles } from '../../../../../../../platform/sandbox/common/sandboxProfiles.js';
@@ -2117,7 +2117,9 @@ suite('RemotesWidget', () => {
 		const listed = state('tunnel:laptop');
 		picker('tunnel:laptop').selectedIndex = 1;
 		picker('tunnel:laptop').dispatchEvent(new Event('change'));
-		const assigned = laptop.values[AgentHostSandboxConfigKey.SandboxProfile];
+		const assignedProfile = laptop.values[AgentHostSandboxConfigKey.SandboxProfile] as ISandboxProfileAssignment;
+		// Assigning stamps both copies with the same new timestamp, so another device's older edit doesn't overwrite it.
+		const assigned = { ...assignedProfile, updatedAt: assignedProfile.updatedAt === readSandboxProfiles(storageService)[0].updatedAt && typeof assignedProfile.updatedAt === 'number' };
 		picker('tunnel:laptop').selectedIndex = 0;
 		picker('tunnel:laptop').dispatchEvent(new Event('change'));
 		const disconnected = state('ssh:build');
@@ -2126,7 +2128,7 @@ suite('RemotesWidget', () => {
 			listed, assigned, cleared: laptop.values[AgentHostSandboxConfigKey.SandboxProfile], disconnected, unsupported: state('ssh:build'), connections: model.connectionChanges,
 		}, {
 			listed: { disabled: false, dimmed: false, title: '', options: ['Default', 'Strict'], selected: 'Default' },
-			assigned: { id: 'strict', name: 'Strict', sandbox: { allowNetwork: false } },
+			assigned: { id: 'strict', name: 'Strict', sandbox: { allowNetwork: false }, updatedAt: true },
 			cleared: {},
 			disconnected: { disabled: true, dimmed: true, title: '', options: ['Default'], selected: 'Default' },
 			unsupported: { disabled: true, dimmed: true, title: '', options: ['Default'], selected: 'Default' },
@@ -2189,6 +2191,77 @@ suite('RemotesWidget', () => {
 			savedByB: { state: { options: ['Default', 'Open', 'Strict'], selected: 'Strict' }, library: [['open', 'Open', true], ['strict', 'Strict', false]], host: 'strict' },
 			seenByA: { options: ['Default', 'Strict', SeparatorSelectOption.text, 'Open (on host)', 'Save "Open" to My Profiles'], selected: 'Open (on host)' },
 			host: 'open',
+		});
+	});
+
+	test('shows a sync button when host and local sandbox profile differ, pushes on click, and preserves updatedAt on save', () => {
+		const host = store.add(new TestSandboxProfilesHost());
+		const { parent, storageService, addHost } = createWidget();
+		const strict: ISandboxProfile = { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false }, updatedAt: 200 };
+		writeSandboxProfiles(storageService, [strict]);
+		addHost('tunnel:laptop', host);
+		const syncButton = () => parent.querySelector<HTMLElement>('[data-remote-id="tunnel:laptop"] .remotes-sandbox-profile-sync')!;
+		const syncState = () => ({ hidden: syncButton().hidden, label: syncButton().getAttribute('aria-label') });
+
+		// Host has older copy than local -> sync button appears with local-newer guidance.
+		assignHostSandboxProfile(host, { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 100 });
+		const localNewer = syncState();
+
+		// Host has newer copy than local -> sync button appears with host-newer guidance.
+		assignHostSandboxProfile(host, { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 300 });
+		const hostNewer = syncState();
+
+		// Clicking the sync button pushes this machine's profile to the host with a new timestamp, on both copies,
+		// so the other device's older edit (updatedAt 300) is no longer newer and won't be pushed back when it connects.
+		syncButton().click();
+		const syncedHost = host.values[AgentHostSandboxConfigKey.SandboxProfile] as ISandboxProfileAssignment;
+		const syncedLocal = readSandboxProfiles(storageService).find(p => p.id === 'strict');
+		const otherDevice: ISandboxProfile = { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 300 };
+		const afterSync = {
+			sync: syncState(),
+			hostSandbox: syncedHost.sandbox,
+			stampedNewer: syncedHost.updatedAt! > 300,
+			localMatchesHost: syncedLocal?.updatedAt === syncedHost.updatedAt,
+			otherDevicePushesBack: shouldPushSandboxProfileToHost(syncedHost, otherDevice),
+		};
+
+		// Save to My Profiles preserves host updatedAt, and a local name disambiguation with identical settings is not out of sync.
+		assignHostSandboxProfile(host, { id: 'remote-only', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 450 });
+		const select = parent.querySelector<HTMLSelectElement>('[data-remote-id="tunnel:laptop"] select')!;
+		select.selectedIndex = Array.from(select.options, option => option.text).indexOf('Save "Strict" to My Profiles');
+		select.dispatchEvent(new Event('change'));
+		const saved = readSandboxProfiles(storageService).find(p => p.id === 'remote-only');
+
+		assert.deepStrictEqual({ localNewer, hostNewer, afterSync, savedName: saved?.name, savedTimestamp: saved?.updatedAt, afterDisambiguatedSaveHidden: syncButton().hidden }, {
+			localNewer: { hidden: false, label: 'Sync sandbox profile "Strict" to Laptop. This host does not have your latest local changes.' },
+			hostNewer: { hidden: false, label: 'Sync sandbox profile "Strict" to Laptop. This host has a newer version from another device; select to apply this machine\'s version instead.' },
+			afterSync: {
+				sync: { hidden: true, label: '' },
+				hostSandbox: { allowNetwork: false },
+				stampedNewer: true,
+				localMatchesHost: true,
+				otherDevicePushesBack: false,
+			},
+			savedName: 'Strict (2)',
+			savedTimestamp: 450,
+			afterDisambiguatedSaveHidden: true,
+		});
+	});
+
+	test('hides the sync button when neither copy is known to be newer, while the picker still reports the profile as out of sync', () => {
+		const host = store.add(new TestSandboxProfilesHost());
+		const { parent, storageService, addHost } = createWidget();
+		// Profiles saved before timestamps existed: neither copy has `updatedAt`.
+		writeSandboxProfiles(storageService, [{ id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false } }]);
+		addHost('tunnel:laptop', host);
+		assignHostSandboxProfile(host, { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true } });
+		const row = parent.querySelector<HTMLElement>('[data-remote-id="tunnel:laptop"]')!;
+		assert.deepStrictEqual({
+			syncHidden: row.querySelector<HTMLElement>('.remotes-sandbox-profile-sync')!.hidden,
+			pickerLabel: row.querySelector<HTMLSelectElement>('select')!.getAttribute('aria-label'),
+		}, {
+			syncHidden: true,
+			pickerLabel: 'Sandbox profile for Laptop: Strict, out of sync',
 		});
 	});
 
@@ -3068,7 +3141,9 @@ suite('RemotesWidget', () => {
 				saveLabel: id === 'ssh:build' ? 'Save and Reconnect' : 'Save',
 				actionFlow: ['hint', 'buttons', 'feedback'],
 				saveDescribedByHintAndFeedback: true,
-				saveEffects: 'Your choice applies on the next connection. Existing sessions are not moved.',
+				saveEffects: id === 'ssh:build'
+					? 'Saving reconnects this environment so your choice applies right away. Existing sessions are not moved.'
+					: 'Your choice applies the next time you connect. Existing sessions are not moved.',
 				computerRequirements: 'Choose how agents run on this remote computer. Keep it awake and online while they work.',
 				tunnelLimits: id === 'tunnel:laptop' ? 'If this Dev Tunnel is shared by VS Code, keep that remote window open to stay connected.' : null,
 				explanationsAccessible: true,
@@ -4321,6 +4396,13 @@ suite('RemotesWidget', () => {
 			group: ['Open SSH Configuration', '---', 'Open Setup Guide'],
 			changes: [{ id: 'ssh:build', action: 'rename' }],
 		});
+	});
+
+	test('an editor-bound Dev Tunnel does not offer its run behavior', () => {
+		const { parent, model } = createWidget();
+		model.remotes.set(model.remotes.get().map(item => item.id === 'tunnel:laptop' ? { ...item, editorBound: true } : item), undefined);
+		assert.deepStrictEqual(menuLabels(getMenuActions(parent, 'tunnel:laptop')),
+			['Connect', '---', 'Hide from Environment Picker', '---', 'Rename...', 'Troubleshoot Connection...', 'Delete Dev Tunnel...']);
 	});
 
 	test('Shift+F10 on a focused row scrolled out of view reveals the row and anchors its context menu there', () => {

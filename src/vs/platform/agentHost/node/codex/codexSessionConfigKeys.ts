@@ -98,6 +98,26 @@ export function resolveCodexPermissions(
 }
 
 /**
+ * Apply the managed auto-approval restriction to resolved Codex permissions.
+ *
+ * Saved presets are preferences, not grants: while the restriction is in
+ * effect, Full Access and Auto-Review run as Default Permissions, so the user
+ * approves every escalation out of the workspace sandbox. Stricter sandboxed
+ * combinations (`read-only`, `untrusted`) are preserved.
+ */
+export function restrictCodexPermissions(resolved: ICodexResolvedPermissions, policyRestricted: boolean): ICodexResolvedPermissions {
+	if (!policyRestricted) {
+		return resolved;
+	}
+	const fullAccess = resolved.sandboxMode === 'danger-full-access';
+	return {
+		approvalPolicy: fullAccess && resolved.approvalPolicy === 'never' ? 'on-request' : resolved.approvalPolicy,
+		sandboxMode: fullAccess ? 'workspace-write' : resolved.sandboxMode,
+		approvalsReviewer: 'user',
+	};
+}
+
+/**
  * Decide how a restored session's three permission keys (`permissionsPreset`,
  * `approvalPolicy`, `sandboxMode`) should be represented, given its raw
  * persisted config values.

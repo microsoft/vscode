@@ -31,7 +31,8 @@ export async function spawnRipgrepCmd(config: IFileQuery, folderQuery: IFolderQu
 function getRgArgs(config: IFileQuery, folderQuery: IFolderQuery, includePattern?: glob.IExpression, excludePattern?: glob.IExpression, numThreads?: number, excludeExceptions?: readonly string[]) {
 	const args = ['--files', '--hidden', '--case-sensitive', '--no-require-git'];
 
-	if (config.ignoreGlobCase || folderQuery.ignoreGlobCase) {
+	const ignoreGlobCase = config.ignoreGlobCase || folderQuery.ignoreGlobCase;
+	if (ignoreGlobCase) {
 		args.push('--glob-case-insensitive');
 		args.push('--ignore-file-case-insensitive');
 	}
@@ -50,7 +51,7 @@ function getRgArgs(config: IFileQuery, folderQuery: IFolderQuery, includePattern
 	// ripgrep cannot intersect them with the globs of the exceptions
 	const rgGlobs: IRgGlobResult = excludeExceptions ? { globArgs: [], siblingClauses: {} } : foldersToRgExcludeGlobs([folderQuery], excludePattern, undefined, false);
 	if (excludeExceptions) {
-		getExcludeExceptionGlobs(excludeExceptions).forEach(pushGlob);
+		getExcludeExceptionGlobs(excludeExceptions, ignoreGlobCase).forEach(pushGlob);
 	} else {
 		// includePattern can't have siblingClauses
 		foldersToIncludeGlobs([folderQuery], includePattern, false).forEach(globArg => pushGlob(anchorGlob(globArg)));
