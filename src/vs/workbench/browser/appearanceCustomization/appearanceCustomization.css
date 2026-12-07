@@ -88,6 +88,16 @@
 	cursor: default;
 }
 
+/* Frosted menus clear the menu background their content inherits, so the panel paints the menu's glass itself. */
+@supports (backdrop-filter: blur(12px)) and (background-color: color-mix(in srgb, black 92%, transparent)) {
+	@media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+		.monaco-workbench.modern-ui-frosted-glass:not(.hc-black):not(.hc-light) .monaco-menu-content > .appearance-panel {
+			background: var(--modern-ui-glass-menu-background);
+			backdrop-filter: blur(12px);
+		}
+	}
+}
+
 /* Eight 32px choices with 2px gaps and 4px edge padding, plus the border. */
 .appearance-panel.appearance-color-panel {
 	width: 280px;
