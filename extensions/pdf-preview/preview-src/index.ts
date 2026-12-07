@@ -34,13 +34,12 @@ const workerStarted = fetch(`${assets}pdf.worker.min.mjs`).then(response => resp
 
 const eventBus = new EventBus();
 const linkService = new PDFLinkService({ eventBus });
-const findController = new PDFFindController({ eventBus, linkService });
 const style = getComputedStyle(document.documentElement);
 const viewer = new PDFViewer({
 	container,
 	eventBus,
 	linkService,
-	findController,
+	findController: new PDFFindController({ eventBus, linkService }),
 	annotationMode: AnnotationMode.ENABLE,
 	annotationEditorMode: AnnotationEditorType.DISABLE,
 	imageResourcesPath: new URL('images/', import.meta.url).href,
@@ -50,7 +49,7 @@ const viewer = new PDFViewer({
 		: undefined,
 });
 linkService.setViewer(viewer);
-const findWidget = new FindWidget(document.getElementById('findWidget')!, document.getElementById('findStatus')!, findController, eventBus, container, vscode.getState()?.findQuery ?? '', findQuery => vscode.setState({ ...vscode.getState(), findQuery }));
+const findWidget = new FindWidget(eventBus, container, vscode.getState()?.findQuery ?? '', findQuery => vscode.setState({ ...vscode.getState(), findQuery }));
 
 let loadingTask: PDFDocumentLoadingTask | undefined;
 let loads = Promise.resolve();
@@ -76,11 +75,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 	});
 	task.onPassword = (callback: (password: string) => void, reason: number) => {
 		setPassword = callback;
-		// The prompt for the password lets the focus return to the preview, where Find can't search
-		// until the document shows
-		if (id === latestLoad) {
-			findWidget.setState('blocked');
-		}
+		findWidget.setEnabled(false);
 		vscode.postMessage({ type: 'password', incorrect: reason === PasswordResponses.INCORRECT_PASSWORD, load: id });
 	};
 
@@ -104,7 +99,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
-		findWidget.setState('ready');
+		findWidget.setEnabled(true);
 
 		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
 		viewer.setPageLabels(pageLabels);
@@ -157,20 +152,13 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			const id = ++latestLoad;
 			// A document that waits for its password would hold up the next one
 			void loadingTask?.destroy();
-			// An error or a request for the password still covers the preview until the document shows
-			if (!message.textContent) {
-				findWidget.setState('loading');
-			}
 			loads = loads.then(() => load(data.data, id)).catch(() => vscode.postMessage({ type: 'error' }));
 			break;
 		}
 		case 'message':
 			if (data.load === undefined || data.load === latestLoad) {
 				message.textContent = data.text;
-				// The message replaces the document, e.g. an error or a request for the password
-				if (data.text) {
-					findWidget.setState('blocked');
-				}
+				findWidget.setEnabled(false);
 			}
 			break;
 		case 'password':
@@ -218,7 +206,7 @@ window.addEventListener('resize', () => {
 });
 
 // Keyboard navigation scrolls the focused element, so move focus from the webview to the document,
-// unless it moves to the find widget
+// unless it is in the find widget
 window.addEventListener('focus', () => {
 	if (!findWidget.hasFocus) {
 		container.focus();

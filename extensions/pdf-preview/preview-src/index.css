@@ -8,7 +8,7 @@
 	inset: 0;
 	overflow: auto;
 	outline: none;
-	/* Keep the layers of pdf.js, such as links with their z-index, below the find widget */
+	/* Keep the layers of pdf.js below the find widget */
 	isolation: isolate;
 	background-color: var(--vscode-editor-background);
 	/* Outline the pages instead of the wide transparent border of pdf.js, so that they stand out in light themes */
@@ -55,6 +55,8 @@ body:not(.vscode-high-contrast) .textLayer {
 	position: absolute;
 	top: 0;
 	right: 28px;
+	/* Stay in narrow editors, where the input shrinks */
+	max-width: calc(100% - 36px);
 	display: flex;
 	align-items: center;
 	gap: 2px;
@@ -63,78 +65,56 @@ body:not(.vscode-high-contrast) .textLayer {
 	padding: 0 4px 0 6px;
 	color: var(--vscode-editorWidget-foreground);
 	background-color: var(--vscode-editorWidget-background);
-	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	border: var(--vscode-strokeThickness) solid var(--vscode-editorWidget-border, transparent);
 	border-top: none;
-	border-radius: 0 0 4px 4px;
+	border-radius: 0 0 var(--vscode-cornerRadius-small) var(--vscode-cornerRadius-small);
 	box-shadow: 0 0 8px 2px var(--vscode-widget-shadow, transparent);
-	font-family: var(--vscode-font-family);
-	font-size: var(--vscode-font-size);
-	/* Stay in narrow editors, where the input gets narrower */
-	max-width: calc(100% - 36px);
+	transition: transform 200ms linear;
+}
+
+#findWidget[inert] {
 	visibility: hidden;
 	transform: translateY(calc(-100% - 10px));
 	transition: transform 200ms linear, visibility 0s 200ms;
 }
 
-#findWidget.visible {
-	visibility: visible;
-	transform: none;
-	transition: transform 200ms linear;
-}
-
-/* The Reduce Motion setting of VS Code, which follows the OS by default */
-body.vscode-reduce-motion #findWidget,
-body.vscode-reduce-motion #findWidget.visible {
+body.vscode-reduce-motion #findWidget {
 	transition: none;
 }
 
 #findInput {
-	flex: 0 1 200px;
-	/* Keep room for the search text in narrow editors, where the count gets shorter instead */
-	min-width: 60px;
 	width: 200px;
+	min-width: 60px;
 	height: 24px;
 	box-sizing: border-box;
-	padding: 3px 6px;
+	padding: 0 6px;
 	font: inherit;
 	color: var(--vscode-input-foreground);
 	background-color: var(--vscode-input-background);
-	border: 1px solid var(--vscode-input-border, transparent);
-	border-radius: 2px;
+	border: var(--vscode-strokeThickness) solid var(--vscode-input-border, transparent);
+	border-radius: var(--vscode-cornerRadius-xSmall);
 }
 
 #findInput::placeholder {
 	color: var(--vscode-input-placeholderForeground);
 }
 
-#findInput:focus {
+#findInput:focus,
+#findWidget button:focus-visible {
 	outline: 1px solid var(--vscode-focusBorder);
 	outline-offset: -1px;
-}
-
-#findWidget.no-results #findInput {
-	border-color: var(--vscode-inputValidation-errorBorder);
 }
 
 #findCount {
 	flex: none;
 	min-width: 69px;
 	padding: 0 4px 0 6px;
-	font-size: 12px;
+	font-size: var(--vscode-fontSize-label1);
 	white-space: nowrap;
 }
 
-@media (max-width: 400px) {
-	#findWidget {
-		right: 14px;
-	}
-
-	#findCount {
-		flex: 0 1 auto;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
+#findWidget.no-results #findInput {
+	border-color: var(--vscode-inputValidation-errorBorder);
 }
 
 #findWidget.no-results #findCount {
@@ -142,16 +122,15 @@ body.vscode-reduce-motion #findWidget.visible {
 }
 
 #findWidget button {
-	display: flex;
-	align-items: center;
-	justify-content: center;
+	display: grid;
+	place-items: center;
 	width: 22px;
 	height: 22px;
 	padding: 0;
-	color: var(--vscode-icon-foreground, inherit);
+	color: var(--vscode-icon-foreground);
 	background: none;
-	border: 1px solid transparent;
-	border-radius: 4px;
+	border: var(--vscode-strokeThickness) solid transparent;
+	border-radius: var(--vscode-cornerRadius-small);
 	cursor: pointer;
 }
 
@@ -160,12 +139,7 @@ body.vscode-reduce-motion #findWidget.visible {
 	border-color: var(--vscode-contrastActiveBorder, transparent);
 }
 
-#findWidget button:focus-visible {
-	outline: 1px solid var(--vscode-focusBorder);
-	outline-offset: -1px;
-}
-
-#findWidget button svg {
+#findWidget svg {
 	width: 16px;
 	height: 16px;
 	fill: none;
@@ -175,12 +149,11 @@ body.vscode-reduce-motion #findWidget.visible {
 	stroke-linejoin: round;
 }
 
-/* Tells screen readers the number of matches, also after Find Next while the find widget is closed */
+/* Announces the number of matches, also while Find is closed */
 #findStatus {
 	position: absolute;
 	width: 1px;
 	height: 1px;
 	overflow: hidden;
 	clip-path: inset(50%);
-	white-space: nowrap;
 }

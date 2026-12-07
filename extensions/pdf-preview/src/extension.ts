@@ -61,9 +61,9 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.selectZoom': preview => this._selectZoom(preview),
 			'pdfPreview.goToPage': preview => this._goToPage(preview),
 			'pdfPreview.goToSection': preview => this._goToSection(preview),
-			'pdfPreview.find': preview => preview.find(),
-			'pdfPreview.findNext': preview => preview.findAgain(false),
-			'pdfPreview.findPrevious': preview => preview.findAgain(true),
+			'pdfPreview.find': preview => preview.find({ type: 'find' }),
+			'pdfPreview.findNext': preview => preview.find({ type: 'findAgain', previous: false }),
+			'pdfPreview.findPrevious': preview => preview.find({ type: 'findAgain', previous: true }),
 		};
 		subscriptions.push(
 			this._pageEntry,
@@ -178,20 +178,12 @@ class PdfPreview {
 	}
 
 	/**
-	 * Shows the find widget of the preview and moves the focus to it.
+	 * Sends a find message once the webview has the focus, e.g. when Find runs from the Command Palette.
 	 */
-	public async find(): Promise<void> {
-		await this._focus();
-		this.post({ type: 'find' });
-	}
-
-	/**
-	 * Moves to the next or the previous match of the last search, or shows the find widget and
-	 * moves the focus to it when there was no search.
-	 */
-	public async findAgain(previous: boolean): Promise<void> {
-		await this._focus();
-		this.post({ type: 'findAgain', previous });
+	public async find(message: ExtensionMessage): Promise<void> {
+		// Revealing the panel would open it again, e.g. in a modal editor, so focus the group that shows it
+		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+		this.post(message);
 	}
 
 	/**
@@ -206,12 +198,6 @@ class PdfPreview {
 		if (!this._isDisposed) {
 			void this._panel.webview.postMessage(message);
 		}
-	}
-
-	private async _focus(): Promise<void> {
-		// The webview needs the focus first, e.g. when Find runs from the Command Palette. Revealing
-		// the panel would open it again, e.g. in a modal editor, so focus the group that shows it.
-		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
 	}
 
 	private async _onMessage(message: WebviewMessage): Promise<void> {
@@ -309,12 +295,8 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 	const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 	const rootUri = webview.asWebviewUri(root).toString();
 	const find = escapeHtml(vscode.l10n.t("Find"));
-	const previous = escapeHtml(vscode.l10n.t("Previous Match"));
-	const next = escapeHtml(vscode.l10n.t("Next Match"));
-	const close = escapeHtml(vscode.l10n.t("Close"));
 	// The webview fills in the number of the current match and the number of matches
 	const matches = escapeHtml(vscode.l10n.t("{0} of {1}", '{0}', '{1}'));
-	const noResults = escapeHtml(vscode.l10n.t("No results"));
 	return `<!DOCTYPE html>
 <html lang="${vscode.env.language}">
 <head>
@@ -324,12 +306,12 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 </head>
 <body>
 	<div id="viewerContainer" tabindex="0"><div class="pdfViewer"></div></div>
-	<div id="findWidget" role="dialog" aria-label="${find}" inert data-matches="${matches}" data-no-results="${noResults}">
+	<div id="findWidget" role="dialog" aria-label="${find}" inert data-matches="${matches}" data-no-results="${escapeHtml(vscode.l10n.t("No results"))}">
 		<input id="findInput" type="text" autocomplete="off" spellcheck="false" placeholder="${find}" aria-label="${find}" aria-describedby="findCount">
 		<span id="findCount"></span>
-		<button id="findPrevious" type="button" title="${previous}" aria-label="${previous}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg></button>
-		<button id="findNext" type="button" title="${next}" aria-label="${next}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9.5M3.5 8 8 12.5 12.5 8"/></svg></button>
-		<button id="findClose" type="button" title="${close}" aria-label="${close}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+		<button id="findPrevious" type="button" title="${escapeHtml(vscode.l10n.t("Previous Match"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg></button>
+		<button id="findNext" type="button" title="${escapeHtml(vscode.l10n.t("Next Match"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9.5M3.5 8 8 12.5 12.5 8"/></svg></button>
+		<button id="findClose" type="button" title="${escapeHtml(vscode.l10n.t("Close"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
 	</div>
 	<div id="findStatus" role="status"></div>
 	<div id="message" role="alert"></div>
