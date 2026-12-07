@@ -2169,8 +2169,12 @@ suite('Dev Container Agent Host Service', () => {
 			]));
 			await timeout(0);
 			await discovery.refresh();
-			// A host's connection, unlike this computer's engines, can cancel its listing.
-			remoteService.setHostConnection('ssh:build', hostConnection(() => Promise.reject(new CancellationError())));
+			// A host's connection, unlike this computer's engines, can cancel its listing, which a later listing must not mask.
+			const firstListing = new DeferredPromise<IDevContainerHostFolderContainer[]>();
+			let listings = 0;
+			remoteService.setHostConnection('ssh:build', hostConnection(() => listings++ === 0 ? firstListing.p : Promise.resolve([])));
+			await discovery.refresh();
+			firstListing.error(new CancellationError());
 			await timeout(0);
 			const failed = { runningCount: undefined, stoppedCount: undefined, dockerCount: undefined, wslcCount: undefined };
 			assert.deepStrictEqual(telemetry.events, [
