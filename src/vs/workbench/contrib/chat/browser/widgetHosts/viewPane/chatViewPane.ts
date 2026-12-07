@@ -384,7 +384,9 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 
 	private onDidChangeAgents(): void {
 		if (this.chatAgentService.getDefaultAgent(ChatAgentLocation.Chat)) {
-			if (!this._widget?.viewModel && !this.restoringSession) {
+			// A chat that loads, such as one that another window opens here as this window starts, supersedes restoring the chat
+			// the view showed last: its widget shows no chat while it waits for the chat's provider, whose agents change meanwhile
+			if (!this._widget?.viewModel && !this.restoringSession && this._loadingSessionCount === 0) {
 				this._applyModelCts.value?.cancel();
 				const cts = this._applyModelCts.value = new CancellationTokenSource();
 				this.restoringSession =
@@ -1533,9 +1535,12 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		this._register(addDisposableListener(parent, EventType.CONTEXT_MENU, e => {
 			EventHelper.stop(e, true);
 
+			// While the sessions list shows, its empty space's actions, such as starting a new session, come first
+			const sessionsListActions = this.sessionsViewerVisible ? this.sessionsControl?.getEmptySpaceContextMenuActions?.() ?? [] : [];
 			this.contextMenuService.showContextMenu({
 				menuId: MenuId.ChatWelcomeContext,
 				contextKeyService: this.contextKeyService,
+				getActions: () => sessionsListActions,
 				getAnchor: () => new StandardMouseEvent(getWindow(parent), e)
 			});
 		}));

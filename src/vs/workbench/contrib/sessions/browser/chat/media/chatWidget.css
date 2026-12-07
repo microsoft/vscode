@@ -100,7 +100,7 @@
 .new-chat-widget-container.revealed .new-chat-input-container {
 	display: block;
 	margin-top: 0;
-	animation: chat-full-welcome-fade-in 0.35s ease 0.15s both;
+	animation: chat-full-welcome-fade-in 0.35s ease 0.15s backwards;
 }
 
 /* Workspace and progressively disclosed session options above the input. */
@@ -115,9 +115,11 @@
 
 .new-chat-widget-container.revealed .new-session-workspace-picker-container {
 	display: block;
-	animation: chat-full-welcome-fade-in 0.35s ease 0.1s both;
+	animation: chat-full-welcome-fade-in 0.35s ease 0.1s backwards;
 }
 
+/* Fill backwards only: the end keyframe matches the resting style, and a forwards fill would keep the
+	finished animation in effect, which keeps its content composited and without subpixel antialiased text. */
 @keyframes chat-full-welcome-fade-in {
 	from {
 		opacity: 0;

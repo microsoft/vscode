@@ -29,6 +29,7 @@ import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ChatViewSessionsListHelpHint } from '../chatView/chatViewSessionsListAccessibilityHelp.js';
 import { MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { NewSplitButtonActionViewItem } from '../newSplitButton/newSplitButtonActionViewItem.js';
+import { Menus } from '../menus.js';
 
 /** The shared sessions list of an editor window, embedded in the Chat view, as the Chat view acts on it. */
 export class ChatViewSessionsListControl implements IChatViewSessionsListControl {
@@ -62,12 +63,14 @@ export class ChatViewSessionsListControl implements IChatViewSessionsListControl
 	/** The sessions of the Chat view's own list that have focus: none of those here. */
 	getFocus(): IAgentSession[] { return []; }
 	openFind(): void { this._view.openFind(); }
+	getEmptySpaceContextMenuActions(): IAction[] { return this._view.sessionsControl?.getEmptySpaceContextMenuActions() ?? []; }
 	/**
-	 * The New menu shows as the "New" split button, which runs New Chat and shows its keybinding, only in a title that fits it
-	 * by the width it needs; other titles, which would cover or clip it, show it as the stock split button.
+	 * The New menu, the sessions header's while the title shows the list's actions, else the Chat view's New Chat menu, shows
+	 * as the "New" split button, which runs New Chat and shows its keybinding, only in a title that fits it by the width it
+	 * needs; other titles, which would cover or clip it, show it as the stock split button.
 	 */
 	createActionViewItem(action: IAction, options: IDropdownMenuActionViewItemOptions | undefined, titleFitsWidths: boolean): IActionViewItem | undefined {
-		if (titleFitsWidths && action instanceof SubmenuItemAction && action.item.submenu === MenuId.ChatNewMenu) {
+		if (titleFitsWidths && action instanceof SubmenuItemAction && (action.item.submenu === Menus.SidebarSessionsNew || action.item.submenu === MenuId.ChatNewMenu)) {
 			const newChat = action.actions.find(action => action instanceof MenuItemAction && (action.id === ACTION_ID_NEW_CHAT || NEW_CHAT_ICON_VARIANTS.some(variant => action.id === ACTION_ID_NEW_CHAT + variant.idSuffix)));
 			if (newChat instanceof MenuItemAction) {
 				return this._instantiationService.createInstance(NewSplitButtonActionViewItem, action, newChat, options, { keybindingActionId: ACTION_ID_NEW_CHAT });

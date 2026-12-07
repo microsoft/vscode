@@ -105,9 +105,9 @@ import { ChangesSummaryWidget } from './changesSummaryWidget.js';
 import { ChangesStatsWidget, IChangesStats } from '../../../browser/changesStatsWidget.js';
 import { Menus } from '../../sessions/browser/menus.js';
 import { ISessionsHostLayoutService } from '../../../services/sessions/browser/sessionsHostLayoutService.js';
-import { CreatePullRequestContextView } from './createPullRequestContextView.js';
+import { CreatePullRequestContextView, CreatePullRequestFormOpeners, ICreatePullRequestFormSnapshot } from './createPullRequestContextView.js';
 import { CreatePullRequestChatRequest } from './createPullRequestChatRequest.js';
-import { isSessionPullRequestOperation } from '../../sessions/common/pullRequestCreation.js';
+import { isSessionPullRequestOperation, ISessionPullRequestOperation } from '../../sessions/common/pullRequestCreation.js';
 import { BaseBranchCandidatesState, getBaseBranchSubmenuActions, getBaseBranchSubmenuOptions } from './changesBaseBranchPicker.js';
 import { getChangesetWorkingDirectories, ISessionChangesByKind, SessionChangesTestFileSeparator } from './sessionChangesTestFiles.js';
 
@@ -408,6 +408,7 @@ class ChangesWorkbenchButtonBarWidget extends Disposable implements IChangesButt
 		container: HTMLElement,
 		source: IChangesSessionScope,
 		excludedOperationIds: ReadonlySet<string>,
+		formOpeners: CreatePullRequestFormOpeners | undefined,
 		@IMenuService menuService: IMenuService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IInstantiationService instantiationService: IInstantiationService,
@@ -427,7 +428,6 @@ class ChangesWorkbenchButtonBarWidget extends Disposable implements IChangesButt
 			changes.resourceObs.read(reader);
 			createPullRequestContextView.close();
 		}));
-
 		// Whether the primary button's work is in flight. Read by the button
 		// config provider below, which `buttonBar.update` calls synchronously
 		// from the same autorun that computes it.
@@ -488,6 +488,39 @@ class ChangesWorkbenchButtonBarWidget extends Disposable implements IChangesButt
 			DesktopChangesEditorTransitionContext.getValue(contextKeyService) === true);
 		const workspaceFoldersObs = observableFromEvent(workspaceContextService.onDidChangeWorkspaceFolders, () =>
 			workspaceContextService.getWorkspace().folders);
+
+		const openPullRequestForm = (op: ISessionPullRequestOperation, restore?: ICreatePullRequestFormSnapshot) => {
+			const state = changes.stateObs.read(undefined);
+			const session = sessionObs.read(undefined);
+			// The chat whose changes the form was opened from, even if the user switches chats meanwhile.
+			const chat = chatObs.read(undefined);
+			// The button is shown by now, so this is its window rather than the one it was rendered in.
+			const windowId = dom.getWindowId(dom.getWindow(container));
+			createPullRequestContextView.show(container, op.pullRequestCreation, {
+				chat: chat?.resource,
+				branchName: state?.branchName,
+				baseBranchName: state?.baseBranchName,
+				artifactIntegrations: artifactIntegrationsEnabledObs.read(undefined),
+				restore,
+				sendToChat: session ? options => createPullRequestChatRequest.send(session, options, op.pullRequestCreation, chat) : undefined,
+				onRestoreFocus: () => buttonBar.buttons[0]?.focus(),
+				reopen: formOpeners ? snapshot => formOpeners.open(op.pullRequestCreation, windowId, snapshot) : undefined,
+			}, options => {
+				if (!options.draft) {
+					unlockChatPetCreatePullRequestAchievement(op.id, chatPetService);
+				}
+			});
+		};
+		if (formOpeners) {
+			// Lets a form that this bar's predecessor opened open again from this bar's button.
+			this._register(autorun(reader => {
+				const op = changes.changesetOperationsObs.read(reader).find((op): op is ISessionPullRequestOperation =>
+					op.scopes.includes(SessionChangesetOperationScope.Changeset) && !excludedOperationIds.has(op.id) && isSessionPullRequestOperation(op));
+				if (op) {
+					reader.store.add(formOpeners.register(op.pullRequestCreation, container, snapshot => openPullRequestForm(op, snapshot)));
+				}
+			}));
+		}
 
 		// Client-side entries that belong *inside* the operations dropdown rather
 		// than beside it. The `primary` group is special: an action contributed
@@ -558,22 +591,7 @@ class ChangesWorkbenchButtonBarWidget extends Disposable implements IChangesButt
 				enabled: op.status !== SessionChangesetOperationStatus.Disabled && op.status !== SessionChangesetOperationStatus.Running,
 				run: () => {
 					if (isSessionPullRequestOperation(op)) {
-						const state = changes.stateObs.read(undefined);
-						const session = sessionObs.read(undefined);
-						// The chat whose changes the form was opened from, even if the user switches chats meanwhile.
-						const chat = chatObs.read(undefined);
-						createPullRequestContextView.show(container, op.pullRequestCreation, {
-							chat: chat?.resource,
-							branchName: state?.branchName,
-							baseBranchName: state?.baseBranchName,
-							artifactIntegrations: artifactIntegrationsEnabledObs.read(undefined),
-							sendToChat: session ? options => createPullRequestChatRequest.send(session, options, op.pullRequestCreation, chat) : undefined,
-							onRestoreFocus: () => buttonBar.buttons[0]?.focus(),
-						}, options => {
-							if (!options.draft) {
-								unlockChatPetCreatePullRequestAchievement(op.id, chatPetService);
-							}
-						});
+						openPullRequestForm(op);
 						return;
 					}
 					this.logService.info(`[ChangesWorkbenchButtonBarWidget] Invoking changeset operation from the title bar: operation=${op.id}`);
@@ -740,6 +758,7 @@ export class ChangesActionsBar extends Disposable {
 		container: HTMLElement,
 		source: IChangesSessionScope,
 		excludedOperationIds: ReadonlySet<string>,
+		formOpeners: CreatePullRequestFormOpeners | undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 	) {
@@ -772,7 +791,7 @@ export class ChangesActionsBar extends Disposable {
 			dom.clearNode(container);
 
 			const widget = isAgentHostSessionObs.read(reader)
-				? instantiationService.createInstance(ChangesWorkbenchButtonBarWidget, container, source, excludedOperationIds)
+				? instantiationService.createInstance(ChangesWorkbenchButtonBarWidget, container, source, excludedOperationIds, formOpeners)
 				: instantiationService.createInstance(ChangesMenuWorkbenchButtonBarWidget, container, source.changes, hasGitOperationInProgressObs);
 			reader.store.add(widget);
 			currentWidget = widget;
@@ -818,6 +837,8 @@ export class ChangesActionsBarActionViewItem extends BaseActionViewItem {
 	constructor(
 		action: IAction,
 		options: IActionViewItemOptions,
+		/** Shared by the title bar's items over time, so a Create PR form survives its button being rendered again. */
+		private readonly formOpeners: CreatePullRequestFormOpeners | undefined,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IChangesViewService private readonly changesViewService: IChangesViewService,
 		@ISessionHost private readonly sessionHost: ISessionHost,
@@ -835,7 +856,7 @@ export class ChangesActionsBarActionViewItem extends BaseActionViewItem {
 			this._register(host.store);
 			instantiationService = host.instantiationService;
 		}
-		this._register(instantiationService.createInstance(ChangesActionsBar, container, scope, TITLE_BAR_EXCLUDED_OPERATION_IDS));
+		this._register(instantiationService.createInstance(ChangesActionsBar, container, scope, TITLE_BAR_EXCLUDED_OPERATION_IDS, this.formOpeners));
 	}
 }
 
@@ -1252,7 +1273,7 @@ export class ChangesViewPane extends ViewPane {
 			// Files header visibility (original layout only; absent in desktop redesign).
 			if (this.filesHeaderNode) {
 				const hasGitRepository = this.scope.changes.hasGitRepositoryObs.read(reader);
-				dom.setVisibility(!isUntitled && (hasGitRepository || hasEntries), this.filesHeaderNode);
+				dom.setVisibility(this.isFilesHeaderVisible({ isUntitled, hasGitRepository, hasEntries, showsRepository: !!picked }), this.filesHeaderNode);
 			}
 			if (this.fileHeaderToolbarContainer) {
 				dom.setVisibility(hasEntries, this.fileHeaderToolbarContainer);
@@ -1652,7 +1673,12 @@ export class ChangesViewPane extends ViewPane {
 		if (repository) {
 			// The changes are of that repository already; one that failed shows why, also without changes
 			const failure = this.changesViewService.findRepositoryFailure(repository, failures);
-			return items.length || failure ? this.buildRepositoryChildren([{ repository, items, failure }], testFileUris, viewMode) : [];
+			if (!items.length && !failure) {
+				return [];
+			}
+			const children = this.buildRepositoryChildren([{ repository, items, failure }], testFileUris, viewMode);
+			// A list of one repository's files needs no row for its root, which only a tree or a failure needs
+			return viewMode === ChangesViewMode.List && !failure ? Array.from(children[0]?.children ?? []) : children;
 		}
 		return this.buildRepositoryChildren(this.changesViewService.groupByRepository(items, item => item.uri, repositories, failures), testFileUris, viewMode);
 	}
@@ -1668,7 +1694,6 @@ export class ChangesViewPane extends ViewPane {
 					type: 'root',
 					uri: group.repository.root,
 					name: group.repository.description ?? group.repository.name,
-					description: group.repository.gitRepository?.branchName,
 					...(group.failure ? { failure: group.failure } : {}),
 				}
 				: { type: 'root', uri: ChangesViewPane.OUTSIDE_REPOSITORIES_ROOT, name: localize('changesOutsideRepositories', "Other Changes") };
@@ -1889,7 +1914,7 @@ export class ChangesViewPane extends ViewPane {
 							? getChangesSectionAriaLabel(element)
 							: isChangesRootItem(element) && element.failure
 								? localize('changesRepositoryFailedAria', "{0}, its changes could not be loaded: {1}", element.name, element.failure.message)
-								: isChangesRootItem(element) && element.description ? `${element.name}, ${element.description}` : element.name,
+								: element.name,
 					getWidgetAriaLabel: () => localize('changesViewTree', "Changes Tree")
 				},
 				dnd: {
@@ -2002,7 +2027,7 @@ export class ChangesViewPane extends ViewPane {
 			const isAgentHostSession = isAgentHostSessionObs.read(reader);
 
 			const widget = isAgentHostSession
-				? this.scopedInstantiationService.createInstance(ChangesWorkbenchButtonBarWidget, this.actionsContainer!, source, new Set<string>())
+				? this.scopedInstantiationService.createInstance(ChangesWorkbenchButtonBarWidget, this.actionsContainer!, source, new Set<string>(), undefined)
 				: this.scopedInstantiationService.createInstance(ChangesMenuWorkbenchButtonBarWidget, this.actionsContainer!, source.changes, this.hasGitOperationInProgressObs);
 			reader.store.add(widget);
 		}));
@@ -2015,6 +2040,14 @@ export class ChangesViewPane extends ViewPane {
 	 */
 	protected isActionsContainerVisible(isUntitled: boolean): boolean {
 		return !isUntitled;
+	}
+
+	/**
+	 * Whether the files header shows, with the Repository picker in it: for a session with a Git repository or changes, and
+	 * while one of several repositories is shown, also one without changes, so that the user can switch to another.
+	 */
+	protected isFilesHeaderVisible({ isUntitled, hasGitRepository, hasEntries, showsRepository }: { readonly isUntitled: boolean; readonly hasGitRepository: boolean; readonly hasEntries: boolean; readonly showsRepository: boolean }): boolean {
+		return !isUntitled && (hasGitRepository || hasEntries || showsRepository);
 	}
 
 	/**
@@ -2607,7 +2640,8 @@ export class ChangesPickerActionItem extends ActionWidgetDropdownActionViewItem 
 		super.render(container);
 
 		container.classList.add('changes-picker-action-rich');
-		container.classList.toggle('changes-picker-action-with-summary', !!this._summary);
+		// Only the pickers of a Changes editor's header have a summary
+		container.classList.toggle('changes-picker-action-filled', !!this._summary);
 		container.classList.toggle('changes-pending', this._changesPendingObs.get());
 		this.updateAvailability(this._pickerEnabledObs.get());
 	}

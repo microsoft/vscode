@@ -14,7 +14,7 @@ import { IContextKeyService, IScopedContextKeyService } from '../../../../../pla
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { CellFocusMode, ICellViewModel, INotebookEditorDelegate } from '../notebookBrowser.js';
-import { CellEditorOptions } from './cellParts/cellEditorOptions.js';
+import { CellEditorOptions, cellEditorViewBackgrounds } from './cellParts/cellEditorOptions.js';
 
 export class NotebookCellEditorPool extends Disposable {
 	private readonly _focusedEditorDOM: HTMLElement;
@@ -63,7 +63,8 @@ export class NotebookCellEditorPool extends Disposable {
 			},
 			allowVariableLineHeights: false,
 		}, {
-			contributions: this.notebookEditor.creationOptions.cellEditorContributions
+			contributions: this.notebookEditor.creationOptions.cellEditorContributions,
+			editorViewBackgrounds: cellEditorViewBackgrounds,
 		}));
 		editorOptions.dispose();
 		this._isInitialized = true;

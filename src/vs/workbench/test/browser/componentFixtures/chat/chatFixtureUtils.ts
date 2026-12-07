@@ -454,6 +454,7 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 	reg.define(IChatAttachmentWidgetRegistry, ChatAttachmentWidgetRegistry);
 	reg.defineInstance(IChatAttachmentResolveService, new class extends mock<IChatAttachmentResolveService>() {
 		override async resolveDirectoryImages() { return []; }
+		override async countDirectoryImages() { return 0; }
 	}());
 	reg.defineInstance(IChatWidgetHistoryService, new class extends mock<IChatWidgetHistoryService>() { override getHistory() { return []; } override readonly onDidChangeHistory = Event.None; }());
 	reg.defineInstance(IChatImageCarouselService, new class extends mock<IChatImageCarouselService>() { }());

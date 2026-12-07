@@ -7,6 +7,7 @@ import { decodeBase64, encodeBase64, encodeHex, VSBuffer } from '../../../base/c
 import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { Schemas } from '../../../base/common/network.js';
 import { isEqualAuthority } from '../../../base/common/resources.js';
+import { escapeRegExpCharacters } from '../../../base/common/strings.js';
 import { URI } from '../../../base/common/uri.js';
 import { createURITransformer } from '../../../base/common/uriTransformer.js';
 import type { ResourceLabelFormatter } from '../../label/common/label.js';
@@ -186,6 +187,23 @@ export function isAgentHostContentRefUri(agentHostUri: URI): boolean {
 }
 
 /**
+ * Whether the URI represents a host filesystem path under {@link AGENT_HOST_SCHEME}
+ * (either bare/normalized without `_ah` metadata, or wrapping a `file:` URI at the
+ * same path without a separate authority or `contentRef` marker).
+ */
+export function isAgentHostFileUri(agentHostUri: URI): boolean {
+	if (agentHostUri.scheme !== AGENT_HOST_SCHEME) {
+		return false;
+	}
+	const encoded = agentHostUri.query ? new URLSearchParams(agentHostUri.query).get(AGENT_HOST_META_PARAM) : null;
+	if (!encoded) {
+		return true;
+	}
+	const meta = readAgentHostUriMeta(agentHostUri);
+	return !!meta && !meta.contentRef && meta.scheme === Schemas.file && !meta.authority && meta.path === undefined;
+}
+
+/**
  * Extracts the original URI from a {@link AGENT_HOST_SCHEME} URI.
  *
  * The inverse of {@link toAgentHostUri}.
@@ -278,6 +296,19 @@ export function agentHostAuthority(address: string): string {
 		return normalized.replaceAll(':', '__');
 	}
 	return `${HEX_AGENT_HOST_AUTHORITY_PREFIX}${encodeHex(VSBuffer.fromString(normalized))}`;
+}
+
+/**
+ * A regular expression source that matches the start of the {@link agentHostAuthority} of every address starting with
+ * `addressPrefix`, and of no other address. The prefix is a scheme-like one, such as `tunnel:`; `ws://` and the reserved
+ * `local` address are rewritten before they are encoded, so they can't be matched by their prefix.
+ */
+export function agentHostAuthorityPrefixPattern(addressPrefix: string): string {
+	const forms = [`${HEX_AGENT_HOST_AUTHORITY_PREFIX}${encodeHex(VSBuffer.fromString(addressPrefix))}`];
+	if (/^[a-z0-9.:\-]+$/.test(addressPrefix) && !/^hex-/i.test(addressPrefix)) {
+		forms.push(addressPrefix.replaceAll(':', '__'));
+	}
+	return `(?:${forms.map(escapeRegExpCharacters).join('|')})`;
 }
 
 /**

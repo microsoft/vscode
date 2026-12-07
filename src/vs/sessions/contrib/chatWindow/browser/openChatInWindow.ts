@@ -23,15 +23,12 @@ import { ISessionsService } from '../../../../workbench/contrib/sessions/browser
 import { getMainWindowHost, ISessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
 import { resolveSessionCommandTarget } from '../../../../workbench/contrib/sessions/browser/sessionCommandTarget.js';
 import { IChat, ISession } from '../../../../workbench/services/sessions/common/session.js';
-import { CHAT_WINDOWS_ENABLED_SETTING, ChatWindowHasUnsentComposerContext } from '../common/chatWindows.js';
+import { ChatWindowHasUnsentComposerContext } from '../common/chatWindows.js';
 
 export const OPEN_CHAT_IN_WINDOW_COMMAND_ID = 'sessions.chatWindow.openChat';
 export const OPEN_SESSION_IN_WINDOW_COMMAND_ID = 'sessions.openInChatWindow';
 export const OPEN_ACTIVE_CHAT_IN_WINDOW_COMMAND_ID = 'sessions.openActiveChatInChatWindow';
 export const MOVE_CHAT_TO_MAIN_WINDOW_COMMAND_ID = 'sessions.chatWindow.moveToMainWindow';
-
-/** Whether chats can be opened in windows of their own: the setting is on, and AI features are enabled. */
-export const ChatWindowsEnabledContext = ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.has(`config.${CHAT_WINDOWS_ENABLED_SETTING}`))!;
 
 /** In the main window: a chat window opens chats from it, and shows its own chat. */
 const InMainWindowContext = IsAuxiliaryWindowContext.toNegated();
@@ -40,8 +37,8 @@ const InMainWindowContext = IsAuxiliaryWindowContext.toNegated();
 const InChatWindowContext = ContextKeyExpr.and(IsSessionsWindowContext, IsAuxiliaryWindowContext, LayoutModeContext)!;
 
 for (const [menu, command, precondition, when] of [
-	[Menus.SessionItemOpenIn, OPEN_SESSION_IN_WINDOW_COMMAND_ID, ContextKeyExpr.and(ChatWindowsEnabledContext, SessionItemIsMultiSelectionContext.negate()), ContextKeyExpr.and(ChatWindowsEnabledContext, IsSessionsWindowContext)],
-	[Menus.SessionChatItemOpenIn, OPEN_CHAT_IN_WINDOW_COMMAND_ID, ChatWindowsEnabledContext, ContextKeyExpr.and(ChatWindowsEnabledContext, IsSessionsWindowContext, ContextKeyExpr.has('sessionChatItem.isUntitled').negate())],
+	[Menus.SessionItemOpenIn, OPEN_SESSION_IN_WINDOW_COMMAND_ID, ContextKeyExpr.and(ChatContextKeys.enabled, SessionItemIsMultiSelectionContext.negate()), ContextKeyExpr.and(ChatContextKeys.enabled, IsSessionsWindowContext)],
+	[Menus.SessionChatItemOpenIn, OPEN_CHAT_IN_WINDOW_COMMAND_ID, ChatContextKeys.enabled, ContextKeyExpr.and(ChatContextKeys.enabled, IsSessionsWindowContext, ContextKeyExpr.has('sessionChatItem.isUntitled').negate())],
 ] as const) {
 	MenuRegistry.appendMenuItem(menu, {
 		command: { id: command, title: localize2('newWindow', "New Window"), precondition },
@@ -99,13 +96,13 @@ registerAction2(class OpenSessionInChatWindowAction extends Action2 {
 			id: OPEN_SESSION_IN_WINDOW_COMMAND_ID,
 			title: localize2('openSessionInNewWindow', "Open in New Window"),
 			icon: Codicon.openInWindow,
-			precondition: ContextKeyExpr.and(ChatWindowsEnabledContext, SessionItemIsMultiSelectionContext.negate()),
+			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, SessionItemIsMultiSelectionContext.negate()),
 			menu: SessionHeaderMenus.map(id => ({
 				id,
 				// Before Close.
 				group: 'secondary/4_pin',
 				order: 14,
-				when: ContextKeyExpr.and(ChatWindowsEnabledContext, IsSessionsWindowContext, SessionIsCreatedContext, InMainWindowContext),
+				when: ContextKeyExpr.and(ChatContextKeys.enabled, IsSessionsWindowContext, SessionIsCreatedContext, InMainWindowContext),
 			})),
 		});
 	}
@@ -124,7 +121,7 @@ registerAction2(class OpenChatInChatWindowAction extends Action2 {
 			id: OPEN_CHAT_IN_WINDOW_COMMAND_ID,
 			title: localize2('openChatInNewWindow', "Open in New Window"),
 			icon: Codicon.openInWindow,
-			precondition: ChatWindowsEnabledContext,
+			precondition: ChatContextKeys.enabled,
 		});
 	}
 
@@ -143,7 +140,7 @@ registerAction2(class OpenActiveChatInChatWindowAction extends Action2 {
 			category: SessionsCategories.Sessions,
 			icon: Codicon.openInWindow,
 			f1: true,
-			precondition: ContextKeyExpr.and(ChatWindowsEnabledContext, IsSessionsWindowContext, SessionIsCreatedContext, InMainWindowContext),
+			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, IsSessionsWindowContext, SessionIsCreatedContext, InMainWindowContext),
 		});
 	}
 

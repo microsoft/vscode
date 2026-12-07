@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IStringDictionary } from '../../../../base/common/collections.js';
-import { IPolicyData } from '../../../../base/common/defaultAccount.js';
+import { asGitHubAccount, IPolicyData } from '../../../../base/common/defaultAccount.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { equals } from '../../../../base/common/objects.js';
 import { ManagedSettingValue, ManagedSettingsData } from '../../../../base/common/policy.js';
@@ -364,7 +364,7 @@ export class AccountPolicyService extends AbstractPolicyService implements IPoli
 		}
 
 		const configuredProvider = this.defaultAccountService.getDefaultAccountAuthenticationProvider();
-		if (account.authenticationProvider.id !== configuredProvider.id) {
+		if (asGitHubAccount(account)?.authenticationProvider.id !== configuredProvider.id) {
 			return { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.WrongProvider, approvedOrganizations: approvedOrgs };
 		}
 

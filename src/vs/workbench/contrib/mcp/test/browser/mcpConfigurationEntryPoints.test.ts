@@ -728,6 +728,44 @@ suite('MCP configuration entry points', () => {
 			}
 		}
 
+		for (const outcome of ['success', 'provider failure', 'policy failure', 'target changed'] as const) {
+			test(`provider-owned remote global configuration: ${outcome}`, async () => {
+				const fixture = setupGlobal();
+				const calls: unknown[] = [];
+				const provider = {
+					label: 'Copilot [Remote Host]',
+					addGlobal: async (name: string, config: IMcpServerConfiguration) => {
+						calls.push({ name, config });
+						if (outcome === 'provider failure') {
+							throw new Error('Remote runtime refused');
+						}
+					},
+				};
+				let reads = 0;
+				fixture.instantiation.stub(ICustomizationHarnessService, {
+					getActiveDescriptor: () => upcastDeepPartial<IHarnessDescriptor>({
+						id: outcome === 'target changed' && reads++ > 0 ? 'another-host' : 'remote-host',
+						mcpConfigurationProvider: provider,
+					}),
+				});
+				if (outcome === 'policy failure') {
+					fixture.instantiation.stub(IAllowedMcpServersService, { isAllowed: () => new MarkdownString('Blocked by policy') });
+				}
+				fixture.quickInput.selections.push('HTTP (HTTP or Server-Sent Events)', 'Global (Copilot [Remote Host])');
+				fixture.quickInput.inputs.push('https://example.com/mcp', 'docs');
+				await new AddConfigurationAction().run(fixture.instantiation);
+				assert.deepStrictEqual({
+					calls, errors: fixture.errors.map(String), writes: fixture.writes, opened: fixture.opened,
+					installs: fixture.installs, localResourceLookups: fixture.lookups, notifications: fixture.notifications.map(String),
+				}, {
+					calls: outcome === 'success' || outcome === 'provider failure' ? [{ name: 'docs', config: { type: McpServerType.REMOTE, url: 'https://example.com/mcp' } }] : [],
+					errors: outcome === 'success' ? [] : [outcome === 'provider failure' ? 'Error: Remote runtime refused' : outcome === 'policy failure' ? 'Error: Blocked by policy' : 'Error: The selected agent host changed. Start adding the server again.'],
+					writes: [], opened: [], installs: [], localResourceLookups: 0,
+					notifications: outcome === 'success' ? ['Added MCP server \'docs\' to Copilot [Remote Host].'] : [],
+				});
+			});
+		}
+
 		for (const choice of ['User Configuration (deprecated)', undefined]) {
 			test(`global choice ${choice ?? 'cancellation'} preserves legacy behavior`, async () => {
 				const fixture = setupGlobal();
