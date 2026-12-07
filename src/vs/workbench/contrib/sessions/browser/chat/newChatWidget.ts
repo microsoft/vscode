@@ -212,6 +212,15 @@ interface IPendingWorktreePlacement {
 	readonly isPreference?: boolean;
 }
 
+/** The workspace selected in an environment, to select again when the user returns to it. */
+interface IEnvironmentWorkspaceSelection {
+	readonly folderUri: URI;
+	/** The workspace, of the Workspaces group, whose default folder is {@link folderUri}. */
+	readonly sessionWorkspaceUri: URI | undefined;
+	/** The folders of the session, {@link folderUri} first, when the user added folders. */
+	readonly sessionFolders: readonly URI[] | undefined;
+}
+
 /**
  * Whether focus is in an input, a textarea or an editor. A workspace selection the user didn't make, such as
  * the folder handoff of an Agents window that finishes during startup, must not move focus away from there, or
@@ -260,7 +269,7 @@ export class NewChatWidget extends Disposable {
 	private readonly _backgroundSendStatus = observableValue<BackgroundSendStatus | undefined>(this, undefined);
 	private _lastBackgroundSendOptions: ISendRequestOptions | undefined;
 	private readonly _pickedEnvironment = observableValue<ISessionCreationEnvironment | undefined>(this, undefined);
-	private readonly _environmentWorkspaces = new Map<string, URI>();
+	private readonly _environmentWorkspaces = new Map<string, IEnvironmentWorkspaceSelection>();
 	private readonly _environmentWorkspaceChanged = observableSignal(this);
 	private readonly _environment: IObservable<ISessionCreationEnvironment | undefined>;
 	private readonly _environments: IObservable<readonly ISessionCreationEnvironment[]>;
@@ -3144,13 +3153,20 @@ export class NewChatWidget extends Disposable {
 		const selectedFolderUri = this._workspacePicker.selectedFolderUri;
 		if (previousEnvironment) {
 			if (selectedFolderUri) {
-				this._environmentWorkspaces.set(previousEnvironment.id, selectedFolderUri);
+				this._environmentWorkspaces.set(previousEnvironment.id, {
+					folderUri: selectedFolderUri,
+					sessionWorkspaceUri: this._workspacePicker.selectedSessionWorkspace?.uri,
+					sessionFolders: this._workspacePicker.sessionFolderUris,
+				});
 			} else {
 				this._environmentWorkspaces.delete(previousEnvironment.id);
 			}
 		}
-		const workspace = this._workspacePicker.getEnvironmentWorkspace(environment, undefined, this._environmentWorkspaces.get(environment.id));
+		const remembered = this._environmentWorkspaces.get(environment.id);
+		const workspace = this._workspacePicker.getEnvironmentWorkspace(environment, undefined, remembered?.folderUri);
 		const folderUri = workspace?.workspace.folders[0]?.root;
+		// Returning to the folder selected in the environment selects its workspace and the folders the user added again
+		const restored = remembered && this.uriIdentityService.extUri.isEqual(remembered.folderUri, folderUri) ? remembered : undefined;
 		this._pickedEnvironment.set(environment, undefined);
 		this._requestTarget(target => ({ ...target, requireDevContainer: environment.kind === 'container' || undefined }));
 		if (!folderUri || !workspace) {
@@ -3170,7 +3186,7 @@ export class NewChatWidget extends Disposable {
 			}
 		} else {
 			this._preferredDevContainerFolderUri = environment.kind === 'container' ? folderUri : undefined;
-			this._workspacePicker.setSelectedWorkspace(folderUri, { fireEvent: false, providerId: workspace.providerId, preferDevContainer: environment.kind === 'container' });
+			this._workspacePicker.setSelectedWorkspace(folderUri, { fireEvent: false, providerId: workspace.providerId, preferDevContainer: environment.kind === 'container', sessionWorkspaceUri: restored?.sessionWorkspaceUri, sessionFolders: restored?.sessionFolders });
 			const pick = session && this._isPreferredServable(folderUri, { sessionTypeId: session.sessionType })
 				? { sessionTypeId: session.sessionType }
 				: undefined;
