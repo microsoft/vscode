@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Throttler } from '../../../../../../base/common/async.js';
+import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -16,7 +17,29 @@ import type { IDevContainerHostFolderContainer } from '../../../../../../platfor
 import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, IDevContainerAgentHostConnector, isDevContainerDiscoveryEnabled, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
+import { DevContainerHostKind, getDevContainerHostKindOfAddress } from './devContainerSource.js';
+
+type DevContainerFolderDiscoveryEvent = {
+	hostKind: DevContainerHostKind | undefined;
+	outcome: 'listed' | 'failed' | 'timedOut';
+	runningCount: number | undefined;
+	stoppedCount: number | undefined;
+	dockerCount: number | undefined;
+	wslcCount: number | undefined;
+};
+
+type DevContainerFolderDiscoveryClassification = {
+	owner: 'chrmarti';
+	comment: 'Reports the first listing of the folder Dev Containers on each connection of an SSH, Tunnel, or WSL host, and on this computer once per Agents window, to understand how many folder containers discovery finds.';
+	hostKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The listed host: local (this computer), ssh, tunnel or wsl. Not set when the host is no longer configured.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'listed, failed (every container engine failed or the request failed), or timedOut (every container engine of this computer stalled; hosts report that as failed).' };
+	runningCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of listed folders with a running Dev Container. Not set when the listing did not succeed.' };
+	stoppedCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of listed folders whose Dev Containers are not running. Not set when the listing did not succeed.' };
+	dockerCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of listed folders whose Dev Container is in Docker (preferring a running container, then Docker, when both engines have one). Not set when the listing did not succeed.' };
+	wslcCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of listed folders whose Dev Container is in WSL containers (wslc). Not set when the listing did not succeed.' };
+};
 
 /** A folder's Dev Container found on this computer or on a connected SSH, Tunnel, or WSL host. */
 export interface IDiscoveredDevContainerFolder {
@@ -49,12 +72,16 @@ export class DevContainerFolderDiscovery extends Disposable {
 	/** Fires when {@link folders} or {@link listedHosts} changed. */
 	readonly onDidChange = this._onDidChange.event;
 	private readonly _refreshes = this._register(new Throttler());
+	/** Connections of hosts whose first listing is reported, see {@link _claimListingReport}. */
+	private readonly _reportedConnections = new WeakSet<IAgentConnection>();
+	private _reportedLocalListing = false;
 
 	constructor(
 		private readonly _currentConnector: () => IDevContainerAgentHostConnector | undefined,
 		private readonly _remoteAgentHostService: IRemoteAgentHostService,
 		private readonly _configurationService: IConfigurationService,
 		private readonly _logService: ILogService,
+		private readonly _telemetryService: ITelemetryService,
 	) {
 		super();
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._reconcileHosts()));
@@ -147,16 +174,25 @@ export class DevContainerFolderDiscovery extends Disposable {
 		const current = listing;
 		const version = ++current.version;
 		const isCurrent = () => !this._store.isDisposed && this._hosts.get(address) === current && current.version === version;
+		// Claimed before awaiting, so a later listing that settles first cannot replace this one's outcome.
+		const reportsListing = this._claimListingReport(connection);
 		let containers: readonly IDevContainerHostFolderContainer[];
 		try {
 			containers = await request;
 		} catch (error) {
+			if (reportsListing) {
+				// This computer's listing fails with a cancellation only when every engine stalled; a host's connection can also cancel its request.
+				this._reportListing(address, !connection && isCancellationError(error) ? 'timedOut' : 'failed', undefined);
+			}
 			if (isCurrent()) {
 				this._logService.warn(`[DevContainerFolderDiscovery] Failed to list the folder Dev Containers on ${address}`, error);
 				current.folders = undefined;
 				this._publish();
 			}
 			return;
+		}
+		if (reportsListing) {
+			this._reportListing(address, 'listed', containers);
 		}
 		if (!isCurrent()) {
 			return;
@@ -171,6 +207,42 @@ export class DevContainerFolderDiscovery extends Disposable {
 			return [{ workspaceUri, sourceAddress: address, running: container.running }];
 		});
 		this._publish();
+	}
+
+	/**
+	 * Whether a listing is the first of its host connection, or of this computer in this window, which telemetry reports
+	 * rather than every listing, e.g., as the window gains focus.
+	 */
+	private _claimListingReport(connection: IAgentConnection | undefined): boolean {
+		if (connection) {
+			if (this._reportedConnections.has(connection)) {
+				return false;
+			}
+			this._reportedConnections.add(connection);
+			return true;
+		}
+		if (this._reportedLocalListing) {
+			return false;
+		}
+		this._reportedLocalListing = true;
+		return true;
+	}
+
+	private _reportListing(address: string, outcome: 'listed' | 'failed' | 'timedOut', containers: readonly IDevContainerHostFolderContainer[] | undefined): void {
+		if (this._store.isDisposed) {
+			return;
+		}
+		const running = containers?.filter(container => container.running).length;
+		const wslc = containers?.filter(container => container.engine === 'wslc').length;
+		this._telemetryService.publicLog2<DevContainerFolderDiscoveryEvent, DevContainerFolderDiscoveryClassification>('vscodeAgents.devContainer/folderDiscovery', {
+			hostKind: getDevContainerHostKindOfAddress(address, this._remoteAgentHostService),
+			outcome,
+			runningCount: running,
+			stoppedCount: containers && running !== undefined ? containers.length - running : undefined,
+			// Hosts that predate other engines list Docker's containers without an engine.
+			dockerCount: containers && wslc !== undefined ? containers.length - wslc : undefined,
+			wslcCount: wslc,
+		});
 	}
 
 	private _publish(): void {
