@@ -43,7 +43,8 @@ import { getWindowHost, ISessionHost, SessionHostKind } from '../../../../workbe
 import { BlockedSessionsList, IBlockedSessionsHeaderActionContext, ICommandCenterSessionsHeaderActionContext, registerBlockedSessionsItemActions, SessionsCommandCenterList } from './blockedSessionsList.js';
 import { SessionActionFeedback } from './sessionActionFeedback.js';
 import { BlockedSessionsIndicatorModel, RequiresInputKind } from './blockedSessionsIndicatorModel.js';
-import { getSessionWorkspaceDisplayInfo, ISessionWorkspaceDisplayInfo } from '../../../browser/sessionWorkspace.js';
+import { getSessionWorkspaceDisplayInfo, ISessionWorkspaceDisplayInfo } from '../../../../workbench/services/sessions/common/sessionWorkspaceDisplay.js';
+import { getSessionWorkspaceTitleAriaLabel, renderSessionWorkspaceTitle } from '../../../../workbench/services/sessions/browser/sessionWorkspaceTitle.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../../../workbench/services/environment/browser/environmentService.js';
 import { isAgentHostProvider } from '../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
@@ -472,9 +473,8 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 			: reminderCount > 1
 				? localize('nSessionAttentionReminders', "{0} sessions still require attention", reminderCount)
 				: undefined;
-		const accessibleTitleWithBranch = contextTitle && workspaceInfo?.branch
-			? localize('agentSessionsSessionWithBranchAccessible', "{0}, branch {1}", contextTitle, workspaceInfo.branch)
-			: contextTitle;
+		const title = contextTitle ? { label: contextTitle, icon: workspaceInfo?.icon ?? (this._isQuickChat ? Codicon.commentDiscussion : undefined), branch: workspaceInfo?.branch } : undefined;
+		const accessibleTitleWithBranch = title && getSessionWorkspaceTitleAriaLabel(title);
 		const accessibleTitle = accessibleTitleWithBranch
 			? localize('agentSessionsShowSessionsWithTitle', "Show Sessions: {0}", accessibleTitleWithBranch)
 			: localize('agentSessionsShowSessions', "Show Sessions");
@@ -488,45 +488,8 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 		// Center group: workspace icon and name
 		const centerGroup = $('div.agent-sessions-titlebar-center');
 
-		if (contextTitle) {
-			const workspaceGroup = $('div.agent-sessions-titlebar-workspace-group');
-			if (workspaceInfo) {
-				const workspaceIconEl = $(`div.agent-sessions-titlebar-workspace-icon${ThemeIcon.asCSSSelector(workspaceInfo.icon)}`, { 'aria-hidden': 'true' });
-				workspaceGroup.appendChild(workspaceIconEl);
-			} else if (this._isQuickChat) {
-				const workspaceIconEl = $(`div.agent-sessions-titlebar-workspace-icon${ThemeIcon.asCSSSelector(Codicon.commentDiscussion)}`, { 'aria-hidden': 'true' });
-				workspaceGroup.appendChild(workspaceIconEl);
-			}
-
-			const workspaceEl = $('div.agent-sessions-titlebar-workspace');
-			workspaceEl.textContent = contextTitle;
-			workspaceGroup.appendChild(workspaceEl);
-			centerGroup.appendChild(workspaceGroup);
-			this._dynamicDisposables.add(this.hoverService.setupManagedHover(
-				this.options.hoverDelegate ?? getDefaultHoverDelegate('element'),
-				workspaceEl,
-				() => workspaceEl.scrollWidth > workspaceEl.clientWidth ? contextTitle : undefined,
-			));
-		}
-
-		if (workspaceInfo?.branch) {
-			const separatorEl = $('span.agent-sessions-titlebar-separator', { 'aria-hidden': 'true' });
-			separatorEl.textContent = '·';
-			centerGroup.appendChild(separatorEl);
-
-			const branchGroup = $('div.agent-sessions-titlebar-branch-group');
-			const branchIconEl = $(`div.agent-sessions-titlebar-branch-icon${ThemeIcon.asCSSSelector(Codicon.gitBranchCompact)}`, { 'aria-hidden': 'true' });
-			branchGroup.appendChild(branchIconEl);
-
-			const branchEl = $('div.agent-sessions-titlebar-branch');
-			branchEl.textContent = workspaceInfo.branch;
-			branchGroup.appendChild(branchEl);
-			centerGroup.appendChild(branchGroup);
-			this._dynamicDisposables.add(this.hoverService.setupManagedHover(
-				this.options.hoverDelegate ?? getDefaultHoverDelegate('element'),
-				branchEl,
-				() => branchEl.scrollWidth > branchEl.clientWidth ? workspaceInfo.branch : undefined,
-			));
+		if (title) {
+			this._dynamicDisposables.add(renderSessionWorkspaceTitle(centerGroup, title, this.hoverService, this.options.hoverDelegate ?? getDefaultHoverDelegate('element')));
 		}
 
 		sessionPill.appendChild(centerGroup);

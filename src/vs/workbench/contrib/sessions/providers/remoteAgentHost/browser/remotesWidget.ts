@@ -378,10 +378,11 @@ export class RemotesWidget extends Disposable {
 		// eslint-disable-next-line eslint-js/no-restricted-syntax -- Table does not expose a header renderer.
 		const headers = this.table.getHTMLElement().querySelectorAll<HTMLElement>('.monaco-table-th');
 		columnDefinitions.forEach((column, index) => {
+			const header = headers[index];
 			if (column.id === 'actions' || column.id === 'sandboxProfile') {
+				header.classList.add('remotes-static-header');
 				return;
 			}
-			const header = headers[index];
 			const field = column.id === 'status' ? 'availability' : column.id;
 			dom.clearNode(header);
 			const button = this._register(new Button(header, { hoverDelegate: actionHoverDelegate, supportIcons: true }));
@@ -529,7 +530,7 @@ export class RemotesWidget extends Disposable {
 				void this.manageRemote(entry.remote, 'rename');
 			} else if (action === 'copyAddress') {
 				void this.copyAddress(entry.remote.id);
-			} else if (action === 'locationPreference' && (entry.remote.kind === 'tunnel' || entry.remote.kind === 'ssh')) {
+			} else if (action === 'locationPreference' && ((entry.remote.kind === 'tunnel' && !entry.remote.editorBound) || entry.remote.kind === 'ssh')) {
 				this.openDetails(entry.remote, 'runBehavior');
 			} else if (action === 'troubleshoot') {
 				this.openDetails(entry.remote, 'troubleshoot');

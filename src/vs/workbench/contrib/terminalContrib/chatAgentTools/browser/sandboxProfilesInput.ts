@@ -142,7 +142,7 @@ export class SandboxProfilesInput extends EditorInput implements IModalEditorOpt
 	/** Creates and saves a profile from the current sandbox settings, and selects it. */
 	createProfile(): ISandboxProfile {
 		this._autoSave.flush();
-		const profile: ISandboxProfile = { id: generateUuid(), name: this._nextName(), settings: this._currentSettings() };
+		const profile: ISandboxProfile = { id: generateUuid(), name: this._nextName(), settings: this._currentSettings(), updatedAt: Date.now() };
 		writeSandboxProfiles(this._storage, [...this.profiles, profile]);
 		this.select(profile);
 		return profile;
@@ -255,10 +255,11 @@ export class SandboxProfilesInput extends EditorInput implements IModalEditorOpt
 	}
 
 	private _write(): void {
-		const profile = this._normalizedDraft();
-		if (!profile) {
+		const draft = this._normalizedDraft();
+		if (!draft) {
 			return;
 		}
+		const profile: ISandboxProfile = { ...draft, updatedAt: Date.now() };
 		const profiles = this.profiles;
 		const index = profiles.findIndex(p => p.id === profile.id);
 		if (index === -1) {
@@ -268,6 +269,9 @@ export class SandboxProfilesInput extends EditorInput implements IModalEditorOpt
 		}
 		// Keep the controls as they are, so saving doesn't interrupt typing.
 		this._initial = profile;
+		if (this.draft) {
+			this.draft.updatedAt = profile.updatedAt;
+		}
 		writeSandboxProfiles(this._storage, profiles);
 		for (const { connection } of this._connections.connections) {
 			if (connection && readHostSandboxProfile(connection)?.id === profile.id) {

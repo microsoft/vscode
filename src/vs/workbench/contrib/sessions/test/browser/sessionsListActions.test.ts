@@ -12,14 +12,15 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { isIMenuItem, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IFolderToOpen, IOpenWindowOptions, IWindowOpenable } from '../../../../../platform/window/common/window.js';
-import { WorkbenchScopeContext } from '../../../../common/contextkeys.js';
+import { IFolderToOpen, IOpenEmptyWindowOptions, IOpenWindowOptions, isFolderToOpen, isWorkspaceToOpen, IWindowOpenable } from '../../../../../platform/window/common/window.js';
+import { WorkbenchModeContext, WorkbenchScopeContext } from '../../../../common/contextkeys.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { Menus } from '../../browser/menus.js';
 import { registerSessionsListActions } from '../../browser/views/sessionsListActions.js';
-import { ISessionSection, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionHasRootFolderContext, SessionSectionTypeContext } from '../../browser/views/sessionsListCommon.js';
+import { ISessionSection, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../../browser/views/sessionsListCommon.js';
 import { groupByRepository, groupByWorkspace } from '../../browser/views/sessionsListHelpers.js';
 import { HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID } from '../../common/sessionCommands.js';
 import { SessionIsArchivedContext } from '../../common/contextkeys.js';
@@ -27,6 +28,8 @@ import { IPinnedCanvas, IPinnedCanvasService } from '../../browser/pinnedCanvase
 import { ISessionsListModelService } from '../../browser/sessionsListModelService.js';
 import { ISessionsListChange, ISessionsListUndoService } from '../../browser/sessionsListUndoService.js';
 import { buildTestSession } from '../common/testSessionBuilder.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from './testSessionWorkspacesService.js';
 
 suite('Sessions list actions', () => {
 
@@ -47,12 +50,12 @@ suite('Sessions list actions', () => {
 		try {
 			registrations.add(registerSessionsListActions());
 			const commandId = OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID;
-			const when = MenuRegistry.getMenuItems(Menus.SessionSectionContext).filter(isIMenuItem).find(item => item.command.id === commandId)?.when;
 			const context: Record<string, unknown> = { [ChatContextKeys.enabled.key]: true, [WorkbenchScopeContext.key]: 'all', [SessionSectionHasRootFolderContext.key]: true };
-			const shown = (type: string, overrides: Record<string, unknown> = {}) => !!when?.evaluate({ getValue: <T>(key: string) => ({ ...context, [SessionSectionTypeContext.key]: type, ...overrides })[key] as T });
+			const shown = (type: string, overrides: Record<string, unknown> = {}) => isSectionActionShown(commandId, { ...context, [SessionSectionTypeContext.key]: type, ...overrides });
 
 			const opened: { folder: string; forceNewWindow: boolean | undefined }[] = [];
 			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 			instantiationService.stub(IHostService, upcastPartial<IHostService>({
 				openWindow: async (toOpen?: unknown, options?: IOpenWindowOptions) => {
 					for (const window of toOpen as IWindowOpenable[]) {
@@ -80,6 +83,8 @@ suite('Sessions list actions', () => {
 				shown: Object.fromEntries(['workspace', 'repository', 'environment', 'archived', 'quickchats', 'automations', 'canvases', 'external'].map(type => [type, shown(type)])),
 				customGroup: MenuRegistry.getMenuItems(Menus.SessionGroupContext).filter(isIMenuItem).some(item => item.command.id === commandId),
 				workspaceScope: shown('workspace', { [WorkbenchScopeContext.key]: 'workspace' }),
+				agentsModeWorkspaceScope: shown('workspace', { [WorkbenchScopeContext.key]: 'workspace', [WorkbenchModeContext.key]: 'agents', [SessionSectionOpensLocallyContext.key]: true }),
+				editorModeWorkspaceScope: shown('workspace', { [WorkbenchScopeContext.key]: 'workspace', [WorkbenchModeContext.key]: 'editor' }),
 				aiDisabled: shown('workspace', { [ChatContextKeys.enabled.key]: false }),
 				noRootFolder: shown('workspace', { [SessionSectionHasRootFolderContext.key]: false }),
 				folders: {
@@ -98,6 +103,9 @@ suite('Sessions list actions', () => {
 				shown: { workspace: true, repository: true, environment: false, archived: false, quickchats: false, automations: false, canvases: false, external: false },
 				customGroup: false,
 				workspaceScope: false,
+				// In the Agents mode, a workspace scope set by the workspaces filter keeps it
+				agentsModeWorkspaceScope: true,
+				editorModeWorkspaceScope: false,
 				aiDisabled: false,
 				noRootFolder: false,
 				folders: {
@@ -111,6 +119,116 @@ suite('Sessions list actions', () => {
 					{ folder: 'file:///work/repo', forceNewWindow: true },
 					{ folder: 'vscode-agent-host:/work/repo', forceNewWindow: true },
 				],
+			});
+		} finally {
+			registrations.dispose();
+		}
+	});
+
+	function isSectionActionShown(commandId: string, context: Record<string, unknown>): boolean {
+		return MenuRegistry.getMenuItems(Menus.SessionSectionContext).filter(isIMenuItem)
+			.some(item => item.command.id === commandId && !!item.when?.evaluate({ getValue: <T>(key: string) => context[key] as T }));
+	}
+
+	test('in an editor window in Agents mode, offers Open in New Window on rows on this computer only: folders, workspace files and repositories with a local folder', () => {
+		const registrations = new DisposableStore();
+		try {
+			registrations.add(registerSessionsListActions());
+			const row = (type: string, keys: Record<string, unknown>, mode: string) => ({
+				[ChatContextKeys.enabled.key]: true, [WorkbenchModeContext.key]: mode, [WorkbenchScopeContext.key]: 'all', [SessionSectionTypeContext.key]: type, ...keys,
+			});
+			const rows: Record<string, [string, Record<string, unknown>]> = {
+				// A folder row under the Workspaces header has no root folder of its own: it opens its folder
+				folder: ['workspace', { [SessionSectionWorkspaceKindContext.key]: 'folder', [SessionSectionWorkspaceIsLocalContext.key]: true, [SessionSectionOpensLocallyContext.key]: true }],
+				workspaceFile: ['workspace', { [SessionSectionWorkspaceKindContext.key]: 'known', [SessionSectionWorkspaceIsLocalContext.key]: true, [SessionSectionOpensLocallyContext.key]: true }],
+				remoteFolder: ['workspace', { [SessionSectionWorkspaceKindContext.key]: 'folder', [SessionSectionOpensLocallyContext.key]: false }],
+				localRepository: ['repository', { [SessionSectionHasRootFolderContext.key]: true, [SessionSectionOpensLocallyContext.key]: true }],
+				cloudRepository: ['repository', { [SessionSectionOpensLocallyContext.key]: false }],
+				environment: ['environment', { [SessionSectionOpensLocallyContext.key]: true }],
+			};
+			const offered = (mode: string) => Object.fromEntries(Object.entries(rows).map(([name, [type, keys]]) => [name, isSectionActionShown(OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID, row(type, keys, mode))]));
+
+			assert.deepStrictEqual({ agents: offered('agents'), editor: offered('editor') }, {
+				agents: { folder: true, workspaceFile: true, remoteFolder: false, localRepository: true, cloudRepository: false, environment: false },
+				// Outside the mode, as before: only a section with a root folder, which a row under the Workspaces header has not
+				editor: { folder: false, workspaceFile: false, remoteFolder: false, localRepository: true, cloudRepository: false, environment: false },
+			});
+		} finally {
+			registrations.dispose();
+		}
+	});
+
+	test('in Agents mode, opens the folder or workspace file of a row on this computer as an ordinary new window, and nothing for a cloud-only repository row', async () => {
+		const registrations = new DisposableStore();
+		try {
+			registrations.add(registerSessionsListActions());
+			const opened: string[] = [];
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: true }));
+			instantiationService.stub(IHostService, upcastPartial<IHostService>({
+				openWindow: async (arg1?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions) => {
+					const toOpen = Array.isArray(arg1) ? arg1[0] : undefined;
+					opened.push(toOpen && isFolderToOpen(toOpen) ? `folder ${toOpen.folderUri}, forceNewWindow: ${options?.forceNewWindow}`
+						: toOpen && isWorkspaceToOpen(toOpen) ? `workspace ${toOpen.workspaceUri}, forceNewWindow: ${options?.forceNewWindow}`
+							: 'empty');
+				},
+			}));
+			const repo = URI.file('/work/repo');
+			const worktree = createSession('w1', repo, URI.file('/work/repo.worktrees/feature'));
+			const runOn = (section: ISessionSection) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID)!.handler(accessor, section));
+			await runOn(groupByWorkspace([worktree])[0]);
+			// The rows under the Workspaces header: a workspace file and a folder, which have no root folder of their own
+			await runOn({ id: 'workspace:agents', label: 'agents', sessions: [], workspace: { uri: URI.file('/work/agents.code-workspace'), known: true } });
+			await runOn({ id: 'workspace:other', label: 'other', sessions: [], workspace: { uri: URI.file('/work/other'), known: false } });
+			await runOn({ id: 'repository:microsoft/vscode', label: 'vscode', sessions: [worktree], rootFolder: repo });
+			await runOn({ id: 'repository:microsoft/cloud', label: 'cloud', sessions: [] });
+
+			assert.deepStrictEqual(opened, [
+				// The section's folder, never a worktree
+				'folder file:///work/repo, forceNewWindow: true',
+				'workspace file:///work/agents.code-workspace, forceNewWindow: true',
+				'folder file:///work/other, forceNewWindow: true',
+				'folder file:///work/repo, forceNewWindow: true',
+			]);
+		} finally {
+			registrations.dispose();
+		}
+	});
+
+	test('opens the workspace file that a workspace section\'s sessions record as created in, rather than its folder, in and outside Agents mode, where it is now after a rename', async () => {
+		const registrations = new DisposableStore();
+		try {
+			registrations.add(registerSessionsListActions());
+			const run = async (agentsMode: boolean) => {
+				const opened: string[] = [];
+				const instantiationService = store.add(new TestInstantiationService());
+				instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: agentsMode }));
+				// The workspace `old` was renamed to `renamed`
+				instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([upcastPartial<IRecentSessionWorkspace>({ uri: URI.file('/work/renamed.code-workspace'), previousUris: [URI.file('/work/old.code-workspace')], folders: [URI.file('/work/repo')] })]));
+				instantiationService.stub(IHostService, upcastPartial<IHostService>({
+					openWindow: async (arg1?: IOpenEmptyWindowOptions | IWindowOpenable[]) => {
+						const toOpen = Array.isArray(arg1) ? arg1[0] : undefined;
+						opened.push(toOpen && isFolderToOpen(toOpen) ? `folder ${toOpen.folderUri.path}` : toOpen && isWorkspaceToOpen(toOpen) ? `workspace ${toOpen.workspaceUri.path}` : 'empty');
+					},
+				}));
+				const repo = URI.file('/work/repo');
+				const inWorkspaceFile = (id: string, workspaceFile: URI): ISession => {
+					const session = createSession(id, repo);
+					const workspace = session.workspace.get()!;
+					return { ...session, workspace: constObservable<ISessionWorkspace | undefined>({ ...workspace, workspaceConfig: { uri: workspaceFile, name: 'team', folders: [repo] } }) };
+				};
+				const runOn = (section: ISessionSection) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID)!.handler(accessor, section));
+				await runOn(groupByWorkspace([inWorkspaceFile('team', URI.file('/work/team.code-workspace'))])[0]);
+				await runOn(groupByWorkspace([inWorkspaceFile('old', URI.file('/work/old.code-workspace'))])[0]);
+				// A workspace file on another host can't open here: its root folder opens, as before
+				await runOn(groupByWorkspace([inWorkspaceFile('remote', URI.from({ scheme: 'vscode-agent-host', path: '/work/team.code-workspace' }))])[0]);
+				await runOn(groupByWorkspace([createSession('folder', repo)])[0]);
+				return opened;
+			};
+
+			assert.deepStrictEqual({ agentsMode: await run(true), editorMode: await run(false) }, {
+				agentsMode: ['workspace /work/team.code-workspace', 'workspace /work/renamed.code-workspace', 'folder /work/repo', 'folder /work/repo'],
+				editorMode: ['workspace /work/team.code-workspace', 'workspace /work/renamed.code-workspace', 'folder /work/repo', 'folder /work/repo'],
 			});
 		} finally {
 			registrations.dispose();

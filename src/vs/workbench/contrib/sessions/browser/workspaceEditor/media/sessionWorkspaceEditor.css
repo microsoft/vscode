@@ -20,8 +20,17 @@
 	padding: var(--vscode-spacing-size120) 0;
 }
 
-.session-workspace-editor-label {
+/* A row's label, with the row's actions at the end of its line */
+.session-workspace-editor-row-header {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
 	padding-bottom: var(--vscode-spacing-size40);
+}
+
+.session-workspace-editor-label {
+	flex: 1;
+	min-width: 0;
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
@@ -31,39 +40,123 @@
 	color: var(--vscode-errorForeground);
 }
 
-.session-workspace-editor-description {
-	color: var(--vscode-descriptionForeground);
-}
+/* A workspace whose file is missing: what is wrong, and how to repair it */
+.session-workspace-editor-missing {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	margin-top: var(--vscode-spacing-size120);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	border: var(--vscode-strokeThickness) solid var(--vscode-inputValidation-warningBorder);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-inputValidation-warningBackground);
+	color: var(--vscode-inputValidation-warningForeground);
 
-.session-workspace-editor-message {
-	color: var(--vscode-errorForeground);
-
-	&:empty {
+	&[hidden] {
 		display: none;
+	}
+
+	> .codicon {
+		color: var(--vscode-problemsWarningIcon-foreground);
 	}
 }
 
-/* Icon: the workspace's icon, which opens the icon picker, and what it is for */
-.session-workspace-editor-icon-container {
-	display: flex;
-	align-items: center;
-	gap: var(--vscode-spacing-size40);
+.session-workspace-editor-missing-message {
+	flex: 1;
+	min-width: 0;
 }
 
-.session-workspace-editor-icon {
+.session-workspace-editor-missing-actions {
+	display: flex;
+	gap: var(--vscode-spacing-size80);
+
+	> .monaco-button {
+		width: auto;
+		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+
+		/* Recreate File, for a file that cannot be read */
+		&[hidden] {
+			display: none;
+		}
+	}
+}
+
+/* Name: the icon button, then the name, in one field with the input's border, focus ring and error border */
+.monaco-inputbox.session-workspace-editor-name-field {
+	display: flex;
+
+	> .ibwrapper {
+		flex: 1;
+		min-width: 0;
+	}
+}
+
+/* Icon and Color: squares at the start of the Name field, each with a line after it. Each is 24px square inside its line, a text field's height inside its border, as aspect-ratio cannot follow the height the row stretches it to */
+.session-workspace-editor-icon,
+.session-workspace-editor-color-button {
 	display: inline-flex;
-	padding: var(--vscode-spacing-size20);
-	border-radius: var(--vscode-cornerRadius-small);
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	align-self: stretch;
+	box-sizing: border-box;
+	width: calc(var(--vscode-spacing-size240) + var(--vscode-strokeThickness));
+	min-height: var(--vscode-spacing-size240);
+	border-inline-end: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, var(--vscode-menu-separatorBackground, transparent)));
 	cursor: pointer;
 
-	&:hover {
+	&:not([aria-disabled='true']):hover,
+	&[aria-expanded='true'] {
 		background-color: var(--vscode-toolbar-hoverBackground);
-		outline: var(--vscode-strokeThickness) dashed var(--vscode-toolbar-hoverOutline);
+	}
+
+	/* While Create or Save writes, as a disabled button is */
+	&[aria-disabled='true'] {
+		opacity: 0.4;
+		cursor: default;
 	}
 
 	&:focus-visible {
 		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		outline-offset: calc(-1 * var(--vscode-strokeThickness));
 	}
+}
+
+.session-workspace-editor-icon {
+	border-start-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+	border-end-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+}
+
+/* The color button, and the popup of the colors while it is open */
+.session-workspace-editor-color-anchor {
+	display: flex;
+	flex-shrink: 0;
+	align-self: stretch;
+}
+
+.session-workspace-editor-colors {
+	padding: var(--vscode-spacing-size60);
+	border: var(--vscode-strokeThickness) solid var(--vscode-menu-border, var(--vscode-widget-border, transparent));
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-menu-background);
+	color: var(--vscode-menu-foreground);
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow);
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-colors {
+	border-color: var(--vscode-contrastBorder);
+	box-shadow: none;
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) :is(.session-workspace-editor-icon, .session-workspace-editor-color-button):not(:focus-visible, [aria-expanded='true'], [aria-disabled='true']):hover {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-color-button:not(:focus-visible)[aria-expanded='true'] {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
 
 /* Color: the swatches, the custom color last among them */
@@ -109,6 +202,15 @@
 	}
 }
 
+/* A custom color's dot, on its swatch and on the color button, ringed so that any color shows */
+.session-workspace-editor-custom-dot {
+	box-sizing: border-box;
+	width: 8px;
+	height: 8px;
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-descriptionForeground));
+	border-radius: var(--vscode-cornerRadius-circle);
+}
+
 /* The custom color, a split button: one box around its dot, a swatch, and the palette, with a line between them */
 .session-workspace-editor-custom-split {
 	display: inline-flex;
@@ -126,14 +228,6 @@
 	> .session-workspace-editor-swatch.custom {
 		border-start-end-radius: 0;
 		border-end-end-radius: 0;
-	}
-
-	.session-workspace-editor-custom-dot {
-		box-sizing: border-box;
-		width: 8px;
-		height: 8px;
-		border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-descriptionForeground));
-		border-radius: var(--vscode-cornerRadius-circle);
 	}
 
 	> .session-workspace-editor-custom-palette {
@@ -187,7 +281,7 @@
 	}
 }
 
-/* Folders: a table of their Name and Path, as the Profiles editor's Folders & Workspaces, then Add Folder */
+/* Folders: Add Folder at the end of their label's line, then a table of their Name and Path, as the Profiles editor's Folders & Workspaces */
 .session-workspace-editor-folders-table {
 	position: relative;
 	margin-top: var(--vscode-spacing-size40);
@@ -229,8 +323,8 @@
 		}
 	}
 
-	/* The actions column has no header and a fixed width: no column line before it */
-	.monaco-table > .monaco-split-view2 .monaco-sash.vertical:last-child::before {
+	/* The actions column has no header and a fixed width: no column line before it, also while the table shows its lines on hover */
+	.monaco-table > .monaco-split-view2 .sash-container .monaco-sash.vertical:last-child::before {
 		border-color: transparent;
 	}
 
@@ -260,11 +354,13 @@
 		min-width: 0;
 	}
 
-	/* The default folder's tag: text, not a control, right after the name */
+	/* The default folder's tag, right after the name: a badge, as the Call Stack view shows a session's state */
 	.session-workspace-editor-default-tag {
 		flex-shrink: 0;
-		color: var(--vscode-descriptionForeground);
-		font-size: var(--vscode-fontSize-label1);
+		font-size: var(--vscode-fontSize-label3);
+		text-transform: uppercase;
+		color: var(--vscode-foreground);
+		background-color: color-mix(in srgb, var(--vscode-foreground) 15%, transparent);
 
 		&[hidden] {
 			display: none;
@@ -287,48 +383,39 @@
 	}
 }
 
-/* Set as Default: a small secondary button's pill, as a text action, with the focus ring on keyboard focus only */
-.session-workspace-editor-folders-table .monaco-action-bar:not(.vertical) .action-label.session-workspace-editor-set-default {
-	padding: 0 var(--vscode-spacing-size80);
-	border: var(--vscode-strokeThickness) solid var(--vscode-button-secondaryBorder, transparent);
-	border-radius: var(--vscode-cornerRadius-circle);
-	font-size: var(--vscode-fontSize-label1);
-	line-height: 18px;
-	color: var(--vscode-button-secondaryForeground);
-	background-color: var(--vscode-button-secondaryBackground);
-
-	&:not(.disabled):hover {
-		background-color: var(--vscode-button-secondaryHoverBackground);
-	}
-
-	&:focus:not(:focus-visible) {
-		outline: none;
-	}
-
-	&:focus-visible {
-		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-		outline-offset: var(--vscode-strokeThickness);
-	}
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-default-tag {
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder);
 }
 
+/* Add Folder: the New Folder icon, then its label */
 .session-workspace-editor-add-folder {
-	display: flex;
-	margin-top: var(--vscode-spacing-size80);
+	flex-shrink: 0;
 
-	> .monaco-button {
-		width: auto;
-		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+	.monaco-action-bar .action-label {
+		align-items: center;
+		gap: var(--vscode-spacing-size40);
+		padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+		font-size: inherit;
+		color: var(--vscode-foreground);
 	}
 }
 
-/* A new workspace's Create and Cancel, at the end */
+/* Add Folder keeps its keyboard focus ring while the pointer is over it: this outranks the toolbars' hover outline, which would replace it */
+.monaco-workbench .session-workspace-editor .session-workspace-editor-add-folder .monaco-action-bar:not(.vertical) .action-item .action-label:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+/* The buttons under the fields, in view while the fields scroll: Cancel, and Create for a new workspace or group or Save for an existing one. The fields' bottom padding is the space above them */
 .session-workspace-editor-footer {
 	position: relative;
 
 	display: flex;
 	justify-content: flex-end;
 	gap: var(--vscode-spacing-size80);
-	margin-top: var(--vscode-spacing-size160);
+	max-width: 900px;
+	padding: 0 var(--vscode-spacing-size280) var(--vscode-spacing-size160);
+	box-sizing: border-box;
 
 	> .monaco-button {
 		width: auto;
@@ -336,8 +423,8 @@
 	}
 }
 
-/* Why Create is disabled: read by screen readers, never shown */
-.session-workspace-editor-create-reason {
+/* Why Create or Save is disabled: read by screen readers, never shown */
+.session-workspace-editor-submit-reason {
 	position: absolute;
 	width: 1px;
 	height: 1px;

@@ -18,6 +18,11 @@
 				"id": "vscode-modern-icons",
 				"label": "%themeLabel%",
 				"path": "./fileicons/vscode-modern-icons-icon-theme.json"
+			},
+			{
+				"id": "vscode-modern-color-icons",
+				"label": "%colorThemeLabel%",
+				"path": "./fileicons/vscode-modern-color-icons-icon-theme.json"
 			}
 		]
 	},

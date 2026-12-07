@@ -147,7 +147,12 @@ suite('AgentHostWorktreeCleanupService', () => {
 			getCurrentBranchName: async () => head.branch,
 			getWorktrees: async () => roots.map(path => ({ path, branchName: head.branch })),
 		});
-		return { ...create(undefined, undefined, gitService), repository, managed, external, roots, head, gitService };
+		const services = create(undefined, undefined, gitService);
+		const owner = AgentSession.uri('copilotcli', 'inventory-owner');
+		const recorded = { repositoryRoot: repository, worktree: managed, branchName: branch };
+		await useWorktree(services.database, owner, recorded, true);
+		services.worktree.sessions.set(owner.toString(), recorded);
+		return { ...services, repository, managed, external, roots, head, gitService, owner };
 	}
 
 	function create(options?: IAgentHostWorktreeCleanupOptions, logService = new NullLogService(), gitService = upcastPartial<IAgentHostGitService>({})) {
@@ -175,6 +180,25 @@ suite('AgentHostWorktreeCleanupService', () => {
 			values: { [SESSION_WORKING_DIRECTORIES_KEY]: JSON.stringify([URI.joinPath(worktree.worktree, 'src').toString()]), [AH_META_IS_ARCHIVED_DB_KEY]: archived ? 'true' : '' },
 		});
 	}
+
+	test('does not inventory or remove another hosts worktree even with force', async () => {
+		const { cleanup, worktree, database, repository, managed, owner } = await createManagedInventory();
+		worktree.sessions.delete(owner.toString());
+		const inventory = await cleanup.listManagedWorktrees([repository]);
+		for (const force of [false, true]) {
+			await assert.rejects(cleanup.cleanupManagedWorktree(repository, managed, 'agents/recovered', force), /does not own/);
+		}
+		await cleanup.runPass();
+		assert.deepStrictEqual({ inventory, calls: worktree.calls, pending: await pending(database) }, { inventory: [], calls: [], pending: [] });
+	});
+
+	test('rechecks host ownership after inventory before accepting cleanup', async () => {
+		const { cleanup, worktree, database, repository, managed, owner } = await createManagedInventory();
+		const inventory = await cleanup.listManagedWorktrees([repository]);
+		worktree.sessions.delete(owner.toString());
+		await assert.rejects(cleanup.cleanupManagedWorktree(repository, managed, inventory[0].branch), /does not own/);
+		assert.deepStrictEqual({ calls: worktree.calls, pending: await pending(database) }, { calls: [], pending: [] });
+	});
 
 	for (const source of ['metadata', 'catalog'] as const) {
 		test(`explicit cleanup durably adopts an existing Branch worktree from ${source}`, async () => {
@@ -1143,7 +1167,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 		await cleanup.deleteDetachedWorktree(HANDLE);
 		await cleanup.runPass();
 
-		assert.deepStrictEqual({ recordedBeforePass, calls: worktree.calls.slice(1), pending: await pending(database) }, {
+		assert.deepStrictEqual({ recordedBeforePass, calls: worktree.calls.slice(1).sort(), pending: await pending(database) }, {
 			recordedBeforePass: { calls: [`mark:${HANDLE}:true`], pending: ['detached:synced:0', 'session:commit:0', 'session:delete:0', 'session:synced:0'] },
 			calls: [
 				`remove:${sessionId}:commit:agents/archived`,
@@ -1152,7 +1176,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 				`remove:${AgentSession.id(deleted)}:delete:agents/deleted`,
 				`remove:${HANDLE}:delete:agents/detached`,
 				`deleteRecord:${HANDLE}`,
-			],
+			].sort(),
 			pending: [],
 		});
 	});
@@ -1172,18 +1196,21 @@ suite('AgentHostWorktreeCleanupService', () => {
 		});
 	});
 
-	test('a removal its owner unarchived after the pass listed it is skipped, and an unarchive waits for a running removal', async () => {
+	test('runs two removals concurrently, skips a queued restored owner, and waits before restoring a running owner', async () => {
 		const { database, worktree, cleanup } = create();
 		const second = AgentSession.uri('copilotcli', 'second');
+		const third = AgentSession.uri('copilotcli', 'third');
 		worktree.sessions.set(second.toString(), recorded('second'));
+		worktree.sessions.set(third.toString(), recorded('third'));
 		await cleanup.requestSessionWorktreeRemoval(SESSION, 'commit');
 		await cleanup.requestSessionWorktreeRemoval(second, 'commit');
+		await cleanup.requestSessionWorktreeRemoval(third, 'commit');
 		worktree.removal = new DeferredPromise<void>();
 
 		const pass = cleanup.runPass();
 		await worktree.removalStarted.p;
-		// The second session is unarchived while the first one's removal runs.
-		await cleanup.restoreSessionWorktree(second);
+		await timeout(0);
+		await cleanup.restoreSessionWorktree(third);
 		// The first session's unarchive waits for its running removal, then recreates the worktree.
 		const restoreFirst = cleanup.restoreSessionWorktree(SESSION);
 		await timeout(0);
@@ -1192,8 +1219,8 @@ suite('AgentHostWorktreeCleanupService', () => {
 		await Promise.all([pass, restoreFirst]);
 
 		assert.deepStrictEqual({ callsWhileRemoving, calls: worktree.calls, pending: await pending(database) }, {
-			callsWhileRemoving: [`remove:${sessionId}:commit:agents/archived`, `recreate:${AgentSession.id(second)}`],
-			calls: [`remove:${sessionId}:commit:agents/archived`, `recreate:${AgentSession.id(second)}`, `recreate:${sessionId}`],
+			callsWhileRemoving: [`remove:${sessionId}:commit:agents/archived`, `remove:${AgentSession.id(second)}:commit:agents/second`, `recreate:${AgentSession.id(third)}`],
+			calls: [`remove:${sessionId}:commit:agents/archived`, `remove:${AgentSession.id(second)}:commit:agents/second`, `recreate:${AgentSession.id(third)}`, `recreate:${sessionId}`],
 			pending: [],
 		});
 	});
@@ -1272,9 +1299,10 @@ suite('AgentHostWorktreeCleanupService', () => {
 		cleanup.start();
 		await scheduledPassRemoval(worktree, cleanup);
 
-		assert.deepStrictEqual({ beforeStart, calls: worktree.calls }, {
+		assert.deepStrictEqual({ beforeStart, firstCall: worktree.calls[0], removals: worktree.calls.slice(1).sort() }, {
 			beforeStart: { calls: [], pending: ['detached:delete:0', 'session:commit:0'] },
-			calls: ['reconcileUnclaimed', `remove:${sessionId}:commit:agents/archived`, `remove:${HANDLE}:delete:agents/detached`, `deleteRecord:${HANDLE}`],
+			firstCall: 'reconcileUnclaimed',
+			removals: [`remove:${sessionId}:commit:agents/archived`, `remove:${HANDLE}:delete:agents/detached`, `deleteRecord:${HANDLE}`].sort(),
 		});
 	});
 

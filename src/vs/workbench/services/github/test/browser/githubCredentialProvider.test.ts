@@ -51,6 +51,7 @@ suite('Workbench GitHub credential broker', () => {
 						apiBaseUri: 'https://api.githubcopilot.com/agents',
 						feedApiBaseUri: 'https://api.github.com/cmc_internal/api/agents',
 						identityApiBaseUri: 'https://api.github.com/cmc_internal/api/agents',
+						portsApiBaseUri: 'https://api.github.com/cmc_internal/api/agents',
 						integrationId: COPILOT_INTEGRATION_ID,
 					},
 				},

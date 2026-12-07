@@ -19,7 +19,7 @@ import { EditorInput } from '../../../../../workbench/common/editor/editorInput.
 import { IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
-import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
+import { IAgentWorkbenchLayoutService, ISidePaneState } from '../../../../browser/workbench.js';
 import { ISessionChangesService } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesService.js';
 import { EmptyFileEditorInput } from '../../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
 import { ISessionWorkspace, isSessionCreated } from '../../../../../workbench/services/sessions/common/session.js';
@@ -55,6 +55,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 	private _pendingEditorRestoreKey: string | undefined;
 	private _changingVisibility = false;
 	private _togglingQuickChatSidePane = false;
+	private _compositionBeforeNoWorkspace: ISidePaneState | undefined;
 	private readonly _quickChatSidePaneVisibility = new ResourceMap<boolean>();
 
 	constructor(
@@ -257,8 +258,14 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			const isDraftWorkspaceSelection = !!draftKey && !!previousDraftKey && draftKey !== previousDraftKey;
 			previousDraftKey = draftKey;
 			if (!activeSession || !isQuickChatShown(shown, reader)) {
+				const wasQuickChat = !!this._activeQuickChatKey;
 				this._activeQuickChatKey = undefined;
 				this._pendingEditorRestoreKey = undefined;
+				const compositionBeforeNoWorkspace = this._compositionBeforeNoWorkspace;
+				this._compositionBeforeNoWorkspace = undefined;
+				if (compositionBeforeNoWorkspace && wasQuickChat && isDraftWorkspaceSelection && !this._ctx.multipleSessionsVisibleObs.read(reader)) {
+					this._restoreCompositionAfterNoWorkspace(compositionBeforeNoWorkspace);
+				}
 				return;
 			}
 
@@ -272,8 +279,15 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				const hasSavedWorkingSet = this._ctx.hasSavedWorkingSet(activeSession.resource);
 				const isRestoringSessionLayout = this._ctx.isRestoringSessionLayout;
 				this._pendingEditorRestoreKey = undefined;
-				if (!multipleSessionsVisible && !isDraftWorkspaceSelection) {
-					this._enterQuickChat(sessionKey, ownerUnchanged, hasSavedWorkingSet, isRestoringSessionLayout);
+				if (!isDraftWorkspaceSelection) {
+					this._compositionBeforeNoWorkspace = undefined;
+				}
+				if (!multipleSessionsVisible) {
+					if (isDraftWorkspaceSelection) {
+						this._showNoWorkspaceSidePaneAsEditor();
+					} else {
+						this._enterQuickChat(sessionKey, ownerUnchanged, hasSavedWorkingSet, isRestoringSessionLayout);
+					}
 				}
 				this._detailPanel.sync(DetailPanelTarget.Files);
 			}
@@ -307,6 +321,11 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			}
 
 			this._captureQuickChatSharedVisibility();
+		}));
+		this._register(this._layoutService.onDidChangePartVisibility(() => {
+			if (!this._changingVisibility && !this._layoutService.isSidePaneVisible()) {
+				this._forgetCompositionBeforeNoWorkspace();
+			}
 		}));
 		this._register(this._layoutService.onWillToggleSidePane(() => this._togglingQuickChatSidePane = true));
 		this._register(this._layoutService.onDidToggleSidePane(({ before, after }) => {
@@ -354,6 +373,69 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		this._pendingEditorRestoreKey = sessionKey;
 		if (hasSavedWorkingSet) {
 			this._applyQuickChatVisibility();
+		}
+	}
+
+	/**
+	 * Choosing No workspace in a draft keeps a visible side pane open, shown as the Editor
+	 * like any Quick Chat, instead of the Files empty view in the Auxiliary Bar.
+	 */
+	private _showNoWorkspaceSidePaneAsEditor(): void {
+		if (!this._layoutService.isVisible(Parts.AUXILIARYBAR_PART)) {
+			return;
+		}
+		const composition = this._layoutService.captureSidePaneComposition();
+		const suppression = this._layoutService.suppressEditorPartAutoVisibility();
+		this._changingVisibility = true;
+		try {
+			if (!composition.editor) {
+				this._layoutService.setPartHidden(false, Parts.EDITOR_PART);
+			}
+			this._layoutService.setPartHidden(true, Parts.AUXILIARYBAR_PART);
+			this._compositionBeforeNoWorkspace = composition;
+		} finally {
+			this._changingVisibility = false;
+			suppression.dispose();
+		}
+	}
+
+	/**
+	 * Choosing a workspace again restores the composition that No workspace showed as the
+	 * Editor, unless the side pane was changed meanwhile.
+	 */
+	private _restoreCompositionAfterNoWorkspace(composition: ISidePaneState): void {
+		if (!this._layoutService.isVisible(Parts.EDITOR_PART, mainWindow) || this._layoutService.isVisible(Parts.AUXILIARYBAR_PART)) {
+			return;
+		}
+		const suppression = this._layoutService.suppressEditorPartAutoVisibility();
+		this._changingVisibility = true;
+		try {
+			this._layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+			if (!composition.editor) {
+				this._layoutService.setPartHidden(true, Parts.EDITOR_PART);
+			}
+		} finally {
+			this._changingVisibility = false;
+			suppression.dispose();
+		}
+	}
+
+	/**
+	 * Closing the side pane in No workspace is the user's choice for the draft: neither the
+	 * composition from before No workspace nor the draft's saved composition comes back
+	 * when a workspace is chosen again.
+	 */
+	private _forgetCompositionBeforeNoWorkspace(): void {
+		this._compositionBeforeNoWorkspace = undefined;
+		if (this._ctx.isRestoringSessionLayout || !this._ctx.chatLayoutActive()) {
+			return;
+		}
+		const shown = this._ctx.shownByMainWindow();
+		if (shown && !isSessionCreated(shown.session) && isQuickChatShown(shown)) {
+			const ownerKey = this._ctx.ownerKeyFor(shown);
+			if (ownerKey) {
+				this._ctx.compositionStore.forget([ownerKey]);
+			}
 		}
 	}
 
@@ -644,6 +726,8 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				);
 				if (target === DetailPanelTarget.EditorHidden && activeEditor && isChangesEditorInput(activeEditor, this._sessionChangesService)) {
 					detailVisibleObs.read(reader);
+				} else if (target === DetailPanelTarget.EditorHidden) {
+					this._detailPanel.detailsRevealed.read(reader);
 				}
 				const revealOnly = this._multipleLayoutOwnersVisible(reader);
 				this._syncDetailVisibility(target, revealOnly, emptyFilesShown);

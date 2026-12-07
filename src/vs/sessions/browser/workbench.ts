@@ -76,7 +76,7 @@ import { SessionsLayoutPolicy, ViewportClass } from './layoutPolicy.js';
 import { ChatLayoutPresentation } from '../common/chatLayout.js';
 import { AGENTS_CARD_SURFACE_CLASS, AGENTS_PART_CARD_CLASS, getSessionsPartFrameInset, getSidePaneFrameInset } from '../../workbench/browser/parts/sessions/agentsPartCard.js';
 import { MobileNavigationStack } from './mobileNavigationStack.js';
-import { registerMobileSheetNavigation } from '../../workbench/contrib/sessions/browser/mobile/mobileSheetNavigation.js';
+import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID, registerMobileSheetNavigation } from '../../workbench/contrib/sessions/browser/mobile/mobileSheetNavigation.js';
 import { MobileTitlebarPart } from './parts/mobile/mobileTitlebarPart.js';
 import { observeSessionActivityBarSize, registerSessionActivityBarExternalHost, SessionActivityBarColumn } from '../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
 import { getMobileViewportDimension, IMobileVisualViewport } from './parts/mobile/mobileVisualViewport.js';
@@ -97,7 +97,8 @@ import { ITelemetryService } from '../../platform/telemetry/common/telemetry.js'
 import { createMainWindowInstantiationService } from '../../workbench/services/sessions/browser/sessionHost.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService, ISessionsHostSidePane } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 
-const PHONE_NOTIFICATION_ROW_HEIGHT = 44;
+// Two virtual rows share the item padding and button focus margins around 44px touch targets.
+const PHONE_NOTIFICATION_ROW_HEIGHT = 56;
 const SESSIONS_SIDE_PANE_DIVIDER_CLASS = 'sessions-side-pane-divider';
 /** On the main container while the Session Activity Bar column shows. */
 const SESSION_ACTIVITY_BAR_COLUMN_VISIBLE_CLASS = 'session-activity-bar-column-visible';
@@ -295,7 +296,7 @@ export interface IDockedEditorLayout {
 
 export const IAgentWorkbenchLayoutService = refineServiceDecorator<IWorkbenchLayoutService, IAgentWorkbenchLayoutService>(IWorkbenchLayoutService);
 
-export const CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID = 'sessions.closeMobileSidebarDrawer';
+export { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID };
 
 /**
  * Fires `onDidAddContainer` with the container of each auxiliary window that opens, until the window closes, as the
@@ -3484,6 +3485,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 	toggleZenMode(): void {
 		// No-op: Zen mode not supported in this layout
+	}
+
+	isZenModeActive(): boolean {
+		return false;
 	}
 
 	toggleMenuBar(): void {

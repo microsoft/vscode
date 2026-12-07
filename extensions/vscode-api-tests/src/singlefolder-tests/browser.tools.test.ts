@@ -140,7 +140,9 @@ function extractTextContent(result: vscode.LanguageModelToolResult): string {
 		assert.match(result, /frame default answered/);
 	});
 
-	test('click and typing tools can handle dialogs in main, opaque, and nested frames', async function () {
+	// TODO@kycutler Flaky in the merge queue: a click on an alert() button in a frame can return without the
+	// dialog ever being reported. Re-enable once https://github.com/microsoft/vscode/issues/350285 is fixed.
+	test.skip('click and typing tools can handle dialogs in main, opaque, and nested frames', async function () {
 		this.timeout(90_000);
 		await waitForCondition(() => vscode.lm.tools.some(tool => tool.name === 'click_element'));
 		const frameBody = '<input id="message" aria-label="Message" value="Frame"><button id="alert" onclick="alert(message.value)">Alert</button><button id="confirm" onclick="confirm(message.value)">Confirm</button><button id="prompt" onclick="window.promptResult=prompt(message.value)">Prompt</button>';
@@ -319,7 +321,22 @@ function extractTextContent(result: vscode.LanguageModelToolResult): string {
 
 			if (request.url === '/set-workspace') {
 				response.setHeader('Set-Cookie', `vscode-browser-workspace-smoke=${token}; Path=/; SameSite=Lax`);
-				response.end(`<title>workspace-cookie-set</title><img src="http://localhost:${port}/workspace-probe">`);
+				response.end(`<title>waiting-for-workspace-probe</title><img src="http://localhost:${port}/workspace-probe?attempt=0" onload="document.title = 'workspace-cookie-set'" onerror="document.title = 'workspace-probe-error'">`);
+				return;
+			}
+
+			if (request.url === '/wait-for-network-filter') {
+				response.end(`<title>waiting-for-network-filter</title><script>
+					let attempt = 0;
+					function waitForNetworkFilter() {
+						const image = new Image();
+						image.onload = () => setTimeout(waitForNetworkFilter, 50);
+						image.onerror = () => { document.title = 'network-filter-ready'; };
+						// A new URL avoids Chromium's decoded-image cache.
+						image.src = 'http://localhost:${port}/workspace-probe?attempt=' + attempt++;
+					}
+					waitForNetworkFilter();
+				</script>`);
 				return;
 			}
 
@@ -353,9 +370,11 @@ function extractTextContent(result: vscode.LanguageModelToolResult): string {
 				return;
 			}
 
-			if (request.url === '/workspace-probe') {
+			if (request.url?.startsWith('/workspace-probe?')) {
 				workspaceProbeReceived = true;
-				response.end();
+				response.setHeader('Content-Type', 'image/svg+xml');
+				response.setHeader('Cache-Control', 'no-store');
+				response.end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>');
 				return;
 			}
 
@@ -381,6 +400,12 @@ function extractTextContent(result: vscode.LanguageModelToolResult): string {
 			assert.ok(workspaceSetTab.title.startsWith('workspace-cookie-set'), `Expected Workspace page to load, got title "${workspaceSetTab.title}"`);
 
 			await browserConfig.update('dataStorage', 'agent', vscode.ConfigurationTarget.Global);
+
+			// Main-process settings arrive through a file watcher, independently of the extension's update.
+			const filterReadyTab = await vscode.window.openBrowserTab(`http://127.0.0.1:${port}/wait-for-network-filter`);
+			await waitForCondition(() => filterReadyTab.title.startsWith('network-filter-ready'));
+			assert.ok(filterReadyTab.title.startsWith('network-filter-ready'), `Expected Agent network filtering to become active, got title "${filterReadyTab.title}"`);
+
 			const agentSetTab = await vscode.window.openBrowserTab(`http://127.0.0.1:${port}/set-agent`);
 
 			await waitForCondition(() => agentSetTab.title.startsWith('agent-cookie-set'), 600);

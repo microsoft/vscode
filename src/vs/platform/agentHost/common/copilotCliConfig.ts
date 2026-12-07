@@ -64,10 +64,11 @@ export const enum CopilotCliConfigKey {
 	ExecutionSubagentModelDefaultControlled = 'executionSubagentModelDefaultControlled',
 	/** Enable the SDK cross-session store and Chronicle commands. */
 	LocalIndexEnabled = 'localIndexEnabled',
+	SessionSyncEnabled = 'sessionSyncEnabled',
+	SessionSyncPolicy = 'sessionSyncPolicy',
+	SessionSyncExcludeRepositories = 'sessionSyncExcludeRepositories',
 	/** Apply Opus 4.8-tuned system-prompt overrides on Opus 4.8 models. Off by default. */
 	Opus48Prompt = 'opus48Prompt',
-	/** Send the system prompt in the runtime's stability-ordered prompt-cache layout. Off by default. */
-	StabilityOrderedPrompt = 'stabilityOrderedPrompt',
 	/** Opt Copilot SDK sessions into the runtime's adaptive Anthropic prompt cache. Off by default. */
 	AdaptivePromptCache = 'adaptivePromptCache',
 	/** Offer the runtime's client-side `run_program` tool for programmatic tool calling. Off by default. */
@@ -156,8 +157,6 @@ export const DEFAULT_COPILOT_EXECUTION_SUBAGENT_MODEL = 'gpt-5.6-luna';
 export const CopilotLocalIndexEnabledSettingId = 'github.copilot.chat.localIndex.enabled';
 
 export const AgentHostOpus48PromptEnabledSettingId = 'chat.agentHost.opus48Prompt.enabled';
-
-export const CopilotStabilityOrderedPromptEnabledSettingId = 'chat.copilot.stabilityOrderedPrompt.enabled';
 
 export const CopilotAdaptivePromptCacheEnabledSettingId = 'chat.copilot.adaptivePromptCache.enabled';
 
@@ -385,16 +384,29 @@ export const copilotCliConfigSchema = createSchema({
 		description: localize('agentHost.config.localIndexEnabled.description', "Whether Copilot SDK sessions use the local cross-session store for Chronicle indexing and retrieval."),
 		default: true,
 	}),
+	[CopilotCliConfigKey.SessionSyncEnabled]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.sessionSync.title', "Session Sync"),
+		description: localize('agentHost.config.sessionSync.description', "Sync eligible Copilot conversations to GitHub for read-only access."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.SessionSyncPolicy]: schemaProperty<'enabled' | 'disabled' | 'unmanaged'>({
+		type: 'string',
+		enum: ['enabled', 'disabled', 'unmanaged'],
+		title: localize('agentHost.config.sessionSyncPolicy.title', "Session Sync Policy"),
+		readOnly: true,
+	}),
+	[CopilotCliConfigKey.SessionSyncExcludeRepositories]: schemaProperty<string[]>({
+		type: 'array',
+		items: { type: 'string', title: localize('agentHost.config.sessionSyncExclusions.item', "Repository Pattern") },
+		title: localize('agentHost.config.sessionSyncExclusions.title', "Session Sync Repository Exclusions"),
+		description: localize('agentHost.config.sessionSyncExclusions.description', "Repositories excluded from Copilot session sync."),
+		default: [],
+	}),
 	[CopilotCliConfigKey.Opus48Prompt]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.opus48Prompt.title', "Opus 4.8 Agent Prompt"),
 		description: localize('agentHost.config.opus48Prompt.description', "When enabled, Copilot SDK sessions running a Claude Opus 4.8 model apply Opus 4.8-tuned system-prompt section overrides on top of the default system message."),
-		default: false,
-	}),
-	[CopilotCliConfigKey.StabilityOrderedPrompt]: schemaProperty<boolean>({
-		type: 'boolean',
-		title: localize('agentHost.config.stabilityOrderedPrompt.title', "Stability-Ordered System Prompt"),
-		description: localize('agentHost.config.stabilityOrderedPrompt.description', "When enabled, Copilot SDK sessions order the system prompt by how often each section changes, so sessions with the same tools and workspace can reuse each other's prompt cache. This moves per-session sections, such as the environment and session folder, to the end of the system prompt."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.AdaptivePromptCache]: schemaProperty<boolean>({

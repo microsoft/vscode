@@ -12,7 +12,7 @@ import { DeferredPromise, raceTimeout, retry } from '../../../../../base/common/
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { join } from '../../../../../base/common/path.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { AgentSession, fixedChatOwnerRef, type IAgentChatContext } from '../../../common/agent.js';
+import { AgentExtensionConsentOption, AgentSession, fixedChatOwnerRef, type IAgentChatContext } from '../../../common/agent.js';
 import { AgentHostCanvasesEnabledConfigKey, AgentHostWorkspaceTrustConfigKey } from '../../../common/agentHostSchema.js';
 import type { CanvasState } from '../../../common/state/protocol/channels-canvas/state.js';
 import type { ToolCallPendingConfirmationState } from '../../../common/state/protocol/channels-chat/state.js';
@@ -146,9 +146,15 @@ suite('Agent Host Provider Integration — Copilot native extensions', function 
 		const chat = URI.parse(buildDefaultChatUri(session.toString()));
 		const context: IAgentChatContext = { resource: session, owner: fixedChatOwnerRef(session), sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false };
 		assert.ok(await copilot.chats.createChat(chat, context, { deferBacking: true, model: { id: 'gpt-4o' }, workingDirectories: [URI.file(workspace)] }));
+		// An extension asks to start in the turn that first needs it, as a confirmation of its own.
+		const launchConfirmations = new Set<string>();
 		store.add(copilot.onDidChatProgress(signal => {
 			if (signal.kind === 'pending_confirmation') {
 				copilot.respondToPermissionRequest(signal.state.toolCallId, true);
+			} else if (signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallStart && signal.action.toolName === 'extension_permission_consent') {
+				launchConfirmations.add(signal.action.toolCallId);
+			} else if (signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady && launchConfirmations.delete(signal.action.toolCallId)) {
+				copilot.respondToPermissionRequest(signal.action.toolCallId, true, { selectedOptionId: 'allow-once' });
 			}
 		}));
 		let turns = 0;
@@ -218,7 +224,17 @@ await joinSession({
 			}
 		}));
 		const status = async () => (await copilot.listAgentExtensions(session, chat)).extensions.find(extension => extension.id === 'project:lazy-canvas')?.status;
-		const open = async () => (await copilot.openSessionCanvas(session, { canvasId: 'lazy-canvas', extensionId: 'project:lazy-canvas', instanceId: 'lazy' }, chat, context)).kind;
+		const request = { canvasId: 'lazy-canvas', extensionId: 'project:lazy-canvas', instanceId: 'lazy' };
+		const asked: string[] = [];
+		/** Opens the canvas as the UI does, allowing its extension to start when the host asks. */
+		const open = async () => {
+			let result = await copilot.openSessionCanvas(session, request, chat, context);
+			if (result.kind === 'consentRequired') {
+				asked.push(result.consent.kind);
+				result = await copilot.openSessionCanvas(session, request, chat, context, { kind: 'consent', consentId: result.consent.id, optionId: AgentExtensionConsentOption.Allow });
+			}
+			return result.kind;
+		};
 
 		const beforeFirstOpen = { status: await status(), definitions: await copilot.listSessionCanvases(session, chat, context), launches: await launches() };
 		const firstOpen = await open();
@@ -232,6 +248,7 @@ await joinSession({
 			beforeFirstOpen,
 			afterFirstOpen,
 			repeatedOpen,
+			asked,
 			action: { results: toolResults.map(result => JSON.parse(result)), launches: await launches() },
 			unexpectedRequests,
 		}, {
@@ -242,6 +259,8 @@ await joinSession({
 			},
 			afterFirstOpen: { result: 'opened', uri: 'http://127.0.0.1:43119/lazy', status: 'running', launches: 1 },
 			repeatedOpen: { result: 'opened', launches: 1 },
+			// The extension asks to start once; the approval covers the repeated open.
+			asked: ['launch'],
 			action: { results: [{ result: { instanceId: 'lazy', labels: ['from-model'] } }], launches: 1 },
 			unexpectedRequests: [],
 		});

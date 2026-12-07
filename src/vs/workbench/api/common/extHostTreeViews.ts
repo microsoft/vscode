@@ -8,10 +8,12 @@ import { basename } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, dispose, IDisposable, markAsDisposed } from '../../../base/common/lifecycle.js';
-import { CheckboxUpdate, DataTransferDTO, ExtHostTreeViewsShape, MainThreadTreeViewsShape } from './extHost.protocol.js';
+import { CheckboxUpdate, DataTransferDTO, ExtHostTreeViewsShape, MainThreadTreeViewsShape, TreeChildrenGroupDto } from './extHost.protocol.js';
 import { ITreeItem, TreeViewItemHandleArg, ITreeItemLabel, IRevealOptions, TreeCommand, TreeViewPaneHandleArg, ITreeItemCheckboxState, NoTreeViewError } from '../../common/views.js';
 import { ExtHostCommands, CommandsConverter } from './extHostCommands.js';
 import { asPromise } from '../../../base/common/async.js';
+import { toErrorMessage } from '../../../base/common/errorMessage.js';
+import { isCancellationError } from '../../../base/common/errors.js';
 import * as extHostTypes from './extHostTypes.js';
 import { isUndefinedOrNull, isString } from '../../../base/common/types.js';
 import { equals, coalesce, distinct } from '../../../base/common/arrays.js';
@@ -166,7 +168,7 @@ export class ExtHostTreeViews extends Disposable implements ExtHostTreeViewsShap
 		return view as vscode.TreeView<T>;
 	}
 
-	async $getChildren(treeViewId: string, treeItemHandles?: string[]): Promise<(readonly (number | ITreeItem)[])[] | undefined> {
+	async $getChildren(treeViewId: string, treeItemHandles?: string[]): Promise<TreeChildrenGroupDto[] | undefined> {
 		const treeView = this._treeViews.get(treeViewId);
 		if (!treeView) {
 			return Promise.reject(new NoTreeViewError(treeViewId));
@@ -176,14 +178,20 @@ export class ExtHostTreeViews extends Disposable implements ExtHostTreeViewsShap
 			return children ? [[0, ...children]] : undefined;
 		}
 		// Keep order of treeItemHandles in case extension trees already depend on this
-		const result = [];
+		const result: TreeChildrenGroupDto[] = [];
 		for (let i = 0; i < treeItemHandles.length; i++) {
 			const treeItemHandle = treeItemHandles[i];
-			const children = await treeView.getChildren(treeItemHandle);
-			if (children) {
-				result.push([i, ...children]);
+			try {
+				const children = await treeView.getChildren(treeItemHandle);
+				if (children) {
+					result.push([i, ...children]);
+				}
+			} catch (error) {
+				// Only this tree item fails, as if it had been requested on its own, which doesn't report a cancellation either
+				if (!isCancellationError(error)) {
+					result.push({ index: i, message: toErrorMessage(error) });
+				}
 			}
-
 		}
 		return result;
 	}
@@ -785,7 +793,14 @@ class ExtHostTreeView<T> extends Disposable {
 			}
 
 			// createAndRegisterTreeNodes adds the nodes to a cache. This must be done sync so that they get added in the correct order.
-			const items = treeItems.map((item, index) => item ? this._createAndRegisterTreeNode(coalescedElements[index], item, parentNode) : null);
+			let items: (TreeNode | null)[];
+			try {
+				items = treeItems.map((item, index) => item ? this._createAndRegisterTreeNode(coalescedElements[index], item, parentNode) : null);
+			} catch (error) {
+				// Don't keep the children registered before the failure, so that the next request fetches them again instead of returning only some of them
+				this._addChildrenToClear(parentElement);
+				throw error;
+			}
 			if (this._childrenFetchTokens.get(fetchKey) !== requestId) {
 				return undefined;
 			}
@@ -860,25 +875,27 @@ class ExtHostTreeView<T> extends Disposable {
 			.then(() => Object.keys(itemsToRefresh).length ? this._proxy.$refresh(this._viewId, itemsToRefresh) : undefined);
 	}
 
-	private _refreshNode(treeItemHandle: TreeItemHandle): Promise<TreeNode | null> {
+	private async _refreshNode(treeItemHandle: TreeItemHandle): Promise<TreeNode | null> {
 		const extElement = this.getExtensionElement(treeItemHandle);
-		if (extElement) {
-			const existing = this._nodes.get(extElement);
-			if (existing) {
-				this._addChildrenToClear(extElement); // clear children cache
-				return asPromise(() => this._dataProvider.getTreeItem(extElement))
-					.then(extTreeItem => {
-						if (extTreeItem) {
-							const newNode = this._createTreeNode(extElement, extTreeItem, existing.parent);
-							this._updateNodeCache(extElement, newNode, existing, existing.parent);
-							existing.dispose();
-							return newNode;
-						}
-						return null;
-					});
-			}
+		const existing = extElement ? this._nodes.get(extElement) : undefined;
+		if (!extElement || !existing) {
+			return null;
 		}
-		return Promise.resolve(null);
+		this._addChildrenToClear(extElement); // clear children cache
+		try {
+			const extTreeItem = await this._dataProvider.getTreeItem(extElement);
+			if (!extTreeItem) {
+				return null;
+			}
+			const newNode = this._createTreeNode(extElement, extTreeItem, existing.parent);
+			this._updateNodeCache(extElement, newNode, existing, existing.parent);
+			existing.dispose();
+			return newNode;
+		} catch (error) {
+			// The children are cleared already, so still refresh the existing item for its children to be fetched again
+			this._logService.error(`Unable to refresh tree item ${treeItemHandle} of tree view ${this._viewId}: ${toErrorMessage(error)}`);
+			return existing;
+		}
 	}
 
 	private _createAndRegisterTreeNode(element: T, extTreeItem: vscode.TreeItem, parentNode: TreeNode | Root): TreeNode {

@@ -862,6 +862,68 @@ suite('ChatInputModelSelectionController', () => {
 		});
 	});
 
+	test('reclaims a restored model that was displaced while chat.defaultModel stood in, on a conversation with history only', () => {
+		const configured = model('test/configured');
+		const restored = model('test/restored');
+		const results = [false, true].map(isEmpty => {
+			const modelChanges = disposables.add(new Emitter<string>());
+			const state: IRuntimeState = {
+				models: [configured, restored],
+				sessionType: 'test',
+				configuredModel: configured.metadata.id,
+				isEmpty,
+			};
+			const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, [])));
+
+			controller.beginConversationSwitch();
+			controller.syncFromConversationState(restored, undefined, 'test', 'chat:one');
+			state.models = [configured];
+			modelChanges.fire('restored-gone');
+			const duringOutage = controller.currentModel.get()?.identifier;
+			state.models = [configured, restored];
+			modelChanges.fire('restored-back');
+
+			return { isEmpty, duringOutage, afterReturn: controller.currentModel.get()?.identifier, reason: controller.selectionReason };
+		});
+
+		assert.deepStrictEqual(results, [
+			{ isEmpty: false, duringOutage: configured.identifier, afterReturn: restored.identifier, reason: ModelSelectionReason.SessionRestore },
+			// A new conversation merely inherited the model, so `chat.defaultModel` keeps it.
+			{ isEmpty: true, duringOutage: configured.identifier, afterReturn: configured.identifier, reason: ModelSelectionReason.ConfiguredDefault },
+		]);
+	});
+
+	test('a conversation does not return to an inherited model that chat.defaultModel replaced before its first request', () => {
+		const modelChanges = disposables.add(new Emitter<string>());
+		const inherited = model('test/inherited');
+		const configured = model('test/configured');
+		const laterConfigured = model('test/later-configured');
+		const state: IRuntimeState = {
+			models: [inherited, configured, laterConfigured],
+			sessionType: 'test',
+			configuredModel: configured.metadata.id,
+		};
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, [])));
+
+		controller.beginConversationSwitch();
+		controller.syncFromConversationState(inherited, undefined, 'test', 'chat:one');
+		controller.applyConfiguredDefault();
+		const firstRequestOn = controller.currentModel.get()?.identifier;
+		// The conversation now has history, the setting names another model, and both earlier models leave.
+		state.isEmpty = false;
+		state.configuredModel = laterConfigured.metadata.id;
+		state.models = [laterConfigured];
+		modelChanges.fire('both-gone');
+		state.models = [inherited, laterConfigured];
+		modelChanges.fire('inherited-back');
+
+		assert.deepStrictEqual({ firstRequestOn, current: controller.currentModel.get()?.identifier, reason: controller.selectionReason }, {
+			firstRequestOn: configured.identifier,
+			current: laterConfigured.identifier,
+			reason: ModelSelectionReason.ConfiguredDefault,
+		});
+	});
+
 	test('applies a fallback while the configured default loads, then upgrades it', () => {
 		const byok = model('openai/byok');
 		const configured = model('copilot/configured');
@@ -1872,6 +1934,45 @@ suite('ChatInputModelSelectionController', () => {
 		assert.deepStrictEqual({ applied, current: controller.currentModel.get()?.identifier }, {
 			applied: [targeted.identifier],
 			current: targeted.identifier,
+		});
+	});
+
+	test('a model outside the session pool resets to its equivalent, else to the regular chat default', () => {
+		const sessionType = 'agent-host-copilotcli';
+		const withId = (selected: ILanguageModelChatMetadataAndIdentifier, id: string) => ({ ...selected, metadata: { ...selected.metadata, id, family: id } });
+		const generalSol = withId(model('copilot/gpt-6.1-sol'), 'gpt-6.1-sol');
+		const generalDefaultBase = withId(model('copilot/auto'), 'auto');
+		const generalDefault = { ...generalDefaultBase, metadata: { ...generalDefaultBase.metadata, isDefaultForLocation: { [ChatAgentLocation.Chat]: true } } };
+		const hostAuto = withId(hostModel(`${sessionType}:auto`), 'auto');
+		const hostFable = withId(hostModel(`${sessionType}:claude-fable-5`), 'claude-fable-5');
+		const hostSol = withId(hostModel(`${sessionType}:gpt-6.1-sol`), 'gpt-6.1-sol');
+		const run = (hostModels: ILanguageModelChatMetadataAndIdentifier[]) => {
+			const state: { sessionType: string | undefined } = { sessionType: undefined };
+			const runtime: IChatInputModelSelectionRuntime = {
+				getCurrentSessionType: () => state.sessionType,
+				isEmpty: () => true,
+				getModels: type => type ? hostModels : [generalDefault, generalSol],
+				getAllModels: () => [generalDefault, generalSol, ...hostModels],
+				getConfiguredModelValue: () => undefined,
+				isModelSupportedHere: () => true,
+				getDeclaredDefaultModel: models => models.find(candidate => candidate.metadata.isDefaultForLocation[ChatAgentLocation.Chat]),
+				getBoundConversationKey: () => 'chat:one',
+				...createIntentStore(() => 'chat:one'),
+				applyModel: () => { },
+			};
+			const controller = disposables.add(new ChatInputModelSelectionController(runtime));
+			controller.initialize(generalSol.identifier);
+			state.sessionType = sessionType;
+			controller.ensureCurrentModelSupported();
+			return controller.currentModel.get()?.identifier;
+		};
+
+		assert.deepStrictEqual({
+			equivalent: run([hostAuto, hostFable, hostSol]),
+			regularDefault: run([hostFable, hostAuto]),
+		}, {
+			equivalent: hostSol.identifier,
+			regularDefault: hostAuto.identifier,
 		});
 	});
 

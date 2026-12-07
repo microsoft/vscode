@@ -17,7 +17,7 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { IFileService } from '../../../../../../../platform/files/common/files.js';
 import { VSBuffer } from '../../../../../../../base/common/buffer.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
-import { toolResultDetailsFromResponse, toolResultMessageFromResponse } from './taskHelpers.js';
+import { taskInvocationUnavailable, toolResultDetailsFromResponse, toolResultMessageFromResponse } from './taskHelpers.js';
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { DisposableStore } from '../../../../../../../base/common/lifecycle.js';
 import { TaskToolEvent, TaskToolClassification } from './taskToolsTelemetry.js';
@@ -54,12 +54,13 @@ export class CreateAndRunTaskTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		const args = invocation.parameters as ICreateAndRunTaskToolInput;
+		const context = invocation.context;
 
-		if (!invocation.context) {
-			return { content: [{ kind: 'text', value: `No invocation context` }], toolResultMessage: `No invocation context` };
+		if (!context) {
+			return taskInvocationUnavailable();
 		}
 
-		const workspaceFolder = this._resolveWorkspaceFolder(args.workspaceFolder, invocation.context.workingDirectory);
+		const workspaceFolder = this._resolveWorkspaceFolder(args.workspaceFolder, context.workingDirectory);
 		if (!workspaceFolder) {
 			return this._invalidWorkspaceFolderResult(args.workspaceFolder);
 		}
@@ -150,7 +151,7 @@ export class CreateAndRunTaskTool implements IToolImpl {
 					terminals,
 					task,
 					this._instantiationService,
-					invocation.context!,
+					context,
 					_progress,
 					token,
 					store,
@@ -276,6 +277,7 @@ export const CreateAndRunTaskToolData: IToolData = {
 	modelDescription: 'Creates and runs a build, run, or custom task for the workspace by generating or adding to a tasks.json file based on the project structure (such as package.json or README.md). If the user asks to build, run, launch and they have no tasks.json file, use this tool. If they ask to create or add a task, use this tool.',
 	userDescription: localize('createAndRunTask.userDescription', "Create and run a task in the workspace"),
 	source: ToolDataSource.Internal,
+	requiresChatContext: true,
 	inputSchema: {
 		'type': 'object',
 		'properties': {

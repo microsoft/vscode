@@ -11,9 +11,9 @@ suite('CopilotAgentStartupConfig', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('compares and describes startup configuration changes', () => {
-		const previous = new CopilotAgentStartupConfig(true, false, false, 15_000, 'info', undefined, undefined, true, true, false, {}, true, false, '', false);
-		const same = new CopilotAgentStartupConfig(true, false, false, 15_000, 'info', undefined, undefined, true, true, false, {}, true, false, '', false);
-		const changed = new CopilotAgentStartupConfig(true, true, true, 30_000, 'trace', '/usr/local/bin/copilot-runtime', 'github.example.com', false, false, true, { deny: ['shell(*)'] }, false, false, 'gpt-5', true, true, 'exec-agent-b', true);
+		const previous = new CopilotAgentStartupConfig(true, false, false, 15_000, 'info', undefined, undefined, true, true, {}, true, false, '', false);
+		const same = new CopilotAgentStartupConfig(true, false, false, 15_000, 'info', undefined, undefined, true, true, {}, true, false, '', false);
+		const changed = new CopilotAgentStartupConfig(true, true, true, 30_000, 'trace', '/usr/local/bin/copilot-runtime', 'github.example.com', false, false, { deny: ['shell(*)'] }, false, false, 'gpt-5', true, true, 'exec-agent-b', true);
 
 		assert.deepStrictEqual({
 			same: same.equals(previous),
@@ -24,13 +24,31 @@ suite('CopilotAgentStartupConfig', () => {
 			same: true,
 			changed: false,
 			proxyTargetChanged: true,
-			description: 'claudeAdvisor=true, localMemory=true, skillCharBudget=30000, copilotSdkLogLevel=trace, runtimePath=/usr/local/bin/copilot-runtime, enterpriseHost=github.example.com, systemProxy=false, githubMcpServer=false, copilotConnectors=true, managedSettingsPermissions, localIndexEnabled=false, searchSubagentModel=gpt-5, localModel=true, executionSubagent=true, executionSubagentModel=exec-agent-b, computerUse=true',
+			description: 'claudeAdvisor=true, localMemory=true, skillCharBudget=30000, copilotSdkLogLevel=trace, runtimePath=/usr/local/bin/copilot-runtime, enterpriseHost=github.example.com, systemProxy=false, githubMcpServer=false, managedSettingsPermissions, localIndexEnabled=false, searchSubagentModel=gpt-5, localModel=true, executionSubagent=true, executionSubagentModel=exec-agent-b, computerUse=true',
+		});
+	});
+
+	test('restarts for model routers while client decisions already turn on the decisions flag', () => {
+		const config = (modelRouter: boolean, clientDecisions: boolean) => new CopilotAgentStartupConfig(
+			true, false, false, 30_000, 'info', undefined, undefined, true, true, {}, true,
+			false, '', false, false, undefined, false, undefined, false, modelRouter, clientDecisions,
+		);
+		const decisionsOnly = config(false, true);
+		const withRouters = config(true, true);
+		assert.deepStrictEqual({
+			flags: [config(false, false), decisionsOnly, config(true, false), withRouters].map(current => current.decisionsApi),
+			equal: withRouters.equals(decisionsOnly),
+			description: withRouters.describeChangesFrom(decisionsOnly),
+		}, {
+			flags: [false, true, true, true],
+			equal: false,
+			description: 'modelRouter=true',
 		});
 	});
 
 	test('compares policy helper additions, changes and removal without disclosing values', () => {
 		const config = (policyHelper?: string) => new CopilotAgentStartupConfig(
-			true, false, false, 30_000, 'info', undefined, undefined, true, true, false, {}, true,
+			true, false, false, 30_000, 'info', undefined, undefined, true, true, {}, true,
 			false, '', false, false, undefined, false, policyHelper,
 		);
 		const unset = config();
