@@ -50,8 +50,8 @@ body:not(.vscode-high-contrast) .textLayer {
 	display: none;
 }
 
-/* Like the find widget of the editor */
-#findWidget {
+/* Like the find widget of the editor, and hidden by the hidden attribute otherwise */
+#findWidget:not([hidden]) {
 	position: absolute;
 	top: 4px;
 	right: 28px;
@@ -67,10 +67,6 @@ body:not(.vscode-high-contrast) .textLayer {
 	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border, transparent);
 	border-radius: var(--vscode-cornerRadius-large);
 	box-shadow: 0 0 8px 2px var(--vscode-widget-shadow, transparent);
-}
-
-#findWidget[hidden] {
-	display: none;
 }
 
 #findInput {

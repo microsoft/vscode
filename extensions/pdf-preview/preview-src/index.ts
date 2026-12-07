@@ -105,7 +105,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		message.textContent = '';
 		findCount.title = findCount.textContent = findStatus.textContent = '';
 		if (rerun) {
-			find('again', backStepLoad === id);
+			find('', backStepLoad === id);
 		}
 
 		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
@@ -174,7 +174,7 @@ function hideFind(): void {
 		container.focus();
 	}
 	findWidget.hidden = true;
-	findStatus.textContent = '';
+	findCount.title = findCount.textContent = findStatus.textContent = '';
 	eventBus.dispatch('findbarclose', { source: null });
 }
 
@@ -192,13 +192,13 @@ document.getElementById('findClose')!.addEventListener('click', hideFind);
 let statusTimer = 0;
 for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
 	eventBus.on(event, ({ state, matchesCount: { current, total } }: { state?: number; matchesCount: { current: number; total: number } }) => {
-		// A pending search still has the count of the previous one
-		if (state !== FindState.PENDING) {
+		// pdf.js counts the matches page by page, so announce the count once it settles, and a new request cancels that
+		clearTimeout(statusTimer);
+		// A pending search still has the count of the previous one, and closed Find shows none
+		if (state !== FindState.PENDING && !findWidget.hidden) {
 			findCount.title = findCount.textContent = total ? findWidget.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
 				: state === FindState.NOT_FOUND ? findWidget.dataset.noResults! : '';
 			findCount.classList.toggle('no-results', state === FindState.NOT_FOUND);
-			// pdf.js counts the matches page by page, so announce the count once it settles
-			clearTimeout(statusTimer);
 			statusTimer = setTimeout(() => { findStatus.textContent = findWidget.hidden ? '' : findCount.textContent; }, 500);
 		}
 	});
@@ -264,14 +264,16 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			if (message.textContent) {
 				break;
 			}
-			// Find shares the last search across previews, and closing it removed the highlights
-			if (findInput.value !== data.query || (findWidget.hidden && data.query && data.previous === undefined)) {
+			// Closed Find opens with the last search of any preview, and closing it removed the highlights
+			if (findWidget.hidden) {
 				findInput.value = data.query;
-				search();
+				if (data.query && data.previous === undefined) {
+					search();
+				}
 			}
 			findWidget.hidden = false;
 			// Like in the editor, Find Next shows Find without taking the focus
-			if (data.previous !== undefined && data.query) {
+			if (data.previous !== undefined && findInput.value) {
 				find('again', data.previous);
 				break;
 			}
