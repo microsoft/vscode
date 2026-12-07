@@ -196,6 +196,40 @@ function customAgentDescription(name: string, description?: string): string {
 	return (description ? `${name}: ${description}` : name).replace(/\s+/g, ' ').trim();
 }
 
+/** Known CustomAgentConfig properties that can be forwarded from frontmatter. */
+const customAgentConfigFields = new Set([
+	'maxToolTurns',
+	'hooks',
+	'name',
+	'displayName',
+	'description',
+	'tools',
+	'prompt',
+	'mcpServers',
+	'infer',
+	'skills',
+	'model',
+	'modelPolicy',
+	'reasoningEffort',
+	'disableModelInvocation',
+]);
+
+/** Forwards frontmatter fields that the host does not explicitly normalize. */
+function getAdditionalCustomAgentConfig(md: MarkdownNode): Record<string, unknown> {
+	if (md.header?.type !== 'map') {
+		return {};
+	}
+
+	const config: [string, unknown][] = [];
+	for (const property of md.header.properties) {
+		const key = property.key.value.replace(/-([a-z])/g, (_match, character: string) => character.toUpperCase());
+		if (!customAgentConfigFields.has(key)) {
+			config.push([key, yamlNodeToValue(property.value)]);
+		}
+	}
+	return Object.fromEntries(config);
+}
+
 /**
  * Converts parsed plugin agents into the SDK's `customAgents` config.
  *
@@ -229,6 +263,7 @@ export async function toSdkCustomAgents(
 					prompt: raw,
 				});
 			} else {
+				const additionalConfig = getAdditionalCustomAgentConfig(md);
 				const displayName = md.getStringValue('name')?.trim() || agent.name;
 				const description = md.getStringValue('description');
 				const tools = md.getStringArrayValue('tools');
@@ -243,8 +278,11 @@ export async function toSdkCustomAgents(
 				const prompt = md.body ?? raw;
 				const scalarModel = md.getStringValue('model') || undefined;
 				const models = md.getStringArrayValue('model') ?? undefined;
-				const model = scalarModel ?? models?.find(model => availableModelIds?.has(model)) ?? models?.[0];
+				const model = scalarModel
+					? (!availableModelIds || availableModelIds.has(scalarModel) ? scalarModel : undefined)
+					: models?.find(model => !availableModelIds || availableModelIds.has(model));
 				configs.push({
+					...additionalConfig,
 					name: agent.sdkName ?? getSdkCustomAgentName(agent.uri),
 					displayName,
 					description: customAgentDescription(displayName, description),
