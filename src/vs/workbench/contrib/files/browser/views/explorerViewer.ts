@@ -1151,6 +1151,7 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 
 interface CachedParsedExpression {
 	original: glob.IExpression;
+	ignoreCase: boolean;
 	parsed: glob.IParsedExcludeExpression;
 }
 
@@ -1203,6 +1204,8 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 	) {
 		this.toDispose.push(this._onDidChange);
 		this.toDispose.push(this.contextService.onDidChangeWorkspaceFolders(() => this.updateConfiguration()));
+		this.toDispose.push(this.fileService.onDidChangeFileSystemProviderRegistrations(e => this.updateConfiguration(e.scheme, !e.added)));
+		this.toDispose.push(this.fileService.onDidChangeFileSystemProviderCapabilities(e => this.updateConfiguration(e.scheme)));
 		this.toDispose.push(this.configurationService.onDidChangeConfiguration((e) => {
 			if (e.affectsConfiguration('files.exclude') || e.affectsConfiguration('explorer.excludeGitIgnore')) {
 				this.updateConfiguration();
@@ -1283,10 +1286,14 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 		}
 	}
 
-	private updateConfiguration(): void {
+	private updateConfiguration(scheme?: string, providerRemoved = false): void {
 		let shouldFire = false;
 		let updatedGitIgnoreSetting = false;
 		this.contextService.getWorkspace().folders.forEach(folder => {
+			if (scheme && folder.uri.scheme !== scheme) {
+				return;
+			}
+
 			const configuration = this.configurationService.getValue<IFilesConfiguration>({ resource: folder.uri });
 			const excludesConfig: glob.IExpression = configuration?.files?.exclude || Object.create(null);
 			const parseIgnoreFile: boolean = configuration.explorer.excludeGitIgnore;
@@ -1305,14 +1312,14 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 				this.ignoreTreesPerRoot.delete(folder.uri.toString());
 			}
 
-			if (!shouldFire) {
-				const cached = this.hiddenExpressionPerRoot.get(folder.uri.toString());
-				shouldFire = !cached || !equals(cached.original, excludesConfig);
+			// The removal event fires before the file service drops the provider.
+			const ignoreCase = !providerRemoved && this.fileService.hasProvider(folder.uri) && !this.fileService.hasCapability(folder.uri, FileSystemProviderCapabilities.PathCaseSensitive);
+			const cached = this.hiddenExpressionPerRoot.get(folder.uri.toString());
+			if (!cached || cached.ignoreCase !== ignoreCase || !equals(cached.original, excludesConfig)) {
+				const original = deepClone(excludesConfig); // do not keep the config, as it gets mutated under our hoods
+				this.hiddenExpressionPerRoot.set(folder.uri.toString(), { original, ignoreCase, parsed: glob.parseExcludeExpression(original, { ignoreCase }) });
+				shouldFire = true;
 			}
-
-			const excludesConfigCopy = deepClone(excludesConfig); // do not keep the config, as it gets mutated under our hoods
-
-			this.hiddenExpressionPerRoot.set(folder.uri.toString(), { original: excludesConfigCopy, parsed: glob.parseExcludeExpression(excludesConfigCopy) });
 		});
 
 		if (shouldFire || updatedGitIgnoreSetting) {

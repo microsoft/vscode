@@ -258,8 +258,9 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const removals = this._removals;
 		return this._queueMutation(async () => {
 			const current = this._currentUri(uri);
-			// A workspace removed while its update waited stays removed, and its file is not written again
-			if (this._removedSince([uri, current], removals)) {
+			// A workspace removed, also before its update was asked for or in another window, stays removed, and its file is
+			// not written again
+			if (this._wasRemoved([uri, current], removals)) {
 				throw new CancellationError();
 			}
 			return this._updateWorkspace(current, update, removals);
@@ -761,7 +762,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 
 	/**
 	 * Puts `workspace` where the workspace at `previousUri` is now, dropping any other entry with its URI. When that
-	 * workspace is gone, `workspace` is added unless it was removed after `removals` was read.
+	 * workspace is gone, `workspace` is added unless it was removed, after `removals` was read or in another window.
 	 */
 	private _replace(previousUri: URI, workspace: IRecentSessionWorkspace, removals: number): void {
 		const extUri = this.uriIdentityService.extUri;
@@ -769,7 +770,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const index = workspaces.findIndex(candidate => extUri.isEqual(candidate.uri, previousUri));
 		if (index >= 0) {
 			workspaces[index] = workspace;
-		} else if (!this._removedSince([previousUri, workspace.uri], removals)) {
+		} else if (!this._wasRemoved([previousUri, workspace.uri], removals)) {
 			workspaces.unshift(workspace);
 		} else {
 			return;
@@ -790,6 +791,16 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	/** Whether a workspace with one of `uris` was removed after `removals` was read. */
 	private _removedSince(uris: readonly URI[], removals: number): boolean {
 		return uris.some(uri => (this._removedAt.get(this.uriIdentityService.extUri.getComparisonKey(uri)) ?? 0) > removals);
+	}
+
+	/**
+	 * Whether a workspace with one of `uris` was removed: after `removals` was read, or at any time, also in another window,
+	 * as one that is not managed and whose workspace file is forgotten, which only removing it does.
+	 */
+	private _wasRemoved(uris: readonly URI[], removals: number): boolean {
+		const extUri = this.uriIdentityService.extUri;
+		const forgotten = this._forgottenWorkspaceFiles.get();
+		return this._removedSince(uris, removals) || uris.some(uri => forgotten.has(extUri.getComparisonKey(uri)) && !this._getManagedWorkspace(uri));
 	}
 
 	private _recordRemoval(uris: readonly URI[]): void {

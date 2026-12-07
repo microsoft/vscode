@@ -16,6 +16,7 @@ import { AgentHostRestartRequestedExitCode, type IAgentHostProcessExitEvent } fr
 import { AgentHostLaunchKind } from '../../platform/agentHost/common/agentHostTelemetry.js';
 import { AgentHostIpcChannels, IAgentService, IAgentHostManagementService, IMissionControlOptions } from '../../platform/agentHost/common/agentService.js';
 import { reviveConnectionDiagnosticError } from '../../platform/agentHost/common/connectionDiagnostics.js';
+import { MissionControlPolicyDisabledErrorCode } from '../../platform/agentHost/common/missionControlEnvironment.js';
 import { createDecorator } from '../../platform/instantiation/common/instantiation.js';
 import { ILogService, ILoggerService } from '../../platform/log/common/log.js';
 import { RemoteLoggerChannelClient } from '../../platform/log/common/logIpc.js';
@@ -45,6 +46,8 @@ export interface IServerAgentHostManagerOptions {
 	readonly startMode?: 'eager' | 'lazy';
 	readonly githubEnvironment?: IServerGithubEnvironmentOptions;
 	readonly onGithubEnvironmentReady?: (environmentId: string) => void;
+	/** Enterprise policy prohibits the GitHub environment; restarting the agent host cannot help. */
+	readonly onGithubEnvironmentPolicyDisabled?: (reason: string) => void;
 	readonly onRestartLimitReached?: () => void;
 }
 
@@ -117,6 +120,7 @@ export function readGithubEnvironmentOptions(env: NodeJS.ProcessEnv): IServerGit
 interface IConnectionTrackerService {
 	readonly onDidChangeConnectionCount: Event<number>;
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
+	readonly onDidWithdrawGitHubEnvironmentForPolicy: Event<string>;
 	waitForConfiguredWebSocketServer(): Promise<void>;
 }
 
@@ -198,6 +202,11 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			} catch (error) {
 				if (this._store.isDisposed) {
 					return;
+				}
+				if (this._options.githubEnvironment && error instanceof Error && (error as { code?: unknown }).code === MissionControlPolicyDisabledErrorCode) {
+					this._logService.error(`ServerAgentHostManager: ${error.message}`);
+					this._options.onGithubEnvironmentPolicyDisabled?.(error.message);
+					throw error;
 				}
 
 				const willRestart = this._restartCount < Constants.MaxRestarts;
@@ -387,6 +396,12 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			this._githubEnvironmentRegistered = registered;
 			this._updateLifetimeToken();
 		}));
+		if (this._options.githubEnvironment) {
+			connection.store.add(connectionTracker.onDidWithdrawGitHubEnvironmentForPolicy(reason => {
+				this._logService.error(`ServerAgentHostManager: ${reason}`);
+				this._options.onGithubEnvironmentPolicyDisabled?.(reason);
+			}));
+		}
 		await connectionTracker.waitForConfiguredWebSocketServer();
 	}
 

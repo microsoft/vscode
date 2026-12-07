@@ -26,6 +26,8 @@ export const AGENT_DISCOVERY_CUSTOMIZATION_SCHEME = 'agent-discovery';
  */
 export const SYNCED_CUSTOMIZATION_SCHEME = 'vscode-synced-customization';
 export const SYNCED_CUSTOMIZATION_DISPLAY_NAME = 'VS Code Synced Data';
+/** Bundle-relative list of executable skill files, used when materializing a synced bundle. */
+export const SYNCED_CUSTOMIZATION_EXECUTABLES = '.plugin/vscode-executables.json';
 
 /**
  * Recognizes built-in discovery records and readable skill sources, including client-wrapped URIs.

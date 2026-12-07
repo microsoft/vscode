@@ -308,6 +308,11 @@
 	}
 }
 
+/* A translucent session view background is already painted behind the transcript; see `hasTranslucentSessionViewBackground`. */
+.monaco-workbench:is(.vs, .vs-dark) .chat-view.sessions-chat.translucent-session-view-background .interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-list-rows {
+	background-color: transparent;
+}
+
 .monaco-workbench.agent-sessions-workbench :is(.part.sessionspart, .sessions-chat-surface).has-chat-background .chat-view .interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-tree-sticky-container,
 .monaco-workbench :is(.part.sessionspart, .sessions-chat-surface).has-chat-background .chat-view.sessions-chat .interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-tree-sticky-container {
 	background-color: transparent;

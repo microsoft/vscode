@@ -16,7 +16,7 @@ import { joinPath } from '../../../../../../base/common/resources.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentHostService, IMissionControlOptions } from '../../../../../../platform/agentHost/common/agentService.js';
-import { CloudSandboxAutoConnectOnOpenSettingId, CloudSandboxEarlyPreparationSettingId, CloudSandboxEnabledSettingId, ICloudSandboxDraftPreparationService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CloudSandboxAutoConnectOnOpenSettingId, ICloudSandboxDraftPreparationService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentSharingFailureReason, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, MissionControlOwnerMismatchError, MissionControlUseLocalCredentialsConfigKey, MissionControlUseLocalCredentialsSettingId } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
@@ -42,13 +42,11 @@ import '../../../browser/remoteAgentHost/remoteAgentHost.contribution.js';
 import { MissionControlSharingService } from '../../../browser/remoteAgentHost/missionControlSharingService.js';
 import { CloudSandboxDraftPreparationService } from '../../../browser/remoteAgentHost/cloudSandboxDraftPreparationService.js';
 
-const remoteControlPolicyOverrideSetting = 'chat.agentHost.experimentalMissionControl.ignoreRemoteControlPolicy';
 const disableRepositoryMetadataSetting = 'chat.agentHost.experimentalMissionControl.disableRepositoryMetadata';
 const localCredentialSetting = 'chat.agentHost.experimentalMissionControl.useLocalCredentials';
 const gitDefaultCloneDirectorySetting = 'git.defaultCloneDirectory';
 const configurationProperties = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties();
 const remoteConnectionsSetting = configurationProperties[AgentHostRemoteConnectionsSettingId];
-const remoteControlPolicyOverrideSettingRegistered = configurationProperties[remoteControlPolicyOverrideSetting] !== undefined;
 const registeredMissionControlSettings = Object.keys(configurationProperties)
 	.filter(key => key.startsWith('chat.agentHost.experimentalMissionControl'))
 	.map(key => ({ key, default: configurationProperties[key].default }));
@@ -79,7 +77,7 @@ suite('Cloud sandbox configuration', () => {
 		const services = new Map(getSingletonServiceDescriptors());
 
 		assert.deepStrictEqual({
-			settings: [CloudSandboxEnabledSettingId, CloudSandboxAutoConnectOnOpenSettingId, CloudSandboxEarlyPreparationSettingId].map(id => {
+			settings: [CloudSandboxAutoConnectOnOpenSettingId].map(id => {
 				const setting = configurationProperties[id];
 				return {
 					id,
@@ -93,9 +91,7 @@ suite('Cloud sandbox configuration', () => {
 			service: services.get(ICloudSandboxDraftPreparationService)?.ctor,
 		}, {
 			settings: [
-				{ id: CloudSandboxEnabledSettingId, type: 'boolean', default: false, scope: ConfigurationScope.APPLICATION, restricted: false, experiment: { mode: 'auto' } },
 				{ id: CloudSandboxAutoConnectOnOpenSettingId, type: 'boolean', default: true, scope: ConfigurationScope.APPLICATION, restricted: false, experiment: { mode: 'auto' } },
-				{ id: CloudSandboxEarlyPreparationSettingId, type: 'boolean', default: false, scope: ConfigurationScope.APPLICATION, restricted: true, experiment: { mode: 'auto' } },
 			],
 			service: CloudSandboxDraftPreparationService,
 		});
@@ -321,7 +317,6 @@ suite('Mission Control sharing service', () => {
 		const credentials = configurationProperties[MissionControlUseLocalCredentialsSettingId];
 		assert.deepStrictEqual({
 			removed: registeredMissionControlSettings,
-			remoteControlPolicyOverrideSettingRegistered,
 			availability: {
 				default: availability.default, experiment: availability.experiment, tags: availability.tags,
 				policy: availability.policy?.name,
@@ -339,7 +334,7 @@ suite('Mission Control sharing service', () => {
 				dataHandling: remoteConnectionsSetting.enumDescriptions?.[1].includes('Session actions are mirrored to GitHub for catalog and history storage. Conversation content is not end-to-end encrypted.'),
 			},
 		}, {
-			removed: [{ key: localCredentialSetting, default: true }], remoteControlPolicyOverrideSettingRegistered: false,
+			removed: [{ key: localCredentialSetting, default: true }],
 			availability: {
 				default: true, experiment: { mode: 'auto' }, tags: ['preview', 'advanced', 'onExP'], policy: 'ChatAgentHostGitHubEnvironments',
 				previewDisabled: false, previewEnabled: undefined, consumer: undefined,
@@ -461,7 +456,6 @@ suite('Mission Control sharing service', () => {
 	}));
 
 	for (const [setting, option] of [
-		[remoteControlPolicyOverrideSetting, 'ignoreRemoteControlPolicy'],
 		[disableRepositoryMetadataSetting, 'disableRepositoryMetadata'],
 	] as const) {
 		for (const scenario of [
@@ -1032,7 +1026,8 @@ suite('Mission Control sharing service', () => {
 		}
 	}
 
-	for (const setting of [MissionControlUseLocalCredentialsSettingId, remoteControlPolicyOverrideSetting]) {
+	{
+		const setting = MissionControlUseLocalCredentialsSettingId;
 		test(`applies ${setting} changes that withdraw an in-flight enable without dropping the new configuration`, () => runWithFakedTimers({}, async () => {
 			const configuring = new DeferredPromise<void>();
 			let attempts = 0;
@@ -1041,7 +1036,7 @@ suite('Mission Control sharing service', () => {
 			});
 			const enabling = sharing.setEnabled(true);
 			await timeout(0);
-			await configuration.setUserConfiguration(setting, setting === remoteControlPolicyOverrideSetting);
+			await configuration.setUserConfiguration(setting, false);
 			configuration.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
 				override affectsConfiguration(section: string) { return section === setting; }
 			}());
@@ -1051,19 +1046,13 @@ suite('Mission Control sharing service', () => {
 			await timeout(0);
 			assert.deepStrictEqual({
 				state: sharing.state.get(),
-				calls: calls.map(call => call.options ? {
-					useLocalCredentials: call.options.useLocalCredentials === true,
-					ignoreRemoteControlPolicy: call.options.ignoreRemoteControlPolicy === true,
-				} : { withdrawingAccountId: call.withdrawingAccountId }),
+				calls: calls.map(call => call.options ? { useLocalCredentials: call.options.useLocalCredentials === true } : { withdrawingAccountId: call.withdrawingAccountId }),
 			}, {
 				state: 'enabled',
 				calls: [
-					{ useLocalCredentials: true, ignoreRemoteControlPolicy: false },
+					{ useLocalCredentials: true },
 					{ withdrawingAccountId: 'account' },
-					{
-						useLocalCredentials: setting === remoteControlPolicyOverrideSetting,
-						ignoreRemoteControlPolicy: setting === remoteControlPolicyOverrideSetting,
-					},
+					{ useLocalCredentials: false },
 				],
 			});
 		}));

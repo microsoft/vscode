@@ -216,6 +216,7 @@ import '../workbench/contrib/remote/browser/remoteStartEntry.contribution.js';
 import '../workbench/contrib/processExplorer/browser/processExplorer.web.contribution.js';
 import '../workbench/contrib/browserView/browser/browserView.contribution.js';
 import './browser/sessions.web.contribution.js';
-import './browser/openSessionFromPageUrl.contribution.js';
+// Agents web links: /agents/cloud, /agents/env/<id> and /agents/tunnel/<name>, with an optional session
+import './contrib/providers/remoteAgentHost/browser/agentsWebLink.contribution.js';
 
 //#endregion

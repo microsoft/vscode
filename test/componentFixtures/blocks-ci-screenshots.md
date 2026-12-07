@@ -7,7 +7,7 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/c3a18b4a0bd65a532cd1bb6f99c0e76e6a73a970b2291b2d2b0652a0be366b11)
 
 #### chat/aiCustomizations/aiCustomizationManagementEditor/PluginMarketplaces/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/625949c7000f4c1d67c061ff464254ac460451d377b4f205dadf93a26efc17b4)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/5c7755b02ea3cf4f47345293145b180e38f8fa1a2363546fedc5989035d69c1a)
 
 #### chat/chatCustomizationsHover/Default/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/ca98131feb8ee780b2f27050f1de93cc1cb44381961e432a69bcbed2ce1e7242)
@@ -112,13 +112,13 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/a92e0c554f09d1e7d3b864d0b1cd5c70c057b2acbe4fb67daadeba0cb8351eb8)
 
 #### sessions/chat/newWidget/newChatWidget/ConnectorRecommendations/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/803cd29f0bb21bc565abe776640fcb46df690bfb6bc2424935afbc5a9f2cd686)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/8cdce8f119526757def55f60710f5767c0faa501b3c7b7deee7161bce2547ae8)
 
 #### sessions/chat/newWidget/newChatWidget/ConnectorRecommendationsPhoneWithNotices/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/a43b6ff4ecddf384e95975d4797a47c05ede2bbd0e9e3664a8e9ed00acadba8c)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/a436ee3d8a04f9a229e532ca8a70369d311728b13e9547c7177e475778eb93cd)
 
 #### sessions/chat/newWidget/newChatWidget/ConnectorRecommendationsWithNotices/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/5203d4765e0ecd74808e07bcaa566d8883f7a6fc96e906a1dbca1e100ae29c69)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/6e0f077b46507a00fd3c690dde5a74831d87554cfe8d934c107c05a8ea56b7b0)
 
 #### sessions/chat/newWidget/newChatWidget/MigrationsBackground/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/5149a8f9af9d9904f5672439f0e5ded259fe9ccdb594cfc9ecf6fe2f59bd98c1)

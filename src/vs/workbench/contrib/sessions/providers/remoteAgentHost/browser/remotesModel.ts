@@ -862,7 +862,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		if (this._store.isDisposed || !this.getDevContainerHosts().some(host => host.id === hostId)) {
 			throw unavailable();
 		}
-		await this.devContainerService.createEnvironment(hostId);
+		await this.devContainerService.createEnvironment(hostId, { origin: 'remoteEnvironments' });
 	}
 
 	/** This computer first, then the connected hosts that can run Dev Containers now. */

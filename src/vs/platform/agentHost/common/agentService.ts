@@ -26,6 +26,7 @@ import type { IRemoteWatchHandle } from './agentHostFileSystemProvider.js';
 import type { IAgentHostResourceUriMapper } from './agentHostUri.js';
 import type { AgentHostClientType } from './agentHostClientInfo.js';
 import type { IAgentHostAuthenticationScope, IAgentHostCredentialSource } from './agentHostCredentials.js';
+import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 import type { AgentHostClientConnectionKind, IAgentHostClientTelemetryContext, IAgentHostSessionSubscribeTelemetryContext } from './agentHostTelemetry.js';
 import type { IAgentHostTcpConnection } from './agentHostTcpConnection.js';
 import type { IAgentHostFirstResponseDiagnostic } from './otel/agentHostTiming.js';
@@ -887,6 +888,9 @@ export interface IConnectionTrackerService {
 	/** Fires when a protocol client registers or unregisters this host as a GitHub environment. */
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
 
+	/** Fires with the reason when enterprise policy withdraws this host's GitHub environment registration. */
+	readonly onDidWithdrawGitHubEnvironmentForPolicy: Event<string>;
+
 	/** Fires with {@link getRemoteDeviceCount} when it changes. */
 	readonly onDidChangeRemoteDeviceCount: Event<number>;
 
@@ -933,8 +937,6 @@ export interface IMissionControlOptions {
 	readonly requireConnectionBinding?: boolean;
 	/** Selects host execution credentials; omission and registration withdrawal preserve the current choice. */
 	readonly useLocalCredentials?: boolean;
-	/** Explicit host-owner testing override; omit device remote-control policy from Mission Control registration. */
-	readonly ignoreRemoteControlPolicy?: boolean;
 	/** Host-owner development override; omit project metadata from mirrored session events. */
 	readonly disableRepositoryMetadata?: boolean;
 }
@@ -1138,6 +1140,12 @@ export interface IAgentService {
 	detachSessionsFromWorkspace?(workspaceFiles: readonly URI[]): Promise<readonly URI[]>;
 	/** Answers a chat's pending shell authentication prompt; `undefined` cancels it. Resolves false when it had already ended. */
 	answerShellAuthentication?(chat: URI, requestId: string, answer: string | undefined): Promise<boolean>;
+	/**
+	 * Asks the Copilot agent's decision model for a client, with `credentials` or else the host's account. Rejects with
+	 * an `AgentDecisionsUnavailableError` of kind `notEnabled` while client decisions are off or no enabled agent
+	 * supports decisions.
+	 */
+	askDecisions?(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult>;
 	manageHostSandboxCertificate?(provider: AgentProvider, operation: AgentSandboxCertificateOperation): Promise<void>;
 	checkSandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsReport>;
 	verifySandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsVerification>;
@@ -1564,6 +1572,8 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	reportUserInteraction?(timing: IChatUserInteractionTiming): Promise<void>;
 	/** Registers a connection-scoped handler that supplies MCP authentication without prompting. */
 	registerMcpAuthenticationHandler?(handler: (request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>): IDisposable;
+	/** Registers a source of the folders this client recently used on this connection's host, in client space. */
+	registerRecentFoldersProvider?(provider: () => readonly URI[]): IDisposable;
 	authenticate(params: AuthenticateParams): Promise<AuthenticateResult>;
 	listSessions(): Promise<IAgentSessionMetadata[]>;
 	createSession(config?: IAgentCreateSessionConfig): Promise<URI>;
@@ -1601,6 +1611,12 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	detachSessionsFromWorkspace?(workspaceFiles: readonly URI[]): Promise<readonly URI[]>;
 	/** Only for shell authentication prompts. `undefined` cancels the prompt. Resolves false when it had already ended. */
 	answerShellAuthentication?(chat: URI, requestId: string, answer: string | undefined): Promise<boolean>;
+	/**
+	 * Asks the host's decision model one-off questions. Rejects without a request with an
+	 * `AgentDecisionsUnavailableError` of kind `notEnabled` when the host doesn't advertise decisions to this connection,
+	 * and otherwise with the host's typed failure (see `agentDecisionErrorData`).
+	 */
+	askDecisions?(request: IAgentDecisionsRequest, token: CancellationToken): Promise<IAgentDecisionsResult>;
 	/** Whether this connection can install through trusted local management or an advertised remote capability. */
 	readonly sandboxCertificateInstallationSupported?: IObservable<boolean>;
 	/** Requires installation support and explicit user consent. The advertised chat identity must not be URI-normalized. */

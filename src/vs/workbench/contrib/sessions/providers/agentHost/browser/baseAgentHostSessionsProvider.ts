@@ -72,7 +72,7 @@ import { readSessionSandboxPolicy, type ISessionSandboxPolicy } from '../../../.
 import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ResolveSessionConfigResult, type SessionConfigPropertySchema, type SessionConfigSchema, type SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, type ProtectedResourceMetadata, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { SessionOriginKind, type SessionOrigin } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, isChatAction, isSessionAction, NotificationType, type SessionSummaryChanges } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -115,6 +115,7 @@ import { linkKey } from '../../../common/sessionLinks.js';
 import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionRepositoryKind, SessionStatus, SessionTypeAuthRequirement, toSessionId, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
 import { dedupeLinks, partitionSessionArtifacts, type IRecordedGitHubReference } from './agentHostSessionArtifacts.js';
 import { AgentHostArtifactIntegrations, mapArtifactModelChats } from './agentHostArtifactIntegrations.js';
+import { AgentHostOperationSignIn } from './agentHostOperationSignIn.js';
 import { GitHubPullRequestArtifactWorkspaceConfiguration } from './githubPullRequestArtifactWorkspaceConfiguration.js';
 import { gitHubPullRequestMarkReadyIgnoredChecksSetting } from '../../../../../../platform/agentHost/common/githubPullRequestArtifact.js';
 import { IArtifactModel } from '../../../../../../platform/artifactIntegrations/common/artifactIntegration.js';
@@ -986,8 +987,15 @@ export interface IAgentHostAdapterOptions {
 	/**
 	 * Reports that the user invoked a changeset operation of this adapter's
 	 * session, once any confirmation it requires was accepted and before it runs.
+	 * `isRepositoryChangeset` is set when it ran on one repository's own changeset
+	 * (see `ISession.getRepositoryChangeset`).
 	 */
-	readonly onDidInvokeChangesetOperation?: (operationId: string, metadata: Record<string, unknown> | undefined) => void;
+	readonly onDidInvokeChangesetOperation?: (operationId: string, metadata: Record<string, unknown> | undefined, isRepositoryChangeset?: boolean) => void;
+	/**
+	 * Asks the user to sign in to protected resources the host requires for an operation they started, such as
+	 * repository access to create a pull request, and hands the credentials to the host.
+	 */
+	readonly signIn?: (resources: readonly ProtectedResourceMetadata[]) => Promise<void>;
 }
 
 /**
@@ -2047,7 +2055,8 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			const owner = buildFolderChangesetOwnerUri(this.backendUri.toString(), scopeId);
 			// As the chats' changes: while a window shows the session, or a presentation outside one observes its changes
 			const subscribed = derived(this, reader => this.isActiveSessionObs.read(reader) || this._externalChangesObservers.read(reader) > 0);
-			changeset = createChangesets(this.backendUri, this._options, subscribed, [{
+			const options: IAgentHostAdapterOptions = { ...this._options, onDidInvokeChangesetOperation: (operationId, metadata) => this._options.onDidInvokeChangesetOperation?.(operationId, metadata, true) };
+			changeset = createChangesets(this.backendUri, options, subscribed, [{
 				changeKind: ChangesetKind.Branch,
 				label: localize('repositoryBranchChanges', "Branch Changes"),
 				uriTemplate: buildBranchChangesetUri(owner),
@@ -5290,6 +5299,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 */
 	private readonly _sessionRefreshRetry = this._register(new MutableDisposable());
 	private readonly _artifactIntegrations = this._register(new MutableDisposable<AgentHostArtifactIntegrations>());
+	private _operationSignIn: AgentHostOperationSignIn | undefined;
 
 	/** Current backoff delay (ms) for the session-refresh retry. */
 	private _sessionRefreshRetryDelay = BaseAgentHostSessionsProvider.SESSION_REFRESH_RETRY_MIN_MS;
@@ -5542,7 +5552,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			getBackendDefaultChat: (backendSession, reader) => this._backendDefaultChat(backendSession, reader),
 			connectionStatus: this.remoteConnectionStatus,
 			// Operations only run on the changesets of the adapter created below.
-			onDidInvokeChangesetOperation: (operationId, metadata) => this._onDidInvokeChangesetOperation.fire({ session: adapter, operationId, metadata }),
+			onDidInvokeChangesetOperation: (operationId, metadata, isRepositoryChangeset) => this._onDidInvokeChangesetOperation.fire({ session: adapter, operationId, metadata, isRepositoryChangeset }),
+			signIn: resources => this._signInForOperation(resources),
 			...this._adapterOptions(provider),
 		} satisfies IAgentHostAdapterOptions;
 
@@ -6450,7 +6461,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				getBackendDefaultChat: (backendSession, reader) => this._backendDefaultChat(backendSession, reader),
 				connectionStatus: this.remoteConnectionStatus,
 				// Operations only run on the changesets of the draft created here.
-				onDidInvokeChangesetOperation: (operationId, metadata) => this._onDidInvokeChangesetOperation.fire({ session: newSession.session, operationId, metadata }),
+				onDidInvokeChangesetOperation: (operationId, metadata, isRepositoryChangeset) => this._onDidInvokeChangesetOperation.fire({ session: newSession.session, operationId, metadata, isRepositoryChangeset }),
+				signIn: resources => this._signInForOperation(resources),
 				...this._adapterOptions(sessionType.id),
 			} satisfies IAgentHostAdapterOptions);
 		} catch (err) {
@@ -9380,6 +9392,17 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return this._artifactIntegrations.value;
 	}
 
+	/** Asks the user to sign in to resources the host requires for an operation they started, such as creating a pull request. */
+	private async _signInForOperation(resources: readonly ProtectedResourceMetadata[]): Promise<void> {
+		const connection = this.connection;
+		if (!connection) {
+			throw new Error(localize('agentHost.operationSignInUnavailable', "Cannot sign in because the agent host is not connected."));
+		}
+		const provider: IAgentHostSessionsProvider = this;
+		this._operationSignIn ??= this._instantiationService.createInstance(AgentHostOperationSignIn, provider.remoteAddress);
+		await this._operationSignIn.signIn(connection, resources, () => this.connection === connection);
+	}
+
 	/** Every artifact's workspace reads its origin, so a session update parses the recorded artifacts once for all of them. */
 	private _getRecordedArtifactOrigin(meta: SessionMeta | undefined, artifactId: string): string | undefined {
 		if (!meta) {
@@ -11635,6 +11658,13 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			this._sessionStateIdleTimers.deleteAndDispose(sessionId);
 			this._sessionStateSubscriptions.deleteAndDispose(sessionId);
 			this._ensureSessionStateSubscription(sessionId, this._hydrationRequestedSessions.has(sessionId));
+		}
+
+		// The host looks for local clones of a repository among these, such as for checking out a pull request.
+		if (connection.registerRecentFoldersProvider) {
+			store.add(connection.registerRecentFoldersProvider(() => this.recentWorkspacesService.getWorkspaceCatalog(true)
+				.filter(recent => recent.providerId === this.id)
+				.flatMap(recent => recent.workspace.folders.map(folder => folder.root))));
 		}
 
 		store.add(connection.onDidNotification(n => {

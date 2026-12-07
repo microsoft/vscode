@@ -2,9 +2,6 @@
 title: "Stroke"
 kind: "foundation"
 isDraft: true
-order: 12
-presentation: "foundations"
-tokenDomain: true
 ---
 
 # Stroke
@@ -17,13 +14,10 @@ Sources: [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes
 
 Use a stroke to separate or define a boundary. Stroke thickness, control dimensions, and scrollbar width are different decisions.
 
-<a id="stroke-usage"></a>
-<a id="stroke-guidance"></a>
 ## Use strokes to define boundaries
 
 Use the registered base stroke for standard dividers and control boundaries. Preserve stronger focus and contrast indicators where required.
 
-<a id="stroke-reference"></a>
 ## Stroke reference
 
 The standard boundary uses the 1px `--vscode-strokeThickness` token. Prefer the registered variable in CSS when the host supplies it.

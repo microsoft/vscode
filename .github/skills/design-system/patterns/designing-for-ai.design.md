@@ -2,7 +2,6 @@
 title: "Designing for AI"
 kind: "pattern"
 isDraft: true
-order: 1
 aliases:
   - "AI design"
   - "human-AI interaction"
@@ -18,7 +17,6 @@ references:
 
 Design AI experiences that help developers understand what is happening, stay in control, and recover from mistakes. Adapt established interaction patterns to VS Code's workflows and design system.
 
-<a id="designing-for-ai-guidance"></a>
 ## Choose the guidance
 
 | When you need to decide... | Use... | Document here... |
@@ -36,7 +34,6 @@ A pattern's origin alone is not a reason to adopt or reject it. Confirm its appl
 
 Apply HAX throughout the design, not only when a pattern is missing. These principles do not prescribe a particular product's layout or styling.
 
-<a id="designing-for-ai-decisions"></a>
 ## Follow the decision tree
 
 Start with the user task and the surface where it happens.
@@ -57,7 +54,6 @@ Accessibility, permissions, and explicit user choices remain constraints through
 
 Do not import layouts, decorative treatments, or terminology that obscure developer tasks or conflict with VS Code's design system.
 
-<a id="designing-for-ai-public-references"></a>
 ## Find a reference by task
 
 These public references describe local workflows, not an exhaustive pattern catalog or proof of cross-product validation.
@@ -74,7 +70,6 @@ For example, reuse the intent of a review step while presenting changes through 
 
 If no applicable reference exists, use HAX and existing VS Code guidance to develop a proposal. Record the unresolved comparison rather than inventing an upstream contract.
 
-<a id="designing-for-ai-adaptations"></a>
 ## Document only local adaptations
 
 Keep the shared interaction at its existing owner. For each local adaptation, record:
@@ -87,7 +82,6 @@ Keep the shared interaction at its existing owner. For each local adaptation, re
 
 When no established pattern fits, separate the proposed behavior from validated findings. Consider sharing reusable findings with the upstream pattern owner.
 
-<a id="designing-for-ai-questions"></a>
 ## Questions to explore
 
 Use these questions to evaluate the selected pattern and collect evidence for any proposed adaptation.
@@ -99,7 +93,6 @@ Use these questions to evaluate the selected pattern and collect evidence for an
 
 Apply the shared [design principles](../foundations/principles.design.md), [accessibility](../foundations/accessibility.design.md), and [content](../foundations/content.design.md) guidance rather than redefining them here.
 
-<a id="designing-for-ai-contribute"></a>
 ## Contribute an example
 
 Start with one scenario from chat, inline suggestions, or agent-assisted work. Add:

@@ -4,12 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Emitter } from '../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import type { IMissionControlOptions } from '../../common/agentService.js';
 import type { IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { MissionControlClientRegistration } from '../../node/missionControl/missionControlClientRegistration.js';
 
 class TestEnvironment {
+	readonly withdrawnForPolicy = new Emitter<string>();
+	readonly onDidWithdrawForPolicy = this.withdrawnForPolicy.event;
 	readonly calls: string[] = [];
 	options: IMissionControlOptions | undefined;
 	failNextRegistration = false;
@@ -146,5 +149,23 @@ suite('MissionControlClientRegistration', () => {
 				'configure host host-token roots= live=true',
 			],
 		});
+	});
+
+	test('reports a registration that enterprise policy withdrew', async () => {
+		const environment = new TestEnvironment();
+		const { registration, registered, status, statuses } = create(environment);
+		await registration.register('account', 'token');
+		environment.options = undefined;
+		environment.withdrawnForPolicy.fire('disabled by policy');
+		assert.deepStrictEqual({ registered, statuses, status: status(), isRegistered: registration.isRegistered }, {
+			registered: [true, false],
+			statuses: [
+				{ registration: { accountId: 'account', environmentId: 'environment-account', name: 'Host' } },
+				{},
+			],
+			status: {},
+			isRegistered: false,
+		});
+		environment.withdrawnForPolicy.dispose();
 	});
 });

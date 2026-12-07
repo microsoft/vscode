@@ -6,16 +6,13 @@
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { disposableTimeout } from '../../../../base/common/async.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { generateUuid } from '../../../../base/common/uuid.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
-import { ChatInputRequestPurpose, withChatInputRequestPurpose } from '../../common/meta/agentChatInputRequestMeta.js';
 import { formatSessionActionLimit, type ISessionActionLimit, type ISessionActionReservation, type SessionActionLimiter } from '../../common/sessionActionLimiter.js';
 import { AgentHostAgentOrchestrationLimitsSettingId } from '../../common/agentService.js';
-import { ActionType } from '../../common/state/sessionActions.js';
-import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ResponsePartKind, type ChatInputAnswer } from '../../common/state/sessionState.js';
 import type { AgentHostStateManager } from '../agentHostStateManager.js';
 import type { IServerToolExecutionContext } from './agentServerToolHost.js';
+import { askServerToolSingleSelect, onDidEndCallerTurn } from './serverToolUserInput.js';
 
 export const enum OrchestrationLimitKind {
 	Messages = 'messages',
@@ -113,31 +110,6 @@ export class OrchestrationLimitGate {
 	}
 }
 
-function onDidEndCallerTurn(stateManager: AgentHostStateManager, context: IServerToolExecutionContext, turnId: string, listener: () => void): DisposableStore {
-	const store = new DisposableStore();
-	store.add(stateManager.onDidEmitEnvelope(({ channel, action }) => {
-		if (channel !== context.chatUri) {
-			return;
-		}
-		if (action.type === ActionType.ChatTruncated
-			|| (action.type === ActionType.ChatTurnStarted && action.turnId !== turnId)
-			|| ((action.type === ActionType.ChatTurnComplete || action.type === ActionType.ChatTurnCancelled || action.type === ActionType.ChatError) && action.turnId === turnId)) {
-			listener();
-		}
-	}));
-	store.add(stateManager.onDidUnregisterChat(({ chat }) => {
-		if (chat === context.chatUri) {
-			listener();
-		}
-	}));
-	store.add(stateManager.onDidRemoveSession(session => {
-		if (session === context.sessionUri) {
-			listener();
-		}
-	}));
-	return store;
-}
-
 function onDidElapse(ms: number | undefined): Event<boolean> {
 	return listener => ms === undefined ? Disposable.None : disposableTimeout(() => listener(true), ms);
 }
@@ -155,56 +127,24 @@ function whileCallerRuns<T>(stateManager: AgentHostStateManager, context: IServe
 	});
 }
 
-function askUser(stateManager: AgentHostStateManager, context: IServerToolExecutionContext, turnId: string, kind: OrchestrationLimitKind, limit: ISessionActionLimit, onDidTurnOff: Event<void>): Promise<OrchestrationLimitAnswer> {
-	const requestId = generateUuid();
-	return new Promise(resolve => {
-		const store = new DisposableStore();
-		const finish = (answer: OrchestrationLimitAnswer) => {
-			store.dispose();
-			resolve(answer);
-		};
-		store.add(onDidEndCallerTurn(stateManager, context, turnId, () => finish(unanswered)));
-		store.add(onDidTurnOff(() => {
-			finish(unanswered);
-			stateManager.dispatchServerAction(context.chatUri, { type: ActionType.ChatInputCompleted, requestId, response: ChatInputResponseKind.Cancel });
-		}));
-		store.add(stateManager.onDidEmitEnvelope(({ channel, action }) => {
-			if (channel === context.chatUri && action.type === ActionType.ChatInputCompleted && action.requestId === requestId) {
-				finish(action.response === ChatInputResponseKind.Accept ? readChoice(action.answers?.[questionId] ?? readStoredAnswer(stateManager, context, requestId)) ?? OrchestrationLimitChoice.Deny : OrchestrationLimitChoice.Deny);
-			}
-		}));
-		stateManager.dispatchServerAction(context.chatUri, {
-			type: ActionType.ChatInputRequested,
-			request: withChatInputRequestPurpose({
-				id: requestId,
-				questions: [{
-					kind: ChatInputQuestionKind.SingleSelect,
-					id: questionId,
-					title: getTitle(kind),
-					message: getMessage(kind, limit),
-					required: true,
-					allowFreeformInput: false,
-					options: [
-						{ id: OrchestrationLimitChoice.AllowMore, label: localize('orchestrationLimit.allowMore', "Allow {0} More", limit.max), recommended: true },
-						{ id: OrchestrationLimitChoice.AllowUnlimited, label: localize('orchestrationLimit.allowUnlimited', "Allow for This Session") },
-						{ id: OrchestrationLimitChoice.Deny, label: localize('orchestrationLimit.deny', "Don't Allow") },
-					],
-				}],
-			}, ChatInputRequestPurpose.Elicitation),
-		});
-	});
-}
-
-function readStoredAnswer(stateManager: AgentHostStateManager, context: IServerToolExecutionContext, requestId: string): ChatInputAnswer | undefined {
-	const part = stateManager.getChatState(context.chatUri)?.activeTurn?.responseParts.find(part => part.kind === ResponsePartKind.InputRequest && part.request.id === requestId);
-	return part?.kind === ResponsePartKind.InputRequest ? part.request.answers?.[questionId] : undefined;
-}
-
-function readChoice(answer: ChatInputAnswer | undefined): OrchestrationLimitChoice | undefined {
-	if (answer?.state !== ChatInputAnswerState.Submitted || answer.value.kind !== ChatInputAnswerValueKind.Selected) {
-		return undefined;
+async function askUser(stateManager: AgentHostStateManager, context: IServerToolExecutionContext, turnId: string, kind: OrchestrationLimitKind, limit: ISessionActionLimit, onDidTurnOff: Event<void>): Promise<OrchestrationLimitAnswer> {
+	const answer = await askServerToolSingleSelect(stateManager, context, turnId, {
+		id: questionId,
+		title: getTitle(kind),
+		message: getMessage(kind, limit),
+		options: [
+			{ id: OrchestrationLimitChoice.AllowMore, label: localize('orchestrationLimit.allowMore', "Allow {0} More", limit.max), recommended: true },
+			{ id: OrchestrationLimitChoice.AllowUnlimited, label: localize('orchestrationLimit.allowUnlimited', "Allow for This Session") },
+			{ id: OrchestrationLimitChoice.Deny, label: localize('orchestrationLimit.deny', "Don't Allow") },
+		],
+	}, onDidTurnOff);
+	if (!answer) {
+		return unanswered;
 	}
-	const value = answer.value.value;
+	return answer.accepted ? readChoice(answer.selected) ?? OrchestrationLimitChoice.Deny : OrchestrationLimitChoice.Deny;
+}
+
+function readChoice(value: string | undefined): OrchestrationLimitChoice | undefined {
 	return value === OrchestrationLimitChoice.AllowMore || value === OrchestrationLimitChoice.AllowUnlimited || value === OrchestrationLimitChoice.Deny ? value : undefined;
 }
 
