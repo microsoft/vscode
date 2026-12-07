@@ -54,8 +54,9 @@ export class FindWidget {
 				// The webview would also send the key to the workbench, which could run a keybinding
 				event.stopPropagation();
 				this.findAgain(event.shiftKey);
-			} else if (modifier && !event.altKey && (event.key.toLowerCase() === 'z' || (event.key.toLowerCase() === 'y' && !event.shiftKey))) {
-				// The webview would undo in the workbench instead of in the input
+			} else if (modifier && !event.altKey && (event.keyCode === 90 || (event.keyCode === 89 && !event.shiftKey))) {
+				// The webview would undo in the workbench instead of in the input. Like the webview, use
+				// the key codes of Z and Y, which keyboard layouts with other letters also have.
 				event.stopPropagation();
 			}
 		});
