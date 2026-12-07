@@ -147,3 +147,13 @@
 	/* Over the inline backgrounds of the part's content and of its editors. */
 	background-color: transparent !important;
 }
+
+/*
+ * An editor part that is not a chat surface, such as the side pane of the Agents window, has the background of its
+ * editors behind a chat editor, such as a side chat. The chat editor paints the active session view behind all of its
+ * chat, as its transcript does, rather than showing the part through around its input.
+ */
+.monaco-workbench .part.editor:not(.sessions-chat-surface) .session-view.chat-editor-content {
+	--session-view-background: var(--vscode-activeSessionView-background);
+	--session-view-foreground: var(--vscode-activeSessionView-foreground);
+}

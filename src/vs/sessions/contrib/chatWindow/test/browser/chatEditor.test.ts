@@ -51,6 +51,8 @@ import { ChatEditorInput, getChatEditorInputDetails, ChatEditorView, registerSes
 import { IChatEditorComposer } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatEditorContent.js';
 import { ChatWindowSessionDropTarget } from '../../browser/chatWindowSessionDropTarget.js';
 import '../../../../../workbench/contrib/sessions/browser/media/chatBackground.css';
+// The background of the session view of a chat editor
+import '../../../../../workbench/contrib/sessions/browser/parts/media/sessionsGridContent.css';
 
 suite('Session chat view editor', () => {
 
@@ -278,6 +280,36 @@ suite('Session chat view editor', () => {
 			withoutBackground: { sessionViewBackground: '', replicaBackground: 'rgba(0, 0, 0, 0)' },
 			withBackground: { sessionViewBackground: '#112233', replicaBackground: 'rgb(17, 34, 51)' },
 			themeChanged: { sessionViewBackground: '#aabbcc', replicaBackground: 'rgb(170, 187, 204)' },
+		});
+	});
+
+	test('in an editor part that is not a chat surface, such as the side pane with a side chat, a chat editor paints the active session color behind all of its chat, which follows the theme; over a chat surface, it shows the surface through', () => {
+		const { instantiationService } = createServices();
+		const host: ISessionChatViewHost = {
+			content: constObservable(testPaneContentOf(createTestActiveSession('session', true), () => { })),
+			window: constObservable(undefined),
+			active: constObservable(true),
+			attach: () => Disposable.None,
+			view: constObservable(undefined),
+		};
+		const view = disposables.add(instantiationService.createInstance(ChatEditorView, host));
+		const workbench = mainWindow.document.body.appendChild($('.monaco-workbench'));
+		disposables.add(toDisposable(() => workbench.remove()));
+		workbench.style.setProperty('--vscode-activeSessionView-background', '#112233');
+		const part = workbench.appendChild($('.part.editor'));
+		part.appendChild(view.element);
+		const read = () => mainWindow.getComputedStyle(view.sessionView.element).backgroundColor;
+
+		const sidePane = read();
+		workbench.style.setProperty('--vscode-activeSessionView-background', '#aabbcc');
+		const themeChanged = read();
+		part.classList.add('sessions-chat-surface');
+		const chatSurface = read();
+
+		assert.deepStrictEqual({ sidePane, themeChanged, chatSurface }, {
+			sidePane: 'rgb(17, 34, 51)',
+			themeChanged: 'rgb(170, 187, 204)',
+			chatSurface: 'rgba(0, 0, 0, 0)',
 		});
 	});
 
