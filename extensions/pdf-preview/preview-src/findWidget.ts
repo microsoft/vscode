@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { EventBus } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import type { EventBus, PDFFindController } from 'pdfjs-dist/web/pdf_viewer.mjs';
 
 interface MatchesCount {
 	readonly current: number;
@@ -12,6 +12,8 @@ interface MatchesCount {
 
 /** `FindState.NOT_FOUND` of the find controller of pdf.js. */
 const notFound = 1;
+/** `FindState.PENDING` of the find controller of pdf.js. */
+const pending = 3;
 
 /**
  * The find widget of the preview, which looks and works like the find widget of the editor. It
@@ -24,11 +26,16 @@ export class FindWidget {
 	private _state: 'loading' | 'ready' | 'blocked' = 'loading';
 	/** Find Next or Find Previous while the document loads: whether to go to the previous match. */
 	private _pendingFindAgain: boolean | undefined;
+	/** Whether the user searched while the document loads, so the search moves to its first match. */
+	private _pendingFind = false;
+	/** Whether the current search may scroll to the match that it selects. */
+	private _navigates = true;
 	/**
-	 * Whether the live region announces the number of matches. pdf.js keeps counting them after
-	 * Find closes, which would otherwise interrupt reading.
+	 * Which numbers of matches the live region announces: all of them while the widget is open,
+	 * and only the match that Find Next or Find Previous moves to while it is closed. pdf.js keeps
+	 * counting the matches after Find closes, which would otherwise interrupt reading.
 	 */
-	private _announces = false;
+	private _announces: 'all' | 'result' | 'none' = 'none';
 
 	/**
 	 * @param _status The live region that announces the number of matches, also while the widget
@@ -39,6 +46,7 @@ export class FindWidget {
 	constructor(
 		private readonly _element: HTMLElement,
 		private readonly _status: HTMLElement,
+		findController: PDFFindController,
 		private readonly _eventBus: EventBus,
 		private readonly _container: HTMLElement,
 		query: string,
@@ -48,11 +56,23 @@ export class FindWidget {
 		this._count = _element.querySelector<HTMLElement>('#findCount')!;
 		this._input.value = query;
 
+		// pdf.js scrolls to the match that a search selects once it sets `_scrollMatches`. Searching
+		// a new version of the file only refreshes the matches, so it keeps the restored position.
+		let scrollMatches = false;
+		Object.defineProperty(findController, '_scrollMatches', {
+			get: () => scrollMatches,
+			set: (value: boolean) => {
+				scrollMatches = value && this._navigates;
+			},
+		});
+
 		this._input.addEventListener('input', () => {
 			onDidChangeQuery(this._input.value);
 			this._pendingFindAgain = undefined;
 			if (this._state === 'ready') {
 				this._find(false, false);
+			} else {
+				this._pendingFind = true;
 			}
 		});
 		this._input.addEventListener('keydown', event => {
@@ -72,7 +92,8 @@ export class FindWidget {
 				event.stopPropagation();
 			} else if (event.getModifierState('AltGraph') && [...event.key].length === 1) {
 				// On Windows, AltGr is Ctrl+Alt, which the webview would take for a shortcut instead of
-				// typing the character, e.g. AltGr+C for Copy instead of ₢ on the Brazilian layout
+				// typing the character, e.g. AltGr+C for Copy instead of the cruzeiro sign of the
+				// Brazilian layout
 				event.stopPropagation();
 			}
 		});
@@ -107,6 +128,13 @@ export class FindWidget {
 			// Ignore the document that a new one replaces
 			if (this._state === 'ready') {
 				this._showCount(matchesCount, state === notFound);
+				if (this._announces === 'result' && state !== pending) {
+					this._announces = 'none';
+					// pdf.js counts the matches of a page that it just searched right after it moves to one
+					queueMicrotask(() => {
+						this._status.textContent = this._count.textContent;
+					});
+				}
 			}
 		});
 	}
@@ -132,10 +160,12 @@ export class FindWidget {
 			// The matches of the previous document no longer apply
 			this._showCount({ current: 0, total: 0 }, false);
 		} else {
-			// Search the new document, e.g. a new version of the file
+			// Search the new document, e.g. a new version of the file. Unless the user searched while
+			// it loaded, only refresh the matches.
 			if (this._element.classList.contains('visible') && this._input.value) {
-				this._find(false, false);
+				this._find(false, false, this._pendingFind);
 			}
+			this._pendingFind = false;
 			if (this._pendingFindAgain !== undefined) {
 				const previous = this._pendingFindAgain;
 				this._pendingFindAgain = undefined;
@@ -152,14 +182,18 @@ export class FindWidget {
 			return;
 		}
 		const wasVisible = this._element.classList.contains('visible');
-		this._announces = true;
+		this._announces = 'all';
 		this._element.inert = false;
 		this._element.classList.add('visible');
 		this._input.focus();
 		this._input.select();
 		// Closing the widget removed the highlights of the matches
-		if (!wasVisible && this._input.value && this._state === 'ready') {
-			this._find(false, false);
+		if (!wasVisible && this._input.value) {
+			if (this._state === 'ready') {
+				this._find(false, false);
+			} else {
+				this._pendingFind = true;
+			}
 		}
 	}
 
@@ -168,8 +202,9 @@ export class FindWidget {
 	 */
 	public hide(): void {
 		this._pendingFindAgain = undefined;
-		this._announces = false;
-		// A later Find Next announces its match even when the number of matches is the same
+		this._pendingFind = false;
+		this._announces = 'none';
+		// The number of matches no longer applies
 		this._status.textContent = '';
 		if (this.hasFocus) {
 			this._container.focus();
@@ -187,8 +222,11 @@ export class FindWidget {
 		if (this._state === 'blocked') {
 			return;
 		}
-		// Find Next and Find Previous announce their match also while the widget is closed
-		this._announces = true;
+		if (!this._element.classList.contains('visible')) {
+			// Announce only the match that it moves to, even when it reads like the last one
+			this._announces = 'result';
+			this._status.textContent = '';
+		}
 		if (!this._input.value) {
 			this.show();
 		} else if (this._state === 'loading') {
@@ -198,7 +236,8 @@ export class FindWidget {
 		}
 	}
 
-	private _find(again: boolean, previous: boolean): void {
+	private _find(again: boolean, previous: boolean, navigate = true): void {
+		this._navigates = navigate;
 		const query = this._input.value;
 		if (!query) {
 			this._showCount({ current: 0, total: 0 }, false);
@@ -211,7 +250,7 @@ export class FindWidget {
 		this._count.textContent = !this._input.value ? '' : total
 			? this._element.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
 			: noResults ? this._element.dataset.noResults! : '';
-		if (this._announces) {
+		if (this._announces === 'all') {
 			this._status.textContent = this._count.textContent;
 		}
 		this._element.classList.toggle('no-results', noResults);

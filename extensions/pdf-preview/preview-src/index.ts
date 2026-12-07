@@ -34,12 +34,13 @@ const workerStarted = fetch(`${assets}pdf.worker.min.mjs`).then(response => resp
 
 const eventBus = new EventBus();
 const linkService = new PDFLinkService({ eventBus });
+const findController = new PDFFindController({ eventBus, linkService });
 const style = getComputedStyle(document.documentElement);
 const viewer = new PDFViewer({
 	container,
 	eventBus,
 	linkService,
-	findController: new PDFFindController({ eventBus, linkService }),
+	findController,
 	annotationMode: AnnotationMode.ENABLE,
 	annotationEditorMode: AnnotationEditorType.DISABLE,
 	imageResourcesPath: new URL('images/', import.meta.url).href,
@@ -49,7 +50,7 @@ const viewer = new PDFViewer({
 		: undefined,
 });
 linkService.setViewer(viewer);
-const findWidget = new FindWidget(document.getElementById('findWidget')!, document.getElementById('findStatus')!, eventBus, container, vscode.getState()?.findQuery ?? '', findQuery => vscode.setState({ ...vscode.getState(), findQuery }));
+const findWidget = new FindWidget(document.getElementById('findWidget')!, document.getElementById('findStatus')!, findController, eventBus, container, vscode.getState()?.findQuery ?? '', findQuery => vscode.setState({ ...vscode.getState(), findQuery }));
 
 let loadingTask: PDFDocumentLoadingTask | undefined;
 let loads = Promise.resolve();

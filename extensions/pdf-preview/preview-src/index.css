@@ -82,14 +82,7 @@ body:not(.vscode-high-contrast) .textLayer {
 	transition: transform 200ms linear;
 }
 
-@media (prefers-reduced-motion: reduce) {
-	#findWidget,
-	#findWidget.visible {
-		transition: none;
-	}
-}
-
-/* The Reduce Motion setting of VS Code */
+/* The Reduce Motion setting of VS Code, which follows the OS by default */
 body.vscode-reduce-motion #findWidget,
 body.vscode-reduce-motion #findWidget.visible {
 	transition: none;
