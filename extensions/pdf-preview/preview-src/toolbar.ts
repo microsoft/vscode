@@ -59,11 +59,14 @@ export class Toolbar {
 				event.stopPropagation();
 			}
 		});
+		// A click leaves the focus where it is, e.g. in the document to scroll it with the keyboard, unless it is in a field
+		_element.addEventListener('mousedown', event => {
+			if (event.target !== this._pageInput && event.target !== this._zoomSelect) {
+				event.preventDefault();
+			}
+		});
 		for (const [id, steps] of [['zoomOut', -1], ['zoomIn', 1]] as const) {
-			const button = document.getElementById(id)!;
-			// A click leaves the focus where it is, e.g. in the document to scroll it with the keyboard
-			button.addEventListener('mousedown', event => event.preventDefault());
-			button.addEventListener('click', () => {
+			document.getElementById(id)!.addEventListener('click', () => {
 				_viewer.updateScale({ steps });
 				this.updateZoom();
 			});
