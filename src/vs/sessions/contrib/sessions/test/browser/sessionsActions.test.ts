@@ -9,17 +9,19 @@ import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { KeyChord, KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
+import { EVENT_KEY_CODE_MAP, KeyChord, KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { decodeKeybinding, KeyCodeChord } from '../../../../../base/common/keybindings.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
-import { OperatingSystem } from '../../../../../base/common/platform.js';
+import { OperatingSystem, OS } from '../../../../../base/common/platform.js';
 import { extUri, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import '../../../../../editor/browser/coreCommands.js';
 import '../../../../../editor/contrib/wordOperations/browser/wordOperations.js';
+import '../../../../../workbench/browser/actions/listCommands.js';
 import { isICommandActionToggleInfo } from '../../../../../platform/action/common/action.js';
 import { isIMenuItem, isISubmenuItem, MenuId, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -94,7 +96,6 @@ import { ICustomViewService, ICustomViewDescriptor } from '../../../../../workbe
 import { WindowCanvasInput, IWindowCanvasService } from '../../../../../workbench/contrib/sessions/browser/windowCanvas.js';
 import { ITestSessionsService, ITestSessionWithChat, ITestShownChat, stubMissingSessionHostsFromSessionsService, stubPaneHost, testGridPane, testGridPanes, withCreatedStatus } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ISessionGridPane, SessionGridPaneKind } from '../../../../../workbench/services/sessions/browser/sessionGridPane.js';
-import { SESSION_GRID_KEY_ARGS } from '../../browser/sessionGridKeyRepeat.js';
 import '../../browser/views/sessionsViewActions.js';
 
 suite('Sessions - Actions', () => {
@@ -1549,15 +1550,6 @@ suite('Sessions - Actions', () => {
 		return new KeybindingResolver(items, [], () => { });
 	}
 
-	/** The command `keybinding`, of one or two chords, resolves to in `context`: `none` without one, `nothing` for a key reserved without a command. */
-	function resolveKeys(resolver: KeybindingResolver, context: IContextKeyService, keybinding: number, os: OperatingSystem): string {
-		const [first, second] = USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(keybinding, os)!, os)[0].getDispatchChords() as string[];
-		const contextValue = context.getContext(mainWindow.document.documentElement);
-		const started = resolver.resolve(contextValue, [], first);
-		const result = started.kind === ResultKind.MoreChordsNeeded ? resolver.resolve(contextValue, [first], second) : started;
-		return result.kind !== ResultKind.KbFound ? 'none' : result.commandId || 'nothing';
-	}
-
 	test('macOS Alt-arrow aliases preserve word movement in composers and native inputs', () => {
 		const configuration = new TestConfigurationService();
 		disposables.add(configuration.onDidChangeConfigurationEmitter);
@@ -1607,7 +1599,13 @@ suite('Sessions - Actions', () => {
 				list: ['multipleSessionsVisible'],
 				editor: ['multipleSessionsVisible', 'editorAreaFocus', 'inputFocus', 'textInputFocus'],
 			};
-			const resolve = (keybinding: number) => resolveKeys(resolver, context, keybinding, os);
+			const resolve = (keybinding: number) => {
+				const [first, second] = USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(keybinding, os)!, os)[0].getDispatchChords() as string[];
+				const contextValue = context.getContext(mainWindow.document.documentElement);
+				const started = resolver.resolve(contextValue, [], first);
+				const result = started.kind === ResultKind.MoreChordsNeeded ? resolver.resolve(contextValue, [first], second) : started;
+				return result.kind !== ResultKind.KbFound ? 'none' : result.commandId || 'nothing';
+			};
 			const mac = os === OperatingSystem.Macintosh;
 			const keys: Record<string, number> = {
 				'Focus Left Editor Group': KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.LeftArrow),
@@ -1649,9 +1647,9 @@ suite('Sessions - Actions', () => {
 	}
 
 	for (const os of [OperatingSystem.Macintosh, OperatingSystem.Windows, OperatingSystem.Linux]) {
-		test(`only the chords of Focus, Move and Dock Session reach them, with the argument that opens the repeat window; their arrow keys alone do what they do otherwise (${os})`, () => {
+		test(`for a second after its chord runs Focus, Move or Dock Session, which each repeat restarts and another key or a click ends, the last key of the chord alone repeats it (${os})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const gridCommands: readonly string[] = [SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SESSION_GRID_DOCK_COMMANDS].flatMap(commands => Object.values(commands));
-			const resolver = createKeybindingResolver(os, [...gridCommands, 'cursorRight', 'cursorEnd', 'cursorWordEndRight', 'cursorRightSelect']);
+			const resolver = createKeybindingResolver(os, [...gridCommands, 'cursorRight', 'cursorEnd', 'cursorWordEndRight', 'cursorRightSelect', 'list.stickyScroll.collapse']);
 			// The chat input of a session pane beside others has focus.
 			const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
 			IsSessionsWindowContext.bindTo(context).set(true);
@@ -1659,33 +1657,77 @@ suite('Sessions - Actions', () => {
 			for (const key of ['sessionsFocus', 'multipleSessionsVisible', 'inputFocus', 'textInputFocus']) {
 				context.createKey(key, true);
 			}
-			const keys: Record<string, number> = {
-				'CtrlCmd+Right': KeyMod.CtrlCmd | KeyCode.RightArrow,
-				'Right': KeyCode.RightArrow,
-				'Shift+Right': KeyMod.Shift | KeyCode.RightArrow,
-				'CtrlCmd+K CtrlCmd+Right': KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.RightArrow),
-				'CtrlCmd+K Right': KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.RightArrow),
-				'CtrlCmd+K Shift+Right': KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.Shift | KeyCode.RightArrow),
+			const instantiationService = disposables.add(new TestInstantiationService());
+			instantiationService.stub(IContextKeyService, context);
+			instantiationService.stub(IFocusedSessionHostService, upcastPartial<IFocusedSessionHostService>({ getFocusedHost: () => upcastPartial<ISessionHost>({ kind: SessionHostKind.MainWindow, session: constObservable(undefined), chat: constObservable(undefined) }) }));
+			instantiationService.stub(ISessionHostService, upcastPartial<ISessionHostService>({}));
+			instantiationService.stub(ISessionsPartService, upcastPartial<ISessionsPartService>({ getActiveSessionView: () => undefined }));
+			const run = (command: string, ...args: unknown[]) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(command)!.handler(accessor, ...args));
+			// A keydown of `chord`, with the modifiers of the platform the test runs on, as the keyboard sends it.
+			const keyDown = ({ keyCode, ctrlKey, shiftKey, altKey, metaKey }: KeyCodeChord) => mainWindow.document.body.dispatchEvent(new KeyboardEvent('keydown', {
+				bubbles: true, keyCode: Number(Object.keys(EVENT_KEY_CODE_MAP).find(code => EVENT_KEY_CODE_MAP[Number(code)] === keyCode)), ctrlKey, shiftKey, altKey, metaKey,
+			}));
+			// Presses `keybinding` and, as the keybinding service does after the keydown reaches the window, runs the command it reaches, which it returns.
+			const press = (keybinding: number) => {
+				const [first, second] = USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(keybinding, os)!, os)[0].getDispatchChords() as string[];
+				const [firstKey, secondKey] = decodeKeybinding(keybinding, OS)!.chords as KeyCodeChord[];
+				keyDown(firstKey);
+				let result = resolver.resolve(context.getContext(mainWindow.document.documentElement), [], first);
+				if (result.kind === ResultKind.MoreChordsNeeded) {
+					keyDown(secondKey);
+					result = resolver.resolve(context.getContext(mainWindow.document.documentElement), [first], second);
+				}
+				if (result.kind === ResultKind.KbFound && result.commandId && gridCommands.includes(result.commandId)) {
+					run(result.commandId, result.commandArgs);
+				}
+				return result.kind === ResultKind.KbFound ? result.commandId : undefined;
 			};
+			const chord = (key: number) => KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, key);
+			const labels = (contextKeys: IContextKeyService) => gridCommands.map(command => resolver.lookupPrimaryKeybinding(command, contextKeys)?.resolvedKeybinding?.getUserSettingsLabel());
 
-			assert.deepStrictEqual({
-				resolved: Object.fromEntries(Object.entries(keys).map(([name, keybinding]) => [name, resolveKeys(resolver, context, keybinding, os)])),
-				keybindings: KeybindingsRegistry.getDefaultKeybindingsForOS(os)
-					.filter(binding => binding.command && gridCommands.includes(binding.command))
-					.map(binding => ({ chords: binding.keybinding?.chords.length, args: binding.commandArgs })),
-			}, {
-				resolved: {
-					'CtrlCmd+Right': os === OperatingSystem.Macintosh ? 'cursorEnd' : 'cursorWordEndRight',
-					'Right': 'cursorRight',
-					'Shift+Right': 'cursorRightSelect',
-					'CtrlCmd+K CtrlCmd+Right': SESSION_GRID_FOCUS_COMMANDS.right,
-					'CtrlCmd+K Right': SESSION_GRID_MOVE_COMMANDS.right,
-					'CtrlCmd+K Shift+Right': SESSION_GRID_DOCK_COMMANDS.right,
-				},
-				// One chord for each operation and direction.
-				keybindings: Array(12).fill({ chords: 2, args: SESSION_GRID_KEY_ARGS }),
+			const pressed = [press(KeyCode.RightArrow), press(chord(KeyCode.RightArrow)), press(KeyCode.LeftArrow)];
+			await timeout(999);
+			pressed.push(press(KeyCode.UpArrow));
+			await timeout(999);
+			pressed.push(press(KeyCode.DownArrow));
+			const shownLabels = [labels(context), labels(disposables.add(new ContextKeyService(new TestConfigurationService())))];
+			pressed.push(press(KeyMod.Shift | KeyCode.RightArrow), press(KeyCode.RightArrow), press(chord(KeyMod.Shift | KeyCode.RightArrow)));
+			keyDown(new KeyCodeChord(false, true, false, false, KeyCode.Shift));
+			pressed.push(press(KeyMod.Shift | KeyCode.LeftArrow));
+			mainWindow.document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+			pressed.push(press(KeyMod.Shift | KeyCode.RightArrow), press(chord(KeyMod.CtrlCmd | KeyCode.RightArrow)), press(KeyMod.CtrlCmd | KeyCode.UpArrow));
+			await timeout(1000);
+			pressed.push(press(KeyMod.CtrlCmd | KeyCode.RightArrow));
+			// From the Command Palette.
+			run(SESSION_GRID_MOVE_COMMANDS.right);
+			pressed.push(press(KeyCode.RightArrow));
+			// A sticky row of a tree in the pane has focus.
+			for (const [key, value] of Object.entries({ inputFocus: false, textInputFocus: false, treestickyScrollFocused: true })) {
+				context.createKey(key, value);
+			}
+			const stickyRow = [press(KeyCode.LeftArrow), press(chord(KeyCode.LeftArrow)), press(KeyCode.LeftArrow), press(KeyMod.CtrlCmd | KeyCode.UpArrow), press(chord(KeyMod.CtrlCmd | KeyCode.UpArrow)), press(KeyMod.CtrlCmd | KeyCode.UpArrow)];
+			await timeout(1000);
+
+			const mac = os === OperatingSystem.Macintosh;
+			const chords = [`${mac ? 'cmd' : 'ctrl'}+`, '', 'shift+'].flatMap(modifier => ['left', 'right', 'up', 'down'].map(key => `${mac ? 'cmd' : 'ctrl'}+k ${modifier}${key}`));
+			assert.deepStrictEqual({ pressed, stickyRow, shownLabels }, {
+				pressed: [
+					'cursorRight', SESSION_GRID_MOVE_COMMANDS.right, SESSION_GRID_MOVE_COMMANDS.left, SESSION_GRID_MOVE_COMMANDS.up, SESSION_GRID_MOVE_COMMANDS.down,
+					// Ended by an arrow with other modifiers.
+					'cursorRightSelect', 'cursorRight',
+					// Kept by a modifier alone, and ended by a click.
+					SESSION_GRID_DOCK_COMMANDS.right, SESSION_GRID_DOCK_COMMANDS.left, 'cursorRightSelect',
+					SESSION_GRID_FOCUS_COMMANDS.right, SESSION_GRID_FOCUS_COMMANDS.up,
+					// Ended by the timeout.
+					mac ? 'cursorEnd' : 'cursorWordEndRight',
+					// Not opened from the Command Palette.
+					'cursorRight',
+				],
+				stickyRow: ['list.stickyScroll.collapse', SESSION_GRID_MOVE_COMMANDS.left, SESSION_GRID_MOVE_COMMANDS.left, mac ? 'list.stickyScroll.collapse' : undefined, SESSION_GRID_FOCUS_COMMANDS.up, SESSION_GRID_FOCUS_COMMANDS.up],
+				// The chords, while the repeat keys apply and where neither applies, as in the Command Palette.
+				shownLabels: [chords, chords],
 			});
-		});
+		}));
 	}
 
 	test('the Session Layout menu shows for one session whose chats are split, offering only Reset Session Sizes', () => {
