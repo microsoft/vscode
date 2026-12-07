@@ -138,20 +138,17 @@ async function getPageNumber(pdfDocument: PDFDocumentProxy, destination: Destina
 }
 
 let view = '';
-/** Shows the page and the zoom in the status bar, with the current page of the toolbar. */
-function postView() {
+eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; pdfOpenParams: string } }) => {
+	vscode.setState({ location: location.pdfOpenParams.slice(1) });
 	// Scrolling within a page changes neither the page nor the zoom
 	const current = `${viewer.currentPageNumber} ${viewer.currentScale}`;
 	if (current !== view) {
 		view = current;
 		vscode.postMessage({ type: 'view', page: viewer.currentPageNumber, scale: viewer.currentScale });
 	}
-}
-eventBus.on('updateviewarea', ({ location }: { location: { pdfOpenParams: string } }) => {
-	vscode.setState({ location: location.pdfOpenParams.slice(1) });
-	postView();
 });
-eventBus.on('pagechanging', postView);
+// Show the current page of the toolbar in the status bar, also when it changes without a scroll
+eventBus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => vscode.postMessage({ type: 'view', page: pageNumber, scale: viewer.currentScale }));
 for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
 	eventBus.on(event, ({ matchesCount }: { matchesCount: { current: number; total: number } }) => vscode.postMessage({ type: 'find', ...matchesCount }));
 }
@@ -161,7 +158,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 		case 'load': {
 			const id = ++latestLoad;
 			// Until the new document shows, the toolbar would go to the pages of the previous one
-			toolbar.setDocument(0, null);
+			toolbar.setDocument(0);
 			// A document that waits for its password would hold up the next one
 			void loadingTask?.destroy();
 			loads = loads.then(() => load(data.data, id)).catch(() => vscode.postMessage({ type: 'error' }));
@@ -170,10 +167,6 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 		case 'message':
 			if (data.load === undefined || data.load === latestLoad) {
 				message.textContent = data.text;
-				// The message replaces the document, e.g. an error or a request for the password
-				if (data.text) {
-					toolbar.setDocument(0, null);
-				}
 			}
 			break;
 		case 'password':
@@ -187,7 +180,6 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			} else {
 				viewer.currentScaleValue = data.value;
 			}
-			// pdf.js doesn't report a new zoom level that has the scale of the previous one
 			toolbar.updateZoom();
 			break;
 		case 'focusPage':
@@ -223,8 +215,7 @@ window.addEventListener('resize', () => {
 	viewer.update();
 });
 
-// Keyboard navigation scrolls the focused element, so move focus from the webview to the document,
-// unless it moves to the toolbar, e.g. to type the page to go to
+// Keyboard navigation scrolls the focused element, so move focus from the webview to the document
 window.addEventListener('focus', () => {
 	if (!toolbar.hasFocus) {
 		container.focus();

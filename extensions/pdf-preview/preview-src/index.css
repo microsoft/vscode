@@ -46,113 +46,92 @@ body:not(.vscode-high-contrast) .textLayer {
 	background-color: var(--vscode-editor-background);
 }
 
-#message:empty {
+#message:empty,
+#pageError:empty {
 	display: none;
 }
 
 #toolbar {
 	position: absolute;
-	left: 0;
-	right: 0;
-	bottom: 16px;
-	box-sizing: border-box;
-	/* Centered and no wider than the editor: in narrow editors, the page field and the zoom selector shrink */
+	inset: auto 0 16px;
 	width: fit-content;
 	max-width: calc(100% - 16px);
-	margin: 0 auto;
+	box-sizing: border-box;
+	margin: auto;
 	display: flex;
 	align-items: center;
 	gap: 4px;
 	padding: 4px 6px;
-	border-radius: 6px;
+	border: 1px solid var(--vscode-editorWidget-border);
+	border-radius: var(--vscode-cornerRadius-medium);
 	color: var(--vscode-editorWidget-foreground);
 	background-color: var(--vscode-editorWidget-background);
-	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
-	box-shadow: 0 2px 8px var(--vscode-widget-shadow, transparent);
-	font-family: var(--vscode-font-family);
-	font-size: var(--vscode-font-size);
-	white-space: nowrap;
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow);
 	opacity: 0;
+	/* Only the controls take the pointer, so that the wheel scrolls the document around them */
 	pointer-events: none;
-	transition: opacity 150ms ease-out;
 }
 
-#toolbar.visible {
+/* Shown for a while after the pointer moves or the document scrolls, and while it has the pointer or the focus */
+#toolbar:is(.visible, :hover, :focus-within) {
 	opacity: 1;
+}
+
+#toolbar:is(.visible, :hover, :focus-within) > * {
 	pointer-events: auto;
 }
 
-@media (prefers-reduced-motion: reduce) {
-	#toolbar {
-		transition: none;
-	}
+body:not(.vscode-reduce-motion) #toolbar {
+	transition: opacity 150ms ease-out;
 }
 
-/* The Reduce Motion setting of VS Code */
-body.vscode-reduce-motion #toolbar {
-	transition: none;
-}
-
-#pageInput {
-	box-sizing: content-box;
+#pageInput,
+#zoomSelect {
 	min-width: 2ch;
-	/* Long page labels scroll in the field instead of pushing the zoom out of narrow editors */
-	max-width: 10ch;
 	padding: 2px 4px;
-	text-align: right;
 	font: inherit;
 	color: var(--vscode-input-foreground);
 	background-color: var(--vscode-input-background);
 	border: 1px solid var(--vscode-input-border, transparent);
-	border-radius: 2px;
+	border-radius: var(--vscode-cornerRadius-xSmall);
 }
 
-#pageInput:focus {
-	outline: 1px solid var(--vscode-focusBorder);
-	outline-offset: -1px;
+#pageInput {
+	max-width: 10ch;
+	text-align: right;
 }
 
-#pageInput.invalid {
+#pageInput[aria-invalid="true"] {
 	border-color: var(--vscode-inputValidation-errorBorder);
 }
 
 #pageError {
 	position: absolute;
-	left: 0;
 	bottom: calc(100% + 6px);
 	padding: 4px 8px;
-	white-space: normal;
 	overflow-wrap: anywhere;
-	color: var(--vscode-inputValidation-errorForeground, inherit);
+	color: var(--vscode-inputValidation-errorForeground);
 	background-color: var(--vscode-inputValidation-errorBackground);
 	border: 1px solid var(--vscode-inputValidation-errorBorder);
 }
 
-#pageError:empty {
-	display: none;
-}
-
-#toolbar .separator {
-	flex-shrink: 0;
-	width: 1px;
-	height: 16px;
-	margin: 0 4px;
-	background-color: var(--vscode-editorWidget-border, var(--vscode-widget-border, currentColor));
-	opacity: 0.6;
+#pageCount {
+	padding-right: 8px;
+	white-space: nowrap;
+	border-right: 1px solid var(--vscode-editorWidget-border);
 }
 
 #toolbar button {
-	display: flex;
+	display: grid;
+	place-items: center;
 	flex-shrink: 0;
-	align-items: center;
-	justify-content: center;
 	width: 24px;
 	height: 24px;
 	padding: 0;
-	color: var(--vscode-icon-foreground, inherit);
+	color: var(--vscode-icon-foreground);
 	background: none;
-	border: 1px solid transparent;
-	border-radius: 4px;
+	border: var(--vscode-strokeThickness) solid transparent;
+	border-radius: var(--vscode-cornerRadius-small);
 	cursor: pointer;
 }
 
@@ -161,27 +140,15 @@ body.vscode-reduce-motion #toolbar {
 	border-color: var(--vscode-contrastActiveBorder, transparent);
 }
 
-#toolbar button svg {
+#toolbar svg {
 	width: 16px;
 	height: 16px;
 	fill: none;
 	stroke: currentColor;
 	stroke-width: 1.2;
-	stroke-linecap: round;
 }
 
-#zoomSelect {
-	min-width: 0;
-	padding: 2px;
-	font: inherit;
-	color: var(--vscode-dropdown-foreground);
-	background-color: var(--vscode-dropdown-background);
-	border: 1px solid var(--vscode-dropdown-border, transparent);
-	border-radius: 2px;
-}
-
-#toolbar button:focus-visible,
-#zoomSelect:focus-visible {
+#toolbar :focus-visible {
 	outline: 1px solid var(--vscode-focusBorder);
 	outline-offset: -1px;
 }
