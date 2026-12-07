@@ -112,10 +112,11 @@ export class FindWidget {
 	}
 
 	/**
-	 * Whether the focus is in the find widget.
+	 * Whether the focus is in the find widget. The document can keep its focused element while the
+	 * focus is elsewhere, e.g. in another editor, and the closed widget keeps it until it moves.
 	 */
 	public get hasFocus(): boolean {
-		return this._element.contains(document.activeElement);
+		return document.hasFocus() && !this._element.inert && this._element.contains(document.activeElement);
 	}
 
 	/**
