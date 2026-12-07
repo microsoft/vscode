@@ -122,14 +122,15 @@ suite('ChatInputPart', () => {
 			const item = store.add(instantiationService.createInstance(ChatQueuePickerActionItem, busy ? queue : send, busy ? {} : { primaryAction: instantiationService.createInstance(MenuEntryActionViewItem, send, {}) }));
 			const context = { widget: upcastPartial<IChatWidget>({}) };
 			item.setActionContext(context);
-			const root = dom.append(mainWindow.document.body, dom.$('.monaco-workbench.interactive-session'));
+			const root = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
 			store.add(toDisposable(() => root.remove()));
 			root.style.setProperty('--vscode-codiconFontSize-compact', '12px');
 			root.style.setProperty('--vscode-button-background', 'rgb(0, 122, 204)');
 			root.style.setProperty('--vscode-button-foreground', 'rgb(255, 255, 255)');
 			root.style.setProperty('--vscode-button-hoverBackground', 'rgb(0, 98, 163)');
 			root.style.setProperty('--vscode-icon-foreground', 'rgb(128, 128, 128)');
-			const toolbars = dom.append(root, dom.$('.chat-input-toolbars'));
+			const session = dom.append(root, dom.$('.interactive-session'));
+			const toolbars = dom.append(session, dom.$('.chat-input-toolbars'));
 			const toolbar = dom.append(toolbars, dom.$('.chat-execute-toolbar'));
 			const actionBar = dom.append(toolbar, dom.$('.monaco-action-bar'));
 			const container = dom.append(actionBar, dom.$('.action-item'));
@@ -399,13 +400,14 @@ suite('ChatInputPart', () => {
 		{ name: 'high contrast light', background: 'rgb(15, 74, 133)', foreground: 'rgb(255, 255, 255)', hover: 'rgb(0, 98, 163)' },
 	]) {
 		test(`send split button uses the primary palette for both actions in ${theme.name}`, () => {
-			const root = dom.append(mainWindow.document.body, dom.$('.monaco-workbench.interactive-session'));
+			const root = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
 			store.add(toDisposable(() => root.remove()));
 			root.style.setProperty('--vscode-button-background', theme.background);
 			root.style.setProperty('--vscode-button-foreground', theme.foreground);
 			root.style.setProperty('--vscode-button-hoverBackground', theme.hover);
 			root.style.setProperty('--vscode-icon-foreground', 'rgb(128, 128, 128)');
-			const toolbars = dom.append(root, dom.$('.chat-input-toolbars'));
+			const session = dom.append(root, dom.$('.interactive-session'));
+			const toolbars = dom.append(session, dom.$('.chat-input-toolbars'));
 			const toolbar = dom.append(toolbars, dom.$('.chat-execute-toolbar'));
 			const actionBar = dom.append(toolbar, dom.$('.monaco-action-bar'));
 			const button = dom.append(actionBar, dom.$('.action-item.monaco-dropdown-with-default.chat-send-button'));
