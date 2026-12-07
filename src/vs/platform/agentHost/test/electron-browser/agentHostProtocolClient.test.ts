@@ -8017,6 +8017,42 @@ suite('AgentHostProtocolClient', () => {
 			});
 		});
 
+		test('mirrors configuration that changes after initialize while the handshake is still authenticating', async () => {
+			// A remote window rescopes the proxy settings once it knows the remote environment, which can be mid-handshake.
+			const credentials = new DeferredPromise<AuthenticateParams>();
+			const resolving = new DeferredPromise<void>();
+			const { client, transports, configurationService } = createFactoryClient(undefined, undefined, undefined, undefined, undefined, undefined, {
+				resolveInitialAuthentication: () => {
+					resolving.complete();
+					return credentials.p;
+				},
+			});
+			await configurationService.setUserConfiguration(SYNC_SETTING_A, true);
+			const transport = transports[0];
+			const connecting = client.connect();
+			transport.connectDeferred.complete();
+			const initialize = await waitForRequestAtWithin(transport, 'initialize', 0);
+			transport.fireMessage({
+				jsonrpc: '2.0', id: initialize.id,
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [] },
+			});
+			await resolving.p;
+			const pushedOnInitialize = findRootConfigValue(transport.sentMessages, SYNC_CONFIG_KEY_A);
+			await configurationService.setUserConfiguration(SYNC_SETTING_A, false);
+			fireConfigurationChange(configurationService, SYNC_SETTING_A);
+			const duringHandshake = { state: client.connectionState, mirrored: getRootConfig(findLastRootConfigNotification(transport.sentMessages, SYNC_CONFIG_KEY_A))[SYNC_CONFIG_KEY_A] };
+			await credentials.complete({ resource: 'https://api.github.com', token: 'test-token' });
+			const authenticate = await waitForRequestAtWithin(transport, 'authenticate', 0);
+			transport.fireMessage({ jsonrpc: '2.0', id: authenticate.id, result: {} });
+			await connecting;
+
+			assert.deepStrictEqual({ pushedOnInitialize, duringHandshake, state: client.connectionState }, {
+				pushedOnInitialize: true,
+				duringHandshake: { state: AgentHostClientState.Connecting, mirrored: false },
+				state: AgentHostClientState.Connected,
+			});
+		});
+
 		test('reports the current availability to connection state listeners', async () => {
 			const { client, transports } = createFactoryClient();
 			await completeHandshake(transports[0], client.connect());

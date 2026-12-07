@@ -738,7 +738,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				// An assignment context that changed while telemetry was below `all` has not been sent.
 				this._syncAssignmentContext();
 			}
-			if (this._state.kind !== AgentHostClientState.Connected || this._isWebPubSubRelay()) {
+			// Changes after the handshake's config push count too: a remote window rescopes the proxy settings once it
+			// knows the remote environment, which can be while the handshake still authenticates.
+			if ((this._state.kind !== AgentHostClientState.Connected && !this._canSendHandshakeConfig) || this._isWebPubSubRelay()) {
 				return;
 			}
 			const patch: Record<string, unknown> = {};
