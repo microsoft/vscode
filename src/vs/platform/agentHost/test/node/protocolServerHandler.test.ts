@@ -53,7 +53,7 @@ import { FileService } from '../../../files/common/fileService.js';
 import { createFileSystemProviderError, FileSystemProviderErrorCode, FileType, IFileService } from '../../../files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { IProductService } from '../../../product/common/productService.js';
-import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
+import { NullTelemetryService, TelemetryTrustedValue } from '../../../telemetry/common/telemetryUtils.js';
 import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
@@ -87,6 +87,7 @@ import { ProtocolServerHandler, type IProtocolServerConfig, type IProtocolServer
 import { NullAgentHostClientForwardingService, type IAgentHostClientForwardingService, type IAgentHostForwardingClient } from '../../node/agentHostClientForwarding.js';
 import { ClientForwardingCloseNotification, ClientForwardingDataNotification, OpenClientForwardingExtensionMethod } from '../../common/clientForwardingProtocol.js';
 import { AgentHostClientForwardingCapabilityMetaKey } from '../../common/meta/agentHostClientForwardingMeta.js';
+import { AgentHostClientAssignmentContextMetaKey, ClientAssignmentContextChangedNotification } from '../../common/meta/agentHostClientAssignmentContextMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../../common/meta/agentHostClientRecentFoldersMeta.js';
 import { getAgentHostGitHubEnvironmentStatus, type IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { MissionControlEnvironment } from '../../node/missionControl/missionControlEnvironment.js';
@@ -868,6 +869,7 @@ suite('ProtocolServerHandler', () => {
 				'vscode.createSessionImport': true,
 				'vscode.worktreeDiskUsage': true,
 				'vscode.autonomousAutomations': true,
+				'vscode.clientAssignmentContext': true,
 				'vscode.debugLogsCancellation': true,
 				'vscode.getAgentHostSessionStateFile.chat': true,
 				'vscode.removeSessionArtifact': true,
@@ -11715,6 +11717,46 @@ suite('ProtocolServerHandler', () => {
 			machineId: 'machine-b',
 			devDeviceId: 'device-b',
 		}]);
+	});
+
+	test('attributes events to the assignment context of their initiating client on a shared host', async () => {
+		agentHostTelemetryService.setExperimentProperty('abexp.assignmentcontext', 'host:1');
+		const clientA = connectClient('client-a', undefined, agentsWindowAgentHostClientInfo, { [AgentHostClientAssignmentContextMetaKey]: 'exp:a' });
+		const clientB = connectClient('client-b', undefined, editorWindowAgentHostClientInfo, { [AgentHostClientAssignmentContextMetaKey]: 'exp:b' });
+		const createSession = async (transport: MockProtocolTransport, id: number) => {
+			const created = waitForResponse(transport, id);
+			transport.simulateMessage(request(id, 'createSession', { channel: `ahp-session:/session-${id}`, provider: 'copilot' }));
+			await created;
+		};
+		await createSession(clientA, 2);
+		await createSession(clientB, 3);
+		clientA.simulateMessage(notification(ClientAssignmentContextChangedNotification, { assignmentContext: 'exp:a2' }));
+		clientB.simulateMessage(notification(ClientAssignmentContextChangedNotification, { assignmentContext: 'not a context' }));
+		await createSession(clientA, 4);
+		await createSession(clientB, 5);
+		agentHostTelemetryService.publicLog2('hostEvent');
+
+		const events = telemetryService.events.filter(event => ['agentHost.clientConnection', 'agentHost.sessionCreated', 'hostEvent'].includes(event.eventName));
+		assert.deepStrictEqual({
+			accepted: (findResponse(clientA.sent, 1) as { readonly result: InitializeResult }).result._meta?.[AgentHostClientAssignmentContextMetaKey],
+			events: events.map(event => {
+				const data = event.data as Record<string, unknown>;
+				return [event.eventName, data.clientId ?? data.initiatorClientType, (data['abexp.assignmentcontext'] as TelemetryTrustedValue<string>).value];
+			}),
+			eventsWithSymbols: events.filter(event => Object.getOwnPropertySymbols(event.data ?? {}).length > 0).length,
+		}, {
+			accepted: true,
+			events: [
+				['agentHost.clientConnection', 'client-a', 'exp:a'],
+				['agentHost.clientConnection', 'client-b', 'exp:b'],
+				['agentHost.sessionCreated', 'agents_window', 'exp:a'],
+				['agentHost.sessionCreated', 'editor_window', 'exp:b'],
+				['agentHost.sessionCreated', 'agents_window', 'exp:a2'],
+				['agentHost.sessionCreated', 'editor_window', 'exp:b'],
+				['hostEvent', undefined, 'host:1'],
+			],
+			eventsWithSymbols: 0,
+		});
 	});
 
 	test('reports client topology and attributes actions to the initiating connection', () => {

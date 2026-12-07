@@ -28,6 +28,7 @@ import { INotificationService, Severity, type INotification, type INotificationH
 import { TestNotificationService } from '../../../notification/test/common/testNotificationService.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../workspace/common/workspaceTrust.js';
+import { IAssignmentService } from '../../../assignment/common/assignment.js';
 
 import { ISharedProcessService } from '../../../ipc/electron-browser/services.js';
 import { IQuickInputService } from '../../../quickinput/common/quickInput.js';
@@ -2256,6 +2257,10 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 			override getTrustedUris() { return []; }
 		});
 		instantiationService.stub(IWorkspaceTrustRequestService, new class extends mock<IWorkspaceTrustRequestService>() { });
+		instantiationService.stub(IAssignmentService, new class extends mock<IAssignmentService>() {
+			override readonly onDidRefetchAssignments = Event.None;
+			override async getCurrentExperiments() { return undefined; }
+		});
 		instantiationService.stub(ISharedProcessService, {
 			getChannel: () => asChannel(mainService),
 		} as Partial<ISharedProcessService>);
@@ -2321,6 +2326,10 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 			override getTrustedUris() { return []; }
 		});
 		rendererInstantiationService.stub(IWorkspaceTrustRequestService, new class extends mock<IWorkspaceTrustRequestService>() { });
+		rendererInstantiationService.stub(IAssignmentService, new class extends mock<IAssignmentService>() {
+			override readonly onDidRefetchAssignments = Event.None;
+			override async getCurrentExperiments() { return undefined; }
+		});
 		rendererInstantiationService.stub(ISharedProcessService, {
 			getChannel: () => channel,
 		} as Partial<ISharedProcessService>);

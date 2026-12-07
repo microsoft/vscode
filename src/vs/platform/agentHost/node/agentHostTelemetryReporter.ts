@@ -30,7 +30,7 @@ import type { AutomaticTitleGenerationStrategy } from './agentHostSessionTitleCo
 import { multiplexProperties, type IAgentHostRestrictedTelemetry, type IAgentHostRestrictedTelemetryContext, type TelemetryMeasurements, type TelemetryProps } from './agentHostRestrictedTelemetry.js';
 import { AgentHostClientType } from '../common/agentHostClientInfo.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, type AgentHostPrewarmSkipReason, type CodexModelProvider, type AgentHostProviderSendStage, type AgentHostTurnFailureStage, type AgentHostTurnSendStage, type IAgentHostClientTelemetryContext, type IAgentProviderTurnTelemetryContext, type ICodexAccountTelemetryContext } from '../common/agentHostTelemetry.js';
-import { isAgentHostTelemetryService } from './agentHostTelemetryService.js';
+import { isAgentHostTelemetryService, toInitiatorAssignmentContextTelemetry } from './agentHostTelemetryService.js';
 import { toCopilotTelemetryData } from './shared/copilotSkuTelemetry.js';
 import { getCodexAccountTelemetryData, type CodexAccountTelemetryClassification } from './codex/codexAccountTelemetry.js';
 import { groupAgentHostProviderTimings, sanitizeAgentHostProviderTiming, type AgentHostProviderTimingMeasurement, type AgentHostProviderTimingMeasurements, type IAgentHostProviderTiming } from '../common/agentHostProviderTiming.js';
@@ -1644,6 +1644,7 @@ export function toInitiatorTelemetry(clientContext: IAgentHostClientTelemetryCon
 		...(clientContext?.hostLaunchKind !== undefined && clientContext.hostLaunchKind !== AgentHostLaunchKind.Unknown ? { hostLaunchKind: clientContext.hostLaunchKind } : {}),
 		...(clientContext?.machineId ? { initiatorMachineId: clientContext.machineId } : {}),
 		...(clientContext?.devDeviceId ? { initiatorDevDeviceId: clientContext.devDeviceId } : {}),
+		...toInitiatorAssignmentContextTelemetry(clientContext?.assignmentContext),
 	};
 }
 
@@ -1968,6 +1969,7 @@ export class AgentHostTelemetryReporter {
 			initiatorTransportKind: clientContext.transportKind,
 			...(clientContext.machineId ? { initiatorMachineId: clientContext.machineId } : {}),
 			...(clientContext.devDeviceId ? { initiatorDevDeviceId: clientContext.devDeviceId } : {}),
+			...toInitiatorAssignmentContextTelemetry(clientContext.assignmentContext),
 			agentSessionId: AgentSession.id(sessionUri),
 			chatSessionId: getTelemetryChatSessionId(session),
 			turnId,
@@ -2013,6 +2015,7 @@ export class AgentHostTelemetryReporter {
 			transportKind: report.context.transportKind,
 			...(report.context.machineId ? { clientMachineId: report.context.machineId } : {}),
 			...(report.context.devDeviceId ? { clientDevDeviceId: report.context.devDeviceId } : {}),
+			...toInitiatorAssignmentContextTelemetry(report.context.assignmentContext),
 			protocolVersion: report.protocolVersion,
 			isReconnect: report.isReconnect,
 			connectedClientCount: report.connectedClientCount,

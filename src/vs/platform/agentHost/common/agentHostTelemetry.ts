@@ -6,6 +6,7 @@
 import { vEnum } from '../../../base/common/validation.js';
 import { TelemetryConfiguration, TelemetryLevel } from '../../telemetry/common/telemetry.js';
 import type { AgentHostClientType } from './agentHostClientInfo.js';
+import { withAgentHostClientAssignmentContext } from './meta/agentHostClientAssignmentContextMeta.js';
 import type { AgentHostProviderMilestone, AgentHostProviderOperation, IAgentProviderOperationTiming } from './agentHostProviderTiming.js';
 
 export const enum AgentHostLaunchKind {
@@ -137,6 +138,8 @@ export interface IAgentHostClientTelemetryContext {
 	readonly hostLaunchKind: AgentHostLaunchKind;
 	readonly machineId?: string;
 	readonly devDeviceId?: string;
+	/** The client's experiment assignment context, which the events it initiates carry instead of the host's. */
+	readonly assignmentContext?: string;
 }
 
 export interface IAgentHostSessionSubscribeTelemetryContext extends IAgentHostClientTelemetryContext {
@@ -239,7 +242,7 @@ const CLIENT_TELEMETRY_LEVEL_META_KEY = 'vscode.telemetryLevel';
 const CLIENT_MACHINE_ID_META_KEY = 'vscode.clientMachineId';
 const CLIENT_DEV_DEVICE_ID_META_KEY = 'vscode.clientDevDeviceId';
 
-export function toAgentHostClientMeta(connectionKind: AgentHostClientConnectionKind | undefined, telemetryLevel: TelemetryLevel, machineId: string | undefined, devDeviceId: string | undefined): Record<string, unknown> {
+export function toAgentHostClientMeta(connectionKind: AgentHostClientConnectionKind | undefined, telemetryLevel: TelemetryLevel, machineId: string | undefined, devDeviceId: string | undefined, assignmentContext?: string): Record<string, unknown> {
 	const meta: Record<string, unknown> = {
 		[CLIENT_TELEMETRY_LEVEL_META_KEY]: telemetryLevelToAgentHostValue(telemetryLevel),
 	};
@@ -252,7 +255,7 @@ export function toAgentHostClientMeta(connectionKind: AgentHostClientConnectionK
 	if (devDeviceId) {
 		meta[CLIENT_DEV_DEVICE_ID_META_KEY] = devDeviceId;
 	}
-	return meta;
+	return withAgentHostClientAssignmentContext(meta, assignmentContext);
 }
 
 export function readClientConnectionKind(meta: Record<string, unknown> | undefined): AgentHostClientConnectionKind {

@@ -18,6 +18,7 @@ import { isLocalFolderUri } from '../common/agentHostWorkingDirectories.js';
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, lookupClientProxyBasicAuthorizationResultValidator, LookupClientProxyKerberosAuthorizationExtensionMethod, lookupClientProxyKerberosAuthorizationResultValidator, ResolveClientProxyExtensionMethod, resolveClientProxyResultValidator } from '../common/clientProxyProtocol.js';
 import { AgentHostClientProxyCapabilityMetaKey, supportsAgentHostClientProxy } from '../common/meta/agentHostClientProxyMeta.js';
 import { AgentHostClientForwardingCapabilityMetaKey, supportsAgentHostClientForwarding } from '../common/meta/agentHostClientForwardingMeta.js';
+import { AgentHostClientAssignmentContextMetaKey, ClientAssignmentContextChangedNotification, readAgentHostClientAssignmentContext, readClientAssignmentContextChangedParams } from '../common/meta/agentHostClientAssignmentContextMeta.js';
 import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator, ClientForwardingDataNotification, clientForwardingDataParamsValidator, ClientGitConfigExtensionMethod, clientGitConfigResultValidator, ClientGitCredentialExtensionMethod, clientGitCredentialResultValidator, ClientGpgKeysExtensionMethod, clientGpgKeysResultValidator, DescribeClientForwardingExtensionMethod, describeClientForwardingResultValidator, OpenClientForwardingExtensionMethod } from '../common/clientForwardingProtocol.js';
 import { IAgentHostClientForwardingService } from './agentHostClientForwarding.js';
 import { IAgentHostProxyResolver } from './agentHostProxyResolver.js';
@@ -521,7 +522,8 @@ interface IConnectedClient {
 	forwarding?: { readonly onData: Emitter<{ readonly connection: number; readonly data: VSBuffer }>; readonly onClose: Emitter<number> };
 	readonly clientId: string;
 	readonly clientInfo: Implementation | undefined;
-	readonly telemetryContext: IAgentHostClientTelemetryContext;
+	/** Replaced when the client reports a new assignment context. */
+	telemetryContext: IAgentHostClientTelemetryContext;
 	readonly protocolVersion: string;
 	readonly transport: IProtocolTransport;
 	readonly connectionStopWatch: StopWatch;
@@ -1305,6 +1307,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						...(this._servesDecisions(transport) ? { [AgentHostDecisionsCapabilityMetaKey]: true } : {}),
 						...(servesClientProxy ? { [AgentHostClientProxyCapabilityMetaKey]: true } : {}),
 						...(servesClientForwarding ? { [AgentHostClientForwardingCapabilityMetaKey]: true } : {}),
+						[AgentHostClientAssignmentContextMetaKey]: true,
 						...(transport.relayClientId === undefined && !transport.relayPassive && this._agentService.sessionWorktreeCleanup ? { [AgentHostWorktreeCleanupCapabilityMetaKey]: true } : {}),
 						...(transport.relayClientId === undefined && !transport.relayPassive && this._agentService.sessionWorktreeCleanup ? { [ForceWorktreeCleanupCapabilityMetaKey]: true } : {}),
 						...(!this._config.relayRoots && !this._config.relayRootMeta && transport.relayClientId === undefined && !transport.relayPassive && this._agentService.prepareSessionWorktreeCleanup ? { [PrepareSessionWorktreeCleanupCapabilityMetaKey]: true } : {}),
@@ -1534,6 +1537,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 	private _handleClientNotification(client: IConnectedClient, message: JsonRpcNotification): void {
 		const method: string = message.method;
+		if (method === ClientAssignmentContextChangedNotification) {
+			const assignmentContext = readClientAssignmentContextChangedParams(message.params);
+			if (assignmentContext !== undefined) {
+				this._updateClientAssignmentContext(client.clientId, assignmentContext);
+			} else {
+				this._logService.warn('[ProtocolServer] Ignoring an invalid client assignment context.');
+			}
+			return;
+		}
 		if (method === ClientForwardingDataNotification) {
 			const { content } = clientForwardingDataParamsValidator.validate(message.params);
 			if (content) {
@@ -2438,6 +2450,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const connectionKind = transport.clientConnectionKind ?? readClientConnectionKind(meta);
 		const machineId = readClientMachineId(meta);
 		const devDeviceId = readClientDevDeviceId(meta);
+		const assignmentContext = readAgentHostClientAssignmentContext({ _meta: meta });
 		return {
 			clientType: getAgentHostClientType(clientInfo),
 			connectionKind: connectionKind === AgentHostClientConnectionKind.Unknown ? fallbackConnectionKind : connectionKind,
@@ -2445,7 +2458,19 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			hostLaunchKind: this._config.hostLaunchKind ?? AgentHostLaunchKind.Unknown,
 			...(machineId ? { machineId } : {}),
 			...(devDeviceId ? { devDeviceId } : {}),
+			...(assignmentContext !== undefined ? { assignmentContext } : {}),
 		};
+	}
+
+	/** Attributes the client's later events to its updated assignment context, on every one of its transports. */
+	private _updateClientAssignmentContext(clientId: string, assignmentContext: string): void {
+		const record = this._clients.get(clientId);
+		if (record?.state !== 'active') {
+			return;
+		}
+		for (const connection of record.connections) {
+			connection.telemetryContext = { ...connection.telemetryContext, assignmentContext };
+		}
 	}
 
 	private _applyClientTelemetryLevel(meta: Record<string, unknown> | undefined): void {
