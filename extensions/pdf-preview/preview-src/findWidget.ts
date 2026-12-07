@@ -26,11 +26,14 @@ export class FindWidget {
 	private _pendingFindAgain: boolean | undefined;
 
 	/**
+	 * @param _status The live region that announces the number of matches, also while the widget
+	 * is closed, e.g. after Find Next.
 	 * @param query The last search, which the webview keeps while the editor is hidden.
 	 * @param onDidChangeQuery Called when the user changes the search.
 	 */
 	constructor(
 		private readonly _element: HTMLElement,
+		private readonly _status: HTMLElement,
 		private readonly _eventBus: EventBus,
 		private readonly _container: HTMLElement,
 		query: string,
@@ -49,7 +52,11 @@ export class FindWidget {
 		});
 		this._input.addEventListener('keydown', event => {
 			const modifier = event.ctrlKey || event.metaKey;
-			if (event.key === 'Enter' && !modifier && !event.altKey) {
+			if (event.isComposing || event.keyCode === 229) {
+				// An input method editor composes text with the key, e.g. Enter confirms the text and Escape
+				// cancels it, so neither search, close Find nor let the workbench run a keybinding
+				event.stopPropagation();
+			} else if (event.key === 'Enter' && !modifier && !event.altKey) {
 				event.preventDefault();
 				// The webview would also send the key to the workbench, which could run a keybinding
 				event.stopPropagation();
@@ -58,10 +65,15 @@ export class FindWidget {
 				// The webview would undo in the workbench instead of in the input. Like the webview, use
 				// the key codes of Z and Y, which keyboard layouts with other letters also have.
 				event.stopPropagation();
+			} else if (event.getModifierState('AltGraph') && [...event.key].length === 1) {
+				// On Windows, AltGr is Ctrl+Alt, which the webview would take for a shortcut instead of
+				// typing the character, e.g. AltGr+C for Copy instead of ₢ on the Brazilian layout
+				event.stopPropagation();
 			}
 		});
-		_element.addEventListener('keydown', event => {
-			if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+		// Like in the editor, Escape closes Find also while the focus is in the document
+		document.addEventListener('keydown', event => {
+			if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && this._element.classList.contains('visible')) {
 				event.preventDefault();
 				event.stopPropagation();
 				this.hide();
@@ -175,7 +187,7 @@ export class FindWidget {
 
 	private _showCount({ current, total }: MatchesCount, notFound: boolean): void {
 		const noResults = !!this._input.value && !total && notFound;
-		this._count.textContent = !this._input.value ? '' : total
+		this._count.textContent = this._status.textContent = !this._input.value ? '' : total
 			? this._element.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
 			: noResults ? this._element.dataset.noResults! : '';
 		this._element.classList.toggle('no-results', noResults);

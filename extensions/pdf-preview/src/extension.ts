@@ -62,8 +62,8 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.goToPage': preview => this._goToPage(preview),
 			'pdfPreview.goToSection': preview => this._goToSection(preview),
 			'pdfPreview.find': preview => preview.find(),
-			'pdfPreview.findNext': preview => preview.post({ type: 'findAgain', previous: false }),
-			'pdfPreview.findPrevious': preview => preview.post({ type: 'findAgain', previous: true }),
+			'pdfPreview.findNext': preview => preview.findAgain(false),
+			'pdfPreview.findPrevious': preview => preview.findAgain(true),
 		};
 		subscriptions.push(
 			this._pageEntry,
@@ -181,10 +181,17 @@ class PdfPreview {
 	 * Shows the find widget of the preview and moves the focus to it.
 	 */
 	public async find(): Promise<void> {
-		// The webview needs the focus first, e.g. when Find runs from the Command Palette. Revealing
-		// the panel would open it again, e.g. in a modal editor, so focus the group that shows it.
-		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+		await this._focus();
 		this.post({ type: 'find' });
+	}
+
+	/**
+	 * Moves to the next or the previous match of the last search, or shows the find widget and
+	 * moves the focus to it when there was no search.
+	 */
+	public async findAgain(previous: boolean): Promise<void> {
+		await this._focus();
+		this.post({ type: 'findAgain', previous });
 	}
 
 	/**
@@ -199,6 +206,12 @@ class PdfPreview {
 		if (!this._isDisposed) {
 			void this._panel.webview.postMessage(message);
 		}
+	}
+
+	private async _focus(): Promise<void> {
+		// The webview needs the focus first, e.g. when Find runs from the Command Palette. Revealing
+		// the panel would open it again, e.g. in a modal editor, so focus the group that shows it.
+		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
 	}
 
 	private async _onMessage(message: WebviewMessage): Promise<void> {
@@ -313,11 +326,12 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 	<div id="viewerContainer" tabindex="0"><div class="pdfViewer"></div></div>
 	<div id="findWidget" role="dialog" aria-label="${find}" inert data-matches="${matches}" data-no-results="${noResults}">
 		<input id="findInput" type="text" autocomplete="off" spellcheck="false" placeholder="${find}" aria-label="${find}" aria-describedby="findCount">
-		<span id="findCount" role="status"></span>
+		<span id="findCount"></span>
 		<button id="findPrevious" type="button" title="${previous}" aria-label="${previous}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg></button>
 		<button id="findNext" type="button" title="${next}" aria-label="${next}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9.5M3.5 8 8 12.5 12.5 8"/></svg></button>
 		<button id="findClose" type="button" title="${close}" aria-label="${close}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
 	</div>
+	<div id="findStatus" role="status"></div>
 	<div id="message" role="alert"></div>
 	<script type="module" src="${rootUri}/index.js" nonce="${nonce}"></script>
 </body>

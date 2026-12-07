@@ -181,3 +181,13 @@ body.vscode-reduce-motion #findWidget.visible {
 	stroke-linecap: round;
 	stroke-linejoin: round;
 }
+
+/* Tells screen readers the number of matches, also after Find Next while the find widget is closed */
+#findStatus {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}

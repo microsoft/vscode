@@ -49,7 +49,7 @@ const viewer = new PDFViewer({
 		: undefined,
 });
 linkService.setViewer(viewer);
-const findWidget = new FindWidget(document.getElementById('findWidget')!, eventBus, container, vscode.getState()?.findQuery ?? '', findQuery => vscode.setState({ ...vscode.getState(), findQuery }));
+const findWidget = new FindWidget(document.getElementById('findWidget')!, document.getElementById('findStatus')!, eventBus, container, vscode.getState()?.findQuery ?? '', findQuery => vscode.setState({ ...vscode.getState(), findQuery }));
 
 let loadingTask: PDFDocumentLoadingTask | undefined;
 let loads = Promise.resolve();
@@ -75,6 +75,11 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 	});
 	task.onPassword = (callback: (password: string) => void, reason: number) => {
 		setPassword = callback;
+		// The prompt for the password lets the focus return to the preview, where Find can't search
+		// until the document shows
+		if (id === latestLoad) {
+			findWidget.setState('blocked');
+		}
 		vscode.postMessage({ type: 'password', incorrect: reason === PasswordResponses.INCORRECT_PASSWORD, load: id });
 	};
 
