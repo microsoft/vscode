@@ -17,6 +17,7 @@ import { getErrorMessage } from '../../../../../../base/common/errors.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { testWithNativeKeys } from '../../../../../../base/test/browser/nativeKeyboard.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -1486,7 +1487,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		});
 	});
 
-	test('supports table row announcements, native Tab entry, selection and single session activation', async () => {
+	testWithNativeKeys('supports table row announcements, native Tab entry, selection and single session activation', async pressKey => {
 		const { editor, container, instantiationService, opened } = createEditor({
 			getWorktrees: async () => [createWorktree('first', '/repos/app'), createWorktree('second', '/repos/app')],
 		});
@@ -1506,7 +1507,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		listNode.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true }));
 		const unchecked = checkbox.getAttribute('aria-checked');
 		const uncheckedLabel = rowNode.getAttribute('aria-label')?.includes('Not selected for cleanup.');
-		listNode.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
+		await pressKey('Tab');
 		const tabFocus = dom.getActiveElement() === checkbox;
 		checkbox.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true }));
 		const checked = checkbox.getAttribute('aria-checked');
@@ -1673,7 +1674,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		}, { before: { selected: 'true', enabled: 'false' }, selected: 'true', label: 'Clean Up 1 Worktree, estimated disk usage 100B' });
 	}));
 
-	test('preserves table focus through reordering and moves to an actionable row when the focused row becomes protected', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	testWithNativeKeys('preserves table focus through reordering and moves to an actionable row when the focused row becomes protected', async pressKey => {
 		const first = createWorktree('first', '/repos/app');
 		const second = createWorktree('second', '/repos/app');
 		const finished = new DeferredPromise<readonly ISessionWorktree[]>();
@@ -1706,7 +1707,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 				titles: [...container.querySelectorAll('.session-worktree-cleanup-session-link')].map(link => link.textContent),
 			};
 			unavailableList.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true }));
-			unavailableList.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
+			await pressKey('Tab');
 			const link = row.querySelector<HTMLElement>('a')!;
 			const tabFocus = dom.getActiveElement() === row.querySelector('[role="checkbox"]');
 			link.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
@@ -1727,9 +1728,9 @@ suite('SessionWorktreeCleanupEditor', () => {
 		} finally {
 			await finished.complete([{ ...first, cleanupState: 'pinned' }, second]);
 		}
-	}));
+	});
 
-	test('keeps queued and removed rows keyboard accessible with valid busy state', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	testWithNativeKeys('keeps queued and removed rows keyboard accessible with valid busy state', async pressKey => {
 		const scheduling = new DeferredPromise<void>();
 		const first = createWorktree('first', '/repos/app');
 		let cleaned = false;
@@ -1756,7 +1757,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		focusElement(progressListNode);
 		progressListNode.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true }));
 		const retainedFocus = dom.getActiveElement() === progressListNode;
-		progressListNode.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
+		await pressKey('Tab');
 		const link = row.querySelector<HTMLElement>('a')!;
 		const tabFocus = dom.getActiveElement() === link;
 		link.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
@@ -1780,7 +1781,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			removedLabel: true,
 			opened: ['test:/first'],
 		});
-	}));
+	});
 
 	test('shows scan progress across filters only while measurement is pending', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const finished = new DeferredPromise<readonly ISessionWorktree[]>();

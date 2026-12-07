@@ -14,6 +14,7 @@ import { Registry } from '../../../../../../platform/registry/common/platform.js
 import { AccessibleViewRegistry } from '../../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { AGENTS_WINDOW_REGISTRATIONS } from './agentsWindowRegistrations.snapshot.js';
 // The contributions whose registrations it snapshots
+import '../../../../automations/browser/automations.desktop.contribution.js';
 import '../../../../sessions/browser/sessions.contribution.js';
 import '../../../../sessions/browser/views/sessionsViewActions.js';
 import '../../../../chat/browser/sharedChatInputComposer.contribution.js';
