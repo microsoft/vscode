@@ -52,6 +52,10 @@ export class Toolbar {
 			if (event.isComposing || event.keyCode === 229) {
 				// The key is for the input method, e.g. Enter to accept a candidate or Escape to cancel
 				event.stopPropagation();
+			} else if (event.key.length === 1 && event.getModifierState('AltGraph')) {
+				// A character typed with AltGr, e.g. ś on Polish keyboards. Windows reports AltGr as Ctrl
+				// and Alt, so the webview would take AltGr+S for Save and not type the character.
+				event.stopPropagation();
 			} else if (event.key === 'Enter' && !modifier && !event.altKey && !event.shiftKey) {
 				event.preventDefault();
 				// The webview would also send the key to the workbench, which could run a keybinding
