@@ -69,9 +69,7 @@ body:not(.vscode-high-contrast) .textLayer {
 	box-shadow: 0 0 8px 2px var(--vscode-widget-shadow, transparent);
 }
 
-/* Also while a message covers the document */
-#findWidget[hidden],
-#message:not(:empty) ~ #findWidget {
+#findWidget[hidden] {
 	display: none;
 }
 

@@ -15,11 +15,11 @@ type ExtensionMessage =
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
 	| { readonly type: 'goToSection'; readonly index: number }
-	| { readonly type: 'find'; readonly previous?: boolean };
+	| { readonly type: 'find'; readonly query: string; readonly previous?: boolean };
 
 type Destination = string | unknown[];
 
-const vscode = acquireVsCodeApi<{ readonly location?: string; readonly findQuery?: string }>();
+const vscode = acquireVsCodeApi<{ readonly location: string }>();
 const assets = new URL('pdfjs/', import.meta.url).href;
 const container = document.getElementById('viewerContainer') as HTMLDivElement;
 const message = document.getElementById('message')!;
@@ -55,6 +55,8 @@ linkService.setViewer(viewer);
 let loadingTask: PDFDocumentLoadingTask | undefined;
 let loads = Promise.resolve();
 let latestLoad = 0;
+// The load during which the last step of a search went back, which a new version of the file repeats
+let backStepLoad = 0;
 let sectionDestinations: Destination[] = [];
 let setPassword: ((password: string) => void) | undefined;
 
@@ -101,9 +103,9 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
-		findCount.textContent = findStatus.textContent = '';
+		findCount.title = findCount.textContent = findStatus.textContent = '';
 		if (rerun) {
-			find('');
+			find('again', backStepLoad === id);
 		}
 
 		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
@@ -142,7 +144,7 @@ async function getPageNumber(pdfDocument: PDFDocumentProxy, destination: Destina
 
 let view = '';
 eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; pdfOpenParams: string } }) => {
-	vscode.setState({ ...vscode.getState(), location: location.pdfOpenParams.slice(1) });
+	vscode.setState({ location: location.pdfOpenParams.slice(1) });
 	// Scrolling within a page changes neither the page nor the zoom
 	const current = `${location.pageNumber} ${viewer.currentScale}`;
 	if (current !== view) {
@@ -153,6 +155,7 @@ eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; p
 
 /** Searches the whole document with pdf.js, which only renders the text of the pages near the viewport. */
 function find(type: '' | 'again', findPrevious = false): void {
+	backStepLoad = type && findPrevious ? latestLoad : 0;
 	// pdf.js extracts the text of every page first, so step only with a query; an empty search clears the highlights
 	if (!type || findInput.value) {
 		eventBus.dispatch('find', { source: null, type, query: findInput.value, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious, matchDiacritics: false });
@@ -160,8 +163,8 @@ function find(type: '' | 'again', findPrevious = false): void {
 }
 
 function search(): void {
-	vscode.setState({ ...vscode.getState(), findQuery: findInput.value });
-	findCount.textContent = findStatus.textContent = '';
+	vscode.postMessage({ type: 'findQuery', query: findInput.value });
+	findCount.title = findCount.textContent = findStatus.textContent = '';
 	find('');
 }
 
@@ -175,8 +178,6 @@ function hideFind(): void {
 	eventBus.dispatch('findbarclose', { source: null });
 }
 
-// The webview keeps the last search while the editor is hidden
-findInput.value = vscode.getState()?.findQuery ?? '';
 // Search only the text that an input method editor commits
 findInput.addEventListener('input', event => {
 	if (!(event as InputEvent).isComposing) {
@@ -188,16 +189,17 @@ document.getElementById('findPrevious')!.addEventListener('click', () => find('a
 document.getElementById('findNext')!.addEventListener('click', () => find('again', false));
 document.getElementById('findClose')!.addEventListener('click', hideFind);
 
+let statusTimer = 0;
 for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
 	eventBus.on(event, ({ state, matchesCount: { current, total } }: { state?: number; matchesCount: { current: number; total: number } }) => {
 		// A pending search still has the count of the previous one
 		if (state !== FindState.PENDING) {
-			findCount.textContent = total ? findWidget.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
+			findCount.title = findCount.textContent = total ? findWidget.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
 				: state === FindState.NOT_FOUND ? findWidget.dataset.noResults! : '';
 			findCount.classList.toggle('no-results', state === FindState.NOT_FOUND);
-			if (!findWidget.hidden) {
-				findStatus.textContent = findCount.textContent;
-			}
+			// pdf.js counts the matches page by page, so announce the count once it settles
+			clearTimeout(statusTimer);
+			statusTimer = setTimeout(() => { findStatus.textContent = findWidget.hidden ? '' : findCount.textContent; }, 500);
 		}
 	});
 }
@@ -236,6 +238,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 		case 'message':
 			if (data.load === undefined || data.load === latestLoad) {
 				message.textContent = data.text;
+				hideFind();
 			}
 			break;
 		case 'password':
@@ -257,17 +260,21 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			void linkService.goToDestination(sectionDestinations[data.index]);
 			break;
 		case 'find':
-			if (data.previous !== undefined && findInput.value) {
-				// Like in the editor, Find Next shows Find without taking the focus
-				findWidget.hidden = false;
-				find('again', data.previous);
+			// Unless a message covers the document
+			if (message.textContent) {
 				break;
 			}
-			// Closing removed the highlights
-			if (findWidget.hidden && findInput.value) {
+			// Find shares the last search across previews, and closing it removed the highlights
+			if (findInput.value !== data.query || (findWidget.hidden && data.query && data.previous === undefined)) {
+				findInput.value = data.query;
 				search();
 			}
 			findWidget.hidden = false;
+			// Like in the editor, Find Next shows Find without taking the focus
+			if (data.previous !== undefined && data.query) {
+				find('again', data.previous);
+				break;
+			}
 			findInput.focus();
 			findInput.select();
 			break;

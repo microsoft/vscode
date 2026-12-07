@@ -16,6 +16,7 @@ type WebviewMessage =
 	| { readonly type: 'loaded'; readonly pageCount: number; readonly pageLabels: readonly string[] | null; readonly outline: readonly PdfSection[] }
 	| { readonly type: 'view'; readonly page: number; readonly scale: number }
 	| { readonly type: 'password'; readonly incorrect: boolean; readonly load: number }
+	| { readonly type: 'findQuery'; readonly query: string }
 	| { readonly type: 'error' };
 
 type ExtensionMessage =
@@ -25,11 +26,13 @@ type ExtensionMessage =
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
 	| { readonly type: 'goToSection'; readonly index: number }
-	| { readonly type: 'find'; readonly previous?: boolean };
+	| { readonly type: 'find'; readonly query: string; readonly previous?: boolean };
 
 // Quick input shows one prompt at a time, so a new one would close the one shown, e.g. in a diff of
 // two encrypted versions
 let passwordPrompts: Promise<unknown> = Promise.resolve();
+// The last search, which Find shares across previews
+let findQuery = '';
 
 export function activate(context: vscode.ExtensionContext): void {
 	new PdfPreviewManager(context.extensionUri, context.subscriptions);
@@ -60,9 +63,9 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.selectZoom': preview => this._selectZoom(preview),
 			'pdfPreview.goToPage': preview => this._goToPage(preview),
 			'pdfPreview.goToSection': preview => this._goToSection(preview),
-			'pdfPreview.find': preview => preview.post({ type: 'find' }),
-			'pdfPreview.findNext': preview => preview.post({ type: 'find', previous: false }),
-			'pdfPreview.findPrevious': preview => preview.post({ type: 'find', previous: true }),
+			'pdfPreview.find': preview => preview.post({ type: 'find', query: findQuery }),
+			'pdfPreview.findNext': preview => preview.post({ type: 'find', query: findQuery, previous: false }),
+			'pdfPreview.findPrevious': preview => preview.post({ type: 'find', query: findQuery, previous: true }),
 		};
 		subscriptions.push(
 			this._pageEntry,
@@ -203,6 +206,9 @@ class PdfPreview {
 			case 'view':
 				({ page: this.page, scale: this.scale } = message);
 				break;
+			case 'findQuery':
+				findQuery = message.query;
+				return;
 			case 'password': {
 				this._passwordPrompt?.cancel();
 				const prompt = this._passwordPrompt = new vscode.CancellationTokenSource();
