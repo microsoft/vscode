@@ -33,7 +33,7 @@ export const IChangesViewService = createDecorator<IChangesViewService>('changes
  * Resolves the changeset shown when there is no explicit selection: the
  * changeset marked as default, otherwise the first enabled changeset.
  */
-export function findDefaultChangeset(changesets: readonly ISessionChangeset[], reader: IReader): ISessionChangeset | undefined {
+export function findDefaultChangeset(changesets: readonly ISessionChangeset[], reader: IReader | undefined): ISessionChangeset | undefined {
 	return changesets.find(c => c.isDefault.read(reader))
 		?? changesets.find(c => c.isEnabled.read(reader));
 }
@@ -42,7 +42,7 @@ export function findDefaultChangeset(changesets: readonly ISessionChangeset[], r
  * Whether the Changes show the changes of `changeset` one repository at a time, never those of all of them at once: those
  * of Git state, whose branch, base and pull request are each repository's own.
  */
-export function isChangesetOfOneRepository(changeset: ISessionChangeset | undefined): boolean {
+export function isChangesetOfOneRepository(changeset: Pick<ISessionChangeset, 'id'> | undefined): boolean {
 	return changeset?.id === BRANCH_CHANGES_CHANGESET_ID || changeset?.id === UNCOMMITTED_CHANGES_CHANGESET_ID;
 }
 

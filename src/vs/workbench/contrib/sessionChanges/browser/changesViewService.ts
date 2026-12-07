@@ -158,6 +158,7 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 			return;
 		}
 
+		const shownChangesetId = this._getShownChangesetId(activeSession.resource, activeChat);
 		transaction(tx => {
 			this._setChatChangesetSelection(activeSession.resource, activeChat.resource, changesetId
 				? { selectedChangesetId: changesetId }
@@ -166,7 +167,7 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 				this._changesetSelectionsBySession.delete(activeSession.resource);
 			}
 			this._changesetSelectionChanged.trigger(tx);
-			this._setRepositorySelection(activeSession.resource, activeChat.resource, undefined, tx);
+			this._resetRepositorySelection(activeSession.resource, activeChat, shownChangesetId, tx);
 		});
 	}
 
@@ -180,8 +181,9 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 	}
 
 	/**
-	 * Picks the repository a chat shows the changes of, or none (`undefined`). Selecting another changeset clears it: it
-	 * then shows all repositories again, or the default one of a changeset shown one repository at a time.
+	 * Picks the repository a chat shows the changes of, or none (`undefined`). Selecting another changeset clears it (see
+	 * {@link _resetRepositorySelection}): it then shows all repositories again, or the default one of a changeset shown one
+	 * repository at a time.
 	 */
 	private _setRepositorySelection(sessionResource: URI, chatResource: URI, repositoryRoot: URI | undefined, tx: ITransaction | undefined): void {
 		let selections = this._repositorySelectionsBySession.get(sessionResource);
@@ -209,14 +211,33 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 			return;
 		}
 
+		const shownChangesetId = this._getShownChangesetId(activeSession.resource, activeChat);
 		transaction(tx => {
 			this._setChatChangesetSelection(activeSession.resource, activeChat.resource, {
 				selectedChangesetId: changeset.id,
 				transientChangeset: changeset,
 			});
 			this._changesetSelectionChanged.trigger(tx);
-			this._setRepositorySelection(activeSession.resource, activeChat.resource, undefined, tx);
+			this._resetRepositorySelection(activeSession.resource, activeChat, shownChangesetId, tx);
 		});
+	}
+
+	/** The id of the changeset `chat` shows: the selected one, else its default. */
+	private _getShownChangesetId(sessionResource: URI, chat: IChat): string | undefined {
+		return this._changesetSelectionsBySession.get(sessionResource)?.chats.get(chat.resource)?.selectedChangesetId
+			?? findDefaultChangeset(chat.changesets.get() ?? [], undefined)?.id;
+	}
+
+	/**
+	 * Clears the repository `chat` shows after it showed the changeset `previousChangesetId`, unless both that and the one
+	 * it shows now are shown one repository at a time, such as Branch and Uncommitted Changes, which keep it.
+	 */
+	private _resetRepositorySelection(sessionResource: URI, chat: IChat, previousChangesetId: string | undefined, tx: ITransaction): void {
+		const changesetId = this._getShownChangesetId(sessionResource, chat);
+		if (previousChangesetId !== undefined && changesetId !== undefined && isChangesetOfOneRepository({ id: previousChangesetId }) && isChangesetOfOneRepository({ id: changesetId })) {
+			return;
+		}
+		this._setRepositorySelection(sessionResource, chat.resource, undefined, tx);
 	}
 
 	private readonly _viewModeObs: ISettableObservable<ChangesViewMode>;

@@ -1760,7 +1760,7 @@ suite('ChangesViewService', () => {
 			});
 		});
 
-		test('shows all repositories, or the default one of Branch and Uncommitted Changes, again when another changeset is selected or the picked one is gone', () => {
+		test('keeps a picked repository between Branch and Uncommitted Changes, else shows all repositories, or their default one, again when another changeset is selected or the picked one is gone', () => {
 			const changesetOf = (id: string) => upcastPartial<ISessionChangeset>({ ...createChangeset([]), id, label: id, isDefault: constObservable(id === SESSION_CHANGES_CHANGESET_ID) });
 			const workspaceOf = (folders: ISessionFolder[]): ISessionWorkspace => ({ uri: folders[0].workingDirectory, label: folders[0].name, icon: Codicon.folder, folders, requiresWorkspaceTrust: true, isVirtualWorkspace: false });
 			const workspace = observableValue<ISessionWorkspace>('test.workspace', workspaceOf([folder(web, gitRepository(web, 'w')), folder(api, gitRepository(api, 'a')), folder(docs, gitRepository(docs, 'd'))]));
@@ -1779,8 +1779,14 @@ suite('ChangesViewService', () => {
 			// Selecting the shown changeset again keeps the pick
 			service.setChangesetId(BRANCH_CHANGES_CHANGESET_ID);
 			steps.branchAgain = selected();
+			// Both are shown one repository at a time: the pick stays
 			service.setChangesetId(UNCOMMITTED_CHANGES_CHANGESET_ID);
 			steps.uncommitted = selected();
+			service.setChangesetId(BRANCH_CHANGES_CHANGESET_ID);
+			steps.branchFromUncommitted = selected();
+			service.setChangesetId(undefined);
+			steps.defaultSession = selected();
+			service.setChangesetId(UNCOMMITTED_CHANGES_CHANGESET_ID);
 			service.setRepository(api);
 			workspace.set(workspaceOf([folder(web, gitRepository(web, 'w')), folder(docs, gitRepository(docs, 'd'))]), undefined);
 			steps.uncommittedPickedGone = selected();
@@ -1794,7 +1800,9 @@ suite('ChangesViewService', () => {
 				branch: 'web',
 				branchPicked: 'api',
 				branchAgain: 'api',
-				uncommitted: 'web',
+				uncommitted: 'api',
+				branchFromUncommitted: 'api',
+				defaultSession: 'all',
 				uncommittedPickedGone: 'web',
 				lastTurn: 'all',
 			});
