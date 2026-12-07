@@ -22,6 +22,7 @@ import {
 	findNewAgentHostEndpoint,
 	formatAgentHostUrlHost,
 	getNewAgentHostRegistrationTimeoutMs,
+	getRemoteAgentHostLogFile,
 	getRemoteCLIArchiveName,
 	getRemoteCLIBin,
 	getRemoteCLIDataDir,
@@ -819,6 +820,36 @@ suite('SSH Remote Agent Host Helpers', () => {
 				/Canceled/,
 			);
 			assert.deepStrictEqual(polls, 1);
+		});
+
+		test('includes the redacted end of the remote agent host log when registration times out', async () => {
+			const before = [makeEndpoint({ type: 'standalone', pid: 1, instanceId: 'old' })];
+			const logFile = getRemoteAgentHostLogFile('.vscode-server', 'insider');
+			const tailCommands: string[] = [];
+			const createExec = (tail: () => string): ISshExec => async command => {
+				if (command.startsWith('tail ')) {
+					tailCommands.push(command);
+					return { stdout: tail(), stderr: '', code: 0 };
+				}
+				return { stdout: JSON.stringify({ userDataPath: '/x', endpoints: before }), stderr: '', code: 0 };
+			};
+			const timeoutError = (exec: ISshExec) => waitForNewStandaloneEndpoint(exec, '~/.vscode-server/code', '~/.vscode-server/cli', '/x', before, { intervalMs: 1, timeoutMs: 1, logFile })
+				.then(() => undefined, (err: Error) => err.message.replace(/after \d+ms/, 'after <n>ms'));
+
+			const withLog = await timeoutError(createExec(() => '[info] Downloading server...\n[error] Error downloading server from https://update.code.visualstudio.com/commit:abc/server-linux-x64/insider?sig=secret: connection refused\n'));
+			const longLog = await timeoutError(createExec(() => `${'x'.repeat(800)}\nlast line`));
+			const emptyLog = await timeoutError(createExec(() => ''));
+			const unreadableLog = await timeoutError(createExec(() => { throw new Error('channel closed'); }));
+
+			const message = 'Timed out waiting for the newly spawned agent host to register itself after <n>ms (deadline 1ms)';
+			const logHeader = 'Remote agent host log (~/.vscode-server/cli/agent-host-insider.log):';
+			assert.deepStrictEqual({ tailCommands, withLog, longLog, emptyLog, unreadableLog }, {
+				tailCommands: Array(4).fill('tail -n 10 ~/.vscode-server/cli/agent-host-insider.log'),
+				withLog: `${message}\n${logHeader}\n[info] Downloading server...\n[error] Error downloading server from https://update.code.visualstudio.com/commit:abc/server-linux-x64/insider?<redacted> connection refused`,
+				longLog: `${message}\n${logHeader}\n...${'x'.repeat(690)}\nlast line`,
+				emptyLog: message,
+				unreadableLog: message,
+			});
 		});
 	});
 });
