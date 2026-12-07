@@ -61,7 +61,6 @@ import { HoverStyle, IManagedHover } from '../../../../../base/browser/ui/hover/
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { AICustomizationManagementSection, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
 import { CustomizationOrganizationPolicyNotice } from './customizationOrganizationPolicy.js';
-import { AgentPluginItemKind, IAgentPluginItem } from '../agentPluginEditor/agentPluginItems.js';
 import { CustomizationMcpServerCompatibilityKind, getCustomizationDisabledLabel, ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
 import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
 import { findAgentHostMcpServerInstallation } from '../agentSessions/agentHost/agentHostCustomizationHarness.js';
@@ -134,16 +133,6 @@ function isCopilotExtension(id: ExtensionIdentifier): boolean {
 
 function getPluginUriFromCollectionId(collectionId: string | undefined): string | undefined {
 	return collectionId?.startsWith(PLUGIN_COLLECTION_PREFIX) ? collectionId.slice(PLUGIN_COLLECTION_PREFIX.length) : undefined;
-}
-
-export function createInstalledPluginItem(plugin: IAgentPlugin): IAgentPluginItem {
-	return {
-		kind: AgentPluginItemKind.Installed,
-		name: plugin.label,
-		description: plugin.fromMarketplace?.description ?? '',
-		marketplace: plugin.fromMarketplace?.marketplace,
-		plugin,
-	};
 }
 
 /**
@@ -2069,7 +2058,8 @@ export class McpListWidget extends Disposable {
 	private readonly _onDidChangeItemCount = this._register(new Emitter<number>());
 	readonly onDidChangeItemCount = this._onDidChangeItemCount.event;
 
-	private readonly _onDidRequestShowPlugin = this._register(new Emitter<IAgentPluginItem>());
+	/** Fires with the content URI and name of a plugin whose detail page to show. */
+	private readonly _onDidRequestShowPlugin = this._register(new Emitter<{ readonly uri: URI; readonly name: string }>());
 	readonly onDidRequestShowPlugin = this._onDidRequestShowPlugin.event;
 
 	private readonly _onDidSelectConnector = this._register(new Emitter<ICopilotConnector>());
@@ -2389,7 +2379,7 @@ export class McpListWidget extends Disposable {
 			(getEntry, actions, disposables, updateTabbability) => this.renderMcpListActions(getEntry, actions, disposables, updateTabbability),
 			(entry, reader) => this.getMcpServerCompatibilityKind(entry, reader),
 			(entry, reader) => this.isMcpServerMigratable(entry, reader),
-			plugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)),
+			plugin => this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label }),
 			() => this._onDidRequestOpenMigrations.fire(),
 			bundleId => this._showSkillBundle(bundleId),
 		));
@@ -2860,7 +2850,7 @@ export class McpListWidget extends Disposable {
 			};
 		}
 		const definitionUnavailable = activeSessionServer && getActiveSessionServerDefinitionUnavailable(activeSessionServer, agentLabel);
-		const source = getMcpEntrySource(entry, this.labelService, this.agentPluginService, this.extensionsWorkbenchService, plugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)));
+		const source = getMcpEntrySource(entry, this.labelService, this.agentPluginService, this.extensionsWorkbenchService, plugin => this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label }));
 		const open = source?.open;
 		const provenance = source && open
 			? { label: source.label, ariaLabel: source.ariaLabel, open }
@@ -3729,7 +3719,7 @@ export class McpListWidget extends Disposable {
 					undefined,
 					true,
 					async () => {
-						this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin));
+						this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label });
 					}
 				)));
 				const requiredByOrganization = isPluginRequiredByPolicy(plugin);

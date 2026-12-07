@@ -13,6 +13,7 @@ import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../log/common/log.js';
 import { AgentPolicyError } from '../../common/agent.js';
 import { classifyCopilotClientOperationFailure } from './copilotFailureTelemetry.js';
+import { getCopilotRuntimeOpenSslErrorMessage } from './copilotRuntimeOpenSsl.js';
 
 export const AGENT_HOST_COPILOT_CLIENT_NAME = 'vscode-agent-host';
 const COPILOT_MANAGED_SETTINGS_PROGRESS_DELAY_MS = 3500;
@@ -172,6 +173,10 @@ export async function resolveCopilotManagedSettings(
 	} catch (error) {
 		if (error instanceof AgentPolicyError || isCancellationError(error) || classifyCopilotClientOperationFailure(error)) {
 			throw error;
+		}
+		const openSslMessage = getCopilotRuntimeOpenSslErrorMessage(error);
+		if (openSslMessage) {
+			throw new AgentPolicyError(openSslMessage, { cause: error });
 		}
 		throw new AgentPolicyError(localize('copilot.managedSettings.failed', "Unable to load your organization's managed settings. Please try again. {0}", getErrorMessage(error)), { cause: error });
 	}
