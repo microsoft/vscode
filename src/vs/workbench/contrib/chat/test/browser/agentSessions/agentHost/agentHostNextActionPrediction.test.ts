@@ -337,6 +337,15 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'accepted' }, { suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }]);
 		});
 
+		test('an answer from a suggestion the runtime withdrew after its surface showed it is still reported accepted, then applied', () => {
+			const { resource, reports, suggestions, push } = setup();
+			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
+			const id = suggestions.getSuggestion(resource)!.id;
+			push([]);
+			suggestions.submit.fire({ session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', fromSuggestion: { id } });
+			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'accepted' }, { suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }]);
+		});
+
 		test('a reply taken with Tab is reported accepted, and a send from the composer that holds it carries its take, also once the runtime withdrew it', () => {
 			const { resource, connection, reports, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);

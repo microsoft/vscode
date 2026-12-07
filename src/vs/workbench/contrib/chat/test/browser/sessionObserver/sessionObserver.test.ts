@@ -171,6 +171,33 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(submissions[1].fromSuggestion, undefined, 'an answer that takes nothing of the suggestion is the user\'s own');
 	});
 
+	test('answer surfaces: a suggestion the runtime withdraws after the surface showed it stays there until it is submitted, and goes with the answer', async () => {
+		const session = URI.parse('agent-host-copilot:/s9');
+		const { service, submissions, provide, provider } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'a1', answer: { questionId: 'q1', selectedOptions: ['stderr'], freeform: 'always' } });
+		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'q1'));
+		let changes = 0;
+		store.add(claim.onDidChangeAnswer(() => changes++));
+		claim.reportInteraction('shown');
+		service.setSuggestion(session, undefined);
+		const answerBox = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/a9', query: session.toString(), fragment: 'q0of1@q1' })));
+		assert.deepStrictEqual([claim.answer?.selectedOptions, changes, (await provide(answerBox))?.insertText], [['stderr'], 0, 'always']);
+		claim.submit(['stderr'], '');
+
+		// One it never showed goes with the withdrawal; one the user dismissed is not kept.
+		service.setSuggestion(session, { id: 'a2', answer: { questionId: 'q2', selectedOptions: ['stdout'] } });
+		const unseen = store.add(service.claimAnswerSurface(session, 'answer', 'q2'));
+		service.setSuggestion(session, undefined);
+		service.setSuggestion(session, { id: 'a3', answer: { questionId: 'q3', freeform: 'stdout' } });
+		const dismissed = store.add(service.claimAnswerSurface(session, 'answer', 'q3'));
+		const box3 = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/a10', query: session.toString(), fragment: 'q0of1@q3' })));
+		const shown = (await provide(box3))!;
+		provider.handleItemDidShow?.({ items: [shown] }, shown, '', undefined as never);
+		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Rejected }, undefined as never);
+		service.setSuggestion(session, undefined);
+		assert.deepStrictEqual([submissions.map(s => s.fromSuggestion?.id), unseen.answer, dismissed.answer], [['a1'], undefined, undefined]);
+	});
+
 	test('answer surfaces: each question\'s answer box gets its own words, and a multi-question answer goes with its suggestion', async () => {
 		const session = URI.parse('agent-host-copilotcli:/s7');
 		const { service, states, submissions, provide, provider, placeholders } = suggestionHarness(session);

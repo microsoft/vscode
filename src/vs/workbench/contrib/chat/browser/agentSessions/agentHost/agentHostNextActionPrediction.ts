@@ -201,10 +201,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			const fromSuggestion = s.fromSuggestion ? entry.suggestionId(s.fromSuggestion.id) : undefined;
 			const reply = fromSuggestion ? entry.suggestions.find(x => x.id === fromSuggestion) : undefined;
 			if (s.kind === 'answer' || s.kind === 'planDecision') {
-				if (reply?.answers && reply.answers.requestId === s.requestId && (reply.answers.request === 'exit_plan_mode') === (s.kind === 'planDecision')) {
+				// One the runtime withdrew after its surface showed it is no longer here: its surface matched it to the request.
+				const answers = reply?.answers;
+				if (fromSuggestion !== undefined && s.requestId !== undefined && (!reply || (answers?.requestId === s.requestId && (answers.request === 'exit_plan_mode') === (s.kind === 'planDecision')))) {
 					// Before the answer completes the request (`chat/inputCompleted`), so the host links the two.
-					this._report(entry, { suggestionId: reply.id, action: 'accepted' });
-					this._report(entry, { suggestionId: reply.id, action: 'applied', requestId: reply.answers.requestId }, true);
+					this._report(entry, { suggestionId: fromSuggestion, action: 'accepted' });
+					this._report(entry, { suggestionId: fromSuggestion, action: 'applied', requestId: s.requestId }, true);
 				}
 				return;
 			}

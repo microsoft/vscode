@@ -84,6 +84,12 @@ function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: str
 
 type AnswerKind = 'answer' | 'planDecision';
 
+interface IAnswerSurface {
+	readonly kind: AnswerKind;
+	readonly requestId: string | undefined;
+	shown?: IEntry;
+}
+
 export class ChatInputSuggestionService extends Disposable implements IChatInputSuggestionService {
 	declare readonly _serviceBrand: undefined;
 
@@ -298,7 +304,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return this.taken.get(session)?.id;
 	}
 
-	private readonly answerSurfaces = new ResourceMap<Set<{ kind: AnswerKind; requestId: string | undefined }>>();
+	private readonly answerSurfaces = new ResourceMap<Set<IAnswerSurface>>();
 
 	private answerEntry(session: URI, kind: AnswerKind, requestId: string | undefined): IEntry | undefined {
 		const entry = this.entries.get(session);
@@ -311,8 +317,13 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			: answer.reviewId === requestId && answer.questionId === undefined) ? entry : undefined;
 	}
 
+	/** The surface's suggestion: the one on offer, or else the last it showed, which stays until it is submitted. */
+	private surfaceEntry(session: URI, surface: IAnswerSurface): IEntry | undefined {
+		return this.answerEntry(session, surface.kind, surface.requestId) ?? (surface.shown?.dismissed ? undefined : surface.shown);
+	}
+
 	claimAnswerSurface(session: URI, kind: AnswerKind, requestId: string | undefined): IChatInputAnswerSurface {
-		const target = { kind, requestId };
+		const target: IAnswerSurface = { kind, requestId };
 		const wasInComposer = this.composerEntry(session)?.suggestion.answer;
 		const active = getOrSet(this.answerSurfaces, session, new Set<typeof target>());
 		active.add(target);
@@ -320,7 +331,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			this.clearShown(session);
 			this.restore(session);
 		}
-		const entryForSurface = () => active.has(target) ? this.answerEntry(session, kind, requestId) : undefined;
+		const entryForSurface = () => active.has(target) ? this.surfaceEntry(session, target) : undefined;
 		let previous = entryForSurface();
 		const store = new DisposableStore();
 		const onDidChangeAnswer = Event.signal(Event.filter(this.onDidChangeSuggestions, uri => {
@@ -349,6 +360,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			reportInteraction: state => {
 				const entry = entryForSurface();
 				if (entry) {
+					target.shown = entry;
 					this.reportAnswerInteraction(session, entry, state);
 				}
 			},
@@ -433,10 +445,13 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return { items: [item], enableForwardStability: true };
 	}
 
+	private answerBox(session: URI, requestId: string): IAnswerSurface | undefined {
+		return [...this.answerSurfaces.get(session) ?? []].find(s => s.kind === 'answer' && s.requestId === requestId);
+	}
+
 	private answerBoxEntry(session: URI, requestId: string): IEntry | undefined {
-		const surfaces = this.answerSurfaces.get(session);
-		return surfaces && [...surfaces].some(s => s.kind === 'answer' && s.requestId === requestId)
-			? this.answerEntry(session, 'answer', requestId) : undefined;
+		const surface = this.answerBox(session, requestId);
+		return surface && this.surfaceEntry(session, surface);
 	}
 
 	private currentEntry(item: ISuggestionItem): IEntry | undefined {
@@ -449,7 +464,10 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		if (!e) {
 			return;
 		}
-		if (!item.answerRequestId) {
+		const surface = item.answerRequestId ? this.answerBox(item.session, item.answerRequestId) : undefined;
+		if (surface) {
+			surface.shown = e;
+		} else if (!item.answerRequestId) {
 			this.markShown(item.session, true);
 		}
 		if (!e.shown) {
