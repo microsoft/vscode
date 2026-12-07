@@ -239,6 +239,13 @@ suite('CommentReply', () => {
 		assert.deepStrictEqual({ beforeInitialized, afterInitialized: reply.getPendingComment() }, { beforeInitialized: pendingComment, afterInitialized: pendingComment });
 	});
 
+	test('reports no comment as being written once it is disposed, even the one it was restored with', async () => {
+		const { reply } = await createReply(false, { pendingComment: { body: 'A draft', cursor: new Position(1, 8) } });
+		reply.dispose();
+
+		assert.strictEqual(reply.getPendingComment(), undefined);
+	});
+
 	test('keeps an empty reply expanded while focus moves to its actions', async () => {
 		const { container, editorDomNode } = await createReply();
 		const formContainer = container.querySelector('.comment-form-container')!;
