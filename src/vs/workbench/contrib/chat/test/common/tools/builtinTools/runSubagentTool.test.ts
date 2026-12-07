@@ -10,12 +10,15 @@ import { Event } from '../../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
+import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
+import { Range } from '../../../../../../../editor/common/core/range.js';
+import { OffsetRange } from '../../../../../../../editor/common/core/ranges/offsetRange.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { RUN_SUBAGENT_MAX_NESTING_DEPTH, RunSubagentTool } from '../../../../common/tools/builtinTools/runSubagentTool.js';
 import { MockLanguageModelToolsService } from '../mockLanguageModelToolsService.js';
 import { IChatAgentHistoryEntry, IChatAgentRequest, IChatAgentResult, IChatAgentService, UserSelectedTools } from '../../../../common/participants/chatAgents.js';
-import { IChatProgress, IChatService } from '../../../../common/chatService/chatService.js';
+import { IChatProgress, IChatService, IChatToolInvocationSerialized } from '../../../../common/chatService/chatService.js';
 import { COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../../common/languageModels.js';
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { IProductService } from '../../../../../../../platform/product/common/productService.js';
@@ -25,8 +28,9 @@ import { Target } from '../../../../common/promptSyntax/promptTypes.js';
 import { MockPromptsService } from '../../promptSyntax/service/mockPromptsService.js';
 import { ExtensionIdentifier } from '../../../../../../../platform/extensions/common/extensions.js';
 import { IToolData, IToolInvocation, IToolResult, ToolAndToolSetEnablementMap, ToolProgress } from '../../../../common/tools/languageModelToolsService.js';
-import { IChatModel, IChatRequestModeInstructions } from '../../../../common/model/chatModel.js';
-import { ChatConfiguration } from '../../../../common/constants.js';
+import { IChatModel, IChatRequestModel, IChatRequestModeInstructions, IChatResponseModel } from '../../../../common/model/chatModel.js';
+import { ChatAgentLocation, ChatConfiguration } from '../../../../common/constants.js';
+import { ChatRequestTextPart } from '../../../../common/requestParser/chatParserTypes.js';
 
 /** Like the real service, includes every known tool and enables only the ones an agent's `tools` lists. */
 class EnablementMapToolsService extends MockLanguageModelToolsService {
@@ -95,6 +99,7 @@ suite('RunSubagentTool', () => {
 		allowInvocationsFromSubagents: boolean;
 		capturedRequests: IChatAgentRequest[];
 		capturedProgress?: IChatProgress[];
+		requests?: IChatRequestModel[];
 		currentModeInstructions?: IChatRequestModeInstructions;
 		customAgents?: ICustomAgent[];
 		models?: Map<string, ILanguageModelChatMetadata>;
@@ -123,7 +128,7 @@ suite('RunSubagentTool', () => {
 		const mockChatService: Pick<IChatService, 'getSession'> = {
 			getSession() {
 				return {
-					getRequests: () => [{
+					getRequests: () => opts.requests ?? [{
 						id: 'req-1',
 						modeInfo: opts.currentModeInstructions ? {
 							kind: undefined,
@@ -171,6 +176,147 @@ suite('RunSubagentTool', () => {
 
 	const countTokens = async () => 0;
 	const noProgress: ToolProgress = { report() { } };
+
+	suite('conversation history', () => {
+		const sessionResource = URI.parse('test://session/history');
+
+		function createRequest(message: string, response?: IChatProgress[]): IChatRequestModel {
+			return upcastPartial<IChatRequestModel>({
+				id: message,
+				session: upcastPartial<IChatModel>({ sessionResource }),
+				message: {
+					text: message,
+					parts: [new ChatRequestTextPart(new OffsetRange(0, message.length), new Range(1, 1, 1, message.length + 1), message)],
+				},
+				variableData: { variables: [{ kind: 'file', id: 'file', name: 'file', value: URI.file('/workspace/file.ts') }] },
+				response: response && upcastPartial<IChatResponseModel>({
+					response: {
+						value: response.filter(part => part.kind === 'markdownContent' || part.kind === 'toolInvocationSerialized'),
+						getMarkdown: () => '',
+						getFinalResponse: () => '',
+						toString: () => '',
+					},
+				}),
+			});
+		}
+
+		for (const includeHistory of [undefined, false]) {
+			test(`keeps history isolated when includeHistory is ${includeHistory}`, async () => {
+				const { tool, mockChatAgentService } = createInvokableTool({
+					allowInvocationsFromSubagents: false,
+					capturedRequests: [],
+					requests: [createRequest('private parent context')],
+				});
+				const histories: IChatAgentHistoryEntry[][] = [];
+				mockChatAgentService.invokeAgent = async (_id, _request, _progress, history) => {
+					histories.push(history);
+					return {};
+				};
+				const invocation = createInvocation(sessionResource);
+				invocation.parameters = { prompt: 'task', description: 'test', includeHistory };
+				await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+				assert.deepStrictEqual(histories, [[]]);
+			});
+		}
+
+		test('shares previous turns, attachments and the current request without tool invocations', async () => {
+			const { tool, mockChatAgentService } = createInvokableTool({
+				allowInvocationsFromSubagents: false,
+				capturedRequests: [],
+				requests: [
+					createRequest('earlier requirement', [
+						{ kind: 'markdownContent', content: new MarkdownString('earlier answer') },
+						upcastPartial<IChatToolInvocationSerialized>({ kind: 'toolInvocationSerialized' }),
+					]),
+					createRequest('current requirement'),
+				],
+			});
+			const histories: IChatAgentHistoryEntry[][] = [];
+			mockChatAgentService.invokeAgent = async (_id, _request, _progress, history) => {
+				histories.push(history);
+				return {};
+			};
+			const invocation = createInvocation(sessionResource);
+			invocation.parameters = { prompt: 'task', description: 'test', includeHistory: true };
+			await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+			assert.deepStrictEqual(histories, [[
+				{
+					request: {
+						sessionResource, requestId: 'earlier requirement', agentId: '', message: 'earlier requirement',
+						command: undefined,
+						variables: { variables: [{ kind: 'file', id: 'file', name: 'file', value: URI.file('/workspace/file.ts'), range: undefined }] },
+						location: ChatAgentLocation.Chat, editedFileEvents: undefined, modeInstructions: undefined, isSystemInitiated: undefined,
+					},
+					response: [{ kind: 'markdownContent', content: new MarkdownString('earlier answer') }],
+					result: {},
+				},
+				{
+					request: {
+						sessionResource, requestId: 'current requirement', agentId: '', message: 'current requirement',
+						command: undefined,
+						variables: { variables: [{ kind: 'file', id: 'file', name: 'file', value: URI.file('/workspace/file.ts'), range: undefined }] },
+						location: ChatAgentLocation.Chat, editedFileEvents: undefined, modeInstructions: undefined, isSystemInitiated: undefined,
+					},
+					response: [],
+					result: {},
+				},
+			]]);
+		});
+
+		for (const parentSharesHistory of [false, true]) {
+			for (const childSharesHistory of [false, true]) {
+				test(`nested history respects parent opt-in ${parentSharesHistory} and child opt-in ${childSharesHistory}`, async () => {
+					const { tool, mockChatAgentService } = createInvokableTool({
+						allowInvocationsFromSubagents: true,
+						capturedRequests: [],
+						requests: [createRequest('root context')],
+					});
+					const histories: IChatAgentHistoryEntry[][] = [];
+					mockChatAgentService.invokeAgent = async (_id, request, progress, history) => {
+						histories.push(history);
+						if (request.message === 'parent task') {
+							progress([{ kind: 'markdownContent', content: new MarkdownString('parent progress') }]);
+							const nestedInvocation = createInvocation(sessionResource);
+							nestedInvocation.context = { sessionResource, requestId: request.requestId };
+							nestedInvocation.parameters = { prompt: 'child task', description: 'test', includeHistory: childSharesHistory };
+							await tool.invoke(nestedInvocation, countTokens, noProgress, CancellationToken.None);
+							progress([{ kind: 'markdownContent', content: new MarkdownString('later progress') }]);
+						}
+						return {};
+					};
+					const invocation = createInvocation(sessionResource);
+					invocation.parameters = { prompt: 'parent task', description: 'test', includeHistory: parentSharesHistory };
+					await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+					const rootHistory = parentSharesHistory ? [{ message: 'root context', response: [] }] : [];
+					assert.deepStrictEqual(histories.map(history => history.map(entry => ({
+						message: entry.request.message,
+						response: entry.response.flatMap(part => part.kind === 'markdownContent' ? [part.content.value] : []),
+					}))), [
+						rootHistory,
+						childSharesHistory ? [...rootHistory, { message: 'parent task', response: ['parent progress'] }] : [],
+					]);
+				});
+			}
+		}
+
+		test('does not fall back to root history for an unknown calling subagent', async () => {
+			const capturedRequests: IChatAgentRequest[] = [];
+			const { tool } = createInvokableTool({
+				allowInvocationsFromSubagents: true,
+				capturedRequests,
+				requests: [createRequest('private root context')],
+			});
+			const invocation = createInvocation(sessionResource);
+			invocation.context = { sessionResource, requestId: 'unknown-subagent-request' };
+			invocation.subAgentInvocationId = 'unknown-subagent';
+			invocation.parameters = { prompt: 'task', description: 'test', includeHistory: true };
+			const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+			assert.deepStrictEqual({ capturedRequests, content: result.content }, {
+				capturedRequests: [],
+				content: [{ kind: 'text', value: 'Error invoking subagent: Cannot share history because the calling subagent is no longer running.' }],
+			});
+		});
+	});
 
 	for (const tools of [undefined, ['*'], [], ['tool1']]) {
 		test(`Named subagent tool selection: ${JSON.stringify(tools) ?? 'omitted'}`, async () => {
