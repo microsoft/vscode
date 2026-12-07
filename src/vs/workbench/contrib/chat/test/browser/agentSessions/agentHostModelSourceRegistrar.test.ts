@@ -58,6 +58,18 @@ const PUBLIC_URL = 'https://models.example.test/v1/chat/completions';
 const PRIVATE_URL = 'http://10.0.0.5:8000/v1/chat/completions';
 const SOURCE_ID = getByokModelSourceId('copilotcli', { vendor: 'customendpoint', group: 'Example' });
 
+/** Records the `agentHost.byokModelRoute` events, besides the experiment triggers. */
+class TestTelemetryService extends TestExperimentTriggerTelemetryService {
+	readonly routes: object[] = [];
+
+	override publicLog2(eventName?: string, data?: object): void {
+		super.publicLog2(eventName, data);
+		if (eventName === 'agentHost.byokModelRoute' && data) {
+			this.routes.push(data);
+		}
+	}
+}
+
 class FakeRootSubscription implements IAgentSubscription<RootState> {
 	private readonly _onDidChange = new Emitter<RootState>();
 	readonly onDidChange = this._onDidChange.event;
@@ -300,7 +312,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 		};
 		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models, onDidChangeGroups.event);
 		const configurationService = new TestConfigurationService({ [AgentHostByokDirectEndpointsSettingId]: options.enabled ?? true });
-		const telemetryService = new TestExperimentTriggerTelemetryService();
+		const telemetryService = new TestTelemetryService();
 		const statusService = disposables.add(new AgentHostModelSourceStatusService());
 		const authentication = createAuthenticationServices(options.microsoft ?? { accounts: [] }, disposables.add(new Emitter()));
 
@@ -655,6 +667,57 @@ suite('AgentHostModelSourceRegistrar', () => {
 			keyNotInSecretStorage: [[], []],
 		});
 	});
+
+	test('reports how many models of each vendor go direct, and why the others keep using the bridge, once that settles after a change', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const exampleGroup = (streaming: boolean): ILanguageModelsProviderGroup => ({
+			name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [
+				{ id: 'gpt-x', url: PUBLIC_URL, toolCalling: true },
+				{ id: 'claude-x', url: 'https://models.example.test/v1/messages', thinking: true },
+				{ id: 'streamless', url: PUBLIC_URL, ...(streaming ? {} : { streaming: false }) },
+			]
+		});
+		const languageModels = (): IFakeLanguageModels => ({
+			groups: [exampleGroup(false), { name: 'Grok', vendor: 'xai', apiKey: 'sk-in-settings' }],
+			metadata: new Map([
+				['customendpoint/Example/gpt-x', metadataOf('customendpoint', 'gpt-x')],
+				['customendpoint/Example/claude-x', metadataOf('customendpoint', 'claude-x')],
+				['customendpoint/Example/streamless', metadataOf('customendpoint', 'streamless')],
+				['xai/Grok/grok-4', metadataOf('xai', 'grok-4')],
+			]),
+			resolvedVendors: new Set(['customendpoint', 'xai']),
+			keys: new Map([['customendpoint/Example', 'key-1']]),
+		});
+		const turnedOff = createRegistrar({ languageModels: languageModels(), enabled: false });
+		const { telemetryService, changeGroups, models } = createRegistrar({ languageModels: languageModels() });
+		await timeout(0);
+		const beforeSettling = telemetryService.routes.length;
+		await timeout(30_000);
+		const settled = telemetryService.routes.splice(0);
+		// A refresh with the same result reports nothing.
+		changeGroups(() => { });
+		await timeout(30_000);
+		const unchanged = telemetryService.routes.splice(0);
+		changeGroups(() => { models.groups[0] = exampleGroup(true); });
+		await timeout(30_000);
+
+		assert.deepStrictEqual({ beforeSettling, settled, unchanged, changed: telemetryService.routes, turnedOff: turnedOff.telemetryService.routes }, {
+			beforeSettling: 0,
+			// Never a model id, group name, URL or anything else the user typed.
+			settled: [
+				{ vendor: 'customendpoint', route: 'direct', modelCount: 1 },
+				{ vendor: 'customendpoint', route: 'streaming', modelCount: 1 },
+				{ vendor: 'customendpoint', route: 'thinking', modelCount: 1 },
+				{ vendor: 'xai', route: 'apiKeyNotInSecretStorage', modelCount: 1 },
+			],
+			unchanged: [],
+			changed: [
+				{ vendor: 'customendpoint', route: 'direct', modelCount: 2 },
+				{ vendor: 'customendpoint', route: 'thinking', modelCount: 1 },
+				{ vendor: 'xai', route: 'apiKeyNotInSecretStorage', modelCount: 1 },
+			],
+			turnedOff: [],
+		});
+	}));
 
 	test('registers with a remote host only the endpoints it can reach, and never over a relay', async () => {
 		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }] });

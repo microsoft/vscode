@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { disposableTimeout } from '../../../../../../base/common/async.js';
+import { disposableTimeout, RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
 import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
 import { Event } from '../../../../../../base/common/event.js';
@@ -12,7 +12,7 @@ import { Disposable, DisposableMap } from '../../../../../../base/common/lifecyc
 import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
-import { CUSTOM_ENDPOINT_BYOK_VENDOR, findCustomEndpointModelSettings, resolveCustomEndpointRuntimeEndpoint, type CustomEndpointRuntimeEndpointResolution, type ICustomEndpointModelSettings } from '../../../../../../platform/agentHost/common/byokCustomEndpoint.js';
+import { CUSTOM_ENDPOINT_BYOK_VENDOR, findCustomEndpointModelSettings, resolveCustomEndpointRuntimeEndpoint, type CustomEndpointBridgeReason, type CustomEndpointRuntimeEndpointResolution, type ICustomEndpointModelSettings } from '../../../../../../platform/agentHost/common/byokCustomEndpoint.js';
 import { ANTHROPIC_BYOK_ENDPOINT, GEMINI_BYOK_ENDPOINT, getGeminiByokModelId, getOllamaByokEndpoint, getOpenAIByokEndpoint, OPENROUTER_ANTHROPIC_BYOK_ENDPOINT, OPENROUTER_BYOK_ENDPOINT, resolveAzureRuntimeEndpoint, resolveCustomOAIRuntimeEndpoint, XAI_BYOK_ENDPOINT } from '../../../../../../platform/agentHost/common/byokVendorEndpoints.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, MAX_BYOK_ENDPOINTS_MODELS, getByokEndpointsCredentialResource, getByokEndpointsDefinitionKey, getByokModelSourceId, isByokModelSourceId, parseByokModelSourceId, readByokEndpointsDefinition, type IByokEndpoint, type IByokEndpointModel, type IByokEndpointsDefinition } from '../../../../../../platform/agentHost/common/byokModelSource.js';
 import { ModelSourceAuthRequiredReason, ModelSourceStatus, type ModelSource } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -114,7 +114,54 @@ interface IByokVendorModelSources {
 
 type IByokVendorModelResolution =
 	| { readonly endpoint: IByokEndpoint; readonly modelId?: string; readonly toolCalling?: unknown; readonly vision?: unknown; readonly bridgeReason?: undefined }
-	| { readonly endpoint?: undefined; readonly bridgeReason: string };
+	| { readonly endpoint?: undefined; readonly bridgeReason: CustomEndpointBridgeReason | 'notConfigured' };
+
+/**
+ * How the runtime calls a BYOK model: `direct`ly at its endpoint, or why the model keeps using the bridge. Only
+ * these names are reported, with the vendor, never anything the user typed.
+ */
+type ByokModelRoute =
+	| 'direct'
+	| CustomEndpointBridgeReason
+	/** The model isn't in its group's `models`, or the group discovers its models at a `url`. */
+	| 'notConfigured'
+	/** An Azure endpoint without a key, which the runtime would authenticate with the machine's Azure identity. */
+	| 'noCredential'
+	/** The definition format can't carry the model. */
+	| 'unsupported'
+	/** Another model of its group has the same id. */
+	| 'duplicate'
+	/** Its group has more models than a definition holds. */
+	| 'tooManyModels'
+	/** Its group's API key is in the settings file, or only in the extension's storage, rather than in secret storage. */
+	| 'apiKeyNotInSecretStorage'
+	/** Its group signs in with a Microsoft account, and the Copilot extension hasn't signed in to Azure with one. */
+	| 'microsoftAccountNotSignedIn';
+
+/** The number of a window's BYOK models of each vendor by {@link ByokModelRoute}. */
+class ByokModelRoutes {
+
+	private readonly _counts = new Map<string, Map<ByokModelRoute, number>>();
+
+	add(vendor: string, route: ByokModelRoute, count = 1): void {
+		if (count <= 0) {
+			return;
+		}
+		let routes = this._counts.get(vendor);
+		if (!routes) {
+			routes = new Map();
+			this._counts.set(vendor, routes);
+		}
+		routes.set(route, (routes.get(route) ?? 0) + count);
+	}
+
+	/** Each vendor and route with its number of models, in a stable order. */
+	entries(): { readonly vendor: string; readonly route: ByokModelRoute; readonly modelCount: number }[] {
+		const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+		return [...this._counts].sort(([a], [b]) => compare(a, b)).flatMap(([vendor, routes]) =>
+			[...routes].sort(([a], [b]) => compare(a, b)).map(([route, modelCount]) => ({ vendor, route, modelCount })));
+	}
+}
 
 /** Resolves a model configured in the group's `models`, by the URL rules of the vendor's provider. */
 function resolveConfiguredModel(group: ILanguageModelsProviderGroup, metadata: ILanguageModelChatMetadata, resolveEndpoint: (settings: ICustomEndpointModelSettings) => CustomEndpointRuntimeEndpointResolution): IByokVendorModelResolution {
@@ -194,12 +241,17 @@ function toByokEndpointModel(identifier: string, metadata: ILanguageModelChatMet
  * out without `microsoftAccount`. While a vendor's provider is (re)starting and
  * hasn't listed its models, or failed to list a group's models, the sources from
  * `previous` are kept if their group's credential is unchanged, so an extension
- * host restart or a network error doesn't withdraw them.
+ * host restart or a network error doesn't withdraw them. `routes`, when given,
+ * counts how the runtime calls each model.
  */
-export function getByokModelSources(languageModelsService: ILanguageModelsService, languageModelsConfigurationService: ILanguageModelsConfigurationService, logService: ILogService, previous: readonly IByokModelSource[] = [], microsoftAccount?: AuthenticationSessionAccount): IByokModelSource[] {
+export function getByokModelSources(languageModelsService: ILanguageModelsService, languageModelsConfigurationService: ILanguageModelsConfigurationService, logService: ILogService, previous: readonly IByokModelSource[] = [], microsoftAccount?: AuthenticationSessionAccount, routes?: ByokModelRoutes): IByokModelSource[] {
 	const configuredGroups = languageModelsConfigurationService.getLanguageModelsProviderGroups();
-	const keepPrevious = (vendor: string, group?: string) => previous.filter(source => source.vendor === vendor && (group === undefined || source.group === group)
-		&& configuredGroups.some(candidate => candidate.vendor === vendor && candidate.name === source.group && getAccountId(candidate, microsoftAccount) === source.accountId));
+	const keepPrevious = (vendor: string, group?: string) => {
+		const kept = previous.filter(source => source.vendor === vendor && (group === undefined || source.group === group)
+			&& configuredGroups.some(candidate => candidate.vendor === vendor && candidate.name === source.group && getAccountId(candidate, microsoftAccount) === source.accountId));
+		routes?.add(vendor, 'direct', kept.reduce((count, source) => count + source.definition.models.length, 0));
+		return kept;
+	};
 	const sources: IByokModelSource[] = [];
 	for (const vendorSources of byokVendorModelSources) {
 		const { vendor } = vendorSources;
@@ -219,12 +271,12 @@ export function getByokModelSources(languageModelsService: ILanguageModelsServic
 			}
 			const secretKey = getLanguageModelSecretStorageKey(configured.apiKey);
 			const signsIn = signsInWithMicrosoft(configured);
-			if (signsIn && !microsoftAccount) {
-				logService.trace(`[AgentHostModelSourceRegistrar] The ${vendor} group ${configured.name} keeps using the bridge: the Copilot extension hasn't signed in to Azure with a Microsoft account`);
-				continue;
-			}
-			if (!signsIn && (configured.apiKey !== undefined || vendorSources.requiresKey) && !secretKey) {
-				logService.trace(`[AgentHostModelSourceRegistrar] The ${vendor} group ${configured.name} keeps using the bridge: its API key is not in secret storage`);
+			const groupRoute: ByokModelRoute | undefined = signsIn
+				? (microsoftAccount ? undefined : 'microsoftAccountNotSignedIn')
+				: (configured.apiKey !== undefined || vendorSources.requiresKey) && !secretKey ? 'apiKeyNotInSecretStorage' : undefined;
+			if (groupRoute) {
+				logService.trace(`[AgentHostModelSourceRegistrar] The ${vendor} group ${configured.name} keeps using the bridge: ${groupRoute}`);
+				routes?.add(vendor, groupRoute, modelIdentifiers.filter(identifier => languageModelsService.lookupLanguageModel(identifier)).length);
 				continue;
 			}
 			const models: IByokEndpointModel[] = [];
@@ -235,14 +287,28 @@ export function getByokModelSources(languageModelsService: ILanguageModelsServic
 					continue;
 				}
 				const resolution = vendorSources.resolve(configured, metadata, signsIn);
-				// Without a credential, the runtime would authenticate Azure requests with the machine's Azure identity.
-				const model = resolution.endpoint && (secretKey || signsIn || resolution.endpoint.type !== 'azure') ? toByokEndpointModel(identifier, metadata, resolution) : undefined;
-				// Models past the most a definition holds keep using the bridge, in the order the provider lists them.
-				if (model && !identifiers.has(model.id) && models.length < MAX_BYOK_ENDPOINTS_MODELS) {
+				const model = resolution.endpoint && toByokEndpointModel(identifier, metadata, resolution);
+				let route: ByokModelRoute;
+				if (!resolution.endpoint) {
+					route = resolution.bridgeReason;
+				} else if (!secretKey && !signsIn && resolution.endpoint.type === 'azure') {
+					// Without a credential, the runtime would authenticate Azure requests with the machine's Azure identity.
+					route = 'noCredential';
+				} else if (!model) {
+					route = 'unsupported';
+				} else if (identifiers.has(model.id)) {
+					route = 'duplicate';
+				} else if (models.length >= MAX_BYOK_ENDPOINTS_MODELS) {
+					// Models past the most a definition holds keep using the bridge, in the order the provider lists them.
+					route = 'tooManyModels';
+				} else {
 					models.push(model);
 					identifiers.set(model.id, identifier);
-				} else {
-					logService.trace(`[AgentHostModelSourceRegistrar] ${identifier} keeps using the bridge: ${!model ? resolution.bridgeReason ?? 'unsupported' : identifiers.has(model.id) ? 'duplicate' : 'tooManyModels'}`);
+					route = 'direct';
+				}
+				routes?.add(vendor, route);
+				if (route !== 'direct') {
+					logService.trace(`[AgentHostModelSourceRegistrar] ${identifier} keeps using the bridge: ${route}`);
 				}
 			}
 			if (models.length) {
@@ -340,6 +406,26 @@ function groupKey(vendor: string, group: string): string {
 }
 
 /**
+ * How long the routes of a window's BYOK models must stay the same before they are reported, so that the changes
+ * while providers start, an account signs in, or the user edits a group are reported once.
+ */
+const BYOK_MODEL_ROUTES_REPORT_DELAY = 30_000;
+
+type ByokModelRouteEvent = {
+	vendor: string;
+	route: string;
+	modelCount: number;
+};
+
+type ByokModelRouteClassification = {
+	vendor: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The built-in BYOK vendor: customendpoint, customoai, azure, openai, anthropic, gemini, xai, openrouter or ollama.' };
+	route: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'direct when the agent host\'s runtime calls the models at their endpoints, else why they keep using the window\'s BYOK bridge: a model setting the runtime can\'t reproduce (apiType, streaming, modelOptions, requestHeaders, url, apiPath, query, thinking, reasoningEffortFormat), notConfigured, noCredential, unsupported, duplicate, tooManyModels, apiKeyNotInSecretStorage or microsoftAccountNotSignedIn.' };
+	modelCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of the vendor\'s models with this route.' };
+	owner: 'lramos15';
+	comment: 'Reports, for each BYOK vendor, how many of a window\'s models agent hosts call directly and why the others keep using the bridge, once that has settled after a change, while direct endpoints are on and a host would serve them.';
+};
+
+/**
  * Registers the window's BYOK provider groups with every connected agent host
  * whose agent reads {@link BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT}, and delivers
  * each group's API key when the host asks for it. A group that signs in with
@@ -379,6 +465,12 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 	 */
 	private _candidateSources: readonly IByokModelSource[] = [];
 	private _experimentTriggerLogged = false;
+	/** How the runtime calls this window's BYOK models, while the window registers them. */
+	private _routes: ByokModelRoutes | undefined;
+	/** The routes waiting to be reported, as the JSON of their {@link ByokModelRoutes.entries}. */
+	private _pendingRoutesKey: string | undefined;
+	private _reportedRoutesKey: string | undefined;
+	private readonly _routesReport = this._register(new RunOnceScheduler(() => this._reportRoutes(), BYOK_MODEL_ROUTES_REPORT_DELAY));
 
 	constructor(
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
@@ -425,7 +517,9 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 	private _update(): void {
 		const enabled = areByokModelSourcesEnabled(this._configurationService, this._chatEntitlementService);
 		const previous = this._sources;
-		this._sources = enabled ? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, this._logService, previous, this._microsoftAccount) : [];
+		const routes = enabled && this._configurationReady ? new ByokModelRoutes() : undefined;
+		this._sources = enabled ? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, this._logService, previous, this._microsoftAccount, routes) : [];
+		this._routes = routes;
 		this._candidateSources = !this._experimentTriggerLogged && this._configurationReady && couldEnableByokModelSources(this._configurationService, this._chatEntitlementService)
 			? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, new NullLogService(), [], ANY_MICROSOFT_ACCOUNT)
 			: [];
@@ -581,6 +675,34 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			}
 		}
 		this._statusService.setServedModels(locallyServed, servingAuthorities, servableAuthorities);
+		this._scheduleRoutesReport(servableAuthorities.size > 0);
+	}
+
+	/**
+	 * Reports how the runtime calls this window's BYOK models once they have stayed the same for a while, if that
+	 * differs from what was last reported: only while a host would serve them, since there is no bridge without one.
+	 */
+	private _scheduleRoutesReport(served: boolean): void {
+		const key = served && this._routes ? JSON.stringify(this._routes.entries()) : undefined;
+		if (key === undefined || key === this._reportedRoutesKey) {
+			this._pendingRoutesKey = undefined;
+			this._routesReport.cancel();
+		} else if (key !== this._pendingRoutesKey || !this._routesReport.isScheduled()) {
+			this._pendingRoutesKey = key;
+			this._routesReport.schedule();
+		}
+	}
+
+	private _reportRoutes(): void {
+		const routes = this._routes;
+		if (!routes || this._pendingRoutesKey === undefined) {
+			return;
+		}
+		this._reportedRoutesKey = this._pendingRoutesKey;
+		this._pendingRoutesKey = undefined;
+		for (const entry of routes.entries()) {
+			this._telemetryService.publicLog2<ByokModelRouteEvent, ByokModelRouteClassification>('agentHost.byokModelRoute', entry);
+		}
 	}
 
 	/** The group's current API key, or its Microsoft account's token, if the window may still deliver it. */
