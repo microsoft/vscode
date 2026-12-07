@@ -360,7 +360,7 @@ flakySuite('FoundryLocalRuntime', () => {
 		};
 	}
 
-	test('ensureFoundryLocalRuntime: replaces a legacy cache after verifying the archive', async function () {
+	test('ensureFoundryLocalRuntime: ignores the folder earlier versions publish to', async function () {
 		const hostKey = foundryLocalPlatformKey();
 		if (!hostKey) {
 			this.skip();
@@ -369,10 +369,11 @@ flakySuite('FoundryLocalRuntime', () => {
 		const server = await startServer({ [`${hostKey}.tgz`]: tgz });
 		try {
 			const download = await makeDownload(server.url, tgz, hostKey);
-			const overrideDir = join(testDir, download.version);
-			writePayload(overrideDir, hostKey);
-			writeMarker(overrideDir, hostKey, `${download.version}\n`);
-			fs.writeFileSync(join(overrideDir, 'prebuilds', hostKey, 'foundry_local_node.node'), 'unverified');
+			// An unverified copy carrying a valid receipt, as a publication racing an earlier version could leave it.
+			const earlierDir = join(testDir, download.version);
+			writePayload(earlierDir, hostKey);
+			writeMarker(earlierDir, hostKey, `v1:${download.version}:${download.integrityByTarget[hostKey]}\n`);
+			fs.writeFileSync(join(earlierDir, 'prebuilds', hostKey, 'foundry_local_node.node'), 'unverified');
 
 			const restored = await ensureFoundryLocalRuntime(testDir, download, CancellationToken.None);
 			const reused = await ensureFoundryLocalRuntime(testDir, download, CancellationToken.None);
@@ -382,7 +383,7 @@ flakySuite('FoundryLocalRuntime', () => {
 				requested: server.requested,
 				contents: fs.readFileSync(join(restored, 'foundry_local_node.node'), 'utf8'),
 			}, {
-				restored: join(overrideDir, 'prebuilds', hostKey),
+				restored: join(testDir, 'verified', download.version, 'prebuilds', hostKey),
 				reused: restored,
 				requested: [`${hostKey}.tgz`],
 				contents: 'native',

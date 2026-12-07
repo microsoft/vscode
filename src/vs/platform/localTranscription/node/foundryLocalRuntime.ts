@@ -87,7 +87,7 @@ const inFlight = new Map<string, Promise<string>>();
 const DOWNLOAD_INACTIVITY_TIMEOUT_MS = 60_000;
 
 /**
- * Ensure the Foundry Local native files are present in `<cacheRoot>`,
+ * Ensure the Foundry Local native files are present in `<cacheRoot>/verified/<version>`,
  * downloading the per-target CDN tarball if necessary. Returns the concrete
  * cached `prebuilds/<target>` directory to use as the SDK's `libraryPath`
  * before constructing a manager.
@@ -101,7 +101,9 @@ export async function ensureFoundryLocalRuntime(cacheRoot: string, download: IFo
 		throw new Error(`Foundry Local native runtime is not available on ${process.platform}-${process.arch}.`);
 	}
 
-	const overrideDir = join(cacheRoot, download.version);
+	// Earlier versions publish unverified runtimes into `<cacheRoot>/<version>` under their own lock,
+	// so verified runtimes live apart from them.
+	const overrideDir = join(cacheRoot, 'verified', download.version);
 	const libraryPath = foundryPrebuildDir(overrideDir, platformKey);
 	archiveSha256ForTarget(download, platformKey);
 
@@ -117,9 +119,9 @@ export async function ensureFoundryLocalRuntime(cacheRoot: string, download: IFo
 }
 
 async function doEnsure(overrideDir: string, platformKey: string, download: IFoundryLocalRuntimeDownload, token: CancellationToken, onProgress?: FoundryLocalRuntimeProgress): Promise<string> {
-	// The completion marker is per-platform: the shared `<cacheRoot>/<version>`
-	// dir can hold payloads for multiple architectures (e.g. a win32-arm64
-	// machine running x64 VS Code under emulation, then arm64 VS Code).
+	// The completion marker is per-platform: the shared version dir can hold
+	// payloads for multiple architectures (e.g. a win32-arm64 machine running
+	// x64 VS Code under emulation, then arm64 VS Code).
 	if (await isRuntimeProvisioned(overrideDir, platformKey, download)) {
 		return foundryPrebuildDir(overrideDir, platformKey);
 	}
