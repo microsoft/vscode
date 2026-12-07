@@ -7,127 +7,106 @@ import * as fs from 'fs';
 import { timeout } from '../common/async.js';
 import { CancellationToken } from '../common/cancellation.js';
 import { CancellationError } from '../common/errors.js';
-import { dirname } from '../common/path.js';
+import { basename, join } from '../common/path.js';
 import { generateUuid } from '../common/uuid.js';
 
 const LOCK_RETRY_MS = 100;
-const INVALID_LOCK_STALE_MS = 30_000;
-const LOCK_GUARD_WAIT_MS = 30_000;
+const SLOT_NAME = /^[1-9]\d{0,14}$/;
+const OWNER_NAME = /^(?<slot>[1-9]\d{0,14})\.(?<pid>[1-9]\d{0,9})\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-/** Serialize publication to a shared cache path across processes. */
+/**
+ * Serialize publication to a shared cache path across processes.
+ *
+ * `lockPath` is a directory of numbered slot directories, and the latest slot is held while a live process owns it.
+ * To take the lock, a process waits until the latest slot has no live owner, registers as an owner of the next slot
+ * with a `<slot>.<pid>.<uuid>` directory, and then claims that slot by creating its directory, which only one process
+ * can do. Releasing removes the owner directory. A holder that crashed leaves its owner directory behind, but its
+ * process has exited, so the next slot is claimed without deleting anything. Slots are never removed, because a
+ * process acting on an older listing could otherwise claim a removed slot again while a later one is held, so each
+ * publication leaves an empty directory behind. Fails if `lockPath` exists and is not a directory.
+ */
 export async function withFilePublishLock<T>(lockPath: string, token: CancellationToken, publish: () => Promise<T>): Promise<T> {
-	await fs.promises.mkdir(dirname(lockPath), { recursive: true });
-	const owner = `${process.pid}:${generateUuid()}\n`;
-	const handle = await acquireLock(lockPath, owner, token);
+	await fs.promises.mkdir(lockPath, { recursive: true });
+	const { slot, owner } = await claimSlot(lockPath, token);
 	try {
 		return await publish();
 	} finally {
-		await handle.close();
-		await withLockGuard(lockPath, CancellationToken.None, async () => {
-			if (await fs.promises.readFile(lockPath, 'utf8') !== owner) {
-				throw new Error(`Publication lock ownership changed: ${lockPath}`);
-			}
-			await fs.promises.unlink(lockPath);
-		});
+		await releaseSlot(lockPath, slot, owner);
 	}
 }
 
-async function acquireLock(lockPath: string, owner: string, token: CancellationToken): Promise<fs.promises.FileHandle> {
+/** Wait until no live process owns the latest slot, then claim the next one. */
+async function claimSlot(lockPath: string, token: CancellationToken): Promise<{ readonly slot: number; readonly owner: string }> {
+	const ownerId = `${process.pid}.${generateUuid()}`;
 	while (true) {
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
-		const acquired = await withLockGuard(lockPath, token, async () => {
-			let handle: fs.promises.FileHandle | undefined;
+		const latest = latestSlot(await fs.promises.readdir(lockPath));
+		// List owners only after observing the slot: its holder registered before claiming it, so a live holder is listed.
+		if (latest === 0 || !hasLiveOwner(await fs.promises.readdir(lockPath), latest)) {
+			const slot = latest + 1;
+			const owner = join(lockPath, `${slot}.${ownerId}`);
+			await fs.promises.mkdir(owner);
 			try {
-				handle = await fs.promises.open(lockPath, 'wx');
+				await fs.promises.mkdir(join(lockPath, String(slot)));
+				return { slot, owner };
 			} catch (err) {
+				await removeOwner(owner);
 				if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
 					throw err;
 				}
 			}
-			if (handle) {
-				try {
-					await handle.writeFile(owner);
-				} catch (err) {
-					await handle.close();
-					await removeFileIfExists(lockPath);
-					throw err;
-				}
-				return handle;
-			}
-			if (await isStaleLock(lockPath)) {
-				await removeFileIfExists(lockPath);
-			}
-			return undefined;
-		});
-		if (acquired) {
-			return acquired;
 		}
 		await timeout(LOCK_RETRY_MS);
 	}
 }
 
-/** Serialize lock creation, stale reclamation, and release without reclaiming the guard itself. */
-async function withLockGuard<T>(lockPath: string, token: CancellationToken, action: () => Promise<T>): Promise<T> {
-	const guardPath = `${lockPath}.guard`;
-	const started = Date.now();
-	while (true) {
-		if (token.isCancellationRequested) {
-			throw new CancellationError();
-		}
-		try {
-			await fs.promises.mkdir(guardPath);
-			break;
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
-				throw err;
-			}
-			if (Date.now() - started >= LOCK_GUARD_WAIT_MS) {
-				throw new Error(`Could not acquire publication lock guard ${guardPath}; refusing to remove a potentially live lock.`);
-			}
-			await timeout(LOCK_RETRY_MS);
-		}
-	}
+/** Release a slot, failing if this process no longer owned the latest slot. */
+async function releaseSlot(lockPath: string, slot: number, owner: string): Promise<void> {
+	let entries: string[];
 	try {
-		return await action();
+		entries = await fs.promises.readdir(lockPath);
 	} finally {
-		await fs.promises.rmdir(guardPath);
+		await removeOwner(owner);
+	}
+	if (!entries.includes(basename(owner)) || latestSlot(entries) !== slot) {
+		throw new Error(`Publication lock ownership changed: ${lockPath}`);
 	}
 }
 
-async function removeFileIfExists(lockPath: string): Promise<void> {
-	try {
-		await fs.promises.unlink(lockPath);
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-			throw err;
+function latestSlot(entries: readonly string[]): number {
+	let latest = 0;
+	for (const entry of entries) {
+		if (SLOT_NAME.test(entry)) {
+			latest = Math.max(latest, Number(entry));
 		}
 	}
+	return latest;
 }
 
-async function isStaleLock(lockPath: string): Promise<boolean> {
+function hasLiveOwner(entries: readonly string[], slot: number): boolean {
+	return entries.some(entry => {
+		const owner = OWNER_NAME.exec(entry)?.groups;
+		return owner !== undefined && Number(owner.slot) === slot && isProcessAlive(Number(owner.pid));
+	});
+}
+
+async function removeOwner(owner: string): Promise<void> {
+	// Retry transient Windows sharing violations: a leftover owner keeps its slot held until this process exits.
+	await fs.promises.rm(owner, { recursive: true, force: true, maxRetries: 3 });
+}
+
+function isProcessAlive(pid: number): boolean {
 	try {
-		const pid = Number.parseInt(await fs.promises.readFile(lockPath, 'utf8'), 10);
-		if (Number.isSafeInteger(pid) && pid > 0) {
-			try {
-				process.kill(pid, 0);
-				return false;
-			} catch (err) {
-				if ((err as NodeJS.ErrnoException).code === 'ESRCH') {
-					return true;
-				}
-				if ((err as NodeJS.ErrnoException).code === 'EPERM') {
-					return false;
-				}
-				throw err;
-			}
-		}
-		const stat = await fs.promises.stat(lockPath);
-		return Date.now() - stat.mtimeMs >= INVALID_LOCK_STALE_MS;
+		process.kill(pid, 0);
+		return true;
 	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+		if ((err as NodeJS.ErrnoException).code === 'ESRCH') {
 			return false;
+		}
+		if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+			return true;
 		}
 		throw err;
 	}

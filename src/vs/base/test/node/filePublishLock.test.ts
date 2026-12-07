@@ -4,11 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import { timeout } from '../../common/async.js';
-import { CancellationToken } from '../../common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../common/cancellation.js';
+import { CancellationError } from '../../common/errors.js';
 import { join } from '../../common/path.js';
+import { generateUuid } from '../../common/uuid.js';
 import { withFilePublishLock } from '../../node/filePublishLock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../common/utils.js';
 
@@ -25,11 +28,14 @@ suite('File publish lock', () => {
 		await fs.promises.rm(directory, { recursive: true, force: true });
 	});
 
-	test('simultaneous stale-lock recoverers serialize publication', async () => {
+	test('simultaneous recoverers of a crashed holder serialize publication', async () => {
 		const lockPath = join(directory, 'publish.lock');
-		await fs.promises.writeFile(lockPath, 'invalid\n');
-		const old = new Date(Date.now() - 60_000);
-		await fs.promises.utimes(lockPath, old, old);
+		const deadPid = spawnSync(process.execPath, ['-e', '0'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }).pid;
+		const crashedOwner = `2.${deadPid}.${generateUuid()}`;
+		// Slot 1 was released and the holder of slot 2 crashed.
+		for (const entry of ['1', '2', crashedOwner]) {
+			await fs.promises.mkdir(join(lockPath, entry), { recursive: true });
+		}
 
 		let active = 0;
 		let peak = 0;
@@ -41,22 +47,55 @@ suite('File publish lock', () => {
 			completed++;
 		})));
 
-		assert.deepStrictEqual({ peak, completed, remaining: await fs.promises.readdir(directory) }, {
+		assert.deepStrictEqual({ peak, completed, entries: (await fs.promises.readdir(lockPath)).sort() }, {
 			peak: 1,
 			completed: 8,
-			remaining: [],
+			entries: ['1', '2', crashedOwner, '3', '4', '5', '6', '7', '8', '9', '10'].sort(),
 		});
 	});
 
-	test('does not release a lock whose ownership changed', async () => {
+	test('waits for a live holder in another process', async () => {
+		const holder = spawn(process.execPath, ['-e', 'setInterval(() => { }, 1000)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
+		const cts = new CancellationTokenSource();
+		try {
+			const lockPath = join(directory, 'publish.lock');
+			const liveOwner = `1.${holder.pid}.${generateUuid()}`;
+			for (const entry of ['1', liveOwner]) {
+				await fs.promises.mkdir(join(lockPath, entry), { recursive: true });
+			}
+
+			let published = false;
+			const publication = withFilePublishLock(lockPath, cts.token, async () => { published = true; });
+			await timeout(300);
+			cts.cancel();
+			await assert.rejects(publication, CancellationError);
+
+			assert.deepStrictEqual({ published, entries: (await fs.promises.readdir(lockPath)).sort() }, {
+				published: false,
+				entries: ['1', liveOwner].sort(),
+			});
+		} finally {
+			cts.dispose();
+			holder.kill();
+		}
+	});
+
+	test('reports and keeps a later slot claimed while the lock was held', async () => {
 		const lockPath = join(directory, 'publish.lock');
-		const replacement = `${process.pid}:replacement\n`;
 		await assert.rejects(
 			withFilePublishLock(lockPath, CancellationToken.None, async () => {
-				await fs.promises.writeFile(lockPath, replacement);
+				await fs.promises.mkdir(join(lockPath, '2'));
 			}),
 			/Publication lock ownership changed/,
 		);
-		assert.strictEqual(await fs.promises.readFile(lockPath, 'utf8'), replacement);
+		assert.deepStrictEqual((await fs.promises.readdir(lockPath)).sort(), ['1', '2']);
+	});
+
+	test('fails closed when a file occupies the lock path', async () => {
+		const lockPath = join(directory, 'publish.lock');
+		await fs.promises.writeFile(lockPath, 'held\n');
+		let published = false;
+		await assert.rejects(withFilePublishLock(lockPath, CancellationToken.None, async () => { published = true; }), /EEXIST/);
+		assert.deepStrictEqual({ published, content: await fs.promises.readFile(lockPath, 'utf8') }, { published: false, content: 'held\n' });
 	});
 });
