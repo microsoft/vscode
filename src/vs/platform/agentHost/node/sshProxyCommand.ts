@@ -17,26 +17,27 @@ import { shellEscape } from './sshRemoteAgentHostHelpers.js';
 /**
  * Quotes an unquoted program path with spaces on Windows, because cmd.exe would otherwise split it at the first space.
  * This finds the program like Windows OpenSSH, which starts the ProxyCommand without a shell: first up to the space
- * after `.exe`, then the whole command, then each prefix ending before a space, shortest first, as CreateProcessW
- * resolves an unquoted command line. Only an existing file is quoted. A command that starts with a program name
- * instead of a path is left to the shell.
+ * or tab after `.exe`, then the whole command, then each prefix ending before a space or tab, shortest first, as
+ * CreateProcessW resolves an unquoted command line, appending `.exe` when the path has no extension. Only an existing
+ * file is quoted, as that exact file. A command that starts with a program name instead of a path is left to the shell.
  */
 export async function quoteSSHProxyCommandProgram(command: string, windows = process.platform === 'win32', isFile: (path: string) => Promise<boolean> = SymlinkSupport.existsFile): Promise<string> {
-	if (!windows || !/^[^ "]*[\\/]/.test(command)) {
+	if (!windows || !/^[^ \t"]*[\\/]/.test(command)) {
 		return command;
 	}
 	const candidates = [command];
-	for (let index = command.indexOf(' '); index !== -1; index = command.indexOf(' ', index + 1)) {
-		candidates.push(command.slice(0, index));
+	for (const separator of command.matchAll(/[ \t]/g)) {
+		candidates.push(command.slice(0, separator.index));
 	}
-	const exeProgram = /^[^"]*?\.exe[^ "]*(?= )/.exec(command)?.[0];
+	const exeProgram = /^[^"]*?\.exe[^ \t"]*(?=[ \t])/.exec(command)?.[0];
 	if (exeProgram) {
 		candidates.unshift(exeProgram);
 	}
 	for (const program of candidates) {
+		const file = /\.[^.\\/]*$/.test(program) ? program : `${program}.exe`;
 		// Percent tokens are expanded later, so their files cannot be checked yet.
-		if (!program.includes('%') && await isFile(/\.[^.\\/]*$/.test(program) ? program : `${program}.exe`)) {
-			return program.includes(' ') ? `"${program}"${command.slice(program.length)}` : command;
+		if (!program.includes('%') && await isFile(file)) {
+			return file.includes(' ') ? `"${file}"${command.slice(program.length)}` : command;
 		}
 	}
 	return command;

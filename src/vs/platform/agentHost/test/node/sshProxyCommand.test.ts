@@ -48,6 +48,7 @@ suite('SSH ProxyCommand', () => {
 			'C:\\Program Files (x86)\\Tool\\proxy.exe %h %p',
 			'C:\\Program Files\\Tool\\proxy %h',
 			'C:\\Program Files\\Tool\\proxy.cmd --port %p %h',
+			'C:\\Program Files\\Tool\\proxy.cmd\t%h\t%p',
 			'C:\\Tools\\proxy.cmd --helper C:\\Program Files\\Tool\\proxy.exe %h',
 			'C:\\Missing Tool\\proxy.exe %h',
 			'"C:\\Program Files\\Tool\\proxy.exe" %h',
@@ -58,8 +59,9 @@ suite('SSH ProxyCommand', () => {
 			await quoteSSHProxyCommandProgram('/opt/proxy tools/proxy %h', false, async () => true),
 		], [
 			'"C:\\Program Files (x86)\\Tool\\proxy.exe" %h %p',
-			'"C:\\Program Files\\Tool\\proxy" %h',
+			'"C:\\Program Files\\Tool\\proxy.exe" %h',
 			'"C:\\Program Files\\Tool\\proxy.cmd" --port %p %h',
+			'"C:\\Program Files\\Tool\\proxy.cmd"\t%h\t%p',
 			'C:\\Tools\\proxy.cmd --helper C:\\Program Files\\Tool\\proxy.exe %h',
 			'C:\\Missing Tool\\proxy.exe %h',
 			'"C:\\Program Files\\Tool\\proxy.exe" %h',
