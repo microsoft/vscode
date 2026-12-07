@@ -12,7 +12,7 @@ import { match } from '../../../../base/common/glob.js';
 import { parse, type ParseError } from '../../../../base/common/json.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { observableValue, type IObservable } from '../../../../base/common/observable.js';
+import { constObservable, observableValue, type IObservable } from '../../../../base/common/observable.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { isObject, isStringArray } from '../../../../base/common/types.js';
@@ -68,10 +68,11 @@ export class CopilotSessionSync {
 		private readonly _git: IAgentHostGitService,
 		private readonly _log: ILogService,
 		private readonly _fileService: IFileService,
+		private readonly _requireWorkspace: boolean,
 	) { }
 
 	async reserve(resource: URI, workspace?: IAgentSessionSyncWorkspace | null): Promise<boolean> {
-		if (workspace === null || !this._hasSharedIdentity(resource)) {
+		if (workspace === null || (this._requireWorkspace && !workspace) || !this._hasSharedIdentity(resource)) {
 			return false;
 		}
 		const settings = workspace && await this._readWorkspaceSettings(workspace);
@@ -379,8 +380,11 @@ export class CopilotSessionSync {
 		} finally {
 			database?.dispose();
 		}
-		if (stored === undefined || token.isCancellationRequested) {
+		if (token.isCancellationRequested) {
 			return undefined;
+		}
+		if (stored === undefined) {
+			return this._requireWorkspace ? constObservable({ unavailable: true }) : undefined;
 		}
 		const workspace = this._parseWorkspace(stored);
 		if (!workspace) {

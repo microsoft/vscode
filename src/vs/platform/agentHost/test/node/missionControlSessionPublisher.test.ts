@@ -100,7 +100,7 @@ suite('MissionControlSessionPublisher', () => {
 		};
 	}
 
-	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'fork from reserved session', 'workspace opt-in', 'workspace opt-out', 'workspace exclusion before registration', 'workspace exclusion after registration', 'workspace opt-in denied by policy', 'workspace unreadable', 'workspace policy disabled after registration', 'workspace opt-out on resume'] as const) {
+	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'fork from reserved session', 'workspace opt-in', 'workspace opt-out', 'workspace exclusion before registration', 'workspace exclusion after registration', 'workspace opt-in denied by policy', 'workspace unreadable', 'workspace policy disabled after registration', 'workspace opt-out on resume', 'desktop resume without workspace metadata'] as const) {
 		test(`coordinates the SDK export and the existing environment mirror: ${scenario}`, async () => {
 			const sdkId = 'c0fb9a4a-3f2a-4a43-995f-7492133be4e1';
 			const resource = URI.parse(`ahp-session:/${sdkId}`);
@@ -162,6 +162,7 @@ suite('MissionControlSessionPublisher', () => {
 						override readFile(...args: Parameters<IFileService['readFile']>) { return files.readFile(...args); }
 						override createWatcher() { return { onDidChange: fileChanges.event, dispose() { } }; }
 					}(),
+					scenario === 'desktop resume without workspace metadata',
 				);
 				if (scenario === 'workspace opt-out' || scenario === 'workspace unreadable') {
 					const otherSession = URI.parse('ahp-session:/e0946483-b638-4255-b53b-5032962d16fb');
@@ -220,7 +221,12 @@ suite('MissionControlSessionPublisher', () => {
 						};
 					}();
 				}();
-				assert.ok(await sync.reserve(resource, workspace));
+				if (scenario === 'desktop resume without workspace metadata') {
+					metadata.set(`copilot.historySync.${sdkId}`, 'verified');
+					claim = sdkId;
+				} else {
+					assert.ok(await sync.reserve(resource, workspace));
+				}
 				if (scenario === 'fork from reserved session') {
 					const fork = 'ahp-session:/e0946483-b638-4255-b53b-5032962d16fb';
 					// The fixture reads the same metadata for the fork as a copied database would.
@@ -302,8 +308,9 @@ suite('MissionControlSessionPublisher', () => {
 					await clock.tickAsync(0);
 				}
 				clock.runAll();
+				await clock.tickAsync(0);
 				assert.deepStrictEqual({ requests, disabled: disable.callCount, mirrored: f.frames().map(frame => frame.session_id) }, {
-					requests: ['excluded repository', 'workspace exclusion before registration'].includes(scenario) ? [] : Array.from({ length: scenario === 'restart after lost enable response' ? 2 : 1 }, () => ({ mode: 'export' })),
+					requests: ['excluded repository', 'workspace exclusion before registration', 'desktop resume without workspace metadata'].includes(scenario) ? [] : Array.from({ length: scenario === 'restart after lost enable response' ? 2 : 1 }, () => ({ mode: 'export' })),
 					disabled: ['claim mismatch', 'sync disabled after registration', 'sync disabled during confirmation', 'workspace exclusion after registration', 'workspace policy disabled after registration'].includes(scenario) ? 1 : 0,
 					mirrored: scenario === 'claim mismatch' ? [] : [key],
 				});

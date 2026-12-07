@@ -36,6 +36,7 @@ import { AhpJsonlLogger } from '../common/ahpJsonlLogger.js';
 import { AGENT_HOST_CLIENT_COMMANDS_CHANNEL, AgentHostClientCommandsChannel } from '../common/agentHostClientCommandsChannel.js';
 import { AGENT_HOST_CLIENT_BYOK_LM_CHANNEL, AgentHostClientByokLmChannel, NullAgentHostClientByokLmChannel } from '../common/agentHostClientByokLmChannel.js';
 import { AgentHostClientType, getAgentHostClientType } from '../common/agentHostClientInfo.js';
+import { newAgentHostSessionUri } from '../common/agentHostSessionIdentity.js';
 import { AGENT_HOST_CLIENT_PROXY_CHANNEL, AgentHostClientProxyChannel } from '../common/agentHostClientProxyChannel.js';
 import { LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../common/agentHostResourceService.js';
 import { identityAgentHostResourceUriMapper } from '../common/agentHostUri.js';
@@ -56,7 +57,6 @@ import {
 	AgentHostOTelPolicyIpcChannel,
 	AgentHostRestartIpcChannel,
 	AgentHostWillRestartIpcChannel,
-	AgentSession,
 	type AgentCanvasDefinitionSnapshot,
 	type IAgentCanvasCloseRequest,
 	type IAgentCanvasOpenRequest,
@@ -578,9 +578,11 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 			if (!config.provider) {
 				throw new Error('Cannot create local agent host session without a provider.');
 			}
-			const session = config.session ?? AgentSession.uri(config.provider, generateUuid());
+			const client = this._requireClient();
+			const root = client.rootState.value;
+			const session = config.session ?? newAgentHostSessionUri(config.provider, generateUuid(), client.initializeResult.get(), root instanceof Error ? undefined : root);
 			const promise = this._getManagementService().createSessionWithExtensions({ ...config, session });
-			this._requireClient().trackSessionCreate(session, promise);
+			client.trackSessionCreate(session, promise);
 			return promise;
 		}
 		return this._requireClient().createSession(config);

@@ -42,6 +42,7 @@ import { LocalAgentHostManagementConnection, LocalAgentHostServiceClient, regist
 import { getConnectionDiagnosticError } from '../../common/connectionDiagnostics.js';
 import { getConnectionTelemetryError } from '../../common/connectionTelemetry.js';
 import { AgentHostPluginManagementCapability, AgentHostCatalogManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AgentHostNativeImplementationMetaKey, AgentHostSessionUrisCapabilityMetaKey } from '../../common/meta/agentHostSessionUrisMeta.js';
 import type { IAgentHostCatalogManagementService } from '../../common/agentHostCatalogManagement.js';
 import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostCustomizationManagementService } from '../../common/agentHostCustomizationManagement.js';
@@ -173,11 +174,19 @@ suite('LocalAgentHostServiceClient events', () => {
 		assert.deepStrictEqual([beforeStart, service.clientConnectionKind], [AgentHostClientConnectionKind.Local, AgentHostClientConnectionKind.Local]);
 	});
 
-	test('sends the editor workspace file, not the SDK checkout, as the session sync source', async () => {
+	test('sends the owning workspace and negotiates the session URI for local management creation', async () => {
 		const folder = URI.file('/workspace/source');
 		const configPath = URI.file('/workspace/team.code-workspace');
 		const workspace = new Workspace('test', [new WorkspaceFolder({ uri: folder, name: 'source', index: 0 })], false, configPath, () => false);
-		const { service } = createService(undefined, undefined, undefined, undefined, workspace);
+		const tracked: URI[] = [];
+		const { service } = createService(undefined, undefined, undefined, {
+			rootState: { value: undefined, verifiedValue: undefined, onDidChange: Event.None, onWillApplyAction: Event.None, onDidApplyAction: Event.None },
+			initializeResult: constObservable({
+				protocolVersion: '1.0.0', serverSeq: 0, snapshots: [],
+				_meta: { [AgentHostNativeImplementationMetaKey]: true, [AgentHostSessionUrisCapabilityMetaKey]: true },
+			}),
+			trackSessionCreate: session => { tracked.push(session); },
+		}, workspace);
 		const requests: IAgentCreateSessionConfig[] = [];
 		const managementService = new class extends mock<IAgentHostManagementService>() {
 			override async createSessionWithExtensions(config: IAgentCreateSessionConfig): Promise<URI> {
@@ -188,9 +197,17 @@ suite('LocalAgentHostServiceClient events', () => {
 		sinon.stub(Object.getPrototypeOf(service), '_getManagementService').returns(managementService);
 		service.startAgentHost();
 
-		await service.createSession({ provider: 'copilotcli', session: URI.parse('ahp-session:/test'), workingDirectories: [URI.file('/workspace/source/subdirectory')] });
+		const created = await service.createSession({ provider: 'copilotcli', workingDirectories: [URI.file('/workspace/source/subdirectory')] });
 
-		assert.deepStrictEqual(requests.map(request => request.sessionSyncWorkspace), [{ kind: 'workspace', uri: configPath }]);
+		assert.deepStrictEqual({
+			scheme: created.scheme,
+			requests: requests.map(request => ({ session: request.session, workspace: request.sessionSyncWorkspace })),
+			tracked,
+		}, {
+			scheme: 'ahp-session',
+			requests: [{ session: created, workspace: { kind: 'workspace', uri: configPath } }],
+			tracked: [created],
+		});
 	});
 
 	test('waits for cold startup and routes all nine plugin operations through AHP', async () => {
