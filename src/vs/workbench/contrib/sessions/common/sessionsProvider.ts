@@ -108,6 +108,11 @@ export interface ISessionChangesetOperationInvokedEvent {
 	readonly operationId: string;
 	/** The operation-specific request metadata the operation was invoked with. */
 	readonly metadata?: Record<string, unknown>;
+	/**
+	 * Whether the operation ran on one repository's own changeset (see `ISession.getRepositoryChangeset`) rather than the
+	 * session's, which spans all its repositories.
+	 */
+	readonly isRepositoryChangeset?: boolean;
 }
 
 /**
@@ -559,6 +564,8 @@ export interface ISessionsProvider {
 	 * own latency budget; it carries no provider-specific policy.
 	 */
 	resolveSessionResource?(resource: URI, reason?: SessionResourceResolveReason): Promise<URI | undefined>;
+	/** Optionally selects the conversation for an explicit open from Automations History. */
+	resolveAutomationHistoryResource?(resource: URI): Promise<URI | undefined>;
 	/**
 	 * Optional. Prepares a known session for opening or restoration; it may already be visible.
 	 * Startup restoration invokes this only for the active session.

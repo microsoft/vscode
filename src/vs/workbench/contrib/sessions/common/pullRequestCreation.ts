@@ -66,6 +66,16 @@ export interface ISessionPullRequestDetails {
 	readonly context?: ISessionPullRequestContext;
 }
 
+/**
+ * Thrown by {@link ISessionPullRequestCreation} when the user must sign in before the pull request can be prepared or
+ * created, for example to grant repository access. The form offers {@link signIn} with the error's message.
+ */
+export class SessionPullRequestSignInRequiredError extends Error {
+	constructor(message: string, readonly signIn: () => Promise<void>) {
+		super(message);
+	}
+}
+
 export interface ISessionPullRequestCreation {
 	readonly operationId: string;
 	/**

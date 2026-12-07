@@ -44,6 +44,7 @@ export namespace ChatContextKeys {
 	export const isPendingRequest = new RawContextKey<boolean>('chatRequestIsPending', false, { type: 'boolean', description: localize('chatRequestIsPending', "True when the chat request item is pending in the queue.") });
 	export const itemId = new RawContextKey<string>('chatItemId', '', { type: 'string', description: localize('chatItemId', "The id of the chat item.") });
 	export const lastItemId = new RawContextKey<string[]>('chatLastItemId', [], { type: 'string', description: localize('chatLastItemId', "The id of the last chat item.") });
+	export const lastCompleteResponseId = new RawContextKey<string[]>('chatLastCompleteResponseId', [], { type: 'string', description: localize('chatLastCompleteResponseId', "The id of the last complete chat response that shows its toolbar. Scheduled and pending messages may follow it.") });
 
 	export const editApplied = new RawContextKey<boolean>('chatEditApplied', false, { type: 'boolean', description: localize('chatEditApplied', "True when the chat text edits have been applied.") });
 
@@ -180,6 +181,10 @@ export namespace ChatContextKeys {
 	export const agentSessionsViewerOrientation = new RawContextKey<number>('agentSessionsViewerOrientation', undefined, { type: 'number', description: localize('agentSessionsViewerOrientation', "Orientation of the agent sessions view in the chat view.") });
 	export const agentSessionsViewerPosition = new RawContextKey<number>('agentSessionsViewerPosition', undefined, { type: 'number', description: localize('agentSessionsViewerPosition', "Position of the agent sessions view in the chat view.") });
 	export const agentSessionsViewerVisible = new RawContextKey<boolean>('agentSessionsViewerVisible', undefined, { type: 'boolean', description: localize('agentSessionsViewerVisible', "Visibility of the agent sessions view in the chat view.") });
+	/** Whether the Chat view shows the shared sessions list of the Agents window in place of its own, whose actions contribute to its title. */
+	export const chatViewSessionsList = new RawContextKey<boolean>('chatViewSessionsList', false);
+	/** Whether the title of the Chat view shows the actions of the shared sessions list ({@link chatViewSessionsList}), which then shows. */
+	export const chatViewSessionsListTitle = ContextKeyExpr.and(chatViewSessionsList, enabled, agentSessionsViewerVisible)!;
 	export const chatViewNewChatsOpenInEditor = new RawContextKey<boolean>('chatViewNewChatsOpenInEditor', false, localize('chatViewNewChatsOpenInEditor', "Whether New Chat from the Chat view opens a chat editor."));
 	/** Whether a chat widget shows a session chat, as the Agents window does, in whatever window: it then behaves as there. */
 	export const inSessionsChat = new RawContextKey<boolean>('chatInSessionsChat', false, { type: 'boolean', description: localize('chatInSessionsChat', "True when the chat widget shows a session chat, as the Agents Window does.") });

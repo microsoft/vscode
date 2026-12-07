@@ -2,7 +2,6 @@
 title: "Modal"
 kind: "pattern"
 isDraft: true
-order: 2
 aliases:
   - "management modal"
 ---
@@ -13,7 +12,6 @@ aliases:
 
 A management modal lets people find, inspect, and act on related items, then return to their workspace. Reuse its composition and interaction model across Automations, Customizations, and remote environment management; short confirmations and sustained editing need different surfaces.
 
-<a id="modal-overview"></a>
 ## Overview
 
 Apply [Sameness signals sameness](../foundations/principles.design.md#6-sameness-signals-sameness) to the whole journey, not just the frame. People should recognize how to browse, narrow a collection, inspect an item, act, and return.
@@ -30,8 +28,6 @@ Keep these relationships consistent:
 
 This is a target design convention for the management-modal family, not a claim that the three evolving designs already match. Harmonize shared decisions without forcing identical content or changing every modal editor.
 
-
-<a id="modal-usage"></a>
 ## Usage
 
 Choose the working context before styling its frame. A shared silhouette alone is not a reason to use this pattern.
@@ -45,7 +41,6 @@ Choose the working context before styling its frame. A shared silhouette alone i
 
 For example, inspecting an automation's schedule and enabling it fits this pattern. Comparing several run outputs while editing code belongs in the working layout, not a growing stack of modals.
 
-<a id="modal-anatomy"></a>
 ## Anatomy
 
 Separate the **window title**, which names the management task, from the **content title**, which names the current collection. Keep one main content region; optional navigation and detail support it.
@@ -76,7 +71,6 @@ Separate the **window title**, which names the management task, from the **conte
 
 When navigation or detail is absent, give its space to the collection. Do not retain empty columns merely to match another manager.
 
-<a id="modal-composition"></a>
 ## Composition and adaptation
 
 ### Give each navigation choice one job
@@ -105,7 +99,6 @@ Let tools wrap and secondary columns yield before compressing identity, state, o
 
 Check increased zoom and longer localized labels in the actual container. Back, Close, and the primary action must remain reachable without losing the task's hierarchy.
 
-<a id="modal-behavior"></a>
 ## Behavior
 
 Keep the same action and recovery model even when feature verbs differ.
@@ -128,7 +121,6 @@ Explain a handoff before opening an editor, chat, or external destination. Closi
 Escape dismisses the active child menu or picker first. Then dismiss local inspection, where present, before leaving the manager; preserve draft protection throughout.
 
 Use the [elevation lifecycle guidance](../foundations/elevation.design.md#keep-one-task-in-front) for child surfaces and necessary save confirmation. Recoverable errors do not justify another custom modal.
-<a id="modal-accessibility"></a>
 ## Accessibility
 
 The [accessibility contract](../../accessibility/SKILL.md) applies throughout the shared journey. Use the host's modal semantics and keep Tab and Shift+Tab within it and supported child surfaces.
@@ -141,7 +133,6 @@ The [accessibility contract](../../accessibility/SKILL.md) applies throughout th
 - Maintain readable structure, reachable actions, and visible focus at increased zoom and in high-contrast themes.
 - Follow the owning feature's help, Accessible View, and verbosity requirements when adding or changing interactions.
 
-<a id="modal-scenarios"></a>
 ## Scenario applications
 
 These are applications of the proposed shared pattern to ongoing design work, not final feature specifications. Compare the shared journey before deciding which regions each scenario needs.
@@ -163,7 +154,6 @@ For automation inspection, the detail may show a schedule; for a remote target, 
 
 At narrow widths, both scenarios use drill-in detail with Back rather than a second modal. The observable result is the same: the previous collection context survives inspection.
 
-<a id="modal-visual-treatment"></a>
 ## Visual treatment
 
 Reuse complete component treatments instead of assembling a visual language per feature. The [elevation specification](../foundations/elevation.design.md) owns surface hierarchy, contours, shadows, and stacking.
@@ -182,7 +172,6 @@ The [Customizations input](../../../../src/vs/workbench/contrib/chat/browser/aiC
 
 The current [Automations view](../../../../src/vs/sessions/contrib/sessions/browser/views/automationsView.ts) provides feature context, not evidence that the new modal design has shipped. Feature owners still need to validate adoption of the shared contract.
 
-<a id="modal-review"></a>
 ## Review checklist
 
 - A new scenario can reuse the journey without copying another feature's categories, columns, or metadata.

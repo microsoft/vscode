@@ -157,9 +157,18 @@ suite('RemotesModel', () => {
 			}
 		}({ confirmed: true }, locationPromptResult));
 		instantiationService.stub(IClipboardService, { writeText: async text => { copiedAddresses.push(text); } });
+		const editorBoundHosts = new Set<string>();
+		const editorBoundChanged = store.add(new Emitter<string>());
+		const setEditorBound = (key: string, bound: boolean) => {
+			if (bound) { editorBoundHosts.add(key); } else { editorBoundHosts.delete(key); }
+			editorBoundChanged.fire(key);
+		};
 		instantiationService.stub(IRemoteAgentHostLocationPreferenceService, {
 			getPreference: key => locationPreferences.get(key),
 			setPreference: (key, preference) => { locationPreferences.set(key, preference); },
+			onDidChangeEditorBound: editorBoundChanged.event,
+			isEditorBound: key => editorBoundHosts.has(key),
+			setEditorBound,
 		});
 		instantiationService.stub(IProductService, { nameShort: 'Code - OSS', nameLong: 'Code - OSS', version: '1.140.0', commit: 'client-commit', quality: 'insider', date: '2026-11-20T00:00:00.000Z', serverDataFolderName: '.vscode-server-insiders' });
 		instantiationService.stub(IProgressService, new TestProgressService());
@@ -432,7 +441,7 @@ suite('RemotesModel', () => {
 		};
 		return {
 			model, storage, configuration, removals, sshDisconnects, removedConnections, logEntries, providers, providersChanged, connectionChanges, reconnects, signIns,
-			copiedAddresses, locationPromptResult, locationPreferences, notifications, upgrades, upgrade,
+			copiedAddresses, locationPromptResult, locationPreferences, setEditorBound, notifications, upgrades, upgrade,
 			wslState, wslConnectionsChanged, terminatedDistros, diagnosticEvents, trustedHostKeys, forgottenHosts, resolvedSSHHosts, sshConfigs,
 			setConnections: (value: readonly IRemoteAgentHostConnectionInfo[]) => { connections = value; connectionsChanged.fire(); },
 			createProvider, setCachedDistros: (cached: IWSLCachedDistro[]) => { distros = cached; },
@@ -640,6 +649,17 @@ suite('RemotesModel', () => {
 		assert.deepStrictEqual({ before, pending, recorded: typeof connected, unchanged: afterSession === connected, restored: next.model.remotes.get().find(remote => remote.id === 'ssh:build')?.metadata?.lastConnectedAt }, {
 			before: undefined, pending: undefined, recorded: 'number', unchanged: true, restored: connected,
 		});
+	});
+
+	test('marks a tunnel editor-bound as soon as the location service learns it, and clears it again', async () => {
+		const { model, setEditorBound } = setup();
+		await model.refresh(CancellationToken.None);
+		const editorBound = () => model.remotes.get().filter(remote => remote.editorBound).map(remote => remote.id);
+		const initial = editorBound();
+		setEditorBound('tunnel:laptop', true);
+		const bound = editorBound();
+		setEditorBound('tunnel:laptop', false);
+		assert.deepStrictEqual({ initial, bound, cleared: editorBound() }, { initial: [], bound: ['tunnel:laptop'], cleared: [] });
 	});
 
 	test('explicit inline run behavior bypasses the prompt and uses the existing stable preference and reconnect path', async () => {
@@ -1392,9 +1412,10 @@ suite('RemotesModel', () => {
 		failConnection(new Error('Connection refused'));
 		await model.changePreferredAgentLocation('tunnel:laptop');
 		providers.delete('tunnel:laptop');
+		locationPromptResult.result = 'dedicated';
 		await model.changePreferredAgentLocation('tunnel:laptop');
 		assert.deepStrictEqual({ preferences: [...locationPreferences], messages: notifications.map(notification => notification.message) }, {
-			preferences: [['tunnel:laptop', 'editor']],
+			preferences: [['tunnel:laptop', 'dedicated']],
 			messages: ['Preference saved for Laptop, but reconnection failed: Connection refused', 'Preference saved for Laptop, but no active connection was found. This takes effect the next time it connects.'],
 		});
 	});

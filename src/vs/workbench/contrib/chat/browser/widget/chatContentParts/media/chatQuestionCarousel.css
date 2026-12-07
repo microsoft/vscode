@@ -140,6 +140,14 @@
 		padding-top: 0;
 	}
 
+	.chat-question-carousel-message + :is(.chat-question-message, .chat-question-description, .chat-question-detailed-message, .chat-question-note, .chat-question-answers) {
+		margin: var(--vscode-spacing-size120) var(--vscode-spacing-size160) 0;
+		padding-top: var(--vscode-spacing-size120);
+		padding-right: 0;
+		padding-left: 0;
+		border-top: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+	}
+
 	/* some hackiness to get the focus looking right */
 	.chat-question-list-item:focus,
 	.chat-question-list:focus {

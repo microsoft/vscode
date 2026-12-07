@@ -145,6 +145,12 @@ export interface IDevContainerAgentHostConnectionOptions extends IDevContainerEn
 	 * without user action. Failing that check neither reveals the log nor counts as a failed connection.
 	 */
 	readonly requireRunning?: boolean;
+	/**
+	 * Whether the connection is made without user action, e.g., to a running folder container that discovery found, to an
+	 * environment whose host connected, to rebuild a connection, or to restore one after stopping its container failed.
+	 * Only telemetry reports it.
+	 */
+	readonly automatic?: boolean;
 }
 
 /** How the container engine of a new Dev Container is chosen. An existing container keeps its engine. */
@@ -201,6 +207,16 @@ export interface ICreatedDevContainerEnvironment extends IDevContainerEnvironmen
 	readonly engine?: DevContainerEngine;
 }
 
+/** What requested creating a Dev Container environment: Remote Environments, or the agent tool that creates one. */
+export type DevContainerEnvironmentOrigin = 'remoteEnvironments' | 'agentTool';
+
+/** Options for {@link IDevContainerAgentHostService.createEnvironment}. */
+export interface IDevContainerEnvironmentCreateOptions extends IDevContainerEngineOptions {
+	readonly origin: DevContainerEnvironmentOrigin;
+	/** Receives the environment once it is listed, before its container starts, e.g. to show its log. */
+	readonly onWillConnect?: (environment: IDevContainerEnvironment) => void;
+}
+
 /**
  * The Dev Container of a folder on this computer or on an SSH, Tunnel, or WSL host, such as one an editor window opened,
  * listed while it runs or while the folder's container provider has sessions.
@@ -248,11 +264,8 @@ export interface IDevContainerAgentHostService {
 	 * {@link canUseDevContainerEnvironments} is true, regardless of the experiment-controlled setting.
 	 */
 	readonly environmentHosts: IObservable<ReadonlySet<string>>;
-	/**
-	 * Creates a Dev Container environment on a host from {@link environmentHosts} and connects to it.
-	 * `onWillConnect` receives the environment once it is listed, before its container starts, e.g. to show its log.
-	 */
-	createEnvironment(sourceAddress: string, options?: IDevContainerEngineOptions & { readonly onWillConnect?: (environment: IDevContainerEnvironment) => void }): Promise<ICreatedDevContainerEnvironment>;
+	/** Creates a Dev Container environment on a host from {@link environmentHosts} and connects to it. */
+	createEnvironment(sourceAddress: string, options: IDevContainerEnvironmentCreateOptions): Promise<ICreatedDevContainerEnvironment>;
 	/** Removes an environment's container and workspace volume, or only forgets it when its host is no longer configured. */
 	deleteEnvironment(address: string): Promise<void>;
 
