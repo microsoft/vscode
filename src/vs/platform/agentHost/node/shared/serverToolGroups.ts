@@ -13,6 +13,7 @@ import { createSessionIsolationToolGroup, type ISessionIsolationToolAccessor } f
 import { createSessionMoveToolGroup, moveSessionToolDisplay } from './sessionMoveTools.js';
 import { createPullRequestCheckoutToolGroup, type IPullRequestCheckoutToolAccessor } from './sessionPullRequestTools.js';
 import { createWorkPresentationServerToolGroup, type IWorkPresentationToolAccessor } from './workPresentationServerTools.js';
+import { createChangesBaseBranchServerToolGroup, type IChangesBaseBranchToolAccessor } from './changesBaseBranchServerTools.js';
 
 /**
  * Builds the server-tool groups contributed to every agent host session, in
@@ -32,7 +33,7 @@ import { createWorkPresentationServerToolGroup, type IWorkPresentationToolAccess
  * runs only with both `sessionAccessor` and `areAgentOrchestrationLimitsEnabled`,
  * as the host provides them, and is otherwise left out.
  */
-export function buildServerToolGroups(sessionAccessor?: ISessionServerToolAccessor, agentMergeAccessor?: IAgentMergeToolAccessor, artifactAccessor?: IArtifactServerToolAccessor, areAgentOrchestrationLimitsEnabled?: () => boolean, isolationAccessor?: ISessionIsolationToolAccessor, artifactIntegrationAccessor?: IArtifactIntegrationToolAccessor, workPresentationAccessor?: IWorkPresentationToolAccessor, pullRequestCheckoutAccessor?: IPullRequestCheckoutToolAccessor): readonly IServerToolGroup[] {
+export function buildServerToolGroups(sessionAccessor?: ISessionServerToolAccessor, agentMergeAccessor?: IAgentMergeToolAccessor, artifactAccessor?: IArtifactServerToolAccessor, areAgentOrchestrationLimitsEnabled?: () => boolean, isolationAccessor?: ISessionIsolationToolAccessor, artifactIntegrationAccessor?: IArtifactIntegrationToolAccessor, workPresentationAccessor?: IWorkPresentationToolAccessor, pullRequestCheckoutAccessor?: IPullRequestCheckoutToolAccessor, changesBaseBranchAccessor?: IChangesBaseBranchToolAccessor): readonly IServerToolGroup[] {
 	return [
 		feedbackServerToolGroup,
 		createSessionServerToolGroup(sessionAccessor, areAgentOrchestrationLimitsEnabled),
@@ -42,6 +43,7 @@ export function buildServerToolGroups(sessionAccessor?: ISessionServerToolAccess
 		createSessionIsolationToolGroup(isolationAccessor),
 		createWorkPresentationServerToolGroup(workPresentationAccessor),
 		createPullRequestCheckoutToolGroup(pullRequestCheckoutAccessor),
+		createChangesBaseBranchServerToolGroup(changesBaseBranchAccessor),
 		// Only where it can run, which takes the host's limits too: the pure display path below displays it through `moveSessionToolDisplay`.
 		...(sessionAccessor && areAgentOrchestrationLimitsEnabled ? [createSessionMoveToolGroup(sessionAccessor, areAgentOrchestrationLimitsEnabled)] : []),
 	];
