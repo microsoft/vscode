@@ -11,16 +11,19 @@ import { localize, localize2 } from '../../../../nls.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { workbenchConfigurationNodeBase } from '../../../common/configuration.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { IPaneCompositePartService } from '../../../services/panecomposite/browser/panecomposite.js';
 import { ActiveNamedLayoutContext, DEFAULT_NAMED_LAYOUT_ID, HasNamedLayoutsContext, INamedLayout, INamedLayoutsService, NAMED_LAYOUTS_ENABLED_SETTING, NamedLayoutsEnabledContext } from './namedLayouts.js';
-import { NamedLayoutsService } from './namedLayoutsService.js';
+import { NamedLayoutsService, shareProfilePinnedViewContainersUnlessNamedLayoutActive } from './namedLayoutsService.js';
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	...workbenchConfigurationNodeBase,
@@ -29,7 +32,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: false,
 			tags: ['experimental'],
-			description: localize('namedLayouts.enabled', "Controls whether the layout of a window can be saved as a named layout, and whether a window can switch between named layouts. A named layout contains the arrangement of the side bars, the panel and the editor groups. Changes made while a named layout is active are saved into that layout.")
+			description: localize('namedLayouts.enabled', "Controls whether the layout of a window can be saved as a named layout, and whether a window can switch between named layouts. A named layout contains the arrangement of the side bars, the panel and the editor groups, and the views pinned to them. Changes made while a named layout is active are saved into that layout.")
 		}
 	}
 });
@@ -62,6 +65,25 @@ class NamedLayoutsContribution extends Disposable implements IWorkbenchContribut
 }
 
 registerWorkbenchContribution2(NamedLayoutsContribution.ID, NamedLayoutsContribution, WorkbenchPhase.AfterRestored);
+
+/**
+ * Gives up the window's own pinned view containers before the bars read them, unless a named layout is active (see
+ * {@link shareProfilePinnedViewContainersUnlessNamedLayoutActive}). The named layouts service is created only after the window restored.
+ */
+class NamedLayoutsStartupContribution implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.namedLayoutsStartup';
+
+	constructor(
+		@IStorageService storageService: IStorageService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IPaneCompositePartService paneCompositePartService: IPaneCompositePartService,
+	) {
+		shareProfilePinnedViewContainersUnlessNamedLayoutActive(storageService, configurationService, paneCompositePartService);
+	}
+}
+
+registerWorkbenchContribution2(NamedLayoutsStartupContribution.ID, NamedLayoutsStartupContribution, WorkbenchPhase.BlockStartup);
 
 const NamedLayoutActiveContext = ContextKeyExpr.and(NamedLayoutsEnabledContext, ActiveNamedLayoutContext.notEqualsTo(DEFAULT_NAMED_LAYOUT_ID));
 const NamedLayoutsExistContext = ContextKeyExpr.and(NamedLayoutsEnabledContext, HasNamedLayoutsContext);

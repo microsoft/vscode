@@ -64,6 +64,9 @@ export const enum CopilotCliConfigKey {
 	ExecutionSubagentModelDefaultControlled = 'executionSubagentModelDefaultControlled',
 	/** Enable the SDK cross-session store and Chronicle commands. */
 	LocalIndexEnabled = 'localIndexEnabled',
+	SessionSyncEnabled = 'sessionSyncEnabled',
+	SessionSyncPolicy = 'sessionSyncPolicy',
+	SessionSyncExcludeRepositories = 'sessionSyncExcludeRepositories',
 	/** Apply Opus 4.8-tuned system-prompt overrides on Opus 4.8 models. Off by default. */
 	Opus48Prompt = 'opus48Prompt',
 	/** Opt Copilot SDK sessions into the runtime's adaptive Anthropic prompt cache. Off by default. */
@@ -380,6 +383,25 @@ export const copilotCliConfigSchema = createSchema({
 		title: localize('agentHost.config.localIndexEnabled.title', "Local Session Index"),
 		description: localize('agentHost.config.localIndexEnabled.description', "Whether Copilot SDK sessions use the local cross-session store for Chronicle indexing and retrieval."),
 		default: true,
+	}),
+	[CopilotCliConfigKey.SessionSyncEnabled]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.sessionSync.title', "Session Sync"),
+		description: localize('agentHost.config.sessionSync.description', "Sync eligible Copilot conversations to GitHub for read-only access."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.SessionSyncPolicy]: schemaProperty<'enabled' | 'disabled' | 'unmanaged'>({
+		type: 'string',
+		enum: ['enabled', 'disabled', 'unmanaged'],
+		title: localize('agentHost.config.sessionSyncPolicy.title', "Session Sync Policy"),
+		readOnly: true,
+	}),
+	[CopilotCliConfigKey.SessionSyncExcludeRepositories]: schemaProperty<string[]>({
+		type: 'array',
+		items: { type: 'string', title: localize('agentHost.config.sessionSyncExclusions.item', "Repository Pattern") },
+		title: localize('agentHost.config.sessionSyncExclusions.title', "Session Sync Repository Exclusions"),
+		description: localize('agentHost.config.sessionSyncExclusions.description', "Repositories excluded from Copilot session sync."),
+		default: [],
 	}),
 	[CopilotCliConfigKey.Opus48Prompt]: schemaProperty<boolean>({
 		type: 'boolean',

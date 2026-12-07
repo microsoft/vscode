@@ -2153,6 +2153,8 @@
       {
         "viewType": "vscode.markdown.editor",
         "displayName": "Markdown Editor",
+        "when": "isEditContextSupported",
+        "maxFileSize": 65536,
         "priority": {
           "diffEditor": "explicit",
           "textEditor": "option"
@@ -2194,7 +2196,7 @@
   },
   "dependencies": {
     "@vscode/extension-telemetry": "^0.9.8",
-    "@vscode/markdown-editor": "0.0.2-187",
+    "@vscode/markdown-editor": "0.0.2-193",
     "@vscode/observables": "^0.1.1-0",
     "@vscode/web-editors": "^0.0.2-150",
     "dompurify": "^3.4.10",

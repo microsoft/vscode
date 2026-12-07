@@ -56,8 +56,8 @@ suite('ChangesViewService', () => {
 		}, { mainWindow: false, chatWindow: true });
 	});
 
-	function createSession(id: string, options?: { readonly workspace?: ISessionWorkspace; readonly changesets?: readonly ISessionChangeset[]; readonly activeChat?: IObservable<IChat>; readonly mainChat?: IObservable<IChat>; readonly chats?: IObservable<readonly IChat[]>; readonly loading?: IObservable<boolean>; readonly baseBranchProtected?: boolean; readonly pullRequestState?: 'open' | 'closed' | 'merged'; readonly livePullRequestState?: 'open' | 'closed' | 'merged'; readonly pullRequestIcon?: { readonly id: string } }): ITestSessionWithChat {
-		const workspace = options?.workspace ?? (options?.baseBranchProtected === undefined && options?.pullRequestState === undefined && options?.livePullRequestState === undefined && options?.pullRequestIcon === undefined
+	function createSession(id: string, options?: { readonly workspace?: ISessionWorkspace; readonly changesets?: readonly ISessionChangeset[]; readonly activeChat?: IObservable<IChat>; readonly mainChat?: IObservable<IChat>; readonly chats?: IObservable<readonly IChat[]>; readonly loading?: IObservable<boolean>; readonly pullRequestState?: 'open' | 'closed' | 'merged'; readonly livePullRequestState?: 'open' | 'closed' | 'merged'; readonly pullRequestIcon?: { readonly id: string } }): ITestSessionWithChat {
+		const workspace = options?.workspace ?? (options?.pullRequestState === undefined && options?.livePullRequestState === undefined && options?.pullRequestIcon === undefined
 			? undefined
 			: upcastPartial<ISessionWorkspace>({
 				folders: [upcastPartial<ISessionFolder>({
@@ -67,7 +67,6 @@ suite('ChangesViewService', () => {
 						uri: URI.file('/repo'),
 						workTreeUri: URI.file('/repo.worktrees/session'),
 						baseBranchName: 'main',
-						baseBranchProtected: options.baseBranchProtected,
 						gitHubInfo: constObservable(options.pullRequestState || options.livePullRequestState || options.pullRequestIcon ? {
 							owner: 'microsoft',
 							repo: 'vscode',
@@ -621,6 +620,35 @@ suite('ChangesViewService', () => {
 			{ additions: 11, deletions: 10, files: 2 },
 			undefined,
 		]);
+	});
+
+	test('keeps the changes of a loaded changeset while it loads again and replaces them once loaded, but publishes none for a changeset loading for the first time', () => {
+		const change = (path: string) => upcastPartial<ISessionFileChange>({ modifiedUri: URI.file(path), insertions: 1, deletions: 0 });
+		const isLoadingChanges = observableValue('isLoadingChanges', false);
+		const changes = observableValue<readonly ISessionFileChange[]>('changes', [change('/repo/old-base.ts')]);
+		const branchChangeset = createChangeset([], { isLoadingChanges, changes });
+		const otherChangeset = { ...createChangeset([], { isLoadingChanges: constObservable(true), changes: constObservable([change('/repo/other.ts')]) }), id: 'other', isDefault: constObservable(false) };
+		const { service } = createHarness(createSession('reload', { changesets: [branchChangeset, otherChangeset] }));
+		const snapshot = () => ({ loading: service.activeSessionChangesetLoadingObs.get(), changes: service.activeSessionChangesObs.get().map(change => change.modifiedUri?.path) });
+
+		const loaded = snapshot();
+		// E.g. the base branch of Branch Changes changed: the changeset loads with the files it had.
+		isLoadingChanges.set(true, undefined);
+		const reloading = snapshot();
+		changes.set([change('/repo/new-base.ts')], undefined);
+		const changedWhileReloading = snapshot();
+		isLoadingChanges.set(false, undefined);
+		const reloaded = snapshot();
+		service.setChangesetId('other');
+		const otherLoading = snapshot();
+
+		assert.deepStrictEqual({ loaded, reloading, changedWhileReloading, reloaded, otherLoading }, {
+			loaded: { loading: false, changes: ['/repo/old-base.ts'] },
+			reloading: { loading: true, changes: ['/repo/old-base.ts'] },
+			changedWhileReloading: { loading: true, changes: ['/repo/old-base.ts'] },
+			reloaded: { loading: false, changes: ['/repo/new-base.ts'] },
+			otherLoading: { loading: true, changes: [] },
+		});
 	});
 
 	test('shows only the active chat catalogue including projected session changes', () => {
@@ -1281,7 +1309,7 @@ suite('ChangesViewService', () => {
 	});
 
 	test('labels Branch Changes with the base branch ref a host reports, and plainly when the host omits it', () => {
-		const options = { providerLabel: undefined, fallbackIcon: Codicon.folder, requiresWorkspaceTrust: true, description: undefined, branchProtectionPatterns: [], group: undefined };
+		const options = { providerLabel: undefined, fallbackIcon: Codicon.folder, requiresWorkspaceTrust: true, description: undefined, group: undefined };
 		const createHostSession = (id: string, git: Record<string, unknown>) => createSession(id, {
 			workspace: buildAgentHostSessionWorkspace(undefined, [URI.file(`/${id}`)], options, constObservable(undefined), readSessionGitState({ [SESSION_META_GIT_KEY]: git })),
 			changesets: [createChangeset([])],
@@ -1322,8 +1350,8 @@ suite('ChangesViewService', () => {
 		assert.deepStrictEqual(service.activeSessionChangesetOperationsObs.get().map(operation => operation.id), ['create-pr']);
 	});
 
-	test('shows the Agent Host merge operation only when the base branch is known to be unprotected', () => {
-		const operations: readonly ISessionChangesetOperation[] = [
+	test('shows the Agent Host merge operation whenever the host offers it', () => {
+		const changeset = createChangeset([
 			{
 				id: 'merge',
 				label: 'Merge Changes',
@@ -1336,24 +1364,10 @@ suite('ChangesViewService', () => {
 				scopes: [SessionChangesetOperationScope.Changeset],
 				status: SessionChangesetOperationStatus.Idle,
 			},
-		];
-		const changeset = createChangeset(operations);
-		const unprotected = createSession('unprotected', { changesets: [changeset], baseBranchProtected: false });
-		const protectedSession = createSession('protected', { changesets: [changeset], baseBranchProtected: true });
-		const unknown = createSession('unknown', { changesets: [changeset] });
-		const { activeSession, service } = createHarness(protectedSession);
-
-		const visibleOperations = [service.activeSessionChangesetOperationsObs.get().map(operation => operation.id)];
-		activeSession.set(unknown, undefined);
-		visibleOperations.push(service.activeSessionChangesetOperationsObs.get().map(operation => operation.id));
-		activeSession.set(unprotected, undefined);
-		visibleOperations.push(service.activeSessionChangesetOperationsObs.get().map(operation => operation.id));
-
-		assert.deepStrictEqual(visibleOperations, [
-			['create-pr'],
-			['create-pr'],
-			['merge', 'create-pr'],
 		]);
+		const { service } = createHarness(createSession('session', { changesets: [changeset] }));
+
+		assert.deepStrictEqual(service.activeSessionChangesetOperationsObs.get().map(operation => operation.id), ['merge', 'create-pr']);
 	});
 
 	suite('repositories', () => {
@@ -1370,9 +1384,9 @@ suite('ChangesViewService', () => {
 			return { root: uri, workingDirectory: uri, name: uri.path.split('/').pop()!, description: undefined, gitRepository: repository };
 		}
 
-		function repositoriesOf(folders: ISessionFolder[], repositories?: ISessionRepository[]) {
+		function repositoriesOf(folders: ISessionFolder[], repositories?: ISessionRepository[], changesets?: readonly ISessionChangeset[]) {
 			const workspace: ISessionWorkspace = { uri: folders[0].workingDirectory, label: 'api', icon: Codicon.folder, folders, repositories, requiresWorkspaceTrust: true, isVirtualWorkspace: false };
-			const { service } = createHarness(createSession('repositories', { workspace }));
+			const { service } = createHarness(createSession('repositories', { workspace, changesets }));
 			return { service, repositories: service.activeSessionRepositoriesObs.get() };
 		}
 
@@ -1706,6 +1720,78 @@ suite('ChangesViewService', () => {
 				failure: undefined,
 			});
 		});
+
+		test('shows the Branch Changes of the repository of the default folder when none is picked, the deepest that contains it, else the first', () => {
+			const mono = URI.file('/work/mono');
+			const monoA = URI.file('/work/mono/a');
+			const selectedOf = (folders: ISessionFolder[], records?: ISessionRepository[]) => repositoriesOf(folders, records, [createChangeset([])]).service.activeSessionRepositoryObs.get()?.name;
+			assert.deepStrictEqual({
+				ownRepository: selectedOf([folder(web, gitRepository(web, 'w')), folder(api, gitRepository(api, 'a'))]),
+				// lib is listed first, but is found in the default folder rather than containing it
+				besideNestedRepository: selectedOf(
+					[folder(api, gitRepository(api, 'a')), folder(web, gitRepository(web, 'w'))],
+					[{ root: lib, folder: api, kind: SessionRepositoryKind.Nested }, { root: api, folder: api, kind: SessionRepositoryKind.Folder }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }],
+				),
+				repositoryAboveFolder: selectedOf(
+					[folder(monoA, gitRepository(monoA, 'm')), folder(web, gitRepository(web, 'w'))],
+					[{ root: mono, folder: monoA, kind: SessionRepositoryKind.Folder }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }],
+				),
+				folderInNoRepository: selectedOf([folder(docs), folder(web, gitRepository(web, 'w')), folder(api, gitRepository(api, 'a'))]),
+			}, {
+				ownRepository: 'web',
+				besideNestedRepository: 'api',
+				repositoryAboveFolder: 'mono',
+				folderInNoRepository: 'web',
+			});
+		});
+
+		test('keeps a picked repository between Branch and Uncommitted Changes, else shows all repositories, or their default one, again when another changeset is selected or the picked one is gone', () => {
+			const changesetOf = (id: string) => upcastPartial<ISessionChangeset>({ ...createChangeset([]), id, label: id, isDefault: constObservable(id === SESSION_CHANGES_CHANGESET_ID) });
+			const workspaceOf = (folders: ISessionFolder[]): ISessionWorkspace => ({ uri: folders[0].workingDirectory, label: folders[0].name, icon: Codicon.folder, folders, requiresWorkspaceTrust: true, isVirtualWorkspace: false });
+			const workspace = observableValue<ISessionWorkspace>('test.workspace', workspaceOf([folder(web, gitRepository(web, 'w')), folder(api, gitRepository(api, 'a')), folder(docs, gitRepository(docs, 'd'))]));
+			const changesets = [SESSION_CHANGES_CHANGESET_ID, BRANCH_CHANGES_CHANGESET_ID, UNCOMMITTED_CHANGES_CHANGESET_ID].map(changesetOf);
+			const chat = upcastPartial<IChat>({ resource: URI.from({ scheme: 'test-chat', path: '/picked' }), changes: constObservable([]), changesets: constObservable(changesets), workspace });
+			const { service } = createHarness(createSession('picked', { workspace: workspace.get(), activeChat: constObservable(chat), mainChat: constObservable(chat), chats: constObservable([chat]) }));
+			const selected = () => service.activeSessionRepositoryObs.get()?.name ?? 'all';
+
+			const steps: Record<string, string> = { session: selected() };
+			service.setRepository(api);
+			steps.sessionPicked = selected();
+			service.setChangesetId(BRANCH_CHANGES_CHANGESET_ID);
+			steps.branch = selected();
+			service.setRepository(api);
+			steps.branchPicked = selected();
+			// Selecting the shown changeset again keeps the pick
+			service.setChangesetId(BRANCH_CHANGES_CHANGESET_ID);
+			steps.branchAgain = selected();
+			// Both are shown one repository at a time: the pick stays
+			service.setChangesetId(UNCOMMITTED_CHANGES_CHANGESET_ID);
+			steps.uncommitted = selected();
+			service.setChangesetId(BRANCH_CHANGES_CHANGESET_ID);
+			steps.branchFromUncommitted = selected();
+			service.setChangesetId(undefined);
+			steps.defaultSession = selected();
+			service.setChangesetId(UNCOMMITTED_CHANGES_CHANGESET_ID);
+			service.setRepository(api);
+			workspace.set(workspaceOf([folder(web, gitRepository(web, 'w')), folder(docs, gitRepository(docs, 'd'))]), undefined);
+			steps.uncommittedPickedGone = selected();
+			service.setRepository(docs);
+			service.setChangesetId(TURN_CHANGES_CHANGESET_ID);
+			steps.lastTurn = selected();
+
+			assert.deepStrictEqual(steps, {
+				session: 'all',
+				sessionPicked: 'api',
+				branch: 'web',
+				branchPicked: 'api',
+				branchAgain: 'api',
+				uncommitted: 'api',
+				branchFromUncommitted: 'api',
+				defaultSession: 'all',
+				uncommittedPickedGone: 'web',
+				lastTurn: 'all',
+			});
+		});
 	});
 
 	test('shows the changes of one repository of the chat\'s changeset, with that repository\'s own operations and Git state', () => {
@@ -1725,7 +1811,7 @@ suite('ChangesViewService', () => {
 			...session,
 			getRepositoryChangeset: (root, changesetId) => {
 				asked.push(`${root.path} ${changesetId}`);
-				return providesRepositoryChangeset.get() ? webChangeset : undefined;
+				return providesRepositoryChangeset.get() && root.path === '/work/web' ? webChangeset : undefined;
 			},
 		};
 		const { service } = createHarness(withRepositories);
@@ -1738,47 +1824,98 @@ suite('ChangesViewService', () => {
 			branch: service.activeSessionStateObs.get()?.branchName,
 		});
 
-		const all = snapshot();
+		// The repository of the default folder, which has no changeset of its own here, so offers the operations on its files only
+		const byDefault = snapshot();
 		service.setRepository(URI.file('/work/web'));
 		const web = snapshot();
-		// A changeset the repository has none of on its own offers the operations on its files only
 		providesRepositoryChangeset.set(false, undefined);
 		service.setRepository(undefined);
 		service.setRepository(URI.file('/work/web'));
 		const webWithoutOwnChangeset = snapshot();
 		service.setRepository(undefined);
 
-		assert.deepStrictEqual({ all, web, webWithoutOwnChangeset, allAgain: snapshot().repository, asked: [...new Set(asked)] }, {
-			all: { repositories: ['api', 'web'], repository: undefined, changes: ['/work/api/a.ts', '/work/web/b.ts'], operations: ['commit', 'discard'], operationsChangeset: 'chat', branch: 'feature/api' },
+		assert.deepStrictEqual({ byDefault, web, webWithoutOwnChangeset, defaultAgain: snapshot().repository, asked: [...new Set(asked)] }, {
+			byDefault: { repositories: ['api', 'web'], repository: 'api', changes: ['/work/api/a.ts'], operations: ['discard'], operationsChangeset: 'chat', branch: 'feature/api' },
 			web: { repositories: ['api', 'web'], repository: 'web', changes: ['/work/web/b.ts'], operations: ['create-pr'], operationsChangeset: 'web', branch: 'feature/web' },
 			webWithoutOwnChangeset: { repositories: ['api', 'web'], repository: 'web', changes: ['/work/web/b.ts'], operations: ['discard'], operationsChangeset: 'chat', branch: 'feature/web' },
-			allAgain: undefined,
-			// Asked only while a repository is shown
-			asked: ['/work/web branch'],
+			defaultAgain: 'api',
+			asked: ['/work/api branch', '/work/web branch'],
 		});
 	});
 
-	test('labels the changes of several repositories without a base branch, and those of a picked repository with its own', () => {
+	test('shows the Uncommitted Changes of a picked repository with that repository\'s own Commit, and the Last Turn Changes of one repository with the chat\'s operations on its files', () => {
+		const repository = (path: string) => {
+			const uri = URI.file(path);
+			return upcastPartial<ISessionFolder>({ root: uri, workingDirectory: uri, name: path.split('/').pop(), gitRepository: upcastPartial<ISessionGitRepository>({ uri, branchName: 'feature', baseBranchName: 'main', gitHubInfo: constObservable(undefined) }) });
+		};
+		const workspace = upcastPartial<ISessionWorkspace>({ uri: URI.file('/work/api'), folders: [repository('/work/api'), repository('/work/web')] });
+		const changes = constObservable([URI.file('/work/api/a.ts'), URI.file('/work/web/b.ts')].map(modifiedUri => ({ modifiedUri, insertions: 1, deletions: 0 })));
+		const operation = (id: string, scope: SessionChangesetOperationScope): ISessionChangesetOperation => ({ id, label: id, scopes: [scope], status: SessionChangesetOperationStatus.Idle });
+		const changesetOf = (id: string, operations: readonly ISessionChangesetOperation[]) => upcastPartial<ISessionChangeset>({ ...createChangeset(operations, { changes }), id, label: id, isDefault: constObservable(id === UNCOMMITTED_CHANGES_CHANGESET_ID) });
+		// The chat's changesets cover both repositories: their Commit, which commits the first only, is not offered for one
+		const chatChangesets = [changesetOf(UNCOMMITTED_CHANGES_CHANGESET_ID, [operation('discard', SessionChangesetOperationScope.Resource)]), changesetOf(TURN_CHANGES_CHANGESET_ID, [operation('discard', SessionChangesetOperationScope.Resource), operation('keep', SessionChangesetOperationScope.Changeset)])];
+		// As an agent host gives each repository: its own Branch and Uncommitted changesets only
+		const repositoryChangesets = new Map(['/work/api', '/work/web'].map(path => [path, createChangeset([operation('commit', SessionChangesetOperationScope.Changeset), operation('discard', SessionChangesetOperationScope.Resource)])]));
+		const asked: string[] = [];
+		const session = createSession('uncommitted', { workspace, changesets: chatChangesets });
+		const { service } = createHarness({
+			...session,
+			getRepositoryChangeset: (root, changesetId) => {
+				asked.push(`${root.path} ${changesetId}`);
+				return changesetId === UNCOMMITTED_CHANGES_CHANGESET_ID ? repositoryChangesets.get(root.path) : undefined;
+			},
+		});
+		const snapshot = () => {
+			const operationsChangeset = service.activeSessionOperationsChangesetObs.get();
+			return {
+				repository: service.activeSessionRepositoryObs.get()?.name ?? 'all',
+				changes: service.activeSessionChangesObs.get().map(change => (change as { modifiedUri: URI }).modifiedUri.path),
+				operations: service.activeSessionChangesetOperationsObs.get().map(candidate => candidate.id),
+				operationsOf: [...repositoryChangesets].find(([, changeset]) => changeset === operationsChangeset)?.[0] ?? 'chat',
+			};
+		};
+
+		const steps: Record<string, ReturnType<typeof snapshot>> = { uncommitted: snapshot() };
+		service.setRepository(URI.file('/work/web'));
+		steps.uncommittedWeb = snapshot();
+		service.setChangesetId(TURN_CHANGES_CHANGESET_ID);
+		steps.turn = snapshot();
+		service.setRepository(URI.file('/work/web'));
+		steps.turnWeb = snapshot();
+
+		assert.deepStrictEqual({ steps, asked: [...new Set(asked)] }, {
+			steps: {
+				// The repository of the default folder, as Uncommitted is shown one repository at a time
+				uncommitted: { repository: 'api', changes: ['/work/api/a.ts'], operations: ['commit', 'discard'], operationsOf: '/work/api' },
+				uncommittedWeb: { repository: 'web', changes: ['/work/web/b.ts'], operations: ['commit', 'discard'], operationsOf: '/work/web' },
+				turn: { repository: 'all', changes: ['/work/api/a.ts', '/work/web/b.ts'], operations: ['discard', 'keep'], operationsOf: 'chat' },
+				turnWeb: { repository: 'web', changes: ['/work/web/b.ts'], operations: ['discard'], operationsOf: 'chat' },
+			},
+			asked: ['/work/api uncommitted', '/work/web uncommitted', '/work/web turn'],
+		});
+	});
+
+	test('labels the changes of the default repository and of a picked repository with their own base branches', () => {
 		const repository = (path: string, baseBranchRef: string) => {
 			const uri = URI.file(path);
 			return upcastPartial<ISessionFolder>({ root: uri, workingDirectory: uri, name: path.split('/').pop(), gitRepository: upcastPartial<ISessionGitRepository>({ uri, branchName: `feature${path}`, baseBranchName: 'main', baseBranchRef, gitHubInfo: constObservable(undefined) }) });
 		};
 		const workspace = upcastPartial<ISessionWorkspace>({ uri: URI.file('/work/api'), folders: [repository('/work/api', 'refs/remotes/origin/api-base'), repository('/work/web', 'refs/remotes/origin/web-base')] });
-		// The chat's changeset describes its first folder, as a host's does
 		const changeset = { ...createChangeset([]), description: 'feature/work/api → origin/api-base' };
+		const apiChangeset = { ...createChangeset([]), description: 'feature/work/api → origin/api-base' };
 		const webChangeset = { ...createChangeset([]), description: 'feature/work/web → origin/web-base' };
 		const session = createSession('repositories', { workspace, changesets: [changeset] });
-		const { service } = createHarness({ ...session, getRepositoryChangeset: () => webChangeset });
+		const { service } = createHarness({ ...session, getRepositoryChangeset: root => root.path === '/work/web' ? webChangeset : apiChangeset });
 		const label = createChangesPickerLabelObservable({}, getActiveSessionChanges(service));
 		const snapshot = () => ({ label: label.get()?.label, tooltip: label.get()?.tooltip });
 
-		const all = snapshot();
+		const byDefault = snapshot();
 		service.setRepository(URI.file('/work/web'));
 		const web = snapshot();
 		service.setRepository(undefined);
 
-		assert.deepStrictEqual({ all, web }, {
-			all: { label: 'Branch Changes', tooltip: undefined },
+		assert.deepStrictEqual({ byDefault, web }, {
+			byDefault: { label: 'Branch Changes → origin/api-base', tooltip: 'feature/work/api → origin/api-base' },
 			web: { label: 'Branch Changes → origin/web-base', tooltip: 'feature/work/web → origin/web-base' },
 		});
 	});

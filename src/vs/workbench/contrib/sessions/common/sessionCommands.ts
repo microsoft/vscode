@@ -124,6 +124,8 @@ export function getManageRemoteEnvironmentsDescription(): string {
 }
 /** Turns this computer's remote connections on or off from the Agents window. */
 export const TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID = 'sessions.tunnelHost.toggleSharingFromAgents';
+/** Asks to share this computer as a GitHub environment and resolves to whether it is shared afterwards. */
+export const SHARE_THIS_COMPUTER_COMMAND_ID = 'sessions.shareThisComputerAsGitHubEnvironment';
 
 export const FOCUS_NEW_SESSION_ENVIRONMENT_PICKER_COMMAND_ID = 'sessions.focusNewSessionEnvironmentPicker';
 

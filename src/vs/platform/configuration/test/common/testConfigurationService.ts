@@ -89,3 +89,19 @@ export class TestConfigurationService implements IConfigurationService {
 		return null;
 	}
 }
+
+/**
+ * Reports the `assigned` settings as the defaults that experiments assign, unlike {@link TestConfigurationService}, which reports
+ * every setting as the user's, and the `userSettings` as values that the user set themselves. Values set later through
+ * {@link TestConfigurationService.setUserConfiguration} for an assigned setting stand in for a newly assigned default.
+ */
+export class TestExperimentConfigurationService extends TestConfigurationService {
+	constructor(assigned: Record<string, unknown>, private readonly userSettings: Record<string, unknown> = {}) {
+		super({ ...assigned, ...userSettings });
+	}
+
+	override inspect<T>(key: string, overrides?: IConfigurationOverrides): IConfigurationValue<T> {
+		const inspected = super.inspect<T>(key, overrides);
+		return Object.hasOwn(this.userSettings, key) ? inspected : { ...inspected, defaultValue: inspected.value, userValue: undefined, userLocalValue: undefined };
+	}
+}

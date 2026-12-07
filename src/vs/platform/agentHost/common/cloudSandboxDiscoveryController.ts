@@ -263,6 +263,21 @@ export class CloudSandboxDiscoveryController extends Disposable {
 	}
 
 
+	/**
+	 * Discovers the given tasks, such as one a link names, which inventory scans may not reach: they only read the newest
+	 * tasks. Tasks that cannot be read yet, such as while signed out, are read on the next refresh.
+	 */
+	discoverTasks(taskIds: readonly string[]): Promise<void> {
+		if (!this._context.enabled || this._store.isDisposed) {
+			return Promise.resolve();
+		}
+		for (const id of taskIds) {
+			this._pendingTaskIds.add(id);
+		}
+		return this._refreshPendingTasks();
+	}
+
+
 	/** Accepted task hints retain their access checks after the subscription stops. */
 	private _refreshPendingTasks(): Promise<void> {
 		if (!this._context.discoveryEnabled || !this._context.active || !this._context.enabled || this._store.isDisposed) {

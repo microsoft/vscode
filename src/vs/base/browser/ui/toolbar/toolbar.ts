@@ -62,6 +62,7 @@ export interface IToolBarOptions {
 	renderDropdownAsPopover?: boolean;
 	moreIcon?: ThemeIcon;
 	allowContextMenu?: boolean;
+	focusOnlyEnabledItems?: boolean;
 	skipTelemetry?: boolean;
 	hoverDelegate?: IHoverDelegate;
 	trailingSeparator?: boolean;
@@ -135,6 +136,7 @@ export class ToolBar extends Disposable {
 			ariaLabel: options.ariaLabel,
 			actionRunner: options.actionRunner,
 			allowContextMenu: options.allowContextMenu,
+			focusOnlyEnabledItems: options.focusOnlyEnabledItems,
 			highlightToggledItems: options.highlightToggledItems,
 			hoverDelegate: options.hoverDelegate,
 			actionViewItemProvider: (action, viewItemOptions) => {
