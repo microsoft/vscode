@@ -250,6 +250,16 @@ export function buildUncommittedChangesetUri(sessionUri: URI): URI {
 	return `${sessionUri}${CHANGESET_PATH_SEGMENT}${UNCOMMITTED_CHANGESET_ID}`;
 }
 
+/** Returns the catalogue entry of the uncommitted-changes changeset of a session, chat or folder scope. */
+export function buildUncommittedChangeset(ownerUri: URI): Changeset {
+	return {
+		label: uncommittedChangesetLabel(),
+		description: uncommittedChangesetDescription(),
+		uriTemplate: buildUncommittedChangesetUri(ownerUri),
+		changeKind: ChangesetKind.Uncommitted,
+	};
+}
+
 /**
  * Returns the URI _template_ that catalogue entries advertise for the
  * per-turn changeset; clients expand `{turnId}` to build the
@@ -474,12 +484,7 @@ export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boole
 		}
 
 		// Uncommitted changes
-		return [{
-			label: uncommittedChangesetLabel(),
-			description: uncommittedChangesetDescription(),
-			uriTemplate: buildUncommittedChangesetUri(ownerUri),
-			changeKind: ChangesetKind.Uncommitted
-		}];
+		return [buildUncommittedChangeset(ownerUri)];
 	}
 
 	const gitState = readSessionGitState(state._meta);
@@ -508,12 +513,7 @@ export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boole
 			uriTemplate: buildTurnChangesetUriTemplate(ownerUri),
 			changeKind: ChangesetKind.Turn
 		},
-		...(hasNestedRepositories ? [{
-			label: uncommittedChangesetLabel(),
-			description: uncommittedChangesetDescription(),
-			uriTemplate: buildUncommittedChangesetUri(ownerUri),
-			changeKind: ChangesetKind.Uncommitted
-		}] : []),
+		...(hasNestedRepositories ? [buildUncommittedChangeset(ownerUri)] : []),
 		...agentMergeChangeset] satisfies Changeset[];
 	}
 
@@ -525,12 +525,7 @@ export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boole
 			changeKind: ChangesetKind.Branch,
 			capabilities: { review: {} }
 		},
-		{
-			label: uncommittedChangesetLabel(),
-			description: uncommittedChangesetDescription(),
-			uriTemplate: buildUncommittedChangesetUri(ownerUri),
-			changeKind: ChangesetKind.Uncommitted
-		},
+		buildUncommittedChangeset(ownerUri),
 		...chatSessionChangeset,
 		{
 			label: thisTurnChangesetLabel(),
