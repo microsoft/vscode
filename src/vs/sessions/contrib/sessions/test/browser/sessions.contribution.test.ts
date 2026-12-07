@@ -16,6 +16,7 @@ import { SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_
 import { ExternalSessionApplicationBadgeMode, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SessionsChatTabsMode } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 
 import '../../browser/sessions.contribution.js';
+import '../../../../../workbench/contrib/sessions/browser/automations/automations.contribution.js';
 
 const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
 // Capture the registered schema before configuration tests reset the shared registry.

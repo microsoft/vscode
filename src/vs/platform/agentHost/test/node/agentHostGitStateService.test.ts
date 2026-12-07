@@ -42,7 +42,7 @@ import { readSessionRepositories } from '../../common/meta/agentSessionRepositor
 import { AgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostAuthenticationScope } from '../../node/agentHostAuthenticationScope.js';
 import { AgentHostAuthenticationService, type IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
-import { resolveAgentMergeOwningChat, resolveGitHubStateFolder } from '../../node/agentHostBranchChangesetScope.js';
+import { getFolderOnlyAgentMergeRoots, resolveAgentMergeOwningChat, resolveGitHubStateFolder } from '../../node/agentHostBranchChangesetScope.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { AgentHostDiscardChangesOperationHandler } from '../../node/agentHostDiscardChangesOperationHandler.js';
 import { AgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
@@ -1204,6 +1204,71 @@ suite('AgentHostGitStateService', () => {
 			session: sessionGitState,
 		});
 	});
+
+	test('publishes and persists a recorded base branch in the Git state a chat reads, and in none it does not have yet', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const h = createHarness();
+		const defaultChat = buildDefaultChatUri(SESSION);
+		const peer = buildChatUri(SESSION, 'peer');
+		const unread = buildChatUri(SESSION, 'unread');
+		const sessionGitState: ISessionGitState = { branchName: 'feature', baseBranchName: 'main', baseBranchRef: 'refs/remotes/origin/main', outgoingChanges: 2 };
+		const peerGitState: ISessionGitState = { branchName: 'peer-feature', baseBranchName: 'main', baseBranchRef: 'refs/heads/main' };
+		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY, gitState: sessionGitState });
+		h.stateManager.addChat(SESSION, peer, creationTimeChatStorageResource(SESSION, peer, defaultChat), { workingDirectories: ['file:///chat'] });
+		h.stateManager.setSessionMeta(SESSION, withFolderScopeGitState(h.stateManager.getSessionState(SESSION)?._meta, getWorkingDirectoryScopeId(['file:///chat']), peerGitState));
+		h.stateManager.addChat(SESSION, unread, creationTimeChatStorageResource(SESSION, unread, defaultChat), { workingDirectories: ['file:///unread'] });
+
+		await h.service.setSessionBaseBranch(defaultChat, { kind: 'remote', ref: 'refs/remotes/upstream/release/2', remote: 'upstream', branch: 'release/2' });
+		await h.service.setSessionBaseBranch(peer, { kind: 'local', ref: 'refs/heads/fix', branch: 'fix' });
+		await h.service.setSessionBaseBranch(unread, { kind: 'local', ref: 'refs/heads/fix', branch: 'fix' });
+		await h.whenStateStoreIdle();
+
+		// What the base determines, such as the commits ahead of it, waits for the next read of the checkout.
+		const publishedSession = { ...sessionGitState, baseBranchRef: 'refs/remotes/upstream/release/2', baseBranchName: 'release/2' };
+		assert.deepStrictEqual({
+			session: h.service.getSessionGitState(SESSION),
+			peer: h.service.getSessionGitState(peer),
+			unread: h.service.getSessionGitState(unread),
+			persistedSession: JSON.parse((await h.db.getMetadata(META_GIT_STATE))!),
+			runEvents: h.runEvents,
+		}, {
+			session: publishedSession,
+			peer: { ...peerGitState, baseBranchRef: 'refs/heads/fix', baseBranchName: 'fix' },
+			unread: undefined,
+			persistedSession: publishedSession,
+			runEvents: [],
+		});
+	}));
+
+	test('drops a read that ran against the base branch recorded before it ended, so the newly published base does not flip back', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const h = createHarness();
+		const oldBase: ISessionGitState = { branchName: 'feature', baseBranchName: 'main', baseBranchRef: 'refs/remotes/origin/main' };
+		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY, gitState: oldBase });
+		const session = URI.parse(SESSION);
+		await h.stateStore.load(session);
+		const publishedBases: (string | undefined)[] = [];
+		disposables.add(h.service.onDidRefreshSessionGitState(() => publishedBases.push(h.service.getSessionGitState(SESSION)?.baseBranchName)));
+		const backgroundRead = new DeferredPromise<ISessionGitState | undefined>();
+		h.setGitResultPromise(backgroundRead.p);
+		const background = h.service.refreshSessionGitState(SESSION);
+		await timeout(0);
+
+		// As the base branch operation does while the background read runs.
+		await h.stateStore.writeMetadata(session, session, { [META_DIFF_BASE_BRANCH]: 'refs/remotes/origin/other' }, SessionStateMirrorFlush.Immediate);
+		await h.service.setSessionBaseBranch(SESSION, { kind: 'remote', ref: 'refs/remotes/origin/other', remote: 'origin', branch: 'other' });
+		const labelAfterPick = h.service.getSessionGitState(SESSION)?.baseBranchName;
+		h.setGitResultPromise(undefined);
+		h.setGitResult({ branchName: 'feature', baseBranchName: 'other', baseBranchRef: 'refs/remotes/origin/other', outgoingChanges: 5 });
+		const operation = h.service.refreshSessionGitState(SESSION, undefined, { force: true, immediate: true });
+		backgroundRead.complete(oldBase);
+		await Promise.all([background, operation]);
+
+		assert.deepStrictEqual({ labelAfterPick, readBases: h.gitBaseBranches, publishedBases, gitState: h.service.getSessionGitState(SESSION) }, {
+			labelAfterPick: 'other',
+			readBases: ['refs/remotes/origin/main', 'refs/remotes/origin/other'],
+			publishedBases: ['other'],
+			gitState: { branchName: 'feature', baseBranchName: 'other', baseBranchRef: 'refs/remotes/origin/other', outgoingChanges: 5 },
+		});
+	}));
 
 	test('keeps separate GitHub state and pull requests for a chat in another folder', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const h = createHarness();
@@ -3184,7 +3249,29 @@ suite('AgentHostGitStateService', () => {
 		await h.service.refreshSessionGitState(SESSION, undefined, { force: true });
 		await timeout(1_000);
 
-		assert.deepStrictEqual({ scans, repositories: readSessionRepositories(h.stateManager.getSessionState(SESSION)?._meta) }, { scans: 0, repositories: undefined });
+		// Both folders share the repository's root, which the session lists, as it is not either folder's own
+		assert.deepStrictEqual({ scans, repositories: readSessionRepositories(h.stateManager.getSessionState(SESSION)?._meta) }, {
+			scans: 0,
+			repositories: { [getWorkingDirectoryKey(sub)]: [{ root: 'file:///repo', kind: 'folder' }], [getWorkingDirectoryKey(other)]: [{ root: 'file:///repo', kind: 'folder' }] },
+		});
+	}));
+
+	test('two folders that are each their own repository list their roots, so that clients know they are not one', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const h = createHarness();
+		const app = 'file:///app';
+		const lib = 'file:///lib';
+		h.gitService.getRepositoryRoot = async folder => URI.parse(`file://${folder.path}`);
+		h.setGitResult({ branchName: 'main' });
+		seedSession(h.stateManager, { workingDirectory: app, gitState: { branchName: 'main' } });
+		h.stateManager.dispatchServerAction(SESSION, { type: ActionType.SessionWorkingDirectorySet, directory: lib });
+
+		await h.service.refreshSessionGitState(SESSION, undefined, { force: true });
+		await timeout(1_000);
+
+		assert.deepStrictEqual(readSessionRepositories(h.stateManager.getSessionState(SESSION)?._meta), {
+			[getWorkingDirectoryKey(app)]: [{ root: app, kind: 'folder' }],
+			[getWorkingDirectoryKey(lib)]: [{ root: lib, kind: 'folder' }],
+		});
 	}));
 
 	test('a scan that finishes after the session\'s folders changed records nothing, and the latest folders are found once it settles', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -3344,17 +3431,18 @@ suite('AgentHostGitStateService', () => {
 			return { inRepository, repositoryRemoved, repositoryCreated };
 		};
 
-		const expected = (target: string) => ({
-			inRepository: { scans: 0, repositories: undefined },
+		// With two folders in repositories, the session lists each folder's own repository
+		const expected = (target: string, listsOwnRoots: boolean) => ({
+			inRepository: { scans: 0, repositories: listsOwnRoots ? [target] : undefined },
 			repositoryRemoved: { scans: 1, repositories: [`${target}/app`] },
-			repositoryCreated: { scans: 1, repositories: undefined },
+			repositoryCreated: { scans: 1, repositories: listsOwnRoots ? [target] : undefined },
 		});
 		assert.deepStrictEqual({
 			first: await transitions(WORKING_DIRECTORY),
 			chatFolder: await transitions('file:///other'),
 		}, {
-			first: expected(WORKING_DIRECTORY),
-			chatFolder: expected('file:///other'),
+			first: expected(WORKING_DIRECTORY, false),
+			chatFolder: expected('file:///other', true),
 		});
 	}));
 
@@ -3462,6 +3550,66 @@ suite('AgentHostGitStateService', () => {
 			after: { owner: 'fabrikam', repo: 'api', pullRequestUrls: ['https://github.com/fabrikam/api/pull/30'], pullRequestBranchName: 'feature' },
 			lookups: ['feature', 'feature'],
 		});
+	}));
+
+	test('a folder-only scope reads, refreshes and looks up its own pull request through its changeset owner, and gets a chat covering it; the first folder and chat folders are unchanged', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const h = createHarness();
+		const api = 'file:///api';
+		const web = 'file:///web';
+		const sessionGitState: ISessionGitState = { branchName: 'main', baseBranchName: 'main', hasGitHubRemote: true, githubOwner: 'contoso', githubRepo: 'app' };
+		const apiGitState: ISessionGitState = { branchName: 'api-feature', baseBranchName: 'main', hasGitHubRemote: true, githubOwner: 'contoso', githubRepo: 'api' };
+		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY, gitState: sessionGitState });
+		h.stateManager.dispatchServerAction(SESSION, { type: ActionType.SessionWorkingDirectorySet, directory: api });
+		h.stateManager.dispatchServerAction(SESSION, { type: ActionType.SessionWorkingDirectorySet, directory: web });
+		// A chat working in `web` first makes it that chat's folder; it also works in `api`, which stays folder-only.
+		const webChat = buildChatUri(SESSION, 'web');
+		h.stateManager.addChat(SESSION, webChat, creationTimeChatStorageResource(SESSION, webChat, buildDefaultChatUri(SESSION)), { workingDirectories: [web, api] });
+		h.setGitResult(sessionGitState);
+		h.setGitResultForFolder(api, apiGitState);
+		h.setGitResultForFolder(web, { branchName: 'web-feature' });
+		h.setPullRequest('api-feature', createTestPullRequestSummary(12, { html_url: 'https://github.com/contoso/api/pull/12' }));
+		const apiOwner = buildFolderChangesetOwnerUri(SESSION, getWorkingDirectoryScopeId([api]));
+		const before = h.service.getSessionGitState(apiOwner);
+
+		await h.service.attachSessionGitHubPullRequest(apiOwner);
+
+		assert.deepStrictEqual({
+			roots: [...getFolderOnlyAgentMergeRoots(h.stateManager, SESSION).values()],
+			before,
+			apiGitState: h.service.getSessionGitState(apiOwner),
+			apiPullRequests: readFolderGitHubState(h.stateManager.getSessionState(SESSION)?._meta, getWorkingDirectoryKey(api))?.pullRequestUrls,
+			sessionGitState: h.service.getSessionGitState(SESSION),
+			apiOwningChat: resolveAgentMergeOwningChat(h.stateManager, SESSION, getWorkingDirectoryKey(api), undefined),
+			apiRecordedOwningChat: resolveAgentMergeOwningChat(h.stateManager, SESSION, getWorkingDirectoryKey(api), webChat),
+			firstFolderOwningChat: resolveAgentMergeOwningChat(h.stateManager, SESSION, getWorkingDirectoryKey(WORKING_DIRECTORY), webChat),
+			webOwningChat: resolveAgentMergeOwningChat(h.stateManager, SESSION, getWorkingDirectoryKey(web), undefined),
+			pullRequestCalls: h.pullRequestCalls,
+		}, {
+			roots: [api],
+			before: undefined,
+			apiGitState,
+			apiPullRequests: ['https://github.com/contoso/api/pull/12'],
+			sessionGitState,
+			apiOwningChat: buildDefaultChatUri(SESSION),
+			apiRecordedOwningChat: webChat,
+			firstFolderOwningChat: buildDefaultChatUri(SESSION),
+			webOwningChat: webChat,
+			pullRequestCalls: ['api-feature'],
+		});
+	}));
+
+	test('an explicit pull request lookup of a folder-only scope reports why it failed', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const h = createHarness();
+		const api = 'file:///api';
+		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY, gitState: { branchName: 'main' } });
+		h.stateManager.dispatchServerAction(SESSION, { type: ActionType.SessionWorkingDirectorySet, directory: api });
+		h.setGitResult({ branchName: 'main' });
+		h.setGitResultForFolder(api, { branchName: 'api-feature', baseBranchName: 'main', hasGitHubRemote: true, githubOwner: 'contoso', githubRepo: 'api' });
+		h.setOnPullRequestLookup(async () => { throw new Error('lookup failed'); });
+
+		const failure = await h.service.attachSessionGitHubPullRequest(buildFolderChangesetOwnerUri(SESSION, getWorkingDirectoryScopeId([api])));
+
+		assert.deepStrictEqual(failure, { kind: 'unknown', message: 'lookup failed' });
 	}));
 
 	test('a pull request found for another folder of the session is recorded for that folder only, never as the session\'s latest outcome', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -3723,8 +3871,11 @@ suite('AgentHostGitStateService', () => {
 		await timeout(1_000);
 
 		const repositories = readSessionRepositories(h.stateManager.getSessionState(SESSION)?._meta);
-		// lib is src's own repository, so it is not nested in work, which then has none
-		assert.deepStrictEqual({ repositories, libScopeRead: h.gitCalls.includes(lib) }, { repositories: undefined, libScopeRead: false });
+		// lib is src's own repository, so it is not nested in work, which then has none; src lists lib, its root above it
+		assert.deepStrictEqual({ repositories, libScopeRead: h.gitCalls.includes(lib) }, {
+			repositories: { [getWorkingDirectoryKey(work)]: [], [getWorkingDirectoryKey(src)]: [{ root: lib, kind: 'folder' }] },
+			libScopeRead: false,
+		});
 	}));
 
 	test('a repository read that finishes after the folders changed records nothing, even before the next refresh', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

@@ -181,6 +181,7 @@ export class LocalFileSearchWorker implements ILocalFileSearchWorker, IWebWorker
 		const queryExclude = queryProps.excludePattern && glob.parseExcludeExpression(queryProps.excludePattern, { ignoreCase: queryProps.ignoreGlobCase });
 		const excludes = queryExclude ? [...folderExcludes, queryExclude] : folderExcludes;
 
+		const isIncluded = createIncludeMatcher(queryProps, extUri);
 		const excludeEvaluator: glob.IExcludeTreeEvaluator = {
 			matchesExclude: (path, basename, hasSibling) => excludes.some(exclude => exclude.matchesExclude(path, basename, hasSibling)),
 			isExcepted: (path, basename) => excludes.some(exclude => exclude.isExcepted(path, basename)),
@@ -257,7 +258,7 @@ export class LocalFileSearchWorker implements ILocalFileSearchWorker, IWebWorker
 
 					if (isFileSystemDirectoryHandle(handle)) {
 						dirs.push(processDirectory(handle, path + '/', ignoreFile, isExcluded));
-					} else if (isFileSystemFileHandle(handle) && !isExcluded && isIncludedByQuery(queryProps, relativePath, extUri)) {
+					} else if (isFileSystemFileHandle(handle) && !isExcluded && isIncluded(relativePath)) {
 						files.push(processFile(handle, path));
 					}
 				}
@@ -321,24 +322,34 @@ function reviveQueryProps(queryProps: ICommonQueryProps<UriComponents>): ICommon
 
 
 /**
- * Checks the include patterns and search paths of the query. Excludes are evaluated during the walk.
+ * Compiles include patterns and search paths for a query walk. Excludes are evaluated during the walk.
  */
-function isIncludedByQuery(queryProps: ICommonQueryProps<URI>, path: string, extUri: ExtUri): boolean {
+function createIncludeMatcher(queryProps: ICommonQueryProps<URI>, extUri: ExtUri): (path: string) => boolean {
+	if (!queryProps.includePattern && !queryProps.usingSearchPaths) {
+		return () => true;
+	}
+
 	const globOptions = queryProps.ignoreGlobCase ? { ignoreCase: true } : undefined;
-	if (queryProps.includePattern || queryProps.usingSearchPaths) {
-		if (queryProps.includePattern && glob.match(queryProps.includePattern, path, globOptions)) {
+	const includePattern = queryProps.includePattern ? glob.parse(queryProps.includePattern, globOptions) : undefined;
+	const folderIncludes = queryProps.usingSearchPaths && queryProps.folderQueries
+		? queryProps.folderQueries.map(fq => ({
+			searchPath: fq.folder,
+			includePattern: fq.includePattern ? glob.parse(fq.includePattern, globOptions) : undefined,
+		}))
+		: undefined;
+
+	return (path: string) => {
+		if (includePattern && includePattern(path)) {
 			return true;
 		}
 
 		// If searchPaths are being used, the extra file must be in a subfolder and match the pattern, if present
-		if (queryProps.usingSearchPaths) {
-
-			return !!queryProps.folderQueries && queryProps.folderQueries.some(fq => {
-				const searchPath = fq.folder;
-				const uri = URI.file(path);
+		if (folderIncludes?.length) {
+			const uri = URI.file(path);
+			return folderIncludes.some(({ searchPath, includePattern: folderInclude }) => {
 				if (extUri.isEqualOrParent(uri, searchPath)) {
 					const relPath = paths.relative(searchPath.path, uri.path);
-					return !fq.includePattern || !!glob.match(fq.includePattern, relPath, globOptions);
+					return !folderInclude || !!folderInclude(relPath);
 				} else {
 					return false;
 				}
@@ -346,7 +357,5 @@ function isIncludedByQuery(queryProps: ICommonQueryProps<URI>, path: string, ext
 		}
 
 		return false;
-	}
-
-	return true;
+	};
 }

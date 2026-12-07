@@ -50,7 +50,7 @@ import { AgentServerToolHost } from '../../../node/shared/agentServerToolHost.js
 import { createArtifactServerToolGroup } from '../../../node/shared/artifactServerTools.js';
 import { sessionServerToolDefinitions } from '../../../node/shared/sessionServerTools.js';
 import { AgentConfigurationService, IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
-import { AgentHostWorkspaceTrustConfigKey } from '../../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostWorkspaceTrustConfigKey } from '../../../common/agentHostSchema.js';
 import { IAgentHostWorktreeIsolation, NullAgentHostWorktreeIsolation } from '../../../node/shared/worktreeIsolation.js';
 import { IAgentHostCustomizationEnablementService } from '../../../node/agentHostCustomizationEnablementService.js';
 import { AgentHostStateManager, creationTimeChatStorageResource, IAgentHostStateManager } from '../../../node/agentHostStateManager.js';
@@ -2368,6 +2368,35 @@ suite('CodexAgent workspace conversion', () => {
 		}, {
 			request: { threadId: target.entry.threadId, cwd: folder.fsPath },
 			roots: [scratch.fsPath, folder.fsPath], history, persisted: [scratch.fsPath, folder.fsPath],
+		});
+	});
+
+	test('chat isolation keeps the other folders the host passes after the new working directory', async () => {
+		const harness = await createWorkspaceHarness();
+		const { agent, peer, session, folder } = harness;
+		const target = await addIsolationPeer(harness, 'multi-folder-peer');
+		const other = URI.file(`${folder.fsPath}-other`);
+		// A chat of several folders, as the host offers moving its main folder
+		target.entry.workingDirectories = [target.entry.workingDirectory!, other];
+		const context = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: target.chat };
+		// Without keeping its other folders, a multi-root chat still cannot move
+		const withoutOthers = await agent.setChatWorkingDirectory(target.chat, context, folder).then(() => 'moved', error => String(error).includes('multi-root') ? 'rejected' : String(error));
+		// Nor can a session-wide move of a multi-root configuration
+		const sessionWide = await agent.setWorkingDirectory(target.chat, context, folder).then(() => 'moved', error => String(error).includes('multi-root') ? 'rejected' : String(error));
+		const changing = agent.setChatWorkingDirectory(target.chat, context, folder, { additionalDirectories: [other] });
+		const request = await readNextRequest(peer.outbound);
+		confirmIsolationUpdate(harness, request);
+		await changing;
+		assert.deepStrictEqual({
+			withoutOthers,
+			sessionWide,
+			live: target.entry.workingDirectories?.map(directory => directory.fsPath),
+			persisted: (await agent['_metadataStore'].read(target.entry.sessionUri)).workingDirectories?.map(directory => directory.fsPath),
+		}, {
+			withoutOthers: 'rejected',
+			sessionWide: 'rejected',
+			live: [folder.fsPath, other.fsPath],
+			persisted: [folder.fsPath, other.fsPath],
 		});
 	});
 
@@ -5553,6 +5582,25 @@ suite('CodexAgent live approvals', () => {
 			assert.deepStrictEqual({ duringTurn, approvalPolicy: next.params.approvalPolicy, fullAccess: next.params.permissions === ':danger-full-access', approvalsReviewer: next.params.approvalsReviewer }, { duringTurn: [], approvalPolicy, fullAccess, approvalsReviewer });
 		});
 	}
+
+	test('downgrades the reviewer under a managed restriction after the saved permissions changed during the turn', async () => {
+		const harness = await setup('auto-review');
+		const turn = await harness.start('first');
+		// Network access changes the sandbox profile, so the selection cannot change the running turn.
+		harness.stateManager.setSessionConfig(harness.session.toString(), await harness.agent.resolveChatConfig({ config: { [CodexSessionConfigKey.PermissionsPreset]: 'auto-review', [CodexSessionConfigKey.NetworkAccessEnabled]: true } }));
+		harness.select('full-access');
+		await timeout(0);
+		const pending = readNextRequest(harness.peer.outbound);
+		harness.agent['_configurationService'].updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		const request = await pending;
+		harness.peer.push({ id: request.id, result: { status: 'applied' } });
+		assert.deepStrictEqual({ permissions: turn.params.permissions, reviewer: turn.params.approvalsReviewer, method: request.method, params: request.params }, {
+			permissions: 'vscode-workspace',
+			reviewer: 'auto_review',
+			method: 'turn/settings/update',
+			params: { threadId: harness.threadId, turnId: 'app-first', approvalsReviewer: 'user' },
+		});
+	});
 
 	test('does not send a queued update to a replacement turn', async () => {
 		const harness = await setup();

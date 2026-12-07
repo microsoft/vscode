@@ -72,7 +72,8 @@ export class ChatHtmlPreviewAccessibleView implements IAccessibleViewImplementat
 			: convertHtmlToMarkdown(input.html);
 		return new AccessibleContentProvider(
 			AccessibleViewProviderId.ChatHtmlPreview,
-			{ type: this.type },
+			// The document text is model output: no link in it may open, and no extension may act on it.
+			{ type: this.type, untrustedContent: this.type === AccessibleViewType.View },
 			() => content,
 			() => {
 				if (!input.isDisposed() && editorService.activeEditor === input) {

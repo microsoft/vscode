@@ -541,13 +541,13 @@ suite('Desktop layout strategies', () => {
 		);
 	});
 
-	for (const composition of [
-		{ editor: false, auxiliaryBar: true },
-		{ editor: true, auxiliaryBar: true },
-		{ editor: true, auxiliaryBar: false },
-		{ editor: false, auxiliaryBar: false },
+	for (const { composition, noWorkspace } of [
+		{ composition: { editor: false, auxiliaryBar: true }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: true, auxiliaryBar: true }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: true, auxiliaryBar: false }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: false, auxiliaryBar: false }, noWorkspace: { editor: false, auxiliaryBar: false } },
 	]) {
-		test(`workspace picker preserves composition ${JSON.stringify(composition)} across No workspace`, async () => {
+		test(`workspace picker shows composition ${JSON.stringify(composition)} as Editor only in No workspace and restores it`, async () => {
 			const ctx = setup();
 			const quickChat = makeSession(URI.parse('session:/quick'), { status: SessionStatus.Untitled, isCreated: false, isQuickChat: true });
 			const initialWorkspaceSession = makeSession(URI.parse('session:/workspace-initial'), { status: SessionStatus.Untitled, isCreated: false });
@@ -561,21 +561,22 @@ suite('Desktop layout strategies', () => {
 			activate(initialWorkspaceSession);
 			harness.partVisibility.set(Parts.EDITOR_PART, composition.editor);
 			harness.partVisibility.set(Parts.AUXILIARYBAR_PART, composition.auxiliaryBar);
-			harness.setPartHiddenCalls.length = 0;
+			const visibility = () => ({
+				editor: harness.partVisibility.get(Parts.EDITOR_PART),
+				auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
+			});
 			activate(quickChat);
 			await timeout(0);
+			const noWorkspaceVisibility = visibility();
 			activate(restoredWorkspaceSession);
 			await timeout(0);
 
 			assert.deepStrictEqual({
-				visibility: {
-					editor: harness.partVisibility.get(Parts.EDITOR_PART),
-					auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
-				},
-				visibilityChanges: harness.setPartHiddenCalls,
+				noWorkspace: noWorkspaceVisibility,
+				restored: visibility(),
 			}, {
-				visibility: composition,
-				visibilityChanges: [],
+				noWorkspace,
+				restored: composition,
 			});
 		});
 	}
@@ -611,6 +612,32 @@ suite('Desktop layout strategies', () => {
 			visibility: { editor: false, auxiliaryBar: false },
 			visibilityChanges: [],
 		});
+	});
+
+	test('workspace picker keeps an Editor-only side pane that was closed and reopened in No workspace', async () => {
+		const ctx = setup();
+		const quickChat = makeSession(URI.parse('session:/quick'), { status: SessionStatus.Untitled, isCreated: false, isQuickChat: true });
+		const initialWorkspaceSession = makeSession(URI.parse('session:/workspace-initial'), { status: SessionStatus.Untitled, isCreated: false });
+		const restoredWorkspaceSession = makeSession(URI.parse('session:/workspace-restored'), { status: SessionStatus.Untitled, isCreated: false });
+		const emptyFiles = store.add(harness.instaService.createInstance(EmptyFileEditorInput, restoredWorkspaceSession.workspace.get()));
+		harness.activeGroupEditors.push(emptyFiles);
+		harness.activeEditorInput = emptyFiles;
+		harness.partVisibility.set(Parts.EDITOR_PART, false);
+		harness.partVisibility.set(Parts.AUXILIARYBAR_PART, true);
+		createDraftStrategy(ctx);
+
+		activate(initialWorkspaceSession);
+		activate(quickChat);
+		await timeout(0);
+		harness.layoutService.hideSidePane();
+		harness.layoutService.toggleSidePane();
+		activate(restoredWorkspaceSession);
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			editor: harness.partVisibility.get(Parts.EDITOR_PART),
+			auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
+		}, { editor: true, auxiliaryBar: false });
 	});
 
 	test('New Session allows Details to stay hidden after Empty Files opens it', () => {

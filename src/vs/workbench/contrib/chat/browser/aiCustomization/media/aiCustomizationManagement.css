@@ -657,17 +657,20 @@ per-word capitalization does not survive translation. */
 }
 
 .plugin-list-widget .plugin-installed-item .plugin-list-item-action,
+.plugin-list-widget .plugin-remote-item .plugin-list-item-action,
 .plugin-list-widget .mcp-server-item .mcp-server-actions {
 	display: contents;
 }
 
 .plugin-list-widget .plugin-installed-item .customization-toggle,
+.plugin-list-widget .plugin-remote-item .customization-toggle,
 .plugin-list-widget .mcp-server-item .customization-toggle {
 	order: 10;
 	margin-left: auto;
 }
 
 .plugin-list-widget .plugin-installed-item .plugin-card-icon-button,
+.plugin-list-widget .plugin-remote-item .plugin-card-icon-button,
 .plugin-list-widget .mcp-server-item .plugin-card-icon-button {
 	order: 11;
 }
@@ -1152,6 +1155,7 @@ per-word capitalization does not survive translation. */
 .ai-customization-management-editor .plugin-content-container > .plugin-list-widget > .mcp-list-container,
 .ai-customization-management-editor .plugin-content-container > .plugin-marketplaces-widget > .section-title-header,
 .ai-customization-management-editor .plugin-content-container > .plugin-marketplaces-widget > .list-search-and-button-container,
+.ai-customization-management-editor .plugin-content-container > .plugin-marketplaces-widget > .marketplaces-message,
 .ai-customization-management-editor .plugin-content-container > .plugin-marketplaces-widget > .mcp-list-container,
 .ai-customization-management-editor .tools-content-container > .tools-list-widget > .section-title-header,
 .ai-customization-management-editor .tools-content-container > .tools-list-widget > .tools-list-search-and-button-container,
@@ -2410,7 +2414,7 @@ per-word capitalization does not survive translation. */
 }
 
 .plugin-marketplaces-widget .marketplaces-message {
-	padding: var(--vscode-spacing-size120);
+	padding-block: var(--vscode-spacing-size120);
 	color: var(--vscode-descriptionForeground);
 }
 

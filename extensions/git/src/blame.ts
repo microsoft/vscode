@@ -8,7 +8,7 @@ import { Model } from './model';
 import { dispose, fromNow, getCommitShortHash, IDisposable, truncate } from './util';
 import { Repository } from './repository';
 import { throttle } from './decorators';
-import { BlameInformation, Commit } from './git';
+import { BlameInformation, Commit, isObjectId } from './git';
 import { fromGitUri, isGitUri, toGitUri } from './uri';
 import { emojify, ensureEmojis } from './emoji';
 import { getWorkingTreeAndIndexDiffInformation, getWorkingTreeDiffInformation } from './staging';
@@ -25,13 +25,15 @@ function lineRangeLength(startLineNumber: number, endLineNumberExclusive: number
 	return endLineNumberExclusive - startLineNumber;
 }
 
-function mapModifiedLineNumberToOriginalLineNumber(lineNumber: number, changes: readonly TextEditorChange[]): number {
+export function mapModifiedLineNumberToOriginalLineNumber(lineNumber: number, changes: readonly TextEditorChange[]): number {
 	if (changes.length === 0) {
 		return lineNumber;
 	}
 
+	let originalLineNumber = lineNumber;
 	for (const change of changes) {
-		// Do not process changes after the line number
+		// Do not process changes after the line number. The changes are positioned
+		// in the modified document, so compare them with the modified line number.
 		if (lineNumber < change.modified.startLineNumber) {
 			break;
 		}
@@ -39,24 +41,24 @@ function mapModifiedLineNumberToOriginalLineNumber(lineNumber: number, changes: 
 		// Map line number to the original line number
 		if (change.kind === TextEditorChangeKind.Addition) {
 			// Addition
-			lineNumber = lineNumber - lineRangeLength(change.modified.startLineNumber, change.modified.endLineNumberExclusive);
+			originalLineNumber = originalLineNumber - lineRangeLength(change.modified.startLineNumber, change.modified.endLineNumberExclusive);
 		} else if (change.kind === TextEditorChangeKind.Deletion) {
 			// Deletion
-			lineNumber = lineNumber + lineRangeLength(change.original.startLineNumber, change.original.endLineNumberExclusive);
+			originalLineNumber = originalLineNumber + lineRangeLength(change.original.startLineNumber, change.original.endLineNumberExclusive);
 		} else if (change.kind === TextEditorChangeKind.Modification) {
 			// Modification
 			const originalRangeLength = lineRangeLength(change.original.startLineNumber, change.original.endLineNumberExclusive);
 			const modifiedRangeLength = lineRangeLength(change.modified.startLineNumber, change.modified.endLineNumberExclusive);
 
 			if (originalRangeLength !== modifiedRangeLength) {
-				lineNumber = lineNumber - (modifiedRangeLength - originalRangeLength);
+				originalLineNumber = originalLineNumber - (modifiedRangeLength - originalRangeLength);
 			}
 		} else {
 			throw new Error('Unexpected change kind');
 		}
 	}
 
-	return lineNumber;
+	return originalLineNumber;
 }
 
 function getEditorDecorationRange(lineNumber: number): Range {
@@ -419,7 +421,7 @@ export class GitBlameController {
 			// 1) Commit - Resource in the multi-file diff editor when viewing the details of a commit.
 			// 2) HEAD   - Resource on the left-hand side of the diff editor when viewing a resource from the index.
 			// 3) ~      - Resource on the left-hand side of the diff editor when viewing a resource from the working tree.
-			if (/^[0-9a-f]{40}$/i.test(ref) || ref === 'HEAD' || ref === '~') {
+			if (isObjectId(ref) || ref === 'HEAD' || ref === '~') {
 				workingTreeChanges = allChanges = [];
 				workingTreeAndIndexChanges = undefined;
 			} else if (ref === '') {
@@ -478,7 +480,7 @@ export class GitBlameController {
 		} else {
 			// Resource with the `git` scheme
 			const { ref } = fromGitUri(textEditor.document.uri);
-			commit = /^[0-9a-f]{40}$/i.test(ref) ? ref : repository.HEAD.commit;
+			commit = isObjectId(ref) ? ref : repository.HEAD.commit;
 		}
 
 		// Git blame information

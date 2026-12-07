@@ -59,7 +59,7 @@ import { IAgentConfigurationService, getSessionSummaryWorkingDirectories } from 
 import { IAgentHostGitService } from '../common/agentHostGitService.js';
 import { IAgentHostCheckpointService } from '../common/agentHostCheckpointService.js';
 import { NodeWorkerDiffComputeService } from './diffComputeService.js';
-import { computeSessionDiffs, computeTurnDiffs, computeUnionedDiffs, computeWorkingSetFiles, type IIncrementalDiffOptions, type ISessionDiffSource } from './sessionDiffAggregator.js';
+import { computeSessionDiffs, computeTurnDiffs, computeTurnsDiffs, computeUnionedDiffs, computeWorkingSetFiles, type IIncrementalDiffOptions, type ISessionDiffSource } from './sessionDiffAggregator.js';
 import { getFileEditResourceKey } from './fileEditPath.js';
 import { IAgentHostChangesetService, CHANGES_SUMMARY_METADATA_KEYS, getChatChangesSummaryMetadataKey, META_CHANGES_SUMMARY, StaticChangesetKind, ChangesetDiffStrategy, type IRefreshBranchChangesetOptions, type ITrackedSessionDatabases, type ITrackedTurnDatabase } from '../common/agentHostChangesetService.js';
 import { IAgentHostChangesetSubscriptionService } from '../common/agentHostChangesetSubscriptionService.js';
@@ -436,8 +436,9 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		const workspaceless = chatOwned ? isChatWorkspaceless(this._stateManager, session, this._sessionStateStore.peek(URI.parse(sessionUri)), sessionWorkspaceless) : sessionWorkspaceless;
 		const source = resolveBranchChangesetScopeForOwner(this._stateManager, branchChangesetOwner)?.sourceUri ?? session;
 		const baseBranch = this._getBranchBaseBranch(source, this._sessionStateStore.peek(URI.parse(sessionUri)));
+		const hasNestedRepositories = chatOwned && this._getDiscoveredRepositoryRoots(session, this._getEffectiveWorkingDirectories(session)).length > 0;
 		this._stateManager.setChangesets(session, buildDefaultChangesetCatalog(session, this._chatOwnership.isRegisteredDefaultChat(session), workspaceless, catalogState, branchChangesetOwner,
-			(folderKey, recordedChat) => resolveAgentMergeOwningChat(this._stateManager, sessionUri, folderKey, recordedChat), baseBranch));
+			(folderKey, recordedChat) => resolveAgentMergeOwningChat(this._stateManager, sessionUri, folderKey, recordedChat), baseBranch, hasNestedRepositories));
 	}
 
 	private _getBranchChangesetOwner(owner: ProtocolURI): ProtocolURI {
@@ -550,10 +551,14 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		}
 		this._unavailableBranchOwners.delete(branchChangesetOwner);
 		this._failedBranchOwners.delete(branchChangesetOwner);
-		if (options?.force) {
+		if (options?.force || options?.baseBranchChanged) {
 			this._branchDiffFingerprints.delete(branchChangesetOwner);
 			this._branchRepositoryDiffs.delete(branchChangesetOwner);
 			this._branchForcedRefreshes.set(branchChangesetOwner, (this._branchForcedRefreshes.get(branchChangesetOwner) ?? 0) + 1);
+		}
+		if (options?.baseBranchChanged) {
+			// Reported as `Computing` rather than `Recomputing`, so clients show that the files they keep are no result yet.
+			this._stateManager.forgetCompletedChangesetResult(buildBranchChangesetUri(branchChangesetOwner));
 		}
 		this._scheduleStaticRecompute(branchChangesetOwner, 'branch');
 	}
@@ -803,124 +808,23 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		}
 
 		const compareUri = this._stateManager.registerChangeset(buildCompareTurnsChangesetUri(session, originalTurnId, modifiedTurnId));
-		let ref: ReturnType<ISessionDataService['openDatabase']>;
 		try {
-			ref = this._sessionDataService.openDatabase(URI.parse(this._getTrackedDatabaseUri(session)));
-		} catch (err) {
-			this._logService.warn(`[AgentHostChangesetService] Failed to open session database for compare-turns diff: ${session}`, err);
-			this._stateManager.dispatchServerAction(compareUri, {
-				type: ActionType.ChangesetStatusChanged,
-				status: ChangesetStatus.Error,
-				error: { errorType: 'computeFailed', message: err instanceof Error ? err.message : String(err) },
-			});
-			return compareUri;
-		}
-		try {
-			const workingDirectories = this._getEffectiveWorkingDirectories(session);
-			const workingDirectoryUris = workingDirectories?.map(workingDirectory => URI.parse(workingDirectory)) ?? [];
-			const sessionUri = URI.parse(this._containingSessionUri(session));
-			if (isMultiRootSession(workingDirectories)) {
-				const { gitRepositories, nonGitDirectories } = await resolveSessionRepositories(workingDirectoryUris, this._gitService);
-				if (nonGitDirectories.length > 0) {
-					this._stateManager.dispatchServerAction(compareUri, {
-						type: ActionType.ChangesetStatusChanged,
-						status: ChangesetStatus.Error,
-						error: { errorType: 'computeFailed', message: 'Compare requires git-backed folders.' },
-					});
-					return compareUri;
-				}
-				const perRepoDiffs: ISessionFileDiff[][] = [];
-				for (const repository of gitRepositories) {
-					const [originalCurrentRef, modifiedPair] = await Promise.all([
-						this._checkpointService.getTurnCheckpointPair(sessionUri, this._checkpointChat(session), originalTurnId, repository).then(p => p?.current),
-						this._checkpointService.getTurnCheckpointPair(sessionUri, this._checkpointChat(session), modifiedTurnId, repository),
-					]);
-					if (!originalCurrentRef || !modifiedPair) {
-						this._stateManager.dispatchServerAction(compareUri, {
-							type: ActionType.ChangesetStatusChanged,
-							status: ChangesetStatus.Error,
-							error: { errorType: 'computeFailed', message: `No checkpoint available for ${repository.toString()}; compare requires git-backed sessions.` },
-						});
-						return compareUri;
-					}
-					if (originalCurrentRef === modifiedPair.current) {
-						perRepoDiffs.push([]);
-						continue;
-					}
-					const diffs = await this._gitService.computeFileDiffsBetweenRefs(repository, {
-						sessionUri: session,
-						fromRef: originalCurrentRef,
-						toRef: modifiedPair.current,
-					});
-					if (diffs === undefined) {
-						this._stateManager.dispatchServerAction(compareUri, {
-							type: ActionType.ChangesetStatusChanged,
-							status: ChangesetStatus.Error,
-							error: { errorType: 'computeFailed', message: `Failed to compute compare-turns diff from git (${originalCurrentRef}..${modifiedPair.current}).` },
-						});
-						return compareUri;
-					}
-					perRepoDiffs.push([...diffs]);
-				}
-				this._publishChangesetDiffs(session, compareUri, dedupeSessionFileDiffs(perRepoDiffs));
-				return compareUri;
+			const turnIds = (this._stateManager.getSessionState(session)?.turns ?? []).map(turn => turn.id);
+			const originalIndex = turnIds.indexOf(originalTurnId);
+			const modifiedIndex = turnIds.indexOf(modifiedTurnId);
+			if (originalIndex === -1 || modifiedIndex < originalIndex) {
+				throw new Error(localize('compareTurnsUnavailable', "The compared turns are not available."));
 			}
-			const workingDir = workingDirectoryUris[0];
-			const [originalCurrentRef, modifiedPair] = await Promise.all([
-				this._checkpointService.getTurnCheckpointPair(sessionUri, this._checkpointChat(session), originalTurnId, workingDir).then(p => p?.current),
-				this._checkpointService.getTurnCheckpointPair(sessionUri, this._checkpointChat(session), modifiedTurnId, workingDir),
-			]);
-			if (!originalCurrentRef || !modifiedPair) {
-				// One of the turns has no checkpoint — either it's an
-				// unknown id, the session isn't git-backed, or the
-				// baseline / capture failed. No edit-tracker fallback
-				// exists for between-two-turns comparisons.
-				const missing = !originalCurrentRef && !modifiedPair
-					? 'both turns'
-					: !originalCurrentRef
-						? 'original turn'
-						: 'modified turn';
-				this._stateManager.dispatchServerAction(compareUri, {
-					type: ActionType.ChangesetStatusChanged,
-					status: ChangesetStatus.Error,
-					error: { errorType: 'computeFailed', message: `No checkpoint available for ${missing}; compare requires git-backed sessions.` },
-				});
-				return compareUri;
+			const comparedTurnIds = turnIds.slice(originalIndex + 1, modifiedIndex + 1);
+			await Promise.all(comparedTurnIds.map(turnId => this._waitForTurnEdits(session, turnId)));
+			const storage = this._getTrackedDatabaseUri(session);
+			const ref = this._sessionDataService.openDatabase(URI.parse(storage));
+			try {
+				const folderScope = this._getTrackedEditFolderScope(session, this._configurationService.getEffectiveWorkingDirectories(session));
+				this._publishChangesetDiffs(session, compareUri, await computeTurnsDiffs(storage, ref.object, this._diffComputeService, comparedTurnIds, folderScope));
+			} finally {
+				ref.dispose();
 			}
-			if (originalCurrentRef === modifiedPair.current) {
-				// Same endpoint on both sides — diff is empty by
-				// construction (covers compare(turn, turn) and the no-op
-				// turn case where two adjacent turns share a ref).
-				this._publishChangesetDiffs(session, compareUri, []);
-				return compareUri;
-			}
-			if (!workingDir) {
-				this._stateManager.dispatchServerAction(compareUri, {
-					type: ActionType.ChangesetStatusChanged,
-					status: ChangesetStatus.Error,
-					error: { errorType: 'computeFailed', message: 'No working directory recorded for session; compare requires git-backed sessions.' },
-				});
-				return compareUri;
-			}
-			const diffs = await this._gitService.computeFileDiffsBetweenRefs(workingDir, {
-				sessionUri: session,
-				fromRef: originalCurrentRef,
-				toRef: modifiedPair.current,
-			});
-			if (diffs === undefined) {
-				// `computeFileDiffsBetweenRefs` returns undefined to signal a
-				// git failure (not a git work tree, bad ref, transport error,
-				// etc.) and an empty array to signal "no changes". Collapsing
-				// both into [] would mask real failures as an empty Ready
-				// snapshot — surface the failure explicitly instead.
-				this._stateManager.dispatchServerAction(compareUri, {
-					type: ActionType.ChangesetStatusChanged,
-					status: ChangesetStatus.Error,
-					error: { errorType: 'computeFailed', message: `Failed to compute compare-turns diff from git (${originalCurrentRef}..${modifiedPair.current}).` },
-				});
-				return compareUri;
-			}
-			this._publishChangesetDiffs(session, compareUri, diffs);
 		} catch (err) {
 			this._logService.warn(`[AgentHostChangesetService] Failed to compute compare-turns diffs for ${session}/${originalTurnId}/${modifiedTurnId}`, err);
 			this._stateManager.dispatchServerAction(compareUri, {
@@ -928,8 +832,6 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				status: ChangesetStatus.Error,
 				error: { errorType: 'computeFailed', message: err instanceof Error ? err.message : String(err) },
 			});
-		} finally {
-			ref.dispose();
 		}
 		return compareUri;
 	}
@@ -2500,6 +2402,8 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		let branchFingerprint: string | undefined;
 		let repositoryFingerprints: ReadonlyMap<string, IRepositoryFingerprint> | undefined;
 		const forcedRefreshes = this._branchForcedRefreshes.get(session);
+		// A forced refresh queued a computation that follows this one, which publishes the result in its place.
+		const isOutdatedBranchComputation = () => kind === ChangesetKind.Branch && forcedRefreshes !== this._branchForcedRefreshes.get(session);
 		if (kind === ChangesetKind.Branch) {
 			const fingerprinted = await this._computeBranchFingerprint(session, workingDirectories, onWillReadBranchGit);
 			branchFingerprint = fingerprinted?.fingerprint;
@@ -2599,6 +2503,10 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				// Disposal released the database reference and listeners; nothing is published for a disposed service.
 				return;
 			}
+			if (isOutdatedBranchComputation()) {
+				outcome = 'preserved';
+				return;
+			}
 			if (!diffs) {
 				if (kind === 'branch') {
 					this._setChangesetFolderFailures(session, changesetUri, []);
@@ -2662,6 +2570,10 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				? await this._computeReviewedInfo(session)
 				: undefined;
 			if (this._store.isDisposed) {
+				return;
+			}
+			if (isOutdatedBranchComputation()) {
+				outcome = 'preserved';
 				return;
 			}
 			const currentWorkingDirectories = kind === 'session' && !isAhpChatChannel(session)

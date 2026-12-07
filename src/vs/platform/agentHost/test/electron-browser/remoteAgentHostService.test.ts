@@ -35,6 +35,8 @@ import { AgentHostAuthenticationPendingError, IAgentHostAdvertisedAuthentication
 import type { AgentInfo } from '../../common/state/sessionState.js';
 import type { AuthenticateParams } from '../../common/agent.js';
 import { ExtensionRemoteAgentHostsService } from '../../common/extensionRemoteAgentHosts.js';
+import { IWorkspaceTrustAuthorityMapping, IWorkspaceTrustManagementService } from '../../../workspace/common/workspaceTrust.js';
+import { Schemas } from '../../../../base/common/network.js';
 
 interface IRemoteAgentHostServiceTestAccess {
 	readonly _reconnectAttempts: Map<string, number>;
@@ -394,6 +396,9 @@ suite('RemoteAgentHostService', () => {
 			},
 		};
 		instantiationService.stub(IInstantiationService, mockInstantiationService as Partial<IInstantiationService>);
+		instantiationService.stub(IWorkspaceTrustManagementService, {
+			registerTrustAuthorityMapping: () => Disposable.None,
+		});
 
 		service = disposables.add(instantiationService.createInstance(RemoteAgentHostService));
 	});
@@ -2651,6 +2656,123 @@ suite('RemoteAgentHostService', () => {
 			configService.setEnabled(false);
 
 			assert.strictEqual(formatterFor('host1:8080'), undefined);
+		});
+	});
+
+	suite('workspace trust authority mappings', () => {
+		test('registers and disposes trust mappings for known SSH, WSL, Tunnel, and DevContainer hosts, including disconnected ones', () => {
+			const mappings = new Set<IWorkspaceTrustAuthorityMapping>();
+			const testInstantiation = disposables.add(new TestInstantiationService());
+			testInstantiation.stub(IConfigurationService, configService as unknown as IConfigurationService);
+			testInstantiation.stub(IInstantiationService, instantiationService);
+			testInstantiation.stub(ILogService, new NullLogService());
+			testInstantiation.stub(ILabelService, { registerFormatter: () => Disposable.None });
+			testInstantiation.stub(IStorageService, disposables.add(new InMemoryStorageService()));
+			testInstantiation.stub(IWorkspaceTrustManagementService, {
+				registerTrustAuthorityMapping: (mapping: IWorkspaceTrustAuthorityMapping) => {
+					mappings.add(mapping);
+					return toDisposable(() => mappings.delete(mapping));
+				},
+			});
+
+			const trustService = disposables.add(testInstantiation.createInstance(AgentsWindowRemoteAgentHostService));
+			const knownSsh = observableValue<readonly IRemoteAgentHostEntry[]>('knownSsh', [
+				{ name: 'mybox', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:mybox', sshConfigHost: 'mybox', hostName: '10.0.0.5' } },
+				{ name: 'dev@box:22', connection: { type: RemoteAgentHostEntryType.SSH, address: 'dev@box.example.com:22', hostName: 'box.example.com', user: 'dev', port: 22 } },
+				{ name: 'MyBox', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:MyBox', sshConfigHost: 'MyBox', hostName: '10.0.0.6' } },
+			]);
+			const sshFactory: IRemoteAgentHostConnectionFactory = {
+				kind: RemoteAgentHostEntryType.SSH,
+				entries: observableValue('activeSsh', []),
+				knownEntries: knownSsh,
+				createConnection: () => { throw new Error('unused'); },
+			};
+			const wslFactory = disposables.add(new TestConnectionFactory(RemoteAgentHostEntryType.WSL));
+			const tunnelFactory = disposables.add(new TestConnectionFactory(RemoteAgentHostEntryType.Tunnel));
+			const sandboxFactory = disposables.add(new TestConnectionFactory(RemoteAgentHostEntryType.CloudSandbox));
+
+			const sshReg = disposables.add(trustService.registerConnectionFactory(sshFactory));
+			disposables.add(trustService.registerConnectionFactory(wslFactory));
+			disposables.add(trustService.registerConnectionFactory(tunnelFactory));
+			disposables.add(trustService.registerConnectionFactory(sandboxFactory));
+
+			wslFactory.publishEntry({ name: 'Ubuntu', connection: { type: RemoteAgentHostEntryType.WSL, address: 'wsl:Ubuntu', distro: 'Ubuntu' } });
+			tunnelFactory.publishEntry({ name: 'Laptop', connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId: 'abc', clusterId: 'usw2', label: 'my-laptop' } });
+			sandboxFactory.publishEntry({ name: 'Sandbox', connection: { type: RemoteAgentHostEntryType.CloudSandbox, address: 'cloudsandbox:env1', environmentId: 'env1' } });
+			configService.setEntries([{ name: 'Socket', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://host1:8080' } }]);
+
+			const snapshot = () => [...mappings].map(m => ({
+				scheme: m.scheme,
+				authority: m.authority,
+				targetScheme: m.targetScheme,
+				targetAuthority: m.targetAuthority,
+				alternates: m.alternateTargetAuthorities,
+			}));
+			const registered = snapshot();
+
+			// Adding a second tunnel with the same display label makes the label ambiguous and strips it from both mappings.
+			tunnelFactory.publishEntry({ name: 'Laptop', connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId: 'def', clusterId: 'eus', label: 'My-Laptop' } });
+			const withCollidingTunnel = snapshot().filter(m => m.targetAuthority.startsWith('tunnel+'));
+
+			sshReg.dispose();
+			const afterSshRemoved = [...mappings].map(m => m.authority);
+
+			assert.deepStrictEqual({ registered, withCollidingTunnel, afterSshRemoved }, {
+				registered: [
+					{
+						scheme: AGENT_HOST_SCHEME,
+						authority: agentHostAuthority('ssh:mybox'),
+						targetScheme: Schemas.vscodeRemote,
+						targetAuthority: 'ssh-remote+mybox',
+						alternates: ['ssh-remote+7b22686f73744e616d65223a226d79626f78227d'],
+					},
+					{
+						scheme: AGENT_HOST_SCHEME,
+						authority: agentHostAuthority('dev@box.example.com:22'),
+						targetScheme: Schemas.vscodeRemote,
+						targetAuthority: 'ssh-remote+7b22686f73744e616d65223a22626f782e6578616d706c652e636f6d222c2275736572223a22646576222c22706f7274223a32327d',
+						alternates: undefined,
+					},
+					{
+						scheme: AGENT_HOST_SCHEME,
+						authority: agentHostAuthority('ssh:MyBox'),
+						targetScheme: Schemas.vscodeRemote,
+						targetAuthority: 'ssh-remote+7b22686f73744e616d65223a224d79426f78227d',
+						alternates: undefined,
+					},
+					{
+						scheme: AGENT_HOST_SCHEME,
+						authority: agentHostAuthority('wsl:Ubuntu'),
+						targetScheme: Schemas.vscodeRemote,
+						targetAuthority: 'wsl+Ubuntu',
+						alternates: undefined,
+					},
+					{
+						scheme: AGENT_HOST_SCHEME,
+						authority: agentHostAuthority('tunnel:abc'),
+						targetScheme: Schemas.vscodeRemote,
+						targetAuthority: 'tunnel+abc.usw2',
+						alternates: ['tunnel+my-laptop'],
+					},
+				],
+				withCollidingTunnel: [
+					{
+						scheme: AGENT_HOST_SCHEME,
+						authority: agentHostAuthority('tunnel:abc'),
+						targetScheme: Schemas.vscodeRemote,
+						targetAuthority: 'tunnel+abc.usw2',
+						alternates: undefined,
+					},
+					{
+						scheme: AGENT_HOST_SCHEME,
+						authority: agentHostAuthority('tunnel:def'),
+						targetScheme: Schemas.vscodeRemote,
+						targetAuthority: 'tunnel+def.eus',
+						alternates: undefined,
+					},
+				],
+				afterSshRemoved: [agentHostAuthority('wsl:Ubuntu'), agentHostAuthority('tunnel:abc'), agentHostAuthority('tunnel:def')],
+			});
 		});
 	});
 });

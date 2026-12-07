@@ -16,7 +16,7 @@ import { CopilotCliVSCodeAssignmentContextKey } from '../common/copilotCliConfig
 import { logSettingExperimentTrigger } from '../../telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { getSessionRelatedPullRequestUrls, isAhpChatChannel, ISessionGitHubState, ISessionWithDefaultChat, parseSubagentSessionUri, readFolderGitHubState, readFolderScopeGitState, readSessionGitData, readSessionGitHubData, readSessionGitState, readSessionSourceControlState, SessionLifecycle, SessionSourceControlOutcome, withInitialSessionPullRequest, withMostRecentRelatedSessionPullRequest, withMostRecentSessionPullRequest, withFolderGitHubState, withFolderScopeGitState, withSessionGitState, withSessionSourceControlState, type ISessionGitState, type ISessionSourceControlState, type SessionSummaryMeta } from '../common/state/sessionState.js';
-import { IAgentHostGitService } from '../common/agentHostGitService.js';
+import { BaseBranch, IAgentHostGitService } from '../common/agentHostGitService.js';
 import { ActionType } from '../common/state/sessionActions.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../common/agentHostSessionStateStore.js';
@@ -32,8 +32,9 @@ import { isCancellationError } from '../../../base/common/errors.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { IAgentHostAuthenticationService } from './agentHostAuthenticationService.js';
 import { AgentHostPullRequestAssociationResolver } from './agentHostPullRequestAssociationResolver.js';
-import { isSessionChatInFolder, resolveBranchChangesetScopeForOwner, resolveBranchChangesetScopeForSource, resolveGitHubStateFolder, type IGitHubStateFolder } from './agentHostBranchChangesetScope.js';
+import { isFolderOnlyScope, isSessionChatInFolder, resolveBranchChangesetScopeForOwner, resolveBranchChangesetScopeForSource, resolveGitHubStateFolder, type IGitHubStateFolder } from './agentHostBranchChangesetScope.js';
 import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../common/agentHostWorkingDirectories.js';
+import { parseFolderChangesetOwnerUri } from '../common/changesetUri.js';
 import { readSessionNonRepositoryFolders, withSessionNonRepositoryFolders } from '../common/meta/agentSessionNonRepositoryFoldersMeta.js';
 import { readSessionRepositories, withSessionRepositories, type ISessionRepositoryEntry } from '../common/meta/agentSessionRepositoriesMeta.js';
 import { readSessionArtifacts, SessionArtifactType } from '../common/sessionArtifacts.js';
@@ -192,6 +193,10 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	}
 
 	async attachSessionGitHubPullRequest(sessionKey: string, source?: IAgentHostCredentialSource): Promise<IPullRequestLookupFailure | void> {
+		const folderOnly = this._resolveFolderOnlyOwner(sessionKey);
+		if (folderOnly) {
+			return this._attachFolderOnlyGitHubPullRequest(folderOnly, this._captureCredentials(folderOnly.sessionUri, source));
+		}
 		const credentials = this._captureCredentials(sessionKey, source);
 		await this._refreshSessionGitState(sessionKey, credentials);
 		if (isAhpChatChannel(sessionKey) && !this._chatOwnership.isRegisteredDefaultChat(sessionKey)) {
@@ -331,6 +336,35 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 			this._logService.warn(`[AgentHostGitStateService][attachSessionGitHubPullRequest] Failed to find pull request for ${sessionKey}`, error);
 			return toPullRequestLookupFailure(error);
 		}
+	}
+
+	/**
+	 * The session and root of the folder-only scope (see `isFolderOnlyScope`) that a folder changeset owner URI names,
+	 * other than the session's first folder, or `undefined` for any other key. Its session's refresh records the
+	 * folder's Git state, GitHub repository and pull request, under the scope of the root alone.
+	 */
+	private _resolveFolderOnlyOwner(key: string): { readonly sessionUri: string; readonly root: string } | undefined {
+		const owner = parseFolderChangesetOwnerUri(key);
+		const scope = owner ? resolveBranchChangesetScopeForOwner(this._stateManager, key) : undefined;
+		const root = scope?.workingDirectories.length === 1 ? scope.workingDirectories[0] : undefined;
+		return owner && scope && root !== undefined && isFolderOnlyScope(this._stateManager, scope)
+			&& root !== this._stateManager.getSessionSummary(owner.sessionUri)?.workingDirectories?.[0]
+			? { sessionUri: owner.sessionUri, root }
+			: undefined;
+	}
+
+	/**
+	 * Refreshes a folder-only scope through its session, then looks up the pull request of the folder's branch.
+	 * @returns Why looking up the pull request failed, if it did, as for a chat's folder.
+	 */
+	private async _attachFolderOnlyGitHubPullRequest(folderOnly: { readonly sessionUri: string; readonly root: string }, credentials: IRepositoryCredentialContext): Promise<IPullRequestLookupFailure | void> {
+		await this._refreshSessionGitState(folderOnly.sessionUri, credentials);
+		const gitState = readFolderScopeGitState(this._stateManager.getSessionState(folderOnly.sessionUri)?._meta, getWorkingDirectoryScopeId([folderOnly.root]));
+		if (credentials.sponsorUnavailable || !gitState) {
+			return;
+		}
+		const folder = { sessionUri: folderOnly.sessionUri, sourceUri: folderOnly.sessionUri, folderKey: getWorkingDirectoryKey(folderOnly.root), isSessionFolder: false, workingDirectory: folderOnly.root };
+		return this._pullRequestSequencer.queue(`${folder.sessionUri}#${folder.folderKey}`, () => this._attachAdditionalFolderPullRequest(folder, gitState, credentials));
 	}
 
 	/** Queues a pull request lookup for a folder other than the session folder. */
@@ -500,6 +534,10 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	}
 
 	async refreshSessionGitState(sessionKey: string, source?: IAgentHostCredentialSource, options?: IRefreshSessionGitStateOptions): Promise<void> {
+		const folderOnly = this._resolveFolderOnlyOwner(sessionKey);
+		if (folderOnly) {
+			return this._refreshSessionGitState(folderOnly.sessionUri, this._captureCredentials(folderOnly.sessionUri, source), options);
+		}
 		return this._refreshSessionGitState(sessionKey, this._captureCredentials(sessionKey, source), options);
 	}
 
@@ -595,7 +633,7 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	/**
 	 * Reads the Git state of the directory a key resolves to when the read starts, and publishes what changed.
 	 * @returns Whether the key cools down before its next read; it does not when it resolved to no directory, or when
-	 * the result was dropped because the key moved to another directory during the read.
+	 * the result was dropped because the key moved to another directory or base branch during the read.
 	 */
 	private async _readAndPublishGitState(sessionKey: string, refresh: IPendingGitStateRefresh): Promise<boolean> {
 		const { credentials, force } = refresh;
@@ -613,9 +651,11 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 
 			const baseBranchRef = await this.resolveSessionBaseBranchRef(sessionKey);
 			const gitState = await this._readGitState(workingDirectoryUri, baseBranchRef, force);
+			// A base branch recorded during the read is published right away, which this read against the previous base must not undo.
+			const currentBaseBranchRef = await this.resolveSessionBaseBranchRef(sessionKey);
 			const currentWorkingDirectory = this._resolveGitStateWorkingDirectory(sessionKey);
-			if (currentWorkingDirectory === undefined || !isEqual(workingDirectoryUri, URI.parse(currentWorkingDirectory))) {
-				// Not cooling down lets a refresh of the key's new working directory start right away.
+			if (currentWorkingDirectory === undefined || !isEqual(workingDirectoryUri, URI.parse(currentWorkingDirectory)) || currentBaseBranchRef !== baseBranchRef) {
+				// Not cooling down lets a refresh of the key's new working directory or base start right away.
 				return false;
 			}
 			// An `undefined` result is inconclusive: it is returned both when
@@ -1048,8 +1088,9 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	/**
 	 * Lists each folder's own repository (every folder that is in one, also when another folder is in the same repository),
 	 * or, for a folder that is not in one, the repositories in its immediate subfolders, once across the session. Returns
-	 * `undefined` when no folder has such nested repositories, as each folder is then its own repository. See
-	 * {@link _refreshSessionRepositories} for the bounds.
+	 * `undefined` when at most one folder is in a repository, as its own root, and no folder has nested repositories. A
+	 * session of several folders in repositories lists them, also when each is its own, so that clients know once they are
+	 * found which share a repository. See {@link _refreshSessionRepositories} for the bounds.
 	 */
 	private async _discoverRepositories(folders: readonly string[], fresh: boolean, refreshedRoots: ReadonlySet<string>): Promise<Readonly<Record<string, readonly ISessionRepositoryEntry[]>> | undefined> {
 		const result: Record<string, ISessionRepositoryEntry[]> = {};
@@ -1083,14 +1124,22 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 				}
 			}
 		}
-		return nested ? result : undefined;
+		// A folder in a repository whose root is above it, which another folder can share
+		const rootAboveFolder = discovered.some((folder, index) => {
+			const ownRoot = ownRoots[index];
+			return !!ownRoot && getWorkingDirectoryScopeId([ownRoot.toString()]) !== getWorkingDirectoryScopeId([folder]);
+		});
+		// Several folders in repositories: whether they share one is known only from their roots
+		const repositoryFolders = ownRoots.filter(isDefined).length;
+		return nested || rootAboveFolder || repositoryFolders > 1 ? result : undefined;
 	}
 
 	/**
 	 * Associates the pull request of the current branch of a session folder other than its first, as for a chat's
 	 * folder. The result applies only while the folder is still on that branch of that GitHub repository.
 	 */
-	private async _attachAdditionalFolderPullRequest(folder: IGitHubStateFolder & { readonly folderKey: string; readonly workingDirectory: string }, gitState: ISessionGitState, credentials: IRepositoryCredentialContext): Promise<void> {
+	/** @returns Why looking up the pull request failed, if it did; a refresh in the background only logs it. */
+	private async _attachAdditionalFolderPullRequest(folder: IGitHubStateFolder & { readonly folderKey: string; readonly workingDirectory: string }, gitState: ISessionGitState, credentials: IRepositoryCredentialContext): Promise<IPullRequestLookupFailure | void> {
 		const state = this._stateManager.getSessionState(folder.sessionUri);
 		const branchName = gitState.branchName;
 		const currentGitHubState = readFolderGitHubState(state?._meta, folder.folderKey);
@@ -1120,6 +1169,7 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 			this._persistInBackground(this._applySessionGitHubState(folder, latestMeta, latestGitHubState, nextGitHubState, true));
 		} catch (error) {
 			this._logService.warn(`[AgentHostGitStateService] Failed to find the pull request of folder ${folder.workingDirectory} of ${folder.sessionUri}`, error);
+			return toPullRequestLookupFailure(error);
 		}
 	}
 
@@ -1148,6 +1198,10 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	}
 
 	getSessionGitState(sessionKey: string): ISessionGitState | undefined {
+		const folderOnly = this._resolveFolderOnlyOwner(sessionKey);
+		if (folderOnly) {
+			return readFolderScopeGitState(this._stateManager.getSessionState(folderOnly.sessionUri)?._meta, getWorkingDirectoryScopeId([folderOnly.root]));
+		}
 		if (!isAhpChatChannel(sessionKey)) {
 			return readSessionGitState(this._stateManager.getSessionState(sessionKey)?._meta);
 		}
@@ -1610,6 +1664,19 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 			const gitData = readSessionGitData(this._stateManager.getSessionState(sessionKey)?._meta);
 			await this._saveSessionState(sessionKey, META_GIT_DATA_STATE, JSON.stringify(Object.fromEntries(gitData)));
 		});
+	}
+
+	async setSessionBaseBranch(sessionKey: string, baseBranch: BaseBranch): Promise<void> {
+		const gitState = this.getSessionGitState(sessionKey);
+		if (!gitState) {
+			return;
+		}
+		const nextGitState: ISessionGitState = { ...gitState, baseBranchRef: baseBranch.ref, baseBranchName: baseBranch.branch };
+		if (isAhpChatChannel(sessionKey)) {
+			await this._setChatGitState(sessionKey, nextGitState);
+		} else {
+			await this._setSessionGitState(sessionKey, nextGitState);
+		}
 	}
 
 	private async _saveSessionState(sessionKey: string, key: string, value: string): Promise<void> {

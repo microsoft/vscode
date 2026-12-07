@@ -10,6 +10,7 @@ export const AgentHostDevContainersCapabilityMetaKey = 'vscode.devContainers';
 export const AgentHostDevContainerEnvironmentsCapabilityMetaKey = 'vscode.devContainerEnvironments';
 
 export const AgentHostDevContainerFolderContainersCapabilityMetaKey = 'vscode.devContainerFolderContainers';
+export const AgentHostDevContainerEnginesCapabilityMetaKey = 'vscode.devContainerEngines';
 
 /** Whether the host supports launching and relaying Dev Container Agent Hosts. */
 export function supportsAgentHostDevContainers(result: InitializeResult | undefined): boolean {
@@ -21,7 +22,15 @@ export function supportsAgentHostDevContainerEnvironments(result: InitializeResu
 	return supportsAgentHostDevContainers(result) && result?._meta?.[AgentHostDevContainerEnvironmentsCapabilityMetaKey] === true;
 }
 
-/** Whether the host lists the folder Dev Containers on its Docker engine and connects to them only while they run on request. */
+/**
+ * Whether the host lists the folder Dev Containers on its container engines, only Docker's on hosts without
+ * {@link supportsAgentHostDevContainerEngines}, and connects to them only while they run on request.
+ */
 export function supportsAgentHostDevContainerFolderContainers(result: InitializeResult | undefined): boolean {
 	return supportsAgentHostDevContainers(result) && result?._meta?.[AgentHostDevContainerFolderContainersCapabilityMetaKey] === true;
+}
+
+/** Whether the host reports its container engines and accepts an engine other than Docker when connecting. */
+export function supportsAgentHostDevContainerEngines(result: InitializeResult | undefined): boolean {
+	return supportsAgentHostDevContainers(result) && result?._meta?.[AgentHostDevContainerEnginesCapabilityMetaKey] === true;
 }

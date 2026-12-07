@@ -18,6 +18,7 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import { ContextKeyService } from '../../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../../services/agentsMode/common/agentsMode.js';
 import { INotificationService } from '../../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../../platform/notification/test/common/testNotificationService.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
@@ -76,6 +77,7 @@ suite('Agent host Work in Parallel choice on send', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const configuration = new TestConfigurationService({ [ChatConfiguration.EditorWindowEnableWorktree]: true });
 		instantiationService.stub(IConfigurationService, configuration);
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		const contextKeyService = disposables.add(new ContextKeyService(configuration));
 		contextKeyService.createKey(ChatContextKeys.enabled.key, options.ai ?? true);
 		instantiationService.stub(IContextKeyService, contextKeyService);
@@ -85,6 +87,7 @@ suite('Agent host Work in Parallel choice on send', () => {
 		}));
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false, remoteAuthority: undefined }));
 		instantiationService.stub(IWorkspaceFolderLocationService, upcastPartial<IWorkspaceFolderLocationService>({ getLocation: () => undefined, canSetLocation: () => true }));
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: false, windowFolders: [], onDidChange: Event.None }));
 		instantiationService.stub(IAgentHostWorktreeLocationsCache, upcastPartial<IAgentHostWorktreeLocationsCache>({ isActive: () => !!configuration.getValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree), getLocations: () => [], refresh: () => { }, onWillRefresh: Event.None, onDidChange: Event.None }));
 		const chosen = new Set<string>();
 		instantiationService.stub(IAgentHostNewSessionFolderService, upcastPartial<IAgentHostNewSessionFolderService>({ getFolder: () => undefined, isNewWorktree: () => false, isIsolationChosen: (resource: URI) => chosen.has(resource.toString()), setIsolationChosen: (resource: URI) => { chosen.add(resource.toString()); } }));
