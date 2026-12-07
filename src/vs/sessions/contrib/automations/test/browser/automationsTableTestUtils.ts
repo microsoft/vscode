@@ -49,6 +49,7 @@ export function setupModalHistoryServices(instantiationService: TestInstantiatio
 	const sessionsChanged = store.add(new Emitter<ISessionsChangeEvent>());
 	const sessions = new class extends TestSessionsManagementService {
 		override readonly onDidChangeSessions = sessionsChanged.event;
+		override async resolveSessionResource(resource: URI): Promise<URI> { return resource; }
 	}([]);
 	instantiationService.stub(ISessionsManagementService, sessions);
 	stubSessionsService(instantiationService, new class extends mock<ISessionsService>() {

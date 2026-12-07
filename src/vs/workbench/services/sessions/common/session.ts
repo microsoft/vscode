@@ -1162,6 +1162,11 @@ export interface ISession {
 	readonly remoteConnectionStatus?: IObservable<SessionRemoteConnectionStatus>;
 	/** Session turn that created this session, when it was created by another agent session. */
 	readonly createdBySession?: IObservable<ISessionCreationReference | undefined>;
+	/**
+	 * A web page where the session can be followed and steered, such as its GitHub task page, which GitHub Mobile
+	 * also opens in the app. Absent or `undefined` when the session has none.
+	 */
+	readonly webUrl?: IObservable<URI | undefined>;
 
 	// Reactive properties
 

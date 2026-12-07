@@ -103,19 +103,19 @@ suite('AgentHostSandboxToggle', () => {
 		assert.deepStrictEqual({ toggles, writes }, {
 			toggles: [
 				{
-					label: 'Sandboxing for terminal',
-					title: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
+					label: 'Sandbox',
+					title: 'Run this session\'s commands and tools inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
 					checked: false,
 					disabled: false,
 				},
 				{
-					label: 'Sandboxing for terminal',
+					label: 'Sandbox',
 					title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.',
 					checked: true,
 					disabled: false,
 				},
 				{
-					label: 'Sandboxing for terminal',
+					label: 'Sandbox',
 					title: 'Sandboxing is required by your organization',
 					checked: true,
 					disabled: true,
@@ -191,7 +191,7 @@ suite('AgentHostSandboxToggle', () => {
 			title: toggle.title,
 		}, {
 			label: 'Sandboxing in Dev Container', checked: true, disabled: false, showInfoIcon: true,
-			title: 'Start the Dev Container with the additional Docker options that terminal sandboxing requires. This relaxes the outer container\'s isolation; terminal commands still run inside their own sandbox.',
+			title: 'Start the Dev Container with the additional Docker options that sandboxing requires. This relaxes the outer container\'s isolation; commands and tools still run inside their own sandbox.',
 		});
 	});
 

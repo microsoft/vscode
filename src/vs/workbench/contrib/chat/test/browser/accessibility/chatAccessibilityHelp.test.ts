@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { isWeb } from '../../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ChatSessionArchiveActionWording } from '../../../../../../platform/chat/common/sessionArchiveActions.js';
 import { MockKeybindingService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -161,6 +162,15 @@ suite('Chat Accessibility Help', () => {
 			&& help.includes('<keybinding:workbench.action.chat.attachContext>')
 			&& help.includes('checkboxes or Space to select items')
 			&& help.includes('Closing the dialog returns focus to the chat input')), [true, true, true, true, true, true]);
+	});
+
+	test('documents adding folders only in the desktop Agents window', () => {
+		assert.deepStrictEqual([
+			getAccessibilityHelpText('agentView', new MockKeybindingService(), true),
+			getAccessibilityHelpText('agentView', new MockKeybindingService(), true, true),
+			getAccessibilityHelpText('panelChat', new MockKeybindingService(), true, true),
+			getAccessibilityHelpText('quickChat', new MockKeybindingService(), true, true),
+		].map(help => help.includes('choose Folder... to add folders')), [false, !isWeb, !isWeb, false]);
 	});
 
 	test('explains source labels for same-named Agent Host agents', () => {

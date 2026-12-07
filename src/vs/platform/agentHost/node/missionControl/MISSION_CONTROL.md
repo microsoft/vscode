@@ -22,6 +22,8 @@ Registration uses `https://api.github.com`. Desktop sharing grants `/` on macOS/
 
 Registration and heartbeat `capabilities.current_sessions` count durable session-registry identities, independently of sidebar filters and provider availability. Counting does not load provider metadata or session transcripts. Metadata reads have a 60-second budget; a failed or timed-out device remote-control policy read prevents registration unless the explicit local policy override below is enabled.
 
+With `chat.remoteConnections.showConnectedDevices`, the **Allow Remote Connections** button shows how many other devices are connected while sharing is on. It counts clients that completed the AHP handshake over a relay lane or a Dev Tunnel; clients reporting the same `vscode.clientMachineId` count once. Clients do not announce leaving a relay lane, so a client that has gone counts until its lane's 15-minute keep-alive timeout.
+
 CLI hosts started with `code agent host --github-environment` use their saved GitHub OAuth credential for both Copilot and repository execution, as well as environment registration. Startup installs that credential through trusted management IPC into a parent-owned execution slot and enables host-credential mode before reporting ready; inner-process crash recovery reinstalls it. Direct-client authentication and sign-out cannot replace or revoke that slot. Parent replacement invalidates earlier captures; revocation, missing resources, or expiry do not fall back to client credentials. Remote clients still authenticate as the registered owner, but their identity-only tokens do not replace the host execution credential. The CLI login requests `read:user`, `user:email`, `repo`, and `workflow`; organization SSO authorization must also be granted to that OAuth login. Desktop sharing retains its host-owner credential setting, and SSH and dev-tunnel authentication are unchanged.
 
 ### Local integration testing
@@ -110,17 +112,14 @@ Native authoritative AHP actions and selected genuine SDK metadata are mirrored 
 
 Registration accepts unbound sealed tokens for compatibility with deployed pre-sealed clients. Supplied bindings are verified; unbound envelopes remain replayable. Backend tests can require binding through `IMissionControlOptions.requireConnectionBinding`. Optional MCP resource context and MCP completion correlation have the limitations described below and in the matrix. Do not infer stronger guarantees from successful transport authentication.
 
-By default, the SDK's canonical device `remoteControl` branch is read before registration and forwarded to MC for enforcement. Failed initial reads do not register as unrestricted. The host does not introduce a second enterprise-policy parser or claim local enforcement of every predicate against a compromised MC signer.
+### Enterprise policy
 
-### Explicit local remote-control policy override
+Every live registration and heartbeat check-in reads enterprise policy for the registering credential before it contacts Mission Control. This applies equally to desktop sharing, `code agent host --github-environment`, and remote hosts that a directly connected client registers.
 
-The unregistered, default-off `chat.agentHost.experimentalMissionControl.ignoreRemoteControlPolicy` setting is a testing override available in built products. Set it to `true` in the host owner's **local User settings** to skip the device `remoteControl` policy read and omit that branch from Mission Control registration, allowing active connections despite device enterprise restrictions on creating sessions or sending messages. Application user settings also apply; workspace, workspace-folder, remote-user, and default values cannot enable it. The setting is absent from the Settings UI and schema.
+- **`remoteControl` managed setting.** The runtime resolves the effective device and account (GitHub managed settings) `remoteControl` branch for the registering credential. When `mode` is `disabled`, the host does not register, and withdraws an existing registration. Other modes are forwarded to MC, which enforces them for controlling clients. A read that fails, or that the runtime reports as fail-closed, does not register as unrestricted.
+- **Account preview features.** The host reads `editor_preview_features` from the account's Copilot token, the same account policy that disables the `ChatAgentHostGitHubEnvironments` setting in a window. When it is `0`, the host does not register, and withdraws an existing registration. Like desktop account policy, the value is refreshed hourly, a failed refresh keeps the last fetched value, and an account without a fetched value is not restricted.
 
-```json
-"chat.agentHost.experimentalMissionControl.ignoreRemoteControlPolicy": true
-```
-
-This bypasses the entire device `remoteControl` branch, not other runtime managed settings, tool permissions, authentication, or workspace grants. Mission Control can still issue signed passive connections, which remain read-only. Changing the setting closes existing relay lanes and reconfigures registration; reconnect the remote client afterward. Remove the setting or set it to `false` to restore device policy reporting and its failed-read gate.
+A policy refusal fails with `MissionControlPolicyDisabled`. Desktop sharing reports that the organization does not allow sharing; the CLI prints the reason and exits instead of retrying. The host does not introduce a second enterprise-policy parser or claim local enforcement of every predicate against a compromised MC signer.
 
 ### User-host credential authority
 

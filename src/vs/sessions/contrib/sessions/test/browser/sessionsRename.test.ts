@@ -30,6 +30,7 @@ import { IAction, Separator } from '../../../../../base/common/actions.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
@@ -61,7 +62,6 @@ import { createListHarness, createTestSession, TestCommandService, TestSessionsM
 import '../../browser/sessionsActions.js';
 import '../../browser/views/sessionsViewActions.js';
 import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
-import '../../../chat/browser/newSessionFolderQuickPickAction.js';
 import { ITestSessionWithChat, stubMissingSessionHostsFromSessionsService, stubPaneHost, testGridPane, stubSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 
 class TestQuickInputService extends mock<IQuickInputService>() {
@@ -811,12 +811,13 @@ suite('Sessions rename', () => {
 				createdInline: harness.createdGroups,
 				pinChanges: harness.pinChanges,
 			}, {
+				// The list says it created the groups, for telemetry
 				commands: [
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [session.sessionId], parentId: undefined }] },
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [session.sessionId], parentId: undefined, source: 'sessionsList' }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id, source: 'sessionsList' }] },
 					{ commandId: NEW_SESSION_WORKSPACE_COMMAND_ID, args: [] },
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: undefined }] },
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: undefined, source: 'sessionsList' }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id, source: 'sessionsList' }] },
 				],
 				emptySpace: ['New Session', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
 				inboxEmptySpace: ['New Session', 'New Session in Folder...', '---', 'New Workspace...'],
@@ -837,7 +838,7 @@ suite('Sessions rename', () => {
 			const menus = (separateNavigation: boolean, editorAvailable = true) => {
 				const harness = createListHarness(disposables, [createTestSession('Session').session]);
 				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
-				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY]) {
+				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY, IsSessionsWindowContext]) {
 					key.bindTo(contextKeyService).set(true);
 				}
 				SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(editorAvailable);
@@ -881,7 +882,7 @@ suite('Sessions rename', () => {
 			const headerMenu = (editorAvailable: boolean, sectionId: string) => {
 				const harness = createListHarness(disposables, [createTestSession('Session').session]);
 				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
-				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY]) {
+				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY, IsSessionsWindowContext]) {
 					key.bindTo(contextKeyService).set(true);
 				}
 				SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(editorAvailable);

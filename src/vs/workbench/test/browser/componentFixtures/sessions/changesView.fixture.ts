@@ -47,7 +47,7 @@ import { GitHubCheckConclusion, GitHubCheckStatus, GitHubCIOverallStatus, IGitHu
 import { IFocusedSessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { focusedSessionHostServiceOf, ITestSessionWithChat, sessionHostServiceOf, stubSessionHosts, testGridPanes } from '../../../../contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ISessionsService } from '../../../../contrib/sessions/browser/sessionsService.js';
-import { BRANCH_CHANGES_CHANGESET_ID, IChat, IGitHubInfo, ISession, ISessionCapabilities, ISessionChangesetFolderFailure, ISessionChangeset, ISessionChangesetOperation, ISessionChangesSummary, ISessionFileChange, ISessionGitRepository, ISessionWorkspace, SessionRepositoryKind, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, IChat, IGitHubInfo, ISession, ISessionCapabilities, ISessionChangesetFolderFailure, ISessionChangeset, ISessionChangesetOperation, ISessionChangesSummary, ISessionFileChange, ISessionGitRepository, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionRepositoryKind, SessionStatus } from '../../../../services/sessions/common/session.js';
 import type { IChangesRepository, IChangesRepositoryGroup } from '../../../../contrib/sessions/common/changesRepositories.js';
 import { ChangesViewService } from '../../../../contrib/sessionChanges/browser/changesViewService.js';
 import { IAgentFeedbackService } from '../../../../contrib/sessions/browser/agentFeedback.js';
@@ -142,7 +142,7 @@ class FixtureChangesViewService extends Disposable implements IChangesViewServic
 	constructor(session: ITestSessionWithChat, options: IChangesViewFixtureOptions) {
 		super();
 
-		const changeset = createChangeset(options.changes, options.repositories?.failed);
+		const changeset = createChangeset(options.changes, options.repositories?.failed, !!options.repositories);
 		this.viewModeObs.set(options.viewMode, undefined);
 		// The repositories, their grouping and the changes of the shown one are the real service's
 		this._repositories = this._register(new ChangesViewService(
@@ -309,11 +309,12 @@ class FixtureViewDescriptorService extends mock<IViewDescriptorService>() {
 	override reset(): void { }
 }
 
-function createChangeset(changes: readonly ISessionFileChange[], failedRepository?: URI): ISessionChangeset {
+/** @param ofAllRepositories Whether it is Session Changes, which show those of all repositories, else Branch Changes, which show one. */
+function createChangeset(changes: readonly ISessionFileChange[], failedRepository?: URI, ofAllRepositories = false): ISessionChangeset {
 	return new class extends mock<ISessionChangeset>() {
 		override readonly folderFailures = constObservable(failedRepository ? [{ workingDirectory: failedRepository, message: 'Git is not available in this folder' }] : []);
-		override readonly id = BRANCH_CHANGES_CHANGESET_ID;
-		override readonly label = 'Branch Changes';
+		override readonly id = ofAllRepositories ? SESSION_CHANGES_CHANGESET_ID : BRANCH_CHANGES_CHANGESET_ID;
+		override readonly label = ofAllRepositories ? 'Session Changes' : 'Branch Changes';
 		override readonly isEnabled = constObservable(true);
 		override readonly isDefault = constObservable(true);
 		override readonly isLoadingChanges = constObservable(false);
@@ -414,7 +415,7 @@ function createSession(options: IChangesViewFixtureOptions): ITestSessionWithCha
 		supportsMultipleChats: false,
 		supportsRename: true,
 	};
-	const changesets = [createChangeset(options.changes, options.repositories?.failed)];
+	const changesets = [createChangeset(options.changes, options.repositories?.failed, !!options.repositories)];
 	// A chat without its own folders shares the session's workspace.
 	const workspace = constObservable(createFixtureWorkspace(options));
 	const chat = new class extends mock<IChat>() {
@@ -746,7 +747,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 
 	Repositories_List: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The changed files are grouped under three root rows, vscode, extensions/copilot and vscode-docs, each with its branch beside its name and its files listed below it with paths relative to that repository.'],
+		expectedVisualDescriptions: ['The changed files are grouped under three root rows, vscode, extensions/copilot and vscode-docs, each with its files listed below it with paths relative to that repository.'],
 		render: ctx => renderChangesView(ctx, {
 			viewMode: ChangesViewMode.List,
 			changes: REPOSITORY_CHANGES,
@@ -757,7 +758,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 
 	Repositories_SharedRoot: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['Two root rows, mono and vscode-docs, each with its branch: the files of both the app and lib folders of the mono repository are listed together under the one mono row.'],
+		expectedVisualDescriptions: ['Two root rows, mono and vscode-docs: the files of both the app and lib folders of the mono repository are listed together under the one mono row.'],
 		render: ctx => renderChangesView(ctx, {
 			viewMode: ChangesViewMode.List,
 			changes: [
@@ -786,7 +787,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 
 	Repositories_SharedRootFailed: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['One root row, mono, shows "Git is not available in this folder" in the error color instead of its branch, with the changed file of its app folder below it: the lib folder of the same repository failed.'],
+		expectedVisualDescriptions: ['One root row, mono, shows "Git is not available in this folder" in the error color beside its name, with the changed file of its app folder below it: the lib folder of the same repository failed.'],
 		render: ctx => renderChangesView(ctx, {
 			viewMode: ChangesViewMode.List,
 			changes: [createFileChange('src/main.ts', 'modified', 12, 4, MONO_APP_URI.path)],
@@ -807,7 +808,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 
 	Repositories_OneShown: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['Only the vscode-docs root row and its two files show, the changes of the repository picked on its own.'],
+		expectedVisualDescriptions: ['Only the two files of vscode-docs show, without a root row, the changes of the repository picked on its own in a list.'],
 		render: ctx => renderChangesView(ctx, {
 			viewMode: ChangesViewMode.List,
 			changes: REPOSITORY_CHANGES,
@@ -818,7 +819,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 
 	Repositories_Failed: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The vscode-docs root row shows "Git is not available in this folder" in the error color instead of its branch, with no files under it; the other repositories show their files.'],
+		expectedVisualDescriptions: ['The vscode-docs root row shows "Git is not available in this folder" in the error color beside its name, with no files under it; the other repositories show their files.'],
 		render: ctx => renderChangesView(ctx, {
 			viewMode: ChangesViewMode.List,
 			changes: REPOSITORY_CHANGES.slice(0, 3),
@@ -864,7 +865,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 
 	Repositories_ChecksOneShown: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['With vscode-docs picked, its root row and files show, and the Checks list only the vscode-docs pull request\'s checks: Docs / Markdown Lint failing and Docs / Link Check in progress.'],
+		expectedVisualDescriptions: ['With vscode-docs picked, its files show without a root row, and the Checks list only the vscode-docs pull request\'s checks: Docs / Markdown Lint failing and Docs / Link Check in progress.'],
 		render: ctx => renderChangesView(ctx, {
 			viewMode: ChangesViewMode.List,
 			changes: REPOSITORY_CHANGES,
