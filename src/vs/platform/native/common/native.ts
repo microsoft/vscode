@@ -440,6 +440,8 @@ export interface ICommonNativeHostService {
 	 * badge with a count of `0` clears it again.
 	 */
 	setApplicationBadge(badge: IApplicationBadge | undefined, options?: INativeHostOptions): Promise<void>;
+	/** Requests a brief celebratory haptic burst on macOS. Returns whether it was requested, not whether hardware played it. */
+	playHapticFeedback(options?: INativeHostOptions): Promise<boolean>;
 	openExternal(url: string, defaultApplication?: string): Promise<boolean>;
 	moveItemToTrash(fullPath: string): Promise<void>;
 

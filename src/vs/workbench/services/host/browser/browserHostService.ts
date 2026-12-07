@@ -745,6 +745,10 @@ export class BrowserHostService extends Disposable implements IHostService {
 
 	//#region Toast Notifications
 
+	async playHapticFeedback(_targetWindow: Window): Promise<boolean> {
+		return false;
+	}
+
 	private readonly activeToasts = this._register(new DisposableSet());
 
 	async showToast(options: IToastOptions, token: CancellationToken): Promise<IToastResult> {

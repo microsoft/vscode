@@ -184,6 +184,9 @@ export interface IHostService {
 
 	//#endregion
 
+	/** Requests a brief haptic cue for the originating window, returning false when unsupported or suppressed. Hardware playback is not guaranteed. */
+	playHapticFeedback(targetWindow: Window): Promise<boolean>;
+
 	//#region Toast Notifications
 
 	/**

@@ -31,6 +31,7 @@ import { FocusMode, IApplicationBadge, ICommonNativeHostService, INativeAppWindo
 import { excludeOwnWindowSources, getScreenWindowId, getWindowSourceId, OrderedAppWindow, orderAppWindows } from '../common/appWindows.js';
 import { AppWindowCaptureFeedback, IAppWindowCaptureFeedbackOptions, IAppWindowCaptureOverlay } from './appWindowCaptureFeedback.js';
 import { captureMacWindow, getMacScreenWindows } from './macScreenWindows.js';
+import { playMacHapticFeedback } from './macHapticFeedback.js';
 import { IGlobalKeybindingsMainService } from '../../globalKeybindings/electron-main/globalKeybindingsMainService.js';
 import { IGPUProcessMainService } from '../../gpu/electron-main/gpuProcessMainService.js';
 import { IProductService } from '../../product/common/productService.js';
@@ -76,6 +77,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 
 	private readonly gpuCompositingState: GPUCompositingState;
 	private readonly agentsWindowInvitations: AgentsWindowInvitationState;
+	private hapticFeedbackInProgress = false;
 	/** The mouse move forwarders of windows that ignore mouse events, by window ID, see {@link needsMouseMoveForwarder}. */
 	private readonly mouseMoveForwarders = this._register(new DisposableMap<number>());
 
@@ -828,6 +830,23 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 	async setApplicationBadge(windowId: number | undefined, badge: IApplicationBadge | undefined, options?: INativeHostOptions): Promise<void> {
 		const window = this.windowById(options?.targetWindowId, windowId);
 		window?.setApplicationBadge(badge);
+	}
+
+	async playHapticFeedback(windowId: number | undefined, options?: INativeHostOptions): Promise<boolean> {
+		if (!isMacintosh || this.hapticFeedbackInProgress) {
+			return false;
+		}
+		const window = this.exactWindowById(windowId, options)?.win;
+		if (!window) {
+			return false;
+		}
+
+		this.hapticFeedbackInProgress = true;
+		try {
+			return await playMacHapticFeedback(window);
+		} finally {
+			this.hapticFeedbackInProgress = false;
+		}
 	}
 
 	async openExternal(windowId: number | undefined, url: string, defaultApplication?: string): Promise<boolean> {

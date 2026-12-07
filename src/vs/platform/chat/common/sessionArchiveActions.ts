@@ -11,6 +11,7 @@ import { IConfigurationService } from '../../configuration/common/configuration.
 
 export const ChatSessionArchiveActionWordingSettingId = 'chat.experimental.sessionArchiveActionWording';
 export const SESSIONS_MARK_AS_DONE_CONFETTI_SETTING = 'sessions.markAsDoneConfetti';
+export const SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING = 'sessions.markAsDoneHapticFeedback';
 
 export const enum ChatSessionArchiveActionWording {
 	Archive = 'archive',

@@ -20,9 +20,12 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
+import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING, SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID } from '../../common/sessionCommands.js';
 import { createSessionActionViewItemProvider, getSessionArchiveActionViewItemOptions, SessionArchiveActionViewItem } from '../../browser/sessionActionViewItem.js';
@@ -46,9 +49,14 @@ suite('SessionActionViewItem', () => {
 		);
 	}
 
-	function createArchiveActionViewItem(run: () => Promise<void>, options: IMenuEntryActionViewItemOptions = { onClickAnimation: ClickAnimation.Confetti }, viewItemType: 'base' | 'session' = 'base'): MenuEntryActionViewItem {
+	function createArchiveActionViewItem(
+		run: () => Promise<void>,
+		options: IMenuEntryActionViewItemOptions = { onClickAnimation: ClickAnimation.Confetti },
+		viewItemType: 'base' | 'session' = 'base',
+		feedback: { configurationService?: TestConfigurationService; isSessionsWindow?: boolean; reducedMotion?: boolean; onHaptic?: IHostService['playHapticFeedback']; onWarning?: (message: string) => void; actionId?: string } = {},
+	): MenuEntryActionViewItem {
 		const action = new MenuItemAction(
-			{ id: ARCHIVE_SESSION_COMMAND_ID, title: ARCHIVE_SESSION_COMMAND_ID },
+			{ id: feedback.actionId ?? ARCHIVE_SESSION_COMMAND_ID, title: ARCHIVE_SESSION_COMMAND_ID },
 			undefined,
 			undefined,
 			undefined,
@@ -69,10 +77,18 @@ suite('SessionActionViewItem', () => {
 		const themeService = new TestThemeService();
 		const contextMenuService = new class extends mock<IContextMenuService>() { }();
 		const accessibilityService = new class extends TestAccessibilityService {
-			override isMotionReduced(): boolean { return false; }
+			override isMotionReduced(): boolean { return feedback.reducedMotion ?? false; }
 		}();
 		const viewItem = disposables.add(viewItemType === 'session'
-			? new SessionArchiveActionViewItem(action, options, new TestExperimentTriggerTelemetryService(), keybindingService, notificationService, contextKeyService, themeService, contextMenuService, accessibilityService)
+			? new SessionArchiveActionViewItem(
+				action, options, new TestExperimentTriggerTelemetryService(), keybindingService, notificationService, contextKeyService, themeService, contextMenuService, accessibilityService,
+				feedback.configurationService ?? new TestConfigurationService(),
+				upcastPartial<IHostService>({ playHapticFeedback: feedback.onHaptic ?? (async () => false) }),
+				new class extends NullLogService {
+					override warn(message: string): void { feedback.onWarning?.(message); }
+				}(),
+				upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: feedback.isSessionsWindow ?? true }),
+			)
 			: new MenuEntryActionViewItem(action, options, keybindingService, notificationService, contextKeyService, themeService, contextMenuService, accessibilityService));
 		viewItem.actionRunner = disposables.add(new ActionRunner());
 		viewItem.element = dom.$('button');
@@ -125,6 +141,10 @@ suite('SessionActionViewItem', () => {
 				new class extends TestAccessibilityService {
 					override isMotionReduced(): boolean { return reducedMotion; }
 				}(),
+				new TestConfigurationService(),
+				upcastPartial<IHostService>({ playHapticFeedback: async () => false }),
+				new NullLogService(),
+				upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
 			));
 			viewItem.actionRunner = disposables.add(new ActionRunner());
 			viewItem.element = dom.$('button');
@@ -200,6 +220,175 @@ suite('SessionActionViewItem', () => {
 		}, {
 			animationBeforeCompletion: true,
 			animationCountAfterFailure: 1,
+		});
+	});
+
+	for (const succeeds of [true, false]) {
+		test(`requests haptics with the start of confetti, not backend completion (${succeeds})`, async () => {
+			const completion = new DeferredPromise<void>();
+			const hapticCompletion = new DeferredPromise<boolean>();
+			const events: string[] = [];
+			const configurationService = new TestConfigurationService({
+				[SESSIONS_MARK_AS_DONE_CONFETTI_SETTING]: true,
+				[SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING]: true,
+			});
+			const viewItem = createArchiveActionViewItem(() => {
+				events.push('archive');
+				return completion.p;
+			}, getSessionArchiveActionViewItemOptions({}, configurationService), 'session', {
+				configurationService,
+				onHaptic: () => {
+					events.push(document.body.querySelector('.animation-overlay') ? 'haptic with confetti' : 'haptic without confetti');
+					return hapticCompletion.p;
+				},
+			});
+
+			const click = viewItem.onClick(new MouseEvent('click'));
+			const beforeCompletion = [...events];
+			if (succeeds) {
+				await completion.complete();
+			} else {
+				await completion.error(new Error('Archive failed'));
+			}
+			await click;
+			await hapticCompletion.complete(true);
+			document.body.querySelector('.animation-overlay')?.remove();
+
+			assert.deepStrictEqual({ beforeCompletion, afterCompletion: events }, {
+				beforeCompletion: ['haptic with confetti', 'archive'],
+				afterCompletion: ['haptic with confetti', 'archive'],
+			});
+		});
+	}
+
+	test('requests group haptics only when its post-action confetti actually starts', async () => {
+		const results: { before: number; after: number; callbacks: number }[] = [];
+		for (const succeeds of [true, false]) {
+			const completion = new DeferredPromise<void>();
+			let requests = 0;
+			let callbacks = 0;
+			const configurationService = new TestConfigurationService({ [SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING]: true });
+			const viewItem = createArchiveActionViewItem(() => completion.p, {
+				onClickAnimation: ClickAnimation.Confetti,
+				onDidTriggerClickAnimation: () => callbacks++,
+			}, 'session', {
+				configurationService,
+				actionId: ARCHIVE_SESSION_GROUP_COMMAND_ID,
+				onHaptic: async () => { requests++; return true; },
+			});
+			const click = viewItem.onClick(new MouseEvent('click'));
+			const before = requests;
+			if (succeeds) {
+				await completion.complete();
+			} else {
+				await completion.error(new Error('Archive failed'));
+			}
+			await click;
+			results.push({ before, after: requests, callbacks });
+			document.body.querySelector('.animation-overlay')?.remove();
+		}
+		assert.deepStrictEqual(results, [{ before: 0, after: 1, callbacks: 1 }, { before: 0, after: 0, callbacks: 0 }]);
+	});
+
+	test('keeps group haptics and confetti in the originating window after focus moves and the view item is disposed', async () => {
+		const originFrame = dom.append(document.body, dom.$<HTMLIFrameElement>('iframe'));
+		const otherFrame = dom.append(document.body, dom.$<HTMLIFrameElement>('iframe'));
+		disposables.add(toDisposable(() => {
+			originFrame.remove();
+			otherFrame.remove();
+		}));
+		const originWindow = originFrame.contentWindow!;
+		const otherWindow = otherFrame.contentWindow!;
+		const otherInput = dom.append(otherWindow.document.body, dom.$('input'));
+		const completion = new DeferredPromise<void>();
+		const requestedWindows: Window[] = [];
+		const callbackWindows: Window[] = [];
+		const configurationService = new TestConfigurationService({ [SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING]: true });
+		const viewItem = createArchiveActionViewItem(() => completion.p, {
+			onClickAnimation: ClickAnimation.Confetti,
+			onDidTriggerClickAnimation: targetWindow => callbackWindows.push(targetWindow),
+		}, 'session', {
+			configurationService,
+			actionId: ARCHIVE_SESSION_GROUP_COMMAND_ID,
+			onHaptic: async targetWindow => { requestedWindows.push(targetWindow); return true; },
+		});
+		const button = viewItem.element!;
+		originWindow.document.body.appendChild(button);
+		const click = viewItem.onClick(new MouseEvent('click'));
+		otherInput.focus();
+		viewItem.dispose();
+		button.remove();
+		await completion.complete();
+		await click;
+
+		assert.deepStrictEqual({
+			otherWindowFocused: otherWindow.document.activeElement === otherInput,
+			hapticWindow: requestedWindows.map(window => window === originWindow),
+			callbackWindow: callbackWindows.map(window => window === originWindow),
+			confettiInOrigin: !!originWindow.document.querySelector('.animation-overlay'),
+			confettiInOther: !!otherWindow.document.querySelector('.animation-overlay'),
+		}, {
+			otherWindowFocused: true,
+			hapticWindow: [true],
+			callbackWindow: [true],
+			confettiInOrigin: true,
+			confettiInOther: false,
+		});
+		originWindow.document.querySelector('.animation-overlay')?.remove();
+	});
+
+	test('does not request haptics when disabled or when confetti does not start', async () => {
+		const requests: number[] = [];
+		for (const options of [
+			{ haptic: false },
+			{ confetti: false },
+			{ reducedMotion: true },
+			{ isSessionsWindow: false },
+			{ eligible: false },
+		]) {
+			let count = 0;
+			const configurationService = new TestConfigurationService({
+				[SESSIONS_MARK_AS_DONE_CONFETTI_SETTING]: options.confetti ?? true,
+				[SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING]: options.haptic ?? true,
+			});
+			const viewItem = createArchiveActionViewItem(async () => { }, getSessionArchiveActionViewItemOptions({}, configurationService, () => options.eligible ?? true), 'session', {
+				configurationService,
+				reducedMotion: options.reducedMotion,
+				isSessionsWindow: options.isSessionsWindow,
+				onHaptic: async () => { count++; return true; },
+			});
+			await viewItem.onClick(new MouseEvent('click'));
+			requests.push(count);
+			document.body.querySelector('.animation-overlay')?.remove();
+		}
+		assert.deepStrictEqual(requests, [0, 0, 0, 0, 0]);
+	});
+
+	test('reads animation and haptic settings at click time and logs haptic failures without failing the action', async () => {
+		const configurationService = new TestConfigurationService({
+			[SESSIONS_MARK_AS_DONE_CONFETTI_SETTING]: false,
+			[SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING]: true,
+		});
+		let requests = 0;
+		let actions = 0;
+		const warnings: string[] = [];
+		const viewItem = createArchiveActionViewItem(async () => { actions++; }, getSessionArchiveActionViewItemOptions({}, configurationService), 'session', {
+			configurationService,
+			onHaptic: async () => { requests++; throw new Error('Haptic failed'); },
+			onWarning: message => warnings.push(message),
+		});
+		await viewItem.onClick(new MouseEvent('click'));
+		await configurationService.setUserConfiguration(SESSIONS_MARK_AS_DONE_CONFETTI_SETTING, true);
+		await viewItem.onClick(new MouseEvent('click'));
+		document.body.querySelector('.animation-overlay')?.remove();
+		await configurationService.setUserConfiguration(SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING, false);
+		await viewItem.onClick(new MouseEvent('click'));
+		document.body.querySelector('.animation-overlay')?.remove();
+
+		assert.deepStrictEqual({ requests, actions, warnings }, {
+			requests: 1,
+			actions: 3,
+			warnings: ['[Sessions] Mark as Done haptic feedback failed:'],
 		});
 	});
 

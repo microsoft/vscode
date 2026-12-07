@@ -6,12 +6,12 @@
 import assert from 'assert';
 import { decodeKeybinding } from '../../../../../base/common/keybindings.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
-import { OperatingSystem } from '../../../../../base/common/platform.js';
+import { isMacintosh, OperatingSystem } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
+import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING, SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ExternalSessionApplicationBadgeMode, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SessionsChatTabsMode } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 
@@ -23,6 +23,8 @@ const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationE
 const collapsedSectionStatusProperty = configurationRegistry.getConfigurationProperties()[SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING];
 const showChatTabsProperty = configurationRegistry.getConfigurationProperties()[SESSIONS_CHAT_TABS_SETTING];
 const markAsDoneConfettiProperty = configurationRegistry.getConfigurationProperties()[SESSIONS_MARK_AS_DONE_CONFETTI_SETTING];
+const markAsDoneHapticProperty = configurationRegistry.getConfigurationProperties()[SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING]
+	?? configurationRegistry.getExcludedConfigurationProperties()[SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING];
 const groupExternalSessionsProperty = configurationRegistry.getConfigurationProperties()[SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING];
 const externalApplicationBadgeProperty = configurationRegistry.getConfigurationProperties()[SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING];
 const externalApplicationBadgeShowFromProperty = configurationRegistry.getConfigurationProperties()[SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING];
@@ -158,6 +160,22 @@ suite('Sessions Contribution', () => {
 			type: 'boolean',
 			default: true,
 			experiment: { mode: 'auto' },
+		});
+	});
+
+	test('keeps the macOS haptic prototype opt-in and application-scoped', () => {
+		assert.deepStrictEqual({
+			type: markAsDoneHapticProperty.type,
+			default: markAsDoneHapticProperty.default,
+			scope: markAsDoneHapticProperty.scope,
+			tags: markAsDoneHapticProperty.tags,
+			included: markAsDoneHapticProperty.included,
+		}, {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			included: isMacintosh,
 		});
 	});
 

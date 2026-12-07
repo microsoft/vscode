@@ -8,6 +8,7 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IViewDescriptor, IViewsRegistry, Extensions as ViewContainerExtensions, WindowEnablement, ViewContainer, IViewContainersRegistry, ViewContainerLocation } from '../../../../workbench/common/views.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { isMacintosh } from '../../../../base/common/platform.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { ViewPaneContainer } from '../../../../workbench/browser/parts/views/viewPaneContainer.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
@@ -30,7 +31,7 @@ import { SessionsMouseNavigationContribution } from './sessionsMouseNavigation.j
 import { SessionsListToolsContribution } from './sessionsListTools.js';
 import './sessionDetailsAction.js';
 import './updateSessionFoldersAction.js';
-import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../platform/chat/common/sessionArchiveActions.js';
+import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING, SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING } from '../../../../platform/chat/common/sessionArchiveActions.js';
 import { SessionsWindowNotifier } from './sessionsWindowNotifier.js';
 import { AutomationSessionsListingContribution } from './automationSessionsListing.js';
 import { SessionsUnattendedRestartParticipant } from './sessionsUnattendedRestart.js';
@@ -160,6 +161,14 @@ export const sessionsConfiguration = {
 			experiment: { mode: 'auto' },
 		},
 		[SESSIONS_MARK_AS_DONE_CONFETTI_SETTING]: sessionsListConfigurationProperties[SESSIONS_MARK_AS_DONE_CONFETTI_SETTING],
+		[SESSIONS_MARK_AS_DONE_HAPTIC_FEEDBACK_SETTING]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			included: isMacintosh,
+			description: localize('sessions.markAsDoneHapticFeedback', "Requests a celebratory haptic burst on a compatible macOS trackpad when the Mark as Done confetti animation starts in the Agents window. Requires confetti to be enabled and reduced motion to be disabled. This prototype uses system haptic patterns with best-effort timing and respects macOS haptic preferences."),
+		},
 		[NEW_SESSION_BUTTON_STYLE_SETTING]: {
 			type: 'string',
 			enum: ['default', 'lightweight', 'lightweightWithKeybindingBackground'],

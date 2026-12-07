@@ -246,6 +246,10 @@ class WorkbenchHostService extends Disposable implements IHostService {
 
 	//#region Toast Notifications
 
+	playHapticFeedback(targetWindow: Window): Promise<boolean> {
+		return this.nativeHostService.playHapticFeedback({ targetWindowId: getWindowId(targetWindow) });
+	}
+
 	private readonly activeBrowserToasts = this._register(new DisposableSet());
 
 	async showToast(options: IToastOptions, token: CancellationToken): Promise<IToastResult> {

@@ -1456,6 +1456,8 @@ export class TestHostService implements IHostService {
 
 	async getNativeWindowHandle(_windowId: number): Promise<VSBuffer | undefined> { return undefined; }
 
+	async playHapticFeedback(_targetWindow: Window): Promise<boolean> { return false; }
+
 	async showToast(_options: IToastOptions, token: CancellationToken): Promise<IToastResult> { return { supported: false, clicked: false }; }
 
 	async setWindowDimmed(_targetWindow: Window, _dimmed: boolean): Promise<void> { }

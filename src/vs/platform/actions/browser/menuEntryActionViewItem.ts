@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { asCSSUrl } from '../../../base/browser/cssValue.js';
-import { $, addDisposableListener, append, EventType, ModifierKeyEmitter, prepend } from '../../../base/browser/dom.js';
+import { $, addDisposableListener, append, EventType, getWindow, ModifierKeyEmitter, prepend } from '../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../base/browser/keyboardEvent.js';
 import { ActionViewItem, BaseActionViewItem, SelectActionViewItem } from '../../../base/browser/ui/actionbar/actionViewItems.js';
 import { IActionProvider } from '../../../base/browser/ui/dropdown/dropdown.js';
@@ -172,7 +172,7 @@ export interface IMenuEntryActionViewItemOptions {
 	readonly onClickAnimation?: ClickAnimation;
 	/** Checks whether the completed action changed state, for example after a confirmation dialog. */
 	readonly shouldTriggerClickAnimation?: (context: unknown) => boolean;
-	readonly onDidTriggerClickAnimation?: () => void;
+	readonly onDidTriggerClickAnimation?: (targetWindow: Window) => void;
 }
 
 export class MenuEntryActionViewItem<T extends IMenuEntryActionViewItemOptions = IMenuEntryActionViewItemOptions> extends ActionViewItem {
@@ -220,12 +220,13 @@ export class MenuEntryActionViewItem<T extends IMenuEntryActionViewItemOptions =
 		});
 		try {
 			const animationTarget = this.onClickAnimation && this.element ? captureAnimationTarget(this.element) : undefined;
+			const animationWindow = animationTarget ? getWindow(animationTarget.container) : undefined;
 			const context = this._context;
 			await this.actionRunner.run(commandAction, context);
-			if (!actionError && this.onClickAnimation && animationTarget && !this._accessibilityService.isMotionReduced() && (this._options?.shouldTriggerClickAnimation?.(context) ?? true)) {
+			if (!actionError && this.onClickAnimation && animationTarget && animationWindow && !this._accessibilityService.isMotionReduced() && (this._options?.shouldTriggerClickAnimation?.(context) ?? true)) {
 				const icon = this._menuItemAction.item.icon;
 				triggerClickAnimation(animationTarget, this.onClickAnimation, ThemeIcon.isThemeIcon(icon) ? icon : undefined);
-				this._options?.onDidTriggerClickAnimation?.();
+				this._options?.onDidTriggerClickAnimation?.(animationWindow);
 			}
 		} catch (err) {
 			this._notificationService.error(err);
