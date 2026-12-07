@@ -63,7 +63,8 @@ export class McpResourcePickHelper extends Disposable {
 	public navigateBack(): boolean {
 		const items = this._pickItemsStack.pop();
 		if (items) {
-			this._inDirectory.set({ server: items.server, resources: items.resources }, undefined);
+			// Back at the top level, show every server's resources again
+			this._inDirectory.set(this._pickItemsStack.isEmpty() ? undefined : { server: items.server, resources: items.resources }, undefined);
 			return true;
 		} else {
 			return false;
@@ -138,8 +139,9 @@ export class McpResourcePickHelper extends Disposable {
 		}
 
 		if (stat && this._isDirectoryResource(resource) && (stat.children?.length ?? 0) > 0) {
-			// Save current state to stack before navigating
-			const currentResources = this._resources.get().picks.get(server);
+			// Save the level being shown, a directory or the top level, before navigating
+			const currentDirectory = this._inDirectory.get();
+			const currentResources = currentDirectory?.server === server ? currentDirectory.resources : this._resources.get().picks.get(server);
 			if (currentResources) {
 				this.addCurrentMCPQuickPickItemLevel(server, currentResources);
 			}
