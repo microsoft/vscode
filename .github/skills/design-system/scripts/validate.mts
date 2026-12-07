@@ -9,6 +9,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { load as loadYaml } from 'js-yaml';
+import { marked } from '../../../../src/vs/base/common/marked/marked.js';
 
 const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
 const maxFrontMatterBytes = 64 * 1024;
@@ -186,35 +187,28 @@ async function sharedExamples(root: string, value: unknown, file: string): Promi
 	const bindings = value ?? {};
 	const source = (await readFile(path.join(root, file), 'utf8')).replace(/^(?:\uFEFF)?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
 	const markers: string[] = [];
-	let fence = '';
-	let comment = false;
-	// Markdown blocks indented by four or more columns are code, so only 0-3 spaces can open a fence, comment, or marker.
-	for (const line of source.split(/\r?\n/)) {
-		const delimiter = !comment && /^ {0,3}(?<run>`{3,}|~{3,})(?<rest>.*)$/.exec(line)?.groups;
-		if (delimiter) {
-			if (!fence) {
-				fence = delimiter.run;
-				continue;
-			}
-			// A closing fence may only be followed by whitespace; anything else is a line inside the block.
-			if (delimiter.run[0] === fence[0] && delimiter.run.length >= fence.length && !delimiter.rest.trim()) {
-				fence = '';
-				continue;
-			}
+	const tokens = marked.lexer(source);
+	marked.walkTokens(tokens, token => {
+		if (token.type !== 'html') {
+			return;
 		}
-		if (fence) {
-			continue;
-		}
-		// Anchors may also trail heading text; inline code spans and comments are literal.
-		const anchor = !comment && !/^(?: {4}|\t)/.test(line) && /<a\s+(?:id|name)=[^>]*>(?:\s*<\/a>)?/i.exec(line.replace(/(`+).*?\1|<!--.*?-->/g, ''));
+		const anchor = /<a\b[^>]*\s(?:id|name)\s*=[^>]*>/i.exec(token.raw.replace(/<!--[\s\S]*?-->/g, ''));
 		if (anchor) {
 			throw new Error(`${file}: remove the HTML anchor '${anchor[0]}'; link to the heading's generated ID instead`);
 		}
-		const marker = !fence && !comment && /^ {0,3}<!--\s*design-example:\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*-->\s*$/.exec(line);
-		if (marker) {
-			markers.push(marker[1]);
-		} else if (!fence && (comment || /^ {0,3}<!--/.test(line))) {
-			comment = !line.includes('-->');
+	});
+	// Only standalone, top-level comments are live examples; container and code tokens are not.
+	for (const token of tokens) {
+		if (token.type !== 'html') {
+			continue;
+		}
+		for (const comment of token.raw.matchAll(/<!--[\s\S]*?-->/g)) {
+			const marker = /^<!--\s*design-example:\s*(?<id>[a-z0-9]+(?:-[a-z0-9]+)*)\s*-->$/.exec(comment[0])?.groups;
+			const before = token.raw.slice(0, comment.index).split('\n').at(-1) ?? '';
+			const after = token.raw.slice(comment.index + comment[0].length).split('\n')[0];
+			if (marker && /^ {0,3}$/.test(before) && /^\s*$/.test(after)) {
+				markers.push(marker.id);
+			}
 		}
 	}
 	if (new Set(markers).size !== markers.length || markers.length !== Object.keys(bindings).length

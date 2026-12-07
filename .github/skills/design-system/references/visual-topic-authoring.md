@@ -136,7 +136,7 @@ Related actions stay together without making every action primary.
 <!-- design-example: related-actions -->
 ```
 
-Use each ID exactly once, on its own line indented no more than three spaces, in a section the chapter renders as Markdown rather than in its introduction or a subsection consumed as specimen data. Markers inside fenced or indented code blocks are literal examples, not live fixtures. The Explorer reports missing bindings and unavailable fixtures; remote content may show a source-only notice. A component's existing `component.fixtures` still supplies its standard preview. Reload the checkout after changing example bindings.
+Use each ID exactly once, on its own top-level line indented no more than three spaces, in a section the chapter renders as Markdown rather than in its introduction or a subsection consumed as specimen data. Markers inside lists, blockquotes, or fenced or indented code blocks are literal examples, not live fixtures. The Explorer reports missing bindings and unavailable fixtures; remote content may show a source-only notice. A component's existing `component.fixtures` still supplies its standard preview. Reload the checkout after changing example bindings.
 
 ### Add or update an interactive example
 

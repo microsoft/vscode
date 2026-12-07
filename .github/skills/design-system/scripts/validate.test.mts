@@ -141,26 +141,32 @@ test('allows shared fixture examples in each topic kind and checks their Markdow
 		assert.deepStrictEqual(files.map(([file]) => specs.find(spec => spec.path === file)?.examples),
 			files.map(() => ({ actions: 'baseUI/Buttons' })));
 		const [file, kind] = files[0];
+		await writeSpec(root, file, { title: 'Example', kind, examples: { actions: 'baseUI/Buttons', details: 'baseUI/Buttons' } },
+			'# Example\n\n<!-- design-example: actions -->\n   <!-- design-example: details -->');
+		assert.deepStrictEqual((await discoverDesignSpecs(root)).find(spec => spec.path === file)?.examples,
+			{ actions: 'baseUI/Buttons', details: 'baseUI/Buttons' });
 		for (const [examples, body] of [
 			[{ actions: 'baseUI/Buttons' }, '# Example\n\n## Usage\n\nNo marker.'],
 			[{ actions: 'baseUI/Buttons' }, '# Example\n\n<!-- design-example: actions -->\n<!-- design-example: actions -->'],
 			[{ actions: 'baseUI/Buttons' }, '# Example\n\n```\n<!-- design-example: actions -->\n```'],
 			[{ actions: 'baseUI/Buttons' }, '# Example\n\n    <!-- design-example: actions -->'],
 			[{ actions: 'baseUI/Buttons' }, '# Example\n\n\t<!-- design-example: actions -->'],
+			[{ actions: 'baseUI/Buttons' }, '# Example\n\n- ~~~html\n  <!-- design-example: actions -->\n  ~~~'],
+			[{ actions: 'baseUI/Buttons' }, '# Example\n\n> <!-- design-example: actions -->'],
 			[{ actions: 'baseUI/Buttons' }, '# Example\n\n```\n``` not a close\n<!-- design-example: actions -->\n```']
 		] as const) {
 			await writeSpec(root, file, { title: 'Example', kind, examples }, body);
 			await assert.rejects(discoverDesignSpecs(root), /one matching Markdown design-example marker/);
 		}
-		for (const body of ['# Example\n\n    <!-- design-example: actions -->', '# Example\n\n\t<!-- design-example: actions -->', '# Example\n\n```\n``` not a close\n<!-- design-example: actions -->\n```  ']) {
+		for (const body of ['# Example\n\n    <!-- design-example: actions -->', '# Example\n\n\t<!-- design-example: actions -->', '# Example\n\n```\n``` not a close\n<!-- design-example: actions -->\n```  ', '# Example\n\n- ~~~html\n  <!-- design-example: actions -->\n  ~~~', '# Example\n\n> <!-- design-example: actions -->', '# Example\n\n<!-- outer\n<!-- design-example: actions -->\n-->']) {
 			await writeSpec(root, file, { title: 'Example', kind }, body);
 			assert.strictEqual((await discoverDesignSpecs(root)).find(spec => spec.path === file)?.examples, undefined);
 		}
 		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n<a id="example-usage"></a>\n## Usage');
-		await assert.rejects(discoverDesignSpecs(root), /remove the HTML anchor '<a id="example-usage"><\/a>'/);
+		await assert.rejects(discoverDesignSpecs(root), /remove the HTML anchor '<a id="example-usage">'/);
 		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n## Usage <a name="usage"></a>');
-		await assert.rejects(discoverDesignSpecs(root), /remove the HTML anchor '<a name="usage"><\/a>'/);
-		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n```html\n<a id="example-usage"></a>\n```\n\n    <a id="code"></a>\n\nAvoid `<a id="usage">` anchors.');
+		await assert.rejects(discoverDesignSpecs(root), /remove the HTML anchor '<a name="usage">'/);
+		await writeSpec(root, file, { title: 'Example', kind }, '# Example\n\n```html\n<a id="example-usage"></a>\n```\n\n    <a id="code"></a>\n\nAvoid `<a id="usage">` anchors.\n\n> ```html\n> <a id="quoted"></a>\n> ```\n\n- ~~~html\n  <a id="listed"></a>\n  ~~~');
 		assert.ok((await discoverDesignSpecs(root)).some(spec => spec.path === file));
 		await writeSpec(root, file, { title: 'Example', kind, examples: { actions: '../outside' } }, '# Example');
 		await assert.rejects(discoverDesignSpecs(root), /must map kebab-case IDs to fixture groups/);
