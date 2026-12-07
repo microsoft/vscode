@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { MenuId } from '../../../../../platform/actions/common/actions.js';
 
 const persistentCommandIds = new Set<string>();
 
@@ -15,6 +16,15 @@ const persistentCommandIds = new Set<string>();
 export function registerPersistentChatResponseFooterCommand(commandId: string): IDisposable {
 	persistentCommandIds.add(commandId);
 	return toDisposable(() => persistentCommandIds.delete(commandId));
+}
+
+/**
+ * Like {@link registerPersistentChatResponseFooterCommand}, for a submenu that the toolbar shows as a dropdown. A
+ * submenu with a single action shows that action instead, so register its commands too.
+ */
+export function registerPersistentChatResponseFooterSubmenu(submenu: MenuId): IDisposable {
+	// The ID of the submenu's `SubmenuItemAction`.
+	return registerPersistentChatResponseFooterCommand(`submenuitem.${submenu.id}`);
 }
 
 /** Whether a response toolbar has an action that keeps the toolbar visible. */

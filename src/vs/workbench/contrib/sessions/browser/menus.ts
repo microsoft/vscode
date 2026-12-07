@@ -74,6 +74,8 @@ export const Menus = {
 	SessionItemOpenIn: new MenuId('SessionsSessionItemOpenIn'),
 	/** Where else a session can be continued, such as on the web or in GitHub Mobile: a submenu of the session's menus, the Agent Sessions list's item menu, and a chat editor's title menu. */
 	SessionOpenOn: new MenuId('SessionsSessionOpenOn'),
+	/** Where else the session of a chat can be continued: a dropdown in the toolbar of its last response. */
+	ChatResponseOpenOn: new MenuId('SessionsChatResponseOpenOn'),
 	SessionChatItemOpenIn: new MenuId('SessionsSessionChatItemOpenIn'),
 	SessionChatItemToolbar: new MenuId('SessionsSessionChatItemToolbar'),
 	SessionChatBackgroundContext: new MenuId('SessionsSessionChatBackgroundContext'),

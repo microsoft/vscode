@@ -37,7 +37,7 @@ import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
-import { Action2, IMenuService, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
+import { Action2, IMenuService, MenuId, MenuRegistry, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../../platform/actions/common/menuService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -66,7 +66,7 @@ import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetRegistry } from '../
 import { computeScrollDownState, getAnchoredScrollTop, AutoScrollHolds, UserToggleResizeState, ChatListWidget, IChatListWidgetOptions, getChatContextMenuTargetContext, isChatBackgroundContextMenuTarget, shouldShowChatLinkOpenWith } from '../../../browser/widget/chatListWidget.js';
 import { ChatEditorOptions } from '../../../browser/widget/chatOptions.js';
 import { ChatListItemRenderer, IChatListItemTemplate } from '../../../browser/widget/chatListRenderer.js';
-import { registerPersistentChatResponseFooterCommand } from '../../../browser/widget/chatResponseFooterActions.js';
+import { registerPersistentChatResponseFooterCommand, registerPersistentChatResponseFooterSubmenu } from '../../../browser/widget/chatResponseFooterActions.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { ChatRequestQueueKind, IChatService } from '../../../common/chatService/chatService.js';
 import { IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
@@ -182,7 +182,7 @@ suite('ChatListWidget', () => {
 		});
 	});
 
-	for (const persistent of [false, true]) {
+	for (const persistent of [undefined, 'command', 'submenu'] as const) {
 		test(`names the last complete response that shows its toolbar, and keeps that toolbar visible while it has a persistent action (persistent=${persistent})`, async () => {
 			// The footer's menu needs to evaluate the context of each row.
 			const { model, viewModel, container, widget, contextKeyService } = createWidget({}, (_configurationService, instantiationService) => {
@@ -191,15 +191,29 @@ suite('ChatListWidget', () => {
 			});
 			// Like the setting that turns Continue on on and off.
 			const enabled = contextKeyService.createKey<boolean>('test.persistentFooterActionEnabled', true);
-			if (persistent) {
-				// Like Continue on Web, offered only on the last complete response.
+			// Like Continue on, offered only on the last complete response.
+			const when = ContextKeyExpr.and(ContextKeyExpr.has('test.persistentFooterActionEnabled'), ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastCompleteResponseId.key));
+			if (persistent === 'command') {
 				store.add(registerAction2(class extends Action2 {
 					constructor() {
-						super({ id: 'test.persistentFooterAction', title: 'Persistent', icon: Codicon.globe, menu: { id: MenuId.ChatMessageFooter, group: 'navigation', when: ContextKeyExpr.and(ContextKeyExpr.has('test.persistentFooterActionEnabled'), ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastCompleteResponseId.key)) } });
+						super({ id: 'test.persistentFooterAction', title: 'Persistent', icon: Codicon.globe, menu: { id: MenuId.ChatMessageFooter, group: 'navigation', when } });
 					}
 					run() { }
 				}));
 				store.add(registerPersistentChatResponseFooterCommand('test.persistentFooterAction'));
+			} else if (persistent === 'submenu') {
+				// Like Web and Mobile, a dropdown with more than one action.
+				const submenu = new MenuId('test.persistentFooterSubmenu');
+				for (const id of ['test.persistentFooterWeb', 'test.persistentFooterMobile']) {
+					store.add(registerAction2(class extends Action2 {
+						constructor() {
+							super({ id, title: id, menu: { id: submenu, group: 'navigation' } });
+						}
+						run() { }
+					}));
+				}
+				store.add(MenuRegistry.appendMenuItem(MenuId.ChatMessageFooter, { submenu, title: 'Persistent', icon: Codicon.share, group: 'navigation', when }));
+				store.add(registerPersistentChatResponseFooterSubmenu(submenu));
 			}
 			const addRequest = (text: string) => model.addRequest({ text, parts: [] }, { variables: [] }, 0);
 			const responseOf = (request: ChatRequestModel) => viewModel.getItems().filter(isResponseVM).find(response => response.requestId === request.id)!;

@@ -55,17 +55,22 @@ suite('Continue on', () => {
 
 	test('offers Continue on for cloud sessions, sessions of computers shared as GitHub environments and, while this computer can be shared, its local sessions, and Continue on Web for sessions of computers shared through dev tunnels, while the setting is on', () => {
 		const menus = [Menus.SessionItemContextMenu, ...SessionHeaderMenus, MenuId.AgentSessionsContext, MenuId.EditorTitle, MenuId.ChatMessageFooter];
+		const toContext = (values: Record<string, ContextKeyValue>): IContext => ({ getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined });
 		const shown = (values: Record<string, ContextKeyValue>) => {
-			const context: IContext = { getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined };
+			const context = toContext(values);
 			return menus.flatMap(menu => MenuRegistry.getMenuItems(menu)
-				.filter(item => isISubmenuItem(item) ? item.submenu === Menus.SessionOpenOn : item.command.id === OPEN_SESSION_ON_WEB_COMMAND_ID || item.command.id === OPEN_SESSION_ON_MOBILE_COMMAND_ID)
+				.filter(item => isISubmenuItem(item) ? item.submenu === Menus.SessionOpenOn || item.submenu === Menus.ChatResponseOpenOn : item.command.id === OPEN_SESSION_ON_WEB_COMMAND_ID || item.command.id === OPEN_SESSION_ON_MOBILE_COMMAND_ID)
 				.filter(item => item.when?.evaluate(context) ?? true)
 				.map(item => {
 					const title = isISubmenuItem(item) ? item.title : item.command.title;
-					const icon = isIMenuItem(item) && ThemeIcon.isThemeIcon(item.command.icon) ? ` ${item.command.icon.id}` : '';
-					return `${menu.id} ${typeof title === 'string' ? title : title.value} ${item.group} ${item.order}${icon}`;
+					const icon = isISubmenuItem(item) ? item.icon : item.command.icon;
+					return `${menu.id} ${typeof title === 'string' ? title : title.value} ${item.group} ${item.order}${ThemeIcon.isThemeIcon(icon) ? ` ${icon.id}` : ''}`;
 				}));
 		};
+		// What the dropdown in the toolbar of the last response offers. A single one shows as a button instead.
+		const choices = (values: Record<string, ContextKeyValue>) => MenuRegistry.getMenuItems(Menus.ChatResponseOpenOn).filter(isIMenuItem)
+			.filter(item => item.when?.evaluate(toContext(values)) ?? true)
+			.map(item => `${typeof item.command.title === 'string' ? item.command.title : item.command.title.value} ${ThemeIcon.isThemeIcon(item.command.icon) ? item.command.icon.id : ''}`);
 		const describe = (item: IMenuItem) => `${typeof item.command.title === 'string' ? item.command.title : item.command.title.value} ${item.group} ${item.order} ${item.when?.serialize()}`;
 
 		// A row, header, chat or editor of the session, and its last response.
@@ -84,20 +89,21 @@ suite('Continue on', () => {
 		};
 		// A session that isn't created yet, a multi-selection, another editor, and an earlier response.
 		const elsewhere: Record<string, ContextKeyValue> = { sessionIsCreated: false, agentSessionHasMultipleSelected: true, activeEditor: 'other', chatItemId: 'response-1' };
-		const session = (providerId: string, scheme: string, more?: Record<string, ContextKeyValue>) => shown({ ...available, sessionProviderId: providerId, chatSessionType: scheme, resourceScheme: scheme, ...more });
-		const cloud = (more?: Record<string, ContextKeyValue>) => session('agenthost-cloud-tasks', 'cloud-sandbox-task', { sessionHasWebUrl: true, ...more });
-		const tunnel = (more?: Record<string, ContextKeyValue>) => session('agenthost-tunnel__my-desktop', 'remote-tunnel__my-desktop-copilotcli', more);
+		const sessionContext = (providerId: string, scheme: string, more?: Record<string, ContextKeyValue>) => ({ ...available, sessionProviderId: providerId, chatSessionType: scheme, resourceScheme: scheme, ...more });
+		const cloudContext = (more?: Record<string, ContextKeyValue>) => sessionContext('agenthost-cloud-tasks', 'cloud-sandbox-task', { sessionHasWebUrl: true, ...more });
+		const tunnelContext = (more?: Record<string, ContextKeyValue>) => sessionContext('agenthost-tunnel__my-desktop', 'remote-tunnel__my-desktop-copilotcli', more);
+		const session = (providerId: string, scheme: string, more?: Record<string, ContextKeyValue>) => shown(sessionContext(providerId, scheme, more));
+		const cloud = (more?: Record<string, ContextKeyValue>) => shown(cloudContext(more));
+		const tunnel = (more?: Record<string, ContextKeyValue>) => shown(tunnelContext(more));
 
 		// Whether the window is a web page is a constant of the platform. The web app already shows the session, and has no local sessions.
-		const footerWeb = isWeb ? [] : ['ChatMessageFooter Web navigation 5 globe'];
 		const everywhere = [
 			'SessionItemContextMenu Continue on navigation 2',
 			'SessionsSessionHeaderContext Continue on secondary/4_pin 15',
 			'SessionsSessionBarToolbar Continue on secondary/4_pin 15',
 			'AgentSessionsContext Continue on navigation 4',
 			'EditorTitle Continue on 3_open 5',
-			...footerWeb,
-			'ChatMessageFooter Mobile navigation 6 device-mobile',
+			'ChatMessageFooter Continue on navigation 5 share',
 		];
 		const webOnly = isWeb ? [] : [
 			'SessionItemContextMenu Continue on Web navigation 2',
@@ -105,8 +111,9 @@ suite('Continue on', () => {
 			'SessionsSessionBarToolbar Continue on Web secondary/4_pin 15',
 			'AgentSessionsContext Continue on Web navigation 4',
 			'EditorTitle Continue on Web 3_open 5',
-			...footerWeb,
+			'ChatMessageFooter Continue on navigation 5 share',
 		];
+		const web = isWeb ? [] : ['Web share'];
 		assert.deepStrictEqual({
 			cloud: cloud(),
 			local: session('local-agent-host', 'agent-host-copilotcli'),
@@ -118,6 +125,11 @@ suite('Continue on', () => {
 			tunnelElsewhere: tunnel(elsewhere),
 			cloudSettingOff: cloud({ 'config.chat.agentHost.openOnWebAndMobile.enabled': false }),
 			tunnelSettingOff: tunnel({ 'config.chat.agentHost.openOnWebAndMobile.enabled': false }),
+			responseChoices: {
+				cloud: choices(cloudContext()),
+				cloudOnPhone: choices(cloudContext({ sessionsIsPhoneLayout: true })),
+				tunnel: choices(tunnelContext()),
+			},
 			items: MenuRegistry.getMenuItems(Menus.SessionOpenOn).filter(isIMenuItem).map(describe),
 		}, {
 			cloud: everywhere,
@@ -131,6 +143,11 @@ suite('Continue on', () => {
 			tunnelElsewhere: webOnly.slice(0, 1),
 			cloudSettingOff: [],
 			tunnelSettingOff: [],
+			responseChoices: {
+				cloud: [...web, 'Mobile share'],
+				cloudOnPhone: web,
+				tunnel: web,
+			},
 			items: [
 				`Web navigation 1 ${!isWeb}`,
 				'Mobile navigation 2 !sessionsIsPhoneLayout',

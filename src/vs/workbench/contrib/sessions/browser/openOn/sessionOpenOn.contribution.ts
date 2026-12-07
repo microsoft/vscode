@@ -33,7 +33,7 @@ import { ActiveEditorContext, IsPhoneLayoutContext, RemoteNameContext, ResourceC
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { isMarshalledAgentSessionContext } from '../../../chat/browser/agentSessions/agentSessionsModel.js';
 import { ContinueOnPhoneDialog } from '../../../chat/browser/continueOnPhone/continueOnPhoneDialog.js';
-import { registerPersistentChatResponseFooterCommand } from '../../../chat/browser/widget/chatResponseFooterActions.js';
+import { registerPersistentChatResponseFooterCommand, registerPersistentChatResponseFooterSubmenu } from '../../../chat/browser/widget/chatResponseFooterActions.js';
 import { ChatEditorInput } from '../../../chat/browser/widgetHosts/editor/chatEditorInput.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { isResponseVM } from '../../../chat/common/model/chatViewModel.js';
@@ -284,8 +284,8 @@ registerAction2(class OpenSessionOnWebAction extends Action2 {
 		super({
 			id: OPEN_SESSION_ON_WEB_COMMAND_ID,
 			title: localize2('openSessionOnWeb', "Web"),
-			// A response's toolbar shows the icon, with the tooltip as its hover and ARIA label.
-			icon: Codicon.globe,
+			// When it's the only way to continue, a response's toolbar shows it as a button in place of the Continue on dropdown, with the tooltip as its hover and ARIA label.
+			icon: Codicon.share,
 			tooltip: localize2('openSessionOnWeb.tooltip', "Continue on Web"),
 			precondition: singleSessionPrecondition,
 			menu: [{
@@ -295,11 +295,10 @@ registerAction2(class OpenSessionOnWebAction extends Action2 {
 				// The web app already shows the session.
 				when: IsWebContext.negate(),
 			}, {
-				// After the thumbs.
-				id: MenuId.ChatMessageFooter,
+				id: Menus.ChatResponseOpenOn,
 				group: 'navigation',
-				order: 5,
-				when: ContextKeyExpr.and(IsWebContext.negate(), LastResponseContext, ContextKeyExpr.or(ContinuableChatSessionTypeContext, TunnelChatSessionTypeContext)),
+				order: 1,
+				when: ContextKeyExpr.and(IsWebContext.negate(), ContextKeyExpr.or(ContinuableChatSessionTypeContext, TunnelChatSessionTypeContext)),
 			}],
 		});
 	}
@@ -325,7 +324,7 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 		super({
 			id: OPEN_SESSION_ON_MOBILE_COMMAND_ID,
 			title: localize2('openSessionOnMobile', "Mobile"),
-			icon: Codicon.deviceMobile,
+			icon: Codicon.share,
 			tooltip: localize2('openSessionOnMobile.tooltip', "Continue on Mobile"),
 			precondition: singleSessionPrecondition,
 			menu: [{
@@ -335,10 +334,10 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 				// A phone continues the session where it is.
 				when: IsPhoneLayoutContext.negate(),
 			}, {
-				id: MenuId.ChatMessageFooter,
+				id: Menus.ChatResponseOpenOn,
 				group: 'navigation',
-				order: 6,
-				when: ContextKeyExpr.and(IsPhoneLayoutContext.negate(), LastResponseContext, ContinuableChatSessionTypeContext),
+				order: 2,
+				when: ContextKeyExpr.and(IsPhoneLayoutContext.negate(), ContinuableChatSessionTypeContext),
 			}],
 		});
 	}
@@ -362,11 +361,23 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 	}
 });
 
+const continueOnTitle = localize2('continueOn', "Continue on");
+
+// After the thumbs. The toolbar shows a single way to continue as a button instead of a dropdown.
+MenuRegistry.appendMenuItem(MenuId.ChatMessageFooter, {
+	submenu: Menus.ChatResponseOpenOn,
+	title: continueOnTitle,
+	icon: Codicon.share,
+	group: 'navigation',
+	order: 5,
+	when: ContextKeyExpr.and(LastResponseContext, ContextKeyExpr.or(ContinuableChatSessionTypeContext, ContextKeyExpr.and(IsWebContext.negate(), TunnelChatSessionTypeContext))),
+});
+
 // Keep the toolbar of the last response visible while it offers Web or Mobile.
+registerPersistentChatResponseFooterSubmenu(Menus.ChatResponseOpenOn);
 registerPersistentChatResponseFooterCommand(OPEN_SESSION_ON_WEB_COMMAND_ID);
 registerPersistentChatResponseFooterCommand(OPEN_SESSION_ON_MOBILE_COMMAND_ID);
 
-const continueOnTitle = localize2('continueOn', "Continue on");
 /** Sessions of dev tunnels continue only on the web, so their menus offer that directly instead of a submenu. */
 const continueOnWebCommand: ICommandAction = { id: OPEN_SESSION_ON_WEB_COMMAND_ID, title: localize2('continueOnWeb', "Continue on Web"), precondition: singleSessionPrecondition };
 
