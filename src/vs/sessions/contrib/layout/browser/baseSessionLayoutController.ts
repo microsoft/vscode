@@ -375,8 +375,7 @@ export abstract class BaseLayoutController extends Disposable {
 			return this._sessionsService.slotPanes.read(reader).length > 1;
 		});
 		this.multipleChatsShownObs = this._sessionsPartService.shownChatCount.map(count => count > 1);
-		const paneMaximizeCounts = this._chatLayoutEnabled && this._layoutService.chatLayoutPresentation.configured === 'chat';
-		this.multipleChatsVisibleObs = paneMaximizeCounts
+		this.multipleChatsVisibleObs = this._chatLayoutEnabled && this._layoutService.chatLayoutPresentation.configured === 'chat'
 			? derived<boolean>(reader => this.multipleChatsShownObs.read(reader) || this._sessionsPartService.isPaneMaximized.read(reader))
 			: this.multipleChatsShownObs;
 
@@ -467,8 +466,8 @@ export abstract class BaseLayoutController extends Disposable {
 		this._register(this._layoutService.onDidChangePartVisibility(e => {
 			if (e.partId === Parts.CUSTOM_VIEW_GRID_PART && !e.visible) {
 				const shown = this._shownByMainWindow();
-				// Like the panel autorun, it leaves the bottom panel of a maximized pane window-global.
-				if (this._isPanelVisibilityPerSession && !(paneMaximizeCounts && this._sessionsPartService.isPaneMaximized.get())) {
+				// Like the panel autorun, it leaves the bottom panel window-global while a maximized pane shows one chat.
+				if (this._isPanelVisibilityPerSession && !(this.multipleChatsVisibleObs.get() && !this.multipleChatsShownObs.get())) {
 					this._syncPanelVisibility(shown ? this._panelVisibilityKeyFor(shown) : undefined);
 				}
 				if (this._isPanelViewPerSession) {

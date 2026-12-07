@@ -1739,7 +1739,7 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 	}
 
 	for (const splitChats of [false, true]) {
-		test(`[R5] enabled: dismissing a custom view over a maximized pane keeps the bottom panel opened there${splitChats ? ' beside a split chat' : ''}`, async () => {
+		test(`[R5] enabled: dismissing a custom view over a maximized pane ${splitChats ? 'that shows two chats restores the saved bottom panel, as on main' : 'keeps the bottom panel opened there'}`, async () => {
 			createDesktopController({ chatLayoutMode: 'chat' });
 			await settle();
 			const sessionA = makeSession(URI.parse('session:a'));
@@ -1756,7 +1756,7 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 				await settle();
 			}
 
-			assert.strictEqual(harness.layoutService.isVisible(Parts.PANEL_PART), true);
+			assert.strictEqual(harness.layoutService.isVisible(Parts.PANEL_PART), !splitChats);
 		});
 	}
 
@@ -1784,42 +1784,53 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 		assert.deepStrictEqual(visible(), before);
 	});
 
-	test('[R5] enabled: switching chats in a maximized pane before its phone-resume restore settles keeps the side pane as it is', async () => {
-		createDesktopController({ chatLayoutMode: 'chat' });
-		await settle();
-		const session = makeSession(URI.parse('session:a'));
-		const peer = addPeerChat(session, URI.parse('chat:peer'));
-		const third = addPeerChat(session, URI.parse('chat:third'));
-		harness.activeSessionObs.set(session, undefined);
-		harness.visibleSessionsObs.set([session], undefined);
-		setActiveChat(session, third);
-		await settle();
-		openOrdinaryEditors('third');
-		setVisible(true, false);
-		await settle();
-		setActiveChat(session, session.mainChat.get());
-		harness.visibleSessionsObs.set([session, makeSession(URI.parse('session:other'))], undefined);
-		await settle();
-		maximizePane();
-		harness.chatLayoutIsPhoneObs.set(true, undefined);
-		await settle();
-		setActiveChat(session, peer);
-		await settle();
+	// Returning from the phone layout to a chat focused there keeps main's behavior for each layout: beside another pane, the grid
+	// shows several chats again before the chat's working set settles, which cancels its restore; a maximized pane completes it.
+	for (const [maximized, switchChat] of [[true, false], [false, false], [true, true]] as const) {
+		test(`[R5] enabled: returning from the phone layout to a chat focused there whose working set is pending ${switchChat ? 'then switching chats keeps the side pane of a maximized pane as it is' : maximized ? 'restores its side pane in a maximized pane' : 'leaves the side pane closed beside another pane'}`, async () => {
+			createDesktopController({ chatLayoutMode: 'chat' });
+			await settle();
+			const session = makeSession(URI.parse('session:a'));
+			const peer = addPeerChat(session, URI.parse('chat:peer'));
+			const third = addPeerChat(session, URI.parse('chat:third'));
+			harness.activeSessionObs.set(session, undefined);
+			harness.visibleSessionsObs.set([session], undefined);
+			for (const chat of [peer, third]) {
+				setActiveChat(session, chat);
+				await settle();
+				openOrdinaryEditors(chat === peer ? 'peer' : 'third');
+				setVisible(true, false);
+				await settle();
+			}
+			setActiveChat(session, session.mainChat.get());
+			harness.visibleSessionsObs.set([session, makeSession(URI.parse('session:other'))], undefined);
+			await settle();
+			if (maximized) {
+				maximizePane();
+			}
+			harness.chatLayoutIsPhoneObs.set(true, undefined);
+			harness.additionalShownChatsObs.set(-1, undefined);
+			await settle();
+			setActiveChat(session, peer);
+			await settle();
 
-		// The peer's working set waits for its workspace folders, past the switch to the third chat.
-		harness.workspaceFolders = [];
-		harness.onDidChangeWorkspaceFolders.fire();
-		harness.chatLayoutIsPhoneObs.set(false, undefined);
-		await settle();
-		const resumed = visible();
-		setActiveChat(session, third);
-		await settle();
-		harness.workspaceFolders = [{ uri: URI.file('/repo') }];
-		harness.onDidChangeWorkspaceFolders.fire();
-		await settle();
+			harness.workspaceFolders = [];
+			harness.onDidChangeWorkspaceFolders.fire();
+			harness.chatLayoutIsPhoneObs.set(false, undefined);
+			harness.additionalShownChatsObs.set(maximized ? -1 : 0, undefined);
+			await settle();
+			const resumed = visible();
+			if (switchChat) {
+				setActiveChat(session, third);
+				await settle();
+			}
+			harness.workspaceFolders = [{ uri: URI.file('/repo') }];
+			harness.onDidChangeWorkspaceFolders.fire();
+			await settle();
 
-		assert.deepStrictEqual(visible(), resumed);
-	});
+			assert.deepStrictEqual(visible(), switchChat ? resumed : { editor: maximized, auxiliaryBar: false });
+		});
+	}
 
 	test('[R5] enabled: focused owner editor working set round-trips while two sessions are simultaneously visible', async () => {
 		createDesktopController({ chatLayoutMode: 'chat' });

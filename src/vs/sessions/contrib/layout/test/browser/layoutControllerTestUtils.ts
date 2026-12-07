@@ -509,6 +509,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		readonly mainWindowActiveSession = harness.activeSessionObs;
 		readonly gridShown = harness.visibleSessionsObs;
 		override readonly slotPanes = testGridPanes(harness.visibleSessionsObs);
+		override readonly panes = this.slotPanes;
 		readonly windowSessions = constObservable([]);
 	});
 	stubSessionHostsFromSessionsService(instaService);

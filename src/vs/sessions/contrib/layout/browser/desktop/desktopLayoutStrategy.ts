@@ -29,6 +29,8 @@ export interface IDesktopLayoutContext {
 	readonly multipleChatsVisibleObs: IObservable<boolean>;
 	/** Like {@link multipleChatsVisibleObs}, but not counting the panes a maximized pane hides. */
 	readonly multipleChatsShownObs: IObservable<boolean>;
+	/** Whether the grid has several panes, counting detached panes and those a maximized pane hides. */
+	readonly multiplePanesVisibleObs: IObservable<boolean>;
 	readonly activeSessionResourceObs: IObservable<URI | undefined>;
 	hasSavedWorkingSet(sessionResource: URI): boolean;
 	completeChangesEditorTransition(): void;

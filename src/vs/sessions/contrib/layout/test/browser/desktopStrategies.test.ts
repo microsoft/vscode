@@ -10,7 +10,7 @@ import { timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { constObservable, derived, ISettableObservable, transaction } from '../../../../../base/common/observable.js';
+import { constObservable, derived, IObservable, ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -33,7 +33,7 @@ import { IDesktopLayoutContext } from '../../browser/desktop/desktopLayoutStrate
 import { DesktopOwnerCompositionStore } from '../../browser/desktop/desktopOwnerCompositionStore.js';
 import { FilesDetailsState, getFilesDetailsState } from '../../browser/desktop/desktopSharedHelpers.js';
 import { SessionVisibilityProfile, DesktopVisibilityProfileStore } from '../../browser/desktop/desktopVisibilityProfileStore.js';
-import { createTestHarness, ICreateOptions, ITestLayoutHarness, makeChange, makeSession, TestStubEditorInput } from './layoutControllerTestUtils.js';
+import { createTestHarness, ICreateOptions, ITestLayoutHarness, makeChange, makeQuickChatWithWorkspaceChild, makeSession, setActiveChat, TestStubEditorInput } from './layoutControllerTestUtils.js';
 import { ITestSessionWithChat } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 
 interface ITestContextState {
@@ -43,7 +43,7 @@ interface ITestContextState {
 	endSessionLayoutRestore(): void;
 }
 
-function createStrategyTestContext(store: DisposableStore, harness: ITestLayoutHarness, options?: { readonly multipleChatsVisible?: boolean; readonly multipleChatsShown?: boolean }): { readonly ctx: IDesktopLayoutContext; readonly state: ITestContextState } {
+function createStrategyTestContext(store: DisposableStore, harness: ITestLayoutHarness, options?: { readonly multipleChatsVisible?: boolean; readonly multipleChatsShown?: boolean; readonly multiplePanesVisible?: IObservable<boolean> }): { readonly ctx: IDesktopLayoutContext; readonly state: ITestContextState } {
 	const onDidEndSessionLayoutRestore = store.add(new Emitter<void>());
 	const savedWorkingSets = new Set<string>();
 	const state: ITestContextState = {
@@ -88,6 +88,7 @@ function createStrategyTestContext(store: DisposableStore, harness: ITestLayoutH
 		multipleSessionsVisibleObs: derived(reader => harness.visibleSessionsObs.read(reader).length > 1),
 		multipleChatsVisibleObs,
 		multipleChatsShownObs: options?.multipleChatsShown === undefined ? multipleChatsVisibleObs : constObservable(options.multipleChatsShown),
+		multiplePanesVisibleObs: options?.multiplePanesVisible ?? derived(reader => harness.visibleSessionsObs.read(reader).length > 1),
 		activeSessionResourceObs: derived(reader => harness.activeSessionObs.read(reader)?.resource),
 		hasSavedWorkingSet: sessionResource => savedWorkingSets.has(sessionResource.toString()),
 		completeChangesEditorTransition: () => { },
@@ -114,7 +115,7 @@ suite('Desktop layout strategies', () => {
 	teardown(() => store.clear());
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(options: ICreateOptions = {}, contextOptions?: { readonly multipleChatsVisible?: boolean; readonly multipleChatsShown?: boolean }): IDesktopLayoutContext {
+	function setup(options: ICreateOptions = {}, contextOptions?: Parameters<typeof createStrategyTestContext>[2]): IDesktopLayoutContext {
 		harness = createTestHarness(store, options);
 		return createStrategyTestContext(store, harness, contextOptions).ctx;
 	}
@@ -1052,6 +1053,28 @@ suite('Desktop layout strategies', () => {
 				editorVisible: !maximized,
 				auxiliaryBarVisible: !maximized,
 			});
+		});
+	}
+
+	for (const detached of [true, false]) {
+		test(`Quick Chat ${detached ? 'keeps the side pane window-global when shown again beside a detached chat' : 'applies its own side pane when shown again beside a split chat of its pane'}`, () => {
+			const otherPane = observableValue('otherPane', false);
+			const ctx = setup({}, { multiplePanesVisible: otherPane });
+			ctx.chatLayoutActive = () => true;
+			const { session, parent, child } = makeQuickChatWithWorkspaceChild();
+			harness.activeGroupEditors.push(store.add(new TestStubEditorInput(URI.file('/repo/file.ts'))));
+			createDraftStrategy(ctx);
+			activate(session);
+			harness.layoutService.toggleSidePane();
+			// A detached chat is a pane of its own; a split chat is a second chat group of the Quick Chat's pane.
+			otherPane.set(detached, undefined);
+			harness.additionalShownChatsObs.set(1, undefined);
+			setActiveChat(session, child);
+			harness.layoutService.toggleSidePane();
+
+			setActiveChat(session, parent);
+
+			assert.strictEqual(harness.layoutService.isSidePaneVisible(), detached);
 		});
 	}
 
