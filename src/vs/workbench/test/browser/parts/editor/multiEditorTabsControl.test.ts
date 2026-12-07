@@ -19,10 +19,11 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TreeViewsDnDService } from '../../../../../editor/common/services/treeViewsDnd.js';
 import { ITreeViewsDnDService } from '../../../../../editor/common/services/treeViewsDndService.js';
-import { IMenu, IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { IMenu, IMenuActionOptions, IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { Action } from '../../../../../base/common/actions.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IContextMenuMenuDelegate, IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../../../platform/telemetry/test/common/testTelemetryService.js';
@@ -43,6 +44,7 @@ import { IHostService } from '../../../../services/host/browser/host.js';
 import { INotebookDocumentService, NotebookDocumentWorkbenchService } from '../../../../services/notebook/common/notebookDocumentService.js';
 import { createEditorPart, TestFileEditorInput, TestHostService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
 import { IEditorTransferVeto } from '../../../../browser/parts/editor/editorTransferVeto.js';
+import { IEditorTabContextMenuAdapter, IEditorTabContextMenuContext, registerEditorTabContextMenuAdapter } from '../../../../browser/parts/editor/editorTabContextMenu.js';
 import { IAuxiliaryEditorPart, IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import '../../../../contrib/modernUI/browser/media/tabs.css';
 import '../../../../contrib/modernUI/browser/connectedEditorTabs.js';
@@ -5146,6 +5148,55 @@ suite('MultiEditorTabsControl', () => {
 			onOpen: ['* test.newTabButton.secondrecently used', 'test.newTabButton.first'],
 			pointerElsewhere: ['test.newTabButton.secondrecently used', 'test.newTabButton.first'],
 			pointerOnButton: ['* test.newTabButton.secondrecently used', 'test.newTabButton.first'],
+		});
+	});
+
+	test('an editor type adapts the context menu of its clicked tab, also when inactive, and other menus stay registry built', () => {
+		instantiationService.stub(IMenuService, new class extends TestMenuService {
+			override getMenuActions(id: MenuId, _contextKeyService: IContextKeyService, options?: IMenuActionOptions): [string, MenuItemAction[]][] {
+				return id === MenuId.EditorTitleContext ? [['1_test', ['test.contributed', 'test.replaced'].map(id => instantiationService.createInstance(MenuItemAction, { id, title: id }, undefined, options, undefined, undefined))]] : [];
+			}
+		}());
+		let shownMenu: IContextMenuMenuDelegate | undefined;
+		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+			override readonly onDidShowContextMenu = Event.None;
+			override readonly onDidHideContextMenu = Event.None;
+			override showContextMenu(delegate: IContextMenuMenuDelegate): void { shownMenu = delegate; }
+		}());
+		control.dispose();
+		reset(container);
+		control = createControl();
+		Object.assign(groupView, { focus: () => { } });
+
+		const tabs = [...container.querySelectorAll<HTMLElement>('.tabs-container > .tab')];
+		const adapted: string[] = [];
+		const registration = registerEditorTabContextMenuAdapter('testEditorInput', class implements IEditorTabContextMenuAdapter {
+			adapt(context: IEditorTabContextMenuContext) {
+				adapted.push(`${context.editor.getName()} at ${context.tab === tabs[1] ? 'its tab' : 'another element'}${context.fromKeyboard ? ' from keyboard' : ''}: ${context.actions.map(action => action.id).join(', ')}`);
+				const replacement = new Action('test.content');
+				return { actions: context.actions.map(action => action.id === 'test.replaced' ? replacement : action), dispose: () => { adapted.push('disposed'); replacement.dispose(); } };
+			}
+		});
+		const open = (event: MouseEvent | KeyboardEvent) => {
+			tabs[1].dispatchEvent(event);
+			const menu = { menuId: shownMenu?.menuId?.id, actions: shownMenu?.getActions?.().map(action => action.id) };
+			shownMenu?.onHide?.(true);
+			return menu;
+		};
+		const pointer = open(new MouseEvent(EventType.CONTEXT_MENU, { button: 2, detail: 1, bubbles: true }));
+		const keyboard = open(new KeyboardEvent(EventType.KEY_DOWN, { key: 'F10', keyCode: 121, shiftKey: true, bubbles: true }));
+		registration.dispose();
+		const unadapted = open(new MouseEvent(EventType.CONTEXT_MENU, { button: 2, detail: 1, bubbles: true }));
+
+		assert.deepStrictEqual({ activeEditor: model.activeEditor?.getName(), adapted, pointer, keyboard, unadapted }, {
+			activeEditor: 'file0.txt',
+			adapted: [
+				'file1.txt at its tab: test.contributed, test.replaced', 'disposed',
+				'file1.txt at its tab from keyboard: test.contributed, test.replaced', 'disposed',
+			],
+			pointer: { menuId: undefined, actions: ['test.contributed', 'test.content'] },
+			keyboard: { menuId: undefined, actions: ['test.contributed', 'test.content'] },
+			unadapted: { menuId: MenuId.EditorTitleContext.id, actions: undefined },
 		});
 	});
 	ensureNoDisposablesAreLeakedInTestSuite();

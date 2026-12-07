@@ -81,6 +81,8 @@ export interface IAgentHostCustomizationService {
 	resolveRuntimePluginEnablement?(sessionResource: URI, customizations: readonly Customization[]): Promise<readonly Customization[]>;
 	/** Returns this client's plugin source, never a foreign client's filesystem resource. */
 	getClientPluginUri(sessionResource: URI, plugin: Pick<PluginCustomization, 'uri' | 'clientId'>): URI | undefined;
+	/** Maps a resource that the host published, such as a host plugin or a plugin's child, to the client's URI space. */
+	getHostCustomizationUri(sessionResource: URI, uri: string): URI | undefined;
 
 	/**
 	 * Waits for {@link getCustomizations} to reflect the session's first state snapshot, or until the caller cancels or the subscription fails.
@@ -165,6 +167,9 @@ export class NullAgentHostCustomizationService implements IAgentHostCustomizatio
 		return [];
 	}
 	getClientPluginUri(_sessionResource: URI, _plugin: Pick<PluginCustomization, 'uri' | 'clientId'>): URI | undefined {
+		return undefined;
+	}
+	getHostCustomizationUri(_sessionResource: URI, _uri: string): URI | undefined {
 		return undefined;
 	}
 
@@ -339,6 +344,11 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	getClientPluginUri(sessionResource: URI, plugin: Pick<PluginCustomization, 'uri' | 'clientId'>): URI | undefined {
 		const target = this._resolveTarget(sessionResource);
 		return target && plugin.clientId !== undefined ? getAgentHostCustomizationUri(URI.parse(plugin.uri), target, plugin) : undefined;
+	}
+
+	getHostCustomizationUri(sessionResource: URI, uri: string): URI | undefined {
+		const target = this._resolveTarget(sessionResource);
+		return target ? getAgentHostCustomizationUri(URI.parse(uri), target) : undefined;
 	}
 
 	getMcpServers(sessionResource: URI): readonly IAgentHostMcpServer[] {
