@@ -101,15 +101,14 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
-		// The toolbar needs only the pages, so it doesn't wait for the page labels and the outline
-		toolbar.setDocument(pdfDocument.numPages);
 
 		const pageLabels = await pdfDocument.getPageLabels();
 		if (id !== latestLoad) {
 			return; // A newer version of the file arrived meanwhile, and disabled the toolbar
 		}
 		viewer.setPageLabels(pageLabels);
-		toolbar.setPageLabels(pageLabels);
+		// The toolbar needs the page labels, but not the outline, which can take a while
+		toolbar.setDocument(pdfDocument.numPages, pageLabels);
 		const sections = await getSections(pdfDocument);
 		if (id !== latestLoad) {
 			return;
