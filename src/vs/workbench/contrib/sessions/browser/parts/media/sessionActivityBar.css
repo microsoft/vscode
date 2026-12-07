@@ -47,7 +47,7 @@
 }
 
 /* The docked footer is separated by space rather than a divider below the upper entries. */
-.monaco-workbench .session-activity-bar.docked:not(.floating) .actions-container > .action-item:has(+ .notifications-activity) > .action-label.separator {
+.monaco-workbench .session-activity-bar.docked:not(.floating) .notifications-activity-separator > .action-label.separator {
 	display: none;
 }
 

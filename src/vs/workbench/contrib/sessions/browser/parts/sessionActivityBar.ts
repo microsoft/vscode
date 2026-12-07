@@ -101,6 +101,9 @@ export class SessionActivityBar extends Disposable {
 			// Read as an entry runs: the strip is created before it is in its window.
 			getActionsContext: () => ({ windowId: getWindow(this.element).vscodeWindowId } satisfies IWindowCommandContext),
 			activities: activityService,
+			getSeparatorClassName: nextAction => nextAction instanceof MenuItemAction && getSessionActivityBarGroup(nextAction) === SessionActivityBarGroup.Notifications
+				? 'notifications-activity-separator'
+				: undefined,
 			actionViewItemProvider: (action, options, scopedInstantiationService) => {
 				const chatAction = renderedChatActions.get(action.id);
 				if (chatAction) {
@@ -462,6 +465,10 @@ export class ChatViewSessionActivityBar extends Disposable {
 	}
 }
 
+function getSessionActivityBarGroup(action: MenuItemAction): string | undefined {
+	return MenuRegistry.getMenuItems(Menus.SessionActivityBar).find(item => isIMenuItem(item) && item.command.id === action.id)?.group;
+}
+
 /**
  * An entry of the strip, which shows the activity reported for its command through
  * {@link ISessionActivityBarActivityService} like any {@link MenuActivityBarActionViewItem}, and whose checked entries
@@ -488,7 +495,7 @@ export class SessionActivityBarActionViewItem extends MenuActivityBarActionViewI
 	) {
 		super(action, options, activityService, keybindingService, notificationService, contextKeyService, themeService, contextMenuService, accessibilityService);
 
-		this.group = MenuRegistry.getMenuItems(Menus.SessionActivityBar).find(item => isIMenuItem(item) && item.command.id === action.id)?.group;
+		this.group = getSessionActivityBarGroup(action);
 	}
 
 	override render(container: HTMLElement): void {

@@ -920,26 +920,30 @@ suite('Sessions - Session Activity Bar', () => {
 			}
 			return [action.classList.contains('separator') ? '---' : action.getAttribute('aria-label')];
 		});
-		const withoutGitHub = items();
+		const snapshot = () => ({
+			visibleItems: items(),
+			footerDividers: activityBar.element.querySelectorAll('.notifications-activity-separator').length,
+		});
+		const withoutGitHub = snapshot();
 		setEntries([sidePanel, terminal, github, notifications]);
-		const withGitHub = items();
+		const withGitHub = snapshot();
 		label('Notifications').click();
 		setEntries([sidePanel, terminal, { ...github, hidden: true }, notifications]);
-		const hiddenGitHub = items();
-		setEntries([sidePanel, terminal, github]);
-		const withoutNotifications = items();
+		const hiddenGitHub = snapshot();
+		setEntries([sidePanel, terminal, github, { ...notifications, hidden: true }]);
+		const withoutNotifications = snapshot();
 		setEntries([notifications]);
-		const onlyNotifications = items();
+		const onlyNotifications = snapshot();
 		setEntries([sidePanel, terminal, github, notifications]);
 		activityBar.setFloating(true);
 		const floating = items();
 
 		assert.deepStrictEqual({ withoutGitHub, withGitHub, hiddenGitHub, withoutNotifications, onlyNotifications, floating, ran }, {
-			withoutGitHub: ['Side Panel', '---', 'Terminal', 'Notifications'],
-			withGitHub: ['Side Panel', '---', 'Terminal', '---', 'GitHub', 'Notifications'],
-			hiddenGitHub: ['Side Panel', '---', 'Terminal', 'Notifications'],
-			withoutNotifications: ['Side Panel', '---', 'Terminal', '---', 'GitHub'],
-			onlyNotifications: ['Notifications'],
+			withoutGitHub: { visibleItems: ['Side Panel', '---', 'Terminal', 'Notifications'], footerDividers: 1 },
+			withGitHub: { visibleItems: ['Side Panel', '---', 'Terminal', '---', 'GitHub', 'Notifications'], footerDividers: 1 },
+			hiddenGitHub: { visibleItems: ['Side Panel', '---', 'Terminal', 'Notifications'], footerDividers: 1 },
+			withoutNotifications: { visibleItems: ['Side Panel', '---', 'Terminal', '---', 'GitHub'], footerDividers: 0 },
+			onlyNotifications: { visibleItems: ['Notifications'], footerDividers: 0 },
 			floating: ['Side Panel', '---', 'Terminal', '---', 'GitHub', '---', 'Notifications'],
 			ran: [TOGGLE_NOTIFICATIONS_CENTER],
 		});
