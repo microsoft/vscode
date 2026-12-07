@@ -633,6 +633,37 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		});
 	}
 
+	for (const control of ['mode', 'permissions'] as const) {
+		test(`${control} pill opens Configure Session while settings load and enables them once they arrive`, async () => {
+			await runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const harness = createHarness(2, { approvals: true });
+				harness.resolving.set(true, undefined);
+				const host = dom.append(harness.container, dom.$('div'));
+				store.add(control === 'mode'
+					? harness.instantiationService.createInstance(MobileAgentHostModePicker, harness.inputSource)
+					: harness.instantiationService.createInstance(MobilePermissionPicker, store.add(harness.instantiationService.createInstance(AgentHostPermissionPickerDelegate, harness.inputSource)))
+				).render(host);
+				const trigger = host.querySelector<HTMLElement>('.action-label')!;
+				const readSheet = () => ({
+					loading: !!harness.currentSheet()?.querySelector('.mobile-picker-sheet-item[aria-disabled="true"] .codicon-loading'),
+					disabled: ['Plan', 'Allow all'].map(label => harness.row(label).disabled),
+				});
+				const pointerEvents = mainWindow.getComputedStyle(trigger).pointerEvents;
+				trigger.click();
+				const whileLoading = readSheet();
+				harness.resolving.set(false, undefined);
+				const loaded = readSheet();
+				harness.close();
+				await timeout(500);
+				assert.deepStrictEqual({ pointerEvents, whileLoading, loaded }, {
+					pointerEvents: 'auto',
+					whileLoading: { loading: true, disabled: [true, true] },
+					loaded: { loading: false, disabled: [false, false] },
+				});
+			});
+		});
+	}
+
 	test('finds the originating input by provider, session and chat, and removes disposed registrations', () => {
 		const { presenter } = createHarness();
 		const context = { providerId: 'host-one', sessionId: 'opaque-session', sessionType: 'copilot', chatResource: URI.parse('ahp-session:/same'), modelId: undefined };

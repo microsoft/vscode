@@ -17,8 +17,10 @@ import { IChatPetService } from '../../../../../chat/browser/chatPetService.js';
 import { ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
 import { ISessionChatSource } from '../../../../../../services/sessions/browser/sessionHost.js';
 import { AgentHostModePicker } from '../agentHostModePicker.js';
-import { createChatPhoneInputSessionContext } from '../../../../browser/chatPhoneInputContext.js';
+import { CHAT_PHONE_PICKER_OPENS_WHILE_RESOLVING_CLASS, createChatPhoneInputSessionContext } from '../../../../browser/chatPhoneInputContext.js';
 import { onUnexpectedError } from '../../../../../../../base/common/errors.js';
+import { MutableDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { autorun } from '../../../../../../../base/common/observable.js';
 
 /**
  * Phone-aware variant of {@link AgentHostModePicker}. On phone-layout
@@ -31,6 +33,7 @@ import { onUnexpectedError } from '../../../../../../../base/common/errors.js';
  */
 export class MobileAgentHostModePicker extends AgentHostModePicker {
 	private _phoneSheetOpen = false;
+	private readonly _slotPresentation = this._register(new MutableDisposable());
 
 	constructor(
 		source: ISessionChatSource,
@@ -48,15 +51,22 @@ export class MobileAgentHostModePicker extends AgentHostModePicker {
 		super(source, actionWidgetService, sessionsProvidersService, telemetryService, hoverService, _chatPetService, instantiationService, configurationService, preferencesService);
 	}
 
+	override render(container: HTMLElement): HTMLElement {
+		const trigger = super.render(container);
+		const slot = trigger.parentElement;
+		this._slotPresentation.value = slot ? autorun(reader => {
+			slot.classList.toggle(CHAT_PHONE_PICKER_OPENS_WHILE_RESOLVING_CLASS, this._phonePresenter.enabled.read(reader));
+		}) : undefined;
+		return trigger;
+	}
+
 	protected override _showPicker(anchor = this._triggerElement, onHide?: () => void, listOptions?: IActionListOptions): boolean {
 		if (!anchor || this._phoneSheetOpen) {
 			return false;
 		}
-		// Guard applies to both the phone sheet and the desktop popover —
-		// either path can dispatch through `setSessionConfigValue`.
-		if (this._isCurrentlyResolvingConfig()) {
-			return false;
-		}
+		// The phone sheet opens even while the session's settings are still
+		// loading: it shows them as unavailable until they arrive, rather than
+		// leaving a tap on the chip without any response.
 		if (this._phonePresenter.enabled.get()) {
 			this._phoneSheetOpen = true;
 			this._phonePresenter.showCombinedModeAndModelSheet(anchor, {

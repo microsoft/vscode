@@ -13,6 +13,12 @@ export interface IChatPhoneInputTarget {
 	readonly chatResourceKey: string;
 }
 
+/**
+ * Marks a chip's picker slot while its phone sheet may open with the session's settings still
+ * loading; the sheet shows them as unavailable until they arrive.
+ */
+export const CHAT_PHONE_PICKER_OPENS_WHILE_RESOLVING_CLASS = 'sessions-chat-picker-opens-while-resolving';
+
 /** The phone input context of `chat` of `session`, the chat its host shows. */
 export function createChatPhoneInputSessionContext(session: Pick<ISession, 'providerId' | 'sessionId' | 'sessionType'> | undefined, chat: Pick<IChat, 'resource' | 'modelId'> | undefined): IChatPhoneInputSessionContext | undefined {
 	return session && chat ? {

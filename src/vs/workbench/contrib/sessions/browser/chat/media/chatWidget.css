@@ -765,6 +765,11 @@
 	pointer-events: none;
 }
 
+/* A phone chip opens its sheet while settings load; the sheet shows them as unavailable until then. */
+.sessions-chat-picker-slot.resolving.sessions-chat-picker-opens-while-resolving .action-label {
+	pointer-events: auto;
+}
+
 .sessions-chat-picker-slot.resolving .action-label:hover {
 	background-color: transparent;
 	color: var(--vscode-icon-foreground);

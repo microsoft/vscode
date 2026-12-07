@@ -115,7 +115,9 @@ suite('Copilot PermissionPicker', () => {
 					override readonly mainContainer = container;
 				}(),
 				unmanagedEnablementService,
-				new class extends mock<IChatPhoneInputPresenter>() { }(),
+				new class extends mock<IChatPhoneInputPresenter>() {
+					override readonly enabled = constObservable(false);
+				}(),
 				new class extends mock<ISessionHost>() { }(),
 			));
 			picker.render(container);
