@@ -137,12 +137,13 @@ export class MissionControlTaskArchiveSync extends Disposable {
 
 	/**
 	 * Whether the session's current local archive state is `archived`, forgetting the publication archive of a session
-	 * that is not archived. Publication is observed before session summary changes are announced, so an archive undone
-	 * before the announcement leaves a stale change queued.
+	 * that is not archived. A session without a summary is in the `listedArchived` state, or matches no state when that
+	 * is not given. Publication is observed before session summary changes are announced, so an archive undone before
+	 * the announcement leaves a stale change queued.
 	 */
-	private _matchesLocalState(resource: string, archived: boolean): boolean {
+	private _matchesLocalState(resource: string, archived: boolean, listedArchived?: boolean): boolean {
 		const summary = this._stateManager.getSessionSummary(resource) ?? this._stateManager.getSurfacedSessionSummary(resource);
-		if (summary && isSessionStatusArchived(summary.status) === archived) {
+		if ((summary ? isSessionStatusArchived(summary.status) : listedArchived) === archived) {
 			return true;
 		}
 		if (archived) {
@@ -226,7 +227,7 @@ export class MissionControlTaskArchiveSync extends Disposable {
 				.map(session => session.session.toString()));
 			if (archived.size && this._isActive()) {
 				await this._refreshTasks();
-				await this._archiveTasks([...this._tasks].filter(([resource]) => archived.has(resource) && !this._settled.has(resource)));
+				await this._archiveTasks([...this._tasks].filter(([resource]) => archived.has(resource) && !this._settled.has(resource)), true);
 			}
 		} catch (error) {
 			if (this._isActive()) {
@@ -241,9 +242,10 @@ export class MissionControlTaskArchiveSync extends Disposable {
 
 	/**
 	 * Archives the tasks of archived sessions whose task has no other session and isn't archived yet. Returns the
-	 * entries not attempted because sharing was disabled.
+	 * entries not attempted because sharing was disabled. `listedArchived` is the entries' archive state in the session
+	 * listing, which covers sessions that were not restored or surfaced since startup.
 	 */
-	private async _archiveTasks(entries: readonly (readonly [resource: string, taskId: string])[]): Promise<readonly (readonly [string, string])[]> {
+	private async _archiveTasks(entries: readonly (readonly [resource: string, taskId: string])[], listedArchived?: boolean): Promise<readonly (readonly [string, string])[]> {
 		for (let i = 0; i < entries.length; i += taskBatchSize) {
 			const batch = entries.slice(i, i + taskBatchSize);
 			let tasks: Map<string, ITaskState>;
@@ -263,7 +265,7 @@ export class MissionControlTaskArchiveSync extends Disposable {
 					return entries.slice(i + j);
 				}
 				// A newer change is queued for the session, or it is no longer archived.
-				if (this._pending.has(resource) || this._retries.has(resource) || !this._matchesLocalState(resource, true)) {
+				if (this._pending.has(resource) || this._retries.has(resource) || !this._matchesLocalState(resource, true, listedArchived)) {
 					continue;
 				}
 				const task = tasks.get(taskId);

@@ -36,10 +36,11 @@ suite('MissionControlTaskArchiveSync', () => {
 
 	/**
 	 * Creates the sync over local sessions and a fake Mission Control listing `listed` (resource to task ID) and `tasks`.
-	 * Archiving a task in `conflicts` fails as already archived, and listing sessions fails with `listingError`.
+	 * An `unrestored` local session is only in the session listing. Archiving a task in `conflicts` fails as already
+	 * archived, and listing sessions fails with `listingError`.
 	 */
 	function fixture({ local = [], listed = new Map(), tasks = new Map(), conflicts = new Set(), enabled = { value: true }, listingError }: {
-		local?: readonly { readonly resource: string; readonly status: SessionStatus; readonly external?: boolean }[];
+		local?: readonly { readonly resource: string; readonly status: SessionStatus; readonly external?: boolean; readonly unrestored?: boolean }[];
 		listed?: Map<string, string>;
 		tasks?: Map<string, IFakeTask>;
 		conflicts?: ReadonlySet<string>;
@@ -51,7 +52,7 @@ suite('MissionControlTaskArchiveSync', () => {
 		const warnings = sinon.spy(log, 'warn');
 		instantiation.stub(ILogService, log);
 		const state = store.add(new AgentHostStateManager(log));
-		for (const { resource, status, external } of local) {
+		for (const { resource, status, external } of local.filter(session => !session.unrestored)) {
 			state.restoreSession({ resource, defaultChat: buildDefaultChatUri(resource), provider: 'copilotcli', title: resource, status, createdAt: at, modifiedAt: at, _meta: external ? withSessionExternal(undefined, true) : undefined }, [], creationTimeChatStorageResource);
 		}
 		instantiation.stub(IAgentHostStateManager, state);
@@ -228,7 +229,7 @@ suite('MissionControlTaskArchiveSync', () => {
 		});
 	});
 
-	test('archives the tasks of locally archived sessions once after startup, never unarchiving', async () => {
+	test('archives the tasks of locally archived sessions once after startup, including unrestored ones, never unarchiving', async () => {
 		const archived = SessionStatus.Idle | SessionStatus.IsArchived;
 		const tasks = new Map([
 			['t1', { archived: false, sessionCount: 1 }],
@@ -239,7 +240,7 @@ suite('MissionControlTaskArchiveSync', () => {
 		]);
 		const { requests } = fixture({
 			local: [
-				{ resource: 'ahp-session:/a', status: archived },
+				{ resource: 'ahp-session:/a', status: archived, unrestored: true },
 				{ resource: 'ahp-session:/b', status: archived },
 				{ resource: 'ahp-session:/c', status: archived },
 				{ resource: 'ahp-session:/d', status: SessionStatus.Idle },
