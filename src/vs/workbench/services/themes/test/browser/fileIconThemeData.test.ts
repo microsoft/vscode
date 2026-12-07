@@ -150,6 +150,10 @@ suite('FileIconThemeData', () => {
 		for (const iconId of Object.values(expectedLanguageMappings)) {
 			assert.ok(monochromeIcons[iconId], `Missing icon definition ${iconId}`);
 		}
+		assert.ok(colorIcons._folder.iconMaskPath);
+		assert.ok(colorIcons._folderOpen.iconMaskPath);
+		const [jsonGlyph, tsconfigGlyph] = await Promise.all(['images/json.svg', 'images/tsconfig.svg'].map(path => rasterizeIcon(directory, path)));
+		assert.deepStrictEqual(tsconfigGlyph, jsonGlyph);
 
 		const failures = [];
 		for (const [id, definition] of Object.entries(colorIcons)) {
@@ -161,7 +165,7 @@ suite('FileIconThemeData', () => {
 			let glyphPixels = 0;
 			let maskPixels = 0;
 			let differentPixels = 0;
-			const logoWithCutouts = ['_css', '_javascript', '_reasonml', '_wasm'].includes(id);
+			const logoWithCutouts = ['_css', '_javascript', '_typescript', '_reasonml', '_wasm'].includes(id);
 			for (let i = 3; i < glyph.length; i += 4) {
 				glyphPixels += glyph[i] > 0 ? 1 : 0;
 				maskPixels += (mask?.[i] ?? 0) > 0 ? 1 : 0;
@@ -210,7 +214,7 @@ suite('FileIconThemeData', () => {
 				if ((luminance + 0.05) / (darkBackgroundLuminance + 0.05) < 3) {
 					failures.push(`${color} in ${iconPath}`);
 				}
-				const javascriptLogoBackground = iconPath === './images-color/javascript.svg' && color.toLowerCase() === '#f7df1e';
+				const javascriptLogoBackground = iconPath === './images-color/javascript.svg' && color.toLowerCase() === '#f8e01f';
 				if (!javascriptLogoBackground && (lightBackgroundLuminance + 0.05) / (luminance + 0.05) < 3) {
 					failures.push(`${color} in ${iconPath} on light surfaces`);
 				}
@@ -256,21 +260,89 @@ suite('FileIconThemeData', () => {
 			}
 			return { width: right - left, height: bottom - top, centerX: (left + right) / 2, bottom };
 		};
-		const logoTiles = await Promise.all([
+		const cssTiles = await Promise.all([
 			'images/css.svg',
 			'images-color/css.svg',
+		].map(alphaBounds));
+		const logoTiles = await Promise.all([
 			'images/javascript.svg',
 			'images-color/javascript.svg',
+			'images/typescript.svg',
+			'images-color/typescript.svg',
 		].map(alphaBounds));
+		const roundedCorners = await Promise.all([
+			'images/javascript.svg',
+			'images-color/javascript.svg',
+			'images/typescript.svg',
+			'images-color/typescript.svg',
+		].map(async path => {
+			const pixels = await rasterizeIcon(directory, path, 160);
+			const alpha = (x: number, y: number) => pixels[(y * 160 + x) * 4 + 3];
+			return [alpha(0, 0), alpha(10, 10)];
+		}));
+		const typescriptPixels = await rasterizeIcon(directory, 'images-color/typescript.svg');
+		const typescriptPixelAt = (x: number, y: number) => Array.from(typescriptPixels.slice((y * 160 + x) * 4, (y * 160 + x) * 4 + 4));
+		const javascriptPixels = await rasterizeIcon(directory, 'images-color/javascript.svg');
+		const javascriptPixelAt = (x: number, y: number) => Array.from(javascriptPixels.slice((y * 160 + x) * 4, (y * 160 + x) * 4 + 4));
 		const wordmarks = await Promise.all([
 			'images/asm.svg',
-			'images/typescript.svg',
 			'images/makefile.svg',
 		].map(alphaBounds));
 
-		assert.ok(logoTiles.every(({ width, height, centerX }) => width >= 138 && width <= 142 && height >= 138 && height <= 142 && Math.abs(centerX - 80) <= 1));
+		assert.ok(cssTiles.every(({ width, height, centerX }) => width >= 138 && width <= 142 && height >= 138 && height <= 142 && Math.abs(centerX - 80) <= 1));
+		assert.ok(logoTiles.every(({ width, height, centerX }) => width === 160 && height === 160 && centerX === 80));
+		assert.deepStrictEqual(roundedCorners, Array.from({ length: 4 }, () => [0, 255]));
+		assert.deepStrictEqual([typescriptPixelAt(80, 20), typescriptPixelAt(60, 80), javascriptPixelAt(80, 20), javascriptPixelAt(75, 80)], [
+			[49, 121, 198, 255], [254, 254, 254, 255], [248, 224, 31, 255], [0, 0, 0, 255],
+		]);
 		assert.ok(Math.max(...wordmarks.map(({ height }) => height)) - Math.min(...wordmarks.map(({ height }) => height)) <= 4);
 		assert.ok(Math.max(...wordmarks.map(({ bottom }) => bottom)) - Math.min(...wordmarks.map(({ bottom }) => bottom)) <= 2);
+	});
+
+	test('modern TypeScript and JavaScript tiles match their monochrome cutouts', async () => {
+		const directory = URI.joinPath(FileAccess.asFileUri(''), '../extensions/theme-modern-icons/fileicons');
+		const paths = ['images-color/javascript.svg', 'images/javascript.svg', 'images-color/typescript.svg', 'images/typescript.svg'];
+		const failures: string[] = [];
+		for (const size of [16, 32, 160]) {
+			const icons = await Promise.all(paths.map(path => rasterizeIcon(directory, path, size)));
+			for (const index of [0, 2]) {
+				let tileDifferences = 0;
+				for (let y = 0; y < size; y++) {
+					for (let x = 0; x < size; x++) {
+						if (y >= size * 3 / 8 && x >= size * 3 / 16) {
+							continue;
+						}
+						const offset = (y * size + x) * 4 + 3;
+						if ((icons[index][offset] >= 128) !== (icons[index + 1][offset] >= 128)) {
+							tileDifferences++;
+						}
+					}
+				}
+				if (tileDifferences > Math.max(1, Math.ceil(size / 32))) {
+					failures.push(`${paths[index + 1]} at ${size}px: ${tileDifferences} tile pixels differ`);
+				}
+			}
+			for (const index of [0, 2]) {
+				let letterDifferences = 0;
+				for (let y = size * 7 / 16; y < size * 15 / 16; y++) {
+					for (let x = size * 3 / 16; x < size * 15 / 16; x++) {
+						const offset = (y * size + x) * 4;
+						const alpha = icons[index + 1][offset + 3];
+						if (alpha > 15 && alpha < 240) {
+							continue;
+						}
+						const colorLetter = index === 0 ? icons[index][offset] < 128 : icons[index][offset] > 150;
+						if (colorLetter !== (alpha <= 15)) {
+							letterDifferences++;
+						}
+					}
+				}
+				if (letterDifferences) {
+					failures.push(`${paths[index]} at ${size}px: ${letterDifferences} letter pixels differ`);
+				}
+			}
+		}
+		assert.deepStrictEqual(failures, []);
 	});
 
 	test('renders image icons with current color when enabled', async () => {
@@ -414,7 +486,7 @@ suite('FileIconThemeData', () => {
 		]);
 	});
 
-	test('modern color CSS, Less and JavaScript icons render their selected artwork and mappings', async () => {
+	test('modern color CSS, Less, JavaScript and TypeScript icons render their selected artwork and mappings', async () => {
 		const directory = URI.joinPath(FileAccess.asFileUri(''), '../extensions/theme-modern-icons/fileicons');
 		const location = URI.joinPath(directory, 'vscode-modern-color-icons-icon-theme.json');
 		const document: {
@@ -432,7 +504,8 @@ suite('FileIconThemeData', () => {
 		const icons = [
 			{ name: 'styles.css', extension: 'css', languageId: 'css', id: '_css', color: '#8458b4' },
 			{ name: 'styles.less', extension: 'less', languageId: 'less', id: '_less', color: '#4e6f98' },
-			{ name: 'app.js', extension: 'js', languageId: 'javascript', id: '_javascript', color: '#f7df1e' },
+			{ name: 'app.js', extension: 'js', languageId: 'javascript', id: '_javascript', color: '#F8E01F' },
+			{ name: 'app.ts', extension: 'ts', languageId: 'typescript', id: '_typescript', color: '#3179C6' },
 		];
 		const themes = ['', 'vs', 'vs-dark', 'hc-black', 'hc-light'];
 		const states = [];
