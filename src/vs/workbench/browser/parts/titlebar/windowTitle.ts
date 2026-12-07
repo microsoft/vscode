@@ -201,7 +201,7 @@ export class WindowTitle extends Disposable {
 				return undefined;
 			}
 			const source = getFocusedSessionChatSource(focusedSessionHostService);
-			const info = getSessionWorkspaceDisplayInfo(source.session.read(reader), source.chat.read(reader), reader);
+			const info = getSessionWorkspaceDisplayInfo(source.session.read(reader), source.chat.read(reader), reader, sessionWorkspacesService);
 			return info && { label: info.label, icon: info.icon, branch: info.branch };
 		});
 		this._register(autorun(reader => {

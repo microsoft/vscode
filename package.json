@@ -1,6 +1,6 @@
 {
   "name": "code-oss-dev",
-  "version": "1.150.0",
+  "version": "1.151.0",
   "packageManager": "pnpm@12.16.0",
   "distro": "8e96b2056098bb7c3010b900aca1ddcb614d5029",
   "nativeBuild": {
@@ -127,7 +127,7 @@
     "@vscode/codicons": "^0.0.46-54",
     "@vscode/copilot-api": "^0.5.2",
     "@vscode/deviceid": "^0.1.1",
-    "@vscode/diff": "0.0.2-154",
+    "@vscode/diff": "0.0.2-175",
     "@vscode/fs-copyfile": "2.0.0",
     "@vscode/iconv-lite-umd": "0.7.1",
     "@vscode/native-watchdog": "^1.4.6",

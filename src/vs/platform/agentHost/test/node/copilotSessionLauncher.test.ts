@@ -4515,7 +4515,7 @@ suite('CopilotSessionLauncher resume config', () => {
 		snapshot: CopilotSessionLaunchPlan['snapshot'] = { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
 		createClientSdkTools: ICopilotSessionRuntime['createClientSdkTools'] = () => [],
 		runtimeOverrides: Partial<ICopilotSessionRuntime> = {},
-		planOverrides: Pick<CopilotSessionLaunchPlan, 'isEphemeral' | 'additionalDirectories' | 'availableModels' | 'modelCatalogIsAuthoritative'> = {},
+		planOverrides: Pick<CopilotSessionLaunchPlan, 'isEphemeral' | 'additionalDirectories'> = {},
 	): Promise<ResumeSessionOptions> {
 		const plan = {
 			kind: 'resume',
@@ -4547,38 +4547,6 @@ suite('CopilotSessionLauncher resume config', () => {
 			availableTools: disabledWorkflowTools,
 			excludedTools: ['mcp:*', ...defaultDisabledTools, `builtin:${SEMANTIC_SEARCH_TOOL_NAME}`],
 		});
-	});
-
-	test('filters custom-agent models only when the Copilot model catalog is authoritative', async () => {
-		const store = disposables.add(new DisposableStore());
-		const uri = URI.file('/workspace/.github/agents/local-model.md');
-		const snapshot: CopilotSessionLaunchPlan['snapshot'] = {
-			discoveredAgents: [toParsedAgent({ uri, name: 'local-model' })],
-			additionalRootInstructions: [],
-			tools: [],
-			plugins: [],
-			mcpServers: {},
-		};
-		const launcher = createLauncher(store, {}, [
-			'---',
-			'name: local-model',
-			'model: vscode-local-model',
-			'---',
-			'Body.',
-		].join('\n'));
-		const configs = await Promise.all([false, true].map(modelCatalogIsAuthoritative => buildResumeConfig(
-			launcher,
-			undefined,
-			snapshot,
-			undefined,
-			{},
-			{
-				availableModels: () => [],
-				modelCatalogIsAuthoritative: () => modelCatalogIsAuthoritative,
-			},
-		)));
-
-		assert.deepStrictEqual(configs.map(config => config.agents?.definitions?.find(agent => agent.displayName === 'local-model')?.model), ['vscode-local-model', undefined]);
 	});
 
 	test('live client tools retain host tools and launch-time description overrides', async () => {

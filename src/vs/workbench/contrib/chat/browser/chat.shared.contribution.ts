@@ -881,7 +881,13 @@ configurationRegistry.registerConfiguration({
 			experiment: {
 				mode: 'auto'
 			},
-			agentHost: { key: CopilotCliConfigKey.SessionSyncEnabled, scope: AgentHostConfigurationSyncScope.Local },
+			agentHost: {
+				key: CopilotCliConfigKey.SessionSyncEnabled,
+				scope: AgentHostConfigurationSyncScope.Local,
+				derivedKeys: {
+					[CopilotCliConfigKey.SessionSyncPolicy]: (_value, policy) => policy === false ? 'disabled' : policy === true ? 'enabled' : 'unmanaged',
+				},
+			},
 			policy: {
 				name: 'CopilotSessionSync',
 				category: PolicyCategory.InteractiveSession,
@@ -2649,8 +2655,9 @@ configurationRegistry.registerConfiguration({
 		[ChatConfiguration.ModelLogos]: {
 			type: 'boolean',
 			description: nls.localize('chat.modelLogos.enabled', "Controls whether chat shows the logo of a model's provider where it names the model at work: on subagents, and when Auto or Copilot Fusion picks a model."),
-			default: product.quality !== 'stable',
+			default: true,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 		},
 		[ChatConfiguration.TerminalAgentHostEnabled]: {
 			type: 'boolean',

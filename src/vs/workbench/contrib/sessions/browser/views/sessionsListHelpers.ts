@@ -20,7 +20,7 @@ import { compareSessionEnvironments, getSessionEnvironments } from './sessionsLi
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { InboxNotificationPriority } from '../../common/sessionAttentionService.js';
 import { InboxPriorityOrder } from '../../common/sessionConfig.js';
-import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionWorkspaceFileName, IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { IColorTheme } from '../../../../../platform/theme/common/themeService.js';
@@ -641,7 +641,7 @@ export function inboxPlacementsEqual(a: ReadonlyMap<string, IInboxPlacement>, b:
 	return true;
 }
 
-function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number]): string {
+export function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number]): string {
 	switch (section) {
 		case SessionInboxSection.ReadyForYou: return localize('inboxSection', "Inbox");
 		case SessionInboxSection.Working: return localize('inboxWorking', "Working");
@@ -656,9 +656,7 @@ function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number
  * workspace's label, which a provider can keep as its default folder's.
  */
 export function sessionWorkspaceLabel(session: ISession, workspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
-	const workspace = session.workspace.get();
-	const file = workspace?.workspaceConfig?.uri;
-	return (file && workspaces?.getWorkspace(file)?.name) || sessionWorkspaceGroupLabel(workspace);
+	return sessionWorkspaceGroupLabel(session.workspace.get(), workspaces);
 }
 
 /**
@@ -672,8 +670,8 @@ export function getListedSessionWorkspaceLabel(workspace: IRecentSessionWorkspac
 /**
  * The workspace group label of a session's workspace (see {@link sessionWorkspaceLabel}).
  */
-export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefined): string {
-	return workspace?.workspaceConfig?.name || workspace?.label || localize('unknown', "Unknown");
+export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefined, workspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
+	return getSessionWorkspaceFileName(workspace, workspaces) || workspace?.label || localize('unknown', "Unknown");
 }
 
 /** A workspace that lists under its label even without sessions, as the user's own workspaces do. */
@@ -774,8 +772,8 @@ export function getLabelSectionWorkspace(sectionId: string, comparisonWorkspaceU
  */
 export function groupByWorkspaces(sessions: readonly ISession[], workspaces: ISessionListWorkspaces): ISessionSection[] {
 	const rows = new Map<string, ISessionSection & { readonly sessions: ISession[] }>();
-	const add = (uri: URI): ISession[] => {
-		const row = createWorkspaceRow(uri, workspaces);
+	const add = (uri: URI, folder?: boolean): ISession[] => {
+		const row = createWorkspaceRow(uri, workspaces, folder);
 		const existing = rows.get(row.id);
 		if (existing) {
 			return existing.sessions;
@@ -790,7 +788,7 @@ export function groupByWorkspaces(sessions: readonly ISession[], workspaces: ISe
 	for (const session of sessions) {
 		const uri = getSessionWorkspaceUri(session);
 		if (uri) {
-			add(uri).push(session);
+			add(uri, isSessionWorkspaceFolder(session)).push(session);
 		} else {
 			unknown.push(session);
 		}
@@ -806,8 +804,9 @@ export function groupByWorkspaces(sessions: readonly ISession[], workspaces: ISe
 /**
  * A workspace row of {@link groupByWorkspaces}, without sessions: the workspace of a `.code-workspace` file or folder, as
  * the workspaces service knows it, else the folder by its name.
+ * @param folder Whether `uri` is a session's default folder rather than a `.code-workspace` file.
  */
-export function createWorkspaceRow(uri: URI, workspaces: ISessionListWorkspaces): ISessionSection & { readonly sessions: ISession[] } {
+export function createWorkspaceRow(uri: URI, workspaces: ISessionListWorkspaces, folder?: boolean): ISessionSection & { readonly sessions: ISession[] } {
 	const workspace = workspaces.getWorkspace(uri);
 	const id = getWorkspaceRowId(uri, workspaces);
 	return {
@@ -815,7 +814,7 @@ export function createWorkspaceRow(uri: URI, workspaces: ISessionListWorkspaces)
 		collapseStateId: id,
 		label: workspace?.name ?? basename(uri),
 		sessions: [],
-		workspace: { uri: workspace?.uri ?? uri, icon: workspace?.icon, color: workspace?.color, known: !!workspace },
+		workspace: { uri: workspace?.uri ?? uri, icon: workspace?.icon, color: workspace?.color, known: !!workspace, ...(folder ? { folder: true } : {}) },
 	};
 }
 
@@ -828,6 +827,12 @@ export function compareWorkspaceRows(a: ISessionSection, b: ISessionSection): nu
 export function getSessionWorkspaceUri(session: ISession): URI | undefined {
 	const workspace = session.workspace.get();
 	return workspace?.workspaceConfig?.uri ?? workspace?.folders[0]?.root;
+}
+
+/** Whether the {@link getSessionWorkspaceUri workspace} of a session is its default folder, as it was not created in a workspace file. */
+export function isSessionWorkspaceFolder(session: ISession): boolean {
+	const workspace = session.workspace.get();
+	return !workspace?.workspaceConfig && !!workspace?.folders[0]?.root;
 }
 
 /** The id of the workspace row of {@link groupByWorkspaces} for a workspace file or folder, also under a former file. */

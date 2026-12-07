@@ -10253,6 +10253,20 @@ suite('AgentHostChatContribution', () => {
 			});
 		}));
 
+		test('does not gate a send on the untrusted workspace file of a session that the Agents window owns', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const main = URI.file('/repo-main');
+			const other = URI.file('/repo-other');
+			const metadata = { multiRoot: { workspaceFile: URI.file('/AgentsWorkspaces/1/Project.code-workspace').toString() } };
+			const { sessionHandler, agentHostService, chatAgentService, trustController } = createContribution(disposables, { workingDirectoryResolver: { resolve: () => main, resolveCreation: () => ({ workingDirectories: [main, other], metadata }) } });
+			trustController.trustedUris.add(main.toString());
+			trustController.trustedUris.add(other.toString());
+			const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { message: 'Hi' });
+			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
+			await turnPromise;
+
+			assert.deepStrictEqual({ prompted: trustController.resourcesTrustUris.map(String), created: agentHostService.createSessionCalls.length }, { prompted: [], created: 1 });
+		}));
+
 		test('sends without prompting when all session folders are already trusted', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const trustedFolder = URI.file('/repo-trusted');
 			const { sessionHandler, agentHostService, chatAgentService, trustController, instantiationService } = createContribution(disposables, { workspaceFolders: [trustedFolder] });
