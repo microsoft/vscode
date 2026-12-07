@@ -72,7 +72,11 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.zoomIn': preview => preview.post({ type: 'zoom', value: 1 }),
 			'pdfPreview.zoomOut': preview => preview.post({ type: 'zoom', value: -1 }),
 			'pdfPreview.selectZoom': preview => this._selectZoom(preview),
-			'pdfPreview.goToPage': preview => this._goToPage(preview),
+			'pdfPreview.goToPage': async preview => {
+				// The webview needs the focus first, e.g. after a click on the status bar
+				await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+				preview.post({ type: 'focusPage' });
+			},
 			'pdfPreview.goToSection': preview => this._goToSection(preview),
 			'pdfPreview.find': preview => this._find(preview),
 			'pdfPreview.findNext': preview => findAgain(preview, false),
@@ -125,12 +129,6 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 		if (pick) {
 			preview.post({ type: 'zoom', value: pick.value });
 		}
-	}
-
-	private async _goToPage(preview: PdfPreview): Promise<void> {
-		// The webview needs the focus first, e.g. after a click on the status bar
-		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
-		preview.post({ type: 'focusPage' });
 	}
 
 	private async _goToSection(preview: PdfPreview): Promise<void> {

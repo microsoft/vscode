@@ -55,11 +55,14 @@ body:not(.vscode-high-contrast) .textLayer {
 	position: absolute;
 	inset: auto 0 16px;
 	width: fit-content;
+	max-width: calc(100% - 16px);
+	box-sizing: border-box;
 	margin: auto;
 	display: flex;
 	align-items: center;
 	gap: 4px;
 	padding: 4px;
+	white-space: nowrap;
 	border: 1px solid var(--vscode-editorWidget-border);
 	border-radius: var(--vscode-cornerRadius-medium);
 	color: var(--vscode-editorWidget-foreground);
@@ -70,6 +73,7 @@ body:not(.vscode-high-contrast) .textLayer {
 /* Like in browsers, it shows for a while after the pointer moves or the document scrolls, and while it has the pointer or the focus */
 #toolbar:is([inert], :not(.visible, :hover, :focus-within)) {
 	opacity: 0;
+	pointer-events: none;
 }
 
 #toolbar :is(input, select) {
@@ -81,7 +85,6 @@ body:not(.vscode-high-contrast) .textLayer {
 }
 
 #toolbar button {
-	font: inherit;
 	color: var(--vscode-icon-foreground);
 	background: none;
 	border: var(--vscode-strokeThickness) dashed transparent;
@@ -102,6 +105,8 @@ body:not(.vscode-high-contrast) .textLayer {
 	position: absolute;
 	bottom: calc(100% + 6px);
 	padding: 4px 8px;
+	white-space: normal;
+	overflow-wrap: anywhere;
 	color: var(--vscode-inputValidation-errorForeground);
 	background-color: var(--vscode-inputValidation-errorBackground);
 	border: 1px solid var(--vscode-inputValidation-errorBorder);
