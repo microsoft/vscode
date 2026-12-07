@@ -75,10 +75,6 @@ function isUpToDate(extension: IExtensionDefinition): boolean {
 	}
 }
 
-function isInsiders(): boolean {
-	return process.env['VSCODE_QUALITY'] === 'insider';
-}
-
 function getExtensionDownloadStream(extension: IExtensionDefinition) {
 	let input: Stream;
 
@@ -92,11 +88,11 @@ function getExtensionDownloadStream(extension: IExtensionDefinition) {
 		if (!asset) {
 			return Readable.from([]);
 		}
-		input = ext.fromGithub(extension, { asset, latest: isInsiders() });
+		input = ext.fromGithub(extension, { asset });
 	} else if (productjson.extensionsGallery?.serviceUrl) {
 		input = ext.fromMarketplace(productjson.extensionsGallery.serviceUrl, extension);
 	} else {
-		input = ext.fromGithub(extension, { latest: isInsiders() });
+		input = ext.fromGithub(extension);
 	}
 
 	return input.pipe(rename(p => p.dirname = `${extension.name}/${p.dirname}`));

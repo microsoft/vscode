@@ -561,7 +561,6 @@ suite('aiCustomizationListWidget', () => {
 				activeSessionResource,
 				activeHarness,
 				availableHarnesses: observableValue('test', [descriptor]),
-				setActiveSession: () => { },
 				getActiveDescriptor: () => activeDescriptor,
 				findHarnessById: (id) => id === descriptor.id ? descriptor : undefined,
 				registerExternalHarness: () => ({ dispose() { } }),

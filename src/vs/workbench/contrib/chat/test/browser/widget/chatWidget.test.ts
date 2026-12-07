@@ -911,6 +911,52 @@ suite('ChatWidget', () => {
 		};
 	}
 
+	test('shows a request once the chat has it and a page of older history that was read for it has loaded, and holds auto-scroll until then', async () => {
+		const log: string[] = [];
+		const items = [upcastPartial<IChatRequestViewModel>({ id: 'turn-3', message: undefined })];
+		const cursor = observableValue<string | undefined>('cursor', 'page-2');
+		let listed = new Set<object>(items);
+		let holds = 0;
+		const viewModel = upcastPartial<ChatViewModel>({
+			getItems: () => items,
+			model: upcastPartial<IChatModel>({
+				olderHistoryCursor: cursor,
+				loadOlderHistory: async () => {
+					const page = cursor.get();
+					log.push(`load ${page}, holds ${holds}`);
+					items.unshift(upcastPartial<IChatRequestViewModel>({ id: page === 'page-2' ? 'turn-2' : 'turn-1', message: undefined }));
+					// A page arrives in steps, and the transcript refreshes after each.
+					batchHandler.revealPendingRequest();
+					cursor.set(page === 'page-2' ? 'page-1' : undefined, undefined);
+					log.push(`loaded ${page}`);
+				},
+			}),
+		});
+		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
+			_viewModel: viewModel,
+			_visible: observableValue('visible', true),
+			_requestReveal: store.add(new MutableDisposable()),
+			_revealedRequestAutoScrollHold: store.add(new MutableDisposable()),
+			logService: new NullLogService(),
+			listWidget: {
+				hasElement: (item: object) => listed.has(item),
+				refresh: () => { listed = new Set(items); log.push('refresh'); },
+				reveal: (item: IChatRequestViewModel, relativeTop: number) => log.push(`reveal ${item.id} at ${relativeTop}, holds ${holds}`),
+				acquireAutoScrollHold: () => { holds++; return toDisposable(() => holds--); },
+			},
+		});
+		const batchHandler = widget as unknown as { revealPendingRequest(): void };
+
+		widget.revealRequest('turn-1');
+		await timeout(0);
+		await timeout(0);
+
+		assert.deepStrictEqual({ log, holds }, {
+			log: ['load page-2, holds 1', 'loaded page-2', 'load page-1, holds 1', 'loaded page-1', 'refresh', 'reveal turn-1 at 0, holds 0'],
+			holds: 0,
+		});
+	});
+
 	test('forwards sticky scroll DOM state from the list widget', () => {
 		const stickyScrollDomNode = mainWindow.document.createElement('div');
 		const onDidChangeStickyScrollDomNode = store.add(new Emitter<HTMLElement | undefined>()).event;
@@ -930,6 +976,7 @@ suite('ChatWidget', () => {
 	test('does not send a picker fallback over an existing agent host conversation model', () => {
 		const savedModelId = 'agent-host-codex:@provider=openai:future-model';
 		const fallbackModelId = 'agent-host-codex:@provider=vscode-proxy:default-model';
+		const routerModelId = 'agent-host-copilotcli:model-router:daily';
 		const configuration = { thinkingLevel: 'medium' };
 		const scenarios = [
 			{ provider: 'codex', hasRequests: true, intendedModelId: savedModelId },
@@ -937,6 +984,9 @@ suite('ChatWidget', () => {
 			{ provider: 'codex', hasRequests: false, intendedModelId: savedModelId },
 			{ provider: undefined, hasRequests: true, intendedModelId: savedModelId },
 			{ provider: 'codex', hasRequests: true, intendedModelId: undefined },
+			// A model router is picked for each turn, so the turn names it rather than keeping the session's model.
+			{ provider: 'copilotcli', hasRequests: true, intendedModelId: routerModelId, intendedModelMetadata: { modelRouterRoutes: [] } },
+			{ provider: 'copilotcli', hasRequests: true, intendedModelId: routerModelId, intendedModelMetadata: {} },
 		];
 		const selections = scenarios.map(scenario => {
 			const widget = Object.create(ChatWidget.prototype) as ChatWidget;
@@ -945,7 +995,12 @@ suite('ChatWidget', () => {
 				viewModel: {
 					value: {
 						model: {
-							inputModel: { intendedModel: scenario.intendedModelId ? { modelId: scenario.intendedModelId } : undefined },
+							inputModel: {
+								intendedModel: scenario.intendedModelId ? {
+									modelId: scenario.intendedModelId,
+									...(scenario.intendedModelMetadata ? { model: { identifier: scenario.intendedModelId, metadata: scenario.intendedModelMetadata } } : {}),
+								} : undefined,
+							},
 							getRequests: () => scenario.hasRequests ? [{}] : [],
 						},
 					},
@@ -967,6 +1022,8 @@ suite('ChatWidget', () => {
 			selectedFallback,
 			selectedFallback,
 			selectedFallback,
+			{ userSelectedModelId: routerModelId, userSelectedModelConfiguration: configuration },
+			{ userSelectedModelId: undefined, userSelectedModelConfiguration: undefined },
 		]);
 	});
 

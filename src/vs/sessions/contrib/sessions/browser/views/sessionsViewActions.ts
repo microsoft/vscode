@@ -4,11 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
-import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
-import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
-import { AUTOMATIONS_MODAL_SETTING, AutomationsEditorInput } from '../../../automations/browser/automationsEditorInput.js';
 import { KeyChord, KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { isMobile, isWeb } from '../../../../../base/common/platform.js';
 import { localize, localize2 } from '../../../../../nls.js';
@@ -22,10 +17,10 @@ import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID } from '../../../../browser/work
 import { EditorsVisibleContext, EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { SessionsCategories } from '../../../../../workbench/contrib/sessions/common/categories.js';
 import { IsNewChatSessionContext, IsPhoneLayoutContext, SessionItemIsMultiSelectionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { SessionGroupToolbarMenuId, SessionGroupIsComparisonContext, ISessionGroupItem } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { SessionGroupToolbarMenuId, SessionGroupIsComparisonContext, ISessionGroupItem, NEW_SESSION_IN_GROUP_ACTION_ID, NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID, SessionsListFocusedGroupContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
-import { SessionsViewId, SessionsView } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { SessionsViewId, SessionsView, getActiveSessionsView, SessionsViewFocusedContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -35,11 +30,11 @@ import { NEW_SESSION_PICK_FOLDER_COMMAND_ID } from '../../../../../workbench/con
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../workbench/common/contributions.js';
-import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
 import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
-import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
 import { INewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { AICustomizationManagementCommands } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
+import { WorkbenchListFocusContextKey } from '../../../../../platform/list/browser/listService.js';
+import { AppearanceCustomizationEnabledContext } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 
 import { SessionsArchiveActionsContribution, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 
@@ -253,10 +248,32 @@ KeybindingsRegistry.registerKeybindingRule({
 	primary: KeyMod.CtrlCmd | KeyCode.KeyO,
 });
 
+/** Opens a new session that will be added to the given group. */
+function openNewSessionInGroup(accessor: ServicesAccessor, context: ISessionGroupItem | undefined): void {
+	if (!context || context.comparison) {
+		return;
+	}
+	const sessionsService = accessor.get(ISessionsService);
+	const sessionGroupsService = accessor.get(ISessionGroupsService);
+	const commandService = accessor.get(ICommandService);
+
+	accessor.get(INewSessionComposerService).notifyUserNavigation();
+	sessionsService.openNewSession();
+	sessionGroupsService.setPendingNewSessionGroup(context.group.id);
+
+	// On mobile web, the sidebar drawer covers the viewport; close it so
+	// the new session view becomes visible after creation.
+	if (isWeb && isMobile) {
+		commandService.executeCommand(CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID);
+	}
+
+	sessionsService.focusActiveSession();
+}
+
 registerAction2(class NewSessionInGroupAction extends Action2 {
 	constructor() {
 		super({
-			id: 'sessionsView.newSessionInGroup',
+			id: NEW_SESSION_IN_GROUP_ACTION_ID,
 			title: localize2('newSessionInGroup', "New Session"),
 			icon: Codicon.plus,
 			menu: [SessionGroupToolbarMenuId, Menus.SessionGroupContext].map(id => ({
@@ -268,24 +285,24 @@ registerAction2(class NewSessionInGroupAction extends Action2 {
 		});
 	}
 	run(accessor: ServicesAccessor, context?: ISessionGroupItem): void {
-		if (!context || context.comparison) {
-			return;
-		}
-		const sessionsService = accessor.get(ISessionsService);
-		const sessionGroupsService = accessor.get(ISessionGroupsService);
-		const commandService = accessor.get(ICommandService);
+		openNewSessionInGroup(accessor, context);
+	}
+});
 
-		accessor.get(INewSessionComposerService).notifyUserNavigation();
-		sessionsService.openNewSession();
-		sessionGroupsService.setPendingNewSessionGroup(context.group.id);
-
-		// On mobile web, the sidebar drawer covers the viewport; close it so
-		// the new session view becomes visible after creation.
-		if (isWeb && isMobile) {
-			commandService.executeCommand(CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID);
-		}
-
-		sessionsService.focusActiveSession();
+registerAction2(class NewSessionInFocusedGroupAction extends Action2 {
+	constructor() {
+		super({
+			id: NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID,
+			title: localize2('newSessionInFocusedGroup', "New Session in Focused Group"),
+			keybinding: {
+				primary: KeyMod.CtrlCmd | KeyCode.KeyN,
+				weight: KeybindingWeight.SessionsContrib + 1,
+				when: ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled, SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedGroupContext, AppearanceCustomizationEnabledContext),
+			},
+		});
+	}
+	run(accessor: ServicesAccessor): void {
+		openNewSessionInGroup(accessor, getActiveSessionsView(accessor)?.sessionsControl?.getFocusedGroup());
 	}
 });
 
@@ -345,28 +362,6 @@ registerAction2(class OpenSessionToTheSideAction extends Action2 {
 });
 
 registerWorkbenchContribution2(SessionsArchiveActionsContribution.ID, SessionsArchiveActionsContribution, WorkbenchPhase.BlockStartup);
-
-registerAction2(class ManageAutomationsAction extends Action2 {
-	constructor() {
-		super({
-			id: 'sessionsView.manageAutomations',
-			title: localize2('manageAutomations', "Manage Automations"),
-			menu: []
-		});
-	}
-	override async run(accessor: ServicesAccessor): Promise<void> {
-		const configurationService = accessor.get(IConfigurationService);
-		if (configurationService.getValue<boolean>(AUTOMATIONS_MODAL_SETTING) === true) {
-			if (configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) !== true || configurationService.getValue<boolean>(ChatAIDisabledSettingId)) {
-				return;
-			}
-			accessor.get(ICustomViewService).hideCustomView();
-			await accessor.get(IEditorService).openEditor(AutomationsEditorInput.getOrCreate(), { pinned: true });
-			return;
-		}
-		accessor.get(ICustomViewService).showCustomView(AUTOMATIONS_CUSTOM_VIEW_ID);
-	}
-});
 
 const MARK_ALL_AUTOMATION_RUNS_READ_COMMAND_ID = 'sessionsView.markAllAutomationRunsRead';
 

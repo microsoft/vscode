@@ -11,7 +11,7 @@ import { Color } from '../../../../base/common/color.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
-import { markAsSingleton, type IDisposable } from '../../../../base/common/lifecycle.js';
+import { markAsSingleton, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { resolveAmdNodeModulePath } from '../../../../amdX.js';
 import { editorBackground, editorForeground, editorSelectionBackground, editorSelectionForeground, editorInactiveSelection } from '../../../../platform/theme/common/colorRegistry.js';
 import { isHighContrast } from '../../../../platform/theme/common/theme.js';
@@ -26,6 +26,7 @@ import { ViewEventType } from '../../../common/viewEvents.js';
 import type { ViewContext } from '../../../common/viewModel/viewContext.js';
 import { HorizontalPosition, HorizontalRange, LineVisibleRanges, type ILinesVisibleRangesRequest, type IViewLines, type RenderingContext, type RestrictedRenderingContext } from '../../view/renderingContext.js';
 import { ViewPart } from '../../view/viewPart.js';
+import { observeDevicePixelDimensions } from '../../gpu/gpuUtils.js';
 import { Range } from '../../../common/core/range.js';
 import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
 import { EditorViewDecorationResolver, type IInlineTextStyle } from './editorViewDecorations.js';
@@ -280,6 +281,17 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _changedBesidesScrollTop = true;
 	/** The editor's size and pixel ratio when the last frame drew. */
 	private _presentedSize: { width: number; height: number; dpr: number } | undefined;
+	/** The canvas's CSS size, as the last frame set it. */
+	private _canvasCssSize: { width: number; height: number } | undefined;
+	/**
+	 * The device pixels the browser paints the canvas into, observed for a CSS
+	 * size and pixel ratio. At a fractional ratio `round(size × dpr)` can be a
+	 * pixel more or less, depending on where the editor sits, and a backing
+	 * store of another size is stretched to fit: text blurs, and subpixel
+	 * text's color stripes no longer fall on the display's. `undefined` until
+	 * observed, or where the browser can't observe it.
+	 */
+	private _deviceCanvasSize: { cssWidth: number; cssHeight: number; dpr: number; width: number; height: number } | undefined;
 	/**
 	 * Whether lines the canvas draws beyond the viewport lack decorations that
 	 * changed since: a narrow query covers the visible lines only.
@@ -408,6 +420,34 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// `View` mounts the canvas as the editor's bottom layer. Pointer input
 		// reaches the DOM editor above it, which remains the source of truth.
 		this.canvas.domNode.style.pointerEvents = 'none';
+		const onDeviceSize = (width: number, height: number) => {
+			const css = this._canvasCssSize;
+			if (!css) {
+				return;
+			}
+			this._deviceCanvasSize = { cssWidth: css.width, cssHeight: css.height, dpr: this._measure().dpr, width, height };
+			// Observed after layout, before paint: the frame shows sized right.
+			if (this.canvas.domNode.width !== width || this.canvas.domNode.height !== height) {
+				this._present();
+			}
+		};
+		try {
+			const canvasWindow = getWindow(editorRoot);
+			this._register(observeDevicePixelDimensions(this.canvas.domNode, canvasWindow, onDeviceSize));
+			// That observer reports only changes of the device-pixel box. Zoomed
+			// out, a CSS resize can keep that box while the new CSS size rounds to
+			// another, so read the box on CSS resizes too: every entry carries it.
+			const cssObserver = new canvasWindow.ResizeObserver(entries => {
+				const box = entries[entries.length - 1].devicePixelContentBoxSize?.[0];
+				if (box && box.inlineSize > 0 && box.blockSize > 0) {
+					onDeviceSize(box.inlineSize, box.blockSize);
+				}
+			});
+			cssObserver.observe(this.canvas.domNode);
+			this._register(toDisposable(() => cssObserver.disconnect()));
+		} catch {
+			// The browser can't observe device pixels: sizes are rounded.
+		}
 
 		const surfaceHost: IEditorViewSurfaceHost = {
 			getEditorView: () => this._ready ? this._editorView : undefined,
@@ -586,8 +626,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const wrappingInfo = options.get(EditorOption.wrappingInfo);
 		const fontLigatures = options.get(EditorOption.fontLigatures) !== EditorFontLigatures.OFF;
 		// An embedder that repaints the DOM backgrounds says which colors to paint.
+		// Where its theme has none, its CSS falls back to the editor's colors.
 		const backgrounds = this._context.configuration.editorViewBackgrounds;
-		const background = this._context.theme.getColor(backgrounds?.content ?? editorBackground);
+		const background = (backgrounds && this._context.theme.getColor(backgrounds.content))
+			?? this._context.theme.getColor(editorBackground);
 		const hasVerifiedAsciiCellWidth =
 			fontInfo.isMonospace || fontInfo.fontFamily.trim().toLowerCase() === 'monospace';
 		const guideColors = [
@@ -794,7 +836,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 *   the theme explicitly defines a border. `renderLineHighlightOnlyWhenFocus`
 	 *   suppresses both when unfocused.
 	 */
-	private _highlightColors(): Pick<EditorViewConfig, 'selectionBackground' | 'lineHighlightBackground' | 'lineHighlightBorder' | 'lineHighlightWidth' | 'highlightLines' | 'highlightContent' | 'highlightMargin'> {
+	private _highlightColors(): Pick<EditorViewConfig, 'selectionBackground' | 'lineHighlightBackground' | 'lineHighlightBorder' | 'lineHighlightWidth' | 'highlightLines' | 'highlightWrappedLines' | 'highlightContent' | 'highlightMargin'> {
 		const theme = this._context.theme;
 		const options = this._context.configuration.options;
 		const selection = this._focused
@@ -828,6 +870,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				options.get(EditorOption.layoutInfo).contentWidth,
 			),
 			highlightLines: this._cursorLines,
+			// `currentLineHighlight.ts` fills a wrapped line's other rows only
+			// when the editor wraps at the viewport.
+			highlightWrappedLines: options.get(EditorOption.layoutInfo).isViewportWrapping,
 			highlightContent,
 			highlightMargin,
 		};
@@ -1760,13 +1805,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const scrollTop = this._context.viewLayout.getCurrentScrollTop();
 		const scrollLeft = this._context.viewLayout.getCurrentScrollLeft();
 		const canvas = this._placeCanvas(scrollTop, height, dpr);
-		const backingWidth = Math.max(1, Math.round(width * dpr));
-		const backingHeight = Math.max(1, Math.round(canvas.height * dpr));
+		const backing = this._backingSize(width, canvas.height, dpr);
 
 		this.canvas.setWidth(width);
 		this.canvas.setHeight(canvas.height);
-		if (this.canvas.domNode.width !== backingWidth || this.canvas.domNode.height !== backingHeight) {
-			this._editorView.resize(backingWidth, backingHeight);
+		this._canvasCssSize = { width, height: canvas.height };
+		if (this.canvas.domNode.width !== backing.width || this.canvas.domNode.height !== backing.height) {
+			this._editorView.resize(backing.width, backing.height);
 		}
 		this._offsetCanvas(canvas.top, scrollTop, dpr);
 
@@ -1823,6 +1868,19 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._offsetCanvas(placement.top, scrollTop, dpr);
 		this._presentedScrollTop = scrollTop;
 		return true;
+	}
+
+	/**
+	 * The canvas's backing store size for a CSS size: the device pixels the
+	 * browser paints it into where observed for that size and ratio (see
+	 * {@link _deviceCanvasSize}), else the size scaled and rounded.
+	 */
+	private _backingSize(cssWidth: number, cssHeight: number, dpr: number): { width: number; height: number } {
+		const device = this._deviceCanvasSize;
+		if (device && device.cssWidth === cssWidth && device.cssHeight === cssHeight && device.dpr === dpr) {
+			return { width: device.width, height: device.height };
+		}
+		return { width: Math.max(1, Math.round(cssWidth * dpr)), height: Math.max(1, Math.round(cssHeight * dpr)) };
 	}
 
 	/** Move the canvas, which draws from `top`, to show the viewport at `scrollTop`. */

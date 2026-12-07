@@ -14,6 +14,12 @@ export const WAYLAND_KEYMAP_SETTING_ID = 'keyboard.waylandKeymap';
 export interface IKeyboardLayoutData {
 	keyboardLayoutInfo: IKeyboardLayoutInfo;
 	keyboardMapping: IKeyboardMapping;
+	/**
+	 * On Linux, every layout of a keymap with several layouts, in group order. The window picks the active
+	 * one from its key presses when it differs from `keyboardMapping`: under Wayland, the main process can
+	 * read the layouts but not which one is active.
+	 */
+	keyboardLayouts?: IKeyboardLayoutData[];
 }
 
 export interface INativeKeyboardLayoutService {

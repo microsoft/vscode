@@ -506,6 +506,8 @@ pub enum CodeError {
 	ServerNotYetDownloaded,
 	#[error("An error was encountered downloading the server, please retry: {0}")]
 	ServerDownloadError(String),
+	#[error("The agent host server failed to start: {0}")]
+	AgentHostServerStartFailed(String),
 	#[error("{0}")]
 	GitHubEnvironmentStopped(String),
 	#[error("Updates are are not available: {0}")]

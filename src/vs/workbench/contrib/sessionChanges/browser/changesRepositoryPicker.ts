@@ -84,6 +84,8 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 	constructor(
 		action: MenuItemAction,
 		scope: IChangesSessionScope | undefined,
+		/** Whether it is of a Changes editor's header, where it looks like the changeset picker beside it. */
+		private readonly _filled: boolean,
 		@IActionWidgetService actionWidgetService: IActionWidgetService,
 		@IKeybindingService keybindingService: IKeybindingService,
 		@IContextKeyService contextKeyService: IContextKeyService,
@@ -138,7 +140,8 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 			},
 		};
 
-		super(action, { actionProvider }, actionWidgetService, keybindingService, contextKeyService, telemetryService);
+		// Its option ids hold repository root URIs, which the reporter must never include
+		super(action, { actionProvider, reporter: { id: 'ChangesRepositoryPicker', name: 'ChangesRepositoryPicker', includeOptions: false } }, actionWidgetService, keybindingService, contextKeyService, telemetryService);
 		this._changes = changes;
 		this._register(onDidChangeActions);
 		this._register(autorun(reader => {
@@ -154,6 +157,7 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 	override render(container: HTMLElement): void {
 		super.render(container);
 		container.classList.add('changes-picker-action-rich', 'changes-repository-picker');
+		container.classList.toggle('changes-picker-action-filled', this._filled);
 	}
 
 	protected override renderLabel(element: HTMLElement): null {
@@ -207,10 +211,10 @@ class ChangesRepositoryPickerActionItemFactory {
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 	) { }
 
-	create(action: MenuItemAction): ChangesRepositoryPickerActionItem {
+	create(action: MenuItemAction, filled: boolean): ChangesRepositoryPickerActionItem {
 		const scope = this._editorScope.scope ?? createChangesSessionScope(this._changesViewService, this._sessionHost);
 		// The main window's picker follows its active session
-		return this._instantiationService.createInstance(ChangesRepositoryPickerActionItem, action, scope.isMainWindow ? undefined : scope);
+		return this._instantiationService.createInstance(ChangesRepositoryPickerActionItem, action, scope.isMainWindow ? undefined : scope, filled);
 	}
 }
 
@@ -230,7 +234,7 @@ export class ChangesRepositoryPickerActionViewItemContribution extends Disposabl
 					return undefined;
 				}
 				// Created where the item is, so that it injects the services of its header, such as of its Changes editor
-				return itemInstantiationService.createInstance(ChangesRepositoryPickerActionItemFactory).create(action);
+				return itemInstantiationService.createInstance(ChangesRepositoryPickerActionItemFactory).create(action, menu === Menus.SessionsEditorHeaderPrimary);
 			}));
 		}
 	}
