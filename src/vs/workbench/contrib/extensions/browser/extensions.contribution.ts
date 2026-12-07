@@ -47,7 +47,7 @@ import { IUserDataProfilesService } from '../../../../platform/userDataProfile/c
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
 import { Extensions as ConfigurationMigrationExtensions, IConfigurationMigrationRegistry } from '../../../common/configuration.js';
 import { IsSessionsWindowContext, ResourceContextKey, WorkbenchStateContext } from '../../../common/contextkeys.js';
-import { IWorkbenchContribution, IWorkbenchContributionsRegistry, registerWorkbenchContribution2, Extensions as WorkbenchExtensions, WorkbenchPhase } from '../../../common/contributions.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { EditorExtensions } from '../../../common/editor.js';
 import { IViewContainersRegistry, Extensions as ViewContainerExtensions, ViewContainerLocation } from '../../../common/views.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -55,7 +55,6 @@ import { EnablementState, IExtensionManagementServerService, IPublisherInfo, IWo
 import { IExtensionIgnoredRecommendationsService, IExtensionRecommendationsService } from '../../../services/extensionRecommendations/common/extensionRecommendations.js';
 import { IWorkspaceExtensionsConfigService } from '../../../services/extensionRecommendations/common/workspaceExtensionsConfig.js';
 import { IHostService } from '../../../services/host/browser/host.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
 import { CONTEXT_SYNC_ENABLEMENT } from '../../../services/userDataSync/common/userDataSync.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
@@ -512,42 +511,6 @@ CommandsRegistry.registerCommand({
 });
 
 CommandsRegistry.registerCommand({
-	id: 'workbench.extensions.uninstallExtension',
-	metadata: {
-		description: localize('workbench.extensions.uninstallExtension.description', "Uninstall the given extension"),
-		args: [
-			{
-				name: localize('workbench.extensions.uninstallExtension.arg.name', "Id of the extension to uninstall"),
-				schema: {
-					'type': 'string'
-				}
-			}
-		]
-	},
-	handler: async (accessor, id: string) => {
-		if (!id) {
-			throw new Error(localize('id required', "Extension id required."));
-		}
-		const extensionManagementService = accessor.get(IExtensionManagementService);
-		const installed = await extensionManagementService.getInstalled();
-		const [extensionToUninstall] = installed.filter(e => areSameExtensions(e.identifier, { id }));
-		if (!extensionToUninstall) {
-			throw new Error(localize('notInstalled', "Extension '{0}' is not installed. Make sure you use the full extension ID, including the publisher, e.g.: ms-dotnettools.csharp.", id));
-		}
-		if (extensionToUninstall.isBuiltin) {
-			throw new Error(localize('builtin', "Extension '{0}' is a Built-in extension and cannot be uninstalled", id));
-		}
-
-		try {
-			await extensionManagementService.uninstall(extensionToUninstall);
-		} catch (e) {
-			onUnexpectedError(e);
-			throw e;
-		}
-	}
-});
-
-CommandsRegistry.registerCommand({
 	id: 'workbench.extensions.search',
 	metadata: {
 		description: localize('workbench.extensions.search.description', "Search for a specific extension"),
@@ -606,6 +569,8 @@ type IExtensionActionOptions = IAction2Options & {
 };
 
 class ExtensionsContributions extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.extensions.workbench';
 
 	constructor(
 		@IExtensionManagementService private readonly extensionManagementService: IExtensionManagementService,
@@ -1996,6 +1961,8 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 
 class ExtensionStorageCleaner implements IWorkbenchContribution {
 
+	static readonly ID = 'workbench.contrib.extensionStorageCleaner';
+
 	constructor(
 		@IExtensionManagementService extensionManagementService: IExtensionManagementService,
 		@IStorageService storageService: IStorageService,
@@ -2005,6 +1972,9 @@ class ExtensionStorageCleaner implements IWorkbenchContribution {
 }
 
 class TrustedPublishersInitializer implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.trustedPublishersInitializer';
+
 	constructor(
 		@IWorkbenchExtensionManagementService extensionManagementService: IWorkbenchExtensionManagementService,
 		@IUserDataProfilesService userDataProfilesService: IUserDataProfilesService,
@@ -2053,22 +2023,21 @@ class ExtensionToolsContribution extends Disposable implements IWorkbenchContrib
 	}
 }
 
-const workbenchRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench);
-workbenchRegistry.registerWorkbenchContribution(ExtensionsContributions, LifecyclePhase.Restored);
-workbenchRegistry.registerWorkbenchContribution(StatusUpdater, LifecyclePhase.Eventually);
-workbenchRegistry.registerWorkbenchContribution(MaliciousExtensionChecker, LifecyclePhase.Eventually);
-workbenchRegistry.registerWorkbenchContribution(KeymapExtensions, LifecyclePhase.Restored);
-workbenchRegistry.registerWorkbenchContribution(ExtensionsViewletViewsContribution, LifecyclePhase.Restored);
-workbenchRegistry.registerWorkbenchContribution(ExtensionActivationProgress, LifecyclePhase.Eventually);
-workbenchRegistry.registerWorkbenchContribution(ExtensionDependencyChecker, LifecyclePhase.Eventually);
-workbenchRegistry.registerWorkbenchContribution(ExtensionEnablementWorkspaceTrustTransitionParticipant, LifecyclePhase.Restored);
-workbenchRegistry.registerWorkbenchContribution(ExtensionsCompletionItemsProvider, LifecyclePhase.Restored);
-workbenchRegistry.registerWorkbenchContribution(ExtensionEnablementContextKeysContribution, LifecyclePhase.Restored);
-workbenchRegistry.registerWorkbenchContribution(UnsupportedExtensionsMigrationContrib, LifecyclePhase.Eventually);
-workbenchRegistry.registerWorkbenchContribution(TrustedPublishersInitializer, LifecyclePhase.Eventually);
-workbenchRegistry.registerWorkbenchContribution(ExtensionMarketplaceStatusUpdater, LifecyclePhase.Eventually);
+registerWorkbenchContribution2(ExtensionsContributions.ID, ExtensionsContributions, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(StatusUpdater.ID, StatusUpdater, WorkbenchPhase.Eventually);
+registerWorkbenchContribution2(MaliciousExtensionChecker.ID, MaliciousExtensionChecker, WorkbenchPhase.Eventually);
+registerWorkbenchContribution2(KeymapExtensions.ID, KeymapExtensions, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(ExtensionsViewletViewsContribution.ID, ExtensionsViewletViewsContribution, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(ExtensionActivationProgress.ID, ExtensionActivationProgress, WorkbenchPhase.Eventually);
+registerWorkbenchContribution2(ExtensionDependencyChecker.ID, ExtensionDependencyChecker, WorkbenchPhase.Eventually);
+registerWorkbenchContribution2(ExtensionEnablementWorkspaceTrustTransitionParticipant.ID, ExtensionEnablementWorkspaceTrustTransitionParticipant, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(ExtensionsCompletionItemsProvider.ID, ExtensionsCompletionItemsProvider, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(ExtensionEnablementContextKeysContribution.ID, ExtensionEnablementContextKeysContribution, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(UnsupportedExtensionsMigrationContrib.ID, UnsupportedExtensionsMigrationContrib, WorkbenchPhase.Eventually);
+registerWorkbenchContribution2(TrustedPublishersInitializer.ID, TrustedPublishersInitializer, WorkbenchPhase.Eventually);
+registerWorkbenchContribution2(ExtensionMarketplaceStatusUpdater.ID, ExtensionMarketplaceStatusUpdater, WorkbenchPhase.Eventually);
 if (isWeb) {
-	workbenchRegistry.registerWorkbenchContribution(ExtensionStorageCleaner, LifecyclePhase.Eventually);
+	registerWorkbenchContribution2(ExtensionStorageCleaner.ID, ExtensionStorageCleaner, WorkbenchPhase.Eventually);
 }
 
 registerWorkbenchContribution2(ExtensionToolsContribution.ID, ExtensionToolsContribution, WorkbenchPhase.AfterRestored);

@@ -14,14 +14,14 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
-import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { ICodeEditor, IOverlayWidget, IOverlayWidgetPosition } from '../../../../../editor/browser/editorBrowser.js';
 import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
 import { localize } from '../../../../../nls.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
@@ -41,9 +41,6 @@ import { EmptyEditorHintReopener, markdownEditorId } from './emptyEditorHintReop
 import { EmptyEditorHintAction, EmptyEditorHintVariant, logEmptyEditorHintEvent } from './emptyTextEditorHintTelemetry.js';
 
 export const emptyEditorHintActionsSetting = 'workbench.editor.experimental.emptyEditorHintActions';
-
-/** Set in the editor while the list of actions is shown, so that Escape hides it. */
-export const EmptyEditorHintActionsVisible = new RawContextKey<boolean>('emptyEditorHintActionsVisible', false, localize('emptyEditorHintActionsVisible', "Whether the empty editor hint shows its list of actions"));
 
 const inlineChatStartCommandId = 'inlineChat.start';
 
@@ -118,11 +115,6 @@ export class EmptyEditorHintActionsWidget extends Disposable implements IOverlay
 
 		this._reopener = this._instantiationService.createInstance(EmptyEditorHintReopener, this._editor);
 
-		const visible = EmptyEditorHintActionsVisible.bindTo(this._contextKeyService);
-		visible.set(true);
-		this._register(toDisposable(() => visible.reset()));
-
-		this._renderCloseButton();
 		this._renderFooter();
 		this._renderRows();
 
@@ -175,7 +167,7 @@ export class EmptyEditorHintActionsWidget extends Disposable implements IOverlay
 	}
 
 	/**
-	 * Hides the hint for this editor, with the close button or Escape.
+	 * Hides the hint for this editor, via the dismiss link or Escape.
 	 */
 	close(action: 'close' | 'closeEscape'): void {
 		this._logEvent('action', action);
@@ -254,12 +246,6 @@ export class EmptyEditorHintActionsWidget extends Disposable implements IOverlay
 				keybindingCommandId: inlineChatStartCommandId,
 				run: () => this._runCommand(inlineChatStartCommandId, { from: 'hint' }),
 			} : undefined,
-			chatEnabled ? {
-				action: 'newChatEditor',
-				label: localize('emptyEditorHintActions.newChatEditor', "New Chat Editor"),
-				icon: Codicon.chatSparkle,
-				run: () => this._replaceWithNewChatEditor(),
-			} : undefined,
 			{
 				action: 'selectLanguage',
 				label: localize('emptyEditorHintActions.selectLanguage', "Select a Language"),
@@ -278,6 +264,12 @@ export class EmptyEditorHintActionsWidget extends Disposable implements IOverlay
 				run: () => this._reopener.reopenWith(primaryEditor.id),
 				hasEditorPicker: true,
 			} : openWithAnotherEditor,
+			chatEnabled ? {
+				action: 'newChatEditor',
+				label: localize('emptyEditorHintActions.newChatEditor', "New Chat Editor"),
+				icon: Codicon.chatSparkle,
+				run: () => this._replaceWithNewChatEditor(),
+			} : undefined,
 		]];
 		return groups.map(group => coalesce(group)).filter(group => group.length > 0);
 	}
@@ -338,43 +330,57 @@ export class EmptyEditorHintActionsWidget extends Disposable implements IOverlay
 		this._domNode.setAttribute('aria-label', this._ariaLabel);
 	}
 
-	private _renderCloseButton(): void {
-		const closeActionBar = this._register(new ActionBar(append(this._domNode, $('.empty-editor-hint-actions-close'))));
-		closeActionBar.push(this._register(new Action(
-			'emptyEditorHintActions.close',
-			localize('emptyEditorHintActions.close', "Hide for This Editor"),
-			ThemeIcon.asClassName(Codicon.close),
-			true,
-			async () => this.close('close')
-		)), { icon: true, label: false });
-	}
-
 	private _renderFooter(): void {
 		const footer = append(this._domNode, $('.empty-editor-hint-actions-footer'));
-		append(footer, $('span')).textContent = localize('emptyEditorHintActions.startTyping', "Start typing to dismiss");
-		append(footer, $('span.empty-editor-hint-actions-footer-separator')).textContent = '\u00b7';
-		const dontShowAgain = append(footer, $('a.empty-editor-hint-actions-dont-show'));
-		dontShowAgain.setAttribute('role', 'button');
-		dontShowAgain.tabIndex = 0;
-		dontShowAgain.textContent = localize('emptyEditorHintActions.dontShowAgain', "Don't Show Again");
-		this._register(this._hoverService.setupDelayedHover(dontShowAgain, { content: localize('emptyEditorHintActions.dontShowAgainHover', "Disable the empty editor hint") }));
+		const dismiss = this._createFooterLink(
+			localize('emptyEditorHintActions.dismiss', "dismiss"),
+			localize('emptyEditorHintActions.dismissHover', "Hide for this editor"),
+			() => this.close('close'),
+		);
+		const startTyping = append(footer, $('span'));
+		const [before, after] = localize(
+			{ key: 'emptyEditorHintActions.startTypingToDismiss', comment: ['{0} is the clickable "dismiss" link'] },
+			"Start typing to {0}",
+			'\0',
+		).split('\0');
+		if (before) {
+			startTyping.append(before);
+		}
+		startTyping.append(dismiss);
+		if (after) {
+			startTyping.append(after);
+		}
 
-		const run = () => {
-			this._logEvent('action', 'dontShowAgain');
-			this._editor.focus();
-			this._options.dontShowAgain();
-		};
-		this._register(addDisposableListener(dontShowAgain, EventType.CLICK, e => {
+		append(footer, $('span.empty-editor-hint-actions-footer-separator')).textContent = '\u00b7';
+		append(footer, this._createFooterLink(
+			localize('emptyEditorHintActions.dontShowAgain', "Don't Show Again"),
+			localize('emptyEditorHintActions.dontShowAgainHover', "Disable the empty editor hint"),
+			() => {
+				this._logEvent('action', 'dontShowAgain');
+				this._editor.focus();
+				this._options.dontShowAgain();
+			},
+		));
+	}
+
+	private _createFooterLink(label: string, hoverContent: string, run: () => void): HTMLElement {
+		const link = $('a.empty-editor-hint-actions-footer-link');
+		link.setAttribute('role', 'button');
+		link.tabIndex = 0;
+		link.textContent = label;
+		this._register(this._hoverService.setupDelayedHover(link, { content: hoverContent }));
+		this._register(addDisposableListener(link, EventType.CLICK, e => {
 			e.preventDefault();
 			run();
 		}));
-		this._register(addDisposableListener(dontShowAgain, EventType.KEY_DOWN, e => {
+		this._register(addDisposableListener(link, EventType.KEY_DOWN, e => {
 			const event = new StandardKeyboardEvent(e);
 			if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
 				event.preventDefault();
 				run();
 			}
 		}));
+		return link;
 	}
 
 	private async _runCommand(commandId: string, ...args: unknown[]): Promise<void> {

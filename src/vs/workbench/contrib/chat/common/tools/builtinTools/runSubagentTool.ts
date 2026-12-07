@@ -27,7 +27,7 @@ import { IChatAgentRequest, IChatAgentResult, IChatAgentService, UserSelectedToo
 import { ComputeAutomaticInstructions } from '../../promptSyntax/computeAutomaticInstructions.js';
 import { ChatRequestHooks, mergeHooks } from '../../promptSyntax/hookSchema.js';
 import { HookType } from '../../promptSyntax/hookTypes.js';
-import { ICustomAgent, IPromptsService } from '../../promptSyntax/service/promptsService.js';
+import { ICustomAgent, IPromptsService, isAgentAllowedAsSubagent } from '../../promptSyntax/service/promptsService.js';
 import { isBuiltinAgent } from '../../promptSyntax/utils/promptsServiceUtils.js';
 import {
 	CountTokensCallback,
@@ -189,7 +189,7 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 
 			if (subAgentName) {
 				this.validateSubagentAllowed(subAgentName, currentModeInstructions);
-				subagent = await this.getSubAgentByName(subAgentName);
+				subagent = await this.getSubAgentByName(subAgentName, currentModeInstructions);
 				if (subagent) {
 					// Check the pre-resolved model cache from prepareToolInvocation
 					const cached = this._resolvedModels.get(invocation.callId);
@@ -204,17 +204,11 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 						resolvedModelName = resolved.resolvedModelName;
 					}
 
-					// Use mode-specific tools if available
-					const modeCustomTools = subagent.tools;
-					if (modeCustomTools) {
-						// Convert the mode's custom tools (array of qualified names) to UserSelectedTools format
-						const enablementMap = this.languageModelToolsService.toToolAndToolSetEnablementMap(modeCustomTools, undefined);
-						// Convert enablement map to UserSelectedTools (Record<string, boolean>)
-						modeTools = {};
-						for (const [tool, enabled] of enablementMap) {
-							if (!isToolSet(tool)) {
-								modeTools[tool.id] = enabled;
-							}
+					const enablementMap = this.languageModelToolsService.toToolAndToolSetEnablementMap(subagent.tools ?? ['*'], undefined);
+					modeTools = {};
+					for (const [tool, enabled] of enablementMap) {
+						if (!isToolSet(tool)) {
+							modeTools[tool.id] = enabled;
 						}
 					}
 
@@ -431,6 +425,7 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 			};
 
 		} catch (error) {
+			this._resolvedModels.delete(invocation.callId);
 			const errorMessage = `Error invoking subagent: ${error instanceof Error ? error.message : 'Unknown error'}`;
 			this.logService.error(errorMessage, error);
 			return createToolSimpleTextResult(errorMessage);
@@ -445,9 +440,13 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 		}
 	}
 
-	private async getSubAgentByName(name: string): Promise<ICustomAgent | undefined> {
+	private async getSubAgentByName(name: string, currentModeInstructions: IChatRequestModeInstructions | undefined): Promise<ICustomAgent | undefined> {
 		const agents = await this.promptsService.getCustomAgents(CancellationToken.None);
-		return agents.find(agent => agent.name === name && agent.enabled);
+		const agent = agents.find(agent => agent.name === name && agent.enabled);
+		if (agent && !isAgentAllowedAsSubagent(agent, currentModeInstructions?.allowedSubagents)) {
+			throw new Error(`Requested agent '${name}' is not available for model invocation.`);
+		}
+		return agent;
 	}
 
 	/**
@@ -591,7 +590,7 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 		if (requestedAgentName) {
 			this.validateSubagentAllowed(requestedAgentName, currentModeInstructions);
 		}
-		const subagent = requestedAgentName ? await this.getSubAgentByName(requestedAgentName) : undefined;
+		const subagent = requestedAgentName ? await this.getSubAgentByName(requestedAgentName, currentModeInstructions) : undefined;
 
 		// Resolve the model early and cache it for invoke()
 		const resolved = this.resolveSubagentModel(subagent, context.modelId, args.model, requestedAgentName ? undefined : callingSubagent?.model);

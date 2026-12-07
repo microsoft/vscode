@@ -29,6 +29,7 @@ import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { IHostService } from '../../host/browser/host.js';
 import { FocusMode } from '../../../../platform/native/common/native.js';
 import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
+import { MenuContentAction } from '../../../../base/browser/ui/menu/menu.js';
 
 export class ContextMenuService implements IContextMenuService {
 
@@ -279,7 +280,7 @@ export class NativeContextMenuService extends Disposable implements IContextMenu
 			}
 
 			const item: IContextMenuItem = {
-				label: unmnemonicLabel(stripIcons(entry.label)).trim(),
+				label: unmnemonicLabel(stripIcons(entry instanceof MenuContentAction ? entry.nativeLabel ?? entry.label : entry.label)).trim(),
 				checked: !!entry.checked,
 				type,
 				enabled: !!entry.enabled,
@@ -297,7 +298,7 @@ export class NativeContextMenuService extends Disposable implements IContextMenu
 
 			const keybinding = delegate.getKeyBinding ? delegate.getKeyBinding(entry) : this.keybindingService.lookupKeybinding(entry.id);
 			if (keybinding) {
-				const electronAccelerator = keybinding.getElectronAccelerator();
+				const electronAccelerator = keybinding.getElectronMenuAccelerator();
 				if (electronAccelerator) {
 					item.accelerator = electronAccelerator;
 				} else {

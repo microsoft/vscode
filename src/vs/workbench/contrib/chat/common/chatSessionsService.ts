@@ -12,11 +12,11 @@ import { IObservable, IReader } from '../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IPosition } from '../../../../editor/common/core/position.js';
-import { CLOUD_SANDBOX_TASK_SCHEME, isCopilotAgentHostSessionType, isRemoteAgentHostSessionType } from '../../../../platform/agentHost/common/agentHostSessionType.js';
+import { CLOUD_SANDBOX_TASK_SCHEME, isCopilotAgentHostSessionType, isRemoteAgentHostSessionType, parseAgentHostHarness, parseRemoteAgentHostSessionTypeAuthority } from '../../../../platform/agentHost/common/agentHostSessionType.js';
 import type { IAgentModelConfigurationReport } from '../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { createDecorator, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { AMBIENT_AGENT_HOST_AUTHORITY, LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IChatAgentAttachmentCapabilities, IChatAgentRequest } from './participants/chatAgents.js';
 import { IChatRequestVariableEntry } from './attachments/chatVariableEntries.js';
 import { IChatSideChatOrigin, IChatSideChatSelection } from './chatSideChatService.js';
@@ -417,6 +417,8 @@ export function isTerminalCommandPrompt(text: string, prefix: string | undefined
 export namespace SessionType {
 	export const CopilotCLI = 'copilotcli';
 	export const CopilotCloud = 'copilot-cloud-agent';
+	/** Core-owned conversations for existing GitHub automation tasks opened from History. */
+	export const CloudAutomationRun = 'cloud-automation-run';
 	/** Cloud sessions created in a new sandbox; replaces {@link CopilotCloud} in the picker while registered. */
 	export const CloudSandbox = 'cloud-sandbox';
 	export const Local = 'local';
@@ -460,15 +462,35 @@ export function isAgentHostSessionResource(resource: URI): boolean {
 }
 
 /**
- * Returns why models cannot be added for the given chat session type (harness), or `undefined` when they can.
- * Added models are extension-provided BYOK models, which a remotely running Copilot agent host cannot reach:
- * either a remote agent host session type, or the Copilot harness of a remote editor window.
+ * The connection authority of the agent host that runs a Copilot agent-host session on another machine: a remote
+ * agent host, or the window's own agent host in a remote editor window. `undefined` for a session that runs on this
+ * machine or isn't a Copilot agent-host session, and for a cloud sandbox task, which connects through a relay.
  */
-export function getAddModelsUnavailableReason(sessionType: string | undefined, remoteAuthority: string | undefined): string | undefined {
-	if (sessionType && isCopilotAgentHostSessionType(sessionType) && (sessionType === CLOUD_SANDBOX_TASK_SCHEME || isRemoteAgentHostSessionType(sessionType) || !!remoteAuthority)) {
-		return localize('chat.addModels.remoteCopilotUnsupported', "BYOK models aren't supported in remote Copilot sessions");
+export function getRemoteCopilotAgentHostAuthority(sessionType: string | undefined, remoteAuthority: string | undefined): string | undefined {
+	if (!sessionType || sessionType === CLOUD_SANDBOX_TASK_SCHEME || !isCopilotAgentHostSessionType(sessionType)) {
+		return undefined;
 	}
-	return undefined;
+	if (isRemoteAgentHostSessionType(sessionType)) {
+		const provider = parseAgentHostHarness(sessionType);
+		return provider && parseRemoteAgentHostSessionTypeAuthority(sessionType, provider);
+	}
+	return remoteAuthority ? AMBIENT_AGENT_HOST_AUTHORITY : undefined;
+}
+
+/**
+ * Returns why models cannot be added for the given chat session type (harness), or `undefined` when they can.
+ * Added models are extension-provided BYOK models, which a remotely running Copilot agent host reaches only when it
+ * calls their endpoints directly. `canServe` says whether the agent host with a connection authority would do so.
+ */
+export function getAddModelsUnavailableReason(sessionType: string | undefined, remoteAuthority: string | undefined, canServe: (authority: string) => boolean): string | undefined {
+	// A cloud sandbox task connects through a relay, which is never given keys.
+	if (sessionType !== CLOUD_SANDBOX_TASK_SCHEME) {
+		const authority = getRemoteCopilotAgentHostAuthority(sessionType, remoteAuthority);
+		if (authority === undefined || canServe(authority)) {
+			return undefined;
+		}
+	}
+	return localize('chat.addModels.remoteCopilotUnsupported', "BYOK models aren't supported in remote Copilot sessions");
 }
 
 /** Returns the registered agent implementation handling the session. */
@@ -1116,6 +1138,8 @@ export interface IChatSessionsService {
 
 	registerChatSessionContentProvider(scheme: string, provider: IChatSessionContentProvider): IDisposable;
 	canResolveChatSession(sessionType: string): Promise<boolean>;
+	/** Returns a pending sandbox migration decision only for affected Copilot submissions. */
+	confirmLegacySandboxMigration(sessionResource: URI): Promise<boolean> | undefined;
 	getOrCreateChatSession(sessionResource: URI, token: CancellationToken): Promise<IChatSession>;
 	updateChatSessionMetadata(sessionResource: URI, metadata: Record<string, unknown>): boolean;
 	/** Resolves a parsed response Markdown URI through its session content provider. */

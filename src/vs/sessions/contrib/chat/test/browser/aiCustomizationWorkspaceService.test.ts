@@ -7,6 +7,7 @@ import assert from 'assert';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { autorun, constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -24,9 +25,12 @@ import { ISessionsProvidersService } from '../../../../../workbench/contrib/sess
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { INewSessionComposer, INewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { SessionsActiveChatSessionService } from '../../browser/activeChatSessionService.js';
+import { ISessionHost, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 
 interface ICreateServiceOptions {
 	readonly activeSession?: IObservable<ITestSessionWithChat | undefined>;
+	readonly hosts?: readonly ISessionHost[];
 	readonly getProvider?: (providerId: string, sessionId?: string) => ISessionsProvider | undefined;
 	readonly composer?: INewSessionComposer;
 	readonly getSession?: (resource: URI) => ISession | undefined;
@@ -42,7 +46,20 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 
 	function createService(options: ICreateServiceOptions = {}): SessionsAICustomizationWorkspaceService {
 		return new SessionsAICustomizationWorkspaceService(
-			focusedSessionHostServiceOf(options.activeSession ?? constObservable(undefined)),
+			new SessionsActiveChatSessionService(
+				focusedSessionHostServiceOf(options.activeSession ?? constObservable(undefined)),
+				upcastPartial<INewSessionComposerService>({ getComposer: () => options.composer }),
+				upcastPartial<ISessionsManagementService>({
+					getSession: options.getSession ?? (() => undefined),
+					getSessionForChatResource: options.getSessionForChatResource ?? (() => undefined),
+				}),
+				new class extends mock<ISessionsProvidersService>() {
+					override getProvider<T extends ISessionsProvider>(providerId: string, sessionId?: string): T | undefined {
+						return options.getProvider?.(providerId, sessionId) as T | undefined;
+					}
+				}(),
+				upcastPartial<ISessionHostService>({ hosts: constObservable(options.hosts ?? []) }),
+			),
 			upcastPartial<IInstantiationService>({}),
 			upcastPartial<IPromptsService>({}),
 			upcastPartial<IGitService>(options.gitService ?? {}),
@@ -50,16 +67,6 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 			upcastPartial<IFileService>({ hasProvider: () => true, onDidChangeFileSystemProviderRegistrations: Event.None, ...options.fileService }),
 			upcastPartial<INotificationService>(options.notificationService ?? {}),
 			upcastPartial<ILabelService>({}),
-			new class extends mock<ISessionsProvidersService>() {
-				override getProvider<T extends ISessionsProvider>(providerId: string, sessionId?: string): T | undefined {
-					return options.getProvider?.(providerId, sessionId) as T | undefined;
-				}
-			}(),
-			upcastPartial<INewSessionComposerService>({ getComposer: () => options.composer }),
-			upcastPartial<ISessionsManagementService>({
-				getSession: options.getSession ?? (() => undefined),
-				getSessionForChatResource: options.getSessionForChatResource ?? (() => undefined),
-			}),
 		);
 	}
 
@@ -130,6 +137,80 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 			harness: 'Copilot',
 			workspace: 'vscode',
 			environment: 'Cloud',
+		});
+	});
+
+	test('requires a bound target even when the composer already names a remote environment', () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const messages: Parameters<INotificationService['info']>[0][] = [];
+		const service = createService({
+			activeSession,
+			notificationService: { info: message => { messages.push(message); } },
+			composer: upcastPartial<INewSessionComposer>({
+				targetLabels: constObservable({ harness: 'Copilot', environment: 'Remote Host' }),
+			}),
+		});
+		const before = service.ensureCustomizationTarget();
+		const draft = createActiveSession(undefined, { resource: URI.parse('remote-host-copilotcli:/workspaceless-chat') });
+		activeSession.set(draft, undefined);
+		const workspaceless = service.ensureCustomizationTarget();
+		const explicitDraft = service.ensureCustomizationTarget(draft.resource);
+		activeSession.set(undefined, undefined);
+		const cleared = service.ensureCustomizationTarget();
+		assert.deepStrictEqual({ before, workspaceless, explicitDraft, cleared, messages }, {
+			before: false, workspaceless: true, explicitDraft: true, cleared: false,
+			messages: Array(2).fill('Choose a workspace or a chat before managing customizations.'),
+		});
+	});
+
+	test('accepts explicit existing sessions and chats without falling back from an invalid explicit target', () => {
+		const session = createActiveSession(undefined, { resource: URI.parse('remote-host-copilotcli:/existing') });
+		const chat = upcastPartial<IChat>({ resource: URI.parse('other-chat://host/opaque'), workspace: constObservable(undefined) });
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const messages: Parameters<INotificationService['info']>[0][] = [];
+		const service = createService({
+			activeSession,
+			notificationService: { info: message => { messages.push(message); } },
+			getSession: resource => isEqual(resource, session.resource) ? session : undefined,
+			getSessionForChatResource: resource => isEqual(resource, chat.resource) ? { session, chat } : undefined,
+		});
+		const explicitSession = service.ensureCustomizationTarget(session.resource);
+		const explicitChat = service.ensureCustomizationTarget(chat.resource);
+		activeSession.set(session, undefined);
+		const invalid = service.ensureCustomizationTarget(URI.parse('unknown:/stale'));
+		assert.deepStrictEqual({ explicitSession, explicitChat, invalid, messages }, {
+			explicitSession: true, explicitChat: true, invalid: false,
+			messages: ['Choose a workspace or a chat before managing customizations.'],
+		});
+	});
+
+	test('pins the opening draft and its workspace until the dialog binding is cleared', () => {
+		const first = createActiveSession(createWorkspace('/first', 'First'), { resource: URI.parse('first:/draft') });
+		const second = createActiveSession(createWorkspace('/second', 'Second'), { resource: URI.parse('second:/draft') });
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', first);
+		const service = createService({ activeSession });
+		service.setActiveSessionResource(first.resource);
+		activeSession.set(second, undefined);
+		const pinned = { root: service.activeProjectRoot.get()?.path, workspace: service.activeProjectLabel.get() };
+		service.setActiveSessionResource(undefined);
+		assert.deepStrictEqual({ pinned, current: { root: service.activeProjectRoot.get()?.path, workspace: service.activeProjectLabel.get() } }, {
+			pinned: { root: '/first', workspace: 'First' },
+			current: { root: '/second', workspace: 'Second' },
+		});
+	});
+
+	test('resolves a nonfocused unpublished draft and pins its own workspace instead of the focused host', () => {
+		const focused = createActiveSession(createWorkspace('/focused', 'Focused'), { resource: URI.parse('local:/focused') });
+		const draft = createActiveSession(createWorkspace('/remote', 'Remote'), { resource: URI.parse('remote-copilot:/draft'), environment: 'Remote Host' });
+		const chat = upcastPartial<IChat>({ resource: URI.parse('remote-copilot:/draft-chat'), workspace: constObservable(createWorkspace('/chat', 'Chat')) });
+		const host = upcastPartial<ISessionHost>({ session: constObservable(draft), chat: constObservable(chat) });
+		const service = createService({ activeSession: constObservable(focused), hosts: [host] });
+		const accepted = [draft.resource, draft.mainChat.get().resource, chat.resource].map(resource => service.ensureCustomizationTarget(resource));
+		service.setActiveSessionResource(chat.resource);
+		assert.deepStrictEqual({ accepted, root: service.activeProjectRoot.get()?.path, labels: service.activeTargetLabels.get() }, {
+			accepted: [true, true, true],
+			root: '/chat',
+			labels: { harness: 'Other Harness', workspace: 'Chat', environment: 'Remote Host' },
 		});
 	});
 
@@ -451,8 +532,10 @@ function createWorkspace(path: string, name: string): ISessionWorkspace {
 }
 
 function createActiveSession(workspace: ISessionWorkspace | undefined, session?: Partial<ITestSessionWithChat>): ITestSessionWithChat {
-	const chat = upcastPartial<IChat>({ workspace: constObservable(workspace) });
+	const resource = session?.resource ?? URI.parse('test:/session');
+	const chat = upcastPartial<IChat>({ resource, workspace: constObservable(workspace) });
 	return upcastPartial<ITestSessionWithChat>({
+		resource,
 		activeChat: constObservable(chat),
 		mainChat: constObservable(chat),
 		workspace: constObservable(workspace),

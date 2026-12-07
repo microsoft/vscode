@@ -16,13 +16,7 @@ on:
     branches:
       - main
 
-permissions:
-  contents: read
-  statuses: write
-  pull-requests: write
-  id-token: write
-  # Finds and downloads the workspace image (see .github/workflows/workspace_image/README.md)
-  actions: read
+permissions: {}
 
 concurrency:
   group: component-fixtures-${{ github.event.pull_request.number || github.sha }}
@@ -31,6 +25,10 @@ concurrency:
 jobs:
   playwright:
     name: Playwright Fixture Tests
+    permissions:
+      contents: read
+      # Finds and downloads the workspace image (see .github/workflows/workspace_image/README.md)
+      actions: read
     # The merge queue and the pull requests to release branches run on dedicated runners, like pr.yml (see the comment at the top of its jobs)
     runs-on: &runner ${{ (github.event_name == 'merge_group' || startsWith(github.base_ref, 'release/')) && 'vscode-large-runners-ubuntu-8-core-merge-queue' || 'vscode-large-runners-ubuntu-8-core' }}
     steps:
@@ -45,6 +43,7 @@ jobs:
         name: Download the workspace image scripts
         id: image-scripts
         continue-on-error: true
+        timeout-minutes: 3
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,7 +58,7 @@ jobs:
           for file in "${files[@]}"; do
             args+=(-o "$dir/${file#.github/workflows/workspace_image/}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA")
           done
-          curl -fsSL --retry 3 --parallel --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
+          curl -fsSL --fail-early --retry 3 --connect-timeout 10 --max-time 30 --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
           for file in "${files[@]}"; do
             [ -s "$dir/${file#.github/workflows/workspace_image/}" ]
           done
@@ -75,7 +74,8 @@ jobs:
       # An ext4 volume, which a loop device mounts at the parent of the workspace. image.ts gives up
       # before the timeout of the step, and then unmounts the image, so that the job sets up as
       # without an image. Pull requests and pushes use the images of their base branch or branch:
-      # pr-workspace-images.yml only builds those of main.
+      # pr-workspace-images.yml builds those of main, and pr-workspace-images-release.yml those of
+      # release branches.
       - &image-restore
         name: Restore the workspace image
         id: image
@@ -93,6 +93,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
           # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
           clean: ${{ steps.image.outputs.used != 'true' }}
 
@@ -156,6 +157,12 @@ jobs:
 
   screenshots:
     name: Screenshots
+    permissions:
+      contents: read
+      actions: read
+      # Only this job posts PR comments and authenticates uploads to the screenshot service.
+      pull-requests: write
+      id-token: write
     runs-on: *runner
     steps:
       - *image-scripts
@@ -169,6 +176,7 @@ jobs:
           # when the target branch has advanced since the PR was opened. Full
           # clone would be wasteful for this large repo, so cap at 150.
           fetch-depth: 150
+          persist-credentials: false
           # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
           clean: ${{ steps.image.outputs.used != 'true' }}
 

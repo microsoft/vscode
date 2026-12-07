@@ -206,6 +206,7 @@ export class TextAreaEditContext extends AbstractEditContext {
 		const simplePagedScreenReaderStrategy = new SimplePagedScreenReaderStrategy();
 		const textAreaInputHost: ITextAreaInputHost = {
 			context: this._context,
+			isScreenReaderOptimized: (): boolean => this._accessibilitySupport === AccessibilitySupport.Enabled,
 			getScreenReaderContent: (): TextAreaState => {
 				if (this._accessibilitySupport === AccessibilitySupport.Disabled) {
 					// We know for a fact that a screen reader is not attached
@@ -601,6 +602,7 @@ export class TextAreaEditContext extends AbstractEditContext {
 		}
 
 		if (e.hasChanged(EditorOption.accessibilitySupport)) {
+			this._textAreaInput.onAccessibilitySupportChanged();
 			this._textAreaInput.writeNativeTextAreaContent('strategy changed');
 		}
 

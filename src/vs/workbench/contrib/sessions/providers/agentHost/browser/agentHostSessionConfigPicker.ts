@@ -19,7 +19,8 @@ import { Delayer, SequencerByKey } from '../../../../../../base/common/async.js'
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, IObservable, IReader, observableValue } from '../../../../../../base/common/observable.js';
+import { ResourceSet } from '../../../../../../base/common/map.js';
+import { autorun, derived, IObservable, IReader, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../../../nls.js';
@@ -56,6 +57,9 @@ import { SessionIdContext, SessionProviderIdContext, IsPhoneLayoutContext, IsQui
 import { IWorkbenchLayoutService } from '../../../../../services/layout/browser/layoutService.js';
 import { reportNewChatPickerClosed } from '../../../browser/newChatPickerTelemetry.js';
 import { NEW_WORKTREE_LABEL } from '../../../browser/chat/branchPicker.js';
+import { observableSessionWorkspacesEnabled } from '../../../common/sessionConfig.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ISessionChangesService } from '../../../../../services/sessions/common/sessionChangesService.js';
 import { CHANGES_VIEW_ID } from '../../../common/changes.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
@@ -82,9 +86,9 @@ import { ClaudeSessionConfigKey } from '../../../../../../platform/agentHost/com
 import { AgentHostCodexApprovalsPicker } from './agentHostCodexApprovalsPicker.js';
 import { getOrganizationDefaultApprovalLevel, isAutoApproveValuePolicyRestricted } from '../../../../chat/common/agentHostConfigPolicy.js';
 import { getPermissionLevelBadge } from '../../../../chat/browser/agentSessions/agentHost/agentHostModePickerPresentation.js';
-import { BRANCH_PICKER_MAX_VISIBLE_ITEMS, ensureSelectedBranchPickerItem, filterBranchPickerItems } from '../../../../chat/browser/agentSessions/agentHost/agentHostBranchPicker.js';
+import { ensureSelectedBranchPickerItem, filterBranchPickerItems, getBranchPickerListOptions, IPinnedBranchGroup, takePinnedBranchItems } from '../../../../chat/browser/agentSessions/agentHost/agentHostBranchPicker.js';
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
-import { type IChat, type ISessionChangeset, UNCOMMITTED_CHANGES_CHANGESET_ID, ISession } from '../../../../../services/sessions/common/session.js';
+import { type IChat, type ISessionChangeset, UNCOMMITTED_CHANGES_CHANGESET_ID, ISession, SessionRepositoryKind } from '../../../../../services/sessions/common/session.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { IChatViewFactory } from '../../../browser/chatViewFactory.js';
 import type { IConfigPickerItem, ISessionIsolationPickerPresentation } from '../../../browser/newSessionInputPresentation.js';
@@ -110,12 +114,18 @@ function showActiveSessionModePicker(accessor: ServicesAccessor): void {
 	}
 }
 
+/**
+ * The isolation picker's value for worktree isolation of every Git folder: the
+ * `worktree` isolation with the `all` {@link SessionConfigKey.WorktreeFolders}.
+ */
+const WORKTREE_FOR_ALL_FOLDERS_VALUE = 'worktree:allFolders';
+
 export function getConfigIcon(property: string, value: unknown | undefined, hasUncommittedChanges = false): ThemeIcon | undefined {
 	if (property === SessionConfigKey.Isolation) {
 		if (value === 'folder' || value === 'workspace') {
 			return Codicon.gitBranchCheckout;
 		}
-		if (value === 'worktree') {
+		if (value === 'worktree' || value === WORKTREE_FOR_ALL_FOLDERS_VALUE) {
 			return Codicon.worktree;
 		}
 	}
@@ -192,6 +202,8 @@ function toActionItems(property: string, items: readonly IConfigPickerItem[], cu
 			group: { title: '', icon: getConfigIcon(property, item.value, uncommittedChanges !== undefined) },
 			ariaDescription: detail,
 			disabled,
+			// The session's current choice stays reachable when it cannot be picked, so its reason can be read
+			focusableWhenDisabled: disabled && checked && property === SessionConfigKey.Isolation,
 			item: { ...item, checked: property === SessionConfigKey.Branch ? undefined : checked, ...(property === SessionConfigKey.Branch || property === SessionConfigKey.Isolation ? { id: item.value } : {}) },
 			toolbarActions: property === SessionConfigKey.Branch && item.value === branchContext?.branchName && branchContext.onShowChanges
 				? [toAction({
@@ -209,19 +221,6 @@ function toActionItems(property: string, items: readonly IConfigPickerItem[], cu
 	}
 
 	return actionItems;
-}
-
-/** A branch pinned above the remaining branches. */
-interface IPinnedBranch {
-	readonly name: string | undefined;
-	/** Remote-tracking branches are listed even when missing from the results. */
-	readonly isRemote: boolean;
-}
-
-/** Pinned branches listed together under a labeled separator. */
-interface IPinnedBranchGroup {
-	readonly label: string;
-	readonly branches: readonly IPinnedBranch[];
 }
 
 /**
@@ -266,59 +265,6 @@ function getPinnedBranchGroups(currentValue: unknown, branchContext: IBranchPick
 			],
 		},
 	];
-}
-
-/**
- * Removes the pinned branches from `actionItems` and returns them grouped, each
- * group after the first under a separator labeled with its name, followed by a
- * separator labeled "Branches" before the remaining branches. Every branch
- * carries its group name as its group title so screen readers, which skip
- * separators, announce it, including in the first group; the remaining
- * branches are updated in place. A branch is pinned once, in its first group;
- * missing remote-tracking branches are created when they match `query`.
- */
-function takePinnedBranchItems(actionItems: IActionListItem<IConfigPickerItem>[], groups: readonly IPinnedBranchGroup[], query: string | undefined): IActionListItem<IConfigPickerItem>[] {
-	const withGroupTitle = (item: IActionListItem<IConfigPickerItem>, title: string): IActionListItem<IConfigPickerItem> => ({ ...item, group: { ...item.group, title } });
-	const pinnedItems: IActionListItem<IConfigPickerItem>[] = [];
-	const pinnedNames = new Set<string>();
-	for (const group of groups) {
-		const groupItems: IActionListItem<IConfigPickerItem>[] = [];
-		for (const { name, isRemote } of group.branches) {
-			if (!name || pinnedNames.has(name)) {
-				continue;
-			}
-			const index = actionItems.findIndex(item => item.item?.value === name);
-			const item: IActionListItem<IConfigPickerItem> | undefined = index >= 0
-				? actionItems.splice(index, 1)[0]
-				: isRemote && (!query || name.toLowerCase().includes(query))
-					? {
-						kind: ActionListItemKind.Action,
-						label: name,
-						group: { title: '', icon: Codicon.gitBranch },
-						item: { id: name, value: name, label: name },
-					}
-					: undefined;
-			if (item) {
-				pinnedNames.add(name);
-				groupItems.push(withGroupTitle(item, group.label));
-			}
-		}
-		if (groupItems.length > 0) {
-			// The first group needs no separator above it.
-			if (pinnedItems.length > 0) {
-				pinnedItems.push({ kind: ActionListItemKind.Separator, label: group.label });
-			}
-			pinnedItems.push(...groupItems);
-		}
-	}
-	if (pinnedItems.length > 0 && actionItems.length > 0) {
-		const remainingLabel = localize('agentHostSessionConfig.otherBranchesGroup', "Branches");
-		pinnedItems.push({ kind: ActionListItemKind.Separator, label: remainingLabel });
-		for (let i = 0; i < actionItems.length; i++) {
-			actionItems[i] = withGroupTitle(actionItems[i], remainingLabel);
-		}
-	}
-	return pinnedItems;
 }
 
 function isSelectedValue(currentValue: unknown | undefined, itemValue: string): boolean {
@@ -577,6 +523,9 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	protected readonly _chat: IObservable<IChat | undefined>;
 	private readonly _property: string | undefined;
 	private readonly _isolationPresentation: ISessionIsolationPickerPresentation | undefined;
+	private readonly _workspacesEnabled: IObservable<boolean>;
+	/** Whether the session's folders are in at least two Git repositories, as the host finds them. */
+	private readonly _hasSeveralGitRepositories: IObservable<boolean>;
 
 	constructor(
 		source: ISessionChatSource,
@@ -597,15 +546,31 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
 		@ISessionInputPickerVisibility private readonly _pickerVisibility: ISessionInputPickerVisibility,
 		@IKeybindingService private readonly _keybindingService: IKeybindingService,
+		@IProductService productService: IProductService,
+		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 	) {
 		super();
 		this._session = source.session;
 		this._chat = source.chat;
 		this._property = options?.property;
 		this._isolationPresentation = options?.isolationPresentation;
+		this._workspacesEnabled = observableSessionWorkspacesEnabled(this._configurationService, productService);
+		this._hasSeveralGitRepositories = derived(this, reader => {
+			// The roots of the folders' own repositories, once the host has found them: folders in one repository share its
+			// root. Until then, which folders share a repository is not known.
+			const roots = new ResourceSet(uri => this._uriIdentityService.extUri.getComparisonKey(uri));
+			for (const repository of this._session.read(reader)?.workspace.read(reader)?.repositories ?? []) {
+				if (repository.kind === SessionRepositoryKind.Folder) {
+					roots.add(repository.root);
+				}
+			}
+			return roots.size > 1;
+		});
 
 		this._register(autorun(reader => {
 			this._session.read(reader);
+			this._workspacesEnabled.read(reader);
+			this._hasSeveralGitRepositories.read(reader);
 			for (const changeset of this._chat.read(reader)?.changesets.read(reader) ?? []) {
 				changeset.operations?.read(reader);
 			}
@@ -737,7 +702,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			if (!this._shouldRenderProperty(property, schema, isNewSession)) {
 				continue;
 			}
-			const value = resolvedConfig.values[property] ?? schema.default;
+			const value = this._getPickerValue(provider, session.sessionId, property, schema, resolvedConfig.values[property] ?? schema.default);
 			const presentation = getSessionConfigPresentationKey(property, resolvedConfig.schema);
 			const isReadOnly = this._isReadOnlyChip(property, schema, isNewSession);
 			const isLoading = this._isPickerDisabled(provider, session.sessionId, property);
@@ -866,7 +831,18 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			treeish = value;
 		}
 
+		// The new-session isolation choice also sets which folders get a worktree.
+		const worktreeFolders = this._isNewSessionIsolationChoice(sessionId, property, provider.getSessionConfig(sessionId, chat)?.schema.properties[property])
+			? value === WORKTREE_FOR_ALL_FOLDERS_VALUE ? 'all' : 'primary'
+			: undefined;
+		if (value === WORKTREE_FOR_ALL_FOLDERS_VALUE && worktreeFolders === undefined) {
+			throw new Error('Worktrees for all folders are not available for this session.');
+		}
 		const configOperation = repositoryConfigSequencer.queue(sessionId, async () => {
+			if (worktreeFolders !== undefined) {
+				await this._setIsolationWithWorktreeFolders(provider, sessionId, chat, property, value === WORKTREE_FOR_ALL_FOLDERS_VALUE ? 'worktree' : value, worktreeFolders);
+				return;
+			}
 			const shouldCheckout = this._requiresBranchCheckout(provider, sessionId, property);
 			if (!shouldCheckout) {
 				await provider.setSessionConfigValue(sessionId, chat, property, value);
@@ -888,6 +864,25 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		});
 		provider.trackSessionConfigOperation(sessionId, configOperation);
 		await configOperation;
+	}
+
+	/**
+	 * Sets the isolation of the draft `sessionId` and its {@link SessionConfigKey.WorktreeFolders}, which
+	 * the isolation write re-resolves, so the folders are written to the configuration it resolves to.
+	 */
+	private async _setIsolationWithWorktreeFolders(provider: IAgentHostSessionsProvider, sessionId: string, chat: URI, property: string, isolation: unknown, worktreeFolders: 'primary' | 'all'): Promise<void> {
+		const setsWorktreeFolders = () => {
+			const config = provider.getSessionConfig(sessionId, chat);
+			const schema = config?.schema.properties[SessionConfigKey.WorktreeFolders];
+			return !!schema?.enum?.includes(worktreeFolders) && isSessionConfigWritable(schema, true)
+				&& (config?.values[SessionConfigKey.WorktreeFolders] ?? schema.default) !== worktreeFolders;
+		};
+		if (!setsWorktreeFolders() || provider.getSessionConfig(sessionId, chat)?.values[property] !== isolation) {
+			await provider.setSessionConfigValue(sessionId, chat, property, isolation);
+		}
+		if (setsWorktreeFolders()) {
+			await provider.setSessionConfigValue(sessionId, chat, SessionConfigKey.WorktreeFolders, worktreeFolders);
+		}
 	}
 
 	private async _invokeCheckoutOperation(changeset: ISessionChangeset, treeish: string): Promise<boolean> {
@@ -1173,7 +1168,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		const items = isolationRecommendation?.decorateOptions(filteredItems) ?? filteredItems;
 		const isAutoApproveProperty = property === SessionConfigKey.AutoApprove;
 		const config = this._getSessionConfig(provider, sessionId);
-		const currentValue = config?.values[property] ?? schema.default;
+		const currentValue = this._getPickerValue(provider, sessionId, property, schema, config?.values[property] ?? schema.default);
 		const currentItem = items.find(i => isSelectedValue(currentValue, i.value));
 		const isBranchPicker = presentation === SessionConfigKey.Branch;
 		const isolationKey = config && getSessionWorkspaceProperties(config.schema).isolation?.key;
@@ -1206,7 +1201,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			const { items: filteredItems, policyRestricted: filteredPolicyRestricted } = applyAutoApproveFiltering(filteredRawItems, property, this._configurationService);
 			const filteredRepositoryState = this._getRepositoryBranchState(sessionId);
 			const filteredConfig = this._getSessionConfig(provider, sessionId);
-			return toActionItems(presentation, filteredItems, filteredConfig?.values[property] ?? schema.default, filteredPolicyRestricted, {
+			return toActionItems(presentation, filteredItems, this._getPickerValue(provider, sessionId, property, schema, filteredConfig?.values[property] ?? schema.default), filteredPolicyRestricted, {
 				...filteredRepositoryState,
 				isWorktree: isolationKey !== undefined && filteredConfig?.values[isolationKey] === 'worktree',
 				query,
@@ -1224,11 +1219,10 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				if (item.disabled || !this._isCurrentSession(provider, sessionId) || this._isPickerDisabled(provider, sessionId, property)) {
 					return;
 				}
-				if (presentation === SessionConfigKey.Isolation && item.value === 'worktree'
-					&& !this._isDevContainerWorktreeEnabled() && provider.isDevContainerEnabled?.(sessionId)) {
+				if (presentation === SessionConfigKey.Isolation && !this._canSelectIsolation(provider, sessionId, item.value)) {
 					return;
 				}
-				isolationRecommendation?.onSelect(item.value);
+				isolationRecommendation?.onSelect(item.value === WORKTREE_FOR_ALL_FOLDERS_VALUE ? 'worktree' : item.value);
 
 				reportNewChatPickerClosed(this._telemetryService, {
 					id: 'NewChatAgentHostSessionConfigPicker',
@@ -1271,8 +1265,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		this._openedPickerSessionId = sessionId;
 		trigger.setAttribute('aria-expanded', 'true');
 		repositoryConfigContainer?.setAttribute(PICKER_OPEN_ATTRIBUTE, 'true');
-		// Count the branches rather than the items, which add the default branch's remote only for worktrees.
-		const showFilter = (branchCompletions ?? items).length > 10;
+		const filterPlaceholder = localize('agentHostSessionConfig.filter', "Filter options...");
 		this._actionWidgetService.show<IConfigPickerItem>(
 			`agentHostSessionConfig.${property}`,
 			false,
@@ -1295,13 +1288,15 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				},
 				getWidgetAriaLabel: () => localize('agentHostSessionConfig.ariaLabel', "{0} Picker", schema.title),
 			},
-			{
-				...(showFilter ? { showFilter: true, filterPlaceholder: localize('agentHostSessionConfig.filter', "Filter options...") } : {}),
-				className: isolationRecommendation?.className,
-				minWidth: isolationRecommendation?.minWidth ?? 255,
-				anchorPosition: AnchorPosition.BELOW,
-				maxVisibleItems: isBranchPicker ? BRANCH_PICKER_MAX_VISIBLE_ITEMS : undefined,
-			},
+			isBranchPicker
+				// Count the branches rather than the items, which add the default branch's remote only for worktrees.
+				? getBranchPickerListOptions((branchCompletions ?? items).length, filterPlaceholder)
+				: {
+					...(items.length > 10 ? { showFilter: true, filterPlaceholder } : {}),
+					className: isolationRecommendation?.className,
+					minWidth: isolationRecommendation?.minWidth ?? 255,
+					anchorPosition: AnchorPosition.BELOW,
+				},
 		);
 		this._pickerPresentation.value = isolationRecommendation?.onDidShow?.(optionItems, items => {
 			this._actionWidgetService.updateItems(items, undefined, { preserveScrollPosition: true });
@@ -1357,16 +1352,16 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	protected async _getItems(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, query?: string, branchCompletions?: readonly SessionConfigValueItem[], branchResultLimit?: number): Promise<readonly IConfigPickerItem[]> {
 		if (this._isNewSessionIsolationPicker(sessionId, property, schema)) {
 			const worktreeDisabled = !this._isDevContainerWorktreeEnabled() && provider.isDevContainerEnabled?.(sessionId) === true;
-			return [schema.enum?.includes('workspace') ? 'workspace' : 'folder', 'worktree'].filter(value => schema.enum?.includes(value)).map(value => ({
+			return [schema.enum?.includes('workspace') ? 'workspace' : 'folder', 'worktree'].filter(value => schema.enum?.includes(value)).map((value): IConfigPickerItem => ({
 				value,
 				label: this._getLabel(sessionId, property, schema, value),
 				description: value === 'worktree'
 					? worktreeDisabled
 						? localize('agentHostSessionConfig.isolation.devContainerDisabled', "New Worktree cannot be combined with Dev Container execution.")
-						: localize('agentHostSessionConfig.isolation.worktreeDescription', "Creates a separate copy for this session")
-					: localize('agentHostSessionConfig.isolation.branchDescription', "Works in the repository already on this computer"),
+						: this._getSeveralRepositoriesIsolationDescription(provider, sessionId, value) ?? localize('agentHostSessionConfig.isolation.worktreeDescription', "Creates a separate copy for this session")
+					: this._getSeveralRepositoriesIsolationDescription(provider, sessionId, value) ?? localize('agentHostSessionConfig.isolation.branchDescription', "Works in the repository already on this computer"),
 				disabled: value === 'worktree' && worktreeDisabled,
-			}));
+			})).concat(this._getWorktreeForAllFoldersItems(provider, sessionId, property, schema, worktreeDisabled));
 		}
 		if (schema.type === 'boolean') {
 			return [
@@ -1387,11 +1382,88 @@ export class AgentHostSessionConfigPicker extends Disposable {
 
 		// Static enum: schema.enum/enumLabels already carry a reliable
 		// label mapping, so there's no need to cache these separately.
-		return (schema.enum ?? []).map((value, index) => ({
-			value: String(value),
-			label: schema.enumLabels?.[index] ?? String(value),
-			description: schema.enumDescriptions?.[index],
-		}));
+		const isolationChoice = this._isNewSessionIsolationChoice(sessionId, property, schema);
+		const worktreeDisabled = isolationChoice && !this._isDevContainerWorktreeEnabled() && provider.isDevContainerEnabled?.(sessionId) === true;
+		return (schema.enum ?? []).map((value, index): IConfigPickerItem => value === 'worktree' && worktreeDisabled
+			? {
+				value,
+				label: schema.enumLabels?.[index] ?? value,
+				description: localize('agentHostSessionConfig.isolation.devContainerDisabled', "New Worktree cannot be combined with Dev Container execution."),
+				disabled: true,
+			}
+			: {
+				value: String(value),
+				label: schema.enumLabels?.[index] ?? String(value),
+				description: (isolationChoice ? this._getSeveralRepositoriesIsolationDescription(provider, sessionId, String(value)) : undefined) ?? schema.enumDescriptions?.[index],
+			}).concat(this._getWorktreeForAllFoldersItems(provider, sessionId, property, schema, worktreeDisabled));
+	}
+
+	/**
+	 * The description of the isolation `value` when the new session also offers a worktree for each of its Git
+	 * repositories, as New Worktree then isolates the first folder only; `undefined` otherwise.
+	 */
+	private _getSeveralRepositoriesIsolationDescription(provider: IAgentHostSessionsProvider, sessionId: string, value: string): string | undefined {
+		if (!this._offersWorktreeForAllFolders(provider, sessionId)) {
+			return undefined;
+		}
+		switch (value) {
+			case 'worktree':
+				return localize('agentHostSessionConfig.isolation.worktreeFirstFolderDescription', "Creates a separate copy of the first folder; uses the other folders as they are");
+			case 'folder':
+			case 'workspace':
+				return localize('agentHostSessionConfig.isolation.branchFoldersDescription', "Works in the existing folders");
+			default:
+				return undefined;
+		}
+	}
+
+	/**
+	 * Whether the isolation `value` can still be selected for `sessionId`: a worktree is not combined with
+	 * Dev Container execution, and worktrees for all folders need the folders that offer them.
+	 */
+	protected _canSelectIsolation(provider: IAgentHostSessionsProvider, sessionId: string, value: string): boolean {
+		const isWorktree = value === 'worktree' || value === WORKTREE_FOR_ALL_FOLDERS_VALUE;
+		if (isWorktree && !this._isDevContainerWorktreeEnabled() && provider.isDevContainerEnabled?.(sessionId)) {
+			return false;
+		}
+		return value !== WORKTREE_FOR_ALL_FOLDERS_VALUE || this._isolationOffersWorktreeForAllFolders(provider, sessionId);
+	}
+
+	/**
+	 * Whether the new session's writable isolation choice offers worktrees for all folders, the only choice of
+	 * {@link SessionConfigKey.WorktreeFolders}, which never gets a picker of its own.
+	 */
+	private _isolationOffersWorktreeForAllFolders(provider: IAgentHostSessionsProvider, sessionId: string): boolean {
+		const config = this._getSessionConfig(provider, sessionId);
+		const isolation = config && getSessionWorkspaceProperties(config.schema).isolation;
+		return !!isolation
+			&& isSessionConfigWritable(isolation.schema, true)
+			&& this._isNewSessionIsolationChoice(sessionId, isolation.key, isolation.schema)
+			&& this._offersWorktreeForAllFolders(provider, sessionId);
+	}
+
+	/**
+	 * The isolation item that creates a worktree for every Git folder, when the new session offers it, or as the session's
+	 * choice when its folders don't offer it, which it keeps until the user picks another.
+	 */
+	private _getWorktreeForAllFoldersItems(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, worktreeDisabled: boolean): IConfigPickerItem[] {
+		if (!this._isNewSessionIsolationChoice(sessionId, property, schema)) {
+			return [];
+		}
+		const offered = this._offersWorktreeForAllFolders(provider, sessionId);
+		if (!offered && this._getPickerValue(provider, sessionId, property, schema, this._getSessionConfig(provider, sessionId)?.values[property]) !== WORKTREE_FOR_ALL_FOLDERS_VALUE) {
+			return [];
+		}
+		return [{
+			value: WORKTREE_FOR_ALL_FOLDERS_VALUE,
+			label: this._getLabel(sessionId, property, schema, WORKTREE_FOR_ALL_FOLDERS_VALUE),
+			description: worktreeDisabled
+				? localize('agentHostSessionConfig.isolation.devContainerDisabled', "New Worktree cannot be combined with Dev Container execution.")
+				: offered
+					? localize('agentHostSessionConfig.isolation.worktreeForAllFoldersDescription', "Creates a separate copy of each Git folder for this session")
+					: localize('agentHostSessionConfig.isolation.worktreeForAllFoldersKept', "Saved choice; not available here"),
+			disabled: worktreeDisabled || !offered,
+		}];
 	}
 
 	private _fromCompletionItem(item: SessionConfigValueItem): IConfigPickerItem {
@@ -1439,6 +1511,9 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	}
 
 	private _getLabel(sessionId: string, property: string, schema: SessionConfigPropertySchema, value: unknown | undefined): string {
+		if (value === WORKTREE_FOR_ALL_FOLDERS_VALUE) {
+			return localize('agentHostSessionConfig.isolation.worktreeForAllFolders', "New Worktree for All Folders");
+		}
 		if (this._isNewSessionIsolationPicker(sessionId, property, schema)) {
 			return value === 'worktree'
 				? NEW_WORKTREE_LABEL
@@ -1469,10 +1544,40 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		return schema.title;
 	}
 
-	private _isNewSessionIsolationPicker(sessionId: string, property: string, schema: SessionConfigPropertySchema): boolean {
+	/**
+	 * The isolation picker's value of `property`: {@link WORKTREE_FOR_ALL_FOLDERS_VALUE} when the session isolates all
+	 * of its folders, also when its folders don't offer it, as the choice still applies; else `value`.
+	 */
+	protected _getPickerValue(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, value: unknown): unknown {
+		return value === 'worktree'
+			&& this._isNewSessionIsolationChoice(sessionId, property, schema)
+			&& this._getSessionConfig(provider, sessionId)?.values[SessionConfigKey.WorktreeFolders] === 'all'
+			? WORKTREE_FOR_ALL_FOLDERS_VALUE
+			: value;
+	}
+
+	/** Whether a new session can create a worktree for each of its Git repositories: it has workspaces and at least two. */
+	private _offersWorktreeForAllFolders(provider: IAgentHostSessionsProvider, sessionId: string): boolean {
+		const schema = this._getSessionConfig(provider, sessionId)?.schema.properties[SessionConfigKey.WorktreeFolders];
+		return this._session.get()?.sessionId === sessionId
+			&& this._workspacesEnabled.get()
+			&& !!schema?.enum?.includes('all')
+			&& isSessionConfigWritable(schema, true)
+			&& this._hasSeveralGitRepositories.get();
+	}
+
+	/** Whether `property` is the desktop picker of {@link _isNewSessionIsolationChoice}, which offers Branch and New Worktree. */
+	private _isNewSessionIsolationPicker(sessionId: string, property: string, schema: SessionConfigPropertySchema | undefined): boolean {
+		return !!schema && this._shouldRenderIsolationAsCheckbox(schema) && this._isNewSessionIsolationChoice(sessionId, property, schema);
+	}
+
+	/** Whether `property` is a new session's choice between its folder and a worktree, in any layout. */
+	private _isNewSessionIsolationChoice(sessionId: string, property: string, schema: SessionConfigPropertySchema | undefined): boolean {
 		const session = this._session.get();
-		return this._presentationProperty(sessionId, property) === SessionConfigKey.Isolation
-			&& this._shouldRenderIsolationAsCheckbox(schema)
+		return !!schema
+			&& this._presentationProperty(sessionId, property) === SessionConfigKey.Isolation
+			&& !!schema.enum?.includes('worktree')
+			&& (schema.enum.includes('folder') || schema.enum.includes('workspace'))
 			&& schema.enum?.length === 2
 			&& !schema.enumDynamic
 			&& session?.sessionId === sessionId
@@ -1506,7 +1611,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
  * is during module evaluation — a separate file that imported the base
  * would hit "Cannot access before initialization").
  */
-class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPicker {
+export class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPicker {
 
 	/**
 	 * On phone the chip lane has a fixed visual sequence — Default
@@ -1622,8 +1727,10 @@ class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPicker {
 				id: registerId(isolationProperty, item, !!isolationSchema?.enumDynamic),
 				label: item.label,
 				description: item.description,
+				wrapDescription: true,
 				icon: getConfigIcon(SessionConfigKey.Isolation, item.value),
-				checked: item.value === isolationValue,
+				checked: !!isolationSchema && item.value === this._getPickerValue(provider, sessionId, isolationProperty, isolationSchema, isolationValue),
+				disabled: item.disabled,
 				sectionTitle: index === 0 ? (isolationSchema?.title ?? localize('mobileAgentHostSessionConfig.repoSheet.isolationSection', "Isolation")) : undefined,
 			});
 		});
@@ -1696,6 +1803,10 @@ class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPicker {
 						return MOBILE_PICKER_SHEET_CONFIRM;
 					}
 					const selection = idToConfig.get(id);
+					// Close the sheet rather than show a choice it can no longer make as selected
+					if (selection?.property === isolationProperty && !this._canSelectIsolation(provider, sessionId, selection.value)) {
+						return MOBILE_PICKER_SHEET_CONFIRM;
+					}
 					if (selection) {
 						const beforeValue = this._getSessionConfig(provider, sessionId)?.values[selection.property];
 						reportNewChatPickerClosed(this._telemetryService, {

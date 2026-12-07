@@ -4,14 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
+import { timeout } from '../../../../../base/common/async.js';
+import { Event } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, getConfigurationExperimentName, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { ConfigurationMigration, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry } from '../../../../common/configuration.js';
-import { ChatConfiguration } from '../../common/constants.js';
+import { ConfigurationMigration, ConfigurationMigrationWorkbenchContribution, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry } from '../../../../common/configuration.js';
+import { ChatAgentLocation, ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../common/constants.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
-import { IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { chatProgressConfigurationProperties, legacyChatThinkingConfigurationProperties } from '../../browser/chatProgressConfiguration.js';
 import { customizationMarketplaceConfigurationProperties, isAgentFinderPublicFeedAvailable, isCustomizationMarketplaceValueFromDefault } from '../../browser/aiCustomization/customizationMarketplaceConfiguration.js';
 import { AgentHostCopilotPolicyHelperSettingId, CopilotCliConfigKey, CopilotImageGenerationEnabledSettingId, CopilotImageGenerationModelSettingId } from '../../../../../platform/agentHost/common/copilotCliConfig.js';
@@ -21,6 +24,15 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import '../../browser/agentSessionsConfiguration.js';
 import { copilotPolicyHelperConfigurationProperties } from '../../browser/copilotPolicyHelperConfiguration.js';
 import { IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
+import { IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { testIWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { chatCustomizationsConfigurationMigrations, chatCustomizationsConfigurationProperties } from '../../browser/aiCustomization/chatCustomizations.contribution.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { IContext } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
+import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
+import { AICustomizationManagementCommands } from '../../common/aiCustomizationWorkspaceService.js';
+import { ChatViewId } from '../../browser/chat.js';
 
 const configurationProperties = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties();
 const registeredAgentSessionsSettings = [
@@ -40,7 +52,73 @@ const persistentProgressSetting = chatProgressConfigurationProperties[ChatConfig
 
 suite('Chat configuration', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('replaces customization location with a default-on chat input button setting', () => {
+		const setting = chatCustomizationsConfigurationProperties[ChatConfiguration.ChatCustomizationsShowInChatInput];
+		const legacySetting = chatCustomizationsConfigurationProperties['chat.customizations.location'];
+		assert.deepStrictEqual({
+			legacy: {
+				type: legacySetting.type,
+				scope: legacySetting.scope,
+				hasDeprecationMessage: !!legacySetting.deprecationMessage,
+				included: legacySetting.included,
+			},
+			type: setting.type,
+			default: setting.default,
+			scope: setting.scope,
+		}, {
+			legacy: {
+				type: 'string',
+				scope: ConfigurationScope.APPLICATION,
+				hasDeprecationMessage: true,
+				included: undefined,
+			},
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+		});
+	});
+
+	test('migrates explicit customization placements without overriding the new preference', async () => {
+		const migration = chatCustomizationsConfigurationMigrations.find(migration => migration.key === 'chat.customizations.location')!;
+		const removed = ['chat.customizations.location', { value: undefined }];
+		assert.deepStrictEqual({
+			application: migration.includeApplication,
+			placements: await Promise.all(['chatInput', 'chatToolbar', 'sidebar', 'sessionsHeader', 'auto', undefined, 'invalid'].map(value => migration.migrateFn(value, () => undefined))),
+			explicit: await Promise.all([true, false].map(value => migration.migrateFn('chatInput', (_key, target) => {
+				assert.strictEqual(target, ConfigurationTarget.APPLICATION);
+				return value;
+			}))),
+		}, {
+			application: true,
+			placements: [
+				[removed, [ChatConfiguration.ChatCustomizationsShowInChatInput, { value: true }]],
+				...[0, 1, 2].map(() => [removed, [ChatConfiguration.ChatCustomizationsShowInChatInput, { value: false }]]),
+				[removed], [removed], [removed],
+			],
+			explicit: [[removed], [removed]],
+		});
+	});
+
+	test('switches editor customizations between the input and toolbar while respecting AI visibility', () => {
+		assert.deepStrictEqual([true, false].flatMap(showInChatInput => [true, false].flatMap(aiEnabled => [true, false].map(isSessionsWindow => {
+			const values = new Map<string, boolean | string>([
+				[`config.${ChatConfiguration.ChatCustomizationsShowInChatInput}`, showInChatInput],
+				[ChatContextKeys.enabled.key, aiEnabled],
+				[ChatContextKeys.location.key, ChatAgentLocation.Chat],
+				[IsSessionsWindowContext.key, isSessionsWindow],
+				['view', ChatViewId],
+			]);
+			const context: IContext = { getValue: <T>(key: string) => values.get(key) as T | undefined };
+			return [MenuId.ChatExecute, MenuId.ViewTitle].map(menu =>
+				MenuRegistry.getMenuItems(menu).filter(isIMenuItem)
+					.some(item => item.command.id === AICustomizationManagementCommands.OpenEditor && item.when?.evaluate(context)));
+		}))), [
+			[false, false], [true, false], [false, false], [false, false],
+			[false, false], [false, true], [false, false], [false, false],
+		]);
+	});
 
 	test('defines a hidden machine-local policy helper with serializable removal', () => {
 		const setting = copilotPolicyHelperConfigurationProperties[AgentHostCopilotPolicyHelperSettingId];
@@ -462,6 +540,60 @@ suite('Chat configuration', () => {
 			['chat.agentSessions.autoArchiveMergedSessionsAfterDays', { value: undefined }],
 		]);
 	});
+
+	test('migrates opening sessions in editors to opening the chats of sessions in the editor area, unless where they open is already set', async () => {
+		const key = 'chat.agentSessions.openInEditor';
+		const migration = migrations.find(migration => migration.key === key);
+		assert.deepStrictEqual({
+			migrateUserSettingsSeparately: migration?.migrateUserSettingsSeparately,
+			enabled: await migration?.migrateFn(true, () => undefined),
+			enabledWithOpenChatInSet: await migration?.migrateFn(true, () => ChatViewSessionsOpenChatIn.ChatArea),
+			disabled: await migration?.migrateFn(false, () => undefined),
+		}, {
+			migrateUserSettingsSeparately: true,
+			enabled: [[key, { value: undefined }], [ChatConfiguration.ChatViewSessionsOpenChatIn, { value: ChatViewSessionsOpenChatIn.EditorArea }]],
+			enabledWithOpenChatInSet: [[key, { value: undefined }]],
+			disabled: [[key, { value: undefined }], [ChatConfiguration.ChatViewSessionsOpenChatIn, { value: ChatViewSessionsOpenChatIn.ChatPanel }]],
+		});
+	});
+
+	test('keeps a layer that disabled opening sessions in editors over a lower layer that enabled it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const key = 'chat.agentSessions.openInEditor';
+		const updates: { key: string; value: unknown; target: ConfigurationTarget | undefined }[] = [];
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(inspectKey: string): IConfigurationValue<T> {
+				return inspectKey === key ? {
+					user: { value: false as T },
+					userLocal: { value: true as T },
+					userRemote: { value: false as T },
+					workspace: { value: false as T },
+				} : {};
+			}
+
+			override updateValue(updateKey: string, value: unknown, _overrides?: unknown, target?: ConfigurationTarget): Promise<void> {
+				updates.push({ key: updateKey, value, target });
+				return Promise.resolve();
+			}
+		}();
+		const workspaceService = new class extends mock<IWorkspaceContextService>() {
+			override readonly onDidChangeWorkspaceFolders = Event.None;
+			override getWorkbenchState(): WorkbenchState { return WorkbenchState.FOLDER; }
+			override getWorkspace() { return testIWorkspace({ id: 'test', folders: [] }); }
+		}();
+
+		disposables.add(new ConfigurationMigrationWorkbenchContribution(configurationService, workspaceService));
+		// Virtual time advances only after pending microtasks settle, so the migration's writes finish first.
+		await timeout(1000);
+
+		assert.deepStrictEqual(updates, [
+			{ key, value: undefined, target: ConfigurationTarget.USER_LOCAL },
+			{ key: ChatConfiguration.ChatViewSessionsOpenChatIn, value: ChatViewSessionsOpenChatIn.EditorArea, target: ConfigurationTarget.USER_LOCAL },
+			{ key, value: undefined, target: ConfigurationTarget.USER_REMOTE },
+			{ key: ChatConfiguration.ChatViewSessionsOpenChatIn, value: ChatViewSessionsOpenChatIn.ChatPanel, target: ConfigurationTarget.USER_REMOTE },
+			{ key, value: undefined, target: ConfigurationTarget.WORKSPACE },
+			{ key: ChatConfiguration.ChatViewSessionsOpenChatIn, value: ChatViewSessionsOpenChatIn.ChatPanel, target: ConfigurationTarget.WORKSPACE },
+		]);
+	}));
 
 	test('migrates the auto delete archived setting to auto delete marked as done', async () => {
 		assert.deepStrictEqual({

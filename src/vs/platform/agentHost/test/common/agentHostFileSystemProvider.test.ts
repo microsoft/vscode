@@ -14,7 +14,7 @@ import { FileChangesEvent, FileChangeType, FilePermission, FileSystemProviderErr
 import { AgentHostFileSystemProvider, agentHostRemotePath, agentHostUri, type IRemoteFilesystemConnection, type IRemoteWatchHandle } from '../../common/agentHostFileSystemProvider.js';
 import type { IAgentConnection } from '../../common/agentService.js';
 import { remoteAgentHostSessionTypeId } from '../../common/agentHostSessionType.js';
-import { AGENT_HOST_LABEL_FORMATTER, AGENT_HOST_SCHEME, agentHostAuthority, createAgentHostResourceUriMapper, createEditorRemoteAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostResourceUriMapper, isAgentHostContentRefUri, toAgentHostContentUri, toAgentHostUri } from '../../common/agentHostUri.js';
+import { AGENT_HOST_LABEL_FORMATTER, AGENT_HOST_SCHEME, agentHostAuthority, agentHostAuthorityPrefixPattern, createAgentHostResourceUriMapper, createEditorRemoteAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostResourceUriMapper, isAgentHostContentRefUri, toAgentHostContentUri, toAgentHostUri } from '../../common/agentHostUri.js';
 import { ContentEncoding, PathStyle, ResourceType, type CreateResourceWatchParams, type InitializeResult, type ResourceCopyParams, type ResourceListResult, type ResourceMkdirParams, type ResourceReadResult, type ResourceRequestParams, type ResourceRequestResult, type ResourceResolveParams, type ResourceResolveResult } from '../../common/state/protocol/commands.js';
 import { AhpErrorCodes } from '../../common/state/protocol/errors.js';
 import { ProtocolError } from '../../common/state/sessionProtocol.js';
@@ -120,6 +120,12 @@ suite('AgentHostAuthority - encoding', () => {
 			const uri = URI.from({ scheme, path: '/test' });
 			assert.strictEqual(URI.parse(uri.toString()).scheme, scheme, `scheme for '${address}' must round-trip through URI serialization`);
 		}
+	});
+
+	test('prefix pattern matches the authorities of exactly the addresses with that prefix', () => {
+		const pattern = new RegExp(`^${agentHostAuthorityPrefixPattern('tunnel:')}`);
+		const addresses = ['tunnel:abc', 'tunnel:ABC', 'tunnel:a_b', 'tunnel', 'tunnelx:abc', 'tunnel_abc', 'TUNNEL:abc', 'cloudsandbox:abc', 'my-host:8080'];
+		assert.deepStrictEqual(addresses.filter(address => pattern.test(agentHostAuthority(address))), ['tunnel:abc', 'tunnel:ABC', 'tunnel:a_b']);
 	});
 });
 
@@ -567,6 +573,32 @@ suite('AgentHostFileSystemProvider - authority registrations', () => {
 			firstRead.complete({ data: 'first', encoding: ContentEncoding.Utf8 });
 			await Promise.allSettled(pending);
 		}
+	});
+
+	test('concurrent stats above the leak threshold do not report a listener leak', async () => {
+		// The test runner fails any test that reports an unexpected error, such as a ListenerLeakError.
+		disposables.add(setGlobalLeakWarningThreshold(5));
+		const provider = disposables.add(new AgentHostFileSystemProvider());
+		const connection = new NamedConnection('connection');
+		const burstSize = 30;
+		const resolve = new DeferredPromise<void>();
+		const allResolvesStarted = new DeferredPromise<void>();
+		let resolveCalls = 0;
+		connection.resourceResolve = async params => {
+			if (++resolveCalls === burstSize) {
+				allResolvesStarted.complete();
+			}
+			await resolve.p;
+			return { uri: params.uri.toString(), type: ResourceType.File };
+		};
+		disposables.add(provider.registerAuthority('client', connection));
+
+		const pending = Array.from({ length: burstSize }, (_, index) => provider.stat(agentHostUri('client', `/workspace/file${index}.txt`)));
+		await allResolvesStarted.p;
+		resolve.complete();
+		const stats = await Promise.all(pending);
+
+		assert.deepStrictEqual(stats.map(stat => stat.type), Array(burstSize).fill(FileType.File));
 	});
 
 	test('in-flight read rejection retries after its connection is replaced', async () => {

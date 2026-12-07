@@ -5,6 +5,7 @@
 
 import type { ErrorInfo } from '../../common/state/sessionState.js';
 import { httpStatusToChatFetchType, type IForwardedChatError, stripProxyErrorMarker, toChatErrorMeta, tryBuildChatErrorMeta } from '../shared/proxyChatError.js';
+import { getCopilotRuntimeOpenSslErrorMessage } from './copilotRuntimeOpenSsl.js';
 
 /** Structured fields exposed by the Copilot CLI SDK's `session.error` event. */
 export interface ICopilotSdkChatErrorFields {
@@ -15,6 +16,15 @@ export interface ICopilotSdkChatErrorFields {
 	readonly statusCode?: number;
 	readonly providerCallId?: string;
 	readonly serviceRequestId?: string;
+}
+
+/**
+ * Whether a `session.error` reports a failed hook. The runtime sends it as a
+ * diagnostic next to the hook's failed `hook.end` and carries on with the turn,
+ * so it does not end the work the way other session errors do.
+ */
+export function isCopilotSdkHookError(data: Pick<ICopilotSdkChatErrorFields, 'errorType'>): boolean {
+	return data.errorType === 'hook';
 }
 
 function copilotSdkErrorTypeToFetchType(errorType: string, statusCode: number | undefined): string | undefined {
@@ -53,6 +63,10 @@ export function buildForwardedChatErrorFromCopilotSdkFields(data: ICopilotSdkCha
 
 /** Converts a Copilot SDK error into the provider-neutral protocol shape. */
 export function buildChatErrorInfoFromCopilotSdkFields(data: ICopilotSdkChatErrorFields): ErrorInfo {
+	const openSslMessage = getCopilotRuntimeOpenSslErrorMessage(data.message);
+	if (openSslMessage) {
+		return { errorType: data.errorType, message: openSslMessage, stack: data.stack };
+	}
 	const forwarded = buildForwardedChatErrorFromCopilotSdkFields(data);
 	const meta = forwarded ? toChatErrorMeta(forwarded) : tryBuildChatErrorMeta(data.message);
 	return {

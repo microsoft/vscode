@@ -299,11 +299,12 @@ function init() {
 
 /**
  * Find the deepest element that contains every element in `candidates`.
- * Walks up `parentElement` from each candidate to build chains, then
+ * Walks up the composed tree from each candidate to build chains, then
  * returns the last shared element. Returns `undefined` if the chains
  * don't overlap (shouldn't happen for elements in the same document).
  */
 function findCommonVisibleAncestor(candidates: readonly (Node | null | undefined)[]): Element | undefined {
+	const composedParent = (el: Element): Element | null => el.assignedSlot ?? el.parentElement ?? (el.parentNode instanceof ShadowRoot ? el.parentNode.host : null);
 	const filteredNodes = candidates.filter(c => !!c) as Node[];
 	const unique = [...new Set(filteredNodes.map(node => node instanceof Element ? node : node.parentElement).filter(e => !!e))] as Element[];
 	if (unique.length === 0) {
@@ -312,7 +313,7 @@ function findCommonVisibleAncestor(candidates: readonly (Node | null | undefined
 
 	// Find the nearest visible ancestor of a single element.
 	const findVisible = (el: Element): Element => {
-		for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+		for (let cur: Element | null = el; cur; cur = composedParent(cur)) {
 			const width = cur instanceof HTMLElement ? cur.offsetWidth : cur.clientWidth;
 			const height = cur instanceof HTMLElement ? cur.offsetHeight : cur.clientHeight;
 			if (width > 0 && height > 0) {
@@ -328,7 +329,7 @@ function findCommonVisibleAncestor(candidates: readonly (Node | null | undefined
 
 	// Build the ancestor chain for the first candidate (root → element).
 	const firstChain: Element[] = [];
-	for (let cur: Element | null = unique[0]; cur; cur = cur.parentElement) {
+	for (let cur: Element | null = unique[0]; cur; cur = composedParent(cur)) {
 		firstChain.unshift(cur);
 	}
 
@@ -336,7 +337,7 @@ function findCommonVisibleAncestor(candidates: readonly (Node | null | undefined
 	let common = firstChain;
 	for (let i = 1; i < unique.length; i++) {
 		const otherChain: Element[] = [];
-		for (let cur: Element | null = unique[i]; cur; cur = cur.parentElement) {
+		for (let cur: Element | null = unique[i]; cur; cur = composedParent(cur)) {
 			otherChain.unshift(cur);
 		}
 		let j = 0;
@@ -411,7 +412,6 @@ class ElementPicker {
 	private readonly _commentBackdrop: SVGSVGElement;
 	private readonly _commentBackdropCutout: SVGRectElement;
 	private readonly _highlightShape: SVGRectElement;
-	private readonly _highlight: HTMLDivElement;
 	private readonly _commentPreviewRemoveButton: HTMLButtonElement;
 	private readonly _overlay: HTMLDivElement;
 	private readonly _label: HTMLDivElement;
@@ -497,12 +497,6 @@ class ElementPicker {
 		this._commentBackdrop = commentBackdrop;
 		this._commentBackdropCutout = backdropCutout;
 		this._highlightShape = highlightShape;
-
-		const highlight = document.createElement('div');
-		highlight.className = 'highlight';
-		highlight.style.display = 'none';
-		root.appendChild(highlight);
-		this._highlight = highlight;
 
 		const commentPreviewRemoveButton = document.createElement('button');
 		commentPreviewRemoveButton.className = 'comment-preview-remove';
@@ -721,7 +715,6 @@ class ElementPicker {
 		window.removeEventListener('blur', this._onWindowBlur);
 		window.removeEventListener('keydown', this._onKeyDown, true);
 
-		this._highlight.style.display = 'none';
 		this._label.style.display = 'none';
 		this._dragbox.style.display = 'none';
 		this._dragStart = undefined;
@@ -756,7 +749,7 @@ class ElementPicker {
 			this._hideActiveCommentPreview();
 			return this._pickElementAt(event.clientX, event.clientY);
 		}
-		return event.target instanceof Element ? event.target : undefined;
+		return event.composedPath().find((target): target is Element => target instanceof Element);
 	}
 
 	/**
@@ -1087,9 +1080,16 @@ class ElementPicker {
 	/** Return the page element under a viewport point, skipping our own overlay host. */
 	private _pickElementAt(x: number, y: number): Element | undefined {
 		const candidates = document.elementsFromPoint(x, y);
-		for (const el of candidates) {
+		for (let el of candidates) {
 			if (el === this._shadowHost || this._shadowHost.contains(el)) {
 				continue;
+			}
+			while (el.shadowRoot) {
+				const inner = el.shadowRoot.elementsFromPoint(x, y).find(e => e !== this._shadowHost);
+				if (!inner || inner === el) {
+					break;
+				}
+				el = inner;
 			}
 			return el;
 		}
@@ -1125,23 +1125,14 @@ class ElementPicker {
 	// --- Highlight ---
 
 	private _renderHighlight(target: Element): void {
-		const highlight = this._highlight;
 		const label = this._label;
 
 		const rect = target.getBoundingClientRect();
-		const scrollX = window.scrollX || 0;
-		const scrollY = window.scrollY || 0;
 		const viewportHeight = window.innerHeight;
 		const viewportWidth = document.documentElement.clientWidth;
 		const visibleRect = this._getVisibleTargetBounds(rect);
 		const labelHeight = 22; // label height (20) + 2px gap above the box.
 
-		// Highlight box is in *page* coordinates so it scrolls with the document.
-		highlight.style.display = 'block';
-		highlight.style.left = `${rect.left + scrollX}px`;
-		highlight.style.top = `${rect.top + scrollY}px`;
-		highlight.style.width = `${rect.width}px`;
-		highlight.style.height = `${rect.height}px`;
 		this._highlightShape.style.display = 'block';
 		this._highlightShape.setAttribute('x', `${visibleRect.x}`);
 		this._highlightShape.setAttribute('y', `${visibleRect.y}`);
@@ -1285,7 +1276,6 @@ class ElementPicker {
 	private _updateHighlight(target: Element | undefined): void {
 		this._highlightTarget = target;
 		if (!target) {
-			this._highlight.style.display = 'none';
 			this._highlightShape.style.display = 'none';
 			this._label.style.display = 'none';
 			return;
@@ -1801,10 +1791,6 @@ class ElementPicker {
 				all: initial;
 				font-family: var(--pick-font, system-ui, -apple-system, sans-serif);
 				pointer-events: none !important;
-			}
-			.highlight {
-				position: absolute; box-sizing: border-box;
-				z-index: 2;
 			}
 			.comment-backdrop {
 				position: fixed;

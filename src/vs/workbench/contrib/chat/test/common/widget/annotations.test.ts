@@ -155,6 +155,33 @@ suite('Annotations', function () {
 		);
 	});
 
+	test('a run of nested subagent parts is annotated in linear time and parent markdown still merges across it', () => {
+		const annotate = (nestedCount: number) => {
+			let nestedChecks = 0;
+			const nestedTools = Array.from({ length: nestedCount }, (_, index): IChatToolInvocationSerialized => ({
+				kind: 'toolInvocationSerialized', toolId: 'read', toolCallId: `read${index}`, invocationMessage: 'Reading',
+				presentation: undefined, originMessage: undefined, pastTenseMessage: undefined, source: undefined, isConfirmed: true, isComplete: true,
+				get subAgentInvocationId() {
+					nestedChecks++;
+					return 'agent';
+				},
+			}));
+			const result = annotateSpecialMarkdownContent([content('Delegating.'), ...nestedTools, content(' Done.')]);
+			return { nestedChecks, parts: result.length, markdown: result.flatMap(part => part.kind === 'markdownContent' ? [part.content.value] : []) };
+		};
+		const small = annotate(50);
+		const large = annotate(200);
+		assert.deepStrictEqual({
+			small: { parts: small.parts, markdown: small.markdown },
+			large: { parts: large.parts, markdown: large.markdown },
+			checksGrowth: large.nestedChecks / small.nestedChecks,
+		}, {
+			small: { parts: 51, markdown: ['Delegating. Done.'] },
+			large: { parts: 201, markdown: ['Delegating. Done.'] },
+			checksGrowth: 4,
+		});
+	});
+
 	suite('extractVulnerabilitiesFromText', () => {
 		test('single line', async () => {
 			const before = 'some code ';

@@ -1,0 +1,161 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { basename } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ISessionWorkspaceUpdate } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { ISessionWorkspaceChanges } from '../../common/sessionsTelemetry.js';
+
+/** A workspace as the Workspace editor edits it. */
+export interface ISessionWorkspaceDraft {
+	readonly name: string;
+	/** The default folder is first. */
+	readonly folders: readonly URI[];
+	/** The ID of the icon, or `undefined` for the default icon. */
+	readonly icon?: string;
+	/** A theme color ID or a `#rrggbb` color, or `undefined` for the default color. */
+	readonly color?: string;
+}
+
+/**
+ * The workspace being created or edited. Until the user types a name, the name follows the default folder's name.
+ */
+export class SessionWorkspaceDraftModel {
+
+	private _name: string;
+	private _nameEdited: boolean;
+	private _folders: URI[];
+	private _icon: string | undefined;
+	private _color: string | undefined;
+
+	constructor(initial: ISessionWorkspaceDraft, nameEdited: boolean, private readonly isEqual: (a: URI, b: URI) => boolean) {
+		this._name = initial.name;
+		this._nameEdited = nameEdited;
+		this._folders = [...initial.folders];
+		this._icon = initial.icon;
+		this._color = initial.color;
+	}
+
+	get name(): string { return this._nameEdited ? this._name : this._folders.length ? basename(this._folders[0]) : ''; }
+	get nameEdited(): boolean { return this._nameEdited; }
+	get folders(): readonly URI[] { return this._folders; }
+	get icon(): string | undefined { return this._icon; }
+	get color(): string | undefined { return this._color; }
+
+	/** Whether the workspace can be saved: it has a name and a folder. */
+	get isValid(): boolean { return this.name.trim().length > 0 && this._folders.length > 0; }
+
+	get draft(): ISessionWorkspaceDraft {
+		return { name: this.name.trim(), folders: [...this._folders], icon: this._icon, color: this._color };
+	}
+
+	setName(name: string): void {
+		this._name = name;
+		this._nameEdited = true;
+	}
+
+	/** Sets the icon, or the default icon with `undefined`. */
+	setIcon(icon: string | undefined): void {
+		this._icon = icon;
+	}
+
+	/** Sets the color, or the default color with `undefined`. */
+	setColor(color: string | undefined): void {
+		this._color = color;
+	}
+
+	/** Adds the folders that the workspace does not have yet, after its folders, and returns them. */
+	addFolders(folders: readonly URI[]): URI[] {
+		const added: URI[] = [];
+		for (const folder of folders) {
+			if (![...this._folders, ...added].some(existing => this.isEqual(existing, folder))) {
+				added.push(folder);
+			}
+		}
+		this._folders.push(...added);
+		return added;
+	}
+
+	/** Removes the folder. Removing the default folder makes the next one the default. */
+	removeFolder(folder: URI): void {
+		this._folders = this._folders.filter(candidate => !this.isEqual(candidate, folder));
+	}
+
+	/** Makes the folder the default folder: the first. */
+	setDefaultFolder(folder: URI): void {
+		const index = this._folders.findIndex(candidate => this.isEqual(candidate, folder));
+		if (index > 0) {
+			this._folders.unshift(...this._folders.splice(index, 1));
+		}
+	}
+
+	/** The update that turns `applied` into this draft, or `undefined` when they are the same. An empty name keeps the applied name. */
+	getUpdate(applied: ISessionWorkspaceDraft): ISessionWorkspaceUpdate | undefined {
+		const draft = this.draft;
+		const { name: nameChanged, icon: iconChanged, color: colorChanged } = this.getChanges(applied);
+		const foldersChanged = !this.isSameFolders(draft.folders, applied.folders);
+		if (!nameChanged && !foldersChanged && !iconChanged && !colorChanged) {
+			return undefined;
+		}
+		return {
+			name: nameChanged ? draft.name : undefined,
+			folders: foldersChanged ? draft.folders : undefined,
+			icon: iconChanged ? draft.icon ?? null : undefined,
+			color: colorChanged ? draft.color ?? null : undefined,
+		};
+	}
+
+	/**
+	 * Which fields of `applied` this draft changes: its name, unless empty, which keeps the applied name; its icon and
+	 * color; its set of folders, whatever their order; and its default folder.
+	 */
+	getChanges(applied: ISessionWorkspaceDraft): ISessionWorkspaceChanges {
+		const draft = this.draft;
+		const hasAll = (folders: readonly URI[], others: readonly URI[]) => folders.every(folder => others.some(other => this.isEqual(folder, other)));
+		const firstFolder = draft.folders.at(0);
+		const appliedFirstFolder = applied.folders.at(0);
+		return {
+			name: !!draft.name && draft.name !== applied.name,
+			icon: draft.icon !== applied.icon,
+			color: draft.color !== applied.color,
+			folders: !hasAll(draft.folders, applied.folders) || !hasAll(applied.folders, draft.folders),
+			defaultFolder: firstFolder && appliedFirstFolder ? !this.isEqual(firstFolder, appliedFirstFolder) : firstFolder !== appliedFirstFolder,
+		};
+	}
+
+	/**
+	 * Takes a change made to the workspace elsewhere, from `applied` to `current`: each field that the user did not change
+	 * since `applied` becomes `current`'s, and each one they did change stays theirs. Returns whether the draft changed.
+	 */
+	rebase(applied: ISessionWorkspaceDraft, current: ISessionWorkspaceDraft): boolean {
+		const draft = this.draft;
+		const changedElsewhere = <T>(get: (workspace: ISessionWorkspaceDraft) => T, same: (a: T, b: T) => boolean) =>
+			same(get(draft), get(applied)) && !same(get(current), get(applied));
+		const sameValue = <T>(a: T, b: T) => a === b;
+		let changed = false;
+		if (changedElsewhere(workspace => workspace.name, sameValue)) {
+			this._name = current.name;
+			this._nameEdited = true;
+			changed = true;
+		}
+		if (changedElsewhere(workspace => workspace.folders, (a, b) => this.isSameFolders(a, b))) {
+			this._folders = [...current.folders];
+			changed = true;
+		}
+		if (changedElsewhere(workspace => workspace.icon, sameValue)) {
+			this._icon = current.icon;
+			changed = true;
+		}
+		if (changedElsewhere(workspace => workspace.color, sameValue)) {
+			this._color = current.color;
+			changed = true;
+		}
+		return changed;
+	}
+
+	private isSameFolders(a: readonly URI[], b: readonly URI[]): boolean {
+		return a.length === b.length && a.every((folder, index) => this.isEqual(folder, b[index]));
+	}
+}

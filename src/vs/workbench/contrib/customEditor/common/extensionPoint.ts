@@ -20,6 +20,9 @@ const Fields = Object.freeze({
 	displayName: 'displayName',
 	selector: 'selector',
 	priority: 'priority',
+	when: 'when',
+	maxFileSize: 'maxFileSize',
+	accessibilityHelpContent: 'accessibilityHelpContent',
 });
 
 const PriorityFields = Object.freeze({
@@ -98,6 +101,19 @@ const customEditorsContributionSchema = {
 				}
 			],
 			default: CustomEditorPriority.default
+		},
+		[Fields.when]: {
+			type: 'string',
+			markdownDescription: nls.localize('contributes.when', 'Condition which must be true to enable the custom editor. When it is false, the custom editor is not offered, and resources associated with it open in the text editor.'),
+		},
+		[Fields.maxFileSize]: {
+			type: 'number',
+			minimum: 0,
+			markdownDescription: nls.localize('contributes.maxFileSize', 'Maximum size in bytes of files the custom editor is used for automatically. Larger files open in the text editor unless the user explicitly picks the custom editor with `Reopen Editor With`.'),
+		},
+		[Fields.accessibilityHelpContent]: {
+			type: 'string',
+			markdownDescription: nls.localize('contributes.accessibilityHelpContent', "When the accessibility help dialog is invoked in the custom editor, this content will be presented to the user as a markdown string. Keybindings will be resolved when provided in the format of <keybinding:commandId>. Requires the `contribAccessibilityHelpContent` API proposal."),
 		}
 	}
 } as const satisfies IJSONSchema;
