@@ -295,6 +295,8 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 	private readonly _windowChatRequests = observableValue<number>(this, 0);
 	readonly windowChatRequests: IObservable<number> = this._windowChatRequests;
 	private readonly _moment = observableValue<IPlanMoment | undefined>(this, undefined);
+	/** Whether a preview showed the current moment, regardless of the settings. */
+	private momentIsPreview = false;
 	private readonly _openedFromSuggestion = observableValue<boolean>(this, false);
 	readonly openedFromSuggestion: IObservable<boolean> = this._openedFromSuggestion;
 	readonly moment: IObservable<IPlanMoment | undefined> = this._moment;
@@ -447,6 +449,14 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 		// A moment is withdrawn when suggestions stop applying. It reads the summary in every experiment arm, which logs its trigger.
 		this._register(autorun(reader => {
 			if (!this.summary.read(reader)) {
+				this.setMoment(undefined);
+			}
+		}));
+
+		// A moment is also withdrawn when its suggestion is turned off, unless developer mode or a preview showed it
+		this._register(autorun(reader => {
+			const moment = this._moment.read(reader);
+			if (moment && !this.momentIsPreview && !this.developerMode.read(reader).has(moment.id) && !this.isTurnedOn(moment.id, reader)) {
 				this.setMoment(undefined);
 			}
 		}));
@@ -643,6 +653,7 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 		}
 
 		this.onDidShow(moment.id, PlanNudgeSurface.Moment, preview);
+		this.momentIsPreview = !!force;
 		this.setMoment(moment);
 		this.announceMoment(moment);
 		return true;
