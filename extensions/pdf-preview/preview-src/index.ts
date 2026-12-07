@@ -34,12 +34,13 @@ const workerStarted = fetch(`${assets}pdf.worker.min.mjs`).then(response => resp
 
 const eventBus = new EventBus();
 const linkService = new PDFLinkService({ eventBus });
+const findController = new PDFFindController({ eventBus, linkService });
 const style = getComputedStyle(document.documentElement);
 const viewer = new PDFViewer({
 	container,
 	eventBus,
 	linkService,
-	findController: new PDFFindController({ eventBus, linkService }),
+	findController,
 	annotationMode: AnnotationMode.ENABLE,
 	annotationEditorMode: AnnotationEditorType.DISABLE,
 	imageResourcesPath: new URL('images/', import.meta.url).href,
@@ -99,7 +100,13 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
-		findWidget.setEnabled(true);
+		// Find reruns an open search, which moves to its first match. Settle the scroll that pdf.js owes
+		// to the match, which the container takes without moving, and return to the restored position.
+		findWidget.setEnabled(true, () => {
+			const { pageIdx, matchIdx } = findController.selected!;
+			findController.scrollMatchIntoView({ element: container, pageIndex: pageIdx, matchIndex: matchIdx });
+			restore();
+		});
 
 		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
 		viewer.setPageLabels(pageLabels);

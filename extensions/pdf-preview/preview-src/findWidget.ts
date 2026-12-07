@@ -32,6 +32,8 @@ export class FindWidget {
 	/** Whether a new document replaces the old one, which holds back the last search until it shows. */
 	private _replacing = false;
 	private _pending: [type: '' | 'again', findPrevious: boolean] | undefined;
+	/** Called after the first match of the search that Find reruns on a new document. */
+	private _onDidRefresh: (() => void) | undefined;
 
 	/** @param query The last search, which the webview keeps while the editor is hidden. */
 	constructor(
@@ -96,6 +98,8 @@ export class FindWidget {
 			this._showCount(matchesCount, state === notFound);
 			// pdf.js counts the matches of the page that it moved to right after this event
 			queueMicrotask(() => {
+				this._onDidRefresh?.();
+				this._onDidRefresh = undefined;
 				if (this._announceResult && this._count.textContent && document.hasFocus()) {
 					this._announceResult = false;
 					this._status.textContent = this._count.textContent;
@@ -121,16 +125,19 @@ export class FindWidget {
 
 	/**
 	 * Enables Find when a document shows, which drops the matches of the previous one and runs the
-	 * search held back meanwhile, or closes and disables it while an error or a request for the
-	 * password covers the preview.
+	 * search held back meanwhile or reruns an open search, or closes and disables it while an error
+	 * or a request for the password covers the preview.
 	 */
-	public setEnabled(enabled: boolean): void {
+	public setEnabled(enabled: boolean, onDidRefresh?: () => void): void {
 		this._enabled = enabled;
 		if (enabled) {
 			this._replacing = false;
 			this._showCount({ current: 0, total: 0 });
 			if (this._pending) {
 				this._find(...this._pending);
+			} else if (!this._element.inert && this._input.value) {
+				this._find('', false);
+				this._onDidRefresh = onDidRefresh;
 			}
 		} else {
 			this.hide();
@@ -163,6 +170,7 @@ export class FindWidget {
 		this._element.inert = true;
 		this._announceResult = false;
 		this._pending = undefined;
+		this._onDidRefresh = undefined;
 		this._status.textContent = '';
 		this._eventBus.dispatch('findbarclose', { source: null });
 	}
@@ -188,6 +196,7 @@ export class FindWidget {
 	}
 
 	private _find(type: '' | 'again', findPrevious: boolean): void {
+		this._onDidRefresh = undefined;
 		this._pending = this._replacing ? [type, findPrevious] : undefined;
 		if (!this._replacing) {
 			this._eventBus.dispatch('find', { source: null, type, query: this._input.value, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious, matchDiacritics: false });
