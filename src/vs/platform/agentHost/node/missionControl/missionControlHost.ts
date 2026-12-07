@@ -6,7 +6,7 @@
 import { hostname } from 'os';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { getErrorMessage } from '../../../../base/common/errors.js';
-import { Disposable, DisposableStore, type IDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
@@ -290,6 +290,8 @@ export class MissionControlHost extends Disposable {
 	private readonly _ahpLogDirectory: URI;
 	private _grantedRoots: () => readonly string[] = () => [];
 	private _projectRoots: () => readonly string[] = () => [];
+	/** The current environment mirror's task archive sync. */
+	private _archiveSync: MissionControlTaskArchiveSync | undefined;
 
 	constructor(
 		private readonly _options: IMissionControlHostOptions,
@@ -367,7 +369,10 @@ export class MissionControlHost extends Disposable {
 			getSessionCount: () => this._agentService.getSessionCount(),
 			getRemoteControlPolicy: credential => this._readRemoteControlPolicy(credential),
 			isDisabledByAccountPolicy: (apiBase, accountId, credential) => accountPolicy.isGitHubEnvironmentDisabled(apiBase, accountId, credential),
-			onReady: environmentId => this._logService.info(`[AgentHost] Mission Control ready; environmentId=${environmentId}`),
+			onReady: environmentId => {
+				this._logService.info(`[AgentHost] Mission Control ready; environmentId=${environmentId}`);
+				this._archiveSync?.resume();
+			},
 			getIdentityApiBase: () => this._gitHubEndpoints.getApiBaseUri(),
 			onDidChangeIdentityAuthority: this._gitHubEndpoints.onDidChange,
 			createMirror: environmentId => this._createMirror(environmentId),
@@ -505,6 +510,12 @@ export class MissionControlHost extends Disposable {
 				(session, token) => this._providerService.getProviderForSession(session.toString())?.prepareSessionForEnvironmentPublication?.(session, token)));
 			const sdk = sources.add(this._instantiationService.createInstance(MissionControlSdkEventSource, environmentId, mirror, () => this.environment.isEnabled, session => publisher.registerSession(session)));
 			const archiveSync = sources.add(this._instantiationService.createInstance(MissionControlTaskArchiveSync, environmentId, (method, path) => this.environment.requestApi(method, path), () => this.environment.isEnabled));
+			this._archiveSync = archiveSync;
+			sources.add(toDisposable(() => {
+				if (this._archiveSync === archiveSync) {
+					this._archiveSync = undefined;
+				}
+			}));
 			const attachPlanHints = (provider: IAgent) => {
 				if (provider.getSessionPlan && provider.onDidChatSessionEvent) {
 					sources.add(provider.onDidChatSessionEvent(event => this._publishPlanHint(event)));

@@ -60,7 +60,8 @@ function parseTasks(data: unknown): Map<string, ITaskState> {
  * clients listing tasks, such as GitHub Mobile, show the sessions the Agents window shows. A local archive or unarchive
  * is applied to the session's task, a published archived session's task is archived, and once after startup the tasks
  * of locally archived sessions are archived. A task is only archived when it has no other session, and the startup
- * pass never unarchives, so an archive made in another client stands until the session is unarchived locally.
+ * pass never unarchives, so an archive made in another client stands until the session is unarchived locally. Work
+ * that comes due while sharing is disabled waits for {@link resume}.
  */
 export class MissionControlTaskArchiveSync extends Disposable {
 	private readonly _pending = new Map<string, IPendingChange>();
@@ -71,6 +72,7 @@ export class MissionControlTaskArchiveSync extends Disposable {
 	private readonly _tasks = new Map<string, string>();
 	private readonly _sequencer = new Sequencer();
 	private readonly _flush = this._register(new RunOnceScheduler(() => void this._sequencer.queue(() => this._flushPending()), flushDelay));
+	private _reconcileDue = false;
 
 	constructor(
 		private readonly _environmentId: string,
@@ -86,8 +88,21 @@ export class MissionControlTaskArchiveSync extends Disposable {
 				this._enqueue(session, { archived: isSessionStatusArchived(changes.status), attempt: 0 });
 			}
 		}));
-		const reconcile = this._register(new RunOnceScheduler(() => void this._sequencer.queue(() => this._reconcile()), reconcileDelay));
+		const reconcile = this._register(new RunOnceScheduler(() => {
+			this._reconcileDue = true;
+			this.resume();
+		}, reconcileDelay));
 		reconcile.schedule();
+	}
+
+	/** Applies the changes and startup pass that came due while sharing was disabled. Call when sharing is active. */
+	resume(): void {
+		if (this._pending.size && !this._flush.isScheduled()) {
+			this._flush.schedule();
+		}
+		if (this._reconcileDue) {
+			void this._sequencer.queue(() => this._reconcile());
+		}
 	}
 
 	/** Archives the task of an archived session being published, since publication can create its task unarchived. */
@@ -109,22 +124,41 @@ export class MissionControlTaskArchiveSync extends Disposable {
 		return !this._store.isDisposed && this._isEnabled();
 	}
 
+	/** Queues changes again for {@link resume}, unless a newer change for their session is queued. */
+	private _keep(changes: Iterable<readonly [string, IPendingChange]>): void {
+		for (const [resource, change] of changes) {
+			if (!this._pending.has(resource) && !this._retries.has(resource)) {
+				this._pending.set(resource, change);
+			}
+		}
+	}
+
 	private async _flushPending(): Promise<void> {
-		const changes = [...this._pending];
-		this._pending.clear();
 		if (!this._isActive()) {
 			return;
 		}
+		const changes = [...this._pending];
+		this._pending.clear();
+		let listed = true;
 		if (changes.some(([resource]) => !this._tasks.has(resource))) {
 			try {
 				await this._refreshTasks();
 			} catch (error) {
+				if (!this._isActive()) {
+					this._keep(changes);
+					return;
+				}
+				listed = false;
 				this._logService.warn(`[AgentHost] Mission Control could not list sessions to sync task archive state: ${getErrorMessage(error)}`);
 			}
 		}
 		const archive: (readonly [string, string])[] = [];
-		for (const [resource, change] of changes) {
+		const keepArchive = (entries: readonly (readonly [string, string])[]) => this._keep(entries.map(([resource]) => [resource, { archived: true, attempt: 0 }]));
+		for (let i = 0; i < changes.length; i++) {
+			const [resource, change] = changes[i];
 			if (!this._isActive()) {
+				this._keep(changes.slice(i));
+				keepArchive(archive);
 				return;
 			}
 			// A newer change is queued for the session.
@@ -133,6 +167,10 @@ export class MissionControlTaskArchiveSync extends Disposable {
 			}
 			const taskId = this._tasks.get(resource);
 			if (!taskId) {
+				// Without a listing, an unlisted task is not retried, like other failures.
+				if (!listed) {
+					continue;
+				}
 				if (change.attempt + 1 < maxUnlistedAttempts) {
 					this._retries.set(resource, disposableTimeout(() => this._enqueue(resource, { ...change, attempt: change.attempt + 1 }), unlistedRetryDelay));
 				} else {
@@ -146,30 +184,39 @@ export class MissionControlTaskArchiveSync extends Disposable {
 				this._settled.set(resource, false);
 			}
 		}
-		await this._archiveTasks(archive);
+		keepArchive(await this._archiveTasks(archive));
 	}
 
 	/** Archives the tasks of locally archived sessions that weren't synced while this host was running. */
 	private async _reconcile(): Promise<void> {
-		if (!this._isActive()) {
+		if (!this._reconcileDue || !this._isActive()) {
 			return;
 		}
+		this._reconcileDue = false;
 		try {
 			const archived = new Set((await this._agentService.listSessions())
 				.filter(session => isSessionStatusArchived(session.status) && !readSessionExternal(session._meta))
 				.map(session => session.session.toString()));
-			if (!archived.size || !this._isActive()) {
-				return;
+			if (archived.size && this._isActive()) {
+				await this._refreshTasks();
+				await this._archiveTasks([...this._tasks].filter(([resource]) => archived.has(resource) && !this._settled.has(resource)));
 			}
-			await this._refreshTasks();
-			await this._archiveTasks([...this._tasks].filter(([resource]) => archived.has(resource) && !this._settled.has(resource)));
 		} catch (error) {
-			this._logService.warn(`[AgentHost] Mission Control could not reconcile task archive state: ${getErrorMessage(error)}`);
+			if (this._isActive()) {
+				this._logService.warn(`[AgentHost] Mission Control could not reconcile task archive state: ${getErrorMessage(error)}`);
+			}
+		}
+		// Sessions archived before sharing was disabled are settled, so a resumed pass only covers the rest.
+		if (!this._isActive()) {
+			this._reconcileDue = true;
 		}
 	}
 
-	/** Archives the tasks of archived sessions whose task has no other session and isn't archived yet. */
-	private async _archiveTasks(entries: readonly (readonly [resource: string, taskId: string])[]): Promise<void> {
+	/**
+	 * Archives the tasks of archived sessions whose task has no other session and isn't archived yet. Returns the
+	 * entries not attempted because sharing was disabled.
+	 */
+	private async _archiveTasks(entries: readonly (readonly [resource: string, taskId: string])[]): Promise<readonly (readonly [string, string])[]> {
 		for (let i = 0; i < entries.length; i += taskBatchSize) {
 			const batch = entries.slice(i, i + taskBatchSize);
 			let tasks: Map<string, ITaskState>;
@@ -177,12 +224,16 @@ export class MissionControlTaskArchiveSync extends Disposable {
 				const taskIds = [...new Set(batch.map(([, taskId]) => taskId))];
 				tasks = parseTasks((await this._request('GET', `${agentsApi}/tasks/batch?task_ids=${taskIds.map(encodeURIComponent).join(',')}`)).data);
 			} catch (error) {
+				if (!this._isActive()) {
+					return entries.slice(i);
+				}
 				this._logService.warn(`[AgentHost] Mission Control could not read tasks to archive: ${getErrorMessage(error)}`);
 				continue;
 			}
-			for (const [resource, taskId] of batch) {
+			for (let j = 0; j < batch.length; j++) {
+				const [resource, taskId] = batch[j];
 				if (!this._isActive()) {
-					return;
+					return entries.slice(i + j);
 				}
 				// A newer change is queued for the session.
 				if (this._pending.has(resource) || this._retries.has(resource)) {
@@ -195,6 +246,7 @@ export class MissionControlTaskArchiveSync extends Disposable {
 				this._settled.set(resource, true);
 			}
 		}
+		return [];
 	}
 
 	/** Lists this environment's Mission Control sessions and records their tasks. */

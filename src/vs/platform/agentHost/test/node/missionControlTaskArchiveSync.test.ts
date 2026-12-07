@@ -36,13 +36,15 @@ suite('MissionControlTaskArchiveSync', () => {
 
 	/**
 	 * Creates the sync over local sessions and a fake Mission Control listing `listed` (resource to task ID) and `tasks`.
-	 * Archiving a task in `conflicts` fails as already archived.
+	 * Archiving a task in `conflicts` fails as already archived, and listing sessions fails with `listingError`.
 	 */
-	function fixture({ local = [], listed = new Map(), tasks = new Map(), conflicts = new Set() }: {
+	function fixture({ local = [], listed = new Map(), tasks = new Map(), conflicts = new Set(), enabled = { value: true }, listingError }: {
 		local?: readonly { readonly resource: string; readonly status: SessionStatus; readonly external?: boolean }[];
 		listed?: Map<string, string>;
 		tasks?: Map<string, IFakeTask>;
 		conflicts?: ReadonlySet<string>;
+		enabled?: { value: boolean };
+		listingError?: Error;
 	} = {}) {
 		const instantiation = store.add(new TestInstantiationService());
 		const log = store.add(new NullLogService());
@@ -62,6 +64,9 @@ suite('MissionControlTaskArchiveSync', () => {
 		const request = async (method: 'GET' | 'POST', path: string): Promise<IMissionControlApiResponse> => {
 			requests.push(`${method} ${path}`);
 			if (method === 'GET' && path.startsWith(`${api}/sessions?`)) {
+				if (listingError) {
+					throw listingError;
+				}
 				return { data: { sessions: [...listed].map(([resource, taskId]) => ({ id: `s-${taskId}`, task_id: taskId, ahp_resource_uri: resource })) } };
 			}
 			const batch = /^tasks\/batch\?task_ids=(?<ids>.*)$/.exec(path.slice(api.length + 1));
@@ -80,7 +85,7 @@ suite('MissionControlTaskArchiveSync', () => {
 			}
 			throw new Error(`Unexpected request: ${method} ${path}`);
 		};
-		const sync = store.add(instantiation.createInstance(MissionControlTaskArchiveSync, 'env', request, () => true));
+		const sync = store.add(instantiation.createInstance(MissionControlTaskArchiveSync, 'env', request, () => enabled.value));
 		const setArchived = (resource: string, isArchived: boolean) => state.dispatchServerAction(resource, { type: ActionType.SessionIsArchivedChanged, isArchived });
 		return { sync, requests, setArchived, warnings: () => warnings.getCalls().map(call => call.args[0]) };
 	}
@@ -124,6 +129,42 @@ suite('MissionControlTaskArchiveSync', () => {
 		await clock.tickAsync(200_000);
 
 		assert.deepStrictEqual(requests, [list, list, list]);
+	});
+
+	test('does not look up sessions again after a failed listing', async () => {
+		const { requests, setArchived, warnings } = fixture({ local: [{ resource: 'ahp-session:/a', status: SessionStatus.Idle }], listingError: new CloudSandboxRequestError(429, 'throttled', 60) });
+
+		setArchived('ahp-session:/a', true);
+		await clock.tickAsync(200_000);
+
+		assert.deepStrictEqual({ requests, warnings: warnings() }, {
+			requests: [list],
+			warnings: ['[AgentHost] Mission Control could not list sessions to sync task archive state: throttled'],
+		});
+	});
+
+	test('keeps changes and the startup pass while sharing is disabled until it resumes', async () => {
+		const enabled = { value: false };
+		const tasks = new Map([['t1', { archived: false, sessionCount: 1 }], ['t2', { archived: false, sessionCount: 1 }]]);
+		const { sync, requests, setArchived } = fixture({
+			local: [{ resource: 'ahp-session:/a', status: SessionStatus.Idle }, { resource: 'ahp-session:/b', status: SessionStatus.Idle | SessionStatus.IsArchived }],
+			listed: new Map([['ahp-session:/a', 't1'], ['ahp-session:/b', 't2']]),
+			tasks,
+			enabled,
+		});
+
+		setArchived('ahp-session:/a', true);
+		await clock.tickAsync(200_000);
+		const whileDisabled = [...requests];
+		enabled.value = true;
+		sync.resume();
+		await clock.tickAsync(2_100);
+
+		assert.deepStrictEqual({ whileDisabled, requests, archived: [...tasks].filter(([, task]) => task.archived).map(([id]) => id) }, {
+			whileDisabled: [],
+			requests: [list, `GET ${api}/tasks/batch?task_ids=t2`, `POST ${api}/tasks/t2/archive`, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+			archived: ['t1', 't2'],
+		});
 	});
 
 	test('archives the task of a session listed on a later lookup', async () => {
