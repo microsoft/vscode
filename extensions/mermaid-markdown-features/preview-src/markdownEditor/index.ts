@@ -39,6 +39,8 @@ async function main(): Promise<void> {
 		editor.dispose();
 		client.dispose();
 	}, { once: true });
+
+	await editor.ready;
 }
 
 void main().catch(error => {

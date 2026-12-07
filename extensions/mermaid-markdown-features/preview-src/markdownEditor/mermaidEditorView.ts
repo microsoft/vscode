@@ -167,10 +167,13 @@ export function mountMermaidEditor(options: MermaidEditorMountOptions): MermaidE
 		// Invalidate interactive controls synchronously so stale SVG offsets cannot write against newer source.
 		lastDiagram = undefined;
 		lastSource = undefined;
-		interactive.detach();
 		if (event?.force) {
-			// Frame was reused for a newly bound logical editor whose contentHeight is unset; re-report height.
+			// Frame was reused for a newly bound logical editor: clear selection and re-report height.
+			interactive.detach();
 			reportedHeight = undefined;
+		} else {
+			// Same-document update (e.g. local drag-to-connect/create): suspend bindings without discarding selection.
+			interactive.suspend();
 		}
 		void render();
 	});

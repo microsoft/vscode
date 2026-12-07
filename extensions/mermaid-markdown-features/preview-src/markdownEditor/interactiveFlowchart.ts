@@ -94,6 +94,7 @@ export class InteractiveFlowchartController {
 
 	private _overlaySvg: SVGGElement | undefined;
 	private _floatingLayer: HTMLDivElement | undefined;
+	private _liveRegion: HTMLDivElement | undefined;
 	private _inlineEditor: HTMLInputElement | undefined;
 	private _actionPill: HTMLDivElement | undefined;
 
@@ -123,7 +124,9 @@ export class InteractiveFlowchartController {
 		this._svg = svg;
 		this._container = container;
 		container.classList.add('mme-interactive-root');
-		container.tabIndex = -1;
+		container.tabIndex = 0;
+		container.setAttribute('role', 'application');
+		container.setAttribute('aria-label', 'Interactive Mermaid flowchart. Use arrow keys to navigate nodes and edges, Enter to edit label, Shift+N to add a connected node, Delete to remove.');
 		document.documentElement.classList.add('mme-interactive-doc');
 
 		// Bind SVG nodes and edges to the parsed flowchart AST.
@@ -150,6 +153,14 @@ export class InteractiveFlowchartController {
 		container.appendChild(floating);
 		this._floatingLayer = floating;
 
+		// Screen-reader live region announcing keyboard selection changes.
+		const liveRegion = document.createElement('div');
+		liveRegion.className = 'mme-sr-only';
+		liveRegion.setAttribute('aria-live', 'polite');
+		liveRegion.setAttribute('aria-atomic', 'true');
+		container.appendChild(liveRegion);
+		this._liveRegion = liveRegion;
+
 		// Keep selection valid across re-renders if the element still exists.
 		if (this._selection) {
 			if (this._selection.kind === 'node' && !this._nodes.has(this._selection.id)) {
@@ -161,6 +172,11 @@ export class InteractiveFlowchartController {
 
 		this._wireEvents(svg);
 		this._renderOverlay();
+	}
+
+	/** Suspends active DOM bindings while a same-document re-render is in flight, keeping pending selection. */
+	public suspend(): void {
+		this._clearAttached();
 	}
 
 	public detach(): void {
@@ -207,9 +223,13 @@ export class InteractiveFlowchartController {
 		this._overlaySvg = undefined;
 		this._floatingLayer?.remove();
 		this._floatingLayer = undefined;
+		this._liveRegion?.remove();
+		this._liveRegion = undefined;
 		this._actionPill = undefined;
 		this._container?.classList.remove('mme-interactive-root');
 		this._container?.removeAttribute('tabindex');
+		this._container?.removeAttribute('role');
+		this._container?.removeAttribute('aria-label');
 		document.documentElement.classList.remove('mme-interactive-doc');
 		this._container = undefined;
 		this._svg = undefined;
@@ -553,14 +573,16 @@ export class InteractiveFlowchartController {
 			}
 
 			if (drag.kind === 'connect') {
-				if (drag.targetNodeId && drag.targetNodeId !== drag.fromId) {
-					const edits = addEdge(this._doc, drag.fromId, drag.targetNodeId);
+				const dropNodeId = this._findNodeAtPoint(drag.currentX, drag.currentY);
+				if (dropNodeId && dropNodeId !== drag.fromId) {
+					const edits = addEdge(this._doc, drag.fromId, dropNodeId);
 					if (edits.length > 0) {
 						this._selection = { kind: 'edge', index: this._doc.edges.length };
 						this._host.applyEdits(edits);
 					}
-				} else if (!drag.targetNodeId) {
+				} else if (!dropNodeId) {
 					// Dragged to empty canvas: create a new node + edge and immediately select it.
+					// Dropping back onto the source node is a no-op.
 					const { nodeId, edits } = addNodeAndEdge(this._doc, drag.fromId, 'New Node');
 					this._selection = { kind: 'node', id: nodeId };
 					this._host.applyEdits(edits);
@@ -613,7 +635,28 @@ export class InteractiveFlowchartController {
 	};
 
 	private readonly _onKeyDown = (e: KeyboardEvent): void => {
-		if (this._isReadOnly() || this._inlineEditor || !this._selection || !this._doc) {
+		if (this._isReadOnly() || this._inlineEditor || !this._doc) {
+			return;
+		}
+		// Let focused controls inside the floating action pill (or any button/input) handle their own keyboard activation.
+		const target = e.target as Element | null;
+		if (target?.closest('.mme-edge-pill, button, input, textarea')) {
+			if (e.key === 'Escape' && this._selection) {
+				this._selection = undefined;
+				this._container?.focus({ preventScroll: true });
+				this._renderOverlay();
+			}
+			return;
+		}
+		// Keyboard navigation across nodes and edges when the diagram container is focused.
+		if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+			if (this._container && (document.activeElement === this._container || this._selection)) {
+				e.preventDefault();
+				this._stepSelection(e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1);
+			}
+			return;
+		}
+		if (!this._selection) {
 			return;
 		}
 		if (e.key === 'Escape') {
@@ -628,6 +671,13 @@ export class InteractiveFlowchartController {
 			} else {
 				this._openEdgeLabelEditor(this._selection.index);
 			}
+			return;
+		}
+		if ((e.key === 'N' || e.key === 'n') && e.shiftKey && this._selection.kind === 'node') {
+			e.preventDefault();
+			const { nodeId, edits } = addNodeAndEdge(this._doc, this._selection.id, 'New Node');
+			this._selection = { kind: 'node', id: nodeId };
+			this._host.applyEdits(edits);
 			return;
 		}
 		if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -649,6 +699,48 @@ export class InteractiveFlowchartController {
 		}
 	};
 
+	private _stepSelection(delta: 1 | -1): void {
+		const items: SelectionTarget[] = [
+			...[...this._nodes.keys()].map(id => ({ kind: 'node' as const, id })),
+			...[...this._edges.keys()].map(index => ({ kind: 'edge' as const, index })),
+		];
+		if (items.length === 0) {
+			return;
+		}
+		const currentIdx = this._selection
+			? items.findIndex(item => item.kind === this._selection!.kind
+				&& (item.kind === 'node' ? item.id === (this._selection as { id: string }).id : item.index === (this._selection as { index: number }).index))
+			: -1;
+		const nextIdx = currentIdx === -1
+			? (delta > 0 ? 0 : items.length - 1)
+			: (currentIdx + delta + items.length) % items.length;
+		this._selection = items[nextIdx];
+		this._renderOverlay();
+		this._announceSelection();
+	}
+
+	private _announceSelection(): void {
+		if (!this._liveRegion || !this._doc) {
+			return;
+		}
+		if (!this._selection) {
+			this._liveRegion.textContent = '';
+			return;
+		}
+		if (this._selection.kind === 'node') {
+			const node = this._doc.nodes.get(this._selection.id);
+			this._liveRegion.textContent = node
+				? `Node ${node.label}. Press Enter to edit label, Shift+N to add connected node, Delete to remove.`
+				: '';
+		} else {
+			const edge = this._doc.edges[this._selection.index];
+			if (edge) {
+				const labelPart = edge.label ? `, label ${edge.label}` : '';
+				this._liveRegion.textContent = `Edge from ${edge.fromId} to ${edge.toId}${labelPart}. Press Enter to edit label, Delete to remove.`;
+			}
+		}
+	}
+
 	private _openNodeLabelEditor(nodeId: string): void {
 		if (!this._doc || !this._svg || !this._floatingLayer) {
 			return;
@@ -666,6 +758,7 @@ export class InteractiveFlowchartController {
 			rect.left - containerRect.left + rect.width / 2,
 			rect.top - containerRect.top + rect.height / 2,
 			Math.max(110, rect.width + 16),
+			`Edit label for node ${astNode.label}`,
 			value => {
 				if (!this._doc || value === astNode.label || !value.trim()) {
 					return;
@@ -698,6 +791,7 @@ export class InteractiveFlowchartController {
 			screenPt.x - containerRect.left,
 			screenPt.y - containerRect.top,
 			120,
+			`Edit label for edge from ${astEdge.fromId} to ${astEdge.toId}`,
 			value => {
 				if (!this._doc || value.trim() === (astEdge.label ?? '')) {
 					return;
@@ -716,6 +810,7 @@ export class InteractiveFlowchartController {
 		centerX: number,
 		centerY: number,
 		width: number,
+		ariaLabel: string,
 		onCommit: (value: string) => void,
 		placeholder?: string,
 	): void {
@@ -728,6 +823,7 @@ export class InteractiveFlowchartController {
 		input.type = 'text';
 		input.className = 'mme-inline-input';
 		input.value = initialValue;
+		input.setAttribute('aria-label', ariaLabel);
 		if (placeholder) {
 			input.placeholder = placeholder;
 		}
@@ -753,6 +849,9 @@ export class InteractiveFlowchartController {
 
 		input.addEventListener('keydown', e => {
 			e.stopPropagation();
+			if (e.isComposing || e.keyCode === 229) {
+				return;
+			}
 			if (e.key === 'Enter') {
 				e.preventDefault();
 				finish(true);
@@ -948,12 +1047,16 @@ export class InteractiveFlowchartController {
 		pill.className = 'mme-edge-pill';
 		pill.addEventListener('pointerdown', e => e.stopPropagation());
 
-		const addBtn = (text: string, title: string, active: boolean, onClick: () => void, danger = false) => {
+		const addBtn = (text: string, title: string, active: boolean, onClick: () => void, options?: { danger?: boolean; toggle?: boolean }) => {
 			const btn = document.createElement('button');
 			btn.type = 'button';
-			btn.className = `mme-pill-btn${active ? ' mme-pill-btn-active' : ''}${danger ? ' mme-pill-btn-danger' : ''}`;
+			btn.className = `mme-pill-btn${active ? ' mme-pill-btn-active' : ''}${options?.danger ? ' mme-pill-btn-danger' : ''}`;
 			btn.textContent = text;
 			btn.title = title;
+			btn.setAttribute('aria-label', title);
+			if (options?.toggle) {
+				btn.setAttribute('aria-pressed', String(active));
+			}
 			btn.addEventListener('click', e => {
 				e.preventDefault();
 				e.stopPropagation();
@@ -974,7 +1077,7 @@ export class InteractiveFlowchartController {
 				if (edits.length > 0) {
 					this._host.applyEdits(edits);
 				}
-			});
+			}, { toggle: true });
 		}
 
 		addBtn('Aa', 'Edit edge label (Double-click)', Boolean(astEdge.label), () => {
@@ -989,7 +1092,7 @@ export class InteractiveFlowchartController {
 					this._selection = undefined;
 					this._host.applyEdits(edits);
 				}
-			}, true);
+			}, { danger: true });
 		}
 
 		this._floatingLayer.appendChild(pill);
@@ -1024,6 +1127,8 @@ export class InteractiveFlowchartController {
 		style.textContent = `
 			html.mme-interactive-doc, html.mme-interactive-doc body { user-select: none; }
 			.mme-interactive-root { position: relative; user-select: none; outline: none; }
+			.mme-interactive-root:focus-visible { outline: 1px solid var(--vscode-focusBorder, #007fd4); outline-offset: -1px; border-radius: 4px; }
+			.mme-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 			.mme-node { cursor: pointer; }
 			.mme-edge-hit { fill: none; stroke: transparent; stroke-width: 14px; cursor: pointer; pointer-events: stroke; }
 			.mme-edge-label { cursor: pointer; }

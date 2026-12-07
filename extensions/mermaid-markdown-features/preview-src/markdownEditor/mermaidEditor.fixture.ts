@@ -5,6 +5,7 @@
 
 import { defineFixture, defineFixtureGroup } from '@vscode/component-explorer';
 import { z } from 'zod';
+import { mermaidEditorBaseCss } from '../../src/markdownEditor/editorHtml';
 import { defaultExtensionConfig } from '../shared';
 import { mountMermaidEditor, type MermaidStringEdit } from './mermaidEditorView';
 
@@ -88,6 +89,13 @@ function createMermaidFixture(options: MermaidFixtureOptions) {
 				} else {
 					document.documentElement.style.setProperty(k, v);
 				}
+			}
+
+			if (!document.getElementById('mme-fixture-base-styles')) {
+				const baseStyle = document.createElement('style');
+				baseStyle.id = 'mme-fixture-base-styles';
+				baseStyle.textContent = mermaidEditorBaseCss;
+				document.head.appendChild(baseStyle);
 			}
 
 			container.style.boxSizing = 'border-box';

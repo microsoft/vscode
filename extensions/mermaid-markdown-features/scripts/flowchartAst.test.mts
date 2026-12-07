@@ -193,4 +193,61 @@ describe('flowchartAst', () => {
 		assert.equal(parseFlowchart('flowchart LR\n  A --> B & C\n'), undefined);
 		assert.equal(parseFlowchart('flowchart LR\n  A --> B\n  linkStyle 0 stroke:red\n'), undefined);
 	});
+
+	it('preserves class suffixes, self-loops, effective last labels, directives, subgraph IDs, and quote/slash labels', () => {
+		// Bare endpoint with :::className does not transfer class to new source.
+		const styled = 'flowchart LR\n  A:::hot --> B\n  C\n';
+		const styledDoc = parseFlowchart(styled)!;
+		assert.equal(
+			applyStringEdits(styled, retargetEdgeSource(styledDoc, 0, 'C')),
+			'flowchart LR\n  A:::hot\n  C --> B\n  C\n',
+		);
+
+		// Deleting the only self-loop preserves the node.
+		const selfLoop = 'flowchart LR\n  A[Loop] --> A\n';
+		const selfLoopDoc = parseFlowchart(selfLoop)!;
+		assert.equal(
+			applyStringEdits(selfLoop, removeEdge(selfLoopDoc, 0)),
+			'flowchart LR\n  A[Loop]\n',
+		);
+
+		// Deleting an edge carrying the effective last label preserves Current even when Old survives.
+		const multiLabel = 'flowchart LR\n  A[Old] --> B\n  A[Current] --> C\n';
+		const multiLabelDoc = parseFlowchart(multiLabel)!;
+		assert.equal(
+			applyStringEdits(multiLabel, removeEdge(multiLabelDoc, 1)),
+			'flowchart LR\n  A[Old] --> B\n  A[Current]\n  C\n',
+		);
+
+		// Deleting B from A[Old] --> B / A[Current] --> B preserves Current (not Old).
+		const multiNeighbor = 'flowchart LR\n  A[Old] --> B\n  A[Current] --> B\n';
+		const multiNeighborDoc = parseFlowchart(multiNeighbor)!;
+		assert.equal(
+			applyStringEdits(multiNeighbor, removeNode(multiNeighborDoc, 'B')),
+			'flowchart LR\n  A[Current]\n',
+		);
+
+		// Declines deleting a node referenced by style/class/click directives.
+		const withStyle = 'flowchart LR\n  A --> B\n  style B fill:#f9f\n';
+		assert.deepEqual(removeNode(parseFlowchart(withStyle)!, 'B'), []);
+
+		// Standalone declaration with trailing semicolon + whitespace is deleted cleanly.
+		const semi = 'flowchart LR\n  A[Label];  \n  B[Keep]\n';
+		assert.equal(
+			applyStringEdits(semi, removeNode(parseFlowchart(semi)!, 'A')),
+			'flowchart LR\n  B[Keep]\n',
+		);
+
+		// Subgraph IDs are reserved when allocating new nodes.
+		const withSub = 'flowchart LR\n  subgraph Node1[Group]\n    A[Start]\n  end\n';
+		assert.equal(addNodeAndEdge(parseFlowchart(withSub)!, 'A', 'Next').nodeId, 'Node2');
+
+		// Double quotes round-trip cleanly and leading `/` / `\` are quoted.
+		const quoteSrc = 'flowchart LR\n  A[Start] --> B\n';
+		const afterQuote = applyStringEdits(quoteSrc, editNodeLabel(parseFlowchart(quoteSrc)!, 'A', 'say "hi"'));
+		assert.equal(parseFlowchart(afterQuote)!.nodes.get('A')?.label, 'say "hi"');
+
+		const afterSlash = applyStringEdits(quoteSrc, editNodeLabel(parseFlowchart(quoteSrc)!, 'A', '/api/users'));
+		assert.equal(afterSlash, 'flowchart LR\n  A["/api/users"] --> B\n');
+	});
 });

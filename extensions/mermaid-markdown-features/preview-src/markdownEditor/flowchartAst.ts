@@ -74,6 +74,10 @@ export interface FlowchartDocument {
 	readonly direction: 'TB' | 'TD' | 'BT' | 'RL' | 'LR';
 	readonly nodes: ReadonlyMap<string, FlowchartNodeAst>;
 	readonly edges: readonly FlowchartEdgeAst[];
+	/** Subgraph and other non-node IDs reserved so newly allocated nodes never collide with them. */
+	readonly reservedIds: ReadonlySet<string>;
+	/** Node IDs referenced by `style`, `class`, or `click` directives (which would recreate or break if deleted). */
+	readonly directiveNodeIds: ReadonlySet<string>;
 	readonly defaultIndent: string;
 	/** Offset where a new top-level statement can be appended cleanly. */
 	readonly appendOffset: number;
@@ -181,6 +185,8 @@ export function parseFlowchart(source: string): FlowchartDocument | undefined {
 
 	const nodeDecls = new Map<string, FlowchartNodeDecl[]>();
 	const edges: FlowchartEdgeAst[] = [];
+	const reservedIds = new Set<string>();
+	const directiveNodeIds = new Set<string>();
 	const indentCounts = new Map<string, number>();
 
 	const recordNode = (decl: FlowchartNodeDecl) => {
@@ -203,6 +209,7 @@ export function parseFlowchart(source: string): FlowchartDocument | undefined {
 			return undefined;
 		}
 		if (SKIP_LINE_RE.test(line)) {
+			collectDirectiveIds(line, reservedIds, directiveNodeIds);
 			continue;
 		}
 
@@ -251,9 +258,39 @@ export function parseFlowchart(source: string): FlowchartDocument | undefined {
 		direction,
 		nodes,
 		edges,
+		reservedIds,
+		directiveNodeIds,
 		defaultIndent,
 		appendOffset,
 	};
+}
+
+function collectDirectiveIds(line: string, reservedIds: Set<string>, directiveNodeIds: Set<string>): void {
+	const trimmed = line.replace(/%%.*$/, '').trim();
+	const subMatch = /^subgraph\s+([A-Za-z0-9_.-]+)/.exec(trimmed);
+	if (subMatch) {
+		reservedIds.add(subMatch[1]);
+		return;
+	}
+	const styleMatch = /^style\s+([A-Za-z0-9_.-]+)/.exec(trimmed);
+	if (styleMatch) {
+		directiveNodeIds.add(styleMatch[1]);
+		return;
+	}
+	const clickMatch = /^click\s+([A-Za-z0-9_.-]+)/.exec(trimmed);
+	if (clickMatch) {
+		directiveNodeIds.add(clickMatch[1]);
+		return;
+	}
+	const classMatch = /^class\s+([^\s]+)\s+/.exec(trimmed);
+	if (classMatch) {
+		for (const id of classMatch[1].split(',')) {
+			const clean = id.trim();
+			if (clean) {
+				directiveNodeIds.add(clean);
+			}
+		}
+	}
 }
 
 function parseStatement(
@@ -373,8 +410,10 @@ function readNodeDecl(source: string, start: number, end: number): { decl: Flowc
 		if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
 			const qStart = rawLabel.indexOf('"') + 1;
 			const qEnd = rawLabel.lastIndexOf('"');
-			label = rawLabel.slice(qStart, qEnd);
+			label = decodeLabelEntities(rawLabel.slice(qStart, qEnd));
 			labelSpan = { offset: contentStart + qStart, length: qEnd - qStart };
+		} else {
+			label = decodeLabelEntities(rawLabel);
 		}
 		const afterClose = closeIdx + close.length;
 		// Consume optional `:::className` suffix.
@@ -443,7 +482,7 @@ function readEdgeOperator(source: string, start: number, end: number): ParsedEdg
 					labelStyle: 'inline',
 					labelSpan: { offset: start + open.length + leadWs, length: trimmed.length },
 					labelContainerSpan: { offset: start, length: fullLen },
-					label: unquote(trimmed),
+					label: decodeLabelEntities(unquote(trimmed)),
 					nextPos: start + fullLen,
 				};
 			}
@@ -470,7 +509,7 @@ function readEdgeOperator(source: string, start: number, end: number): ParsedEdg
 				labelStyle: 'pipe',
 				labelSpan: { offset: afterOpSpaces + 1, length: rawLabel.length },
 				labelContainerSpan: { offset: afterOpSpaces, length: pipeClose + 1 - afterOpSpaces },
-				label: unquote(rawLabel.trim()),
+				label: decodeLabelEntities(unquote(rawLabel.trim())),
 				nextPos: pipeClose + 1,
 			};
 		}
@@ -600,19 +639,20 @@ function retargetEdgeEndpoint(
 	doc: FlowchartDocument,
 	edge: FlowchartEdgeAst,
 	oldNodeId: string,
-	idSpan: SourceSpan,
+	_idSpan: SourceSpan,
 	fullDeclSpan: SourceSpan,
-	carriesShape: boolean,
+	_carriesShape: boolean,
 	newNodeId: string,
 ): readonly StringEdit[] {
-	const replaceSpan = carriesShape ? fullDeclSpan : idSpan;
+	// Always replace the full endpoint declaration (including any shape/label or `:::className` suffix)
+	// so the old node's styling/label is never transferred to the new node.
 	const edits: StringEdit[] = [{
-		offset: replaceSpan.offset,
-		length: replaceSpan.length,
+		offset: fullDeclSpan.offset,
+		length: fullDeclSpan.length,
 		newText: newNodeId,
 	}];
 
-	const preserved = getPreservedNodeDeclaration(doc, oldNodeId, fullDeclSpan, carriesShape);
+	const preserved = getPreservedNodeDeclaration(doc, oldNodeId, [fullDeclSpan]);
 	if (preserved !== undefined) {
 		const indent = getLineIndent(doc.source, edge.lineSpan.offset) || doc.defaultIndent;
 		edits.push({
@@ -650,9 +690,9 @@ export function changeEdgeOperator(doc: FlowchartDocument, edgeIndex: number, ne
 }
 
 /**
- * Removes an edge statement without losing its endpoint nodes: if either endpoint has no other
- * occurrence in the diagram (or this edge carried its only shape/label declaration), that node
- * is preserved as a standalone declaration line.
+ * Removes an edge statement without losing its endpoint nodes: if either endpoint has no remaining
+ * occurrence outside this line (or this line carries the node's effective last label/shape or a class
+ * suffix), that node is preserved as a standalone declaration line.
  * Only removes standalone (non-chained) edges so chained syntax is never corrupted.
  */
 export function removeEdge(doc: FlowchartDocument, edgeIndex: number): readonly StringEdit[] {
@@ -664,13 +704,18 @@ export function removeEdge(doc: FlowchartDocument, edgeIndex: number): readonly 
 	const indent = getLineIndent(doc.source, edge.lineSpan.offset) || doc.defaultIndent;
 	const preservedLines: string[] = [];
 
-	const fromPreserved = getPreservedNodeDeclaration(doc, edge.fromId, edge.fromFullDeclSpan, edge.fromCarriesShape);
-	if (fromPreserved !== undefined) {
-		preservedLines.push(`${indent}${fromPreserved}\n`);
-	}
-
-	if (edge.toId !== edge.fromId) {
-		const toPreserved = getPreservedNodeDeclaration(doc, edge.toId, edge.toFullDeclSpan, edge.toCarriesShape);
+	if (edge.fromId === edge.toId) {
+		// Self-loop (`A --> A`): both endpoint declarations disappear with this line.
+		const preserved = getPreservedNodeDeclaration(doc, edge.fromId, [edge.fromFullDeclSpan, edge.toFullDeclSpan]);
+		if (preserved !== undefined) {
+			preservedLines.push(`${indent}${preserved}\n`);
+		}
+	} else {
+		const fromPreserved = getPreservedNodeDeclaration(doc, edge.fromId, [edge.fromFullDeclSpan]);
+		if (fromPreserved !== undefined) {
+			preservedLines.push(`${indent}${fromPreserved}\n`);
+		}
+		const toPreserved = getPreservedNodeDeclaration(doc, edge.toId, [edge.toFullDeclSpan]);
 		if (toPreserved !== undefined) {
 			preservedLines.push(`${indent}${toPreserved}\n`);
 		}
@@ -683,18 +728,42 @@ export function removeEdge(doc: FlowchartDocument, edgeIndex: number): readonly 
 	}];
 }
 
+/**
+ * Determines whether removing `removedSpans` of `nodeId` would drop the node entirely, lose its
+ * effective last labeled declaration (Mermaid uses the last labeled declaration), or lose a
+ * `:::className` suffix. Returns the declaration text to preserve, or `undefined` if unnecessary.
+ */
 function getPreservedNodeDeclaration(
 	doc: FlowchartDocument,
 	nodeId: string,
-	fullDeclSpan: SourceSpan,
-	carriesShape: boolean,
+	removedSpans: readonly SourceSpan[],
 ): string | undefined {
 	const node = doc.nodes.get(nodeId);
-	const totalDecls = node?.declarations.length ?? 0;
-	const shapeDecls = node?.declarations.filter(d => d.shapeOpen !== undefined).length ?? 0;
-	if (totalDecls <= 1 || (carriesShape && shapeDecls <= 1)) {
-		return doc.source.slice(fullDeclSpan.offset, fullDeclSpan.offset + fullDeclSpan.length);
+	if (!node || removedSpans.length === 0) {
+		return undefined;
 	}
+	const removedOffsets = new Set(removedSpans.map(s => s.offset));
+	const removedDecls = node.declarations.filter(d => removedOffsets.has(d.fullDeclSpan.offset));
+	const survivingDecls = node.declarations.filter(d => !removedOffsets.has(d.fullDeclSpan.offset));
+
+	const effectiveLabeled = findLast(node.declarations, d => d.shapeOpen !== undefined);
+	if (effectiveLabeled && removedOffsets.has(effectiveLabeled.fullDeclSpan.offset)) {
+		return doc.source.slice(effectiveLabeled.fullDeclSpan.offset, effectiveLabeled.fullDeclSpan.offset + effectiveLabeled.fullDeclSpan.length);
+	}
+
+	const hasClassSuffix = (d: FlowchartNodeDecl) => d.fullDeclSpan.length > (d.shapeClose ? d.rawLabelSpan!.offset + d.rawLabelSpan!.length + d.shapeClose.length - d.fullDeclSpan.offset : d.idSpan.length);
+	const removedWithClass = findLast(removedDecls, hasClassSuffix);
+	if (removedWithClass && !survivingDecls.some(hasClassSuffix)) {
+		return doc.source.slice(removedWithClass.fullDeclSpan.offset, removedWithClass.fullDeclSpan.offset + removedWithClass.fullDeclSpan.length);
+	}
+
+	if (survivingDecls.length === 0) {
+		const lastRemoved = removedDecls[removedDecls.length - 1];
+		if (lastRemoved) {
+			return doc.source.slice(lastRemoved.fullDeclSpan.offset, lastRemoved.fullDeclSpan.offset + lastRemoved.fullDeclSpan.length);
+		}
+	}
+
 	return undefined;
 }
 
@@ -708,12 +777,13 @@ function getLineIndent(source: string, lineStart: number): string {
 
 /**
  * Removes a node and all standalone incident edges, preserving any neighboring endpoint nodes
- * that would otherwise lose their last occurrence or their only shape/label declaration.
- * If the node appears inside a chained edge (`A --> B --> C`), returns no edits so chained syntax is never corrupted.
+ * that would otherwise lose their last occurrence, effective last label/shape, or class suffix.
+ * Declines deletion if the node appears in a chained edge (`A --> B --> C`) or is referenced by
+ * `style`/`class`/`click` directives that would otherwise recreate it.
  */
 export function removeNode(doc: FlowchartDocument, nodeId: string): readonly StringEdit[] {
 	const node = doc.nodes.get(nodeId);
-	if (!node) {
+	if (!node || doc.directiveNodeIds.has(nodeId)) {
 		return [];
 	}
 
@@ -725,53 +795,51 @@ export function removeNode(doc: FlowchartDocument, nodeId: string): readonly Str
 	const removedOffsets = new Set<number>();
 	const lineEdits = new Map<number, StringEdit>();
 
+	// Collect all removed spans per neighbor node across all incident edges.
+	const removedNeighborSpans = new Map<string, SourceSpan[]>();
+	const recordRemovedNeighbor = (id: string, span: SourceSpan) => {
+		if (id === nodeId) { return; }
+		let list = removedNeighborSpans.get(id);
+		if (!list) {
+			list = [];
+			removedNeighborSpans.set(id, list);
+		}
+		list.push(span);
+	};
+
 	for (const edge of incidentEdges) {
 		removedOffsets.add(edge.lineSpan.offset);
+		recordRemovedNeighbor(edge.fromId, edge.fromFullDeclSpan);
+		recordRemovedNeighbor(edge.toId, edge.toFullDeclSpan);
 	}
 
-	// Count how many declarations (and shape declarations) each neighbor node loses across all removed edge lines.
-	const lostDecls = new Map<string, number>();
-	const lostShapes = new Map<string, number>();
-	const countNeighbor = (id: string, carriesShape: boolean) => {
-		if (id === nodeId) { return; }
-		lostDecls.set(id, (lostDecls.get(id) ?? 0) + 1);
-		if (carriesShape) {
-			lostShapes.set(id, (lostShapes.get(id) ?? 0) + 1);
+	// For each neighbor that needs preservation, decide which declaration span to preserve (preferring its
+	// effective last labeled declaration or class-suffixed declaration) so it stays at its original line.
+	const spanToPreserveForNeighbor = new Map<string, { readonly spanOffset: number; readonly text: string }>();
+	for (const [neighborId, spans] of removedNeighborSpans) {
+		const preservedText = getPreservedNodeDeclaration(doc, neighborId, spans);
+		if (preservedText === undefined) {
+			continue;
 		}
-	};
-	for (const edge of incidentEdges) {
-		countNeighbor(edge.fromId, edge.fromCarriesShape);
-		countNeighbor(edge.toId, edge.toCarriesShape);
+		const neighborNode = doc.nodes.get(neighborId)!;
+		const spanOffsetSet = new Set(spans.map(s => s.offset));
+		const effectiveLabeled = findLast(neighborNode.declarations, d => d.shapeOpen !== undefined);
+		const chosenOffset = effectiveLabeled && spanOffsetSet.has(effectiveLabeled.fullDeclSpan.offset)
+			? effectiveLabeled.fullDeclSpan.offset
+			: spans[spans.length - 1].offset;
+		spanToPreserveForNeighbor.set(neighborId, { spanOffset: chosenOffset, text: preservedText });
 	}
 
-	const preservedNeighbors = new Set<string>();
 	for (const edge of incidentEdges) {
 		const indent = getLineIndent(doc.source, edge.lineSpan.offset) || doc.defaultIndent;
 		const replacementLines: string[] = [];
-		const tryPreserveNeighbor = (id: string, declSpan: SourceSpan, carriesShape: boolean) => {
-			if (id === nodeId || preservedNeighbors.has(id)) {
-				return;
+		for (const [id, span] of [[edge.fromId, edge.fromFullDeclSpan], [edge.toId, edge.toFullDeclSpan]] as const) {
+			const plan = spanToPreserveForNeighbor.get(id);
+			if (plan && plan.spanOffset === span.offset) {
+				replacementLines.push(`${indent}${plan.text}\n`);
+				spanToPreserveForNeighbor.delete(id);
 			}
-			const neighbor = doc.nodes.get(id);
-			const totalDecls = neighbor?.declarations.length ?? 0;
-			const shapeDecls = neighbor?.declarations.filter(d => d.shapeOpen !== undefined).length ?? 0;
-			const remainingDecls = totalDecls - (lostDecls.get(id) ?? 0);
-			const remainingShapes = shapeDecls - (lostShapes.get(id) ?? 0);
-			const mustPreserve = remainingDecls <= 0 || (shapeDecls > 0 && remainingShapes <= 0);
-			if (!mustPreserve) {
-				return;
-			}
-			// If the neighbor has a shape declaration on one of the removed edges, wait for that occurrence so we keep its label.
-			if (shapeDecls > 0 && !carriesShape && (lostShapes.get(id) ?? 0) > 0) {
-				return;
-			}
-			preservedNeighbors.add(id);
-			const declText = doc.source.slice(declSpan.offset, declSpan.offset + declSpan.length);
-			replacementLines.push(`${indent}${declText}\n`);
-		};
-
-		tryPreserveNeighbor(edge.fromId, edge.fromFullDeclSpan, edge.fromCarriesShape);
-		tryPreserveNeighbor(edge.toId, edge.toFullDeclSpan, edge.toCarriesShape);
+		}
 
 		lineEdits.set(edge.lineSpan.offset, {
 			offset: edge.lineSpan.offset,
@@ -780,7 +848,7 @@ export function removeNode(doc: FlowchartDocument, nodeId: string): readonly Str
 		});
 	}
 
-	// Also remove any standalone node declaration lines (`  A[Label]\n`) for this node.
+	// Also remove any standalone node declaration lines (`  A[Label]\n` or `  A[Label];  \n`) for this node.
 	for (const decl of node.declarations) {
 		let lineStart = decl.fullDeclSpan.offset;
 		while (lineStart > 0 && doc.source[lineStart - 1] !== '\n') {
@@ -794,7 +862,7 @@ export function removeNode(doc: FlowchartDocument, nodeId: string): readonly Str
 			lineEnd++;
 		}
 		const before = doc.source.slice(lineStart, decl.fullDeclSpan.offset).trim();
-		const after = doc.source.slice(decl.fullDeclSpan.offset + decl.fullDeclSpan.length, lineEnd).replace(/%%.*$/, '').replace(/;$/, '').trim();
+		const after = doc.source.slice(decl.fullDeclSpan.offset + decl.fullDeclSpan.length, lineEnd).replace(/%%.*$/, '').trim().replace(/;$/, '').trim();
 		if (before === '' && after === '') {
 			const nextOffset = advancePastNewline(doc.source, lineEnd);
 			lineEdits.set(lineStart, { offset: lineStart, length: nextOffset - lineStart, newText: '' });
@@ -851,7 +919,7 @@ export function applyStringEdits(text: string, edits: readonly StringEdit[]): st
 
 function allocateNodeId(doc: FlowchartDocument): string {
 	let n = 1;
-	while (doc.nodes.has(`Node${n}`)) {
+	while (doc.nodes.has(`Node${n}`) || doc.reservedIds.has(`Node${n}`)) {
 		n++;
 	}
 	return `Node${n}`;
@@ -859,7 +927,7 @@ function allocateNodeId(doc: FlowchartDocument): string {
 
 function formatNodeLabel(label: string): string {
 	const sanitized = label.replace(/"/g, '&quot;');
-	if (/[\[\](){}|<>;"`#]/.test(label)) {
+	if (/^[\/\\]|[\[\](){}|<>;"`#]/.test(label)) {
 		return `"${sanitized}"`;
 	}
 	return sanitized;
@@ -871,6 +939,10 @@ function formatEdgeLabel(label: string): string {
 		return `"${sanitized}"`;
 	}
 	return sanitized;
+}
+
+function decodeLabelEntities(value: string): string {
+	return value.replace(/&quot;/g, '"');
 }
 
 function unquote(value: string): string {
