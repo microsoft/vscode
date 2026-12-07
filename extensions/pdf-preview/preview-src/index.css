@@ -130,7 +130,7 @@ body:not(.vscode-reduce-motion) #toolbar {
 	padding: 0;
 	color: var(--vscode-icon-foreground);
 	background: none;
-	border: var(--vscode-strokeThickness) solid transparent;
+	border: var(--vscode-strokeThickness) dashed transparent;
 	border-radius: var(--vscode-cornerRadius-small);
 	cursor: pointer;
 }

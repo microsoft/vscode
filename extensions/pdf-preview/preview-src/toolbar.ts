@@ -60,7 +60,10 @@ export class Toolbar {
 			}
 		});
 		for (const [id, steps] of [['zoomOut', -1], ['zoomIn', 1]] as const) {
-			document.getElementById(id)!.addEventListener('click', () => _viewer.updateScale({ steps }));
+			const button = document.getElementById(id)!;
+			// A click leaves the focus where it is, e.g. in the document to scroll it with the keyboard
+			button.addEventListener('mousedown', event => event.preventDefault());
+			button.addEventListener('click', () => _viewer.updateScale({ steps }));
 		}
 		this._zoomSelect.addEventListener('change', () => _viewer.currentScaleValue = this._zoomSelect.value);
 
@@ -106,9 +109,12 @@ export class Toolbar {
 	}
 
 	private _goToPage(): void {
-		const value = this._pageInput.value.trim();
-		// Like the viewer, prefer a page label over a page number
-		const index = this._pageLabels?.findIndex(label => value && label.trim() === value) ?? -1;
+		const typed = this._pageInput.value;
+		const value = typed.trim();
+		const labels = this._pageLabels ?? [];
+		// Like the viewer, prefer a page label over a page number, and the typed label over a trimmed one
+		const exact = typed ? labels.indexOf(typed) : -1;
+		const index = exact >= 0 ? exact : labels.findIndex(label => value && label.trim() === value);
 		const page = index >= 0 ? index + 1 : Number(value);
 		if (Number.isInteger(page) && page >= 1 && page <= this._pages) {
 			this._viewer.currentPageNumber = page;

@@ -198,11 +198,14 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 });
 
 // Zoom with Ctrl or Cmd and the mouse wheel, which is also what pinching on a trackpad sends
-container.addEventListener('wheel', event => {
+window.addEventListener('wheel', event => {
 	if (event.ctrlKey || event.metaKey) {
 		event.preventDefault();
 		viewer.updateScale({ scaleFactor: Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100), origin: [event.clientX, event.clientY], drawingDelay: 400 });
 		toolbar.updateZoom();
+	} else if (!container.contains(event.target as Node)) {
+		// The toolbar is outside of the document, so scroll the document under it
+		container.scrollBy(event.deltaX, event.deltaY);
 	}
 }, { passive: false });
 
