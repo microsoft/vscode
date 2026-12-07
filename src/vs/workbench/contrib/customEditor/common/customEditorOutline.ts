@@ -28,7 +28,7 @@ export class CustomEditorOutline extends Disposable {
 	allSymbols: readonly ICustomEditorOutlineSymbol[] = [];
 	activeSymbol: ICustomEditorOutlineSymbol | undefined;
 
-	constructor(private readonly _reveal: (version: number, id: number) => Promise<void>) {
+	constructor(private readonly _reveal: (version: number, id: number, preserveFocus: boolean) => Promise<void>) {
 		super();
 	}
 
@@ -44,10 +44,10 @@ export class CustomEditorOutline extends Disposable {
 		this._onDidChange.fire(symbols ? {} : { affectOnlyActiveElement: true });
 	}
 
-	async revealSymbol(symbol: ICustomEditorOutlineSymbol): Promise<void> {
+	async revealSymbol(symbol: ICustomEditorOutlineSymbol, preserveFocus: boolean): Promise<void> {
 		// Not the symbols of an earlier version, e.g. in a picker that was open when they changed
 		if (this.allSymbols.includes(symbol)) {
-			await this._reveal(this._version, symbol.id);
+			await this._reveal(this._version, symbol.id, preserveFocus);
 		}
 	}
 }

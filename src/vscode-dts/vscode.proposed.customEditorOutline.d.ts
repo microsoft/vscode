@@ -32,7 +32,7 @@ declare module 'vscode' {
 		readonly activeSymbol: CustomEditorOutlineSymbol | undefined;
 		/** Fires when the symbols or the active symbol change. */
 		readonly onDidChange: Event<void>;
-		/** Reveal a symbol in this panel. */
-		revealSymbol(symbol: CustomEditorOutlineSymbol): Thenable<void> | void;
+		/** Reveal a symbol in this panel, and unless `preserveFocus`, like when the Outline view only previews it, move the focus to it. */
+		revealSymbol(symbol: CustomEditorOutlineSymbol, options: { readonly preserveFocus: boolean }): Thenable<void> | void;
 	}
 }

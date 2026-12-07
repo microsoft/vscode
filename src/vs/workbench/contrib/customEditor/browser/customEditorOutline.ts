@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import '../../codeEditor/browser/outline/documentSymbolsTree.css';
 import { $, append } from '../../../../base/browser/dom.js';
 import { IconLabel } from '../../../../base/browser/ui/iconLabel/iconLabel.js';
 import { ITreeNode, ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
@@ -19,7 +18,8 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IEditorPane } from '../../../common/editor.js';
-import { IOutline, IOutlineCreator, IOutlineListConfig, IOutlineService, OutlineChangeEvent, OutlineConfigCollapseItemsValues, OutlineConfigKeys } from '../../../services/outline/browser/outline.js';
+import { IOutline, IOutlineCreator, IOutlineListConfig, IOutlineService, OutlineChangeEvent, OutlineConfigCollapseItemsValues, OutlineConfigKeys, OutlineTarget } from '../../../services/outline/browser/outline.js';
+import { DocumentSymbolFilter } from '../../codeEditor/browser/outline/documentSymbolsTree.js';
 import { CustomEditorOutline, ICustomEditorOutlineSymbol } from '../common/customEditorOutline.js';
 import { CustomEditorInput } from './customEditorInput.js';
 
@@ -29,13 +29,15 @@ class CustomEditorOutlineRenderer implements ITreeRenderer<ICustomEditorOutlineS
 
 	readonly templateId = 'customEditorOutline';
 
+	constructor(private readonly _showIcons: () => boolean) { }
+
 	renderTemplate(container: HTMLElement): ICustomEditorOutlineTemplate {
 		container.classList.add('outline-element');
 		return { iconClass: append(container, $('.outline-element-icon')), label: new IconLabel(container, { supportHighlights: true }) };
 	}
 
 	renderElement({ element, filterData }: ITreeNode<ICustomEditorOutlineSymbol, FuzzyScore>, _index: number, { iconClass, label }: ICustomEditorOutlineTemplate): void {
-		iconClass.className = ['outline-element-icon', 'codicon-colored', ...ThemeIcon.asClassNameArray(SymbolKinds.toIcon(element.kind))].join(' ');
+		iconClass.className = this._showIcons() ? ['outline-element-icon', 'codicon-colored', ...ThemeIcon.asClassNameArray(SymbolKinds.toIcon(element.kind))].join(' ') : '';
 		label.setLabel(element.name, element.detail, { matches: createMatches(filterData) });
 	}
 
@@ -64,10 +66,14 @@ export class CustomEditorOutlineModel implements IOutline<ICustomEditorOutlineSy
 	constructor(
 		private readonly _outline: CustomEditorOutline,
 		readonly uri: URI,
-		collapseByDefault: boolean,
+		target: OutlineTarget,
 		private readonly _focusEditor: () => void,
+		configurationService: IConfigurationService,
 	) {
-		this.onDidChange = _outline.onDidChange;
+		// Like for document symbols, the settings of the Outline view and the breadcrumbs hide the kinds of symbols, which Go to Symbol shows
+		const isShown = (view: string, symbol: ICustomEditorOutlineSymbol) => configurationService.getValue(`${view}.${DocumentSymbolFilter.kindToConfigName[symbol.kind]}`, { resource: uri }) !== false;
+		const settingsChanged = Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration('outline') || e.affectsConfiguration('breadcrumbs'));
+		this.onDidChange = Event.any<OutlineChangeEvent>(_outline.onDidChange, Event.map(settingsChanged, () => ({})));
 		this.config = {
 			treeDataSource: { getChildren: element => element === this ? _outline.symbols : (element as ICustomEditorOutlineSymbol).children ?? [] },
 			quickPickDataSource: {
@@ -79,16 +85,24 @@ export class CustomEditorOutlineModel implements IOutline<ICustomEditorOutlineSy
 					ariaLabel: getAriaLabel(symbol),
 				})),
 			},
-			breadcrumbsDataSource: { getBreadcrumbElements: () => (_outline.activeSymbol ? getPath(_outline.symbols, _outline.activeSymbol) : []).map(symbol => ({ element: symbol, label: symbol.name })) },
+			breadcrumbsDataSource: {
+				getBreadcrumbElements: () => {
+					const path = _outline.activeSymbol ? getPath(_outline.symbols, _outline.activeSymbol) : [];
+					const hidden = path.findIndex(symbol => !isShown('breadcrumbs', symbol));
+					return (hidden < 0 ? path : path.slice(0, hidden)).map(symbol => ({ element: symbol, label: symbol.name }));
+				},
+			},
 			delegate: { getHeight: () => 22, getTemplateId: () => 'customEditorOutline' },
-			renderers: [new CustomEditorOutlineRenderer()],
+			renderers: [new CustomEditorOutlineRenderer(() => configurationService.getValue(OutlineConfigKeys.icons, { resource: uri }) !== false)],
 			comparator: {
 				compareByPosition: (a, b) => a.id - b.id,
 				compareByType: (a, b) => a.kind - b.kind || a.id - b.id,
 				compareByName: (a, b) => a.name.localeCompare(b.name) || a.id - b.id,
 			},
 			options: {
-				collapseByDefault,
+				// The picker of the breadcrumbs always collapses
+				collapseByDefault: target === OutlineTarget.OutlinePane && configurationService.getValue(OutlineConfigKeys.collapseItems, { resource: uri }) === OutlineConfigCollapseItemsValues.Collapsed,
+				filter: target === OutlineTarget.QuickPick ? undefined : { filter: symbol => isShown(target === OutlineTarget.OutlinePane ? 'outline' : 'breadcrumbs', symbol) },
 				accessibilityProvider: { getAriaLabel, getWidgetAriaLabel: () => localize('customEditorOutline', "Outline") },
 				identityProvider: { getId: symbol => symbol.id },
 				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: symbol => symbol.name },
@@ -108,7 +122,7 @@ export class CustomEditorOutlineModel implements IOutline<ICustomEditorOutlineSy
 		if (!options.preserveFocus) {
 			this._focusEditor();
 		}
-		await this._outline.revealSymbol(symbol);
+		await this._outline.revealSymbol(symbol, !!options.preserveFocus);
 	}
 
 	preview(): IDisposable {
@@ -136,10 +150,8 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 		return candidate.input instanceof CustomEditorInput && !!candidate.input.outline;
 	}
 
-	async createOutline(pane: IEditorPane): Promise<IOutline<ICustomEditorOutlineSymbol> | undefined> {
+	async createOutline(pane: IEditorPane, target: OutlineTarget): Promise<IOutline<ICustomEditorOutlineSymbol> | undefined> {
 		const input = pane.input;
-		// Only the Outline view takes the setting, the picker of the breadcrumbs always collapses
-		const collapseByDefault = this._configurationService.getValue(OutlineConfigKeys.collapseItems, { resource: input?.resource }) === OutlineConfigCollapseItemsValues.Collapsed;
-		return input instanceof CustomEditorInput && input.outline ? new CustomEditorOutlineModel(input.outline, input.resource, collapseByDefault, () => pane.group.focus()) : undefined;
+		return input instanceof CustomEditorInput && input.outline ? new CustomEditorOutlineModel(input.outline, input.resource, target, () => pane.group.focus(), this._configurationService) : undefined;
 	}
 }

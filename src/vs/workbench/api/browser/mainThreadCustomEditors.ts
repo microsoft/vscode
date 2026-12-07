@@ -415,8 +415,8 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 	}
 
 	private async resolveCustomEditorOutline(input: CustomEditorInput, handle: extHostProtocol.WebviewHandle, viewType: string, resource: URI, token: CancellationToken, providerDisposables: DisposableStore): Promise<void> {
-		// Created first, to take the symbols that the extension sends while it resolves the outline
-		const outline = new CustomEditorOutline((version, id) => this._proxyCustomEditors.$revealCustomEditorOutlineSymbol(handle, version, id));
+		// Shown first, to take the symbols that the extension sends while it resolves the outline, and for Go to Symbol opened meanwhile
+		const outline = new CustomEditorOutline((version, id, preserveFocus) => this._proxyCustomEditors.$revealCustomEditorOutlineSymbol(handle, version, id, preserveFocus));
 		this._outlines.set(handle, outline);
 		const cleanup = new DisposableStore();
 		const lifetime = new CancellationTokenSource(token);
@@ -431,10 +431,9 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 		}));
 		cleanup.add(input.onWillDispose(() => cleanup.dispose()));
 		providerDisposables.add(cleanup);
-		if (await this._proxyCustomEditors.$resolveCustomEditorOutline(handle, viewType, resource, lifetime.token).catch(onUnexpectedError) && !cleanup.isDisposed && !input.isDisposed()) {
-			input.outline = outline;
-			this._outlineService.notifyOutlineChanged();
-		} else {
+		input.outline = outline;
+		this._outlineService.notifyOutlineChanged();
+		if (!await this._proxyCustomEditors.$resolveCustomEditorOutline(handle, viewType, resource, lifetime.token).catch(onUnexpectedError)) {
 			cleanup.dispose();
 		}
 	}

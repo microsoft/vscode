@@ -1240,7 +1240,7 @@ export interface ExtHostCustomEditorsShape {
 	$restoreCustomTextEditorViewState(handle: WebviewHandle, stateId: number, token: CancellationToken): Promise<void>;
 	$releaseCustomTextEditorViewState(handle: WebviewHandle, stateId: number): void;
 	$resolveCustomEditorOutline(handle: WebviewHandle, viewType: string, resource: UriComponents, token: CancellationToken): Promise<boolean>;
-	$revealCustomEditorOutlineSymbol(handle: WebviewHandle, version: number, symbol: number): Promise<void>;
+	$revealCustomEditorOutlineSymbol(handle: WebviewHandle, version: number, symbol: number, preserveFocus: boolean): Promise<void>;
 	$resolveCustomEditor(
 		resource: UriComponents,
 		newWebviewHandle: WebviewHandle,

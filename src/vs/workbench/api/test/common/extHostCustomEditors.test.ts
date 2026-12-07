@@ -208,7 +208,7 @@ suite('ExtHostCustomEditors outline', () => {
 
 	test('sends the symbols with ids in document order, and reveals only ids of the latest version', async () => {
 		const changes: { version: number; symbols: ICustomEditorOutlineSymbol[] | undefined; activeSymbol: number }[] = [];
-		const revealed: string[] = [];
+		const revealed: { name: string; preserveFocus: boolean }[] = [];
 		const panelDisposed = store.add(new Emitter<void>());
 		const outlineChanged = store.add(new Emitter<void>());
 		const introduction: vscode.CustomEditorOutlineSymbol = { name: 'Introduction', detail: 'Page 1', kind: SymbolKind.String };
@@ -217,7 +217,7 @@ suite('ExtHostCustomEditors outline', () => {
 			symbols: [introduction, methods],
 			activeSymbol: methods.children![0],
 			onDidChange: outlineChanged.event,
-			revealSymbol: (symbol: vscode.CustomEditorOutlineSymbol) => { revealed.push(symbol.name); },
+			revealSymbol: ({ name }: vscode.CustomEditorOutlineSymbol, { preserveFocus }: { preserveFocus: boolean }) => { revealed.push({ name, preserveFocus }); },
 		};
 		const panel = new class extends mock<NonNullable<ReturnType<ExtHostWebviewPanels['getWebviewPanel']>>>() { override onDidDispose = panelDisposed.event; };
 		const editors = new ExtHostCustomEditors(SingleProxyRPCProtocol(new class extends mock<MainThreadCustomEditorsShape>() {
@@ -242,8 +242,8 @@ suite('ExtHostCustomEditors outline', () => {
 		outlineChanged.fire();
 		outline.symbols = [methods];
 		outlineChanged.fire();
-		await editors.$revealCustomEditorOutlineSymbol('panel', 1, 0);
-		await editors.$revealCustomEditorOutlineSymbol('panel', 2, 1);
+		await editors.$revealCustomEditorOutlineSymbol('panel', 1, 0, false);
+		await editors.$revealCustomEditorOutlineSymbol('panel', 2, 1, true);
 		// Unregistering the provider stops the outline, like disposing the panel
 		registration.dispose();
 		outline.activeSymbol = methods;
@@ -262,7 +262,7 @@ suite('ExtHostCustomEditors outline', () => {
 				{ version: 1, activeSymbol: 0, symbols: undefined },
 				{ version: 2, activeSymbol: -1, symbols: [{ id: 0, name: 'Methods', detail: undefined, kind: LanguageSymbolKind.String, children: [{ ...background, id: 1 }] }] },
 			],
-			revealed: ['Background'],
+			revealed: [{ name: 'Background', preserveFocus: true }],
 		});
 	});
 });

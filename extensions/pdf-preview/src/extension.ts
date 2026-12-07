@@ -29,7 +29,7 @@ type ExtensionMessage =
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
-	| { readonly type: 'goToSection'; readonly index: number; readonly load: number }
+	| { readonly type: 'goToSection'; readonly index: number; readonly load: number; readonly preserveFocus: boolean }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
 
@@ -240,8 +240,8 @@ class PdfPreview implements vscode.CustomEditorOutline {
 		}
 	}
 
-	public revealSymbol(symbol: vscode.CustomEditorOutlineSymbol): void {
-		this.post({ type: 'goToSection', index: this._sections.indexOf(symbol), load: this._sectionsLoad });
+	public revealSymbol(symbol: vscode.CustomEditorOutlineSymbol, { preserveFocus }: { readonly preserveFocus: boolean }): void {
+		this.post({ type: 'goToSection', index: this._sections.indexOf(symbol), load: this._sectionsLoad, preserveFocus });
 	}
 
 	private async _onMessage(message: WebviewMessage): Promise<void> {

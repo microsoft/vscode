@@ -253,7 +253,6 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 			if (outline.isEmpty) {
 				disposables.add(Event.once(Event.filter(outline.onDidChange, () => !outline.isEmpty))(() => {
 					picks.clear();
-					picker.ariaLabel = undefined;
 					this.installNavigablePicks(picker, picks, this.outlineToNavigableEntries(outline));
 				}));
 			}
@@ -330,6 +329,7 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				picker.ariaLabel = label;
 			} else {
 				picker.items = filteredItems;
+				picker.ariaLabel = undefined;
 			}
 		};
 		updatePickerItems();

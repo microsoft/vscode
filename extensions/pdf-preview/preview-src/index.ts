@@ -14,7 +14,7 @@ type ExtensionMessage =
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
-	| { readonly type: 'goToSection'; readonly index: number; readonly load: number }
+	| { readonly type: 'goToSection'; readonly index: number; readonly load: number; readonly preserveFocus: boolean }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
 
@@ -53,6 +53,7 @@ let loadingTask: PDFDocumentLoadingTask | undefined;
 let loads = Promise.resolve();
 let latestLoad = 0;
 let sections: Awaited<ReturnType<typeof getSections>> = [];
+let sectionFocus: AbortController | undefined;
 let setPassword: ((password: string) => void) | undefined;
 
 async function load(data: Uint8Array, id: number): Promise<void> {
@@ -94,6 +95,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 			void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && id === latestLoad && restore());
 		}, { once: true });
 		sections = [];
+		sectionFocus?.abort();
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
@@ -141,9 +143,10 @@ async function resolveDestination(pdfDocument: PDFDocumentProxy, destination: De
 /** Returns how far below the top of its page `PDFViewer.scrollPageIntoView` goes to `destination`, in pixels. */
 function getTopInPage(viewport: PageViewport, [, mode, ...args]: unknown[]): number {
 	const name = (mode as { name?: string } | null)?.name;
-	// Like pdf.js, the top of the page without a top, or for FitH and FitBH, with a negative one
-	const [left, top] = name === 'XYZ' ? args : name === 'FitH' || name === 'FitBH' ? [0, typeof args[0] === 'number' && args[0] >= 0 ? args[0] : undefined] : [];
-	return typeof top === 'number' ? Math.max(0, viewport.convertToViewportPoint(typeof left === 'number' ? left : 0, top)[1]) : 0;
+	// Like pdf.js, the top of the page without a top, or for FitH and FitBH, with a negative one, and for FitR, the top of the rectangle
+	const points: unknown[][] = name === 'XYZ' ? [args] : name === 'FitH' || name === 'FitBH' ? [[0, typeof args[0] === 'number' && args[0] >= 0 ? args[0] : undefined]] : name === 'FitR' ? [args, args.slice(2)] : [];
+	const tops = points.flatMap(([left, top]) => typeof top === 'number' ? [viewport.convertToViewportPoint(typeof left === 'number' ? left : 0, top)[1]] : []);
+	return tops.length ? Math.max(0, Math.min(...tops)) : 0;
 }
 
 /**
@@ -217,11 +220,24 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			viewer.currentPageLabel = data.page;
 			break;
 		case 'goToSection': {
+			sectionFocus?.abort();
 			// An index of the outline of another load would lead to another section
 			const target = data.load === latestLoad ? sections[data.index]?.target : undefined;
 			if (target) {
 				// Not `PDFLinkService.goToDestination`, which focuses the page once it is drawn, and that can scroll away from the section
 				viewer.scrollPageIntoView({ pageNumber: target.page, destArray: target.destination });
+				if (!data.preserveFocus) {
+					// For screen readers, move the focus to the text of the page like links do, but without scrolling, once it is shown
+					const focus = sectionFocus = new AbortController();
+					const focusText = (text: HTMLElement | undefined) => {
+						if (text?.isConnected) {
+							text.focus({ preventScroll: true });
+							focus.abort();
+						}
+					};
+					eventBus.on('textlayerrendered', ({ pageNumber, source }: { pageNumber: number; source: { textLayer?: { div: HTMLElement } } }) => pageNumber === target.page && focusText(source.textLayer?.div), { signal: focus.signal });
+					focusText(viewer.getPageView(target.page - 1)?.textLayer?.div);
+				}
 			}
 			break;
 		}
@@ -251,7 +267,7 @@ window.addEventListener('resize', () => {
 	viewer.update();
 });
 
-// Keyboard navigation scrolls the focused element, so move focus from the webview to the document
-window.addEventListener('focus', () => container.focus());
+// Keyboard navigation scrolls the focused element, so move focus from the webview into the document, unless it is in there, e.g. on the text of a section
+window.addEventListener('focus', () => container.contains(document.activeElement) || container.focus());
 
 vscode.postMessage({ type: 'ready' });

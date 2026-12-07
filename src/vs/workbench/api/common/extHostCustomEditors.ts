@@ -177,7 +177,7 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 	private readonly _documents = new CustomDocumentStore();
 	private readonly _navigation = new Map<extHostProtocol.WebviewHandle, CustomTextEditorNavigationEntry>();
 	/** The outlines by their panels: how to reveal a symbol by its version and id, and their subscriptions. */
-	private readonly _outlines = new Map<extHostProtocol.WebviewHandle, { readonly viewType: string; readonly reveal: (version: number, id: number) => Thenable<void> | void; readonly disposables: DisposableStore }>();
+	private readonly _outlines = new Map<extHostProtocol.WebviewHandle, { readonly viewType: string; readonly reveal: (version: number, id: number, preserveFocus: boolean) => Thenable<void> | void; readonly disposables: DisposableStore }>();
 
 	constructor(
 		mainContext: extHostProtocol.IMainContext,
@@ -457,13 +457,13 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		disposables.add(panel.onDidDispose(() => disposables.dispose()));
 		disposables.add(toDisposable(() => this._outlines.delete(handle)));
 		// The ids of another version may be of other symbols
-		this._outlines.set(handle, { viewType, disposables, reveal: (symbolsVersion, id) => symbolsVersion === version && symbols[id] ? outline.revealSymbol(symbols[id]) : undefined });
+		this._outlines.set(handle, { viewType, disposables, reveal: (symbolsVersion, id, preserveFocus) => symbolsVersion === version && symbols[id] ? outline.revealSymbol(symbols[id], { preserveFocus }) : undefined });
 		update();
 		return true;
 	}
 
-	async $revealCustomEditorOutlineSymbol(handle: extHostProtocol.WebviewHandle, version: number, id: number): Promise<void> {
-		await this._outlines.get(handle)?.reveal(version, id);
+	async $revealCustomEditorOutlineSymbol(handle: extHostProtocol.WebviewHandle, version: number, id: number, preserveFocus: boolean): Promise<void> {
+		await this._outlines.get(handle)?.reveal(version, id, preserveFocus);
 	}
 
 	async $resolveCustomEditorInlineDiff(
