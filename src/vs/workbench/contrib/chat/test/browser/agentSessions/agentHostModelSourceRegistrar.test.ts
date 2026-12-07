@@ -17,7 +17,7 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import type { AuthenticateParams, AuthenticateResult } from '../../../../../../platform/agentHost/common/agent.js';
-import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection, type IAgentHostAuthenticateOptions, type IAgentHostModelSourceRegistration } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection, type IAgentHostModelSourceRegistration } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService, type IAgentHostConnectionInfo } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, getByokEndpointsCredentialResource, getByokModelSourceId, MAX_BYOK_ENDPOINTS_MODELS, readByokEndpointsDefinition } from '../../../../../../platform/agentHost/common/byokModelSource.js';
@@ -117,7 +117,7 @@ class FakeConnection extends mock<IAgentConnection>() {
 		super();
 	}
 
-	override canAuthenticateModelSources(): boolean {
+	override canSendModelSourceCredentials(): boolean {
 		return this.sealsModelSourceKeys;
 	}
 
@@ -163,9 +163,9 @@ class FakeConnection extends mock<IAgentConnection>() {
 		});
 	}
 
-	override async authenticate(params: AuthenticateParams, options?: IAgentHostAuthenticateOptions): Promise<AuthenticateResult> {
+	override async authenticate(params: AuthenticateParams, modelSource?: IAgentHostModelSourceRegistration): Promise<AuthenticateResult> {
 		this.keys.push({ token: params.token, ...(params.expiresIn !== undefined ? { expiresIn: params.expiresIn } : {}), accountId: params.accountId });
-		this.keyRegistrations.push(options?.modelSource);
+		this.keyRegistrations.push(modelSource);
 		return { authenticated: true };
 	}
 

@@ -958,12 +958,6 @@ export interface IAgentHostModelSourceRegistration {
 	readonly registration: ModelSourceRegistration;
 }
 
-/** What a client knows about a credential's consumer beyond the `authenticate` parameters. */
-export interface IAgentHostAuthenticateOptions {
-	/** For a model source target: the registration the credential is for. Required to deliver it through a relay. */
-	readonly modelSource?: IAgentHostModelSourceRegistration;
-}
-
 /**
  * Recent session activity of one agent provider, counted from the host's
  * session registry. Contains only counts.
@@ -1589,12 +1583,19 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	registerMcpAuthenticationHandler?(handler: (request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>): IDisposable;
 	/** Registers a source of the folders this client recently used on this connection's host, in client space. */
 	registerRecentFoldersProvider?(provider: () => readonly URI[]): IDisposable;
-	authenticate(params: AuthenticateParams, options?: IAgentHostAuthenticateOptions): Promise<AuthenticateResult>;
 	/**
-	 * Whether {@link authenticate} can deliver a model source's credential: over a direct connection, or through a relay
-	 * only sealed to a host key this client verified independently. Absent means only a direct connection can.
+	 * Sends `params` to the host. For a model source target, also pass `modelSource`: this client's own registration of
+	 * that source. It isn't sent; through a relay, the credential is sealed to it, so a relay that changes the
+	 * registration on its way to the host can't redirect the credential.
 	 */
-	canAuthenticateModelSources?(): boolean;
+	authenticate(params: AuthenticateParams, modelSource?: IAgentHostModelSourceRegistration): Promise<AuthenticateResult>;
+	/**
+	 * Whether {@link authenticate} can send model source credentials, such as BYOK API keys, over this connection. Check
+	 * it before registering model sources with the host, and again when {@link rootState} changes: it's always true over
+	 * a direct connection, but over a relay only once the host advertises a key to seal them to that this client has
+	 * verified with Mission Control. Absent means only over a direct connection.
+	 */
+	canSendModelSourceCredentials?(): boolean;
 	listSessions(): Promise<IAgentSessionMetadata[]>;
 	createSession(config?: IAgentCreateSessionConfig): Promise<URI>;
 	/** Requires the Automation history capability; returns exact backend session URIs deleted by this request. */

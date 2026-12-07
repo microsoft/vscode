@@ -507,7 +507,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 				this._watchRelayCapability(connection);
 			}
 			// A relay sees what passes through it unless the key is sealed, and an unknown connection may be one.
-			if (kind === AgentHostClientConnectionKind.Unknown || (relayed && connection.canAuthenticateModelSources?.() !== true)) {
+			if (kind === AgentHostClientConnectionKind.Unknown || (relayed && connection.canSendModelSourceCredentials?.() !== true)) {
 				this._connections.deleteAndDispose(connection);
 				continue;
 			}
@@ -537,9 +537,9 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		if (this._relayCapabilities.has(connection)) {
 			return;
 		}
-		let capable = connection.canAuthenticateModelSources?.() === true;
+		let capable = connection.canSendModelSourceCredentials?.() === true;
 		this._relayCapabilities.set(connection, connection.rootState.onDidChange(() => {
-			if ((connection.canAuthenticateModelSources?.() === true) !== capable) {
+			if ((connection.canSendModelSourceCredentials?.() === true) !== capable) {
 				capable = !capable;
 				this._updateConnections();
 			}
@@ -773,8 +773,8 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 				...(source.accountId !== undefined ? { accountId: source.accountId } : {}),
 				target: { kind: AuthenticateTargetKind.ModelSource, modelSourceId: existing.id },
 			}, {
-				// This window's own registration, which a relay can't change, rather than the host's reported copy.
-				modelSource: { provider: entry.request.provider, registration: entry.request.registration },
+				// This window's own registration, rather than the host's reported copy, which a relay could have changed.
+				provider: entry.request.provider, registration: entry.request.registration,
 			});
 			// Renewed well before the lease ends. A lease that ends anyway, such as while the window sleeps, is reported as expired.
 			if (credential.expiresIn !== undefined && isCurrent()) {

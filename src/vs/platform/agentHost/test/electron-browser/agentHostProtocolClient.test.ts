@@ -7008,8 +7008,8 @@ suite('AgentHostProtocolClient', () => {
 				const resource = 'https://models.example.test';
 				const target = { kind: AuthenticateTargetKind.ModelSource as const, modelSourceId: 'source' };
 				const modelSource = { provider: 'copilotcli', registration: { format: 'format', definition: { endpoint: resource } } };
-				const capable = client.canAuthenticateModelSources();
-				const authenticating = client.authenticate({ resource, token: 'api-key', target }, scenario === 'unbound' ? undefined : { modelSource });
+				const capable = client.canSendModelSourceCredentials();
+				const authenticating = client.authenticate({ resource, token: 'api-key', target }, scenario === 'unbound' ? undefined : modelSource);
 				if (scenario === 'sealed') {
 					const request = await waitForRequestAtWithin(transports[0], 'authenticate', 0);
 					transports[0].fireMessage({ jsonrpc: '2.0', id: request.id, result: {} });
