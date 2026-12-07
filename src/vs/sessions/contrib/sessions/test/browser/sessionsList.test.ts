@@ -14066,6 +14066,41 @@ suite('Sessions - SessionsList', () => {
 				});
 			});
 
+			test('Inbox priorities notification follows the selected tab and remains actionable', () => {
+				const ready = createTestSession('Ready').session;
+				const working = createTestSession('Running', { status: SessionStatus.InProgress }).session;
+				const h = renderInbox([ready, working], {}, new Map(), harness => {
+					const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+					void configuration.setUserConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING, true);
+					void configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, true);
+					void configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, true);
+					const contextKeys = disposables.add(new ContextKeyService(configuration));
+					harness.instantiationService.stub(IContextKeyService, contextKeys);
+					ChatContextKeys.enabled.bindTo(contextKeys).set(true);
+					harness.instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
+						override readonly decisions = constObservable(new Map());
+						override readonly hasPriorities = constObservable(false);
+						override readonly prioritiesHintDismissed = constObservable(false);
+					});
+				});
+				const buttons = [...h.container.querySelectorAll<HTMLElement>('.sessions-list-inbox-tabs [role="radio"]')];
+				const visible = () => !!h.container.querySelector('.view-notification');
+				const inbox = visible();
+				buttons[0].focus();
+				buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+				const workingTab = visible();
+				buttons[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', keyCode: 37, bubbles: true }));
+				const returned = visible();
+				clickRow(h.container.querySelector<HTMLElement>('.message-action-button')!);
+
+				assert.deepStrictEqual({ inbox, workingTab, returned, commands: h.commands.args.map(args => args[0]) }, {
+					inbox: true,
+					workingTab: false,
+					returned: true,
+					commands: [EDIT_INBOX_PRIORITIES_COMMAND_ID],
+				});
+			});
+
 			test('Inbox tabs use icons only while labels do not fit and preserve keyboard navigation', () => {
 				const h = renderInbox([], {}, new Map(), harness => {
 					const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
