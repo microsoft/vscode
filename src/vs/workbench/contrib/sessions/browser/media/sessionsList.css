@@ -555,6 +555,46 @@
 
 /* Session Item */
 
+.sessions-list-inbox-tabs:not([hidden]) {
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120) var(--vscode-spacing-size80);
+}
+
+.sessions-list-inbox-tabs .monaco-custom-radio.segmented > .monaco-button {
+	min-width: 0;
+}
+
+.sessions-list-inbox-tabs .monaco-custom-radio.segmented > .monaco-button > [data-label] {
+	position: absolute;
+	left: var(--vscode-spacing-size60);
+	right: var(--vscode-spacing-size60);
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.sessions-list-inbox-tabs:not(.icon-only) .monaco-button > .codicon {
+	display: none;
+}
+
+.sessions-list-inbox-tabs.icon-only .monaco-custom-radio.segmented > .monaco-button > [data-label] {
+	visibility: hidden;
+}
+
+.sessions-list-control.inbox-tabs-layout {
+	display: flex;
+	flex-direction: column;
+
+	> .sessions-list-inbox-tabs {
+		flex-shrink: 0;
+	}
+
+	> .sessions-list-primary {
+		flex: 1;
+		height: auto;
+	}
+}
+
 .sessions-list-primary {
 	height: 100%;
 	min-height: 0;

@@ -214,7 +214,7 @@ function getSessionRowUpdatedAt(session: ISession, mainChat: IChat, reader: IRea
 }
 
 /** The icon of a section's header. */
-function getSessionSectionIcon(sectionId: string): ThemeIcon | undefined {
+export function getSessionSectionIcon(sectionId: string): ThemeIcon | undefined {
 	switch (sectionId) {
 		case NEW_SESSION_SECTION_ID:
 			return Codicon.plus;

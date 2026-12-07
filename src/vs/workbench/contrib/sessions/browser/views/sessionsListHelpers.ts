@@ -779,7 +779,7 @@ export function inboxPlacementsEqual(a: ReadonlyMap<string, IInboxPlacement>, b:
 	return true;
 }
 
-function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number]): string {
+export function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number]): string {
 	switch (section) {
 		case SessionInboxSection.ReadyForYou: return localize('inboxSection', "Inbox");
 		case SessionInboxSection.Working: return localize('inboxWorking', "Working");
