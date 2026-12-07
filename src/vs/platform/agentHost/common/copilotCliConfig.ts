@@ -65,6 +65,7 @@ export const enum CopilotCliConfigKey {
 	/** Enable the SDK cross-session store and Chronicle commands. */
 	LocalIndexEnabled = 'localIndexEnabled',
 	SessionSyncEnabled = 'sessionSyncEnabled',
+	SessionSyncPolicy = 'sessionSyncPolicy',
 	SessionSyncExcludeRepositories = 'sessionSyncExcludeRepositories',
 	/** Apply Opus 4.8-tuned system-prompt overrides on Opus 4.8 models. Off by default. */
 	Opus48Prompt = 'opus48Prompt',
@@ -388,6 +389,12 @@ export const copilotCliConfigSchema = createSchema({
 		title: localize('agentHost.config.sessionSync.title', "Session Sync"),
 		description: localize('agentHost.config.sessionSync.description', "Sync eligible Copilot conversations to GitHub for read-only access."),
 		default: false,
+	}),
+	[CopilotCliConfigKey.SessionSyncPolicy]: schemaProperty<'enabled' | 'disabled' | 'unmanaged'>({
+		type: 'string',
+		enum: ['enabled', 'disabled', 'unmanaged'],
+		title: localize('agentHost.config.sessionSyncPolicy.title', "Session Sync Policy"),
+		readOnly: true,
 	}),
 	[CopilotCliConfigKey.SessionSyncExcludeRepositories]: schemaProperty<string[]>({
 		type: 'array',

@@ -31291,12 +31291,16 @@ suite('CopilotAgent', () => {
 			};
 		}
 
-		test('new standard Copilot sessions reserve the host UUID only when history sync is enabled', async () => {
+		test('new standard Copilot sessions reserve the host UUID only with consent from a known settings scope', async () => {
 			const sdkId = 'c0fb9a4a-3f2a-4a43-995f-7492133be4e1';
 			const session = AgentSession.uri('ahp-session', sdkId);
 			const chat = defaultChatUri(session);
 			const sharedIdentity: boolean[] = [];
-			for (const enabled of [false, true]) {
+			for (const { enabled, workspace } of [
+				{ enabled: false, workspace: undefined },
+				{ enabled: true, workspace: undefined },
+				{ enabled: true, workspace: null },
+			]) {
 				const agent = createTestAgent(disposables, {
 					copilotClient: new TestCopilotClient([]),
 					sessionDataService: disposables.add(new TestSessionDataService()),
@@ -31305,11 +31309,11 @@ suite('CopilotAgent', () => {
 				afterTest(() => disposeAgent(agent));
 				await agent.authenticate('https://api.github.com', 'token');
 				const result = await agent.chats.createChat(chat, exactChatContext(session, chat, session), {
-					workingDirectories: [URI.file('/workspace')], deferBacking: true,
+					workingDirectories: [URI.file('/workspace')], deferBacking: true, sessionSyncWorkspace: workspace,
 				});
 				sharedIdentity.push(JSON.parse(result!.providerData!).sdkSessionId === sdkId);
 			}
-			assert.deepStrictEqual(sharedIdentity, [false, true]);
+			assert.deepStrictEqual(sharedIdentity, [false, true, false]);
 		});
 
 		test('one createChat entry serves both a deferred first backing and an eager additional backing', async () => {

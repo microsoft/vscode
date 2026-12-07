@@ -5016,6 +5016,28 @@ suite('AgentService (node dispatcher)', () => {
 		);
 	});
 
+	test('desktop session creation does not infer a sync workspace from a working directory', async () => {
+		const observed: IAgentCreateChatOptions['sessionSyncWorkspace'][] = [];
+		class SyncWorkspaceAgent extends MockAgent {
+			override readonly chats: IAgentChats = withChatOverrides(getChatSurface(this), base => ({
+				createChat: (chat, context, options) => {
+					observed.push(options?.sessionSyncWorkspace);
+					return base.createChat(chat, context, options);
+				},
+			}));
+		}
+		const agent = disposables.add(new SyncWorkspaceAgent('copilot'));
+		const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(), { _serviceBrand: undefined } as IProductService, createNoopGitService(), undefined, undefined, undefined, undefined, undefined, undefined, AgentHostLaunchKind.VSCodeMainProcess));
+		registerTestAgentProvider(localService, agent);
+		const folder = URI.file('/workspace');
+		const workspace = { kind: 'workspace' as const, uri: URI.file('/team.code-workspace') };
+
+		await localService.createSession({ legacyChatUris: false, provider: agent.id, workingDirectories: [folder] });
+		await localService.createSession({ legacyChatUris: false, provider: agent.id, workingDirectories: [folder], sessionSyncWorkspace: workspace });
+
+		assert.deepStrictEqual(observed, [null, workspace]);
+	});
+
 	test('createSession seeds the harness-pinned folder-picker decision into session metadata', async () => {
 		class PinningFolderPickerAgent extends MockAgent {
 			override getDescriptor() {

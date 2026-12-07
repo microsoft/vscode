@@ -1726,7 +1726,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		@IAgentHostClientCommandsRegistry private readonly _clientCommandsRegistry: IAgentHostClientCommandsRegistry,
 	) {
 		super();
-		this._sessionSync = new CopilotSessionSync(this._configurationService, this._sessionDataService, this._gitService, this._logService);
+		this._sessionSync = new CopilotSessionSync(this._configurationService, this._sessionDataService, this._gitService, this._logService, this._fileService);
 		this._managedSettingsResolver = this._register(new CopilotManagedSettingsResolver(this._logService));
 		this._entraAuthentication = this._accountService.authentication;
 		if (this._entraAuthentication) {
@@ -7731,7 +7731,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				&& options.workingDirectories?.length === 1 && workingDirectory.scheme === Schemas.file
 				&& !options.isEphemeral && !options.isInlineChatSurface && !options.hasScopedEditSurface
 				&& !context.credentials && !this._credentialSources.has(chat.toString()) && !this._gitHubEndpointService.getEnterpriseHost()
-				&& await this._sessionSync.reserve(session)
+				&& await this._sessionSync.reserve(session, options.sessionSyncWorkspace)
 				? sessionId : generateUuid()
 		);
 		if (!reserved) {

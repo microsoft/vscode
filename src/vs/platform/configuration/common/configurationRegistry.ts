@@ -65,10 +65,9 @@ export interface IAgentHostConfigurationSync {
 
 	/**
 	 * Additional root configuration keys written alongside {@link key}, each
-	 * computed from the mirrored value. Use to keep legacy keys that older agent
-	 * hosts still read in step with a setting that replaced them.
+	 * computed from the mirrored value and optional policy value.
 	 */
-	readonly derivedKeys?: Readonly<Record<string, (value: unknown) => unknown>>;
+	readonly derivedKeys?: Readonly<Record<string, (value: unknown, policyValue?: unknown) => unknown>>;
 
 	/** Which Agent Host targets receive this setting. Defaults to {@link AgentHostConfigurationSyncScope.All}. */
 	readonly scope?: AgentHostConfigurationSyncScope;
