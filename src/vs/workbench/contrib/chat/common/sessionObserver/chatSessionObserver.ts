@@ -97,6 +97,8 @@ export interface IChatInputSuggestionService {
 	readonly _serviceBrand: undefined;
 	setSuggestion(session: URI, suggestion: IChatInputSuggestion | undefined): void;
 	getSuggestion(session: URI): IChatInputSuggestion | undefined;
+	/** The id of the composer reply the user took with Tab and still holds. */
+	getTakenSuggestion(session: URI): string | undefined;
 	readonly onDidChangeSuggestions: Event<URI>;
 	readonly onDidChangeSuggestionState: Event<IChatInputSuggestionEvent>;
 	readonly onDidSubmitRequest: Event<IChatRequestSubmission>;

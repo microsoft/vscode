@@ -71,6 +71,12 @@ function suggestionText(s: IChatInputSuggestion): string {
 	return a ? (a.questions ? a.questions.map(line).filter(Boolean).join('\n') : line(a)) : '';
 }
 
+/** Whether the composer still starts from the suggestion the user took: a prefix of it, or its first word. */
+function startsFrom(text: string, suggestion: string): boolean {
+	const [typed, suggested] = [norm(text), norm(suggestion)];
+	return !!typed.trim() && (suggested.startsWith(typed) || typed.split(' ')[0] === suggested.split(' ')[0]);
+}
+
 function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: string): boolean {
 	const parts = [e.suggestion.answer, ...e.suggestion.answer?.questions ?? []];
 	return !!e.accepted || parts.some(q => q?.selectedOptions?.some(p => selected.some(s => s === p || s.startsWith(`${p} - `))) || (!!q?.freeform?.trim() && words.includes(q.freeform.trim())));
@@ -124,6 +130,13 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			store.add(w.inputEditor.onDidFocusEditorText(() => this.showIn(w)));
 			store.add(w.onDidShow(() => this.showIn(w)));
 			store.add(w.onDidChangeViewModel(() => this.syncWidget(w)));
+			store.add(w.inputEditor.onDidChangeModelContent(() => {
+				const session = w.input.boundSessionResource;
+				const taken = session && this.taken.get(session);
+				if (session && taken && !startsFrom(w.inputEditor.getModel()?.getValue() ?? '', taken.text)) {
+					this.taken.delete(session);
+				}
+			}));
 			// Focus in any other editor stops every other editor's ghost text; bring it back here.
 			const controller = InlineCompletionsController.get(w.inputEditor);
 			if (controller) {
@@ -150,7 +163,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			const entry = e.suggestedDraftId === undefined ? this.composerEntry(session) : undefined;
 			const draft = e.suggestedDraftId === undefined ? undefined : this.drafts.dispatchingDraft(e.suggestedDraftId);
 			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
-			const fromSuggestion = entry?.accepted ? { id: entry.suggestion.id } : undefined;
+			const taken = e.suggestedDraftId === undefined ? this.taken.get(session) : undefined;
+			const fromSuggestion = taken && this.taken.delete(session) ? { id: taken.id } : undefined;
 			this._onDidSubmitRequest.fire({
 				session, text: e.text, kind,
 				...(fromSuggestion ? { fromSuggestion } : {}), ...(draft ? { fromDraft: { id: draft.id } } : {}),
@@ -168,6 +182,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	}
 
 	private readonly widgetListeners = this._register(new DisposableMap<IChatWidget>());
+	/** The composer reply each session's user took with Tab: a send from the composer is credited to it, also after it is withdrawn. */
+	private readonly taken = new ResourceMap<{ readonly id: string; readonly text: string }>();
 
 	private composerEntry(session: URI): IEntry | undefined {
 		const entry = this.entries.get(session);
@@ -276,6 +292,10 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 
 	getSuggestion(session: URI): IChatInputSuggestion | undefined {
 		return this.entries.get(session)?.suggestion;
+	}
+
+	getTakenSuggestion(session: URI): string | undefined {
+		return this.taken.get(session)?.id;
 	}
 
 	private readonly answerSurfaces = new ResourceMap<Set<{ kind: AnswerKind; requestId: string | undefined }>>();
@@ -442,6 +462,9 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		const e = this.currentEntry(item);
 		if (e) {
 			e.accepted = true;
+			if (!item.answerRequestId) {
+				this.taken.set(item.session, { id: e.suggestion.id, text: suggestionText(e.suggestion) });
+			}
 			this.fire(item.session, e, 'accepted');
 		}
 	}

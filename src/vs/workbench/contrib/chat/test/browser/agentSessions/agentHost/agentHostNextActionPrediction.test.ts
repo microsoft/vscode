@@ -102,6 +102,7 @@ suite('AgentHostNextActionPrediction', () => {
 		class FakeSuggestions implements Partial<IChatInputSuggestionService> {
 			readonly set: (IChatInputSuggestion | undefined)[] = [];
 			readonly current = new ResourceMap<IChatInputSuggestion>();
+			readonly taken = new ResourceMap<string>();
 			readonly state = new Emitter<IChatInputSuggestionEvent>();
 			readonly submit = new Emitter<IChatRequestSubmission>();
 			readonly onDidChangeSuggestionState = this.state.event;
@@ -115,6 +116,7 @@ suite('AgentHostNextActionPrediction', () => {
 				}
 			}
 			getSuggestion(session: URI) { return this.current.get(session); }
+			getTakenSuggestion(session: URI) { return this.taken.get(session); }
 			dispose() { this.state.dispose(); this.submit.dispose(); }
 		}
 
@@ -231,7 +233,14 @@ suite('AgentHostNextActionPrediction', () => {
 				viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: resource }),
 				inputEditor: upcastPartial<IChatWidget['inputEditor']>({ getModel: () => upcastPartial<ITextModel>({ getValue: () => text }) }),
 			}));
-			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'state'>) => suggestions.state.fire({ session: resource, id: suggestions.getSuggestion(e.session ?? resource)!.id, ...e });
+			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'state'>) => {
+				const current = suggestions.getSuggestion(e.session ?? resource)!;
+				// Tab takes a composer reply into the composer, which holds it until it no longer starts from it.
+				if (e.state === 'accepted' && !current.answer) {
+					suggestions.taken.set(e.session ?? resource, current.id);
+				}
+				suggestions.state.fire({ session: resource, id: current.id, ...e });
+			};
 			const setEnabled = async (value: boolean | undefined) => {
 				await configuration.setUserConfiguration(NextActionPredictionEnabledSettingId, value);
 				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: id => id === NextActionPredictionEnabledSettingId }));
@@ -259,6 +268,7 @@ suite('AgentHostNextActionPrediction', () => {
 			fire({ id: 'other', state: 'shown' });
 			assert.deepStrictEqual(reports, [
 				{ suggestionId: 'r1', action: 'shown' },
+				{ suggestionId: 'r1', action: 'accepted' },
 				{ suggestionId: 'r1', action: 'dismissed', reason: 'escape' },
 			]);
 
@@ -327,21 +337,22 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'accepted' }, { suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }]);
 		});
 
-		test('a send from an input the reply was taken into carries its take, whatever it says; one before any take carries none', () => {
-			const { resource, connection, suggestions, push, fire } = setup();
+		test('a reply taken with Tab is reported accepted, and a send from the composer that holds it carries its take, also once the runtime withdrew it', () => {
+			const { resource, connection, reports, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
+			const local = suggestions.getSuggestion(resource)!.id;
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests'), undefined);
 			fire({ state: 'accepted' });
+			assert.deepStrictEqual(reports, [{ suggestionId: 'r', action: 'accepted' }]);
 			suggestions.submit.fire({ session: resource, requestId: 'other-question', text: 'Blue', kind: 'answer' });
 			// A queued message is built before the chat service accepts it: from the services' state. The runtime decides.
 			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'run the tests please'), { id: 'r' });
-			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'something else'), { id: 'r' });
-			fire({ state: 'accepted' });
-			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests'), { id: 'r' });
-			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests', kind: 'send', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id } });
-			suggestions.current.delete(resource);
-			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests'), { id: 'r' });
-			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests'), undefined);
+			push([]);
+			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests again'), { id: 'r' });
+			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests again', kind: 'send', fromSuggestion: { id: local } });
+			suggestions.taken.delete(resource);
+			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests again'), { id: 'r' });
+			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests again'), undefined);
 		});
 
 		test('renders the steer and marks the session with its text, notifies of it, and reports each outcome', async () => {
@@ -458,7 +469,7 @@ suite('AgentHostNextActionPrediction', () => {
 			local.fire({ state: 'accepted' });
 			local.drafts.takeForEditing(local.drafts.getDrafts(remote.resource)[0].id, URI.parse('vscode-chat-input:composer'));
 			assert.deepStrictEqual(hosts.map(host => host.reports.map(r => [r.suggestionId, r.action])), [
-				[['reply', 'shown']],
+				[['reply', 'shown'], ['reply', 'accepted']],
 				[['reply', 'shown'], ['steer', 'accepted']],
 			]);
 			assert.deepStrictEqual(hosts.map(host => registry.attributionFor(host.connection, host.resource, 'edited')), [{ id: 'reply' }, undefined]);

@@ -53,7 +53,7 @@ suite('chatSessionObserver', () => {
 		const options: unknown[] = [];
 		const widget = {
 			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None,
-			inputEditor: { getModel: () => model, hasTextFocus: () => false, onDidFocusEditorText: Event.None, updateOptions: (o: unknown) => options.push(o), getOption: () => '', getContribution: () => undefined },
+			inputEditor: { getModel: () => model, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: Event.None, updateOptions: (o: unknown) => options.push(o), getOption: () => '', getContribution: () => undefined },
 		} as unknown as IChatWidget;
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
@@ -104,7 +104,7 @@ suite('chatSessionObserver', () => {
 		const placeholders: string[] = [];
 		const widget = {
 			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None,
-			inputEditor: { getModel: () => input, hasTextFocus: () => false, onDidFocusEditorText: Event.None, updateOptions: (o: { placeholder?: string }) => { if (o.placeholder !== undefined) { placeholders.push(o.placeholder); } }, getOption: () => '', getContribution: () => undefined },
+			inputEditor: { getModel: () => input, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: Event.None, updateOptions: (o: { placeholder?: string }) => { if (o.placeholder !== undefined) { placeholders.push(o.placeholder); } }, getOption: () => '', getContribution: () => undefined },
 		} as unknown as IChatWidget;
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
@@ -280,12 +280,12 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual((await provide())?.insertText, 'Not yet, first show me the diff.');
 	});
 
-	test('input suggestions: a send after Tab took the suggestion names it, whatever was sent; one without a take names none', async () => {
+	test('input suggestions: a send after Tab took the suggestion names it while the composer starts from it, also once it is withdrawn; one without a take names none', async () => {
 		const session = URI.parse('copilotcli:/s8');
 		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-8' })));
 		const widget = {
-			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None,
-			inputEditor: { getModel: () => model, hasTextFocus: () => false, onDidFocusEditorText: Event.None, updateOptions: () => { }, getOption: () => '', getContribution: () => undefined },
+			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None, input: { boundSessionResource: session },
+			inputEditor: { getModel: () => model, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: (listener: () => void) => model.onDidChangeContent(listener), updateOptions: () => { }, getOption: () => '', getContribution: () => undefined },
 		} as unknown as IChatWidget;
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const features = new LanguageFeaturesService();
@@ -295,14 +295,33 @@ suite('chatSessionObserver', () => {
 		store.add(service.onDidSubmitRequest(e => submissions.push(e)));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
 		const provider = features.inlineCompletionsProvider.all(model)[0];
+		const take = async (id: string, text: string) => {
+			model.setValue('');
+			service.setSuggestion(session, { id, text });
+			const shown = (await provider.provideInlineCompletions(model, model.getFullModelRange().getEndPosition(), ctx, CancellationToken.None))!.items[0];
+			model.setValue(text);
+			provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
+		};
+		const send = () => accepted.fire({ chatSessionResource: session, isNewSession: false, text: model.getValue() });
 
 		service.setSuggestion(session, { id: 'r1', text: 'Run the tests.' });
-		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run the tests.' });
-		service.setSuggestion(session, { id: 'r2', text: 'Commit it.' });
-		const shown = (await provider.provideInlineCompletions(model, model.getFullModelRange().getEndPosition(), ctx, CancellationToken.None))!.items[0];
-		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
-		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Something else entirely' });
-		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, 'r2']);
+		model.setValue('Run the tests.');
+		send();
+		// Withdrawn after the take; the edits keep its start.
+		await take('r2', 'Run the tests.');
+		service.setSuggestion(session, undefined);
+		model.setValue('Run the');
+		model.setValue('Run the tests again, then lint');
+		send();
+		await take('r3', 'Commit it.');
+		model.setValue('Push it instead');
+		model.setValue('Commit it.');
+		send();
+		await take('r4', 'Commit it.');
+		model.setValue('');
+		model.setValue('Commit it.');
+		send();
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, 'r2', undefined, undefined]);
 	});
 
 	test('input suggestions: switching sessions or sending drops the ghost text the input still holds', async () => {
@@ -316,7 +335,7 @@ suite('chatSessionObserver', () => {
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const widget = {
 			viewModel: { sessionResource: a, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: switched.event,
-			inputEditor: { getModel: () => input, hasTextFocus: () => false, onDidFocusEditorText: Event.None, updateOptions: () => { }, getOption: () => '', getContribution: () => controller },
+			inputEditor: { getModel: () => input, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: Event.None, updateOptions: () => { }, getOption: () => '', getContribution: () => controller },
 		} as unknown as IChatWidget & { viewModel: { sessionResource: URI } };
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
 		const features = new LanguageFeaturesService();

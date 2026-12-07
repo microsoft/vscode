@@ -92,7 +92,6 @@ class ChatEntry {
 	replyKey: string | undefined;
 	replyId: string | undefined;
 	steerId: string | undefined;
-	takenReply: INextActionSuggestionTake | undefined;
 	readonly key: string;
 
 	constructor(readonly chat: string, readonly session: string, readonly connection: IAgentConnection) {
@@ -212,7 +211,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (s.fromDraft) {
 				return; // Drafts carry their attribution on the request itself, not the next matching message.
 			}
-			entry.takenReply = undefined;
 			const id = !reply?.answers ? fromSuggestion : undefined;
 			if (id) {
 				this._submissions.push({ entry, resource: s.session, text: s.text, take: { id }, at: Date.now() });
@@ -456,9 +454,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const replySuggestion = reply && { ...toInputSuggestion(reply), id: entry.localId(reply.id) };
 		const replyKey = replySuggestion && JSON.stringify(replySuggestion);
 		if (reply && replySuggestion && (reply.id !== entry.replyId || replyKey !== entry.replyKey)) {
-			if (reply.id !== entry.replyId) {
-				entry.takenReply = undefined;
-			}
 			entry.replyId = reply.id;
 			entry.replyKey = replyKey;
 			this._suggestions.setSuggestion(resource, replySuggestion);
@@ -469,7 +464,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 			entry.replyId = undefined;
 			entry.replyKey = undefined;
-			entry.takenReply = undefined;
 		}
 
 		if (steer && steer.id !== entry.steerId) {
@@ -539,13 +533,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (!entry || id === undefined) {
 			return;
 		}
-		const answers = entry.suggestions.find(s => s.id === id)?.answers;
-		if (!answers && entry.replyId === id && e.state === 'accepted') {
-			entry.takenReply = { id };
-		}
-		if (e.state !== 'accepted') {
-			this._report(entry, e.state === 'shown' ? { suggestionId: id, action: 'shown' } : { suggestionId: id, action: 'dismissed', reason: 'escape' });
-		}
+		this._report(entry, e.state === 'rejected' ? { suggestionId: id, action: 'dismissed', reason: 'escape' } : { suggestionId: id, action: e.state });
 	}
 
 	private _report(entry: ChatEntry, report: IAgentHostNextActionPredictionReport, repeatable = false): void {
@@ -584,11 +572,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (recorded >= 0) {
 			return this._submissions.splice(recorded, 1)[0].take;
 		}
-		const current = this._suggestions.getSuggestion(resource);
-		if (current && !current.answer && entry.takenReply !== undefined && entry.suggestionId(current.id) === entry.takenReply.id) {
-			return entry.takenReply;
-		}
-		return undefined;
+		const taken = this._suggestions.getTakenSuggestion(resource);
+		const id = taken !== undefined ? entry.suggestionId(taken) : undefined;
+		return id !== undefined ? { id } : undefined;
 	}
 
 	private _sendPresence(forceConnection?: IAgentConnection): void {
