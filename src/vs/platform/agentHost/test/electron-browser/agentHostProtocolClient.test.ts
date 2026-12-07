@@ -1997,24 +1997,39 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
-	test('sends an assignment context that arrives during the handshake once the host accepts it', async () => {
-		const assignmentService = disposables.add(new TestAssignmentService(undefined));
-		const transport = disposables.add(new TestProtocolTransport());
-		const { client } = createClientForIdentity('test.example:1234', transport, createPermissionService(), undefined, new NullLogService(), new TestConfigurationService(), undefined, undefined, new TestClientIdentityTelemetryService(), undefined, undefined, assignmentService);
-		const connectPromise = client.connect();
-		const initialize = transport.sentMessages[0] as JsonRpcRequest;
+	for (const connectionKind of [undefined, AgentHostClientConnectionKind.WebPubSub]) {
+		test(`sends an assignment context that arrives during the handshake ahead of queued actions (${connectionKind ?? 'direct'})`, async () => {
+			const assignmentService = disposables.add(new TestAssignmentService(undefined));
+			const transport = disposables.add(new TestClientProtocolTransport(connectionKind));
+			const { client } = createClientForIdentity('test.example:1234', transport, createPermissionService(), undefined, new NullLogService(), new TestConfigurationService(), undefined, undefined, new TestClientIdentityTelemetryService(), undefined, undefined, assignmentService);
+			const connectPromise = client.connect();
+			transport.connectDeferred.complete();
+			while (transport.sentMessages.length === 0) {
+				await Promise.resolve();
+			}
+			const initialize = transport.sentMessages[0] as JsonRpcRequest;
 
-		assignmentService.refetch(['exp-a:1']);
-		await flushMicrotasks();
-		transport.fireMessage({
-			jsonrpc: '2.0',
-			id: initialize.id,
-			result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: { [AgentHostClientAssignmentContextMetaKey]: true } },
+			client.dispatch(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { queuedDuringHandshake: true } });
+			assignmentService.refetch(['exp-a:1']);
+			await flushMicrotasks();
+			transport.fireMessage({
+				jsonrpc: '2.0',
+				id: initialize.id,
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: { [AgentHostClientAssignmentContextMetaKey]: true } },
+			});
+			await connectPromise;
+
+			const notificationIndex = transport.sentMessages.findIndex(message => hasKey(message, { method: true }) && message.method === ClientAssignmentContextChangedNotification);
+			const queuedActionIndex = transport.sentMessages.indexOf(findRootConfigNotification(transport.sentMessages, 'queuedDuringHandshake'));
+			assert.deepStrictEqual({
+				assignmentContexts: getSentAssignmentContexts(transport),
+				sentBeforeQueuedAction: notificationIndex < queuedActionIndex,
+			}, {
+				assignmentContexts: [{ initialize: undefined }, { assignmentContext: 'exp-a:1' }],
+				sentBeforeQueuedAction: true,
+			});
 		});
-		await connectPromise;
-
-		assert.deepStrictEqual(getSentAssignmentContexts(transport), [{ initialize: undefined }, { assignmentContext: 'exp-a:1' }]);
-	});
+	}
 
 	async function flushMicrotasks(): Promise<void> {
 		// `await Promise.resolve()` only advances one microtask; loop to drain chained handlers.

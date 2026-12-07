@@ -11728,9 +11728,15 @@ suite('ProtocolServerHandler', () => {
 			transport.simulateMessage(request(id, 'createSession', { channel: `ahp-session:/session-${id}`, provider: 'copilot' }));
 			await created;
 		};
-		await createSession(clientA, 2);
-		await createSession(clientB, 3);
+		// Client A's update arrives while its first session is still being created.
+		agentService.createSessionBarrier = new DeferredPromise<void>();
+		const firstCreated = waitForResponse(clientA, 2);
+		clientA.simulateMessage(request(2, 'createSession', { channel: 'ahp-session:/session-2', provider: 'copilot' }));
 		clientA.simulateMessage(notification(ClientAssignmentContextChangedNotification, { assignmentContext: 'exp:a2' }));
+		agentService.createSessionBarrier.complete();
+		agentService.createSessionBarrier = undefined;
+		await firstCreated;
+		await createSession(clientB, 3);
 		clientB.simulateMessage(notification(ClientAssignmentContextChangedNotification, { assignmentContext: 'not a context' }));
 		await createSession(clientA, 4);
 		await createSession(clientB, 5);

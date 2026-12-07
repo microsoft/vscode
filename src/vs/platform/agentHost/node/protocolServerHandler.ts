@@ -1307,7 +1307,6 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						...(this._servesDecisions(transport) ? { [AgentHostDecisionsCapabilityMetaKey]: true } : {}),
 						...(servesClientProxy ? { [AgentHostClientProxyCapabilityMetaKey]: true } : {}),
 						...(servesClientForwarding ? { [AgentHostClientForwardingCapabilityMetaKey]: true } : {}),
-						[AgentHostClientAssignmentContextMetaKey]: true,
 						...(transport.relayClientId === undefined && !transport.relayPassive && this._agentService.sessionWorktreeCleanup ? { [AgentHostWorktreeCleanupCapabilityMetaKey]: true } : {}),
 						...(transport.relayClientId === undefined && !transport.relayPassive && this._agentService.sessionWorktreeCleanup ? { [ForceWorktreeCleanupCapabilityMetaKey]: true } : {}),
 						...(!this._config.relayRoots && !this._config.relayRootMeta && transport.relayClientId === undefined && !transport.relayPassive && this._agentService.prepareSessionWorktreeCleanup ? { [PrepareSessionWorktreeCleanupCapabilityMetaKey]: true } : {}),
@@ -1332,6 +1331,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 							? this._getUpgradeMeta() : {}),
 						...transport.relayHandshakeMeta,
 					}),
+					// Relay-root hosts drop client notifications, so they take the context from the handshake only.
+					...(!this._config.relayRoots ? { [AgentHostClientAssignmentContextMetaKey]: true } : {}),
 					...getAgentHostAhpLogDirectoryMeta(this._config.ahpLogDirectory),
 				},
 				snapshots: snapshots.map(snapshot => this._projectRelayRootSnapshot(client, snapshot)),
@@ -2663,6 +2664,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 		},
 		createSession: async (_client, params) => {
+			// An assignment context update during the awaits below must not change this request's attribution.
+			const telemetryContext = _client.telemetryContext;
 			const checkAuthorization = this._captureRelayAuthorization(_client);
 			this._requireRelayMutation(_client);
 			let workingDirectories = params.workingDirectories;
@@ -2713,7 +2716,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			if (createdSession.toString() !== URI.parse(params.channel).toString()) {
 				this._logService.warn(`[ProtocolServer] createSession: provider returned URI ${createdSession.toString()} but client requested ${params.channel}`);
 			}
-			this._telemetryReporter.sessionCreated(this._stateManager.getSessionSummary(createdSession.toString())?.provider ?? params.provider, _client.telemetryContext);
+			this._telemetryReporter.sessionCreated(this._stateManager.getSessionSummary(createdSession.toString())?.provider ?? params.provider, telemetryContext);
 			return null;
 		},
 		disposeSession: async (_client, params) => {
@@ -2721,6 +2724,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return null;
 		},
 		createChat: async (_client, params) => {
+			// An assignment context update during the awaits below must not change this request's attribution.
+			const telemetryContext = _client.telemetryContext;
 			const state = this._stateManager.getSessionState(params.channel);
 			if (!state) {
 				throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Session not found: ${params.channel}`);
@@ -2806,7 +2811,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					? undefined
 					: {
 						clientId: _client.clientId,
-						telemetryContext: _client.telemetryContext,
+						telemetryContext,
 					},
 			);
 			await (workspace !== undefined ? withChatWorkspaceErrors(create) : create());

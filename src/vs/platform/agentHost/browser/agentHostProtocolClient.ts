@@ -1815,7 +1815,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			return;
 		}
 		this._hostAssignmentContext = assignmentContext;
-		this._sendExtensionNotification(ClientAssignmentContextChangedNotification, { assignmentContext });
+		// Right after a handshake, this goes ahead of queued traffic, so queued turns are attributed too.
+		this._sendExtensionNotification(ClientAssignmentContextChangedNotification, { assignmentContext }, this._canSendHandshakeConfig);
 	}
 
 	private _applyInitializeResult(result: IAgentHostExtensionInitializeResult, forwardClientConfig = true): Promise<void> | undefined {
@@ -1858,6 +1859,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	 * settings contributed by an extension rather than by core.
 	 */
 	private _forwardClientConfig(includeManagedSettings = true): Promise<void> | undefined {
+		// The assignment context may have changed after the handshake meta was built.
+		this._syncAssignmentContext();
 		if (this._isWebPubSubRelay()) {
 			return undefined;
 		}
@@ -1868,8 +1871,6 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._updateAutoApprovePolicyRestriction();
 		const workspaceTrustReady = this._workspaceTrustForwarder.update(true);
 		this._updateDisableRepoInfoTelemetry();
-		// The assignment context may have changed after the handshake meta was built.
-		this._syncAssignmentContext();
 		if (includeManagedSettings) {
 			void this._updateManagedSettingsPermissions();
 		}
