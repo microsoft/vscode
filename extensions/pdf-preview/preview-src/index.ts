@@ -81,9 +81,21 @@ let sections: readonly Section[] = [];
 let sectionsLoad = 0;
 /** Moves the focus to a page that is being rendered. */
 let pendingFocus: AbortController | undefined;
-/** Counts the jumps to sections, so that a jump that waits for its page knows when another came. */
-let jumps = 0;
+/**
+ * Counts the jumps to sections and the other ways the view goes elsewhere, so that a jump that waits for
+ * its page knows when the view went elsewhere meanwhile.
+ */
+let navigations = 0;
 let setPassword: ((password: string) => void) | undefined;
+
+/**
+ * Cancels the jump to a section that waits for its page, and the focus that a jump moves to its page,
+ * when the view goes elsewhere.
+ */
+function supersedeJump(): void {
+	navigations++;
+	pendingFocus?.abort();
+}
 
 async function load(data: Uint8Array, id: number): Promise<void> {
 	await workerStarted;
@@ -121,9 +133,9 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 			restore();
 			// Until all pages are known, pages have the size of the first one, so like the viewer of
 			// pdf.js, restore the position again when some pages have another size, unless the
-			// preview went to a section meanwhile
-			const jumpsAtInit = jumps;
-			void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && id === latestLoad && jumps === jumpsAtInit && restore());
+			// preview went to a section or the user went elsewhere meanwhile
+			const navigationsAtInit = navigations;
+			void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && id === latestLoad && navigations === navigationsAtInit && restore());
 		}, { once: true });
 		// The sections of the previous document don't point into this one
 		sections = [];
@@ -274,8 +286,8 @@ function getCurrentSection(): number | undefined {
  * layer of the page once it is rendered, which scrolls the page into view again, away from the section.
  */
 async function goToSection(target: NonNullable<Section['target']>, focus: boolean): Promise<void> {
-	const jump = ++jumps;
-	pendingFocus?.abort();
+	supersedeJump();
+	const jump = navigations;
 	// Before waiting for the page, so that input of the user meanwhile keeps the focus where it is
 	const focusing = focus ? pendingFocus = new AbortController() : undefined;
 	const pageView = viewer.getPageView(target.pageIndex) as PageView | undefined;
@@ -284,8 +296,8 @@ async function goToSection(target: NonNullable<Section['target']>, focus: boolea
 	// elsewhere, so load it like pdf.js does before it renders a page
 	if (pageView && !pageView.pdfPage && pdfDocument) {
 		const pdfPage = await pdfDocument.getPage(target.pageIndex + 1).catch(() => undefined);
-		if (jump !== jumps || viewer.pdfDocument !== pdfDocument) {
-			return; // Another jump or another document came meanwhile
+		if (jump !== navigations || viewer.pdfDocument !== pdfDocument) {
+			return; // The view went elsewhere or another document came meanwhile
 		}
 		if (pdfPage && !pageView.pdfPage) {
 			pageView.setPdfPage(pdfPage);
@@ -369,6 +381,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			}
 			break;
 		case 'goToPage':
+			supersedeJump();
 			viewer.currentPageLabel = data.page;
 			break;
 		case 'goToSection': {
@@ -380,6 +393,8 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			break;
 		}
 		case 'find':
+			// Finding goes to a match
+			supersedeJump();
 			eventBus.dispatch('find', { source: null, type: data.again ? 'again' : '', query: data.query, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: data.previous, matchDiacritics: false });
 			break;
 		case 'findClose':
@@ -412,9 +427,10 @@ window.addEventListener('focus', () => {
 		container.focus();
 	}
 });
-// Where the user puts the focus, the preview doesn't move it to a section any more
-for (const type of ['pointerdown', 'keydown']) {
-	window.addEventListener(type, () => pendingFocus?.abort(), true);
+// Where the user goes, e.g. with a link or by scrolling, or puts the focus, the preview doesn't go to a
+// section or move the focus there any more
+for (const type of ['pointerdown', 'keydown', 'wheel']) {
+	window.addEventListener(type, supersedeJump, true);
 }
 
 vscode.postMessage({ type: 'ready' });

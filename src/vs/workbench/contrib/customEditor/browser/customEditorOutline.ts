@@ -8,7 +8,7 @@ import { IconLabel, IIconLabelValueOptions } from '../../../../base/browser/ui/i
 import { IListVirtualDelegate } from '../../../../base/browser/ui/list/list.js';
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
 import { IDataSource, ITreeFilter, ITreeNode, ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
-import { raceCancellation } from '../../../../base/common/async.js';
+import { disposableTimeout, raceCancellation } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { createMatches, FuzzyScore } from '../../../../base/common/filters.js';
@@ -189,18 +189,22 @@ export class CustomEditorOutlineModel implements IOutline<CustomEditorOutlineEnt
 	private _allEntries: CustomEditorOutlineEntry[] = [];
 	/** The symbols of the outline that the entries are for. */
 	private _symbols: readonly ICustomEditorOutlineSymbol[] | undefined;
+	private _outlineDisposed = false;
 
 	constructor(
 		private readonly _outline: ICustomEditorOutline,
 		readonly uri: URI | undefined,
 		target: OutlineTarget,
-		/** Reveals an entry in another editor of the document to the side, or in place where there can't be one. */
-		private readonly _revealAside: ((entry: CustomEditorOutlineEntry, options: IEditorOptions) => Promise<void>) | undefined,
+		/** Reveals an entry in another editor of the document to the side, and returns `false` where there can't be one. */
+		private readonly _revealAside: ((entry: CustomEditorOutlineEntry, options: IEditorOptions) => Promise<boolean>) | undefined,
+		/** Pins the editor of the outline, e.g. when the user double-clicks a symbol in the Outline view. */
+		private readonly _pin: (() => void) | undefined,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 	) {
 		this._update();
 		this._disposables.add(_outline.onDidChange(() => this._onDidChange.fire(this._update() ? {} : { affectOnlyActiveElement: true })));
 		this._disposables.add(_outline.onDidDispose(() => {
+			this._outlineDisposed = true;
 			this._entries = [];
 			this._allEntries = [];
 			this._onDidChange.fire({});
@@ -282,7 +286,8 @@ export class CustomEditorOutlineModel implements IOutline<CustomEditorOutlineEnt
 			return symbols.map(symbol => {
 				const occurrence = names.get(symbol.name) ?? 0;
 				names.set(symbol.name, occurrence + 1);
-				const entry = new CustomEditorOutlineEntry(symbol, parent, all.length, `${parent?.id ?? ''}/${occurrence}:${encodeURIComponent(symbol.name)}`);
+				// JSON delimits any name, even one with an unpaired surrogate, which URI encoding throws on
+				const entry = new CustomEditorOutlineEntry(symbol, parent, all.length, `${parent?.id ?? ''}/${occurrence}:${JSON.stringify(symbol.name)}`);
 				all.push(entry);
 				entry.children.push(...create(symbol.children ?? [], entry));
 				return entry;
@@ -293,9 +298,35 @@ export class CustomEditorOutlineModel implements IOutline<CustomEditorOutlineEnt
 		return true;
 	}
 
+	/**
+	 * Returns the entry with `id` once the outline has it, e.g. when the editor loaded its document, or
+	 * `undefined` when the outline is disposed or `token` is cancelled first.
+	 */
+	async findEntry(id: string, token: CancellationToken): Promise<CustomEditorOutlineEntry | undefined> {
+		const store = new DisposableStore();
+		try {
+			return await new Promise<CustomEditorOutlineEntry | undefined>(resolve => {
+				const find = () => {
+					const entry = this._allEntries.find(entry => entry.id === id);
+					if (entry || this._outlineDisposed || token.isCancellationRequested) {
+						resolve(entry);
+					}
+				};
+				store.add(this.onDidChange(find));
+				store.add(token.onCancellationRequested(() => resolve(undefined)));
+				find();
+			});
+		} finally {
+			store.dispose();
+		}
+	}
+
 	async reveal(entry: CustomEditorOutlineEntry, options: IEditorOptions, sideBySide: boolean, _select: boolean): Promise<void> {
-		if (sideBySide && this._revealAside) {
-			return this._revealAside(entry, options);
+		if (sideBySide && await this._revealAside?.(entry, options)) {
+			return;
+		}
+		if (options.pinned) {
+			this._pin?.();
 		}
 		await this._outline.revealSymbol(entry.symbol, !!options.preserveFocus, CancellationToken.None);
 	}
@@ -321,15 +352,18 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 
 	static readonly ID = 'workbench.contrib.customEditorOutlineCreator';
 
+	/** How long opening a symbol to the side waits for the other editor to have the symbol. */
+	private static readonly _revealAsideTimeout = 30_000;
+
 	constructor(
-		@IOutlineService private readonly _outlineService: IOutlineService,
+		@IOutlineService outlineService: IOutlineService,
 		@IEditorService private readonly _editorService: IEditorService,
 		@IEditorGroupsService private readonly _editorGroupsService: IEditorGroupsService,
 		@IWorkbenchLayoutService private readonly _layoutService: IWorkbenchLayoutService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 	) {
 		super();
-		this._register(_outlineService.registerOutlineCreator(this));
+		this._register(outlineService.registerOutlineCreator(this));
 	}
 
 	matches(candidate: IEditorPane): candidate is IEditorPane {
@@ -338,56 +372,66 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 
 	async createOutline(pane: IEditorPane, target: OutlineTarget, token: CancellationToken): Promise<IOutline<CustomEditorOutlineEntry> | undefined> {
 		const input = getCustomEditorInput(pane);
-		return input && this._createModel(input, target, token);
+		const outline = input && await this._resolveOutline(input, token);
+		if (!input || !outline) {
+			return undefined;
+		}
+		// The editor in the group, which is a comparison when the custom editor is a side of one
+		const { group, input: editor } = pane;
+		const pin = () => {
+			if (editor) {
+				group.pinEditor(editor);
+			}
+		};
+		return this._instantiationService.createInstance(CustomEditorOutlineModel, outline, input.resource, target, (entry, options) => this._revealAside(input, entry, options), pin);
 	}
 
-	private async _createModel(input: CustomEditorInput, target: OutlineTarget, token: CancellationToken): Promise<CustomEditorOutlineModel | undefined> {
+	/**
+	 * Returns the outline of `input` once the extension resolved it, or `undefined` if it has none.
+	 */
+	private async _resolveOutline(input: CustomEditorInput, token: CancellationToken): Promise<ICustomEditorOutline | undefined> {
 		if (!input.outline) {
 			return undefined;
 		}
 		// The extension may still be resolving the outline
 		const outline = await raceCancellation(Promise.resolve(input.outline), token);
-		if (!outline || token.isCancellationRequested || input.outline !== outline) {
-			return undefined;
-		}
-		const revealAside = (entry: CustomEditorOutlineEntry, options: IEditorOptions) => this._revealAside(input, outline, entry, options);
-		return this._instantiationService.createInstance(CustomEditorOutlineModel, outline, input.resource, target, revealAside);
+		return outline && !token.isCancellationRequested && input.outline === outline ? outline : undefined;
 	}
 
 	/**
 	 * Opens another editor of the document of `input` to the side, like text editors do, and reveals
-	 * `entry` in it once its outline has the same symbol. Where there can't be another editor, e.g.
-	 * when the provider doesn't allow one or the window has a single editor group, reveals it in place.
+	 * `entry` in it once its outline has the same symbol. Returns `false` where there can't be another
+	 * editor, e.g. when the provider doesn't allow one or the window has a single editor group.
 	 */
-	private async _revealAside(input: CustomEditorInput, outline: ICustomEditorOutline, entry: CustomEditorOutlineEntry, options: IEditorOptions): Promise<void> {
+	private async _revealAside(input: CustomEditorInput, entry: CustomEditorOutlineEntry, options: IEditorOptions): Promise<boolean> {
 		const canOpenAside = this._editorGroupsService.supportsSplitting && !input.hasCapability(EditorInputCapabilities.Singleton);
 		const pane = canOpenAside ? await this._editorService.openEditor({ resource: input.resource, options: { ...options, override: input.viewType } }, SIDE_GROUP) : undefined;
 		const sideInput = pane && getCustomEditorInput(pane);
 		if (!sideInput || sideInput === input) {
-			return outline.revealSymbol(entry.symbol, !!options.preserveFocus, CancellationToken.None);
+			return false;
 		}
 		const store = new DisposableStore();
 		const cts = store.add(new CancellationTokenSource());
 		store.add(sideInput.onWillDispose(() => cts.cancel()));
+		// The document may never have the symbol, e.g. when it doesn't load
+		disposableTimeout(() => cts.cancel(), CustomEditorOutlineCreator._revealAsideTimeout, store);
 		try {
-			// The extension resolves the outline of the editor, and then the symbols of the document
-			while (!sideInput.outline && !cts.token.isCancellationRequested) {
-				await raceCancellation(Event.toPromise(this._outlineService.onDidChange, store), cts.token);
+			// Once the editor is resolved, it has its outline, or a promise of it while the extension
+			// resolves it, unless the extension provides none. The editor shows why it can't be resolved
+			await raceCancellation(sideInput.resolve(), cts.token).catch(() => undefined);
+			const sideOutline = await this._resolveOutline(sideInput, cts.token);
+			if (!sideOutline) {
+				return true;
 			}
-			const model = await this._createModel(sideInput, OutlineTarget.QuickPick, cts.token);
-			if (!model) {
-				return;
-			}
-			store.add(model);
-			if (model.isEmpty) {
-				await raceCancellation(Event.toPromise(Event.filter(model.onDidChange, () => !model.isEmpty), store), cts.token);
-			}
-			const target = model.allEntries.find(other => other.id === entry.id);
+			const model = store.add(this._instantiationService.createInstance(CustomEditorOutlineModel, sideOutline, sideInput.resource, OutlineTarget.QuickPick, undefined, undefined));
+			// The extension finds the symbols once the document loaded, and may add them over time
+			const target = await model.findEntry(entry.id, cts.token);
 			if (target && !cts.token.isCancellationRequested) {
 				// Without taking the focus back if the user moved on while the document loaded
 				const movedOn = !(this._editorService.activeEditorPane === pane && this._layoutService.hasFocus(Parts.EDITOR_PART));
 				await model.reveal(target, { preserveFocus: !!options.preserveFocus || movedOn }, false, false);
 			}
+			return true;
 		} finally {
 			store.dispose();
 		}

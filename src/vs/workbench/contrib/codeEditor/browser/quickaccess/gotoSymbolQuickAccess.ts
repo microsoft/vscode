@@ -364,20 +364,34 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				return;
 			}
 			const [active] = picker.activeItems;
-			const activeId = active && entries[active.index]?.id;
-			// An id that more entries share, e.g. the cell of a notebook, doesn't tell which one was active
-			const isUnique = (id: string | undefined, of: readonly INavigablePickEntry[]) => id !== undefined && of.filter(entry => entry.id === id).length === 1;
-			const keep = isUnique(activeId, entries) && isUnique(activeId, newEntries);
+			const activeKey = active && toKeys(entries)[active.index];
 			entries = newEntries;
 			items = toItems();
 			updatePickerItems();
 			// Keep the active entry when it is still there
-			const same = keep ? items.find(item => entries[item.index].id === activeId) : undefined;
+			const keys = toKeys(entries);
+			const same = activeKey !== undefined ? items.find(item => keys[item.index] === activeKey) : undefined;
 			if (same && picker.items.includes(same)) {
 				picker.activeItems = [same];
 			}
 		};
 	}
+}
+
+/**
+ * Returns keys that identify `entries` across updates of the outline: their ids, which some entries share,
+ * e.g. the headings of a notebook cell, with their place among the entries of the same id.
+ */
+function toKeys(entries: readonly INavigablePickEntry[]): (string | undefined)[] {
+	const occurrences = new Map<string, number>();
+	return entries.map(entry => {
+		if (entry.id === undefined) {
+			return undefined;
+		}
+		const occurrence = occurrences.get(entry.id) ?? 0;
+		occurrences.set(entry.id, occurrence + 1);
+		return `${occurrence}:${entry.id}`;
+	});
 }
 
 class GotoSymbolAction extends Action2 {
