@@ -28,7 +28,7 @@ import { CHAT_CATEGORY } from '../../chat/browser/actions/chatActions.js';
 import { Menus } from '../../sessions/browser/menus.js';
 import { IChangesRepository } from '../../sessions/common/changesRepositories.js';
 import { SessionChangesEditorDrawsHeaderContext } from '../../sessions/common/contextkeys.js';
-import { getActiveSessionChanges, IChangesEditorScope, IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../sessions/common/changesViewService.js';
+import { getActiveSessionChanges, IChangesEditorScope, IChangesSessionObservables, IChangesSessionScope, IChangesViewService, isChangesetOfOneRepository } from '../../sessions/common/changesViewService.js';
 import { createChangesSessionScope, desktopChangesEditorHeader } from './changesView.js';
 import { ChangesHasRepositoriesContext } from './changesViewService.js';
 import './media/changesView.css';
@@ -72,8 +72,9 @@ export class ChangesRepositoryPickerAction extends Action2 {
 
 
 /**
- * Chooses which one of the repositories of the chat the Changes show, with its own actions, branch and pull request. Showing
- * the changes of all of them at once is not offered, for the time being: their branches can differ.
+ * Chooses whether the Changes show the changes of every repository of the chat, grouped by repository, or of one, whose
+ * own actions, branch and pull request the Changes then offer. The changes of Git state, such as Branch Changes, are shown
+ * one repository at a time: their branches can differ.
  */
 export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActionViewItem {
 
@@ -96,21 +97,36 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		// Without an explicit scope the picker follows the active session
 		const changes = scope?.changes ?? getActiveSessionChanges(changesViewService);
 		const onDidChangeActions = new Emitter<void>();
-		const select = (repository: IChangesRepository) => {
+		const select = (repository: IChangesRepository | undefined) => {
 			const session = scope?.session.get();
 			// An explicit scope without a session must never write to the active session
 			if (scope && !session) {
 				return;
 			}
-			changesViewService.setRepository(repository.root, session, scope?.chat.get());
+			changesViewService.setRepository(repository?.root, session, scope?.chat.get());
 		};
 		const actionProvider: IActionWidgetDropdownActionProvider = {
 			onDidChangeActions: onDidChangeActions.event,
 			getActions: () => {
 				const selected = changes.repositoryObs.get();
-				const failures = changes.changesetObs.get()?.folderFailures?.get() ?? [];
+				const changeset = changes.changesetObs.get();
+				const failures = changeset?.folderFailures?.get() ?? [];
+				// The changes of Git state are shown one repository at a time, as each repository has its own branch
+				const ofOneRepository = isChangesetOfOneRepository(changeset);
+				const all: IActionWidgetDropdownAction = {
+					...action,
+					id: `${REPOSITORY_PICKER_ACTION_ID}.all`,
+					label: localize('changesRepositoryPicker.all', "All Repositories"),
+					tooltip: '',
+					description: ofOneRepository && changeset ? localize({ key: 'changesRepositoryPicker.allUnavailable', comment: ['{0} is the label of the shown changeset, for example Branch or Uncommitted.'] }, "Not for {0}", changeset.label) : undefined,
+					icon: Codicon.repoClone,
+					checked: !selected,
+					enabled: !ofOneRepository,
+					category: { label: '', order: 0, showHeader: false },
+					run: async () => select(undefined),
+				};
 				// A folder in no Git repository is grouped on its own but can't be picked
-				return changes.repositoriesObs.get().filter(repository => repository.kind !== undefined).map((repository): IActionWidgetDropdownAction => {
+				return [all, ...changes.repositoriesObs.get().filter(repository => repository.kind !== undefined).map((repository): IActionWidgetDropdownAction => {
 					const failure = changesViewService.findRepositoryFailure(repository, failures);
 					return {
 						...action,
@@ -125,7 +141,7 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 						category: { label: '', order: 1, showHeader: false },
 						run: async () => select(repository),
 					};
-				});
+				})];
 			},
 		};
 
@@ -164,10 +180,9 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		if (!this._iconElement || !this._nameElement) {
 			return;
 		}
-		// Shown only while the Changes show one repository (see ChangesHasRepositoriesContext)
 		const repository = this._changes.repositoryObs.get();
-		dom.reset(this._iconElement, renderIcon(repository ? this._getRepositoryIcon(repository) : Codicon.repo));
-		this._nameElement.textContent = repository ? repository.description ?? repository.name : this.action.label;
+		dom.reset(this._iconElement, renderIcon(repository ? this._getRepositoryIcon(repository) : Codicon.repoClone));
+		this._nameElement.textContent = repository ? repository.description ?? repository.name : localize('changesRepositoryPicker.all', "All Repositories");
 		this.updateTooltip();
 		this.updateAriaLabel();
 	}
@@ -176,15 +191,13 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		const repository = this._changes?.repositoryObs.get();
 		return repository
 			? localize('changesRepositoryPicker.tooltip', "Showing the changes of {0}", repository.description ?? repository.name)
-			: this.action.label;
+			: localize('changesRepositoryPicker.tooltipAll', "Showing the changes of all repositories");
 	}
 
 	protected override setAriaLabelAttributes(element: HTMLElement): void {
 		super.setAriaLabelAttributes(element);
 		const repository = this._changes?.repositoryObs.get();
-		if (repository) {
-			element.ariaLabel = localize('changesRepositoryPicker.ariaLabel', "Repository: {0}", repository.description ?? repository.name);
-		}
+		element.ariaLabel = localize('changesRepositoryPicker.ariaLabel', "Repository: {0}", repository ? repository.description ?? repository.name : localize('changesRepositoryPicker.all', "All Repositories"));
 	}
 
 	/** The icon of a repository, or of a folder in none. */

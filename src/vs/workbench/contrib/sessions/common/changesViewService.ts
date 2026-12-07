@@ -6,7 +6,7 @@
 import { constObservable, IObservable, IReader } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IChat, ISession, ISessionChangeset, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionChangesSummary, ISessionFileChange, ISessionWorkspace } from '../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, IChat, ISession, ISessionChangeset, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionChangesSummary, ISessionFileChange, ISessionWorkspace, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../services/sessions/common/session.js';
 import { ChangesViewMode, IsolationMode } from './changes.js';
 import type { IChangesRepository, IChangesRepositoryGroup } from './changesRepositories.js';
 
@@ -36,6 +36,14 @@ export const IChangesViewService = createDecorator<IChangesViewService>('changes
 export function findDefaultChangeset(changesets: readonly ISessionChangeset[], reader: IReader): ISessionChangeset | undefined {
 	return changesets.find(c => c.isDefault.read(reader))
 		?? changesets.find(c => c.isEnabled.read(reader));
+}
+
+/**
+ * Whether the Changes show the changes of `changeset` one repository at a time, never those of all of them at once: those
+ * of Git state, whose branch, base and pull request are each repository's own.
+ */
+export function isChangesetOfOneRepository(changeset: ISessionChangeset | undefined): boolean {
+	return changeset?.id === BRANCH_CHANGES_CHANGESET_ID || changeset?.id === UNCOMMITTED_CHANGES_CHANGESET_ID;
 }
 
 export interface IChangesViewSectionCollapseState {
@@ -79,8 +87,9 @@ export interface IChangesSessionObservables {
 	/** The repositories the changes are grouped by; empty when they are not grouped (see the service's grouping). */
 	readonly repositoriesObs: IObservable<readonly IChangesRepository[]>;
 	/**
-	 * The repository whose changes {@link changesObs} has: the picked one, else the one of the workspace's default folder, for
-	 * the time being; `undefined` when the changes are not in several repositories, or in none that can be picked.
+	 * The repository whose changes {@link changesObs} has, or `undefined` for all of them: the picked one, else, for a
+	 * changeset shown one repository at a time (see {@link isChangesetOfOneRepository}), the one of the workspace's default
+	 * folder. Always `undefined` when the changes are not in several repositories.
 	 */
 	readonly repositoryObs: IObservable<IChangesRepository | undefined>;
 	/**
@@ -197,7 +206,8 @@ export interface IChangesViewService {
 
 	/**
 	 * Shows the changes of one repository (by its root) of `chat` of `session`, which default to those of the main window,
-	 * or of its default repository (`undefined`). It filters the selected changeset; the changeset stays selected.
+	 * or of all of them (`undefined`), which a changeset shown one repository at a time shows of its default repository. It
+	 * filters the selected changeset; the changeset stays selected. Selecting another changeset clears it.
 	 */
 	setRepository(repositoryRoot: URI | undefined, session?: ISession, chat?: IChat): void;
 

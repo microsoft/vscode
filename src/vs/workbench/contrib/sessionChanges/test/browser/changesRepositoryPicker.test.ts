@@ -8,7 +8,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { IActionListDelegate, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
@@ -21,7 +21,7 @@ import { IKeybindingService } from '../../../../../platform/keybinding/common/ke
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { ISession, SessionRepositoryKind } from '../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ISession, ISessionChangeset, SessionRepositoryKind } from '../../../../services/sessions/common/session.js';
 import { IChangesRepository } from '../../../sessions/common/changesRepositories.js';
 import { IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../../sessions/common/changesViewService.js';
 import { ActiveEditorContext } from '../../../../common/contextkeys.js';
@@ -81,7 +81,7 @@ suite('ChangesRepositoryPicker', () => {
 		return { root, folder: root, folders: [root], name: path.split('/').pop()!, description: undefined, kind: isRepository ? SessionRepositoryKind.Folder : undefined, gitRepository: undefined };
 	};
 
-	function createPicker(repositories: readonly IChangesRepository[]) {
+	function createPicker(repositories: readonly IChangesRepository[], changeset?: ISessionChangeset) {
 		const selected = observableValue<IChangesRepository | undefined>('test.selected', undefined);
 		let shown: readonly IActionListItem<IActionWidgetDropdownAction>[] = [];
 		let delegate: IActionListDelegate<IActionWidgetDropdownAction> | undefined;
@@ -109,7 +109,7 @@ suite('ChangesRepositoryPicker', () => {
 		const changes = new class extends mock<IChangesSessionObservables>() {
 			override readonly repositoriesObs = constObservable(repositories);
 			override readonly repositoryObs: IObservable<IChangesRepository | undefined> = selected;
-			override readonly changesetObs = constObservable(undefined);
+			override readonly changesetObs = constObservable(changeset);
 		}();
 		const scope: IChangesSessionScope = { session: constObservable(new class extends mock<ISession>() { }()), chat: constObservable(undefined), changes, isMainWindow: false };
 		const action = new MenuItemAction({ id: 'test.repositoryPicker', title: 'Repository', icon: Codicon.repo }, undefined, undefined, undefined, undefined, contextKeyService, new class extends mock<ICommandService>() { }());
@@ -140,9 +140,23 @@ suite('ChangesRepositoryPicker', () => {
 		assert.deepStrictEqual({ upper: checkedRows(repositories[0]), lower: checkedRows(repositories[1]) }, { upper: ['Mono'], lower: ['mono'] });
 	});
 
-	test('offers only the repositories, neither all of them at once nor a folder in no Git repository', () => {
+	test('does not offer a folder in no Git repository', () => {
 		const { show } = createPicker([repository('/work/api'), repository('/work/notes', false), repository('/work/web')]);
-		assert.deepStrictEqual(show().filter(row => row.item).map(row => row.label), ['api', 'web']);
+		assert.deepStrictEqual(show().filter(row => row.item).map(row => row.label), ['All Repositories', 'api', 'web']);
+	});
+
+	test('offers all repositories at once, but not for Branch Changes, which are shown one repository at a time', () => {
+		const repositories = [repository('/work/api'), repository('/work/web')];
+		const rowsOf = (changesetId?: string) => createPicker(repositories, changesetId ? upcastPartial<ISessionChangeset>({ id: changesetId, label: 'Branch Changes', folderFailures: undefined }) : undefined)
+			.show().filter(row => row.item).map(row => ({ label: row.label, disabled: !!row.disabled, description: row.description }));
+		assert.deepStrictEqual({ session: rowsOf(), branch: rowsOf(BRANCH_CHANGES_CHANGESET_ID)[0] }, {
+			session: [
+				{ label: 'All Repositories', disabled: false, description: undefined },
+				{ label: 'api', disabled: false, description: undefined },
+				{ label: 'web', disabled: false, description: undefined },
+			],
+			branch: { label: 'All Repositories', disabled: true, description: 'Not for Branch Changes' },
+		});
 	});
 
 	test('reports picking a repository, and picking the same one again, without the repositories\' roots or names', () => {
