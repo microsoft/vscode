@@ -2431,6 +2431,25 @@ suite('EditorGroupsService', () => {
 		assert.strictEqual(part.activeGroup.isEmpty, true);
 	});
 
+	test('working sets - apply state disposes a dirty editor that the state restores an equal editor for', async function () {
+		const [part] = await createPart();
+
+		const input = createTestFileEditorInput(URI.file('foo/bar'), TEST_EDITOR_INPUT_ID);
+		await part.activeGroup.openEditor(input, { pinned: true });
+
+		const state = part.createState();
+
+		input.dirty = true;
+		await part.applyState(state);
+
+		// The editor restored from the state shows the document, the surviving instance is not leaked
+		const editors = part.groups.flatMap(group => group.editors);
+		assert.strictEqual(editors.length, 1);
+		assert.notStrictEqual(editors[0], input);
+		assert.strictEqual(editors[0].matches(input), true);
+		assert.strictEqual(input.isDisposed(), true);
+	});
+
 	test('working sets - apply state when the part has never been laid out does not throw and registers restored groups', async function () {
 		const [part] = await createPart();
 
