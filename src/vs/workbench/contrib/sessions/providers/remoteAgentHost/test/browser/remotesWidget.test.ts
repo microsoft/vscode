@@ -2248,6 +2248,29 @@ suite('RemotesWidget', () => {
 		});
 	});
 
+	test('centers the sandbox profile sync icon in a square button aligned with the picker', async () => {
+		const { parent, storageService, addHost } = createWidget();
+		await renderIcons(parent);
+		parent.style.setProperty('--vscode-button-secondaryBorder', 'currentColor');
+		const profile: ISandboxProfile = { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false }, updatedAt: 200 };
+		writeSandboxProfiles(storageService, [profile]);
+		const host = addHost('tunnel:laptop', new TestSandboxProfilesHost());
+		assignHostSandboxProfile(host, { ...profile, settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 100 });
+
+		const cell = parent.querySelector('[data-remote-id="tunnel:laptop"] .remotes-sandboxProfile-column')!;
+		const sync = cell.querySelector('.remotes-sandbox-profile-sync')!;
+		const button = sync.getBoundingClientRect();
+		const icon = sync.querySelector('.codicon-sync')!.getBoundingClientRect();
+		const picker = cell.querySelector('select')!.getBoundingClientRect();
+		assert.deepStrictEqual({
+			iconVisible: icon.width > 0 && icon.height > 0,
+			centeredX: Math.abs((icon.left - button.left) - (button.right - icon.right)) < 1,
+			centeredY: Math.abs((icon.top - button.top) - (button.bottom - icon.bottom)) < 1,
+			square: button.width === button.height,
+			alignedWithPicker: Math.abs(button.top - picker.top) < 1 && Math.abs(button.bottom - picker.bottom) < 1,
+		}, { iconVisible: true, centeredX: true, centeredY: true, square: true, alignedWithPicker: true });
+	});
+
 	test('hides the sync button when neither copy is known to be newer, while the picker still reports the profile as out of sync', () => {
 		const host = store.add(new TestSandboxProfilesHost());
 		const { parent, storageService, addHost } = createWidget();
