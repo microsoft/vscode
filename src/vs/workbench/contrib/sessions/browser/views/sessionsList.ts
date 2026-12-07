@@ -2667,7 +2667,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		for (const session of this.sessions) {
 			if (session.resource.toString() === resourceStr) {
 				if (this.hasInboxTabs() && !preserveCollapsed && !this.tree.hasElement(session)) {
-					const section = sessionInboxSections.find(id => id === this.getInboxSection(session));
+					const group = this.getRenderedSessionGroup(session);
+					const renderedSection = group ? this._renderSnapshot.comparisonSectionIds.get(group.id) : undefined;
+					const section = sessionInboxSections.find(id => id === (renderedSection ?? this.getInboxSection(session)));
 					if (section !== undefined && section !== this.inboxSection.get()) {
 						this.inboxSection.set(section, undefined);
 						this.inboxTabs.setActiveItem(sessionInboxSections.indexOf(section));
