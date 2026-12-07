@@ -63,6 +63,12 @@ export interface IRecentSessionWorkspace {
 	readonly color?: string;
 }
 
+/** A workspace file as it is read now. */
+export interface IResolvedSessionWorkspaceFile extends IRecentSessionWorkspace {
+	/** Whether folder entries of the file were not read, such as invalid ones or paths on a remote, so {@link folders} are not all of its folders. */
+	readonly skippedFolders: boolean;
+}
+
 /** Appearance saved in a workspace file, or in application storage for a standalone folder. */
 export interface ISessionWorkspaceAppearance {
 	/** The ID of a registered icon. */
@@ -107,7 +113,7 @@ export interface ISessionWorkspacesService {
 	getWorkspace(uri: URI): IRecentSessionWorkspace | undefined;
 
 	/** Reads the current workspace file without adding it to the catalogue. */
-	resolveWorkspaceFile(workspaceFile: URI): Promise<IRecentSessionWorkspace>;
+	resolveWorkspaceFile(workspaceFile: URI): Promise<IResolvedSessionWorkspaceFile>;
 
 	/**
 	 * Creates a workspace with at least one folder, in an owned workspace file of its own also for one folder, so it is never

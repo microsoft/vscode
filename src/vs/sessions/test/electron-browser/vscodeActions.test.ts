@@ -143,17 +143,18 @@ suite('VS Code Actions', () => {
 		const gamma = URI.file('/work/gamma');
 		const workspaceFile = (name: string) => URI.file(`/work/${name}.code-workspace`);
 		// The catalogue as the Agents window last read it, which can be behind the files
-		const workspaces: IRecentSessionWorkspace[] = ['ab', 'renamed', 'edited', 'deleted'].map(name => ({ uri: workspaceFile(name), name, folders: [alpha, beta], owned: true, ...(name === 'renamed' ? { previousUris: [workspaceFile('old')] } : {}) }));
+		const workspaces: IRecentSessionWorkspace[] = ['ab', 'renamed', 'edited', 'deleted', 'partial'].map(name => ({ uri: workspaceFile(name), name, folders: [alpha, beta], owned: true, ...(name === 'renamed' ? { previousUris: [workspaceFile('old')] } : {}) }));
 		workspaces.push({ uri: workspaceFile('a'), name: 'a', folders: [alpha], owned: true });
-		const files: [URI, URI[]][] = [[workspaceFile('ab'), [alpha, beta]], [workspaceFile('a'), [alpha]], [workspaceFile('renamed'), [alpha, beta]], [workspaceFile('edited'), [alpha, beta, gamma]], [workspaceFile('removed'), [alpha, beta]]];
+		// The folders read from each file, and whether folder entries in it, such as paths on a remote, were not read
+		const files: [URI, URI[], boolean?][] = [[workspaceFile('ab'), [alpha, beta]], [workspaceFile('a'), [alpha]], [workspaceFile('renamed'), [alpha, beta]], [workspaceFile('edited'), [alpha, beta, gamma]], [workspaceFile('removed'), [alpha, beta]], [workspaceFile('partial'), [alpha, beta], true]];
 		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
 			getWorkspace: uri => workspaces.find(workspace => isEqual(workspace.uri, uri) || workspace.previousUris?.some(previous => isEqual(previous, uri))),
 			resolveWorkspaceFile: async uri => {
-				const folders = files.find(([file]) => isEqual(file, uri))?.[1];
+				const [, folders, skippedFolders] = files.find(([file]) => isEqual(file, uri)) ?? [];
 				if (!folders) {
 					throw new Error('File not found');
 				}
-				return { uri, name: uri.path, folders, owned: true };
+				return { uri, name: uri.path, folders, owned: true, skippedFolders: !!skippedFolders };
 			},
 		}));
 		const calls: { open: string[]; forceNewWindow?: boolean; chat?: string }[] = [];
@@ -181,6 +182,7 @@ suite('VS Code Actions', () => {
 			['chat added a folder', 'ab', [folder(alpha), folder(beta), folder(gamma)]],
 			['workspace file has another folder now', 'edited', [folder(alpha), folder(beta)]],
 			['workspace file deleted', 'deleted', [folder(alpha), folder(beta)]],
+			['workspace file has a folder that was not read', 'partial', [folder(alpha), folder(beta)]],
 			['workspace no longer known', 'removed', [folder(alpha), folder(beta)]],
 			['worktree', 'ab', [folder(alpha, URI.file('/work/alpha.worktrees/session')), folder(beta)]],
 		] satisfies [string, string, ISessionFolder[]][]) {
@@ -206,6 +208,7 @@ suite('VS Code Actions', () => {
 			'chat added a folder': folders('/work/alpha', '/work/beta', '/work/gamma'),
 			'workspace file has another folder now': folders('/work/alpha', '/work/beta'),
 			'workspace file deleted': folders('/work/alpha', '/work/beta'),
+			'workspace file has a folder that was not read': folders('/work/alpha', '/work/beta'),
 			'workspace no longer known': folders('/work/alpha', '/work/beta'),
 			'worktree': folders('/work/alpha.worktrees/session', '/work/beta'),
 		});
@@ -217,23 +220,24 @@ suite('VS Code Actions', () => {
 		const gamma = URI.file('/work/gamma');
 		const untitled = (id: string) => URI.file(`/user-data/Workspaces/${id}/workspace.json`);
 		const saved = URI.file('/work/ab.code-workspace');
-		const files: [URI, URI[]][] = [[untitled('ab'), [alpha, beta]], [untitled('abg'), [alpha, beta, gamma]], [untitled('ag'), [alpha, gamma]], [saved, [alpha, beta]]];
+		const files: [URI, URI[], boolean?][] = [[untitled('ab'), [alpha, beta]], [untitled('abg'), [alpha, beta, gamma]], [untitled('ag'), [alpha, gamma]], [untitled('bg-and-remote'), [beta, gamma], true], [saved, [alpha, beta]]];
 		const workspaceWindow = (id: number, workspace: string): IOpenedMainWindow => ({ ...createWindow(id), workspace: { id: workspace, configPath: untitled(workspace) } });
 		const windows: IOpenedMainWindow[] = [
 			workspaceWindow(getWindowId(mainWindow), 'ag'),
 			workspaceWindow(2, 'abg'),
 			workspaceWindow(3, 'unreadable'),
 			workspaceWindow(4, 'ab'),
+			workspaceWindow(6, 'bg-and-remote'),
 			{ ...createWindow(5), workspace: { id: 'alpha', uri: alpha } },
 		];
 		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
 			getWorkspace: uri => isEqual(uri, saved) ? { uri, name: 'ab', folders: [alpha, beta], owned: true } : undefined,
 			resolveWorkspaceFile: async uri => {
-				const folders = files.find(([file]) => isEqual(file, uri))?.[1];
+				const [, folders, skippedFolders] = files.find(([file]) => isEqual(file, uri)) ?? [];
 				if (!folders) {
 					throw new Error('File not found');
 				}
-				return { uri, name: uri.path, folders, owned: true };
+				return { uri, name: uri.path, folders, owned: true, skippedFolders: !!skippedFolders };
 			},
 		}));
 		const calls: { open: string[]; forceNewWindow?: boolean; chat?: string }[] = [];
@@ -256,7 +260,7 @@ suite('VS Code Actions', () => {
 			['same folders in another order', [beta, alpha], undefined],
 			['three folders', [alpha, beta, gamma], undefined],
 			['only the Agents window has the folders', [alpha, gamma], undefined],
-			['no window has the folders', [beta, gamma], undefined],
+			['a window has the folders and one that was not read', [beta, gamma], undefined],
 			['one folder', [alpha], undefined],
 			['workspace file the session was created in', [alpha, beta], saved],
 		] satisfies [string, URI[], URI | undefined][]) {
@@ -277,7 +281,7 @@ suite('VS Code Actions', () => {
 			'same folders in another order': open('workspace /user-data/Workspaces/ab/workspace.json'),
 			'three folders': open('workspace /user-data/Workspaces/abg/workspace.json'),
 			'only the Agents window has the folders': open('folder /work/alpha', 'folder /work/gamma'),
-			'no window has the folders': open('folder /work/beta', 'folder /work/gamma'),
+			'a window has the folders and one that was not read': open('folder /work/beta', 'folder /work/gamma'),
 			'one folder': open('folder /work/alpha'),
 			'workspace file the session was created in': open('workspace /work/ab.code-workspace'),
 		});

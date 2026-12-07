@@ -40,7 +40,7 @@ import { IFolderToOpen, IOpenedMainWindow } from '../../../platform/window/commo
 import { ILabelService, Verbosity } from '../../../platform/label/common/label.js';
 import { OPEN_VSCODE_WINDOW_COMMAND_ID, RETURN_TO_VSCODE_EDITOR_COMMAND_ID, SHOULD_SHOW_RETURN_TO_VSCODE_EDITOR_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IChat, ISession, ISessionWorkspaceConfig, isSessionCreated } from '../../../workbench/services/sessions/common/session.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IResolvedSessionWorkspaceFile, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 import { isWorkspaceIdentifier } from '../../../platform/workspace/common/workspace.js';
 
@@ -134,11 +134,12 @@ async function findOpenWorkspaceWithFolders(folders: readonly URI[], nativeHostS
 			return undefined;
 		}
 	}));
-	return workspaces.find(workspace => workspace && hasSameFolders(workspace.folders, folders))?.uri;
+	return workspaces.find(workspace => workspace && hasExactlyFolders(workspace, folders))?.uri;
 }
 
-function hasSameFolders(folders: readonly URI[], other: readonly URI[]): boolean {
-	return folders.length === other.length && other.every(folder => folders.some(candidate => extUriBiasedIgnorePathCase.isEqual(candidate, folder)));
+/** Whether a workspace file has exactly these folders, which is unknown when some of its folder entries were not read. */
+function hasExactlyFolders(workspace: IResolvedSessionWorkspaceFile, folders: readonly URI[]): boolean {
+	return !workspace.skippedFolders && workspace.folders.length === folders.length && folders.every(folder => workspace.folders.some(candidate => extUriBiasedIgnorePathCase.isEqual(candidate, folder)));
 }
 
 /**
@@ -150,14 +151,14 @@ async function getWorkspaceFileToOpen(workspaceConfig: ISessionWorkspaceConfig, 
 	if (!known) {
 		return undefined;
 	}
-	let current: IRecentSessionWorkspace;
+	let current: IResolvedSessionWorkspaceFile;
 	try {
 		// The catalogue can be behind the file, and does not follow it at all while workspaces are disabled
 		current = await sessionWorkspacesService.resolveWorkspaceFile(known.uri);
 	} catch {
 		return undefined;
 	}
-	return hasSameFolders(current.folders, folders) ? current.uri : undefined;
+	return hasExactlyFolders(current, folders) ? current.uri : undefined;
 }
 
 /**

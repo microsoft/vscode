@@ -26,7 +26,7 @@ import { hasWorkspaceFileExtension } from '../../../../platform/workspace/common
 import { isRecentWorkspace, IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { observableSessionWorkspacesEnabled } from '../common/sessionConfig.js';
 import { ISessionWorkspaceFileContent, ISessionWorkspaceFileEdit, SessionWorkspaceFile } from '../common/sessionWorkspaceFile.js';
-import { getOwnedSessionWorkspacesHome, IRecentSessionWorkspace, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
+import { getOwnedSessionWorkspacesHome, IRecentSessionWorkspace, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionsRecentWorkspacesService } from './sessionsRecentWorkspacesService.js';
 
 const STORAGE_KEY_WORKSPACES = 'sessions.workspaces';
@@ -179,7 +179,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		return this._getManagedWorkspace(uri) ?? this.recentWorkspaceFiles.get().find(file => this.uriIdentityService.extUri.isEqual(file.uri, uri));
 	}
 
-	async resolveWorkspaceFile(workspaceFile: URI): Promise<IRecentSessionWorkspace> {
+	async resolveWorkspaceFile(workspaceFile: URI): Promise<IResolvedSessionWorkspaceFile> {
 		const managed = this._getManagedWorkspace(workspaceFile);
 		let parsed: ISessionWorkspaceFileContent;
 		try {
@@ -187,18 +187,22 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		} catch (error) {
 			// What is known about a managed workspace file stays, rather than folders that may be on another computer
 			if (this._isFoldersUnknownError(error) && managed && this.uriIdentityService.extUri.isEqual(managed.uri, workspaceFile)) {
-				return managed;
+				// Its folders are the catalogue's, as the file was last read, and not a partial read of it now
+				return { ...managed, skippedFolders: false };
 			}
 			throw error;
 		}
 		const local = this._localAppearance.get(this.uriIdentityService.extUri.getComparisonKey(workspaceFile));
-		return this._withAppearance({
-			uri: workspaceFile,
-			name: parsed.name,
-			folders: parsed.folders,
-			owned: managed?.owned ?? this._isOwnedWorkspaceFile(workspaceFile),
-			...(managed?.previousUris ? { previousUris: managed.previousUris } : {}),
-		}, this._displayAppearance(parsed, local));
+		return {
+			...this._withAppearance({
+				uri: workspaceFile,
+				name: parsed.name,
+				folders: parsed.folders,
+				owned: managed?.owned ?? this._isOwnedWorkspaceFile(workspaceFile),
+				...(managed?.previousUris ? { previousUris: managed.previousUris } : {}),
+			}, this._displayAppearance(parsed, local)),
+			skippedFolders: parsed.hasErrors,
+		};
 	}
 
 	createWorkspace(name: string, folders: readonly URI[], appearance?: ISessionWorkspaceAppearance): Promise<IRecentSessionWorkspace> {
@@ -398,7 +402,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	}
 
 	async openWorkspace(workspaceFile: URI): Promise<IRecentSessionWorkspace> {
-		const workspace = await this.resolveWorkspaceFile(workspaceFile);
+		const { skippedFolders: _skippedFolders, ...workspace } = await this.resolveWorkspaceFile(workspaceFile);
 		if (!workspace.folders.length) {
 			throw new Error(localize('workspaceFileWithoutFolders', "The workspace file has no folders."));
 		}
