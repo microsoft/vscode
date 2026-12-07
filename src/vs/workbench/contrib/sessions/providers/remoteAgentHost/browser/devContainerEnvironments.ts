@@ -273,11 +273,12 @@ export class DevContainerEnvironments extends Disposable {
 		this._telemetryService.publicLog2<DevContainerEnvironmentLifecycleEvent, DevContainerEnvironmentLifecycleClassification>('vscodeAgents.devContainer/environmentLifecycle', event);
 	}
 
-	/** Remembers that an environment had sessions, which deleting it reports. */
-	private _rememberSessions(state: IEnvironmentState): void {
+	/** Remembers that environments had sessions, which deleting them reports. */
+	private _rememberSessions(states: readonly IEnvironmentState[]): void {
+		const ids = new Set(states.map(state => state.stored.id));
 		const stored = this._readStored();
-		if (stored.some(environment => environment.id === state.stored.id && !environment.hadSessions)) {
-			this._writeStored(stored.map(environment => environment.id === state.stored.id ? { ...environment, hadSessions: true } : environment));
+		if (stored.some(environment => ids.has(environment.id) && !environment.hadSessions)) {
+			this._writeStored(stored.map(environment => ids.has(environment.id) ? { ...environment, hadSessions: true } : environment));
 		}
 	}
 
@@ -315,6 +316,8 @@ export class DevContainerEnvironments extends Disposable {
 		}
 		this._publish();
 		this._reconcile();
+		// Restored providers can list their cached sessions without announcing them as added.
+		this._rememberSessions([...this._states.values()].filter(state => state.provider.getSessions().length > 0));
 	}
 
 	private _createState(stored: IStoredDevContainerEnvironment, sourceConnection: IAgentConnection | undefined): IEnvironmentState {
@@ -343,7 +346,7 @@ export class DevContainerEnvironments extends Disposable {
 		const state: IEnvironmentState = { stored, uri, address, provider, store, operations: new Sequencer(), sourceConnection, pending: undefined, staged: false, deleting: false, defaultDirectory: undefined, engine: stored.engine };
 		store.add(provider.onDidChangeSessions(event => {
 			if (event.added.length) {
-				this._rememberSessions(state);
+				this._rememberSessions([state]);
 			}
 		}));
 		this._states.set(address, state);

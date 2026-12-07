@@ -614,7 +614,7 @@ suite('Dev Container Agent Host Service', () => {
 	test('reports creating environments and deleting them with their age and whether they had sessions, but not removing one whose creation failed', async () => {
 		const day = 24 * 60 * 60 * 1000;
 		const connect: { failure?: Error } = {};
-		const { service, remoteService, createHostConnection, providersService, telemetry } = setupEnvironments(undefined, {
+		const { service, remoteService, createHostConnection, providersService, configurationService, telemetry } = setupEnvironments(undefined, {
 			localDocker: true,
 			stored: [
 				{ id: 'legacy', sourceAddress: LocalDevContainerEnvironmentHost, name: 'Legacy', engine: 'docker' },
@@ -630,6 +630,11 @@ suite('Dev Container Agent Host Service', () => {
 		});
 		remoteService.setHostConnection('ssh:build', createHostConnection());
 		await waitForState(service.environmentHosts, hosts => hosts.has('ssh:build') && hosts.has(LocalDevContainerEnvironmentHost));
+		const provider = (name: string) => providersService.getProviders().find((provider): provider is TestProvider => provider instanceof TestProvider && provider.config.name === name)!;
+		// A restored provider can list its cached sessions without announcing them, which restoring the environments again notices.
+		provider('Legacy').sessionPublished = true;
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === DevContainerEnvironmentsEnabledSettingId }));
+		provider('Legacy').removeSession();
 		const created = await service.createEnvironment('ssh:build', { origin: 'agentTool', engine: 'wslc', promptForEngine: false });
 		// It counts as having had sessions after its last one was removed.
 		service.provider!.publishSession();
@@ -638,7 +643,7 @@ suite('Dev Container Agent Host Service', () => {
 		await assert.rejects(service.createEnvironment(LocalDevContainerEnvironmentHost, { origin: 'remoteEnvironments' }), /Docker failed/);
 		connect.failure = new CancellationError();
 		await assert.rejects(service.createEnvironment(LocalDevContainerEnvironmentHost, { origin: 'remoteEnvironments' }), /Canceled/);
-		const named = (name: string) => service.environments.get().find(environment => (providersService.getProvider(environment.providerId) as TestProvider | undefined)?.config.name === name)!.address;
+		const named = (name: string) => service.environments.get().find(environment => environment.providerId === provider(name).id)!.address;
 		await service.deleteEnvironment(created.address);
 		await service.deleteEnvironment(named('Legacy'));
 		await service.deleteEnvironment(named('Aged'));
@@ -650,7 +655,7 @@ suite('Dev Container Agent Host Service', () => {
 			{ ...create, outcome: 'cancelled', origin: 'remoteEnvironments', hostKind: 'local', engine: undefined },
 			{ ...deleted, hostKind: 'ssh', engine: 'wslc', ageDays: 0, hadSessions: true },
 			// Environments created before their creation time was stored have no age.
-			{ ...deleted, hostKind: 'local', engine: 'docker', ageDays: undefined, hadSessions: false },
+			{ ...deleted, hostKind: 'local', engine: 'docker', ageDays: undefined, hadSessions: true },
 			{ ...deleted, hostKind: 'local', engine: undefined, ageDays: 3, hadSessions: false },
 		]);
 	});

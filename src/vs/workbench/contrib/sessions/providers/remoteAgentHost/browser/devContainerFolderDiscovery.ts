@@ -178,7 +178,7 @@ export class DevContainerFolderDiscovery extends Disposable {
 		try {
 			containers = await request;
 		} catch (error) {
-			// Only the engines' timeouts cancel listing this computer; a host's connection can also cancel its request.
+			// This computer's listing fails with a cancellation only when every engine stalled; a host's connection can also cancel its request.
 			this._reportListing(address, connection, !connection && isCancellationError(error) ? 'timedOut' : 'failed', undefined);
 			if (isCurrent()) {
 				this._logService.warn(`[DevContainerFolderDiscovery] Failed to list the folder Dev Containers on ${address}`, error);
