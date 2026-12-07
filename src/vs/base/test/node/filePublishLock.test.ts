@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { spawn, spawnSync } from 'child_process';
+import { ChildProcess, spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import { timeout } from '../../common/async.js';
@@ -27,6 +27,10 @@ suite('File publish lock', () => {
 	teardown(async () => {
 		await fs.promises.rm(directory, { recursive: true, force: true });
 	});
+
+	function spawnIdleProcess(): ChildProcess {
+		return spawn(process.execPath, ['-e', 'setInterval(() => { }, 1000)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
+	}
 
 	test('simultaneous recoverers of a crashed holder serialize publication', async () => {
 		const lockPath = join(directory, 'publish.lock');
@@ -55,7 +59,7 @@ suite('File publish lock', () => {
 	});
 
 	test('waits for a live holder in another process', async () => {
-		const holder = spawn(process.execPath, ['-e', 'setInterval(() => { }, 1000)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
+		const holder = spawnIdleProcess();
 		const cts = new CancellationTokenSource();
 		try {
 			const lockPath = join(directory, 'publish.lock');
@@ -91,11 +95,28 @@ suite('File publish lock', () => {
 		assert.deepStrictEqual((await fs.promises.readdir(lockPath)).sort(), ['1', '2']);
 	});
 
-	test('fails closed when a file occupies the lock path', async () => {
-		const lockPath = join(directory, 'publish.lock');
-		await fs.promises.writeFile(lockPath, 'held\n');
-		let published = false;
-		await assert.rejects(withFilePublishLock(lockPath, CancellationToken.None, async () => { published = true; }), /EEXIST/);
-		assert.deepStrictEqual({ published, content: await fs.promises.readFile(lockPath, 'utf8') }, { published: false, content: 'held\n' });
+	test('replaces a lock file of an earlier version once its holder exits', async () => {
+		const holder = spawnIdleProcess();
+		const exited = new Promise(resolve => holder.once('exit', resolve));
+		try {
+			const lockPath = join(directory, 'publish.lock');
+			await fs.promises.writeFile(lockPath, `${holder.pid}\n`);
+
+			let published = false;
+			const publication = withFilePublishLock(lockPath, CancellationToken.None, async () => { published = true; });
+			await timeout(300);
+			const whileHeld = { published, lockFile: await fs.promises.readFile(lockPath, 'utf8') };
+			holder.kill();
+			await exited;
+			await publication;
+
+			assert.deepStrictEqual({ whileHeld, published, entries: await fs.promises.readdir(lockPath) }, {
+				whileHeld: { published: false, lockFile: `${holder.pid}\n` },
+				published: true,
+				entries: ['1'],
+			});
+		} finally {
+			holder.kill();
+		}
 	});
 });
