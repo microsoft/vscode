@@ -33,6 +33,14 @@ export function appliedSteerMessage(text: string): Message {
 	return { text: withoutModelNote(text), origin: { kind: MessageKind.Agent }, _meta: withNextActionPredictionSteer(undefined) };
 }
 
+/** Sets `key`, keeping only the latest entries: one whose event never comes is dropped in time. */
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V): void {
+	map.set(key, value);
+	if (map.size > 16) {
+		map.delete(map.keys().next().value!);
+	}
+}
+
 /** The note for the model that ends the tool result of an answer Next Action Prediction gave, and no other. */
 const automaticAnswerNote = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
 
@@ -46,7 +54,7 @@ export class AutomaticAnswers {
 	recorded(e: SessionEventPayload<'human_response.recorded'>): void {
 		const r = e.data.response;
 		if (!e.agentId && e.data.toolCallId) {
-			this._answers.set(e.data.toolCallId, r.responseKind === 'user_input' ? r.answer : r.responseKind === 'ask_user' ? Object.values(r.content).flat().join(', ') : '');
+			setBounded(this._answers, e.data.toolCallId, r.responseKind === 'user_input' ? r.answer : r.responseKind === 'ask_user' ? Object.values(r.content).flat().join(', ') : '');
 		}
 	}
 
@@ -339,7 +347,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (r.action === 'applied') {
 			const requestId = r.requestId !== undefined ? this._ahpToRuntime.get(r.requestId) ?? r.requestId : undefined;
 			if (requestId) {
-				this._answeredWith.set(requestId, r.suggestionId);
+				setBounded(this._answeredWith, requestId, r.suggestionId);
 			}
 			return;
 		}
@@ -376,7 +384,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (take && this._recorded.includes(messageId)) {
 			void this._reportInteraction({ suggestionId: take.id, action: 'applied', messageId });
 		} else if (take) {
-			this._sentFrom.set(messageId, take.id);
+			setBounded(this._sentFrom, messageId, take.id);
 		}
 	}
 

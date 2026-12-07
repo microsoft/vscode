@@ -553,6 +553,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				return;
 			}
 			this._reported.add(key);
+			if (this._reported.size > 1000) {
+				this._reported.delete(this._reported.values().next().value!);
+			}
 		}
 		entry.connection.nextActionPrediction.report(URI.parse(entry.chat), report)
 			.catch(error => this._logService.trace(`[NAP] report ${report.action} dropped`, error));

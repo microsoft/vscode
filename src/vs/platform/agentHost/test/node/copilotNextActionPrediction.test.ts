@@ -542,6 +542,17 @@ suite('CopilotNextActionPrediction', () => {
 		}
 	});
 
+	test('a send the runtime never records is forgotten in time, the latest kept', () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		for (let i = 0; i <= 16; i++) {
+			bridge.sent({ id: `s${i}` }, `m${i}`);
+		}
+		bridge.messageRecorded('m0');
+		bridge.messageRecorded('m16');
+		assert.deepStrictEqual(session.reports, [{ suggestionId: 's16', action: 'applied', messageId: 'm16' }]);
+	});
+
 	test('a message queued from a take reports it as it is queued, once, and its send later reports nothing more', () => {
 		const session = new FakeSession();
 		const { bridge, changed } = createBridge(session);
