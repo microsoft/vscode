@@ -15,12 +15,14 @@ import { MenuItemAction, MenuRegistry } from '../../platform/actions/common/acti
 import { ICommandService } from '../../platform/commands/common/commands.js';
 import { ContextKeyExpr, IContextKeyService } from '../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../platform/contextview/browser/contextView.js';
+import { IInstantiationService } from '../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../platform/keybinding/common/keybinding.js';
 import { INotificationService, NotificationsFilter } from '../../platform/notification/common/notification.js';
 import { registerIcon } from '../../platform/theme/common/iconRegistry.js';
 import { IThemeService } from '../../platform/theme/common/themeService.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../workbench/common/contributions.js';
 import { IsAuxiliaryWindowContext, IsSessionsWindowContext, NotificationsCenterVisibleContext } from '../../workbench/common/contextkeys.js';
+import { NotificationsCenter } from '../../workbench/browser/parts/notifications/notificationsCenter.js';
 import { TOGGLE_NOTIFICATIONS_CENTER } from '../../workbench/browser/parts/notifications/notificationsCommands.js';
 import { NotificationsStatus } from '../../workbench/browser/parts/notifications/notificationsStatus.js';
 import { Menus, SessionActivityBarGroup } from '../../workbench/contrib/sessions/browser/menus.js';
@@ -34,6 +36,11 @@ const doNotDisturbIcon = registerIcon('sessions-notifications-do-not-disturb', C
 const visibilityContextKeys = new Set([NotificationsCenterVisibleContext.key]);
 
 const notificationEntries = new Set<{ readonly container: HTMLElement; readonly label: HTMLElement }>();
+
+export function connectNotificationsActivityBar(instantiationService: IInstantiationService, center: NotificationsCenter, status: NotificationsStatus): NotificationsActivityBarStatus {
+	center.setFocusRestorerProvider(getNotificationsActivityBarFocusRestorer);
+	return instantiationService.createInstance(NotificationsActivityBarStatus, status);
+}
 
 export function getNotificationsActivityBarFocusRestorer(element: HTMLElement): (() => boolean) | undefined {
 	const entry = [...notificationEntries].find(entry => entry.label === element);

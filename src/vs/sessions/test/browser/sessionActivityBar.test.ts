@@ -271,6 +271,13 @@ suite('Sessions - Session Activity Bar', () => {
 		target.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true }));
 	}
 
+	function activateLastActivityBarEntry(entry: HTMLElement): void {
+		// Select the entry through the toolbar because inactive Electron windows can skip native focus events.
+		key(entry, 35, 'End');
+		key(entry, 13, 'Enter');
+		entry.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+	}
+
 	function registerNotificationsContribution(disposables: Pick<DisposableStore, 'add'>): IActionViewItemService {
 		let factory: IActionViewItemFactory | undefined;
 		const service = new class extends NullActionViewItemService {
@@ -664,8 +671,7 @@ suite('Sessions - Session Activity Bar', () => {
 				await timeout(0);
 				const mutedAgain = state();
 				button.click();
-				key(button, 13, 'Enter');
-				button.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+				activateLastActivityBarEntry(button);
 				await timeout(0);
 
 				const normal = {
@@ -712,8 +718,7 @@ suite('Sessions - Session Activity Bar', () => {
 			await timeout(250);
 			const button = label('Notifications');
 			button.focus();
-			key(button, 13, 'Enter');
-			button.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+			activateLastActivityBarEntry(button);
 			await timeout(100);
 			const afterOpen = {
 				sameButton: button === label('Notifications'),
