@@ -19,10 +19,11 @@ import { shellEscape } from './sshRemoteAgentHostHelpers.js';
  * This finds the program like Windows OpenSSH, which starts the ProxyCommand without a shell: first up to the space
  * or tab after `.exe`, then the whole command, then each prefix ending before a space or tab, shortest first, as
  * CreateProcessW resolves an unquoted command line, appending `.exe` when the path has no extension. Only an existing
- * file is quoted, as that exact file. A command that starts with a program name instead of a path is left to the shell.
+ * file is quoted, as that exact file. Program names without a directory are left to the shell, which also searches the
+ * PATH. Relative paths resolve against the current directory, as the ProxyCommand runs there.
  */
 export async function quoteSSHProxyCommandProgram(command: string, windows = process.platform === 'win32', isFile: (path: string) => Promise<boolean> = SymlinkSupport.existsFile): Promise<string> {
-	if (!windows || !/^[^ \t"]*[\\/]/.test(command)) {
+	if (!windows || command.startsWith('"')) {
 		return command;
 	}
 	const candidates = [command];
@@ -36,7 +37,7 @@ export async function quoteSSHProxyCommandProgram(command: string, windows = pro
 	for (const program of candidates) {
 		const file = /\.[^.\\/]*$/.test(program) ? program : `${program}.exe`;
 		// Percent tokens are expanded later, so their files cannot be checked yet.
-		if (!program.includes('%') && await isFile(file)) {
+		if (/[\\/]/.test(program) && !program.includes('%') && await isFile(file)) {
 			return file.includes(' ') ? `"${file}"${command.slice(program.length)}` : command;
 		}
 	}

@@ -42,17 +42,19 @@ suite('SSH ProxyCommand', () => {
 	});
 
 	test('quotes a Windows program path with spaces like Windows OpenSSH resolves it', async () => {
-		const files = new Set(['C:\\Program Files (x86)\\Tool\\proxy.exe', 'C:\\Program Files\\Tool\\proxy.exe', 'C:\\Program Files\\Tool\\proxy.cmd', 'C:\\Tools\\proxy.cmd']);
+		const files = new Set(['C:\\Program Files (x86)\\Tool\\proxy.exe', 'C:\\Program Files\\Tool\\proxy.exe', 'C:\\Program Files\\Tool\\proxy.cmd', 'C:\\Tools\\proxy.cmd', 'Proxy Tools\\proxy.exe', 'My Proxy.exe']);
 		const isFile = async (path: string) => files.has(path);
 		const commands = [
 			'C:\\Program Files (x86)\\Tool\\proxy.exe %h %p',
 			'C:\\Program Files\\Tool\\proxy %h',
 			'C:\\Program Files\\Tool\\proxy.cmd --port %p %h',
 			'C:\\Program Files\\Tool\\proxy.cmd\t%h\t%p',
+			'Proxy Tools\\proxy %h %p',
 			'C:\\Tools\\proxy.cmd --helper C:\\Program Files\\Tool\\proxy.exe %h',
 			'C:\\Missing Tool\\proxy.exe %h',
 			'"C:\\Program Files\\Tool\\proxy.exe" %h',
 			'cmd /c C:\\Program Files\\Tool\\proxy.cmd %h',
+			'My Proxy %h',
 		];
 		assert.deepStrictEqual([
 			...await Promise.all(commands.map(command => quoteSSHProxyCommandProgram(command, true, isFile))),
@@ -62,10 +64,12 @@ suite('SSH ProxyCommand', () => {
 			'"C:\\Program Files\\Tool\\proxy.exe" %h',
 			'"C:\\Program Files\\Tool\\proxy.cmd" --port %p %h',
 			'"C:\\Program Files\\Tool\\proxy.cmd"\t%h\t%p',
+			'"Proxy Tools\\proxy.exe" %h %p',
 			'C:\\Tools\\proxy.cmd --helper C:\\Program Files\\Tool\\proxy.exe %h',
 			'C:\\Missing Tool\\proxy.exe %h',
 			'"C:\\Program Files\\Tool\\proxy.exe" %h',
 			'cmd /c C:\\Program Files\\Tool\\proxy.cmd %h',
+			'My Proxy %h',
 			'/opt/proxy tools/proxy %h',
 		]);
 	});
