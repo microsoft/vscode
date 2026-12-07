@@ -453,6 +453,8 @@ pub enum CodeError {
 	NoRunningTunnel,
 	#[error("no agent host process is currently running")]
 	NoRunningAgentHost,
+	#[error("could not reserve agent host backend startup: {0}")]
+	AgentHostStartupReservationFailed(std::io::Error),
 	#[error("rpc call failed: {0:?}")]
 	TunnelRpcCallFailed(ResponseError),
 	#[cfg(windows)]
@@ -508,6 +510,8 @@ pub enum CodeError {
 	ServerDownloadError(String),
 	#[error("The agent host server failed to start: {0}")]
 	AgentHostServerStartFailed(String),
+	#[error("{0}")]
+	GitHubEnvironmentStopped(String),
 	#[error("Updates are are not available: {0}")]
 	UpdatesNotConfigured(&'static str),
 	// todo: can be specialized when update service is moved to CodeErrors

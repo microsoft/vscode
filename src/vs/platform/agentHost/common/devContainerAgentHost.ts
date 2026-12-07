@@ -103,7 +103,7 @@ export interface IDevContainerAgentHostUserStateReport {
 	readonly stage: 'mount' | 'up' | 'link' | 'userCommands';
 	/**
 	 * `mount`: added, existingContainer, skipped, failed. `link`: linked, noMount, homeNotFound, missingCapabilities, readOnlyRootfs,
-	 * homeInaccessible, stateNotRootOwned, untrustedState, failed. `up`, `userCommands`: succeeded, failed.
+	 * readOnlyVolume, homeInaccessible, stateNotRootOwned, untrustedState, failed. `up`, `userCommands`: succeeded, failed.
 	 */
 	readonly outcome: string;
 	/** Fixed identifier of what failed or why the stage was skipped. `mount` with outcome added: `composeContainer` when looking up an existing Compose container failed. */

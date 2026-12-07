@@ -54,7 +54,7 @@ import type { AgentChatMoveDestination } from '../../../../../../platform/agentH
 import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
-import { buildBranchChangesetUri, buildFolderChangesetOwnerUri } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangesetUri, uncommittedChangesetDescription, uncommittedChangesetLabel } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { withSessionNonRepositoryFolders } from '../../../../../../platform/agentHost/common/meta/agentSessionNonRepositoryFoldersMeta.js';
 import { withSessionRepositories } from '../../../../../../platform/agentHost/common/meta/agentSessionRepositoriesMeta.js';
 import { toRemoteSessionMessageMetadata, withRemoteSessionOrigin } from '../../../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
@@ -86,7 +86,7 @@ import { ILanguageModelsService, type ILanguageModelChatMetadata } from '../../.
 import type { IChatModel, IChatModelInputState, IInputModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { ISessionChangeEvent, ISessionsProvider, type INestedChatWorkspace, NestedChatWorkspaceError, type ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { CanvasOpenFailedError } from '../../../../../../workbench/contrib/canvases/common/agentHostCanvasConsent.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
 import { readSessionChangesStats } from '../../../../../../workbench/services/sessions/common/sessionChangesStatsCache.js';
 import { getSessionGitHubReferences } from '../../../../../../workbench/contrib/sessions/common/github/sessionGitHubReferences.js';
 import { ISessionsManagementService, WorkspaceNotTrustedError } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -20695,7 +20695,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 
 		for (const kind of agentHostConnectionKinds) {
-			test(`gives a repository of a session its own Branch changeset, observed only while its changes are (${kind.name})`, async () => {
+			test(`gives a repository of a session its own Branch and Uncommitted changesets, observed only while its changes are (${kind.name})`, async () => {
 				agentHost.resourceUris = kind.resourceUris;
 				const provider = createProvider(disposables, agentHost);
 				await timeout(0);
@@ -20704,7 +20704,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 				fireSessionMetaChanged(agentHost, 'repositories', withFolderScopeGitState(undefined, getWorkingDirectoryScopeId([web.toString()]), { branchName: 'main' }, [web.toString()]));
 				const session = provider.getSessions()[0];
 				const owner = URI.parse(buildBranchChangesetUri(buildFolderChangesetOwnerUri(AgentSession.uri('copilotcli', 'repositories').toString(), getWorkingDirectoryScopeId([web.toString()])))).toString();
+				const uncommittedOwner = URI.parse(buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(AgentSession.uri('copilotcli', 'repositories').toString(), getWorkingDirectoryScopeId([web.toString()])))).toString();
 				const changeset = session.getRepositoryChangeset?.(kind.toClient(web), BRANCH_CHANGES_CHANGESET_ID);
+				const uncommitted = session.getRepositoryChangeset?.(kind.toClient(web), UNCOMMITTED_CHANGES_CHANGESET_ID);
 				const subscriptions = () => agentHost.sessionSubscribeCounts.get(owner) ?? 0;
 				const before = subscriptions();
 				const observed = session.mainChat.get().observeChanges!();
@@ -20716,10 +20718,18 @@ suite('LocalAgentHostSessionsProvider', () => {
 					resource: changeset?.resource?.toString(),
 					cached: session.getRepositoryChangeset?.(kind.toClient(web), BRANCH_CHANGES_CHANGESET_ID) === changeset,
 					notARepository: session.getRepositoryChangeset?.(kind.toClient(URI.file('/elsewhere')), BRANCH_CHANGES_CHANGESET_ID),
-					otherChangeset: session.getRepositoryChangeset?.(kind.toClient(web), 'uncommitted'),
+					// Its Uncommitted changeset too, whose Commit commits that repository's changes only, named as the chats' is
+					uncommitted: { resource: uncommitted?.resource?.toString(), label: uncommitted?.label, description: uncommitted?.description, cached: session.getRepositoryChangeset?.(kind.toClient(web), UNCOMMITTED_CHANGES_CHANGESET_ID) === uncommitted },
+					// The other changesets are the chats' only
+					session: session.getRepositoryChangeset?.(kind.toClient(web), SESSION_CHANGES_CHANGESET_ID),
+					turn: session.getRepositoryChangeset?.(kind.toClient(web), TURN_CHANGES_CHANGESET_ID),
 					before,
 					during,
-				}, { resource: owner, cached: true, notARepository: undefined, otherChangeset: undefined, before: 0, during: 1 });
+				}, {
+					resource: owner, cached: true, notARepository: undefined,
+					uncommitted: { resource: uncommittedOwner, label: uncommittedChangesetLabel(), description: uncommittedChangesetDescription(), cached: true },
+					session: undefined, turn: undefined, before: 0, during: 1,
+				});
 			});
 		}
 
@@ -20776,7 +20786,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 				repositories: session.workspace.get()?.repositories,
 				api: session.getRepositoryChangeset?.(api, BRANCH_CHANGES_CHANGESET_ID),
 				web: session.getRepositoryChangeset?.(web, BRANCH_CHANGES_CHANGESET_ID),
-			}, { repositories: undefined, api: undefined, web: undefined });
+				webUncommitted: session.getRepositoryChangeset?.(web, UNCOMMITTED_CHANGES_CHANGESET_ID),
+			}, { repositories: undefined, api: undefined, web: undefined, webUncommitted: undefined });
 		});
 
 		test('gives a session of one folder no repository changesets', async () => {

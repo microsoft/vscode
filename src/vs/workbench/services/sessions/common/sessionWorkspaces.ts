@@ -5,8 +5,31 @@
 
 import { ErrorNoTelemetry } from '../../../../base/common/errors.js';
 import type { IObservable } from '../../../../base/common/observable.js';
+import { dirname, extUriBiasedIgnorePathCase, joinPath } from '../../../../base/common/resources.js';
 import type { URI } from '../../../../base/common/uri.js';
+import type { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
+
+/** The folder of the workspace files that the Agents window owns, next to the folder of VS Code's untitled workspaces. */
+export function getOwnedSessionWorkspacesHome(environmentService: IEnvironmentService): URI {
+	return joinPath(dirname(environmentService.untitledWorkspacesHome), 'AgentsWorkspaces');
+}
+
+/** Whether `uri` is a workspace file that {@link ISessionWorkspacesService.createWorkspace} wrote: `<home>/<id>/<name>.code-workspace`. */
+function isOwnedSessionWorkspaceFile(uri: URI, environmentService: IEnvironmentService): boolean {
+	return extUriBiasedIgnorePathCase.isEqual(dirname(dirname(uri)), getOwnedSessionWorkspacesHome(environmentService));
+}
+
+/**
+ * Whether trusting a session's workspace `workspaceFile` takes trusting the file itself, with its folders, as an editor
+ * window trusts a workspace: a saved workspace file can carry settings and tasks of its own. An untitled workspace's file
+ * is VS Code's own, and a file the Agents window owns is one it wrote itself, in the user data folder, whose trust is
+ * that of its folders.
+ */
+export function isSessionWorkspaceFileTrustRequired(workspaceFile: URI, environmentService: IEnvironmentService): boolean {
+	return isSavedWorkspace(workspaceFile, environmentService) && !isOwnedSessionWorkspaceFile(workspaceFile, environmentService);
+}
 
 /**
  * Why {@link ISessionWorkspacesService} refused a change, with a localized message to show to the user as it is:

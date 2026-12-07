@@ -7,6 +7,7 @@ import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../log/common/log.js';
 import { AgentModelSourceUnavailableError, type IAgentModelInfo, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { ContextSizeConfigKey } from '../../common/agentModelConfiguration.js';
+import type { ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
 import { isPresentationOnlyToolCall } from '../../common/meta/agentToolCallMeta.js';
 import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import { modelContextSizes, modelContextSizeTokens, modelDefaultContextSize, modelRouterLabel, modelRouterNameFromModelId, resolveModelRouter, routeListsModel, type IModelRouter, type IResolvedModelRoute, type ModelRouterContextSize, type ModelRouterEffortLevel } from '../../common/modelRouter.js';
@@ -293,17 +294,17 @@ export class CopilotModelRouter {
 			pick = await request.picker.pick(pickRequest);
 		} catch (error) {
 			this._logService.warn(`[ModelRouter] ${request.chat}: pick failed; using ${fallback.model.id}`, error);
-			return decision(context, fallback, { ...switchedFrom(fallback), defaulted: true }, [describeFailure(router, error, fallback.model.name)], this._effortFor(context, fallback, undefined), { request: pickRequest, error });
+			return decision(context, fallback, { ...switchedFrom(fallback), defaulted: true }, [describeFailure(router, error, fallback.model.name)], this._effortFor(context, fallback, undefined), { request: pickRequest, error, reason: 'noAnswer' });
 		}
 		const picked = routes.find(route => routeKey(route) === pick.model);
 		if (!picked || pick.confidence < MIN_PICK_CONFIDENCE) {
 			this._logService.info(`[ModelRouter] ${request.chat}: no confident pick (${pick.model}, ${pick.confidence}); using ${fallback.model.id}${describeDecision(pick)}`);
-			const note = localize('modelRouter.decision.notConfident', "No route scored {0} or more without a tie, so the router used its first route.", MIN_PICK_CONFIDENCE);
-			return decision(context, fallback, { ...switchedFrom(fallback), defaulted: true }, [], this._effortFor(context, fallback, pick.effortScore), { request: pickRequest, pick, note });
+			// A tie names no route, so none came closest.
+			return decision(context, fallback, { ...switchedFrom(fallback), defaulted: true }, [], this._effortFor(context, fallback, pick.effortScore), { request: pickRequest, pick, reason: pick.model ? 'noClearFit' : 'noRouteWon' });
 		}
 		const effort = this._effortFor(context, picked, pick.effortScore);
 		this._logService.info(`[ModelRouter] ${request.chat}: picked ${picked.model.id} (${pick.confidence}) effort=${effort}${describeDecision(pick)}`);
-		return decision(context, picked, { ...switchedFrom(picked), ...preferenceOf(picked) }, [], effort, { request: pickRequest, pick });
+		return decision(context, picked, { ...switchedFrom(picked), ...preferenceOf(picked) }, [], effort, { request: pickRequest, pick, reason: 'freshPick' });
 	}
 
 	/** Moves the chat when its message clearly fits another route, and otherwise keeps its model. */
@@ -345,7 +346,7 @@ export class CopilotModelRouter {
 		} catch (error) {
 			// A follow-up already has a good model, so a routing outage is not worth interrupting it for.
 			this._logService.warn(`[ModelRouter] ${request.chat}: follow-up pick failed; staying on ${current.model.id}`, error);
-			return { ...stay, ...decisionsOf(context, current, stay.routed, { request: pickRequest, error }) };
+			return { ...stay, ...decisionsOf(context, current, stay.routed, { request: pickRequest, error, reason: 'noAnswer' }) };
 		}
 		const outcome = decideModelRouterSwitch({ currentModel: routeKey(current), pick });
 		this._logService.info(`[ModelRouter] ${request.chat}: follow-up ${outcome}; current=${current.model.id} pick=${pick.model}${pick.carriesOn ? ` carriesOn=${pick.carriesOn.route ?? 'new work'} (${pick.carriesOn.probability})` : ''}${describeDecision(pick)}`);
@@ -354,22 +355,25 @@ export class CopilotModelRouter {
 			: this._effortFor(context, current, undefined);
 		const target = routes.find(route => routeKey(route) === (outcome === 'returns' ? pick.carriesOn?.route : pick.model));
 		if ((outcome !== 'switch' && outcome !== 'returns') || !target) {
-			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, note: describeStay(outcome, routeKey(current)) });
+			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, reason: reasonToStay(outcome, pick) });
 		}
-		const note = outcome === 'returns' ? localize('modelRouter.decision.returns', "The chat went back to {0}: the message carries on with earlier work there, so the routes' scores were not used.", routeKey(target)) : undefined;
-		return decision(context, target, { switchedFrom: current.model.id, ...preferenceOf(target) }, [], this._effortFor(context, target, pick.effortScore), { request: pickRequest, pick, note });
+		return decision(context, target, { switchedFrom: current.model.id, ...preferenceOf(target) }, [], this._effortFor(context, target, pick.effortScore), { request: pickRequest, pick, reason: outcome === 'returns' ? 'wentBack' : 'newWork' });
 	}
 }
 
-/** The rule that kept a chat on `route` when the decision named another one. */
-function describeStay(outcome: ModelRouterSwitchDecision, route: string): string | undefined {
+/** Why a follow-up kept its route. A message that fits a route the router can't run, or carries on with one, stays where it is. */
+function reasonToStay(outcome: ModelRouterSwitchDecision, pick: IModelRouterPick): ModelRouterDecisionReason {
 	switch (outcome) {
-		case 'carriesOn':
-			return localize('modelRouter.decision.carriesOn', "The chat stayed on {0}: the message carries on with earlier work there, so the routes' scores were not used.", route);
-		case 'lowScore':
-			return localize('modelRouter.decision.lowScore', "The chat stayed on {0}: a route must score {1} or more to move it.", route, modelRouterSwitchPolicy.minPickProbability);
-		default:
-			return undefined;
+		case 'carriesOn': return 'carriedOn';
+		case 'lowScore': return 'noClearFit';
+		case 'samePick':
+			if (!pick.model) {
+				return 'noRouteWon';
+			}
+			// The route the chat is on scored highest, which is not to say the message fits it.
+			return (pick.probabilities[pick.model] ?? pick.confidence) < modelRouterSwitchPolicy.minPickProbability ? 'noClearFit' : 'sameRouteWon';
+		case 'switch':
+		case 'returns': return 'routeUnavailable';
 	}
 }
 
@@ -383,17 +387,16 @@ interface IAskedDecision {
 	readonly request: IModelRouterPickRequest;
 	readonly pick?: IModelRouterPick;
 	readonly error?: unknown;
-	/** Why the router did not follow the answer. */
-	readonly note?: string;
+	readonly reason: ModelRouterDecisionReason;
 }
 
 /** The asked decision for the chat to show, when the picker reported the call it made. */
-function decisionsOf({ router, routerKey }: IRouteContext, route: IResolvedModelRoute, routed: IModelRoutedInfo | undefined, asked: IAskedDecision): Pick<IAgentTurnModelResolution, 'decisions'> {
+function decisionsOf({ router, routerKey, request }: IRouteContext, route: IResolvedModelRoute, routed: IModelRoutedInfo | undefined, asked: IAskedDecision): Pick<IAgentTurnModelResolution, 'decisions'> {
 	const call = asked.pick?.call ?? (asked.error instanceof ModelRouterPickerError ? asked.error.call : undefined);
 	if (!call || !routed) {
 		return {};
 	}
-	return { decisions: [describeModelRouterDecision({ router: routerKey, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), routed, routeEffort: route.effort, note: asked.note })] };
+	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), routed, routeEffort: route.effort, reason: asked.reason })] };
 }
 
 function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Partial<IModelRoutedInfo>, notices: readonly string[], effort?: string, asked?: IAskedDecision): IAgentTurnModelResolution {

@@ -158,6 +158,8 @@ export interface ISessionsListFixtureGroup {
 	/** Fixture-local id used by row references. */
 	readonly id: string;
 	readonly name: string;
+	/** Registered icon id or emoji, stored as the production groups service stores it. */
+	readonly icon?: string;
 	readonly color?: string;
 	/** Ids of the member sessions. */
 	readonly sessions?: readonly string[];
@@ -1076,8 +1078,11 @@ function seedListState(instantiationService: TestInstantiationService, state: IS
 			throw new Error(`Fixture group '${group.id}' must be listed after its parent '${group.parent}'.`);
 		}
 		const created = groupsService.createGroup(group.name, (group.sessions ?? []).map(id => getSession(id).session.sessionId), parentId);
-		if (group.color !== undefined) {
-			groupsService.setGroupColor(created.id, group.color);
+		if (group.icon !== undefined || group.color !== undefined) {
+			groupsService.setGroupAppearance(created.id, {
+				...(group.icon !== undefined ? { icon: group.icon } : {}),
+				...(group.color !== undefined ? { color: group.color } : {}),
+			});
 		}
 		groupIds.set(group.id, created.id);
 		if (parentId === undefined) {

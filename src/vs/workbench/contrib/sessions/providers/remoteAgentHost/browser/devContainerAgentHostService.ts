@@ -25,8 +25,11 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerAgentHostTarget, IDevContainerEngineOptions, IDevContainerEnvironment, IDevContainerFolderContainer, isDevContainerDiscoveryEnabled, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
+import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerAgentHostTarget, IDevContainerEnvironment, IDevContainerEnvironmentCreateOptions, IDevContainerFolderContainer, isDevContainerDiscoveryEnabled, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { resolveRemoteAgentHostEntryAuthority } from '../../../browser/openInVSCodeUtils.js';
 import { devContainerSourcePath, getDevContainerSourceEntry, resolveDevContainerSourceConnection } from './devContainerSource.js';
@@ -188,6 +191,7 @@ class DevContainerConnectionFactory extends Disposable implements IRemoteAgentHo
 				...(entry.connection.environmentId !== undefined ? { name: staged.entry.name } : {}),
 				...(staged.sandboxEnabled !== undefined ? { sandboxEnabled: staged.sandboxEnabled } : {}),
 				...(staged.requireRunning && !options.userInitiated ? { requireRunning: true } : {}),
+				...(!options.userInitiated ? { automatic: true } : {}),
 				engine: staged.engine,
 			},
 		);
@@ -276,14 +280,18 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ILogService private readonly _logService: ILogService,
+		@ITelemetryService telemetryService: ITelemetryService,
+		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
+		// Only the Agents window reports how its Dev Container environments and folder discovery are used.
+		const agentsWindowTelemetryService = environmentService.isSessionsWindow ? telemetryService : NullTelemetryService;
 		this._connectionFactory = this._register(new DevContainerConnectionFactory(this._instantiationService));
 		this._register(this._remoteAgentHostService.registerConnectionFactory(this._connectionFactory));
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._reconcileConnections()));
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._onDidChangeAvailability.fire()));
 		this._register(this._sessionsProvidersService.onDidChangeProviders(() => this._initializeProviders()));
-		this._folderDiscovery = this._register(new DevContainerFolderDiscovery(() => this._connector, this._remoteAgentHostService, this._configurationService, this._logService));
+		this._folderDiscovery = this._register(new DevContainerFolderDiscovery(() => this._connector, this._remoteAgentHostService, this._configurationService, this._logService, agentsWindowTelemetryService));
 		this._restoreProviders();
 		this._initializeProviders();
 		this._register(this._storageService.onDidChangeValue(StorageScope.APPLICATION, DEV_CONTAINER_AGENT_HOSTS_STORAGE_KEY, this._store)(() => this._restoreProviders()));
@@ -294,7 +302,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			unstageConnection: address => this._connectionFactory.unstageConnection(address),
 			createProvider: config => this._createProvider(config),
 			getAddress: devContainerAddress,
-		}, this._remoteAgentHostService, this._sessionsProvidersService, this._storageService, this._configurationService, this._logService));
+		}, this._remoteAgentHostService, this._sessionsProvidersService, this._storageService, this._configurationService, this._logService, agentsWindowTelemetryService));
 		this.environments = this._environments.environments;
 		this.environmentHosts = this._environments.environmentHosts;
 		this._register(this._folderDiscovery.onDidChange(() => this._onDidDiscoverFolders()));
@@ -332,7 +340,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		}));
 	}
 
-	createEnvironment(sourceAddress: string, options?: IDevContainerEngineOptions & { readonly onWillConnect?: (environment: IDevContainerEnvironment) => void }): Promise<ICreatedDevContainerEnvironment> {
+	createEnvironment(sourceAddress: string, options: IDevContainerEnvironmentCreateOptions): Promise<ICreatedDevContainerEnvironment> {
 		return this._environments.create(sourceAddress, options);
 	}
 
@@ -409,7 +417,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			if (!trusted || !shouldConnect()) {
 				return;
 			}
-			await this._ensureConnection(workspaceUri, this._lifecycleTokenSource.token, undefined, true);
+			await this._ensureConnection(workspaceUri, this._lifecycleTokenSource.token, undefined, true, true);
 		} catch (error) {
 			// Even if a failed listing meanwhile left its running state unknown.
 			if (!isCancellationError(error)) {
@@ -505,7 +513,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		await connector.showLog(workspaceUri);
 	}
 
-	private _ensureConnection(workspaceUri: URI, token: CancellationToken, sandboxEnabled?: boolean, requireRunning?: boolean): Promise<IActiveDevContainerAgentHost> {
+	private _ensureConnection(workspaceUri: URI, token: CancellationToken, sandboxEnabled?: boolean, requireRunning?: boolean, automatic?: boolean): Promise<IActiveDevContainerAgentHost> {
 		const key = getComparisonKey(workspaceUri);
 		sandboxEnabled ??= this._storedConnections.get(key)?.sandboxEnabled;
 		const active = this._activeConnections.get(key);
@@ -513,7 +521,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			if (active.state === 'running' && this._isConnectedOrReconnecting(active.address)) {
 				return this._waitForReconnection(active, token);
 			}
-			return raceCancellationError(this._ensureActiveConnection(key, active, sandboxEnabled, requireRunning), token).then(() => active);
+			return raceCancellationError(this._ensureActiveConnection(key, active, sandboxEnabled, requireRunning, automatic), token).then(() => active);
 		}
 		const pending = this._pendingConnections.get(key);
 		if (pending) {
@@ -522,7 +530,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 
 		this._providers.get(key)?.setConnectionStatus(RemoteAgentHostConnectionStatus.connecting);
 		const tokenSource = new CancellationTokenSource(token);
-		const promise = this._connectWhenReady(workspaceUri, key, tokenSource.token, sandboxEnabled, requireRunning);
+		const promise = this._connectWhenReady(workspaceUri, key, tokenSource.token, sandboxEnabled, requireRunning, automatic);
 		const pendingConnection = { promise, tokenSource };
 		this._pendingConnections.set(key, pendingConnection);
 		void promise.then(
@@ -565,9 +573,10 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		token: CancellationToken,
 		sandboxEnabled?: boolean,
 		requireRunning?: boolean,
+		automatic?: boolean,
 	): Promise<IActiveDevContainerAgentHost> {
 		const connector = this._connector ?? await this._waitForConnector(token);
-		return this._connect(connector, workspaceUri, key, token, sandboxEnabled, requireRunning);
+		return this._connect(connector, workspaceUri, key, token, sandboxEnabled, requireRunning, automatic);
 	}
 
 	private async _waitForConnector(token: CancellationToken): Promise<IDevContainerAgentHostConnector> {
@@ -586,12 +595,12 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		}
 	}
 
-	private async _connect(connector: IDevContainerAgentHostConnector, workspaceUri: URI, key: string, token: CancellationToken, sandboxEnabled?: boolean, requireRunning = false): Promise<IActiveDevContainerAgentHost> {
+	private async _connect(connector: IDevContainerAgentHostConnector, workspaceUri: URI, key: string, token: CancellationToken, sandboxEnabled?: boolean, requireRunning = false, automatic = false): Promise<IActiveDevContainerAgentHost> {
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
 		const engine = this._storedConnections.get(key)?.engine;
-		const connected = await createDevContainerConnection(connector, workspaceUri, devContainerAddress(workspaceUri), token, { resume: true, ...(sandboxEnabled !== undefined ? { sandboxEnabled } : {}), ...(requireRunning ? { requireRunning } : {}), ...(engine ? { engine } : {}) });
+		const connected = await createDevContainerConnection(connector, workspaceUri, devContainerAddress(workspaceUri), token, { resume: true, ...(sandboxEnabled !== undefined ? { sandboxEnabled } : {}), ...(requireRunning ? { requireRunning } : {}), ...(automatic ? { automatic } : {}), ...(engine ? { engine } : {}) });
 		if (token.isCancellationRequested) {
 			connected.transportDisposable?.dispose();
 			throw new CancellationError();
@@ -829,7 +838,8 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 				}
 				return stopped;
 			} catch (error) {
-				await this._connectActive(active);
+				// Restores the connection without the user asking for it, also after the idle timeout stopped the container.
+				await this._connectActive(active, undefined, false, true);
 				throw error;
 			}
 		});
@@ -874,30 +884,31 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 				this._onDidChangeAvailability.fire();
 				return removed;
 			} catch (error) {
-				await this._connectActive(active);
+				// Restores the connection without the user asking for it.
+				await this._connectActive(active, undefined, false, true);
 				throw error;
 			}
 		});
 	}
 
-	private _ensureActiveConnection(key: string, active: IActiveDevContainerAgentHost, sandboxEnabled?: boolean, requireRunning?: boolean): Promise<void> {
+	private _ensureActiveConnection(key: string, active: IActiveDevContainerAgentHost, sandboxEnabled?: boolean, requireRunning?: boolean, automatic?: boolean): Promise<void> {
 		return this._lifecycleOperations.queue(key, async () => {
 			if (this._isConnectedOrReconnecting(active.address)) {
 				active.state = 'running';
 				return;
 			}
-			await this._connectActive(active, active.state === 'removed' ? sandboxEnabled : undefined, requireRunning);
+			await this._connectActive(active, active.state === 'removed' ? sandboxEnabled : undefined, requireRunning, automatic);
 		});
 	}
 
-	private async _connectActive(active: IActiveDevContainerAgentHost, sandboxEnabled?: boolean, requireRunning = false): Promise<void> {
+	private async _connectActive(active: IActiveDevContainerAgentHost, sandboxEnabled?: boolean, requireRunning = false, automatic = false): Promise<void> {
 		const previousState = active.state;
 		const requestedSandboxEnabled = sandboxEnabled ?? active.sandboxEnabled;
 		// Disconnecting doesn't wait for this, so a connection that completes afterwards is dropped.
 		const isCurrent = () => this._activeConnections.get(getComparisonKey(active.workspaceUri)) === active;
 		active.state = 'connecting';
 		try {
-			const connected = await createDevContainerConnection(active.connector, active.workspaceUri, active.address, this._lifecycleTokenSource.token, { resume: true, ...(requestedSandboxEnabled !== undefined ? { sandboxEnabled: requestedSandboxEnabled } : {}), ...(requireRunning ? { requireRunning } : {}), ...(active.engine ? { engine: active.engine } : {}) });
+			const connected = await createDevContainerConnection(active.connector, active.workspaceUri, active.address, this._lifecycleTokenSource.token, { resume: true, ...(requestedSandboxEnabled !== undefined ? { sandboxEnabled: requestedSandboxEnabled } : {}), ...(requireRunning ? { requireRunning } : {}), ...(automatic ? { automatic } : {}), ...(active.engine ? { engine: active.engine } : {}) });
 			if (!isCurrent()) {
 				connected.transportDisposable?.dispose();
 				throw new CancellationError();

@@ -33,11 +33,19 @@ export const MissionControlUseLocalCredentialsConfigKey = 'missionControlUseLoca
 /** Logical identity for host-side Mission Control wire logs, including failed handshakes. */
 export const MISSION_CONTROL_AHP_LOG_ID = 'mission-control';
 export const MissionControlOwnerMismatchErrorCode = 'MissionControlOwnerMismatch' satisfies CategorizedConnectionErrorCode;
+export const MissionControlPolicyDisabledErrorCode = 'MissionControlPolicyDisabled' satisfies CategorizedConnectionErrorCode;
 export type AgentHostRemoteConnectionsBackend = 'devTunnel' | 'githubEnvironment' | 'missionControl';
 
 export class MissionControlOwnerMismatchError extends CategorizedConnectionError {
 	constructor(message: string) {
 		super(MissionControlOwnerMismatchErrorCode, message);
+	}
+}
+
+/** Enterprise policy prohibits registering this machine as a GitHub environment. */
+export class MissionControlPolicyDisabledError extends CategorizedConnectionError {
+	constructor(message: string) {
+		super(MissionControlPolicyDisabledErrorCode, message);
 	}
 }
 
@@ -67,6 +75,8 @@ export type GitHubEnvironmentSharingFailureReason =
 	| 'projectFolder'
 	/** The agent host is shared by another GitHub account. */
 	| 'ownerMismatch'
+	/** Enterprise policy prohibits sharing this machine. */
+	| 'policyDisabled'
 	/** Registering or connecting the environment failed. */
 	| 'connection';
 

@@ -299,7 +299,7 @@ export const terminalChatAgentToolsConfiguration: IStringDictionary<IConfigurati
 	[AgentSandboxSettingId.AgentSandboxRepairEnabled]: {
 		included: false,
 		type: 'boolean',
-		default: false,
+		default: true,
 		tags: ['experimental'],
 		markdownDescription: localize('agentSandbox.repairEnabled', "Whether the sandbox warning offers **Repair**, which installs missing sandbox dependencies on the session's agent host and then restarts it. Requires an agent host whose Copilot runtime can check sandbox requirements."),
 	},

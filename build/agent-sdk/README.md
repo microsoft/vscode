@@ -1,8 +1,8 @@
 # build/agent-sdk
 
-Per-platform agent SDK production. Each VS Code build (`darwin-arm64`, `linux-x64`, Alpine REH, etc.) uploads its own platform's SDK tarballs to `main.vscode-cdn.net` and stamps `agentSdks` into the shipped `product.json` with a `{version, urlTemplate}` per SDK. Every platform job emits the same `urlTemplate` per SDK — the runtime substitutes `{sdkTarget}` per launch via `resolveSdkTarget()`, which is what lets macOS Universal bundles share one `product.json` across arm64 + x64.
+Per-platform agent SDK production. Each VS Code build (`darwin-arm64`, `linux-x64`, Alpine REH, etc.) uploads its own platform's SDK tarballs to `main.vscode-cdn.net` and stamps `agentSdks` into the shipped `product.json` with a `{version, urlTemplate, integrityByTarget}` per SDK. `integrityByTarget` maps each target directly to its archive SHA-256 string. The macOS Universal merger combines the x64 and arm64 target entries in both product files before merging the app, so the runtime can select and verify the correct download on either architecture.
 
-The runtime side (`src/vs/platform/agentHost/`) downloads and caches the SDK tarball at first use. See `IAgentSdkProductConfig` in `src/vs/base/common/product.ts` for the contract.
+The runtime side (`src/vs/platform/agentHost/`) verifies the archive before extracting it into a fresh directory and atomically publishing it with a versioned `.complete` receipt containing the expected archive hash. Cache hits require a receipt matching the current target pin and a `node_modules` directory; legacy or mismatched receipts trigger a fresh verified download. Cache hits do not rehash installed files, so local modifications after publication are outside the download integrity guarantee. Missing or mismatched archive integrity data fails the download; the explicit local SDK override remains available for development. See `IAgentSdkProductConfig` in `src/vs/base/common/product.ts` for the contract.
 
 ## How the pipeline uses this
 
@@ -23,8 +23,7 @@ arch, sdk)` via `getSdkTargetForBuild`, runs `buildOne` for each in parallel, an
 
 `produce.ts` reads the pipeline variable `VSCODE_PUBLISH` from env (Azure auto-injects all non-secret pipeline variables) to decide whether to hit the CDN:
 
-- **`VSCODE_PUBLISH=true` (real release builds)** — the AzureCLI@2 step inside the template fetches CDN credentials, `produce.ts` calls `uploadOne` for every tarball (HEAD-then-decide idempotent), writes the results JSON, and emits `##vso[task.setvariable
-  variable=AGENT_SDK_RESULTS_FILE]<path>`. The downstream gulp packaging step then stamps `product.agentSdks` via `readAgentSdkResults()`.
+- **`VSCODE_PUBLISH=true` (real release builds)** — the AzureCLI@2 step inside the template fetches CDN credentials, `produce.ts` calls `uploadOne` for every tarball (HEAD-then-decide idempotent), writes the per-target archive hashes to the results JSON, and emits `##vso[task.setvariable variable=AGENT_SDK_RESULTS_FILE]<path>`. The downstream gulp packaging step then stamps `product.agentSdks` via `readAgentSdkResults()`.
 
 - **`VSCODE_PUBLISH` unset or not `'true'`** (PR runs, CI runs, manual test runs with the publish toggle off) — the AzureCLI credential step is skipped, the upload is skipped, no results file is written, and `task.setvariable` is not emitted. The tarballs are still produced and published as a pipeline artifact named `agent_sdk_<vscodePlatform>_<arch>_tarballs` so you can download and inspect them. product.json ships without `agentSdks` — same shape as a local dev build, so the runtime falls back to the per-provider env-var override.
 
@@ -96,7 +95,7 @@ Both steps are cross-target safe: `sdk.mjs` is platform-independent JS and impor
 The `test/versionSync.test.ts` build test (run by `cd build && pnpm run
 test` in PR CI) enforces step 3: it fails if an SDK's `agents/<sdk>` `package.json` pin, its `package-lock.json`, and the repo-root `devDependencies` pin ever fall out of lockstep.
 
-The next pipeline run rebuilds + uploads each platform tarball at the new content-addressed CDN path and re-stamps each `product.json` with the new `urlTemplate` pointing at the bumped version.
+The next pipeline run rebuilds + uploads each platform tarball at the new versioned CDN path and re-stamps each `product.json` with the new URL template and the hashes of that target's built payload. The macOS Universal packaging step merges the two architecture-specific hash entries.
 
 No human-paste step into vscode-distro. No coordination between jobs.
 

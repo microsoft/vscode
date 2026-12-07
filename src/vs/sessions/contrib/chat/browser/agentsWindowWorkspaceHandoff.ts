@@ -32,9 +32,8 @@ import { readNewChatDraftState } from '../../../../workbench/contrib/sessions/co
 import { IRemoteWorkspaceHandoffService } from '../../../common/remoteWorkspaceHandoff.js';
 import { IAgentsWindowRemoteWorkspace } from './agentsWindowOpenIntent.js';
 import { ISessionWorkspace, ISessionWorkspaceConfig, isSessionCreated } from '../../../../workbench/services/sessions/common/session.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, isSessionWorkspaceFileTrustRequired, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchEnvironmentService } from '../../../../workbench/services/environment/common/environmentService.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { logSessionWorkspaceAction } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
@@ -436,7 +435,7 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		}
 		const folders = workspaceSelection?.folders ?? workspaceSelection?.workspaceConfig?.folders ?? [folderUri];
 		const workspaceFile = workspaceSelection?.workspaceConfig?.uri;
-		const savedWorkspaceFile = workspaceFile && isSavedWorkspace(workspaceFile, this.environmentService) ? workspaceFile : undefined;
+		const savedWorkspaceFile = workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, this.environmentService) ? workspaceFile : undefined;
 		const uris = savedWorkspaceFile ? [...folders, savedWorkspaceFile] : folders;
 		const trustInfos = await raceCancellationError(
 			Promise.all(uris.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri))),

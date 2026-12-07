@@ -137,7 +137,7 @@
 				{
 					"command": "pdfPreview.goToSection",
 					"when": "activeCustomEditorId == 'vscode.pdfPreview' && pdfPreview.hasOutline",
-					"group": "navigation@12"
+					"group": "navigation@9"
 				}
 			]
 		},

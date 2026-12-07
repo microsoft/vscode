@@ -929,6 +929,14 @@ suite('Agents Window workspace handoff', () => {
 		untrustedWorkspaceFile.isTrustedUri = uri => uri.path !== wsFile.path;
 		await untrustedWorkspaceFile.openWorkspace({ file: wsFile, folders: wsFolders });
 
+		// A workspace file the Agents window owns is not asked for: only its folders are
+		const untrustedOwnedWorkspaceFile = createHarness();
+		untrustedOwnedWorkspaceFile.requiresWorkspaceTrust = true;
+		const ownedFile = URI.file('/AgentsWorkspaces/1/App.code-workspace');
+		untrustedOwnedWorkspaceFile.openWorkspaceResult = async () => ({ uri: ownedFile, name: 'App', folders: wsFolders, owned: true });
+		untrustedOwnedWorkspaceFile.isTrustedUri = uri => uri.path !== ownedFile.path;
+		await untrustedOwnedWorkspaceFile.openWorkspace({ file: ownedFile, folders: wsFolders });
+
 		const untrustedWithDraft = createHarness();
 		untrustedWithDraft.requiresWorkspaceTrust = true;
 		untrustedWithDraft.isTrustedUri = () => false;
@@ -939,12 +947,14 @@ suite('Agents Window workspace handoff', () => {
 			trustedLocal: { state: trustedLocal.states.at(-1), selections: trustedLocal.selections.map(s => s.folder.path), noWorkspace: trustedLocal.noWorkspaceSelections.length },
 			untrustedRemote: { state: untrustedRemote.states.at(-1), selections: untrustedRemote.selections.length, noWorkspace: untrustedRemote.noWorkspaceSelections, notifications: untrustedRemote.notificationMessages },
 			untrustedWorkspaceFile: { state: untrustedWorkspaceFile.states.at(-1), selections: untrustedWorkspaceFile.selections.length, noWorkspace: untrustedWorkspaceFile.noWorkspaceSelections },
+			untrustedOwnedWorkspaceFile: { state: untrustedOwnedWorkspaceFile.states.at(-1), selections: untrustedOwnedWorkspaceFile.selections.map(s => s.folder.path), noWorkspace: untrustedOwnedWorkspaceFile.noWorkspaceSelections.length },
 			untrustedWithDraft: { state: untrustedWithDraft.states.at(-1), selections: untrustedWithDraft.selections.map(s => s.folder.path), noWorkspace: untrustedWithDraft.noWorkspaceSelections.length },
 		}, {
 			untrustedLocal: { state: 'applied', selections: 0, noWorkspace: [{ userSelection: false, preserveNavigation: true, isDefault: false, persist: false, automaticFallback: true }], notifications: [] },
 			trustedLocal: { state: 'applied', selections: ['/private/from-editor'], noWorkspace: 0 },
 			untrustedRemote: { state: 'applied', selections: 0, noWorkspace: [{ userSelection: false, preserveNavigation: true, isDefault: false, persist: false, automaticFallback: true }], notifications: [] },
 			untrustedWorkspaceFile: { state: 'applied', selections: 0, noWorkspace: [{ userSelection: false, preserveNavigation: true, isDefault: false, persist: false, automaticFallback: true }] },
+			untrustedOwnedWorkspaceFile: { state: 'applied', selections: ['/work/client'], noWorkspace: 0 },
 			untrustedWithDraft: { state: 'applied', selections: ['/private/from-editor'], noWorkspace: 0 },
 		});
 	});

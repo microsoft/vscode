@@ -1397,6 +1397,39 @@ suite('WorkspacePicker - session folders', () => {
 		});
 	});
 
+	test('a send that ends after its composer is gone still leaves the added folders out of the next session, but not those another composer saved meanwhile', async () => {
+		const sendEndsAfterComposerIsGone = async (meanwhile?: (next: DispatchingWorkspacePicker) => void) => {
+			const storage = store.add(new TestStorageService());
+			const { picker } = setupPicker({ storage });
+			await picker.dispatchFolder(app, 'local-agent-host');
+			picker.addSessionFolders([lib]);
+			// As the session the send started replaced the composer, and with it the picker, before the send ended
+			picker.dispose();
+			// As another New Session for the same folder while the send is pending, which restores the saved folders
+			meanwhile?.(setupPicker({ storage }).picker);
+			const composer = {
+				_store: { isDisposed: true },
+				_sendingSessionFolders: true,
+				_workspacePicker: picker,
+				_newChatInput: {
+					get attachments(): IChatRequestVariableEntry[] { throw new TypeError(`Cannot read properties of undefined (reading 'attachmentModel')`); },
+				},
+			};
+			(Reflect.get(NewChatWidget.prototype, '_didSendSessionFolders') as (this: object, accepted: boolean) => void).call(composer, true);
+			return setupPicker({ storage }).state().added;
+		};
+		assert.deepStrictEqual({
+			alone: await sendEndsAfterComposerIsGone(),
+			nextOnlyRestored: await sendEndsAfterComposerIsGone(() => { }),
+			nextAddedFolder: await sendEndsAfterComposerIsGone(next => next.addSessionFolders([docs])),
+		}, {
+			alone: [],
+			nextOnlyRestored: [],
+			// The other composer's folders are its own, which it shows and a restart restores
+			nextAddedFolder: ['/agent-host/lib', '/agent-host/docs'],
+		});
+	});
+
 	test('a restart drops a restored added folder that is gone, but keeps one that cannot be read for now', async () => {
 		const storage = store.add(new TestStorageService());
 		const { picker } = setupPicker({ storage });
