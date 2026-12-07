@@ -4369,7 +4369,7 @@ suite('NewChatWidget', () => {
 		});
 	});
 
-	test('a send that ends after the widget is disposed leaves its disposed input and folders alone', () => {
+	test('a send that ends after the widget is disposed leaves its disposed input alone, but still leaves the added folders out of the next session', () => {
 		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
 		const didSendSessionFolders = Reflect.get(NewChatWidget.prototype, '_didSendSessionFolders') as (this: object, accepted: boolean) => void;
 		let resets = 0;
@@ -4388,8 +4388,10 @@ suite('NewChatWidget', () => {
 			},
 			_syncSessionFolderPills: () => syncSessionFolderPills.call(harness),
 		};
+		didSendSessionFolders.call(harness, false);
+		const afterRejected = resets;
 		didSendSessionFolders.call(harness, true);
-		assert.strictEqual(resets, 0);
+		assert.deepStrictEqual({ afterRejected, afterAccepted: resets }, { afterRejected: 0, afterAccepted: 1 });
 	});
 
 	test('removing the last folder pill, as the input removes it before saying which, never shows it again, and logs the removal', async () => {
