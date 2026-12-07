@@ -370,7 +370,7 @@ export const terminalChatAgentToolsConfiguration: IStringDictionary<IConfigurati
 		tags: ['chatPermissions'],
 		markdownDescription: localize('agentSandbox.allowLocalNetwork', "Allow the sandboxed process to reach hosts on the local network. Windows needs this on when a proxy, host rules, or credential masking is used: it reaches the local listener over host loopback, and a sandboxed command will not launch without it. The local proxy checks destination addresses for direct connections. An upstream proxy resolves its own destinations."),
 		type: 'boolean',
-		default: false,
+		default: true,
 		restricted: true,
 	},
 	[AgentSandboxSettingId.AgentSandboxAllowUnsandboxedCommands]: {
