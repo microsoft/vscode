@@ -126,7 +126,6 @@ suite('GotoSymbolQuickAccessProvider', () => {
 		const changed = store.add(new Emitter<OutlineChangeEvent>());
 		const outline = new class extends mock<IOutline<string>>() {
 			override readonly onDidChange = changed.event;
-			override get isEmpty() { return labels.length === 0; }
 			override readonly config = new class extends mock<IOutlineListConfig<string>>() {
 				override readonly quickPickDataSource = { getQuickPickElements: () => labels.map(label => ({ element: label, label })) };
 			};

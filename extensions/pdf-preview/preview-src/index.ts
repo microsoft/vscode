@@ -191,6 +191,10 @@ for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
 }
 
 window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) => {
+	// Going elsewhere in the document cancels moving the focus to the text of a section
+	if (data.type === 'zoom' || data.type === 'goToPage' || data.type === 'goToSection' || data.type === 'find') {
+		sectionFocus?.abort();
+	}
 	switch (data.type) {
 		case 'load': {
 			const id = ++latestLoad;
@@ -220,7 +224,6 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			viewer.currentPageLabel = data.page;
 			break;
 		case 'goToSection': {
-			sectionFocus?.abort();
 			// An index of the outline of another load would lead to another section
 			const target = data.load === latestLoad ? sections[data.index]?.target : undefined;
 			if (target) {
@@ -229,14 +232,19 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 				if (!data.preserveFocus) {
 					// For screen readers, move the focus to the text of the page like links do, but without scrolling, once it is shown
 					const focus = sectionFocus = new AbortController();
-					const focusText = (text: HTMLElement | undefined) => {
-						if (text?.isConnected) {
+					const focusText = () => {
+						const text: HTMLElement | undefined = viewer.getPageView(target.page - 1)?.textLayer?.div;
+						// Only while the preview has the focus, which can arrive after this message, and until the text takes it, which it can't while it is hidden to be drawn again
+						if (text && document.hasFocus()) {
 							text.focus({ preventScroll: true });
-							focus.abort();
+							if (document.activeElement === text) {
+								focus.abort();
+							}
 						}
 					};
-					eventBus.on('textlayerrendered', ({ pageNumber, source }: { pageNumber: number; source: { textLayer?: { div: HTMLElement } } }) => pageNumber === target.page && focusText(source.textLayer?.div), { signal: focus.signal });
-					focusText(viewer.getPageView(target.page - 1)?.textLayer?.div);
+					eventBus.on('textlayerrendered', ({ pageNumber }: { pageNumber: number }) => pageNumber === target.page && focusText(), { signal: focus.signal });
+					window.addEventListener('focus', focusText, { signal: focus.signal });
+					focusText();
 				}
 			}
 			break;
@@ -269,5 +277,10 @@ window.addEventListener('resize', () => {
 
 // Keyboard navigation scrolls the focused element, so move focus from the webview into the document, unless it is in there, e.g. on the text of a section
 window.addEventListener('focus', () => container.contains(document.activeElement) || container.focus());
+// Leaving the preview or using it cancels moving the focus to the text of a section
+window.addEventListener('blur', () => sectionFocus?.abort());
+for (const type of ['pointerdown', 'keydown', 'wheel']) {
+	window.addEventListener(type, () => sectionFocus?.abort(), true);
+}
 
 vscode.postMessage({ type: 'ready' });

@@ -57,7 +57,7 @@ function getPath(symbols: readonly ICustomEditorOutlineSymbol[], symbol: ICustom
 }
 
 /** The outline that an extension provides for a custom editor, in the Outline view, the breadcrumbs or Go to Symbol in Editor. */
-export class CustomEditorOutlineModel implements IOutline<ICustomEditorOutlineSymbol> {
+export class CustomEditorOutlineModel extends Disposable implements IOutline<ICustomEditorOutlineSymbol> {
 
 	readonly outlineKind = 'customEditor';
 	readonly config: IOutlineListConfig<ICustomEditorOutlineSymbol>;
@@ -70,10 +70,11 @@ export class CustomEditorOutlineModel implements IOutline<ICustomEditorOutlineSy
 		private readonly _focusEditor: () => void,
 		configurationService: IConfigurationService,
 	) {
+		super();
 		// Like for document symbols, the settings of the Outline view and the breadcrumbs hide the kinds of symbols, which Go to Symbol shows
 		const isShown = (view: string, symbol: ICustomEditorOutlineSymbol) => configurationService.getValue(`${view}.${DocumentSymbolFilter.kindToConfigName[symbol.kind]}`, { resource: uri }) !== false;
-		const settingsChanged = Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration('outline') || e.affectsConfiguration('breadcrumbs'));
-		this.onDidChange = Event.any<OutlineChangeEvent>(_outline.onDidChange, Event.map(settingsChanged, () => ({})));
+		const settingsChanged = Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration('outline') || e.affectsConfiguration('breadcrumbs'), this._store);
+		this.onDidChange = Event.any<OutlineChangeEvent>(_outline.onDidChange, Event.map(settingsChanged, () => ({}), this._store));
 		this.config = {
 			treeDataSource: { getChildren: element => element === this ? _outline.symbols : (element as ICustomEditorOutlineSymbol).children ?? [] },
 			quickPickDataSource: {
@@ -132,8 +133,6 @@ export class CustomEditorOutlineModel implements IOutline<ICustomEditorOutlineSy
 	captureViewState(): IDisposable {
 		return Disposable.None;
 	}
-
-	dispose(): void { }
 }
 
 /** Creates the outlines that extensions provide for custom editors. */

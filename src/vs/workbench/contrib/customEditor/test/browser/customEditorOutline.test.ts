@@ -20,8 +20,8 @@ suite('CustomEditorOutline', () => {
 		const revealed: { version: number; id: number; preserveFocus: boolean }[] = [];
 		const outline = store.add(new CustomEditorOutline(async (version, id, preserveFocus) => { revealed.push({ version, id, preserveFocus }); }));
 		let focused = 0;
-		const model = new CustomEditorOutlineModel(outline, URI.file('/test.pdf'), OutlineTarget.QuickPick, () => focused++, new TestConfigurationService());
-		const breadcrumbsModel = new CustomEditorOutlineModel(outline, URI.file('/test.pdf'), OutlineTarget.Breadcrumbs, () => { }, new TestConfigurationService({ breadcrumbs: { showStrings: false } }));
+		const model = store.add(new CustomEditorOutlineModel(outline, URI.file('/test.pdf'), OutlineTarget.QuickPick, () => focused++, new TestConfigurationService()));
+		const breadcrumbsModel = store.add(new CustomEditorOutlineModel(outline, URI.file('/test.pdf'), OutlineTarget.Breadcrumbs, () => { }, new TestConfigurationService({ breadcrumbs: { showStrings: false } })));
 		const events: OutlineChangeEvent[] = [];
 		store.add(model.onDidChange(event => events.push(event)));
 

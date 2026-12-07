@@ -248,10 +248,11 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 			}));
 
 			const picks = disposables.add(new DisposableStore());
-			this.installNavigablePicks(picker, picks, this.outlineToNavigableEntries(outline));
+			const entries = this.outlineToNavigableEntries(outline);
+			this.installNavigablePicks(picker, picks, entries);
 			// Opened before the editor has symbols, e.g. while it loads: show them once it has some
-			if (outline.isEmpty) {
-				disposables.add(Event.once(Event.filter(outline.onDidChange, () => !outline.isEmpty))(() => {
+			if (!entries.length) {
+				disposables.add(Event.once(Event.filter(outline.onDidChange, () => outline.config.quickPickDataSource.getQuickPickElements().length > 0, disposables))(() => {
 					picks.clear();
 					this.installNavigablePicks(picker, picks, this.outlineToNavigableEntries(outline));
 				}));
