@@ -341,7 +341,8 @@ async function fileExists(filePath: string): Promise<boolean> {
 	try {
 		return (await fs.promises.stat(filePath)).isFile();
 	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+		// A file in place of the runtime directory reports ENOTDIR on macOS and Linux; repair it like a missing file.
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') {
 			return false;
 		}
 		throw err;

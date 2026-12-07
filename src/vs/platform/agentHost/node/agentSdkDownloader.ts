@@ -482,7 +482,9 @@ export class AgentSdkDownloader extends Disposable implements IAgentSdkDownloade
 			const nodeModules = await this._fileService.stat(URI.joinPath(URI.file(cacheDir), 'node_modules'));
 			return nodeModules.isDirectory ? cached : undefined;
 		} catch (err) {
-			if (toFileOperationResult(err as Error) === FileOperationResult.FILE_NOT_FOUND) {
+			// A file in place of the cache directory reports FILE_NOT_DIRECTORY on macOS and Linux; repair it like a missing cache.
+			const result = toFileOperationResult(err as Error);
+			if (result === FileOperationResult.FILE_NOT_FOUND || result === FileOperationResult.FILE_NOT_DIRECTORY) {
 				return undefined;
 			}
 			throw err;

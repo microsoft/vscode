@@ -243,6 +243,24 @@ flakySuite('FoundryLocalRuntime', () => {
 		});
 	});
 
+	test('publishRuntime: repairs a runtime directory replaced by a file', async () => {
+		writeMarker(testDir, platformKey);
+		const targetDir = join(testDir, 'prebuilds', platformKey);
+		fs.mkdirSync(join(testDir, 'prebuilds'));
+		fs.writeFileSync(targetDir, 'not a directory');
+		writePayload(join(testDir, 'staging'), platformKey);
+
+		await publishRuntime(join(testDir, 'staging', 'prebuilds', platformKey), testDir, platformKey, download, CancellationToken.None);
+
+		assert.deepStrictEqual({
+			completed: await isRuntimeProvisioned(testDir, platformKey, download),
+			contents: fs.readFileSync(join(targetDir, 'libonnxruntime-genai.so'), 'utf8'),
+		}, {
+			completed: true,
+			contents: 'native',
+		});
+	});
+
 	test('publishRuntime: does not mark an incomplete staged payload as complete', async () => {
 		const stagingTarget = join(testDir, 'staging', 'prebuilds', platformKey);
 		fs.mkdirSync(stagingTarget, { recursive: true });

@@ -529,6 +529,27 @@ suite('AgentSdkDownloader', () => {
 		});
 	});
 
+	test('loadSdkRoot: repairs an SDK directory replaced by a file', async () => {
+		const downloader = makeDownloader();
+		const root = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		await fsp.rm(root, { recursive: true });
+		await fsp.writeFile(root, 'not a directory');
+
+		const missing = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
+		const repaired = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		assert.deepStrictEqual({
+			missing,
+			repaired,
+			requests: server.requestCount,
+			contents: await fsp.readFile(path.join(repaired, fixture.innerFile), 'utf8'),
+		}, {
+			missing: undefined,
+			repaired: root,
+			requests: 2,
+			contents: fixture.innerContents,
+		});
+	});
+
 	test('loadSdkRoot: concurrent repair restores a missing SDK directory', async () => {
 		const root = await makeDownloader().loadSdkRoot(ClaudeSdkPackage, newToken());
 		await fsp.rm(path.join(root, 'node_modules'), { recursive: true });
