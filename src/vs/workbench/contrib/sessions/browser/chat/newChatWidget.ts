@@ -4029,6 +4029,10 @@ export class NewChatWidget extends Disposable {
 		}
 		if (!this._isCurrentWorkspaceSelection(folderUri)) {
 			await this._onWorkspaceSelected(folderUri);
+			// Its view can go while the selection waits, such as for the trust of the workspace
+			if (this._store.isDisposed) {
+				return;
+			}
 		}
 		if ((folderUri || !this._workspaceOptOutEnabled.get()) && !(notByUser && isTypingInEditableElement())) {
 			this._newChatInput.focus();
