@@ -352,9 +352,9 @@ suite('Sessions - SessionsList', () => {
 			const failed = units();
 			list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLButtonElement>('.session-nested-summary')!.click();
 			assert.deepStrictEqual({ working, workingAnnounced, failed, expanded: list.getItemRow({ session: fixture.session.resource })?.getAttribute('aria-expanded'), opened }, {
-				working: ['session-own-status: glyph Working...', '·', 'session-nested-summary: glyph 1 nested session needs input'],
+				working: ['session-own-status: glyph Working...', '·', 'session-nested-summary: glyph 1 nested sessions need input'],
 				workingAnnounced: 1,
-				failed: ['session-own-status: glyph Failed', '·', 'session-nested-summary: glyph 1 nested session needs input', '·', 'session-time:', '·', 'session-workspace: glyph project'],
+				failed: ['session-own-status: glyph Failed', '·', 'session-nested-summary: glyph 1 nested sessions need input', '·', 'session-time:', '·', 'session-workspace: glyph project'],
 				expanded: 'true',
 				opened: [],
 			});
@@ -371,7 +371,7 @@ suite('Sessions - SessionsList', () => {
 				units: [
 					'session-own-status: glyph Working...',
 					'·',
-					'session-nested-summary: glyph 1 nested session has a PR that needs attention',
+					'session-nested-summary: glyph 1 nested sessions have PRs that need attention',
 				],
 				hasWarningIcon: true,
 			});

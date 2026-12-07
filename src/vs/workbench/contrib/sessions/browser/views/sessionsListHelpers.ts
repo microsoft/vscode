@@ -163,24 +163,12 @@ export function getNestedStatusLabel(category: NestedStatusCategory, count: numb
 /** Names the nested sessions in a category, so a collapsed parent's summary can't be mistaken for the parent's own status. */
 export function getNestedStatusSummaryLabel(category: NestedStatusCategory, count: number): string {
 	switch (category) {
-		case NestedStatusCategory.NeedsInput: return count === 1
-			? localize('nestedStatusSummaryNeedsInputOne', "1 nested session needs input")
-			: localize('nestedStatusSummaryNeedsInput', "{0} nested sessions need input", count);
-		case NestedStatusCategory.Failed: return count === 1
-			? localize('nestedStatusSummaryFailedOne', "1 nested session failed")
-			: localize('nestedStatusSummaryFailed', "{0} nested sessions failed", count);
-		case NestedStatusCategory.PullRequestAttention: return count === 1
-			? localize('nestedStatusSummaryPullRequestAttentionOne', "1 nested session has a PR that needs attention")
-			: localize('nestedStatusSummaryPullRequestAttention', "{0} nested sessions have PRs that need attention", count);
-		case NestedStatusCategory.Unread: return count === 1
-			? localize('nestedStatusSummaryUnreadOne', "1 nested session ready to review")
-			: localize('nestedStatusSummaryUnread', "{0} nested sessions ready to review", count);
-		case NestedStatusCategory.Working: return count === 1
-			? localize('nestedStatusSummaryWorkingOne', "1 nested session working")
-			: localize('nestedStatusSummaryWorking', "{0} nested sessions working", count);
-		case NestedStatusCategory.Idle: return count === 1
-			? localize('nestedStatusSummaryIdleOne', "1 nested session idle")
-			: localize('nestedStatusSummaryIdle', "{0} nested sessions idle", count);
+		case NestedStatusCategory.NeedsInput: return localize('nestedStatusSummaryNeedsInput', "{0} nested sessions need input", count);
+		case NestedStatusCategory.Failed: return localize('nestedStatusSummaryFailed', "{0} nested sessions failed", count);
+		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusSummaryPullRequestAttention', "{0} nested sessions have PRs that need attention", count);
+		case NestedStatusCategory.Unread: return localize('nestedStatusSummaryUnread', "{0} nested sessions ready to review", count);
+		case NestedStatusCategory.Working: return localize('nestedStatusSummaryWorking', "{0} nested sessions working", count);
+		case NestedStatusCategory.Idle: return localize('nestedStatusSummaryIdle', "{0} nested sessions idle", count);
 	}
 }
 
