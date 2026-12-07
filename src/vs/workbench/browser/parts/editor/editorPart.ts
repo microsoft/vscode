@@ -1739,11 +1739,13 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 			}
 
 			const equal = this.findOpenedEqualEditor(survivor);
-			if (equal) {
-				// Let the equal editor acquire the document before the survivor releases it
-				await equal.resolve();
+			if (!equal) {
+				editorsToOpen.push(survivor);
+			} else if (await this.acquiresDocument(equal.editor)) {
 				survivor.dispose();
 			} else {
+				// The survivor still holds the document, so it takes the place of the equal editor
+				await equal.group.closeEditor(equal.editor, { preserveFocus: true });
 				editorsToOpen.push(survivor);
 			}
 		}
@@ -1757,15 +1759,28 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		return this.editorPartsView.groups.some(group => group.contains(editor, { strictEquals: true, supportSideBySide: SideBySideEditor.ANY }));
 	}
 
-	private findOpenedEqualEditor(editor: EditorInput): EditorInput | undefined {
+	private findOpenedEqualEditor(editor: EditorInput): { readonly group: IEditorGroupView; readonly editor: EditorInput } | undefined {
 		for (const group of this.editorPartsView.groups) {
 			const equal = group.editors.find(candidate => candidate.matches(editor));
 			if (equal) {
-				return equal;
+				return { group, editor: equal };
 			}
 		}
 
 		return undefined;
+	}
+
+	/**
+	 * Resolves the editor so that it holds its document, before an equal editor releases it.
+	 */
+	private async acquiresDocument(editor: EditorInput): Promise<boolean> {
+		try {
+			await editor.resolve();
+			return true;
+		} catch (error) {
+			onUnexpectedError(error);
+			return false;
+		}
 	}
 
 	private async doApplyEmptyState(closeContext?: EditorCloseContext): Promise<void> {
