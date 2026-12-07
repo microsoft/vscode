@@ -3523,6 +3523,25 @@ suite('ChatWidget - acceptInput submission', () => {
 		});
 	}
 
+	for (const { name, queue, cancels } of [
+		{ name: 'cancels the request by default', queue: undefined, cancels: true },
+		{ name: 'keeps the request open when explicitly queued', queue: ChatRequestQueueKind.Queued, cancels: false },
+	]) {
+		test(`a message sent while the request needs input ${name}`, async () => {
+			const fixture = createSubmissionWidget();
+			fixture.original.hasActiveRequest.set(true, undefined);
+			fixture.original.requestNeedsInput.set({ title: 'Chat', detail: 'Answer questions to continue...' }, undefined);
+			await fixture.widget.acceptInput('Also run the tests', queue !== undefined ? { queue } : undefined);
+			assert.deepStrictEqual({
+				cancellations: fixture.chatService.cancelCurrentRequestForSession.callCount,
+				queue: fixture.chatService.sendRequest.lastCall.args[2]?.queue,
+			}, {
+				cancellations: cancels ? 1 : 0,
+				queue: ChatRequestQueueKind.Queued,
+			});
+		});
+	}
+
 	function createSessionBindingFixture() {
 		const fixture = createSubmissionWidget();
 		const availabilityChanged = store.add(new Emitter<void>());
