@@ -221,6 +221,14 @@ suite('chatSessionObserver', () => {
 		claim.submit(['Weekly'], 'Personal');
 		assert.deepStrictEqual(states.filter(s => s.state === 'accepted' && s.id === 'm3'), []);
 		assert.deepStrictEqual(submissions.map(s => [s.text, s.fromSuggestion?.id]), [['Weekly — Personal', 'm3']]);
+
+		// Each question is compared with its own suggested answer: a pick suggested for another question isn't the suggestion's.
+		const yesNo = (questionId: string) => service.setSuggestion(session, { id: questionId, answer: { questionId, questions: [{ selectedOptions: ['Yes'] }, { selectedOptions: ['No'] }] } });
+		yesNo('c2');
+		store.add(service.claimAnswerSurface(session, 'answer', 'c2')).submit(['No', 'Yes'], '', [{ selected: ['No'], words: '' }, { selected: ['Yes'], words: '' }]);
+		yesNo('c3');
+		store.add(service.claimAnswerSurface(session, 'answer', 'c3')).submit(['Yes', 'Yes'], '', [{ selected: ['Yes'], words: '' }, { selected: ['Yes'], words: '' }]);
+		assert.deepStrictEqual(submissions.slice(1).map(s => s.fromSuggestion?.id), [undefined, 'c3']);
 	});
 
 	test('answer surfaces: suggested feedback taken in with Tab and then rewritten still links the decision', () => {

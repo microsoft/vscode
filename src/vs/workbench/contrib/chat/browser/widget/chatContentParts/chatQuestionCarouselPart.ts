@@ -1466,14 +1466,11 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		if (!this._answerClaim.value) {
 			return;
 		}
-		const selected: string[] = [];
-		const texts: string[] = [];
-		for (const question of this.carousel.questions) {
+		const byQuestion = this.carousel.questions.map(question => {
+			const selected: string[] = [];
+			const texts: string[] = [];
 			// A password never leaves the carousel: the suggestion's owner learns only the other answers.
-			if (question.password) {
-				continue;
-			}
-			const value = answers.get(question.id);
+			const value = question.password ? undefined : answers.get(question.id);
 			const labelOf = (v: string) => question.options?.find(o => o.value === v || o.id === v)?.label ?? v;
 			if (typeof value === 'string') {
 				texts.push(value);
@@ -1490,8 +1487,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 					texts.push(value.freeformValue);
 				}
 			}
-		}
-		this._answerClaim.value.submit(selected, texts.join('\n'));
+			return { selected, words: texts.join('\n') };
+		});
+		this._answerClaim.value.submit(byQuestion.flatMap(q => q.selected), byQuestion.map(q => q.words).filter(Boolean).join('\n'), byQuestion);
 		this._answerClaim.clear();
 	}
 

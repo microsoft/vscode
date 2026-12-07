@@ -88,7 +88,8 @@ export interface IChatInputAnswerSurface extends IDisposable {
 	readonly answer: IChatInputSuggestion['answer'];
 	readonly onDidChangeAnswer: Event<void>;
 	reportInteraction(state: 'shown' | 'accepted'): void;
-	submit(selected: readonly string[], text: string): void;
+	/** With each question's own answer, in order, when there are several. */
+	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string }[]): void;
 }
 
 export const IChatInputSuggestionService = createDecorator<IChatInputSuggestionService>('chatInputSuggestionService');
