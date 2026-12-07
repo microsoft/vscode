@@ -471,7 +471,7 @@ jobs:
     permissions:
       actions: read
       id-token: write
-    runs-on: ubuntu-latest
+    runs-on: *runner
     steps:
       - name: Download screenshots
         id: download

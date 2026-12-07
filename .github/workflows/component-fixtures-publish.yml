@@ -23,7 +23,7 @@ jobs:
       actions: read
       pull-requests: write
       id-token: write
-    runs-on: ubuntu-latest
+    runs-on: ${{ startsWith(github.event.workflow_run.pull_requests[0].base.ref, 'release/') && 'vscode-large-runners-ubuntu-8-core-merge-queue' || 'vscode-large-runners-ubuntu-8-core' }}
     steps:
       - name: Download screenshots
         id: screenshots
