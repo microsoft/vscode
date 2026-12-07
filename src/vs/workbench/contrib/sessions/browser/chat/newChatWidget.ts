@@ -215,10 +215,10 @@ interface IPendingWorktreePlacement {
 /** The workspace selected in an environment, to select again when the user returns to it. */
 interface IEnvironmentWorkspaceSelection {
 	readonly folderUri: URI;
-	/** The workspace, of the Workspaces group, whose default folder is {@link folderUri}. */
+	/** The workspace, of the Workspaces group, whose default folder was {@link folderUri}. */
 	readonly sessionWorkspaceUri: URI | undefined;
-	/** The folders of the session, {@link folderUri} first, when the user added folders. */
-	readonly sessionFolders: readonly URI[] | undefined;
+	/** The folders the user added to the session, besides the folder and its workspace's folders. */
+	readonly addedSessionFolders: readonly URI[];
 }
 
 /**
@@ -3156,17 +3156,21 @@ export class NewChatWidget extends Disposable {
 				this._environmentWorkspaces.set(previousEnvironment.id, {
 					folderUri: selectedFolderUri,
 					sessionWorkspaceUri: this._workspacePicker.selectedSessionWorkspace?.uri,
-					sessionFolders: this._workspacePicker.sessionFolderUris,
+					addedSessionFolders: this._workspacePicker.addedSessionFolderUris,
 				});
 			} else {
 				this._environmentWorkspaces.delete(previousEnvironment.id);
 			}
 		}
 		const remembered = this._environmentWorkspaces.get(environment.id);
-		const workspace = this._workspacePicker.getEnvironmentWorkspace(environment, undefined, remembered?.folderUri);
+		// The workspace selected in the environment is selected again as it is now: its folders may have changed meanwhile
+		const rememberedWorkspaceFolderUri = remembered?.sessionWorkspaceUri && this._workspacePicker.getSessionWorkspaceFolder(remembered.sessionWorkspaceUri);
+		const preferredFolderUri = rememberedWorkspaceFolderUri || remembered?.folderUri;
+		const workspace = this._workspacePicker.getEnvironmentWorkspace(environment, undefined, preferredFolderUri);
 		const folderUri = workspace?.workspace.folders[0]?.root;
-		// Returning to the folder selected in the environment selects its workspace and the folders the user added again
-		const restored = remembered && this.uriIdentityService.extUri.isEqual(remembered.folderUri, folderUri) ? remembered : undefined;
+		const restored = remembered && folderUri && this.uriIdentityService.extUri.isEqual(preferredFolderUri, folderUri) ? remembered : undefined;
+		const restoredWorkspaceUri = restored && rememberedWorkspaceFolderUri ? restored.sessionWorkspaceUri : undefined;
+		const restoredSessionFolders = folderUri && restored?.addedSessionFolders.length ? [folderUri, ...restored.addedSessionFolders] : undefined;
 		this._pickedEnvironment.set(environment, undefined);
 		this._requestTarget(target => ({ ...target, requireDevContainer: environment.kind === 'container' || undefined }));
 		if (!folderUri || !workspace) {
@@ -3186,7 +3190,7 @@ export class NewChatWidget extends Disposable {
 			}
 		} else {
 			this._preferredDevContainerFolderUri = environment.kind === 'container' ? folderUri : undefined;
-			this._workspacePicker.setSelectedWorkspace(folderUri, { fireEvent: false, providerId: workspace.providerId, preferDevContainer: environment.kind === 'container', sessionWorkspaceUri: restored?.sessionWorkspaceUri, sessionFolders: restored?.sessionFolders });
+			this._workspacePicker.setSelectedWorkspace(folderUri, { fireEvent: false, providerId: workspace.providerId, preferDevContainer: environment.kind === 'container', sessionWorkspaceUri: restoredWorkspaceUri, sessionFolders: restoredSessionFolders });
 			const pick = session && this._isPreferredServable(folderUri, { sessionTypeId: session.sessionType })
 				? { sessionTypeId: session.sessionType }
 				: undefined;
