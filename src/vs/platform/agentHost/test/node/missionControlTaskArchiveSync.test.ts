@@ -189,7 +189,7 @@ suite('MissionControlTaskArchiveSync', () => {
 	});
 
 	test('archives a published archived session\'s task once', async () => {
-		const { sync, requests } = fixture({ listed: new Map([['ahp-session:/a', 't1']]), tasks: new Map([['t1', { archived: false, sessionCount: 1 }]]) });
+		const { sync, requests } = fixture({ local: [{ resource: 'ahp-session:/a', status: SessionStatus.Idle | SessionStatus.IsArchived }], listed: new Map([['ahp-session:/a', 't1']]), tasks: new Map([['t1', { archived: false, sessionCount: 1 }]]) });
 
 		sync.observeArchivedSession('ahp-session:/a');
 		await clock.tickAsync(2_100);
@@ -197,6 +197,35 @@ suite('MissionControlTaskArchiveSync', () => {
 		await clock.tickAsync(2_100);
 
 		assert.deepStrictEqual(requests, [list, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`]);
+	});
+
+	test('does not archive a published session that was unarchived before its archive was announced', async () => {
+		const { sync, requests, setArchived } = fixture({ local: [{ resource: 'ahp-session:/a', status: SessionStatus.Idle }], listed: new Map([['ahp-session:/a', 't1']]), tasks: new Map([['t1', { archived: false, sessionCount: 1 }]]) });
+
+		// Archiving publishes the session right away, and unarchiving it within the summary debounce announces no change.
+		setArchived('ahp-session:/a', true);
+		sync.observeArchivedSession('ahp-session:/a');
+		setArchived('ahp-session:/a', false);
+		await clock.tickAsync(200_000);
+
+		assert.deepStrictEqual(requests, []);
+	});
+
+	test('archives the task a publication creates after the session\'s lookups were exhausted', async () => {
+		const listed = new Map<string, string>();
+		const tasks = new Map([['t1', { archived: false, sessionCount: 1 }]]);
+		const { sync, requests, setArchived } = fixture({ local: [{ resource: 'ahp-session:/a', status: SessionStatus.Idle }], listed, tasks });
+
+		setArchived('ahp-session:/a', true);
+		await clock.tickAsync(200_000);
+		listed.set('ahp-session:/a', 't1');
+		sync.observeArchivedSession('ahp-session:/a');
+		await clock.tickAsync(2_100);
+
+		assert.deepStrictEqual({ requests, archived: tasks.get('t1')!.archived }, {
+			requests: [list, list, list, list, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+			archived: true,
+		});
 	});
 
 	test('archives the tasks of locally archived sessions once after startup, never unarchiving', async () => {

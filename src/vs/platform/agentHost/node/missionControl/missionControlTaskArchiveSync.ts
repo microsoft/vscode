@@ -60,14 +60,17 @@ function parseTasks(data: unknown): Map<string, ITaskState> {
  * clients listing tasks, such as GitHub Mobile, show the sessions the Agents window shows. A local archive or unarchive
  * is applied to the session's task, a published archived session's task is archived, and once after startup the tasks
  * of locally archived sessions are archived. A task is only archived when it has no other session, and the startup
- * pass never unarchives, so an archive made in another client stands until the session is unarchived locally. Work
- * that comes due while sharing is disabled waits for {@link resume}.
+ * pass never unarchives, so an archive made in another client stands until the session is unarchived locally. A
+ * change that no longer matches the session's local archive state when it is applied is dropped. Work that comes due
+ * while sharing is disabled waits for {@link resume}.
  */
 export class MissionControlTaskArchiveSync extends Disposable {
 	private readonly _pending = new Map<string, IPendingChange>();
 	private readonly _retries = this._register(new DisposableMap<string>());
-	/** The archive state last applied, or given up on, per session. */
+	/** The archive state last applied, or given up on, per session, so the startup pass skips the session. */
 	private readonly _settled = new Map<string, boolean>();
+	/** Archived sessions whose publication has queued an archive since they were last unarchived. */
+	private readonly _repaired = new Set<string>();
 	/** Task ID per session resource, as last listed. */
 	private readonly _tasks = new Map<string, string>();
 	private readonly _sequencer = new Sequencer();
@@ -79,13 +82,17 @@ export class MissionControlTaskArchiveSync extends Disposable {
 		private readonly _request: MissionControlApiRequest,
 		private readonly _isEnabled: () => boolean,
 		@IAgentService private readonly _agentService: IAgentService,
-		@IAgentHostStateManager stateManager: AgentHostStateManager,
+		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
-		this._register(stateManager.onDidChangeSessionSummary(({ session, changes, previous }) => {
+		this._register(_stateManager.onDidChangeSessionSummary(({ session, changes, previous }) => {
 			if (changes.status !== undefined && isSessionStatusArchived(changes.status) !== isSessionStatusArchived(previous.status) && !readSessionExternal(previous._meta)) {
-				this._enqueue(session, { archived: isSessionStatusArchived(changes.status), attempt: 0 });
+				const archived = isSessionStatusArchived(changes.status);
+				if (!archived) {
+					this._repaired.delete(session);
+				}
+				this._enqueue(session, { archived, attempt: 0 });
 			}
 		}));
 		const reconcile = this._register(new RunOnceScheduler(() => {
@@ -105,9 +112,13 @@ export class MissionControlTaskArchiveSync extends Disposable {
 		}
 	}
 
-	/** Archives the task of an archived session being published, since publication can create its task unarchived. */
+	/**
+	 * Archives the task of an archived session being published, since publication can create its task unarchived.
+	 * Only the first publication after the session is archived queues an archive.
+	 */
 	observeArchivedSession(resource: string): void {
-		if (this._settled.get(resource) !== true && !this._pending.has(resource) && !this._retries.has(resource)) {
+		if (!this._repaired.has(resource) && !this._pending.has(resource) && !this._retries.has(resource)) {
+			this._repaired.add(resource);
 			this._enqueue(resource, { archived: true, attempt: 0 });
 		}
 	}
@@ -124,6 +135,22 @@ export class MissionControlTaskArchiveSync extends Disposable {
 		return !this._store.isDisposed && this._isEnabled();
 	}
 
+	/**
+	 * Whether the session's current local archive state is `archived`, forgetting the publication archive of a session
+	 * that is not archived. Publication is observed before session summary changes are announced, so an archive undone
+	 * before the announcement leaves a stale change queued.
+	 */
+	private _matchesLocalState(resource: string, archived: boolean): boolean {
+		const summary = this._stateManager.getSessionSummary(resource) ?? this._stateManager.getSurfacedSessionSummary(resource);
+		if (summary && isSessionStatusArchived(summary.status) === archived) {
+			return true;
+		}
+		if (archived) {
+			this._repaired.delete(resource);
+		}
+		return false;
+	}
+
 	/** Queues changes again for {@link resume}, unless a newer change for their session is queued. */
 	private _keep(changes: Iterable<readonly [string, IPendingChange]>): void {
 		for (const [resource, change] of changes) {
@@ -137,7 +164,7 @@ export class MissionControlTaskArchiveSync extends Disposable {
 		if (!this._isActive()) {
 			return;
 		}
-		const changes = [...this._pending];
+		const changes = [...this._pending].filter(([resource, change]) => this._matchesLocalState(resource, change.archived));
 		this._pending.clear();
 		let listed = true;
 		if (changes.some(([resource]) => !this._tasks.has(resource))) {
@@ -161,8 +188,8 @@ export class MissionControlTaskArchiveSync extends Disposable {
 				keepArchive(archive);
 				return;
 			}
-			// A newer change is queued for the session.
-			if (this._pending.has(resource)) {
+			// A newer change is queued for the session, or the change no longer matches its local state.
+			if (this._pending.has(resource) || !this._matchesLocalState(resource, change.archived)) {
 				continue;
 			}
 			const taskId = this._tasks.get(resource);
@@ -235,8 +262,8 @@ export class MissionControlTaskArchiveSync extends Disposable {
 				if (!this._isActive()) {
 					return entries.slice(i + j);
 				}
-				// A newer change is queued for the session.
-				if (this._pending.has(resource) || this._retries.has(resource)) {
+				// A newer change is queued for the session, or it is no longer archived.
+				if (this._pending.has(resource) || this._retries.has(resource) || !this._matchesLocalState(resource, true)) {
 					continue;
 				}
 				const task = tasks.get(taskId);
