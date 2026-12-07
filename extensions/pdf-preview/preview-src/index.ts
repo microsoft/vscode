@@ -213,7 +213,10 @@ function focusTextLayer(pageNumber: number): void {
 	eventBus.on('textlayerrendered', (event: { pageNumber: number; source: { textLayer: { div: HTMLDivElement } } }) => {
 		if (event.pageNumber === pageNumber) {
 			focus.abort();
-			event.source.textLayer.div.focus({ preventScroll: true });
+			// Unless the user went elsewhere meanwhile
+			if (document.hasFocus()) {
+				event.source.textLayer.div.focus({ preventScroll: true });
+			}
 		}
 	}, { signal: focus.signal });
 }
@@ -259,6 +262,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			}
 			break;
 		case 'zoom':
+			sectionFocus?.abort();
 			if (typeof data.value === 'number') {
 				viewer.updateScale({ steps: data.value });
 			} else {
@@ -266,6 +270,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			}
 			break;
 		case 'goToPage':
+			sectionFocus?.abort();
 			viewer.currentPageLabel = data.page;
 			break;
 		case 'goToSection': {
@@ -281,6 +286,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			break;
 		}
 		case 'find':
+			sectionFocus?.abort();
 			eventBus.dispatch('find', { source: null, type: data.again ? 'again' : '', query: data.query, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: data.previous, matchDiacritics: false });
 			break;
 		case 'findClose':
@@ -312,5 +318,9 @@ window.addEventListener('focus', () => {
 		container.focus();
 	}
 });
+// Leaving the preview, or going or putting the focus elsewhere in it, cancels focusing the page of a section
+for (const type of ['blur', 'pointerdown', 'keydown', 'wheel']) {
+	window.addEventListener(type, () => sectionFocus?.abort(), true);
+}
 
 vscode.postMessage({ type: 'ready' });
