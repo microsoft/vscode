@@ -52,9 +52,14 @@ body:not(.vscode-high-contrast) .textLayer {
 
 #toolbar {
 	position: absolute;
-	left: 50%;
+	left: 0;
+	right: 0;
 	bottom: 16px;
-	transform: translateX(-50%);
+	box-sizing: border-box;
+	/* Centered and no wider than the editor: in narrow editors, the page field and the zoom selector shrink */
+	width: fit-content;
+	max-width: calc(100% - 16px);
+	margin: 0 auto;
 	display: flex;
 	align-items: center;
 	gap: 4px;
@@ -90,6 +95,7 @@ body.vscode-reduce-motion #toolbar {
 
 #pageInput {
 	box-sizing: content-box;
+	min-width: 2ch;
 	/* Long page labels scroll in the field instead of pushing the zoom out of narrow editors */
 	max-width: 10ch;
 	padding: 2px 4px;
@@ -115,6 +121,8 @@ body.vscode-reduce-motion #toolbar {
 	left: 0;
 	bottom: calc(100% + 6px);
 	padding: 4px 8px;
+	white-space: normal;
+	overflow-wrap: anywhere;
 	color: var(--vscode-inputValidation-errorForeground, inherit);
 	background-color: var(--vscode-inputValidation-errorBackground);
 	border: 1px solid var(--vscode-inputValidation-errorBorder);
@@ -125,6 +133,7 @@ body.vscode-reduce-motion #toolbar {
 }
 
 #toolbar .separator {
+	flex-shrink: 0;
 	width: 1px;
 	height: 16px;
 	margin: 0 4px;
@@ -134,6 +143,7 @@ body.vscode-reduce-motion #toolbar {
 
 #toolbar button {
 	display: flex;
+	flex-shrink: 0;
 	align-items: center;
 	justify-content: center;
 	width: 24px;
@@ -161,6 +171,7 @@ body.vscode-reduce-motion #toolbar {
 }
 
 #zoomSelect {
+	min-width: 0;
 	padding: 2px;
 	font: inherit;
 	color: var(--vscode-dropdown-foreground);

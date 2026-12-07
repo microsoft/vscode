@@ -100,6 +100,9 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		message.textContent = '';
 
 		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
+		if (id !== latestLoad) {
+			return; // A newer version of the file arrived meanwhile, and disabled the toolbar
+		}
 		viewer.setPageLabels(pageLabels);
 		sectionDestinations = sections.map(section => section.destination);
 		toolbar.setDocument(pdfDocument.numPages, pageLabels);
@@ -157,6 +160,8 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 	switch (data.type) {
 		case 'load': {
 			const id = ++latestLoad;
+			// Until the new document shows, the toolbar would go to the pages of the previous one
+			toolbar.setDocument(0, null);
 			// A document that waits for its password would hold up the next one
 			void loadingTask?.destroy();
 			loads = loads.then(() => load(data.data, id)).catch(() => vscode.postMessage({ type: 'error' }));

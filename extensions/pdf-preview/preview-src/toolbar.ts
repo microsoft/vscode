@@ -38,7 +38,7 @@ export class Toolbar {
 
 		eventBus.on('pagechanging', ({ pageNumber, pageLabel }: { pageNumber: number; pageLabel: string | null }) => {
 			// Don't replace what the user is typing
-			if (document.activeElement !== this._pageInput) {
+			if (!this.hasFocus || document.activeElement !== this._pageInput) {
 				this._pageInput.value = pageLabel ?? String(pageNumber);
 			}
 		});
@@ -49,7 +49,10 @@ export class Toolbar {
 		this._pageInput.addEventListener('blur', () => this._resetPage());
 		this._pageInput.addEventListener('keydown', event => {
 			const modifier = event.ctrlKey || event.metaKey;
-			if (event.key === 'Enter' && !modifier && !event.altKey && !event.shiftKey) {
+			if (event.isComposing || event.keyCode === 229) {
+				// The key is for the input method, e.g. Enter to accept a candidate or Escape to cancel
+				event.stopPropagation();
+			} else if (event.key === 'Enter' && !modifier && !event.altKey && !event.shiftKey) {
 				event.preventDefault();
 				// The webview would also send the key to the workbench, which could run a keybinding
 				event.stopPropagation();
@@ -61,10 +64,16 @@ export class Toolbar {
 			}
 		});
 		_element.addEventListener('keydown', event => {
-			if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+			if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+				return;
+			}
+			if (event.key === 'Escape') {
 				event.preventDefault();
 				event.stopPropagation();
 				this._container.focus();
+			} else if ((event.key === 'Enter' || event.key === ' ') && event.target !== this._pageInput) {
+				// The key activates a zoom button or the zoom selector
+				event.stopPropagation();
 			}
 		});
 		_element.querySelector('#zoomOut')!.addEventListener('click', () => {
@@ -89,10 +98,11 @@ export class Toolbar {
 	}
 
 	/**
-	 * Whether the focus is in the toolbar.
+	 * Whether the focus is in the toolbar. A control can stay the active element of the webview after
+	 * the webview loses the focus, also while the toolbar is disabled.
 	 */
 	public get hasFocus(): boolean {
-		return this._element.contains(document.activeElement);
+		return document.hasFocus() && !this._element.inert && this._element.contains(document.activeElement);
 	}
 
 	/**
@@ -158,7 +168,8 @@ export class Toolbar {
 		} else if (number >= 1 && number <= this._pages) {
 			this._viewer.currentPageNumber = number;
 		} else {
-			this._setError(this._element.dataset.noPage!.replace('{0}', value.trim()));
+			// A function, so that `$` in the typed text isn't a replacement pattern
+			this._setError(this._element.dataset.noPage!.replace('{0}', () => value.trim()));
 			return;
 		}
 		this._container.focus();

@@ -337,7 +337,7 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 </head>
 <body>
 	<div id="viewerContainer" tabindex="0"><div class="pdfViewer"></div></div>
-	<div id="toolbar" role="toolbar" inert aria-label="${escapeHtml(vscode.l10n.t("Page and Zoom"))}" data-page-count="${pageCount}" data-no-page="${noPage}">
+	<div id="toolbar" role="group" inert aria-label="${escapeHtml(vscode.l10n.t("Page and Zoom"))}" data-page-count="${pageCount}" data-no-page="${noPage}">
 		<div id="pageError" role="alert"></div>
 		<input id="pageInput" type="text" autocomplete="off" spellcheck="false" aria-label="${escapeHtml(vscode.l10n.t("Page"))}" aria-describedby="pageCount" title="${escapeHtml(vscode.l10n.t("Go to Page"))}">
 		<span id="pageCount"></span>
