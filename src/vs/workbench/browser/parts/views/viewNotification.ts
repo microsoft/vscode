@@ -126,9 +126,9 @@ export class ViewNotification extends Disposable {
 			const keyboardEvent = new StandardKeyboardEvent(event);
 			if (keyboardEvent.keyCode === KeyCode.Enter || keyboardEvent.keyCode === KeyCode.Space) {
 				keyboardEvent.preventDefault();
+				keyboardEvent.stopPropagation();
 				void this.runAction(action);
 			}
-			keyboardEvent.stopPropagation();
 		}));
 	}
 
