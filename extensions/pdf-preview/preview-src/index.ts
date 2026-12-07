@@ -7,6 +7,7 @@ import { AnnotationEditorType, AnnotationMode, getDocument, GlobalWorkerOptions,
 import { EventBus, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './index.css';
+import { FindWidget } from './findWidget';
 
 type ExtensionMessage =
 	| { readonly type: 'load'; readonly data: Uint8Array }
@@ -15,12 +16,12 @@ type ExtensionMessage =
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
 	| { readonly type: 'goToSection'; readonly index: number }
-	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
-	| { readonly type: 'findClose' };
+	| { readonly type: 'find' }
+	| { readonly type: 'findAgain'; readonly previous: boolean };
 
 type Destination = string | unknown[];
 
-const vscode = acquireVsCodeApi<{ readonly location: string }>();
+const vscode = acquireVsCodeApi<{ readonly location?: string; readonly findQuery?: string }>();
 const assets = new URL('pdfjs/', import.meta.url).href;
 const container = document.getElementById('viewerContainer') as HTMLDivElement;
 const message = document.getElementById('message')!;
@@ -48,6 +49,7 @@ const viewer = new PDFViewer({
 		: undefined,
 });
 linkService.setViewer(viewer);
+const findWidget = new FindWidget(document.getElementById('findWidget')!, eventBus, container, vscode.getState()?.findQuery ?? '', findQuery => vscode.setState({ ...vscode.getState(), findQuery }));
 
 let loadingTask: PDFDocumentLoadingTask | undefined;
 let loads = Promise.resolve();
@@ -96,6 +98,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
+		findWidget.setState('ready');
 
 		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
 		viewer.setPageLabels(pageLabels);
@@ -133,7 +136,7 @@ async function getPageNumber(pdfDocument: PDFDocumentProxy, destination: Destina
 
 let view = '';
 eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; pdfOpenParams: string } }) => {
-	vscode.setState({ location: location.pdfOpenParams.slice(1) });
+	vscode.setState({ ...vscode.getState(), location: location.pdfOpenParams.slice(1) });
 	// Scrolling within a page changes neither the page nor the zoom
 	const current = `${location.pageNumber} ${viewer.currentScale}`;
 	if (current !== view) {
@@ -141,9 +144,6 @@ eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; p
 		vscode.postMessage({ type: 'view', page: location.pageNumber, scale: viewer.currentScale });
 	}
 });
-for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
-	eventBus.on(event, ({ matchesCount }: { matchesCount: { current: number; total: number } }) => vscode.postMessage({ type: 'find', ...matchesCount }));
-}
 
 window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) => {
 	switch (data.type) {
@@ -151,12 +151,20 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			const id = ++latestLoad;
 			// A document that waits for its password would hold up the next one
 			void loadingTask?.destroy();
+			// An error or a request for the password still covers the preview until the document shows
+			if (!message.textContent) {
+				findWidget.setState('loading');
+			}
 			loads = loads.then(() => load(data.data, id)).catch(() => vscode.postMessage({ type: 'error' }));
 			break;
 		}
 		case 'message':
 			if (data.load === undefined || data.load === latestLoad) {
 				message.textContent = data.text;
+				// The message replaces the document, e.g. an error or a request for the password
+				if (data.text) {
+					findWidget.setState('blocked');
+				}
 			}
 			break;
 		case 'password':
@@ -178,10 +186,10 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			void linkService.goToDestination(sectionDestinations[data.index]);
 			break;
 		case 'find':
-			eventBus.dispatch('find', { source: null, type: data.again ? 'again' : '', query: data.query, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: data.previous, matchDiacritics: false });
+			findWidget.show();
 			break;
-		case 'findClose':
-			eventBus.dispatch('findbarclose', { source: null });
+		case 'findAgain':
+			findWidget.findAgain(data.previous);
 			break;
 	}
 });
@@ -203,7 +211,12 @@ window.addEventListener('resize', () => {
 	viewer.update();
 });
 
-// Keyboard navigation scrolls the focused element, so move focus from the webview to the document
-window.addEventListener('focus', () => container.focus());
+// Keyboard navigation scrolls the focused element, so move focus from the webview to the document,
+// unless it moves to the find widget
+window.addEventListener('focus', () => {
+	if (!findWidget.hasFocus) {
+		container.focus();
+	}
+});
 
 vscode.postMessage({ type: 'ready' });

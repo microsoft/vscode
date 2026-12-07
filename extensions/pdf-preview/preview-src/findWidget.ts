@@ -1,0 +1,182 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import type { EventBus } from 'pdfjs-dist/web/pdf_viewer.mjs';
+
+interface MatchesCount {
+	readonly current: number;
+	readonly total: number;
+}
+
+/** `FindState.NOT_FOUND` of the find controller of pdf.js. */
+const notFound = 1;
+
+/**
+ * The find widget of the preview, which looks and works like the find widget of the editor. It
+ * searches the whole document with the find controller of pdf.js and shows the number of matches.
+ */
+export class FindWidget {
+
+	private readonly _input: HTMLInputElement;
+	private readonly _count: HTMLElement;
+	private _state: 'loading' | 'ready' | 'blocked' = 'loading';
+	/** Find Next or Find Previous while the document loads: whether to go to the previous match. */
+	private _pendingFindAgain: boolean | undefined;
+
+	/**
+	 * @param query The last search, which the webview keeps while the editor is hidden.
+	 * @param onDidChangeQuery Called when the user changes the search.
+	 */
+	constructor(
+		private readonly _element: HTMLElement,
+		private readonly _eventBus: EventBus,
+		private readonly _container: HTMLElement,
+		query: string,
+		onDidChangeQuery: (query: string) => void,
+	) {
+		this._input = _element.querySelector<HTMLInputElement>('#findInput')!;
+		this._count = _element.querySelector<HTMLElement>('#findCount')!;
+		this._input.value = query;
+
+		this._input.addEventListener('input', () => {
+			onDidChangeQuery(this._input.value);
+			this._pendingFindAgain = undefined;
+			if (this._state === 'ready') {
+				this._find(false, false);
+			}
+		});
+		this._input.addEventListener('keydown', event => {
+			const modifier = event.ctrlKey || event.metaKey;
+			if (event.key === 'Enter' && !modifier && !event.altKey) {
+				event.preventDefault();
+				// The webview would also send the key to the workbench, which could run a keybinding
+				event.stopPropagation();
+				this.findAgain(event.shiftKey);
+			} else if (modifier && !event.altKey && (event.key.toLowerCase() === 'z' || (event.key.toLowerCase() === 'y' && !event.shiftKey))) {
+				// The webview would undo in the workbench instead of in the input
+				event.stopPropagation();
+			}
+		});
+		_element.addEventListener('keydown', event => {
+			if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+				event.preventDefault();
+				event.stopPropagation();
+				this.hide();
+			}
+		});
+		_element.querySelector('#findPrevious')!.addEventListener('click', () => this.findAgain(true));
+		_element.querySelector('#findNext')!.addEventListener('click', () => this.findAgain(false));
+		_element.querySelector('#findClose')!.addEventListener('click', () => this.hide());
+
+		// The count grows while the find controller searches the pages
+		_eventBus.on('updatefindmatchescount', ({ matchesCount }: { matchesCount: MatchesCount }) => {
+			if (matchesCount.total && this._state === 'ready') {
+				this._showCount(matchesCount, false);
+			}
+		});
+		_eventBus.on('updatefindcontrolstate', ({ state, matchesCount }: { state: number; matchesCount: MatchesCount }) => {
+			// Ignore the document that a new one replaces
+			if (this._state === 'ready') {
+				this._showCount(matchesCount, state === notFound);
+			}
+		});
+	}
+
+	/**
+	 * Whether the focus is in the find widget.
+	 */
+	public get hasFocus(): boolean {
+		return this._element.contains(document.activeElement);
+	}
+
+	/**
+	 * Tells whether a document loads, shows or is replaced by a message, such as an error or a
+	 * request for the password. While it loads, the widget opens and searches once the document
+	 * shows. A message closes the widget, which doesn't open until a document shows.
+	 */
+	public setState(state: 'loading' | 'ready' | 'blocked'): void {
+		this._state = state;
+		if (state === 'blocked') {
+			this.hide();
+		} else if (state === 'loading') {
+			// The matches of the previous document no longer apply
+			this._showCount({ current: 0, total: 0 }, false);
+		} else {
+			// Search the new document, e.g. a new version of the file
+			if (this._element.classList.contains('visible') && this._input.value) {
+				this._find(false, false);
+			}
+			if (this._pendingFindAgain !== undefined) {
+				const previous = this._pendingFindAgain;
+				this._pendingFindAgain = undefined;
+				this.findAgain(previous);
+			}
+		}
+	}
+
+	/**
+	 * Shows the find widget and moves the focus to it, with the last search selected.
+	 */
+	public show(): void {
+		if (this._state === 'blocked') {
+			return;
+		}
+		const wasVisible = this._element.classList.contains('visible');
+		this._element.inert = false;
+		this._element.classList.add('visible');
+		this._input.focus();
+		this._input.select();
+		// Closing the widget removed the highlights of the matches
+		if (!wasVisible && this._input.value && this._state === 'ready') {
+			this._find(false, false);
+		}
+	}
+
+	/**
+	 * Hides the find widget and the highlights of the matches, and returns to the document.
+	 */
+	public hide(): void {
+		this._pendingFindAgain = undefined;
+		if (this.hasFocus) {
+			this._container.focus();
+		}
+		this._element.classList.remove('visible');
+		this._element.inert = true;
+		this._eventBus.dispatch('findbarclose', { source: null });
+	}
+
+	/**
+	 * Moves to the next or the previous match of the last search, e.g. with F3, or shows the find
+	 * widget when there was no search.
+	 */
+	public findAgain(previous: boolean): void {
+		if (this._state === 'blocked') {
+			return;
+		}
+		if (!this._input.value) {
+			this.show();
+		} else if (this._state === 'loading') {
+			this._pendingFindAgain = previous;
+		} else {
+			this._find(true, previous);
+		}
+	}
+
+	private _find(again: boolean, previous: boolean): void {
+		const query = this._input.value;
+		if (!query) {
+			this._showCount({ current: 0, total: 0 }, false);
+		}
+		this._eventBus.dispatch('find', { source: null, type: again ? 'again' : '', query, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: previous, matchDiacritics: false });
+	}
+
+	private _showCount({ current, total }: MatchesCount, notFound: boolean): void {
+		const noResults = !!this._input.value && !total && notFound;
+		this._count.textContent = !this._input.value ? '' : total
+			? this._element.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
+			: noResults ? this._element.dataset.noResults! : '';
+		this._element.classList.toggle('no-results', noResults);
+	}
+}

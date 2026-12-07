@@ -15,7 +15,6 @@ type WebviewMessage =
 	| { readonly type: 'ready' }
 	| { readonly type: 'loaded'; readonly pageCount: number; readonly pageLabels: readonly string[] | null; readonly outline: readonly PdfSection[] }
 	| { readonly type: 'view'; readonly page: number; readonly scale: number }
-	| { readonly type: 'find'; readonly current: number; readonly total: number }
 	| { readonly type: 'password'; readonly incorrect: boolean; readonly load: number }
 	| { readonly type: 'error' };
 
@@ -26,8 +25,8 @@ type ExtensionMessage =
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
 	| { readonly type: 'goToSection'; readonly index: number }
-	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
-	| { readonly type: 'findClose' };
+	| { readonly type: 'find' }
+	| { readonly type: 'findAgain'; readonly previous: boolean };
 
 // Quick input shows one prompt at a time, so a new one would close the one shown, e.g. in a diff of
 // two encrypted versions
@@ -46,8 +45,6 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 	private readonly _pageEntry = vscode.window.createStatusBarItem('status.pdfPreview.page', vscode.StatusBarAlignment.Right, 102);
 	private readonly _zoomEntry = vscode.window.createStatusBarItem('status.pdfPreview.zoom', vscode.StatusBarAlignment.Right, 101);
 	private _active: PdfPreview | undefined;
-	private _findInput: vscode.InputBox | undefined;
-	private _findQuery = '';
 	private _hasOutline = false;
 
 	constructor(private readonly _extensionRoot: vscode.Uri, subscriptions: vscode.Disposable[]) {
@@ -58,16 +55,15 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 		this._zoomEntry.tooltip = vscode.l10n.t("Select Zoom Level");
 		this._zoomEntry.command = 'pdfPreview.selectZoom';
 
-		const findAgain = (preview: PdfPreview, previous: boolean) => this._findQuery ? preview.post({ type: 'find', query: this._findQuery, again: true, previous }) : this._find(preview);
 		const commands: Record<string, (preview: PdfPreview) => unknown> = {
 			'pdfPreview.zoomIn': preview => preview.post({ type: 'zoom', value: 1 }),
 			'pdfPreview.zoomOut': preview => preview.post({ type: 'zoom', value: -1 }),
 			'pdfPreview.selectZoom': preview => this._selectZoom(preview),
 			'pdfPreview.goToPage': preview => this._goToPage(preview),
 			'pdfPreview.goToSection': preview => this._goToSection(preview),
-			'pdfPreview.find': preview => this._find(preview),
-			'pdfPreview.findNext': preview => findAgain(preview, false),
-			'pdfPreview.findPrevious': preview => findAgain(preview, true),
+			'pdfPreview.find': preview => preview.find(),
+			'pdfPreview.findNext': preview => preview.post({ type: 'findAgain', previous: false }),
+			'pdfPreview.findPrevious': preview => preview.post({ type: 'findAgain', previous: true }),
 			'pdfPreview.saveAs': () => vscode.commands.executeCommand('workbench.action.files.saveAs'),
 		};
 		subscriptions.push(
@@ -89,10 +85,7 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 
 	private _update(preview: PdfPreview): void {
 		const active = preview.isActive ? preview : this._active === preview ? undefined : this._active;
-		if (active !== this._active) {
-			this._active = active;
-			this._findInput?.hide();
-		}
+		this._active = active;
 		if (this._hasOutline !== !!active?.outline.length) {
 			this._hasOutline = !this._hasOutline;
 			void vscode.commands.executeCommand('setContext', 'pdfPreview.hasOutline', this._hasOutline);
@@ -105,10 +98,6 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 		} else {
 			this._pageEntry.hide();
 			this._zoomEntry.hide();
-		}
-		if (this._findInput && active?.findResult) {
-			const { current, total } = active.findResult;
-			this._findInput.prompt = !this._findInput.value ? undefined : total ? vscode.l10n.t("{0} of {1}", current, total) : vscode.l10n.t("No results");
 		}
 	}
 
@@ -145,32 +134,6 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			preview.post({ type: 'goToSection', index: pick.index });
 		}
 	}
-
-	private _find(preview: PdfPreview): void {
-		this._findInput?.dispose();
-		const input = this._findInput = vscode.window.createInputBox();
-		const previousButton: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('arrow-up'), tooltip: vscode.l10n.t("Previous Match") };
-		const nextButton: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('arrow-down'), tooltip: vscode.l10n.t("Next Match") };
-		const find = (again: boolean, previous: boolean) => preview.post({ type: 'find', query: this._findQuery = input.value, again, previous });
-		input.title = vscode.l10n.t("Find in PDF");
-		input.placeholder = vscode.l10n.t("Find");
-		input.buttons = [previousButton, nextButton];
-		input.value = this._findQuery;
-		input.onDidChangeValue(() => find(false, false));
-		input.onDidAccept(() => find(true, false));
-		input.onDidTriggerButton(button => find(true, button === previousButton));
-		input.onDidHide(() => {
-			preview.post({ type: 'findClose' });
-			input.dispose();
-			if (this._findInput === input) {
-				this._findInput = undefined;
-			}
-		});
-		input.show();
-		if (input.value) {
-			find(false, false);
-		}
-	}
 }
 
 /**
@@ -183,7 +146,6 @@ class PdfPreview {
 	public outline: readonly PdfSection[] = [];
 	public page = 1;
 	public scale = 1;
-	public findResult: { readonly current: number; readonly total: number } | undefined;
 
 	private readonly _disposables: vscode.Disposable[] = [];
 	private _reloadTimer: ReturnType<typeof setTimeout> | undefined;
@@ -217,6 +179,16 @@ class PdfPreview {
 	}
 
 	/**
+	 * Shows the find widget of the preview and moves the focus to it.
+	 */
+	public async find(): Promise<void> {
+		// The webview needs the focus first, e.g. when Find runs from the Command Palette. Revealing
+		// the panel would open it again, e.g. in a modal editor, so focus the group that shows it.
+		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+		this.post({ type: 'find' });
+	}
+
+	/**
 	 * Whether `value` is the number or the label of a page.
 	 */
 	public isPage(value: string): boolean {
@@ -242,9 +214,6 @@ class PdfPreview {
 				break;
 			case 'view':
 				({ page: this.page, scale: this.scale } = message);
-				break;
-			case 'find':
-				this.findResult = message;
 				break;
 			case 'password': {
 				this._passwordPrompt?.cancel();
@@ -276,7 +245,6 @@ class PdfPreview {
 		this.pageCount = 0;
 		this.pageLabels = null;
 		this.outline = [];
-		this.findResult = undefined;
 	}
 
 	private async _load(): Promise<void> {
@@ -328,6 +296,13 @@ function basename(resource: vscode.Uri): string {
 function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 	const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 	const rootUri = webview.asWebviewUri(root).toString();
+	const find = escapeHtml(vscode.l10n.t("Find"));
+	const previous = escapeHtml(vscode.l10n.t("Previous Match"));
+	const next = escapeHtml(vscode.l10n.t("Next Match"));
+	const close = escapeHtml(vscode.l10n.t("Close"));
+	// The webview fills in the number of the current match and the number of matches
+	const matches = escapeHtml(vscode.l10n.t("{0} of {1}", '{0}', '{1}'));
+	const noResults = escapeHtml(vscode.l10n.t("No results"));
 	return `<!DOCTYPE html>
 <html lang="${vscode.env.language}">
 <head>
@@ -337,8 +312,19 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 </head>
 <body>
 	<div id="viewerContainer" tabindex="0"><div class="pdfViewer"></div></div>
+	<div id="findWidget" role="dialog" aria-label="${find}" inert data-matches="${matches}" data-no-results="${noResults}">
+		<input id="findInput" type="text" autocomplete="off" spellcheck="false" placeholder="${find}" aria-label="${find}" aria-describedby="findCount">
+		<span id="findCount" role="status"></span>
+		<button id="findPrevious" type="button" title="${previous}" aria-label="${previous}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg></button>
+		<button id="findNext" type="button" title="${next}" aria-label="${next}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9.5M3.5 8 8 12.5 12.5 8"/></svg></button>
+		<button id="findClose" type="button" title="${close}" aria-label="${close}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+	</div>
 	<div id="message" role="alert"></div>
 	<script type="module" src="${rootUri}/index.js" nonce="${nonce}"></script>
 </body>
 </html>`;
+}
+
+function escapeHtml(text: string): string {
+	return text.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
 }
