@@ -34,7 +34,7 @@ type ExtensionMessage =
 let passwordPrompts: Promise<unknown> = Promise.resolve();
 
 /** The zoom levels of the Select Zoom Level command and of the toolbar of the preview. */
-function getZoomLevels(): { readonly label: string; readonly value: string }[] {
+function getZoomLevels() {
 	return [
 		{ label: vscode.l10n.t("Fit Width"), value: 'page-width' },
 		{ label: vscode.l10n.t("Fit Page"), value: 'page-fit' },
@@ -128,7 +128,7 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 	}
 
 	private async _goToPage(preview: PdfPreview): Promise<void> {
-		// The webview needs the focus first, e.g. after a click on the status bar. Revealing the panel could open it again.
+		// The webview needs the focus first, e.g. after a click on the status bar
 		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
 		preview.post({ type: 'focusPage' });
 	}
@@ -317,7 +317,6 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 	const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 	const rootUri = webview.asWebviewUri(root).toString();
 	const zoomOptions = getZoomLevels().map(({ label, value }) => `<option value="${value}">${escapeHtml(label)}</option>`).join('');
-	// The webview fills in the number of pages and the typed page
 	return `<!DOCTYPE html>
 <html lang="${vscode.env.language}">
 <head>
@@ -327,13 +326,13 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 </head>
 <body>
 	<div id="viewerContainer" tabindex="0"><div class="pdfViewer"></div></div>
-	<div id="toolbar" role="group" inert aria-label="${escapeHtml(vscode.l10n.t("Page and Zoom"))}" data-page-count="${escapeHtml(vscode.l10n.t("of {0}", '{0}'))}" data-page-of-pages="${escapeHtml(vscode.l10n.t("({0} of {1})", '{0}', '{1}'))}" data-no-page="${escapeHtml(vscode.l10n.t("This document has no page {0}.", '{0}'))}">
+	<div id="toolbar" role="group" inert aria-label="${escapeHtml(vscode.l10n.t("Page and Zoom"))}" data-page-count="${escapeHtml(vscode.l10n.t("of {0}", '{0}'))}" data-no-page="${escapeHtml(vscode.l10n.t("This document has no page {0}.", '{0}'))}">
 		<div id="pageError" role="alert"></div>
-		<input id="pageInput" type="text" autocomplete="off" spellcheck="false" aria-label="${escapeHtml(vscode.l10n.t("Page"))}" aria-describedby="pageCount" title="${escapeHtml(vscode.l10n.t("Go to Page"))}">
+		<input id="pageInput" spellcheck="false" aria-describedby="pageCount" aria-label="${escapeHtml(vscode.l10n.t("Page"))}">
 		<span id="pageCount"></span>
-		<button id="zoomOut" type="button" title="${escapeHtml(vscode.l10n.t("Zoom Out"))}" aria-label="${escapeHtml(vscode.l10n.t("Zoom Out"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg></button>
+		<button id="zoomOut" title="${escapeHtml(vscode.l10n.t("Zoom Out"))}" aria-label="${escapeHtml(vscode.l10n.t("Zoom Out"))}">&minus;</button>
 		<select id="zoomSelect" title="${escapeHtml(vscode.l10n.t("Zoom"))}" aria-label="${escapeHtml(vscode.l10n.t("Zoom"))}"><option value="" hidden disabled></option>${zoomOptions}</select>
-		<button id="zoomIn" type="button" title="${escapeHtml(vscode.l10n.t("Zoom In"))}" aria-label="${escapeHtml(vscode.l10n.t("Zoom In"))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M8 3.5v9"/></svg></button>
+		<button id="zoomIn" title="${escapeHtml(vscode.l10n.t("Zoom In"))}" aria-label="${escapeHtml(vscode.l10n.t("Zoom In"))}">+</button>
 	</div>
 	<div id="message" role="alert"></div>
 	<script type="module" src="${rootUri}/index.js" nonce="${nonce}"></script>

@@ -7,7 +7,6 @@ import { AnnotationEditorType, AnnotationMode, getDocument, GlobalWorkerOptions,
 import { EventBus, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './index.css';
-import { Toolbar } from './toolbar';
 
 type ExtensionMessage =
 	| { readonly type: 'load'; readonly data: Uint8Array }
@@ -49,7 +48,87 @@ const viewer = new PDFViewer({
 		: undefined,
 });
 linkService.setViewer(viewer);
-const toolbar = new Toolbar(document.getElementById('toolbar')!, viewer, eventBus, container);
+
+// The toolbar at the bottom of the preview, which shows like in browsers (see index.css)
+const toolbar = document.getElementById('toolbar')!;
+const pageInput = document.getElementById('pageInput') as HTMLInputElement;
+const zoomSelect = document.getElementById('zoomSelect') as HTMLSelectElement;
+let toolbarPageLabels: readonly string[] = [];
+let toolbarTimer: ReturnType<typeof setTimeout> | undefined;
+
+function showToolbar(): void {
+	toolbar.classList.add('visible');
+	clearTimeout(toolbarTimer);
+	toolbarTimer = setTimeout(() => toolbar.classList.remove('visible'), 2500);
+}
+
+/** Enables the toolbar once the viewer created the pages of a document, or disables it while none shows. */
+function setToolbarDocument(pageCount: number, pageLabels: readonly string[] | null = null): void {
+	if (!pageCount && document.hasFocus() && toolbar.contains(document.activeElement)) {
+		container.focus();
+	}
+	toolbar.inert = !pageCount;
+	toolbarPageLabels = pageLabels ?? [];
+	document.getElementById('pageCount')!.textContent = toolbar.dataset.pageCount!.replace('{0}', String(pageCount));
+	pageInput.size = Math.min(10, toolbarPageLabels.reduce((size, label) => Math.max(size, label.length), Math.max(2, String(pageCount).length)));
+	showPage();
+	showToolbar();
+}
+
+/** Shows the current page in the page field, or an error about the typed page. */
+function showPage(error = ''): void {
+	if (!error) {
+		// Selected, so that typing replaces it. Some documents have empty page labels.
+		pageInput.setRangeText(viewer.currentPageLabel || String(viewer.currentPageNumber), 0, pageInput.value.length, 'select');
+	}
+	document.getElementById('pageError')!.textContent = error;
+	pageInput.setAttribute('aria-invalid', String(!!error));
+}
+
+/** Goes to the page whose label or number is typed in the page field, and returns whether there is one. */
+function goToTypedPage(): boolean {
+	const typed = pageInput.value;
+	// Like the viewer, prefer a page label to a page number
+	const page = (typed && toolbarPageLabels.indexOf(typed) + 1) || Number(typed);
+	if (Number.isInteger(page) && page >= 1 && page <= viewer.pagesCount) {
+		viewer.currentPageNumber = page;
+	} else if (typed.trim()) {
+		showPage(toolbar.dataset.noPage!.replace('{0}', () => typed));
+		return false;
+	}
+	return true;
+}
+
+eventBus.on('pagechanging', () => showPage());
+eventBus.on('scalechanging', () => {
+	// Other zoom levels, such as the automatic one, show in the first option, which is hidden
+	zoomSelect.options[0].textContent = `${Math.round(viewer.currentScale * 100)}%`;
+	zoomSelect.value = viewer.currentScaleValue;
+	zoomSelect.selectedIndex = Math.max(0, zoomSelect.selectedIndex);
+});
+pageInput.addEventListener('blur', () => showPage());
+toolbar.addEventListener('keydown', event => {
+	const composing = event.isComposing || event.keyCode === 229;
+	if (!composing && (event.key === 'Escape' || (event.key === 'Enter' && event.target === pageInput))) {
+		event.preventDefault();
+		if (event.key === 'Escape' || goToTypedPage()) {
+			container.focus();
+		}
+	}
+	// The webview sends keys to the workbench's shortcuts: not the toolbar's, nor those of input methods and AltGr (Ctrl+Alt on Windows)
+	if (composing || ['Escape', 'Enter', ' '].includes(event.key) || (event.key.length === 1 && event.getModifierState('AltGraph'))) {
+		event.stopPropagation();
+	}
+});
+for (const [id, steps] of [['zoomOut', -1], ['zoomIn', 1]] as const) {
+	const button = document.getElementById(id)!;
+	// A click leaves the focus where it is, e.g. in the document to scroll it with the keyboard
+	button.addEventListener('mousedown', event => event.preventDefault());
+	button.addEventListener('click', () => viewer.updateScale({ steps }));
+}
+zoomSelect.addEventListener('change', () => viewer.currentScaleValue = zoomSelect.value);
+document.addEventListener('mousemove', showToolbar);
+container.addEventListener('scroll', showToolbar);
 
 let loadingTask: PDFDocumentLoadingTask | undefined;
 let loads = Promise.resolve();
@@ -80,9 +159,6 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 
 	try {
 		const pdfDocument = await task.promise;
-		if (id !== latestLoad) {
-			return; // pdf.js can still resolve the task of a version that a newer one replaced
-		}
 		// Restore the position after a reload or after the editor was hidden
 		const location = vscode.getState()?.location;
 		const restore = () => {
@@ -102,22 +178,13 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
 
-		const [pageLabels] = await Promise.all([
-			pdfDocument.getPageLabels(),
-			// The labels and the toolbar need the pages, which pdf.js creates with the first one, and
-			// if that fails it rejects only `pagesPromise`
-			Promise.race([viewer.firstPagePromise, viewer.pagesPromise]),
-		]);
+		// The toolbar needs the pages, which pdf.js creates with the first one. If that fails, it rejects only `pagesPromise`.
+		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument), Promise.race([viewer.firstPagePromise, viewer.pagesPromise])]);
 		if (id !== latestLoad) {
 			return; // A newer version of the file arrived meanwhile, and disabled the toolbar
 		}
 		viewer.setPageLabels(pageLabels);
-		// The toolbar needs the page labels, but not the outline, which can take a while
-		toolbar.setDocument(pdfDocument.numPages, pageLabels);
-		const sections = await getSections(pdfDocument);
-		if (id !== latestLoad) {
-			return;
-		}
+		setToolbarDocument(pdfDocument.numPages, pageLabels);
 		sectionDestinations = sections.map(section => section.destination);
 		vscode.postMessage({ type: 'loaded', pageCount: pdfDocument.numPages, outline: sections.map(({ title, level, page }) => ({ title, level, page })) });
 	} catch {
@@ -170,8 +237,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 	switch (data.type) {
 		case 'load': {
 			const id = ++latestLoad;
-			// Until the new document shows, the toolbar would go to the pages of the previous one
-			toolbar.setDocument(0);
+			setToolbarDocument(0);
 			// A document that waits for its password would hold up the next one
 			void loadingTask?.destroy();
 			loads = loads.then(() => load(data.data, id)).catch(() => vscode.postMessage({ type: 'error' }));
@@ -180,8 +246,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 		case 'message':
 			if (data.load === undefined || data.load === latestLoad) {
 				message.textContent = data.text;
-				// The message covers the document, so the toolbar shouldn't stay usable behind it
-				toolbar.setDocument(0);
+				setToolbarDocument(0);
 			}
 			break;
 		case 'password':
@@ -195,10 +260,10 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			} else {
 				viewer.currentScaleValue = data.value;
 			}
-			toolbar.updateZoom();
 			break;
 		case 'focusPage':
-			toolbar.focusPage();
+			pageInput.focus();
+			pageInput.select();
 			break;
 		case 'goToSection':
 			void linkService.goToDestination(sectionDestinations[data.index]);
@@ -216,17 +281,10 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 window.addEventListener('wheel', event => {
 	if (event.ctrlKey || event.metaKey) {
 		event.preventDefault();
-		// Horizontal scrolling would leave Fit Width or Fit Page without zooming
-		if (event.deltaY) {
-			viewer.updateScale({ scaleFactor: Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100), origin: [event.clientX, event.clientY], drawingDelay: 400 });
-			toolbar.updateZoom();
-		}
-	} else if (!container.contains(event.target as Node)) {
-		// The toolbar is outside of the document, so scroll the document under it, in pixels like scrollBy
-		const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? container.clientHeight : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
-		// Like the document, pan with Shift and a vertical wheel
-		const [x, y] = event.shiftKey && !event.deltaX ? [event.deltaY, 0] : [event.deltaX, event.deltaY];
-		container.scrollBy(x * unit, y * unit);
+		viewer.updateScale({ scaleFactor: Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100), origin: [event.clientX, event.clientY], drawingDelay: 400 });
+	} else if (toolbar.contains(event.target as Node)) {
+		// The toolbar isn't in the document, so scroll the document under it
+		container.scrollBy(event.deltaX, event.deltaY);
 	}
 }, { passive: false });
 
@@ -241,7 +299,8 @@ window.addEventListener('resize', () => {
 
 // Keyboard navigation scrolls the focused element, so move focus from the webview to the document
 window.addEventListener('focus', () => {
-	if (!toolbar.hasFocus) {
+	// The focus stays in the toolbar while the webview doesn't have it
+	if (toolbar.inert || !toolbar.contains(document.activeElement)) {
 		container.focus();
 	}
 });

@@ -55,80 +55,37 @@ body:not(.vscode-high-contrast) .textLayer {
 	position: absolute;
 	inset: auto 0 16px;
 	width: fit-content;
-	max-width: calc(100% - 16px);
-	box-sizing: border-box;
 	margin: auto;
 	display: flex;
 	align-items: center;
 	gap: 4px;
-	padding: 4px 6px;
+	padding: 4px;
 	border: 1px solid var(--vscode-editorWidget-border);
 	border-radius: var(--vscode-cornerRadius-medium);
 	color: var(--vscode-editorWidget-foreground);
 	background-color: var(--vscode-editorWidget-background);
 	box-shadow: 0 2px 8px var(--vscode-widget-shadow);
+}
+
+/* Like in browsers, it shows for a while after the pointer moves or the document scrolls, and while it has the pointer or the focus */
+#toolbar:is([inert], :not(.visible, :hover, :focus-within)) {
 	opacity: 0;
-	pointer-events: none;
 }
 
-/* Shown for a while after the pointer moves or the document scrolls, and while it has the pointer or the focus */
-#toolbar:not([inert]):is(.visible, :hover, :focus-within) {
-	opacity: 1;
-	pointer-events: auto;
-}
-
-body:not(.vscode-reduce-motion) #toolbar {
-	transition: opacity 150ms ease-out;
-}
-
-#pageInput,
-#zoomSelect {
+#toolbar :is(input, select) {
 	min-width: 2ch;
-	padding: 2px 4px;
 	font: inherit;
 	color: var(--vscode-input-foreground);
 	background-color: var(--vscode-input-background);
 	border: 1px solid var(--vscode-input-border, transparent);
-	border-radius: var(--vscode-cornerRadius-xSmall);
-}
-
-#pageInput {
-	max-width: 10ch;
-	text-align: right;
-}
-
-#pageInput[aria-invalid="true"] {
-	border-color: var(--vscode-inputValidation-errorBorder);
-}
-
-#pageError {
-	position: absolute;
-	bottom: calc(100% + 6px);
-	padding: 4px 8px;
-	overflow-wrap: anywhere;
-	color: var(--vscode-inputValidation-errorForeground);
-	background-color: var(--vscode-inputValidation-errorBackground);
-	border: 1px solid var(--vscode-inputValidation-errorBorder);
-}
-
-#pageCount {
-	padding-right: 8px;
-	white-space: nowrap;
-	border-right: 1px solid var(--vscode-editorWidget-border);
 }
 
 #toolbar button {
-	display: grid;
-	place-items: center;
-	flex-shrink: 0;
-	width: 24px;
-	height: 24px;
-	padding: 0;
+	font: inherit;
 	color: var(--vscode-icon-foreground);
 	background: none;
 	border: var(--vscode-strokeThickness) dashed transparent;
 	border-radius: var(--vscode-cornerRadius-small);
-	cursor: pointer;
 }
 
 #toolbar button:hover {
@@ -136,15 +93,16 @@ body:not(.vscode-reduce-motion) #toolbar {
 	border-color: var(--vscode-contrastActiveBorder, transparent);
 }
 
-#toolbar svg {
-	width: 16px;
-	height: 16px;
-	fill: none;
-	stroke: currentColor;
-	stroke-width: 1.2;
-}
-
 #toolbar :focus-visible {
 	outline: 1px solid var(--vscode-focusBorder);
 	outline-offset: -1px;
+}
+
+#pageError {
+	position: absolute;
+	bottom: calc(100% + 6px);
+	padding: 4px 8px;
+	color: var(--vscode-inputValidation-errorForeground);
+	background-color: var(--vscode-inputValidation-errorBackground);
+	border: 1px solid var(--vscode-inputValidation-errorBorder);
 }
