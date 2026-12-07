@@ -1,0 +1,226 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { disposableTimeout, RunOnceScheduler, Sequencer } from '../../../../base/common/async.js';
+import { getErrorMessage } from '../../../../base/common/errors.js';
+import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
+import { isObject } from '../../../../base/common/types.js';
+import { ILogService } from '../../../log/common/log.js';
+import { IAgentService } from '../../common/agentService.js';
+import { CloudSandboxRequestError } from '../../common/cloudSandboxAgentHost.js';
+import { isSessionStatusArchived, readSessionExternal } from '../../common/state/sessionState.js';
+import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
+import type { IMissionControlApiResponse } from './missionControlEnvironment.js';
+
+/** Sends a request to a Mission Control API route, as `MissionControlEnvironment.requestApi` does. */
+export type MissionControlApiRequest = (method: 'GET' | 'POST', path: string) => Promise<IMissionControlApiResponse>;
+
+const agentsApi = 'cmc_internal/api/agents';
+const flushDelay = 2_000;
+/** Publication creates a session's task asynchronously, so a session that isn't listed yet is looked up again. */
+const unlistedRetryDelay = 30_000;
+const maxUnlistedAttempts = 3;
+const reconcileDelay = 60_000;
+const maxSessionPages = 20;
+const sessionPageSize = 100;
+const taskBatchSize = 50;
+
+interface IPendingChange {
+	readonly archived: boolean;
+	readonly attempt: number;
+}
+
+interface ITaskState {
+	readonly archived: boolean;
+	readonly sessionCount: number | undefined;
+}
+
+function parseSessions(data: unknown): readonly { readonly resource: string; readonly taskId: string }[] {
+	const sessions = isObject(data) ? (data as { readonly sessions?: unknown }).sessions : undefined;
+	return Array.isArray(sessions) ? sessions.flatMap(session => {
+		const { ahp_resource_uri: resource, task_id: taskId } = isObject(session) ? session as Record<string, unknown> : {};
+		return typeof resource === 'string' && resource && typeof taskId === 'string' && taskId ? [{ resource, taskId }] : [];
+	}) : [];
+}
+
+function parseTasks(data: unknown): Map<string, ITaskState> {
+	const tasks = isObject(data) ? (data as { readonly tasks?: unknown }).tasks : undefined;
+	return new Map(Array.isArray(tasks) ? tasks.flatMap(task => {
+		const { id, archived_at: archivedAt, session_count: sessionCount } = isObject(task) ? task as Record<string, unknown> : {};
+		return typeof id === 'string' && id
+			? [[id, { archived: typeof archivedAt === 'string' && archivedAt.length > 0, sessionCount: typeof sessionCount === 'number' ? sessionCount : undefined }] as const]
+			: [];
+	}) : []);
+}
+
+/**
+ * Keeps the archive state of this environment's Mission Control tasks in line with the local sessions they mirror, so
+ * clients listing tasks, such as GitHub Mobile, show the sessions the Agents window shows. A local archive or unarchive
+ * is applied to the session's task, a published archived session's task is archived, and once after startup the tasks
+ * of locally archived sessions are archived. A task is only archived when it has no other session, and the startup
+ * pass never unarchives, so an archive made in another client stands until the session is unarchived locally.
+ */
+export class MissionControlTaskArchiveSync extends Disposable {
+	private readonly _pending = new Map<string, IPendingChange>();
+	private readonly _retries = this._register(new DisposableMap<string>());
+	/** The archive state last applied, or given up on, per session. */
+	private readonly _settled = new Map<string, boolean>();
+	/** Task ID per session resource, as last listed. */
+	private readonly _tasks = new Map<string, string>();
+	private readonly _sequencer = new Sequencer();
+	private readonly _flush = this._register(new RunOnceScheduler(() => void this._sequencer.queue(() => this._flushPending()), flushDelay));
+
+	constructor(
+		private readonly _environmentId: string,
+		private readonly _request: MissionControlApiRequest,
+		private readonly _isEnabled: () => boolean,
+		@IAgentService private readonly _agentService: IAgentService,
+		@IAgentHostStateManager stateManager: AgentHostStateManager,
+		@ILogService private readonly _logService: ILogService,
+	) {
+		super();
+		this._register(stateManager.onDidChangeSessionSummary(({ session, changes, previous }) => {
+			if (changes.status !== undefined && isSessionStatusArchived(changes.status) !== isSessionStatusArchived(previous.status) && !readSessionExternal(previous._meta)) {
+				this._enqueue(session, { archived: isSessionStatusArchived(changes.status), attempt: 0 });
+			}
+		}));
+		const reconcile = this._register(new RunOnceScheduler(() => void this._sequencer.queue(() => this._reconcile()), reconcileDelay));
+		reconcile.schedule();
+	}
+
+	/** Archives the task of an archived session being published, since publication can create its task unarchived. */
+	observeArchivedSession(resource: string): void {
+		if (this._settled.get(resource) !== true && !this._pending.has(resource) && !this._retries.has(resource)) {
+			this._enqueue(resource, { archived: true, attempt: 0 });
+		}
+	}
+
+	private _enqueue(resource: string, change: IPendingChange): void {
+		this._retries.deleteAndDispose(resource);
+		this._pending.set(resource, change);
+		if (!this._flush.isScheduled()) {
+			this._flush.schedule();
+		}
+	}
+
+	private _isActive(): boolean {
+		return !this._store.isDisposed && this._isEnabled();
+	}
+
+	private async _flushPending(): Promise<void> {
+		const changes = [...this._pending];
+		this._pending.clear();
+		if (!this._isActive()) {
+			return;
+		}
+		if (changes.some(([resource]) => !this._tasks.has(resource))) {
+			try {
+				await this._refreshTasks();
+			} catch (error) {
+				this._logService.warn(`[AgentHost] Mission Control could not list sessions to sync task archive state: ${getErrorMessage(error)}`);
+			}
+		}
+		const archive: (readonly [string, string])[] = [];
+		for (const [resource, change] of changes) {
+			if (!this._isActive()) {
+				return;
+			}
+			// A newer change is queued for the session.
+			if (this._pending.has(resource)) {
+				continue;
+			}
+			const taskId = this._tasks.get(resource);
+			if (!taskId) {
+				if (change.attempt + 1 < maxUnlistedAttempts) {
+					this._retries.set(resource, disposableTimeout(() => this._enqueue(resource, { ...change, attempt: change.attempt + 1 }), unlistedRetryDelay));
+				} else {
+					this._logService.trace(`[AgentHost] Mission Control has no task for ${resource} to sync its archive state`);
+					this._settled.set(resource, change.archived);
+				}
+			} else if (change.archived) {
+				archive.push([resource, taskId]);
+			} else {
+				await this._setArchived(taskId, false);
+				this._settled.set(resource, false);
+			}
+		}
+		await this._archiveTasks(archive);
+	}
+
+	/** Archives the tasks of locally archived sessions that weren't synced while this host was running. */
+	private async _reconcile(): Promise<void> {
+		if (!this._isActive()) {
+			return;
+		}
+		try {
+			const archived = new Set((await this._agentService.listSessions())
+				.filter(session => isSessionStatusArchived(session.status) && !readSessionExternal(session._meta))
+				.map(session => session.session.toString()));
+			if (!archived.size || !this._isActive()) {
+				return;
+			}
+			await this._refreshTasks();
+			await this._archiveTasks([...this._tasks].filter(([resource]) => archived.has(resource) && !this._settled.has(resource)));
+		} catch (error) {
+			this._logService.warn(`[AgentHost] Mission Control could not reconcile task archive state: ${getErrorMessage(error)}`);
+		}
+	}
+
+	/** Archives the tasks of archived sessions whose task has no other session and isn't archived yet. */
+	private async _archiveTasks(entries: readonly (readonly [resource: string, taskId: string])[]): Promise<void> {
+		for (let i = 0; i < entries.length; i += taskBatchSize) {
+			const batch = entries.slice(i, i + taskBatchSize);
+			let tasks: Map<string, ITaskState>;
+			try {
+				const taskIds = [...new Set(batch.map(([, taskId]) => taskId))];
+				tasks = parseTasks((await this._request('GET', `${agentsApi}/tasks/batch?task_ids=${taskIds.map(encodeURIComponent).join(',')}`)).data);
+			} catch (error) {
+				this._logService.warn(`[AgentHost] Mission Control could not read tasks to archive: ${getErrorMessage(error)}`);
+				continue;
+			}
+			for (const [resource, taskId] of batch) {
+				if (!this._isActive()) {
+					return;
+				}
+				// A newer change is queued for the session.
+				if (this._pending.has(resource) || this._retries.has(resource)) {
+					continue;
+				}
+				const task = tasks.get(taskId);
+				if (task && !task.archived && task.sessionCount === 1) {
+					await this._setArchived(taskId, true);
+				}
+				this._settled.set(resource, true);
+			}
+		}
+	}
+
+	/** Lists this environment's Mission Control sessions and records their tasks. */
+	private async _refreshTasks(): Promise<void> {
+		let path: string | undefined = `${agentsApi}/sessions?environment_id=${encodeURIComponent(this._environmentId)}&page_size=${sessionPageSize}`;
+		for (let page = 0; path !== undefined; page++) {
+			if (page === maxSessionPages) {
+				this._logService.warn(`[AgentHost] Mission Control listed only the first ${maxSessionPages} pages of sessions to sync task archive state`);
+				return;
+			}
+			const response: IMissionControlApiResponse = await this._request('GET', path);
+			for (const { resource, taskId } of parseSessions(response.data)) {
+				this._tasks.set(resource, taskId);
+			}
+			path = response.nextPath;
+		}
+	}
+
+	private async _setArchived(taskId: string, archived: boolean): Promise<void> {
+		try {
+			await this._request('POST', `${agentsApi}/tasks/${encodeURIComponent(taskId)}/${archived ? 'archive' : 'unarchive'}`);
+			this._logService.info(`[AgentHost] Mission Control ${archived ? 'archived' : 'unarchived'} task ${taskId}`);
+		} catch (error) {
+			if (!(error instanceof CloudSandboxRequestError && error.code === (archived ? 'task_already_archived' : 'task_not_archived'))) {
+				this._logService.warn(`[AgentHost] Mission Control could not ${archived ? 'archive' : 'unarchive'} task ${taskId}: ${getErrorMessage(error)}`);
+			}
+		}
+	}
+}

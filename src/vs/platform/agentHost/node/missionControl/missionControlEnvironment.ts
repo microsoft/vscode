@@ -15,6 +15,7 @@ import { Promises as FSPromises } from '../../../../base/node/pfs.js';
 import { CloudSandboxRequestError } from '../../common/cloudSandboxAgentHost.js';
 import { emitConnectionDiagnostic, getConnectionDiagnosticError, traceConnectionOperation, type ConnectionDiagnosticObserver, type IConnectionDiagnosticEvent } from '../../common/connectionDiagnostics.js';
 import { parseGitHubRequestId, parseRetryAfter } from '../../../github/common/client/headers.js';
+import { getNextPagePath } from '../../../github/common/client/pagination.js';
 import { isRetryableMissionControlError, MISSION_CONTROL_RETRY_BUDGET_MS, missionControlMaxRetries, missionControlRetryDelay, parseMissionControlError } from '../../../github/common/missionControl/missionControlError.js';
 import type { IMissionControlOptions } from '../../common/agentService.js';
 import { parseGroupName, type ParsedGroup } from '../../common/webPubSub/groups.js';
@@ -87,6 +88,34 @@ interface IEnvironmentCapabilities {
 	readonly ahp_version: string;
 	readonly features: readonly string[];
 	readonly current_sessions: number;
+}
+
+/** A Mission Control API response; `nextPath` is the base-relative path of an advertised next page. */
+export interface IMissionControlApiResponse {
+	readonly data: unknown;
+	readonly nextPath?: string;
+}
+
+async function readResponse(response: Response, allowEmptyBody = false): Promise<unknown> {
+	if (!response.ok) {
+		const metadata = parseMissionControlError(await response.text().catch(() => undefined), response.headers.get('x-github-request-id'));
+		const retryAfterSeconds = parseRetryAfter(response.headers.get('Retry-After'), Date.now());
+		throw new CloudSandboxRequestError(response.status,
+			`Mission Control request failed (${response.status})${metadata.code ? ` code=${metadata.code}` : ''}${metadata.requestId ? ` (requestId=${metadata.requestId})` : ''}`,
+			retryAfterSeconds, metadata);
+	}
+	try {
+		if (allowEmptyBody) {
+			const text = await response.text();
+			return text.trim() ? JSON.parse(text) : undefined;
+		}
+		return await response.json();
+	} catch (error) {
+		if (error instanceof SyntaxError) {
+			throw new CategorizedConnectionError('AgentHostInvalidResponse', 'Mission Control returned invalid JSON', { cause: error });
+		}
+		throw error;
+	}
 }
 
 function heartbeatRetryAfter(value: string, now: number): number | undefined {
@@ -602,21 +631,33 @@ export class MissionControlEnvironment extends Disposable {
 				detail: `environmentId=${path.split('/').at(-2)}; advertisedStatus=${advertisedStatus}; httpStatus=${response.status}; relayConnected=${!!this._server.value && !this._server.value.isClosed}; nextHeartbeatInMs=${Math.max(0, this._nextHeartbeatAt - Date.now())}; retryAfterMs=${Math.max(0, this._heartbeatNotBefore - Date.now())}; requestId=${parseGitHubRequestId(response.headers.get('x-github-request-id')) ?? 'none'}`,
 			});
 		}
-		if (!response.ok) {
-			const metadata = parseMissionControlError(await response.text().catch(() => undefined), response.headers.get('x-github-request-id'));
-			const retryAfterSeconds = parseRetryAfter(response.headers.get('Retry-After'), Date.now());
-			throw new CloudSandboxRequestError(response.status,
-				`Mission Control request failed (${response.status})${metadata.code ? ` code=${metadata.code}` : ''}${metadata.requestId ? ` (requestId=${metadata.requestId})` : ''}`,
-				retryAfterSeconds, metadata);
+		return readResponse(response);
+	}
+
+	/**
+	 * Sends a GET or body-less POST to a Mission Control API route with the live registration's credential, without the
+	 * registration side effects of heartbeats. An empty success body reads as `undefined`. Rejects with a
+	 * {@link CloudSandboxRequestError} for an error response.
+	 */
+	async requestApi(method: 'GET' | 'POST', path: string): Promise<IMissionControlApiResponse> {
+		const options = this._options;
+		if (!options?.live) {
+			throw new CategorizedConnectionError('AgentHostUnavailable', 'Mission Control is disabled');
 		}
-		try {
-			return await response.json();
-		} catch (error) {
-			if (error instanceof SyntaxError) {
-				throw new CategorizedConnectionError('AgentHostInvalidResponse', 'Mission Control returned invalid JSON', { cause: error });
-			}
-			throw error;
+		const baseUrl = `${options.baseUrl.replace(/\/$/, '')}/`;
+		const url = new URL(path, baseUrl);
+		const response = await this._host.fetch(url, {
+			method,
+			headers: { Authorization: `Bearer ${options.credential}` },
+			redirect: 'error',
+			signal: AbortSignal.timeout(15_000),
+		});
+		const data = await readResponse(response, true);
+		const nextPath = getNextPagePath(baseUrl, url.toString(), response.headers.get('Link') ?? undefined);
+		if (nextPath === null) {
+			throw new CategorizedConnectionError('AgentHostInvalidResponse', 'Mission Control returned an invalid pagination link');
 		}
+		return { data, nextPath: nextPath?.slice(1) };
 	}
 
 	private async _checkInForConfiguration(epoch: number): Promise<void> {

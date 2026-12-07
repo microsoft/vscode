@@ -24,7 +24,7 @@ import type { AgentHostClientFileSystemProvider } from '../../common/agentHostCl
 import { parseAnnotationsUri } from '../../common/annotationsUri.js';
 import { changesetSession, parseChangesetUri } from '../../common/changesetUri.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
-import { isAhpChatChannel, readSessionExternal } from '../../common/state/sessionState.js';
+import { isAhpChatChannel, isSessionStatusArchived, readSessionExternal } from '../../common/state/sessionState.js';
 import { IAgentHostGitHubEndpointService } from '../agentHostGitHubEndpointService.js';
 import { IAgentHostAuthenticationService } from '../agentHostAuthenticationService.js';
 import { BANG_COMMAND_PREFIX } from '../agentHostBangCommand.js';
@@ -39,6 +39,7 @@ import { toMissionControlSocket, type MissionControlProtocolServer, type Mission
 import { MissionControlSdkEventSource } from './missionControlSdkEventSource.js';
 import { MissionControlSessionMirror } from './missionControlSessionMirror.js';
 import { MissionControlSessionPublisher } from './missionControlSessionPublisher.js';
+import { MissionControlTaskArchiveSync } from './missionControlTaskArchiveSync.js';
 import { MissionControlProjects } from './missionControlProjects.js';
 import { MissionControlCopilotExtension } from './missionControlCopilotExtension.js';
 import { missionControlSessionConfigAdapter } from './missionControlSessionConfig.js';
@@ -503,6 +504,7 @@ export class MissionControlHost extends Disposable {
 			const publisher = sources.add(this._instantiationService.createInstance(MissionControlSessionPublisher, mirror, () => this.environment.isEnabled, () => this.environment.isRepositoryMetadataEnabled,
 				(session, token) => this._providerService.getProviderForSession(session.toString())?.prepareSessionForEnvironmentPublication?.(session, token)));
 			const sdk = sources.add(this._instantiationService.createInstance(MissionControlSdkEventSource, environmentId, mirror, () => this.environment.isEnabled, session => publisher.registerSession(session)));
+			const archiveSync = sources.add(this._instantiationService.createInstance(MissionControlTaskArchiveSync, environmentId, (method, path) => this.environment.requestApi(method, path), () => this.environment.isEnabled));
 			const attachPlanHints = (provider: IAgent) => {
 				if (provider.getSessionPlan && provider.onDidChatSessionEvent) {
 					sources.add(provider.onDidChatSessionEvent(event => this._publishPlanHint(event)));
@@ -526,6 +528,9 @@ export class MissionControlHost extends Disposable {
 				try {
 					publisher.enqueue(envelope, session.resource);
 					sdk.observeSession(session.resource);
+					if (isSessionStatusArchived(session.status)) {
+						archiveSync.observeArchivedSession(session.resource);
+					}
 				} catch (error) {
 					this._logService.error('[AgentHost] Mission Control mirror admission failed', error);
 				}

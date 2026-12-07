@@ -4216,4 +4216,48 @@ suite('Mission Control WPS', () => {
 			await rm(path, { recursive: true });
 		}
 	});
+
+	test('sends API requests with the live credential, reading next pages and empty bodies', async () => {
+		const path = await mkdtemp(join(process.cwd(), '.build', 'mission-control-api-'));
+		try {
+			const { key } = signingFixture();
+			const requests: string[] = [];
+			const service = store.add(new MissionControlEnvironment({
+				userDataPath: path,
+				name: 'VS Code OSS',
+				fetch: async (input, init) => {
+					const url = new URL(input.toString());
+					if (url.pathname.startsWith('/cmc_internal/api/agents/sessions') || url.pathname.startsWith('/cmc_internal/api/agents/tasks')) {
+						requests.push(`${init?.method} ${url.pathname}${url.search} ${new Headers(init?.headers).get('Authorization')}`);
+						return url.pathname.endsWith('/archive')
+							? new Response(null, { status: 204 })
+							: Response.json({ sessions: [] }, { headers: { Link: '<?page_number=2&page_size=1>; rel="next"' } });
+					}
+					return Response.json(url.pathname === '/user' ? { id: 123, type: 'User' } : url.pathname.endsWith('/jwks.json') ? { keys: [key] } : {
+						id: 'environment', user_id: '123', owner_id: '123', owner_type: 'user', kind: 'user-local',
+						webpubsub: { url: 'wss://wps.test/client/hubs/test', access_token: 'fake-token', subprotocol: 'json.reliable.webpubsub.azure.v1', groups: { control: 'user.123.env.environment.control' } },
+					});
+				},
+				attach: () => ({ dispose() { } }),
+				onError: error => { throw error; },
+				socketFactory: () => {
+					const socket = new FakeWpsSocket();
+					queueMicrotask(() => socket.emit('message', JSON.stringify({ type: 'system', event: 'connected' })));
+					return socket;
+				},
+				getRemoteControlPolicy: async () => undefined
+			}));
+			await service.configure({ baseUrl: 'https://api.github.com', live: true, accountId: '123', credential: 'fake-token', roots: [] });
+			const responses = [
+				await service.requestApi('GET', 'cmc_internal/api/agents/sessions?page_size=1'),
+				await service.requestApi('POST', 'cmc_internal/api/agents/tasks/t1/archive'),
+			];
+			assert.deepStrictEqual({ requests, responses }, {
+				requests: ['GET /cmc_internal/api/agents/sessions?page_size=1 Bearer fake-token', 'POST /cmc_internal/api/agents/tasks/t1/archive Bearer fake-token'],
+				responses: [{ data: { sessions: [] }, nextPath: 'cmc_internal/api/agents/sessions?page_number=2&page_size=1' }, { data: undefined, nextPath: undefined }],
+			});
+		} finally {
+			await rm(path, { recursive: true });
+		}
+	});
 });
